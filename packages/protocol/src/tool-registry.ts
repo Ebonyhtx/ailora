@@ -1048,7 +1048,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   update_plan: workerTool({
     name: 'update_plan',
     description:
-      'Maintain the user-facing todo checklist for this task, shown in Footprint. Create it near the start with concrete outcome steps (3-7 for simple work; as many phases/steps as needed for complex or long-running projects, up to 100), then keep it living as reality changes: revise the full ordered list with `steps` (preserve existing `id`s when possible), insert with `add_steps` (`after` accepts a step id/index/title), patch title/summary/status with `update_steps`, or drop obsolete steps with `remove_steps`. Use `complete_current` / `advance_to` while working; statuses support pending, running, done, blocked, failed, skipped (at most one running step). Never put internal cleanup like RESULT.md or self-review in the plan; step titles describe what the user will receive.',
+      'Maintain the user-facing todo checklist for this task, shown in Footprint. Create it near the start with concrete outcome steps (3-7 for simple work; as many phases/steps as needed for complex or long-running projects, up to 100), then keep it living as reality changes: revise the full ordered list with `steps` (preserve existing `id`s when possible), insert with `add_steps` (`after` accepts a step id/index/title), patch title/summary/status with `update_steps`, or drop obsolete steps with `remove_steps`. Use `complete_current` / `advance_to` while working; statuses support pending, running, done, blocked, failed, skipped (at most one running step). Never put internal cleanup or self-review in the plan; step titles describe what the user will receive.',
     inputSchema: z.object({
       steps: z
         .array(

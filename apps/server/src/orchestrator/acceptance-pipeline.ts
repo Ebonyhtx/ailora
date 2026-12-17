@@ -46,6 +46,7 @@ import {
 import { projectModelText, type ModelGateway } from '../llm/index.js';
 import {
   BuiltinGeneralWorkerAdapter,
+  isInternalDeliverablePath,
   type WorkerAdapter,
   type WorkerDeliverable,
   type WorkerExecutionContext,
@@ -359,7 +360,8 @@ function collectArtifacts(params: {
   const seen = new Set<string>();
   const push = (artifact: CollectedArtifact): void => {
     const title = safeText(artifact.title, 240, '成品');
-    if (title.toLowerCase() === 'result.md') return;
+    const identityPath = artifact.pathRef ?? artifact.storagePath ?? title;
+    if (isInternalDeliverablePath(identityPath)) return;
     const key = artifact.libraryItemId
       ? `lib:${artifact.libraryItemId}`
       : artifact.pathRef

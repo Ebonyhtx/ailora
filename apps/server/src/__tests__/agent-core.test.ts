@@ -1823,6 +1823,59 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
+  it('reconciles divergent streamed reply_text with suffix overlap instead of duplicating text', async () => {
+    const manual = createManualStream();
+    const ctx = createAgentTestCtx({
+      streams: [],
+      openStream: async () => manual.stream,
+    });
+    const frames: Array<Record<string, unknown>> = [];
+    const originalBroadcast = ctx.wsHub.broadcastFrame.bind(ctx.wsHub);
+    ctx.wsHub.broadcastFrame = (frame) => {
+      frames.push(frame as unknown as Record<string, unknown>);
+      originalBroadcast(frame);
+    };
+    try {
+      const turnPromise = ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '重叠后缀测试。',
+      });
+      manual.push({ type: 'text-start', id: 't1' });
+      manual.push({
+        type: 'text-delta',
+        id: 't1',
+        delta: '{"action_claims":[],"reply_text":"你好世界"',
+      });
+      await waitForCondition(() =>
+        frames.some(
+          (frame) =>
+            frame['kind'] === 'chat.delta' &&
+            typeof frame['text'] === 'string' &&
+            frame['text'].includes('你好世界'),
+        ),
+      );
+      manual.push({
+        type: 'text-delta',
+        id: 't1',
+        delta: ',"reply_text":"世界，今天也好。"}',
+      });
+      manual.push({ type: 'text-end', id: 't1' });
+      for (const chunk of finishChunks()) manual.push(chunk);
+      manual.close();
+
+      const outcome = await turnPromise;
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      const joined = frames
+        .filter((frame) => frame['kind'] === 'chat.delta')
+        .map((frame) => String(frame['text'] ?? ''))
+        .join('');
+      expect(reply.text).toBe(joined);
+      expect(reply.text).toBe('你好世界，今天也好。');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it('normalizes leading and trailing whitespace in streamed pure-chat reply_text', async () => {
     const ctx = createAgentTestCtx({
       streams: [

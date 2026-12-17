@@ -30,7 +30,7 @@ $AILORA_DATA_DIR/
 │   ├── mcp.json               # Pinned MCP server allowlist & hashes
 │   └── skills/                # Pure-text SKILL.md playbooks
 ├── library/                   # Content-addressed finished user deliverables & soft-delete trash
-├── tasks/<run-id>/            # Ephemeral isolated run workspaces (task.json, RESULT.md, artifacts/)
+├── tasks/<run-id>/            # Ephemeral isolated run workspaces (task.json, artifacts/)
 ├── cache/                     # Rebuildable caches (first purged at >=80% disk)
 └── logs/                      # Redacted rotating JSON logs
 ```

@@ -4,7 +4,9 @@ import {
   MAX_BOARD_HTML_BYTES,
   WARN_BROWSER_SMOKE_UNAVAILABLE,
   allowedCheckIdsForArtifactKind,
+  containsCspBlockedEval,
   isKnownCheckId,
+  sanitizeBoardHtml,
   validateCheckCriterionParams,
   type AcceptanceEvidence,
   type BrowserSessionPort,
@@ -79,22 +81,6 @@ export interface DeterministicCheckOptions {
   readonly checkCriteria?: readonly unknown[] | undefined;
   readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml'> | undefined;
   readonly linkChecker?: LinkChecker | undefined;
-}
-
-function sanitizeBoardHtml(rawHtml: string): string {
-  return rawHtml
-    .replace(/<script\b[^>]*\bsrc\s*=[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
-    .replace(/<object\b[^>]*>[\s\S]*?<\/object>/gi, '')
-    .replace(/<embed\b[^>]*>/gi, '')
-    .trim();
-}
-
-function containsCspBlockedEval(html: string): boolean {
-  return (
-    /\beval\s*\(|\bnew\s+Function\s*\(|\bFunction\s*\(/.test(html) ||
-    /\bset(?:Timeout|Interval)\s*\(\s*['"`]/.test(html)
-  );
 }
 
 function result(

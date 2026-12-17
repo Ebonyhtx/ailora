@@ -1914,7 +1914,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
     let capturedRaw = '';
     const h = createPhase2Harness((options) => {
       capturedRaw = JSON.stringify(options);
-      return textResponse('到点了，记得备份浏览器书签。');
+      return textResponse('到点了，提醒我备份浏览器书签：记得验证一下浏览器备份。');
     });
     try {
       const base = makeHandoffForToolTest();

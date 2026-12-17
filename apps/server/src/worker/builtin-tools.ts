@@ -67,6 +67,7 @@ import {
   findPreMutationSnapshot,
   restoreWorkspaceSnapshot,
 } from './workspace-snapshots.js';
+import { isInternalDeliverablePath } from './deliverable-filter.js';
 import { sanitizeBoardHtml, verifyInteractiveAppHtml } from './skills/interactive-app.js';
 import { normalizeWorkerCheckpointRequest } from './checkpoint-evidence.js';
 
@@ -4014,7 +4015,7 @@ export function createBuiltinWorkerTools(
 
     update_plan: tool({
       description:
-        'Maintain the user-facing todo checklist for this task, shown in Footprint. Create it near the start with concrete outcome steps (3-7 for simple work; as many phases/steps as needed for complex or long-running projects, up to 100), then keep it living as reality changes: revise the full ordered list with `steps` (preserve existing `id`s when possible), insert with `add_steps` (`after` accepts a step id/index/title), patch title/summary/status with `update_steps`, or drop obsolete steps with `remove_steps`. Steps can bind dependencies (`depends_on`), owning child run (`owner_run_id`), artifact references (`artifact_refs`) and parallel groups (`parallel_group`) for long-horizon/parallel work. Use `complete_current` / `advance_to` while working; statuses support pending, running, done, blocked, failed, skipped (at most one running step). Never put internal cleanup like RESULT.md or self-review in the plan; step titles describe what the user will receive.',
+        'Maintain the user-facing todo checklist for this task, shown in Footprint. Create it near the start with concrete outcome steps (3-7 for simple work; as many phases/steps as needed for complex or long-running projects, up to 100), then keep it living as reality changes: revise the full ordered list with `steps` (preserve existing `id`s when possible), insert with `add_steps` (`after` accepts a step id/index/title), patch title/summary/status with `update_steps`, or drop obsolete steps with `remove_steps`. Steps can bind dependencies (`depends_on`), owning child run (`owner_run_id`), artifact references (`artifact_refs`) and parallel groups (`parallel_group`) for long-horizon/parallel work. Use `complete_current` / `advance_to` while working; statuses support pending, running, done, blocked, failed, skipped (at most one running). Never put internal cleanup or self-review in the plan; step titles describe what the user will receive.',
       inputSchema: z.object({
         steps: z
           .array(
@@ -4289,16 +4290,6 @@ export function createBuiltinWorkerTools(
           };
         }
         const cleanSummary = projectModelText(summary, { stripXmlTags: true });
-        const resultMdPath = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, 'RESULT.md');
-        const lines = [
-          `# ${spec.title}`,
-          '',
-          cleanSummary,
-          '',
-          '## Deliverables',
-          ...(deliverable_paths ?? []).map((p) => `- ${p}`),
-        ].join('\n');
-        atomicWriteUtf8(resultMdPath.absPath, lines, workspaceDir);
 
         const boardRequests = [...(publish_boards ?? [])];
         if (spec.metadata?.['task_kind'] === 'interactive_app' && boardRequests.length === 0) {
@@ -4468,6 +4459,7 @@ export function createBuiltinWorkerTools(
           const chosenFinishTitles = new Map<string, string>();
           for (const relPath of deliverable_paths) {
             const normRequested = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+            if (isInternalDeliverablePath(normRequested)) continue;
             if (publishedBoardPaths.has(relPath) || publishedBoardPaths.has(normRequested))
               continue;
             const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, relPath);

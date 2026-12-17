@@ -63,6 +63,7 @@ import {
   resolveSkillAccessScope,
 } from './skill-catalog.js';
 import { executeAvatarPackSkill } from './skills/avatar-pack.js';
+import { isInternalDeliverablePath } from './deliverable-filter.js';
 import { sanitizeBoardHtml } from './skills/interactive-app.js';
 import { projectModelText } from '../llm/projection.js';
 
@@ -87,7 +88,7 @@ const BUILTIN_WORKER_SYSTEM_PREFIX = [
   '4. For writing/saving Markdown essays, documents, or tables into Collection (收藏), call `write(path="<Title>.md", content=..., artifact_title="<Title>.md", publish_to_collection=true)` directly (do NOT invoke `shell` just to write text files, count words, or probe Python) and conclude with `finish(summary=..., deliverable_paths=["<Title>.md"])`. Write the final polished text in one pass; `write` returns `bytes` and `content_stats` (`chars`, `non_whitespace_chars`, `cjk_chars`, `words`, `lines`, `paragraphs`), so use `read` only when you actually need the file text to make further edits or debug a failed check — never re-read/grep every file just to double-check prose, punctuation or counts. If you revise an already-published file, use `edit` (or `apply_patch`) and the same Collection item is updated in place — never rewrite the whole file with `write` just to refresh Collection. The deliverable file contains only the finished piece asked for: never add word counts, self-scores, acceptance notes, process commentary, or "I have written..." trailers to the content.',
   '5. Keep `finish` summaries as one or two warm, natural sentences in the user language — what is ready and where it is; never report word counts, test statistics, internal file bookkeeping, or raw English planning prose.',
   '6. If a scheduled background monitor (`Watch`/periodic check) finds NO meaningful change worth interrupting the user about, finish with exact prefix `[NO_REPLY]` so Ailora keeps chat calm and quiet.',
-  '7. Plans are living checklists, not frozen contracts. Create `update_plan` with concrete user-facing outcome steps (3-7 for simple work; as many phases/steps as a complex or long-running project actually needs, up to 100; never internal cleanup like RESULT.md, lint, or self-review) as part of your first substantive work step — combine it with the first write/action when the path is clear instead of spending a separate round on planning alone. As reality changes, keep it accurate: revise the full ordered list with `steps` (preserve existing ids), insert with `add_steps`, patch text/status with `update_steps`, or drop obsolete steps with `remove_steps`. Steps may carry `depends_on`, `owner_run_id`, `artifact_refs`, and `parallel_group` for multi-worker or long-horizon work. Update statuses honestly (`pending`/`running`/`done`/`blocked`/`failed`/`skipped`, at most one running) and move with `complete_current`/`advance_to`. Keep valid prior progress on retries, but replan when findings or scope genuinely change.',
+  '7. Plans are living checklists, not frozen contracts. Create `update_plan` with concrete user-facing outcome steps (3-7 for simple work; as many phases/steps as a complex or long-running project actually needs, up to 100; never internal cleanup, lint, or self-review) as part of your first substantive work step — combine it with the first write/action when the path is clear instead of spending a separate round on planning alone. As reality changes, keep it accurate: revise the full ordered list with `steps` (preserve existing ids), insert with `add_steps`, patch text/status with `update_steps`, or drop obsolete steps with `remove_steps`. Steps may carry `depends_on`, `owner_run_id`, `artifact_refs`, and `parallel_group` for multi-worker or long-horizon work. Update statuses honestly (`pending`/`running`/`done`/`blocked`/`failed`/`skipped`, at most one running) and move with `complete_current`/`advance_to`. Keep valid prior progress on retries, but replan when findings or scope genuinely change.',
   '8. Prefer exact `edit` hunks; only pass `fuzzy: true` when whitespace drift is real, and inspect the returned `diff`. Use `apply_patch` for multi-file unified diffs after reading target files (read-before-modify is enforced).',
   '9. Declared project checks (detected from package.json / pnpm / yarn / bun / Python / Cargo / Go manifests: `test`, `typecheck`, `lint`, `build`) run automatically inside the sandbox on `finish`; use `package_install`, `run_tests`, and `run_build` for project work. Fix failures before the final attempt. A hard-gated task fails closed after one reopen.',
   '10. `shell` and sandbox job/test/build tools run only inside the isolated sandbox when one is attached on this desk. Reversible commands inside your own `tasks/<run-id>/` workspace (writes, builds, tests, acceptance checks) are allowed by default without approval cards; `package_install` requires explicit approval (or a remembered package-scoped grant for the same dependency set), and actions outside that workspace also require authorization. Never call `shell` to inspect text, count characters, format prose, verify HTML, or probe runtimes. If it reports unavailable, do not retry; use `read`/`write`/`edit`/`glob`/`grep` only as needed to produce or fix requested content, then call `finish` without self-reviewing it. Never pass an `approval_id` to skip approval; it is only an optional receipt and the kernel still authorizes every call.',
@@ -332,7 +333,7 @@ export function ensureCollectionDeliverablePublished(
         ? normalized.slice(workspacePrefix.length)
         : normalized;
     })
-    .filter((p) => !/(?:^|\/)result\.md$/i.test(p))
+    .filter((p) => !isInternalDeliverablePath(p))
     .filter((p) => allowAnyDocFile || /\.(?:md|pdf|docx|xlsx|pptx|csv)$/i.test(p))
     .map((p) => ({
       relPosix: p,
@@ -403,13 +404,11 @@ export function sanitizeWorkerSummary(
   title: string,
   deliverables: readonly WorkerDeliverable[],
 ): string {
+  // Worker summaries are internal handoff/step records (never shown as user prose). Route
+  // them through the single canonical projection boundary and fall back to a deterministic
+  // completion line only when nothing usable remains.
   const trimmed = projectModelText(raw, { stripXmlTags: true });
-  if (
-    !trimmed ||
-    /(?:^|\n)\s*(?:Now let me|Let me |Shell\/node execution is blocked|Collection publish produced|I will |I'll )/i.test(
-      trimmed,
-    )
-  ) {
+  if (!trimmed) {
     return deliverables.some((d) => Boolean(d.libraryItemId))
       ? `已完成「${title}」，成果已整理并收进收藏。`
       : `已完成「${title}」。`;

@@ -717,7 +717,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
     }
   });
 
-  it('rejects U+FFFD mojibake, repairs damaged claims from source quotes, and keeps cron routines out of MEMORY.md', () => {
+  it('rejects U+FFFD mojibake, supersedes legacy corrupt claims, and keeps cron routines out of MEMORY.md', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     const dataDir = mkdtempSync(join(tmpdir(), 'ailora-hygiene-'));
     try {
@@ -735,7 +735,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
         }),
       ).toThrow();
 
-      // 2. Housekeeping repairs legacy \uFFFD claim using clean source_quote
+      // 2. Housekeeping supersedes legacy \uFFFD claim (no regex reconstruction guessing)
       db.prepare(
         `INSERT INTO claims (id, topic, tier, text, salience, source_quote, version, status, last_accessed_at, created_at, updated_at)
          VALUES ('clm_corrupt_1', 'preference', 'core', ?, 0.9, ?, 1, 'active', '2026-12-13T00:00:00.000Z', '2026-12-13T00:00:00.000Z', '2026-12-13T00:00:00.000Z')`,
@@ -755,11 +755,17 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       });
 
       runNightlyHousekeeping({ db, dataDir });
-      const repairedRow = db
+      const corruptRow = db
         .prepare('SELECT text, status FROM claims WHERE id = ?')
         .get('clm_corrupt_1') as { text: string; status: string };
-      expect(repairedRow.status).toBe('active');
-      expect(repairedRow.text).toBe('用户希望每天早上七点收到早安问候。');
+      expect(corruptRow.status).toBe('superseded');
+      expect(
+        (
+          db
+            .prepare('SELECT COUNT(*) AS cnt FROM claims_fts WHERE claim_id = ?')
+            .get('clm_corrupt_1') as { cnt: number }
+        ).cnt,
+      ).toBe(0);
 
       const projector = new IdentityAndMarkdownProjector(db, steward);
       projector.syncIdentityDocs({ displayName: 'Ailora' });

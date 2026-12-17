@@ -6,6 +6,8 @@ import {
   ApiErrorEnvelopeSchema,
   BoardBridgeEnvelopeSchema,
   CharacterConfigSchema,
+  containsCspBlockedEval,
+  sanitizeBoardHtml,
   ContentBlockSchema,
   DelegateWorkerInputSchema,
   DeliveryIntentSchema,
@@ -1869,5 +1871,18 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       'image_png',
     );
     expect(inferArtifactKindFromMetadata({ mimeType: 'text/markdown' })).toBe('markdown_document');
+  });
+
+  it('shares board HTML sanitization and CSP eval detection between worker and watch', () => {
+    const cleaned = sanitizeBoardHtml(
+      '<html><script src="https://cdn.example/x.js"></script><iframe src="https://x"></iframe><button>ok</button></html>',
+    );
+    expect(cleaned).toBe('<html><button>ok</button></html>');
+    expect(containsCspBlockedEval('<script>eval("1+1")</script>')).toBe(true);
+    expect(containsCspBlockedEval('<script>new Function("return 2")()</script>')).toBe(true);
+    expect(containsCspBlockedEval("<script>setTimeout('x', 1)</script>")).toBe(true);
+    expect(containsCspBlockedEval('<script>function evalExpr(x) { return x; }</script>')).toBe(
+      false,
+    );
   });
 });

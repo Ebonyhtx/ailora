@@ -208,7 +208,7 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
       expect(verifierRun.status).toBe('completed');
       expect(verifierRun.summary_md).toContain('pass');
 
-      // Verifier is strictly read-only: no RESULT.md write and no user bubbles/cards.
+      // Verifier is strictly read-only: no internal RESULT.md artifact and no user bubbles/cards.
       expect(existsSync(join(dir, `tasks/${verifierRun.id}/RESULT.md`))).toBe(false);
       const subagentMessages = db
         .prepare(

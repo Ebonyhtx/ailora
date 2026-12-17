@@ -155,6 +155,26 @@ async function inspectPartialTurnEnvelope(raw: string): Promise<PartialTurnEnvel
   return { replyText: '', prefixState };
 }
 
+/**
+ * The wire contract has no `chat.delta.replace`, so when final validated text diverges from
+ * already-streamed pure-chat text we reconcile by appending only the delta after the longest
+ * suffix/prefix overlap (or a new paragraph for unrelated fallback/retry corrections). The
+ * caller then persists exactly what the user saw.
+ */
+function reconcileStreamedReplyDelta(emittedRaw: string, validatedReplyRaw: string): string {
+  const emitted = normalizeReplyWhitespace(emittedRaw).trim();
+  const validated = normalizeReplyWhitespace(validatedReplyRaw).trim();
+  if (!validated || validated === emitted) return '';
+  if (validated.startsWith(emitted)) return validated.slice(emitted.length);
+  const maxOverlap = Math.min(emitted.length, validated.length);
+  for (let length = maxOverlap; length > 0; length -= 1) {
+    if (emitted.endsWith(validated.slice(0, length))) {
+      return validated.slice(length);
+    }
+  }
+  return `\n\n${validatedReplyRaw}`;
+}
+
 function dismissPendingNonBlockingCards(
   db: DatabaseSync,
   threadId: string,
@@ -1205,15 +1225,13 @@ export class MainTurnRouter {
 
         const comparableEmitted = normalizeReplyWhitespace(replyText).trim();
         if (comparableEmitted) {
-          if (validatedReply === comparableEmitted) {
+          const delta = reconcileStreamedReplyDelta(replyText, validatedReply);
+          if (delta) {
+            // Append only the reconciled suffix/correction so persisted text stays identical
+            // to what was streamed (no chat.delta.replace retraction).
+            emitVisibleDelta(delta);
+          } else if (validatedReply === comparableEmitted) {
             replyText = validatedReply;
-          } else if (validatedReply.startsWith(comparableEmitted)) {
-            const suffix = validatedReply.slice(comparableEmitted.length);
-            if (suffix) emitVisibleDelta(suffix);
-            replyText = validatedReply;
-          } else {
-            // No `chat.delta.replace` exists anymore: never retract streamed pure-chat text.
-            emitVisibleDelta(`\n\n${validatedReply}`);
           }
         } else {
           emitVisibleDelta(validatedReply);

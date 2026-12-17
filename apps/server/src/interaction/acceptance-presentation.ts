@@ -21,8 +21,24 @@ import { containsInternalFailureLeak } from './run-feedback.js';
 
 type PresentationTier = 'fast_cheap' | 'balanced' | 'deep';
 
-const CARD_CLAIM_RE =
+// Scoped UI-affordance guard: delivery cards/attachments come exclusively from the runtime
+// ledger, so model prose must not promise one when no deliverable will be attached. This is
+// not a completion-claim sentence guesser (receipt invariants cover actions structurally).
+const UNBACKED_DELIVERABLE_CLAIM_RE =
   /(?:卡片|附件|预览|放在下面|在下面|已附上|已附带|可下载|deliverable\s*card|attached\s+below|shown\s+below|\bcard\b|\bbelow\b)/i;
+
+function isPresentableReply(
+  text: string,
+  includeDeliverables: boolean,
+  hasDeliverables: boolean,
+): boolean {
+  if (!text || text.length < 2) return false;
+  if (containsInternalFailureLeak(text)) return false;
+  if ((!includeDeliverables || !hasDeliverables) && UNBACKED_DELIVERABLE_CLAIM_RE.test(text)) {
+    return false;
+  }
+  return true;
+}
 
 function pickPresentationTier(gateway: ModelGateway): PresentationTier | null {
   for (const tier of ['fast_cheap', 'balanced', 'deep'] as const) {
@@ -625,11 +641,11 @@ export async function presentMainAcceptance(
             : includeDeliverables;
       const cleaned = cleanPresentationText(decision.replyText);
       if (
-        !cleaned ||
-        cleaned.length < 2 ||
-        containsInternalFailureLeak(cleaned) ||
-        ((!finalIncludeDeliverables || !input.handoff.presentation_context.has_deliverables) &&
-          CARD_CLAIM_RE.test(cleaned))
+        !isPresentableReply(
+          cleaned,
+          finalIncludeDeliverables,
+          input.handoff.presentation_context.has_deliverables,
+        )
       ) {
         return fallback();
       }
@@ -643,11 +659,11 @@ export async function presentMainAcceptance(
     }
     const cleaned = cleanPresentationText(response.text);
     if (
-      !cleaned ||
-      cleaned.length < 2 ||
-      containsInternalFailureLeak(cleaned) ||
-      ((!includeDeliverables || !input.handoff.presentation_context.has_deliverables) &&
-        CARD_CLAIM_RE.test(cleaned))
+      !isPresentableReply(
+        cleaned,
+        includeDeliverables,
+        input.handoff.presentation_context.has_deliverables,
+      )
     ) {
       return fallback();
     }

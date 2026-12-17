@@ -1,27 +1,14 @@
 import { Script } from 'node:vm';
-import { MAX_BOARD_HTML_BYTES, type BrowserSessionPort } from '@ailora/protocol';
+import {
+  MAX_BOARD_HTML_BYTES,
+  containsCspBlockedEval,
+  sanitizeBoardHtml,
+  type BrowserSessionPort,
+} from '@ailora/protocol';
 import type { ModelGateway } from '../../llm/index.js';
 import { projectModelText } from '../../llm/projection.js';
 
-/**
- * Strips potentially unsafe external script references or nested frames before rendering
- * inside null-origin `<iframe sandbox="allow-scripts">`.
- */
-export function sanitizeBoardHtml(rawHtml: string): string {
-  return rawHtml
-    .replace(/<script\b[^>]*\bsrc\s*=[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
-    .replace(/<object\b[^>]*>[\s\S]*?<\/object>/gi, '')
-    .replace(/<embed\b[^>]*>/gi, '')
-    .trim();
-}
-
-export function containsCspBlockedEval(html: string): boolean {
-  return (
-    /\beval\s*\(|\bnew\s+Function\s*\(|\bFunction\s*\(/.test(html) ||
-    /\bset(?:Timeout|Interval)\s*\(\s*['"`]/.test(html)
-  );
-}
+export { containsCspBlockedEval, sanitizeBoardHtml } from '@ailora/protocol';
 
 export function extractCleanBoardHtml(rawText: string): string | null {
   let text = projectModelText(rawText).trim();

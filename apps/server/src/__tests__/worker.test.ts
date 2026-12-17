@@ -32,6 +32,7 @@ import {
   createBuiltinWorkerTools,
   createDefaultExternalAdapters,
   ensureCollectionDeliverablePublished,
+  isInternalDeliverablePath,
   spillLargeToolOutput,
 } from '../worker/index.js';
 
@@ -358,14 +359,14 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       })) as { ok: boolean };
       expect(smoke.ok).toBe(true);
 
-      // Finish writes RESULT.md
+      // Finish no longer writes legacy internal RESULT.md bookkeeping.
       const fin = (await exec(tools.finish!, {
         summary: 'All workspace files verified.',
         deliverable_paths: ['app.html'],
       })) as { ok: boolean; deliverables_count: number };
       expect(fin.ok).toBe(true);
       expect(state.finishAccepted).toBe(true);
-      expect(existsSync(join(h.dir, `tasks/${h.runId}/RESULT.md`))).toBe(true);
+      expect(existsSync(join(h.dir, `tasks/${h.runId}/RESULT.md`))).toBe(false);
     } finally {
       h.cleanup();
     }
@@ -1552,6 +1553,9 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         .prepare('SELECT title FROM library_items WHERE source_run_id = ? ORDER BY created_at ASC')
         .all(h.runId) as Array<{ title: string }>;
       expect(rows.map((r) => r.title).sort()).toEqual(['data.csv', 'deck.html', 'essay.md']);
+      expect(isInternalDeliverablePath('RESULT.md')).toBe(true);
+      expect(isInternalDeliverablePath('./result.md')).toBe(true);
+      expect(isInternalDeliverablePath('notes/result.md')).toBe(false);
     } finally {
       h.cleanup();
     }

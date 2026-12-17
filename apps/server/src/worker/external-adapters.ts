@@ -8,6 +8,7 @@ import {
   runWorkspaceChecks,
   type AcceptanceResultRecord,
 } from './acceptance.js';
+import { isInternalDeliverablePath } from './deliverable-filter.js';
 import type {
   WorkerAdapter,
   WorkerApprovalRequest,
@@ -86,7 +87,7 @@ function scanChangedArtifacts(
   const after = scanWorkspaceFiles(workspaceAbs);
   const changed: WorkerDeliverable[] = [];
   for (const [rel, file] of after) {
-    if (rel.toLowerCase() === 'result.md') continue;
+    if (isInternalDeliverablePath(rel)) continue;
     const prev = before.get(rel);
     if (prev && prev.hash === file.hash) continue;
     const mime = guessMimeType(rel);

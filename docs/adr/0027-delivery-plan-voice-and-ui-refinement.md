@@ -38,7 +38,7 @@ When there is no prose, the delivery bubble stands alone. Reopened attempts may 
 - Evidence remains linked to preserved step ids; removed plan steps leave the append-only `run_steps` ledger untouched.
 - An acceptance reopen keeps the current checklist and reopens its last done step (`reopenLastPlanStepForAcceptance`) so the retry continues from real progress.
 - Terminal failure finalizes `running`/`blocked` steps as `failed` and unstarted `pending` steps as `skipped` (no dangling “待开始” after a run settles).
-- Footprint renders the checklist as a connected todo rail with labels `待开始 / 正在做 / 已做好 / 等你点头 / 没做成 / 略过`, hides internal bookkeeping evidence (`RESULT.md`, `worker.start/complete/finish`), and shows approval-gated tool attempts as amber “等你点头” rather than red failures.
+- Footprint renders the checklist as a connected todo rail with labels `待开始 / 正在做 / 已做好 / 等你点头 / 没做成 / 略过`, hides internal bookkeeping evidence (legacy `RESULT.md`, `worker.start/complete/finish`), and shows approval-gated tool attempts as amber “等你点头” rather than red failures.
 
 ### 4. One shared working charter (revised by ADR-0028)
 

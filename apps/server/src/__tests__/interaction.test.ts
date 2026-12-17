@@ -5612,14 +5612,18 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       // ADR-0041 Phase 2: legacy free-text rewriters are deleted; main acceptance/presentation
       // consumes structured handoff context + safe decision keys and falls back deterministically.
       expect(containsInternalFailureLeak('ERR_BOOM in worker sandbox')).toBe(true);
+      // Ordinary product vocabulary is not a leak; only internal identifiers/codes/paths and
+      // explicitly named tool invocations trigger the last-resort guard.
       expect(
         containsInternalFailureLeak(
           '浏览器校验暂时不可用，我先把「书册」停在这里，没有把未验证的应用交出去。',
         ),
-      ).toBe(true);
-      expect(containsInternalFailureLeak('browser verification unavailable')).toBe(true);
-      expect(containsInternalFailureLeak('Browser unavailable')).toBe(true);
+      ).toBe(false);
+      expect(containsInternalFailureLeak('browser verification unavailable')).toBe(false);
+      expect(containsInternalFailureLeak('Browser unavailable')).toBe(false);
+      expect(containsInternalFailureLeak('I will write a short report for you.')).toBe(false);
       expect(containsInternalFailureLeak('先调用 shell 再 write 文件')).toBe(true);
+      expect(containsInternalFailureLeak('使用 browser 打开页面')).toBe(true);
       expect(containsInternalFailureLeak('调用 update_plan 更新步骤')).toBe(true);
       expect(containsInternalFailureLeak('结果保存在 library/report.md')).toBe(true);
       expect(containsInternalFailureLeak('读取 memory/notes.md 失败')).toBe(true);
