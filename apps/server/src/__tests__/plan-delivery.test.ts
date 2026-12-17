@@ -266,27 +266,137 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
     }
   });
 
-  it('projects old runs without plan via has_plan=false fallback while retaining raw execution records', () => {
+  it('projects old runs without plan via whitelisted human evidence fallback', () => {
     const h = createHarness();
     try {
       const runStore = new RunStore(h.db);
       const run = spawnBasicRun(runStore, { key: 'wave2:legacy', title: '旧任务' });
       withImmediateTx(h.db, () => {
-        h.db
-          .prepare(
-            `INSERT INTO run_steps (
-               id, run_id, step_index, name, capability, status, idempotency_key,
-               detail_md, started_at, finished_at
-             ) VALUES ('step_legacy_1', ?, 0, '旧执行步骤', 'worker.read', 'succeeded',
-               'wk_legacy_1', '旧记录', ?, ?)`,
-          )
-          .run(run.id, '2026-12-14T08:00:00.000Z', '2026-12-14T08:01:00.000Z');
+        const insert = h.db.prepare(
+          `INSERT INTO run_steps (
+             id, run_id, step_index, name, capability, status, idempotency_key,
+             detail_md, started_at, finished_at, output_ref
+           ) VALUES (?, ?, ?, ?, ?, 'succeeded', ?, '旧记录', ?, ?, ?)`,
+        );
+        const started = '2026-12-14T08:00:00.000Z';
+        const finished = '2026-12-14T08:01:00.000Z';
+        insert.run(
+          'step_legacy_1',
+          run.id,
+          0,
+          '旧执行步骤',
+          'worker.read',
+          'wk_legacy_1',
+          started,
+          finished,
+          '旧记录.md',
+        );
+        insert.run(
+          'step_start',
+          run.id,
+          1,
+          '开始任务',
+          'worker.start',
+          'wk_start',
+          started,
+          finished,
+          null,
+        );
+        insert.run(
+          'step_done',
+          run.id,
+          2,
+          '任务完成',
+          'worker.complete',
+          'wk_complete',
+          started,
+          finished,
+          null,
+        );
+        insert.run(
+          'step_result',
+          run.id,
+          3,
+          '写入 RESULT.md',
+          'worker.write',
+          'wk_result',
+          started,
+          finished,
+          'tasks/run_x/RESULT.md',
+        );
       });
       const projection = projectRunFootprint(h.db, run.id);
       expect(projection?.has_plan).toBe(false);
       expect(projection?.steps).toHaveLength(0);
       expect(projection?.legacy_steps).toHaveLength(1);
       expect(projection?.legacy_steps[0]?.name).toBe('旧执行步骤');
+      expect(JSON.stringify(projection)).not.toMatch(/worker\.start|worker\.complete|RESULT\.md/);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('filters internal evidence from plan steps server-side', () => {
+    const h = createHarness();
+    try {
+      const runStore = new RunStore(h.db);
+      const run = spawnBasicRun(runStore, { key: 'wave2:plan-whitelist', title: '计划过滤' });
+      applyWorkerPlanUpdate(h.db, {
+        runId: run.id,
+        workerId: run.id,
+        input: { steps: [{ title: '写正文' }] },
+      });
+      const planStep = h.db
+        .prepare('SELECT id FROM run_plan_steps WHERE run_id = ? LIMIT 1')
+        .get(run.id) as { id: string };
+      withImmediateTx(h.db, () => {
+        const insert = h.db.prepare(
+          `INSERT INTO run_steps (
+             id, run_id, step_index, name, capability, status, idempotency_key,
+             detail_md, started_at, finished_at, plan_step_id, output_ref
+           ) VALUES (?, ?, ?, ?, ?, 'succeeded', ?, '细节', ?, ?, ?, ?)`,
+        );
+        const started = '2026-12-14T08:00:00.000Z';
+        const finished = '2026-12-14T08:01:00.000Z';
+        insert.run(
+          'ev_human',
+          run.id,
+          0,
+          '写入《春.md》',
+          'worker.write',
+          'wk_human',
+          started,
+          finished,
+          planStep.id,
+          '春.md',
+        );
+        insert.run(
+          'ev_start',
+          run.id,
+          1,
+          '开始',
+          'worker.start',
+          'wk_ev_start',
+          started,
+          finished,
+          planStep.id,
+          null,
+        );
+        insert.run(
+          'ev_result',
+          run.id,
+          2,
+          'RESULT.md 归档',
+          'worker.write',
+          'wk_ev_result',
+          started,
+          finished,
+          planStep.id,
+          'RESULT.md',
+        );
+      });
+      const projection = projectRunFootprint(h.db, run.id);
+      expect(projection?.steps[0]?.evidence.map((e) => e.id)).toEqual(['ev_human']);
     } finally {
       h.cleanup();
     }

@@ -1004,6 +1004,45 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         ctx.db
           .prepare('UPDATE runs SET summary_md = ? WHERE id = ?')
           .run('旧任务已完成。', parentRun.run.id);
+        const insertStep = ctx.db.prepare(
+          `INSERT INTO run_steps (
+             id, run_id, step_index, name, capability, status, idempotency_key,
+             detail_md, started_at, finished_at, output_ref
+           ) VALUES (?, ?, ?, ?, ?, 'succeeded', ?, '可展示的记录', ?, ?, ?)`,
+        );
+        insertStep.run(
+          'step_api_human',
+          parentRun.run.id,
+          0,
+          '读取资料',
+          'worker.read',
+          'wk_api_human',
+          '2026-12-14T08:00:00.000Z',
+          '2026-12-14T08:01:00.000Z',
+          'notes.md',
+        );
+        insertStep.run(
+          'step_api_internal',
+          parentRun.run.id,
+          1,
+          '开始任务',
+          'worker.start',
+          'wk_api_internal',
+          '2026-12-14T08:00:00.000Z',
+          '2026-12-14T08:00:01.000Z',
+          null,
+        );
+        insertStep.run(
+          'step_api_result',
+          parentRun.run.id,
+          2,
+          '写入 RESULT.md',
+          'worker.write',
+          'wk_api_result',
+          '2026-12-14T08:02:00.000Z',
+          '2026-12-14T08:02:01.000Z',
+          'tasks/run_x/RESULT.md',
+        );
       });
 
       const runsListRes = await ctx.app.request('/api/runs', {
@@ -1023,9 +1062,15 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       });
       const detailJson = (await detailRes.json()) as {
         child_runs: Array<{ label: string; run: { id: string } }>;
+        steps: Array<Record<string, unknown>>;
       };
       expect(detailJson.child_runs).toHaveLength(1);
       expect(detailJson.child_runs[0]?.label).toBe('子智能体 01');
+      expect(detailJson.steps).toHaveLength(1);
+      expect(detailJson.steps[0]?.['id']).toBe('step_api_human');
+      expect(JSON.stringify(detailJson.steps)).not.toMatch(
+        /idempotency_key|meta_json|worker\.start|RESULT\.md/,
+      );
 
       const stopTurnRes = await ctx.app.request('/api/threads/thread_main/messages', {
         method: 'POST',

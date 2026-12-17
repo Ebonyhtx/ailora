@@ -161,6 +161,26 @@ function getRunRow(db: DatabaseSync, runId: string): RunProjectionRow | null {
   return row ?? null;
 }
 
+const INTERNAL_EVIDENCE_CAPABILITIES = new Set([
+  'worker.start',
+  'worker.complete',
+  'worker.finish',
+]);
+
+/**
+ * Server-side footprint whitelist: only user-readable evidence is exposed to the UI.
+ * Raw internal bookkeeping steps and RESULT.md bookkeeping references stay private.
+ */
+export function isProjectableRunStep(row: {
+  readonly name: string;
+  readonly capability: string;
+  readonly output_ref?: string | null | undefined;
+}): boolean {
+  const ref = `${row.name} ${row.output_ref ?? ''}`;
+  if (/\bRESULT\.md\b/i.test(ref)) return false;
+  return !INTERNAL_EVIDENCE_CAPABILITIES.has(row.capability);
+}
+
 function dedupeEvidenceRows(rows: readonly EvidenceRow[]): EvidenceRow[] {
   const chosen = new Map<string, EvidenceRow>();
   for (const row of rows) {
@@ -185,21 +205,23 @@ function listEvidence(db: DatabaseSync, runId: string, label: string | null): Pr
        FROM run_steps WHERE run_id = ? ORDER BY step_index ASC, started_at ASC`,
     )
     .all(runId) as unknown as EvidenceRow[];
-  return dedupeEvidenceRows(rows).map((row) => ({
-    id: row.id,
-    step_index: row.step_index,
-    name: row.name,
-    capability: row.capability,
-    tool_name: row.tool_name ?? row.capability,
-    status: row.status,
-    detail_md: row.detail_md,
-    started_at: row.started_at,
-    finished_at: row.finished_at,
-    worker_id: row.worker_id ?? null,
-    worker_label: label,
-    approval_state: row.approval_state,
-    output_ref: row.output_ref,
-  }));
+  return dedupeEvidenceRows(rows)
+    .filter(isProjectableRunStep)
+    .map((row) => ({
+      id: row.id,
+      step_index: row.step_index,
+      name: row.name,
+      capability: row.capability,
+      tool_name: row.tool_name ?? row.capability,
+      status: row.status,
+      detail_md: row.detail_md,
+      started_at: row.started_at,
+      finished_at: row.finished_at,
+      worker_id: row.worker_id ?? null,
+      worker_label: label,
+      approval_state: row.approval_state,
+      output_ref: row.output_ref,
+    }));
 }
 
 function projectPlan(
@@ -225,21 +247,23 @@ function projectPlan(
     const rows = evidenceStmt.all(runRow.id, step.id) as unknown as EvidenceRow[];
     byPlanStep.set(
       step.id,
-      dedupeEvidenceRows(rows).map((row) => ({
-        id: row.id,
-        step_index: row.step_index,
-        name: row.name,
-        capability: row.capability,
-        tool_name: row.tool_name ?? row.capability,
-        status: row.status,
-        detail_md: row.detail_md,
-        started_at: row.started_at,
-        finished_at: row.finished_at,
-        worker_id: row.worker_id,
-        worker_label: workerLabel,
-        approval_state: row.approval_state,
-        output_ref: row.output_ref,
-      })),
+      dedupeEvidenceRows(rows)
+        .filter(isProjectableRunStep)
+        .map((row) => ({
+          id: row.id,
+          step_index: row.step_index,
+          name: row.name,
+          capability: row.capability,
+          tool_name: row.tool_name ?? row.capability,
+          status: row.status,
+          detail_md: row.detail_md,
+          started_at: row.started_at,
+          finished_at: row.finished_at,
+          worker_id: row.worker_id,
+          worker_label: workerLabel,
+          approval_state: row.approval_state,
+          output_ref: row.output_ref,
+        })),
     );
   }
   const steps = rawSteps.map((step) => {

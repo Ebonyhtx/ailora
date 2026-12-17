@@ -88,16 +88,6 @@ function planStepFallback(status: PlanStepVisualStatus, isEn: boolean): string {
   }
 }
 
-function isInternalEvidence(ev: ProjectedEvidence): boolean {
-  const ref = `${ev.name} ${ev.output_ref ?? ''}`;
-  if (/\bRESULT\.md\b/i.test(ref)) return true;
-  return (
-    ev.capability === 'worker.start' ||
-    ev.capability === 'worker.complete' ||
-    ev.capability === 'worker.finish'
-  );
-}
-
 function cleanEvidenceDetail(detail: string): string {
   return detail.replace(/\/tasks\/run_[^/\s`)]+\//g, '');
 }
@@ -661,9 +651,7 @@ export function FootprintDetailDialog({
           ? 'Summary'
           : '摘要';
 
-  const selectedPlanEvidence = selectedPlanStep
-    ? selectedPlanStep.evidence.filter((ev) => !isInternalEvidence(ev))
-    : [];
+  const selectedPlanEvidence = selectedPlanStep ? selectedPlanStep.evidence : [];
   const rightMarkdown = selectedPlanStep
     ? (selectedPlanStep.summary ?? '').trim() || planStepFallback(selectedPlanStep.status, isEn)
     : selectedRawStep && selectedRawStep.capability !== 'worker.complete'
@@ -721,7 +709,7 @@ export function FootprintDetailDialog({
   const renderPlanEntryButton = (entry: SelectedEntry & { readonly kind: 'plan' }) => {
     const step = entry.step;
     const isSelected = selectedKey === entry.key;
-    const evidenceCount = step.evidence.filter((ev) => !isInternalEvidence(ev)).length;
+    const evidenceCount = step.evidence.length;
     return (
       <li key={entry.key} className="footprint-plan-item" data-status={step.status}>
         <button

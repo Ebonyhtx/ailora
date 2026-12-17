@@ -17,6 +17,7 @@ import {
 } from '../../db/index.js';
 import {
   parseRunRecoveryState,
+  isProjectableRunStep,
   projectRunFootprint,
   redoInterruptedRun,
   resumeInterruptedRun,
@@ -81,6 +82,18 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
       for (const raw of rows) {
         if (!raw || typeof raw !== 'object') continue;
         const row = raw as Record<string, unknown>;
+        if (
+          !isProjectableRunStep({
+            name: String(row['name'] ?? ''),
+            capability: String(row['capability'] ?? ''),
+            output_ref:
+              typeof row['output_ref'] === 'string' || row['output_ref'] === null
+                ? (row['output_ref'] as string | null)
+                : null,
+          })
+        ) {
+          continue;
+        }
         const key = `${String(row['step_index'] ?? '')}::${String(row['capability'] ?? '')}`;
         const prev = chosen.get(key);
         if (
@@ -96,11 +109,13 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
           String(a['started_at'] ?? '').localeCompare(String(b['started_at'] ?? '')),
       );
     };
-    const steps = dedupeRunSteps(
-      deps.db
-        .prepare('SELECT * FROM run_steps WHERE run_id = ? ORDER BY step_index ASC, started_at ASC')
-        .all(run.id),
-    );
+    // Whitelist projection: never expose raw run_steps columns (meta_json, idempotency keys,
+    // internal payloads) or internal bookkeeping steps through the read API.
+    const projectedStepSelect = `SELECT id, run_id, step_index, name, capability, status, error_code,
+       detail_md, plan_step_id, worker_id, tool_name, approval_state, output_ref,
+       started_at, finished_at
+       FROM run_steps WHERE run_id = ? ORDER BY step_index ASC, started_at ASC`;
+    const steps = dedupeRunSteps(deps.db.prepare(projectedStepSelect).all(run.id));
     const childRunRows = deps.db
       .prepare(
         `SELECT * FROM runs
@@ -108,9 +123,7 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
        ORDER BY created_at ASC`,
       )
       .all(run.id) as Array<{ id: string } & Record<string, unknown>>;
-    const childStepsStmt = deps.db.prepare(
-      'SELECT * FROM run_steps WHERE run_id = ? ORDER BY step_index ASC, started_at ASC',
-    );
+    const childStepsStmt = deps.db.prepare(projectedStepSelect);
     const childRuns = childRunRows.map((cr, idx) => ({
       label:
         (typeof cr['worker_label'] === 'string' && cr['worker_label']) ||

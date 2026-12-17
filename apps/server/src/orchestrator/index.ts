@@ -31,6 +31,7 @@ export * from './run-worker.js';
 export * from './signal-bus.js';
 export * from './pool.js';
 export {
+  isProjectableRunStep,
   projectRunFootprint,
   projectRunPlanSummary,
   type ProjectedEvidence,
