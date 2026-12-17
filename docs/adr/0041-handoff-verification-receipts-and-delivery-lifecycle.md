@@ -1,6 +1,6 @@
 # ADR-0041: Structured Handoffs, Graded Verification, Action Receipts, Streaming & Delivery Lifecycle
 
-- **Status**: Accepted (2026-12-16); **amended by ADR-0047 (2026-12-17)** — coordinator acceptance ownership removed; single worker pipeline; pipeline verifier runs are root runs
+- **Status**: Accepted (2026-12-16); **amended by ADR-0047 (2026-12-17)** — coordinator acceptance ownership removed; single worker pipeline; pipeline verifier runs are root runs; **amended by ADR-0051 (2026-12-17)** — verifier boundary narrowed, `human_checkpoint` route/`R-HUMAN-01` + mapping version `2026-12-17.v1`, human evidence kind
 - **Date**: 2026-12-16
 - **Domain**: Interaction / Orchestrator / Worker / Watch / LLM Gateway / Protocol / DB / Testing
 - **Amends**: ADR-0017 (runtime), ADR-0021 (one Agent Core), ADR-0027 (delivery), ADR-0028/0029 (runtime contract), ADR-0036 (model acceptance), ADR-0037/0038/0039 (presentation, permissions, hands-off delivery)
@@ -71,7 +71,8 @@ export type VerificationRoute =
   | 'none' // chat/Q&A/reminders/no deliverable and no external commitment
   | 'check_only' // simple deliverable: all acceptance requirements decidable by closed checks
   | 'check_plus_verifier' // complex deliverable: needs semantic verification
-  | 'external_commitment'; // external commitment/outbound: semantic verification required (approval separate)
+  | 'external_commitment' // external commitment/outbound: semantic verification required (approval separate)
+  | 'human_checkpoint'; // ADR-0051: deterministic floor then human delivery checkpoint, zero verifier
 
 export interface SubagentHandoff {
   handoff_id: string;
@@ -103,7 +104,7 @@ export interface SubagentHandoff {
   }>;
   acceptance_evidence: Array<{
     check_id: string;
-    kind: 'deterministic' | 'sandbox' | 'browser' | 'static' | 'verifier';
+    kind: 'deterministic' | 'sandbox' | 'browser' | 'static' | 'verifier' | 'human';
     status: 'passed' | 'failed' | 'unavailable' | 'not_applicable';
     summary_ref: string; // internal evidence reference, never user copy
     evidence_ref?: string;
@@ -212,16 +213,19 @@ interface RouteDecision {
     | 'R-SIMPLE-01'
     | 'R-COMPLEX-01'
     | 'R-COMPLEX-02'
-    | 'R-COMPLEX-FC-01';
+    | 'R-COMPLEX-FC-01'
+    | 'R-HUMAN-01';
   artifact_kind?: string;
   criterion_check_ids: string[];
-  reason_codes: string[]; // closed RouteReasonCode values
-  mapping_version: string; // = ROUTE_MAPPING_VERSION
+  reason_codes: string[]; // closed RouteReasonCode values (ADR-0051 adds human_judgment, artifact_kind_not_verifiable, declared_human_checkpoint)
+  mapping_version: string; // = ROUTE_MAPPING_VERSION ('2026-12-17.v1'; legacy '2026-12-16.v1' rows remain readable)
+  human_checkpoint_required: boolean; // default false in legacy rows; must be true with >=1 reason for human_checkpoint
+  human_checkpoint_reasons: string[]; // closed: declared_human_criteria | human_only_artifact_kind | declared_checkpoint
 }
 ```
 
 ```ts
-export const ROUTE_MAPPING_VERSION = '2026-12-16.v1';
+export const ROUTE_MAPPING_VERSION = '2026-12-17.v1';
 ```
 
 `RouteDecision` is derived, validated, and persisted by the server from the structured brief and
@@ -235,6 +239,7 @@ the closed mapping table. Neither `main` nor a worker can bypass it with free-te
 | `R-COMPLEX-01` | Deliverable exists with a free-text/semantic criterion, open-ended quality requirement, interactive semantics, or user-intent alignment (including natural-language criteria that are intentionally semantic, not malformed structured predicates) | `check_plus_verifier` | Industry report or creative copy requiring "professional, concise, on-brand"; interactive to-do web app (single HTML artifact); data analysis with conclusions/recommendations; single file requiring "content accurate / copy appropriate / flow usable" |
 | `R-COMPLEX-02` | Multiple artifacts, cross-artifact consistency, external fact checking, dynamic content, or a **known/declared** artifact kind outside the `check_only` whitelist | `check_plus_verifier` | Report + chart + summary with numbers that must agree; research requiring external fact verification and citations; multi-file app/code changes; known non-whitelisted kind such as `code_patch` |
 | `R-COMPLEX-FC-01` | Structured brief defect that prevents route proof: missing required field, **unknown/undeclared** artifact kind, incomplete artifact manifest, or a criterion declared as a structured check predicate whose `check_id` is missing/invalid/not in the closed catalog | `check_plus_verifier` (fail-closed) | Artifact kind undeclared in the ADR catalog; a declared structured criterion references an unknown/invalid `check_id`; missing required brief field or incomplete artifact manifest |
+| `R-HUMAN-01` (ADR-0051) | Structured human signal (`human_judgment_criteria`, required `human_checkpoints`, or a human-only artifact kind `image_*`/`pdf_document`/`audio_file`/`video_file`) with no remaining machine semantic/flags complexity, OR all artifacts human-only with no complex flags | `human_checkpoint` (deterministic floor → human delivery checkpoint; no verifier); complex routes with a human signal stay `check_plus_verifier` + `human_checkpoint_required=true` | Aesthetic/choice criteria declared in `human_judgment_criteria`; a declared required `human_checkpoints` gate; an image/PDF/audio/video deliverable even with no structured criteria |
 
 Rule evaluation order is fixed so `matched_rule_id` is unique and deterministic (first match wins):
 1. `R-EXT-01` when structured `external_commitment=true`;
@@ -243,12 +248,16 @@ Rule evaluation order is fixed so `matched_rule_id` is unique and deterministic 
 4. `R-COMPLEX-FC-01` if any required structured field is missing, the artifact kind is
    unknown/undeclared, the manifest is incomplete, or a declared structured check criterion has a
    missing/invalid/unknown `check_id` (structured brief defect);
-5. `R-COMPLEX-02` if there are multiple artifacts, cross-artifact consistency requirements,
+5. `R-HUMAN-01` (ADR-0051) when a structured human signal exists and no machine semantic/flags
+   complexity remains (declared human criteria/checkpoint with no complex flags and empty
+   semantic criteria, or all artifacts human-only with no complex flags);
+6. `R-COMPLEX-02` if there are multiple artifacts, cross-artifact consistency requirements,
    external fact checking, dynamic content, or a known/declared artifact kind outside the
-   `check_only` whitelist;
-6. `R-COMPLEX-01` otherwise (single artifact with free-text/semantic/aesthetic/accuracy/
-   interaction/user-intent criteria; natural-language semantic criteria belong here, not in
-   `R-COMPLEX-FC-01`).
+   `check_only` whitelist (any human signal is added as `human_checkpoint_required=true`);
+7. `R-COMPLEX-01` otherwise (single artifact with free-text/semantic/accuracy/interaction/
+   user-intent criteria; natural-language semantic criteria belong here, not in
+   `R-COMPLEX-FC-01`; a declared human signal with semantic criteria stays here with
+   `human_checkpoint_required=true`).
 
 Server validation rules (hard, not prompt conventions):
 
@@ -305,7 +314,7 @@ tests; "bounded/appropriate/as needed" is not acceptable.
 | `MAIN_ACCEPTANCE_MAX_OUTPUT_TOKENS` | `600` | Output-token cap for the combined acceptance/presentation turn on complex/external paths |
 | `WORKER_HEARTBEAT_INTERVAL_MS` | `30_000` | Worker heartbeat write interval |
 | `WORKER_STALL_TIMEOUT_MS` | `120_000` | Stall detection threshold before the dispatcher may close a stuck child and continue with its persisted state |
-| `ROUTE_MAPPING_VERSION` | `'2026-12-16.v1'` | Initial route mapping version stored in `RouteDecision.mapping_version`; bumped only by an ADR mapping expansion |
+| `ROUTE_MAPPING_VERSION` | `'2026-12-17.v1'` | Current route mapping version (ADR-0051 adds `R-HUMAN-01`/`human_checkpoint`/human flags; legacy `'2026-12-16.v1'` rows stay readable); bumped only by an ADR mapping expansion |
 | Restart recovery scan | immediate on startup | On startup immediately scan unfinished runs; mark unfinished runs `interrupted`, retain persisted artifacts/handoff, let `main` resume with completed state or redo (never restore old behavior paths) |
 | Legacy data compatibility window | release N → N+1 | Release N: read-only adapter for old data shapes; N+1: delete all old adapters, old field reads, old compat tests after backfill/archive; any extension requires a new ADR |
 
@@ -622,3 +631,34 @@ verification sections).
   N+1 under a release gate.
 - Route mapping is a frozen server-side table with a fail-closed default; initial over-classification
   is bounded and governed by 7-day metrics plus an ADR-only expansion process.
+
+
+### 11. Revision 2026-12-17 — verifier boundary & human checkpoint route (ADR-0051)
+
+- **Verifier boundary**: the verifier judges only objective content correctness,
+  requirement/acceptance consistency, factual/numeric self-consistency, and delivery
+  completeness. It never grades aesthetics, style preferences, visual taste, price/value, or
+  willingness to spend; `human_judgment_criteria` is withheld from its prompt and verification
+  packet, and duplicated human criteria are filtered out before dispatch.
+- **Human checkpoint route**: `VerificationRoute` adds `'human_checkpoint'`, rule `R-HUMAN-01`
+  with `human_checkpoint_required`/`human_checkpoint_reasons` on `RouteDecision`; structured
+  brief fields `human_judgment_criteria` (≤24 × ≤500 chars) and `human_checkpoints` (≤8
+  declarations with `id` matching a worker `checkpoint_key`) are passed through
+  `buildVerificationBrief`/`delegate_worker`. Precedence becomes `R-EXT-01` → `R-NONE-01` →
+  `R-SIMPLE-01` → `R-COMPLEX-FC-01` → `R-HUMAN-01` → `R-COMPLEX-02` → `R-COMPLEX-01`.
+  Human signals are derived only from structured fields/kinds (never keywords); free-text
+  criteria alone still route to `R-COMPLEX-01`. `R-HUMAN-01` runs zero verifier; complex/
+  external routes with a human signal still run the verifier for objective criteria, then the
+  human delivery checkpoint gates delivery.
+- **Human delivery checkpoint**: after the deterministic floor (and any verifier pass) the
+  pipeline suspends through the ADR-0050 checkpoint runtime (`kind:'delivery'` or declared
+  checkpoint kind) with manifest/media evidence; approved → deliver with
+  `{check_id:'human.checkpoint', kind:'human', status:'passed', evidence_ref:<checkpoint_id>}`
+  in `acceptance_evidence` and `checkpoint_refs`; changes_requested → worker repair/regeneration
+  then fresh checkpoint (does not consume automatic repair caps; bounded by run limits);
+  rejected → cancel. A failed deterministic check can never reach the verifier or human gate.
+- **AcceptanceEvidence**: `kind` adds `'human'`, restricted to `check_id:'human.checkpoint'`.
+- **Mapping compatibility**: `RouteDecisionSchema` accepts both `'2026-12-16.v1'` (legacy rows)
+  and `'2026-12-17.v1'` (new derivations); omitted human fields default to `false` / `[]`.
+  `stricterVerificationRoute` ranks `none < check_only < check_plus_verifier < human_checkpoint
+  < external_commitment` so reconciliation never downgrades a human route.

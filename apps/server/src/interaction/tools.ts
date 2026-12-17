@@ -892,7 +892,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     delegate_worker: tool({
       description:
-        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Always use `agent_role: "worker"` (coordinator was retired by ADR-0047). Never dispatch a standalone `verifier`: the acceptance pipeline spawns bounded read-only verifiers automatically against a task manifest. The brief must stand alone because the Task does not inherit this conversation. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
+        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Always use `agent_role: "worker"` (coordinator was retired by ADR-0047). Never dispatch a standalone `verifier`: the acceptance pipeline spawns bounded read-only verifiers automatically against a task manifest. The brief must stand alone because the Task does not inherit this conversation. Put objective machine/semantic checks in `acceptance_criteria`; put subjective aesthetics/taste/direction/price-willingness criteria in `human_judgment_criteria` (never judged by the verifier) and declare required human reviews in `human_checkpoints` (`id` matches a worker checkpoint_key). Media/PDF/image deliverables use exact kinds (`image_png`, `pdf_document`, `audio_file`, `video_file`, etc.) and route through deterministic floor checks then a human delivery checkpoint. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
       inputSchema: DelegateWorkerInputSchema,
       execute: async (input) => {
         const nowIso = new Date().toISOString();
@@ -915,6 +915,22 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           ...d,
           description: cleanDelegateText(softenUnsupportedLengthBounds(d.description, userText)),
         }));
+        const normalizedHumanCriteria = (input.human_judgment_criteria ?? [])
+          .map((criterion) => cleanDelegateText(criterion))
+          .filter((criterion) => criterion.length > 0)
+          .slice(0, 24);
+        const normalizedHumanCheckpoints = (input.human_checkpoints ?? [])
+          .map((cp) => ({
+            id: cp.id.trim(),
+            kind: cp.kind,
+            title: cleanDelegateText(cp.title) || cp.title.trim(),
+            ...(cp.prompt !== undefined
+              ? { prompt: cleanDelegateText(cp.prompt) || cp.prompt.trim() }
+              : {}),
+            ...(cp.required !== undefined ? { required: cp.required } : {}),
+          }))
+          .filter((cp) => cp.id.length > 0 && cp.title.length > 0)
+          .slice(0, 8);
         const workerProfile = input.worker_profile ?? 'builtin';
         const requestedRole = String((input as { agent_role?: unknown }).agent_role ?? 'worker');
         if (requestedRole === 'coordinator') {
@@ -1087,6 +1103,12 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               ? { externalCommitment: input.external_commitment }
               : {}),
             ...(routeFlags !== undefined ? { flags: routeFlags } : {}),
+            ...(normalizedHumanCriteria.length > 0
+              ? { humanJudgmentCriteria: normalizedHumanCriteria }
+              : {}),
+            ...(normalizedHumanCheckpoints.length > 0
+              ? { humanCheckpoints: normalizedHumanCheckpoints }
+              : {}),
           });
 
           const spawned = ctx.runStore.spawnRun(

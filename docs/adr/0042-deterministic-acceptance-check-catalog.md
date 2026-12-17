@@ -1,6 +1,6 @@
 # ADR-0042: Closed Deterministic Acceptance Check Catalog & Check-Only Delivery Gate
 
-- **Status**: Accepted (2026-12-16)
+- **Status**: Accepted (2026-12-16); **amended by ADR-0051 (2026-12-17)** — catalog v2 adds `image`/`pdf`/`media` families and 12 binary checks (`CHECK_CATALOG_VERSION = '2026-12-17.v1'`)
 - **Date**: 2026-12-16
 - **Domain**: Watch / Orchestrator / Worker / Interaction / Protocol / Testing
 - **Amends**: ADR-0024 (acceptance gate), ADR-0028 (runtime eval), ADR-0037 (resilient app delivery), ADR-0041 (graded verification & route mapping)
@@ -57,7 +57,7 @@ behavior.
 
 ### 2. Closed artifact families and deterministic check catalog
 
-`CHECK_CATALOG_VERSION = '2026-12-16.v1'`.
+`CHECK_CATALOG_VERSION = '2026-12-17.v1'` (v1 was `2026-12-16.v1`; see §7 for the v2 families).
 
 Artifact families and their closed check lists (facts only, no runtime selection). The family
 identifiers are exactly `web_app`, `document`, and `data_result`:
@@ -79,7 +79,7 @@ export const CHECK_ONLY_ARTIFACT_KINDS = [
   'csv_data',
 ] as const;
 
-export const CHECK_CATALOG_VERSION = '2026-12-16.v1';
+export const CHECK_CATALOG_VERSION = '2026-12-17.v1';
 ```
 
 Closed `check_id` catalog (unknown IDs are rejected by protocol/version validation, never
@@ -230,3 +230,43 @@ semantic/free-text requirements are intentional semantic criteria and map to `R-
 - Legacy mixed judging (LLM semantic evaluation inside `watch/` acceptance and regex claim
   guessing) is removed in Phase 2/3 rather than extended; legacy data-shape compatibility remains
   read-only for release N and is deleted at N+1 (ADR-0041 §11).
+
+
+### 7. Revision 2026-12-17 — catalog v2: `image`, `pdf`, and `media` families (ADR-0051)
+
+`CHECK_CATALOG_VERSION = '2026-12-17.v1'` adds three closed families and seven known artifact
+kinds without changing the `CHECK_ONLY_ARTIFACT_KINDS` whitelist (still the original five
+kinds; media/PDF/image are never `check_only` and route to a human delivery checkpoint after
+the deterministic floor). All new checks are pure Node built-in byte inspections on the raw
+buffer (never UTF-8 text), read-only, dependency-free, and bounded.
+
+| Family | Kinds | Check IDs | Fact / why machine-decidable / failure class | Simple + complex examples |
+| :--- | :--- | :--- | :--- | :--- |
+| `image` | `image_png`, `image_jpeg`, `image_webp`, `image_gif` | `image.file_exists_readable`, `image.size_within_limit`, `image.signature_valid`, `image.dimensions_parseable` | Readable/exists (`missing_artifact`); size within default 25 MiB with optional `min_bytes`/`max_bytes` (integer 0..1 GiB, min≤max) decided from byte count (`deliverable_defect`); magic bytes match PNG/JPEG/WebP/GIF and declared kind (`deliverable_defect`); PNG IHDR / JPEG bounded SOF scan / GIF header / WebP VP8·VP8L·VP8X width×height parsed from bytes with optional `min_width`/`max_width`/`min_height`/`max_height` (positive int ≤100000, min≤max) (`deliverable_defect`; truncated scan → `unavailable`); summary `dimensions:WxH`. | Simple: one generated 1024×1024 PNG passes all four checks → human delivery checkpoint. Complex: a JPEG declared as `image_png` fails `image.signature_valid`; a 24-bit poster exceeding `max_bytes` or below `min_width` fails bounds and repairs before any human. |
+| `pdf` | `pdf_document` | `pdf.file_exists_readable`, `pdf.size_within_limit`, `pdf.header_valid`, `pdf.basic_structure` | Readable/exists; size within default 25 MiB (same closed size params); header starts with `%PDF-1.x`/`%PDF-2.x`; basic structure checks tail `%%EOF`, numeric `startxref` offset within the file pointing at `xref` or `/Type /XRef`, ≥1 `obj` and `endobj` count ≥ obj count. Encrypted (`/Encrypt`), compressed object streams (`/Type /ObjStm`), and files above the 16 MiB scan cap report `unavailable` (never guessed passed); invalid/missing markers → `deliverable_defect`. Summary `pdf_structure_ok:objs=N,xref=table|stream`. | Simple: an uncompressed generated PDF passes header/structure/size. Complex: a truncated PDF missing `%%EOF` fails; an encrypted or object-stream-compressed PDF is `unavailable` (explicit needs-user handling, not silent pass); a binary PDF with non-UTF-8 bytes is parsed via raw buffer. |
+| `media` | `audio_file`, `video_file` | `media.file_exists_readable`, `media.size_within_limit`, `media.magic_matches`, `media.container_duration_parseable` | Readable/exists; size within default audio 50 MiB / video 200 MiB (same closed size params); magic matches declared kind/MIME among WAV (`RIFF`/`WAVE`), MP3 (`ID3`/frame sync), AAC ADTS, Ogg, FLAC, MP4/M4A `ftyp`, QuickTime `qt`, WebM EBML (`deliverable_defect`); duration parsed only for reliable WAV/MP4(MOV)/WebM containers with optional `min_duration_ms`/`max_duration_ms` (int 0..30 days, min≤max): malformed reliable container → `deliverable_defect`, missing moov/unknown duration/truncated scan → `unavailable`; unreliable formats (MP3/Ogg/FLAC/AAC) → `not_applicable` without bounds, `unavailable` (`duration_bounds_unverifiable`) when bounds requested. Summary `magic:<fmt>`, `duration_ms:N`. | Simple: a 1 s WAV passes magic/duration checks. Complex: an MP4 declared with `video/webm` MIME fails `media.magic_matches`; an MP3 has duration `not_applicable` (but bounds request yields `unavailable`); a 2.5 s MP4/WebM is parsed from `mvhd`/EBML Info. |
+
+Closed parameter contract (validated in `validateCheckCriterionParams`): all new checks reject
+unknown param keys; no-param checks (`image.file_exists_readable`, `image.signature_valid`,
+`pdf.file_exists_readable`, `pdf.header_valid`, `pdf.basic_structure`,
+`media.file_exists_readable`, `media.magic_matches`) reject non-empty params; invalid params
+make criteria invalid → route `R-COMPLEX-FC-01` / catalog `invalid_check_criteria`.
+
+Reading and bypass red lines: binary targets use `resolveSafeDataPath` + raw buffer (inline
+harnesses may pass base64), with a 16 MiB full-scan cap and bounded head/tail for larger
+files; binary bytes are never decoded as UTF-8 (`read` returns PDF metadata like media;
+`read_library` already returns non-text metadata). Explicit criteria for a kind with no allowed
+check IDs (e.g. `code_patch`, unknown kinds) are invalid rather than accepted — the family
+empty-set bypass is removed (`!allowed.has(check_id)` is checked unconditionally). Default
+criteria derive all parameter-free family checks when none are supplied (`json`/`csv` keep
+`data.parse_ok` only). Dimensions/duration metadata live only in evidence `summary_ref` (and
+checkpoint evidence fields); library/handoff artifact top-level schemas are unchanged. Both
+observer and pipeline share `inferArtifactKindFromMetadata`; missing-manifest evidence selects
+the first existence check of the expected family.
+
+Regression coverage: protocol tests for constants/check ids/params/route precedence;
+`watch.test.ts` for pass/fail/unavailable/not_applicable on each family, raw binary PDF/image,
+corrupt magic/dimensions/size/structure, duration bounds, missing files, malformed params,
+family empty-set bypass, default derivation, and observer route persistence; runtime tests for
+media floor → human checkpoint approval; corrupt-media repair/degrade never reaching verifier
+or human.

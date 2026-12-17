@@ -5,7 +5,7 @@ import {
   WORKER_STALL_TIMEOUT_MS,
   allowedCheckIdsForArtifactKind,
   deriveRouteDecision,
-  isCheckOnlyArtifactKind,
+  inferArtifactKindFromMetadata,
   type AcceptanceEvidence,
   type BrowserToolBridge,
 } from '@ailora/protocol';
@@ -99,27 +99,14 @@ function inferCanonicalKind(input: {
   readonly artifactKind?: string | undefined;
   readonly mimeType?: string | undefined;
   readonly title?: string | undefined;
+  readonly path?: string | undefined;
 }): string {
-  if (input.declaredKind && isCheckOnlyArtifactKind(input.declaredKind)) return input.declaredKind;
-  if (input.declaredKind && input.declaredKind.trim()) return input.declaredKind.trim();
-  const mime = (input.mimeType ?? '').toLowerCase();
-  const title = input.title ?? '';
-  const artifactKind = (input.artifactKind ?? '').toLowerCase();
-  if (mime.includes('html') || /\.x?html?$/i.test(title) || artifactKind === 'html_preview') {
-    return 'static_html';
-  }
-  if (
-    mime.includes('markdown') ||
-    /\.(?:md|markdown)$/i.test(title) ||
-    artifactKind === 'markdown'
-  ) {
-    return 'markdown_document';
-  }
-  if (mime.includes('json') || /\.json$/i.test(title)) return 'json_data';
-  if (mime.includes('csv') || /\.csv$/i.test(title)) return 'csv_data';
-  if (mime.startsWith('text/') || /\.txt$/i.test(title)) return 'plain_text_document';
-  if (artifactKind === 'code_diff' || /\.(?:patch|diff)$/i.test(title)) return 'code_patch';
-  return 'unknown';
+  return inferArtifactKindFromMetadata({
+    artifactKind: input.declaredKind ?? input.artifactKind,
+    mimeType: input.mimeType,
+    title: input.title,
+    path: input.path,
+  });
 }
 
 /**
@@ -354,6 +341,8 @@ export class WatchObserver {
         interactive_semantics?: boolean;
         user_intent_alignment?: boolean;
       };
+      human_judgment_criteria?: string[];
+      human_checkpoints?: import('@ailora/protocol').HumanCheckpointDeclaration[];
     } = {};
     try {
       const parsed = JSON.parse(run.verification_brief_json ?? '{}') as unknown;
@@ -394,14 +383,18 @@ export class WatchObserver {
         storage_path: string;
       }>;
       targets = rows.map((row) => {
+        const inferredKind = inferCanonicalKind({
+          artifactKind: row.artifact_kind,
+          mimeType: row.mime_type,
+          title: row.title,
+          path: row.storage_path,
+        });
         const kind =
           route === 'check_only' && expectedKind
             ? expectedKind
-            : inferCanonicalKind({
-                artifactKind: row.artifact_kind,
-                mimeType: row.mime_type,
-                title: row.title,
-              });
+            : inferredKind === 'unknown' && expectedKind
+              ? expectedKind
+              : inferredKind;
         return {
           artifactId: row.id,
           title: row.title,
@@ -538,6 +531,12 @@ export class WatchObserver {
             ? { external_commitment: brief.external_commitment }
             : {}),
           ...(brief.flags ? { flags: brief.flags } : {}),
+          ...(Array.isArray(brief.human_judgment_criteria)
+            ? { human_judgment_criteria: brief.human_judgment_criteria }
+            : {}),
+          ...(Array.isArray(brief.human_checkpoints)
+            ? { human_checkpoints: brief.human_checkpoints }
+            : {}),
         });
         routeCriterionIds = [...derived.criterion_check_ids];
       } catch {
@@ -558,7 +557,6 @@ export class WatchObserver {
             if (!routeCriterionIds.includes(checkId)) return false;
             if (
               allowedCriteriaForKind &&
-              allowedCriteriaForKind.length > 0 &&
               !(allowedCriteriaForKind as readonly string[]).includes(checkId)
             ) {
               return false;

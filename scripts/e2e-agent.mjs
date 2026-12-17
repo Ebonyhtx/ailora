@@ -4346,11 +4346,11 @@ async function main() {
         dbPathLocal,
         `SELECT id, verification_route, route_rule_id, route_mapping_version
          FROM runs
-         WHERE verification_route NOT IN ('none', 'check_only', 'check_plus_verifier', 'external_commitment')
+         WHERE verification_route NOT IN ('none', 'check_only', 'check_plus_verifier', 'external_commitment', 'human_checkpoint')
             OR (route_rule_id IS NOT NULL AND route_rule_id NOT IN (
-              'R-NONE-01','R-EXT-01','R-SIMPLE-01','R-COMPLEX-01','R-COMPLEX-02','R-COMPLEX-FC-01'
+              'R-NONE-01','R-EXT-01','R-SIMPLE-01','R-COMPLEX-01','R-COMPLEX-02','R-COMPLEX-FC-01','R-HUMAN-01'
             ))
-            OR (route_mapping_version IS NOT NULL AND route_mapping_version <> '2026-12-16.v1')
+            OR (route_mapping_version IS NOT NULL AND route_mapping_version NOT IN ('2026-12-16.v1','2026-12-17.v1'))
             OR (verification_route = 'check_only' AND (
               route_rule_id <> 'R-SIMPLE-01'
               OR json_valid(route_criterion_check_ids_json) = 0

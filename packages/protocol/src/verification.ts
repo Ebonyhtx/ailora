@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CheckpointKindSchema } from './checkpoints.js';
 
 /**
  * ADR-0041/ADR-0042 frozen verification constants, route mapping and structured handoff
@@ -18,14 +19,24 @@ export const MAIN_ACCEPTANCE_TIMEOUT_MS = 60_000;
 export const MAIN_ACCEPTANCE_MAX_OUTPUT_TOKENS = 600;
 export const WORKER_HEARTBEAT_INTERVAL_MS = 30_000;
 export const WORKER_STALL_TIMEOUT_MS = 120_000;
-export const ROUTE_MAPPING_VERSION = '2026-12-16.v1' as const;
-export const CHECK_CATALOG_VERSION = '2026-12-16.v1' as const;
+export const PREVIOUS_ROUTE_MAPPING_VERSION = '2026-12-16.v1' as const;
+export const ROUTE_MAPPING_VERSION = '2026-12-17.v1' as const;
+export const ROUTE_MAPPING_VERSIONS = ['2026-12-16.v1', '2026-12-17.v1'] as const;
+export const CHECK_CATALOG_VERSION = '2026-12-17.v1' as const;
+export const DEFAULT_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
+export const DEFAULT_PDF_MAX_BYTES = 25 * 1024 * 1024;
+export const DEFAULT_AUDIO_MAX_BYTES = 50 * 1024 * 1024;
+export const DEFAULT_VIDEO_MAX_BYTES = 200 * 1024 * 1024;
+export const MAX_BINARY_SIZE_LIMIT_BYTES = 1024 * 1024 * 1024;
+export const MAX_IMAGE_DIMENSION = 100_000;
+export const MAX_MEDIA_DURATION_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const VERIFICATION_ROUTES = [
   'none',
   'check_only',
   'check_plus_verifier',
   'external_commitment',
+  'human_checkpoint',
 ] as const;
 
 export const VerificationRouteSchema = z.enum(VERIFICATION_ROUTES);
@@ -38,6 +49,7 @@ export const ROUTE_RULE_IDS = [
   'R-COMPLEX-01',
   'R-COMPLEX-02',
   'R-COMPLEX-FC-01',
+  'R-HUMAN-01',
 ] as const;
 export const RouteRuleIdSchema = z.enum(ROUTE_RULE_IDS);
 export type RouteRuleId = z.infer<typeof RouteRuleIdSchema>;
@@ -58,6 +70,9 @@ export const ROUTE_REASON_CODES = [
   'unknown_artifact_kind',
   'incomplete_manifest',
   'unmapped_criterion',
+  'human_judgment',
+  'artifact_kind_not_verifiable',
+  'declared_human_checkpoint',
 ] as const;
 export const RouteReasonCodeSchema = z.enum(ROUTE_REASON_CODES);
 export type RouteReasonCode = z.infer<typeof RouteReasonCodeSchema>;
@@ -71,15 +86,43 @@ export const CHECK_ONLY_ARTIFACT_KINDS = [
 ] as const;
 export type CheckOnlyArtifactKind = (typeof CHECK_ONLY_ARTIFACT_KINDS)[number];
 
+/** Human-only artifact kinds are always routed through a human checkpoint after the
+ * deterministic floor (ADR-0051); they never qualify for check_only or pure verifier routes. */
+export const HUMAN_ONLY_ARTIFACT_KINDS = [
+  'image_png',
+  'image_jpeg',
+  'image_webp',
+  'image_gif',
+  'pdf_document',
+  'audio_file',
+  'video_file',
+] as const;
+export type HumanOnlyArtifactKind = (typeof HUMAN_ONLY_ARTIFACT_KINDS)[number];
+
 /** Known artifact kinds outside the check-only whitelist route to R-COMPLEX-02, not FC. */
-export const KNOWN_EXTRA_ARTIFACT_KINDS = ['code_patch'] as const;
+export const KNOWN_EXTRA_ARTIFACT_KINDS = ['code_patch', ...HUMAN_ONLY_ARTIFACT_KINDS] as const;
 export const KNOWN_ARTIFACT_KINDS = [
   ...CHECK_ONLY_ARTIFACT_KINDS,
   ...KNOWN_EXTRA_ARTIFACT_KINDS,
 ] as const;
 
-export const ARTIFACT_FAMILIES = ['web_app', 'document', 'data_result'] as const;
+export const ARTIFACT_FAMILIES = [
+  'web_app',
+  'document',
+  'data_result',
+  'image',
+  'pdf',
+  'media',
+] as const;
 export type ArtifactFamily = (typeof ARTIFACT_FAMILIES)[number];
+
+export const HUMAN_CHECKPOINT_REASONS = [
+  'declared_human_criteria',
+  'human_only_artifact_kind',
+  'declared_checkpoint',
+] as const;
+export const HumanCheckpointReasonSchema = z.enum(HUMAN_CHECKPOINT_REASONS);
+export type HumanCheckpointReason = z.infer<typeof HumanCheckpointReasonSchema>;
 
 export const CHECK_IDS_BY_FAMILY = {
   web_app: [
@@ -101,23 +144,51 @@ export const CHECK_IDS_BY_FAMILY = {
     'data.required_fields_types',
     'data.value_ranges_constraints',
   ],
+  image: [
+    'image.file_exists_readable',
+    'image.size_within_limit',
+    'image.signature_valid',
+    'image.dimensions_parseable',
+  ],
+  pdf: [
+    'pdf.file_exists_readable',
+    'pdf.size_within_limit',
+    'pdf.header_valid',
+    'pdf.basic_structure',
+  ],
+  media: [
+    'media.file_exists_readable',
+    'media.size_within_limit',
+    'media.magic_matches',
+    'media.container_duration_parseable',
+  ],
 } as const;
 
 export const DETERMINISTIC_CHECK_IDS = [
   ...CHECK_IDS_BY_FAMILY.web_app,
   ...CHECK_IDS_BY_FAMILY.document,
   ...CHECK_IDS_BY_FAMILY.data_result,
+  ...CHECK_IDS_BY_FAMILY.image,
+  ...CHECK_IDS_BY_FAMILY.pdf,
+  ...CHECK_IDS_BY_FAMILY.media,
 ] as const;
 export type DeterministicCheckId = (typeof DETERMINISTIC_CHECK_IDS)[number];
 
-export const ARTIFACT_KIND_FAMILY: Readonly<Record<CheckOnlyArtifactKind, ArtifactFamily>> =
-  Object.freeze({
-    static_html: 'web_app',
-    markdown_document: 'document',
-    plain_text_document: 'document',
-    json_data: 'data_result',
-    csv_data: 'data_result',
-  });
+export const ARTIFACT_KIND_FAMILY: Readonly<Record<string, ArtifactFamily | null>> = Object.freeze({
+  static_html: 'web_app',
+  markdown_document: 'document',
+  plain_text_document: 'document',
+  json_data: 'data_result',
+  csv_data: 'data_result',
+  code_patch: null,
+  image_png: 'image',
+  image_jpeg: 'image',
+  image_webp: 'image',
+  image_gif: 'image',
+  pdf_document: 'pdf',
+  audio_file: 'media',
+  video_file: 'media',
+});
 
 export const WARN_BROWSER_SMOKE_UNAVAILABLE = 'WARN_BROWSER_SMOKE_UNAVAILABLE' as const;
 
@@ -133,14 +204,90 @@ export function isKnownArtifactKind(value: string): boolean {
   return (KNOWN_ARTIFACT_KINDS as readonly string[]).includes(value);
 }
 
+export function isHumanOnlyArtifactKind(value: string): value is HumanOnlyArtifactKind {
+  return (HUMAN_ONLY_ARTIFACT_KINDS as readonly string[]).includes(value);
+}
+
 export function artifactFamilyForKind(kind: string): ArtifactFamily | null {
-  return isCheckOnlyArtifactKind(kind) ? ARTIFACT_KIND_FAMILY[kind] : null;
+  return ARTIFACT_KIND_FAMILY[kind] ?? null;
 }
 
 export function allowedCheckIdsForArtifactKind(kind: string): readonly DeterministicCheckId[] {
   const family = artifactFamilyForKind(kind);
   if (!family) return [];
   return CHECK_IDS_BY_FAMILY[family];
+}
+
+/** Shared MIME/extension -> canonical artifact-kind inference used by observer and pipeline. */
+export function inferArtifactKindFromMetadata(input: {
+  readonly artifactKind?: string | undefined;
+  readonly mimeType?: string | undefined;
+  readonly title?: string | undefined;
+  readonly path?: string | undefined;
+}): string {
+  const declared = input.artifactKind?.trim();
+  if (declared && isKnownArtifactKind(declared)) return declared;
+  const mime = (input.mimeType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  const title = input.title ?? '';
+  const path = input.path ?? '';
+  const lowerArtifactKind = (input.artifactKind ?? '').toLowerCase();
+  if (
+    mime.includes('html') ||
+    /\.x?html?$/i.test(title) ||
+    /\.x?html?$/i.test(path) ||
+    lowerArtifactKind === 'html_preview'
+  ) {
+    return 'static_html';
+  }
+  if (
+    mime.includes('markdown') ||
+    /\.(?:md|markdown)$/i.test(title) ||
+    /\.(?:md|markdown)$/i.test(path) ||
+    lowerArtifactKind === 'markdown'
+  ) {
+    return 'markdown_document';
+  }
+  if (mime.includes('json') || /\.json$/i.test(title) || /\.json$/i.test(path)) return 'json_data';
+  if (mime.includes('csv') || /\.csv$/i.test(title) || /\.csv$/i.test(path)) return 'csv_data';
+  if (mime === 'image/png' || /\.png$/i.test(title) || /\.png$/i.test(path)) return 'image_png';
+  if (
+    mime === 'image/jpeg' ||
+    mime === 'image/jpg' ||
+    /\.(?:jpe?g)$/i.test(title) ||
+    /\.(?:jpe?g)$/i.test(path)
+  ) {
+    return 'image_jpeg';
+  }
+  if (mime === 'image/webp' || /\.webp$/i.test(title) || /\.webp$/i.test(path)) return 'image_webp';
+  if (mime === 'image/gif' || /\.gif$/i.test(title) || /\.gif$/i.test(path)) return 'image_gif';
+  if (mime === 'application/pdf' || /\.pdf$/i.test(title) || /\.pdf$/i.test(path)) {
+    return 'pdf_document';
+  }
+  if (
+    mime.startsWith('audio/') ||
+    /\.(?:mp3|wav|ogg|flac|m4a|aac)$/i.test(title) ||
+    /\.(?:mp3|wav|ogg|flac|m4a|aac)$/i.test(path)
+  ) {
+    return 'audio_file';
+  }
+  if (
+    mime.startsWith('video/') ||
+    /\.(?:mp4|webm|mov|ogv)$/i.test(title) ||
+    /\.(?:mp4|webm|mov|ogv)$/i.test(path)
+  ) {
+    return 'video_file';
+  }
+  if (mime.startsWith('text/') || /\.txt$/i.test(title) || /\.txt$/i.test(path)) {
+    return 'plain_text_document';
+  }
+  if (
+    lowerArtifactKind === 'code_diff' ||
+    /\.(?:patch|diff)$/i.test(title) ||
+    /\.(?:patch|diff)$/i.test(path)
+  ) {
+    return 'code_patch';
+  }
+  return 'unknown';
 }
 
 export const CheckStatusSchema = z.enum(['passed', 'failed', 'unavailable', 'not_applicable']);
@@ -259,6 +406,102 @@ export function validateCheckCriterionParams(checkId: string, params: unknown): 
     }
     return null;
   }
+  const binarySizeChecks = new Set([
+    'image.size_within_limit',
+    'pdf.size_within_limit',
+    'media.size_within_limit',
+  ]);
+  if (binarySizeChecks.has(checkId)) {
+    const allowedKeys = new Set(['min_bytes', 'max_bytes']);
+    for (const key of Object.keys(obj)) {
+      if (!allowedKeys.has(key)) return `${checkId} does not accept param "${key}"`;
+    }
+    const min = obj['min_bytes'];
+    const max = obj['max_bytes'];
+    if (min !== undefined && (!Number.isInteger(min) || (min as number) < 0)) {
+      return `${checkId} min_bytes must be a non-negative integer`;
+    }
+    if (
+      max !== undefined &&
+      (!Number.isInteger(max) ||
+        (max as number) < 1 ||
+        (max as number) > MAX_BINARY_SIZE_LIMIT_BYTES)
+    ) {
+      return `${checkId} max_bytes must be an integer between 1 and ${MAX_BINARY_SIZE_LIMIT_BYTES}`;
+    }
+    if (typeof min === 'number' && typeof max === 'number' && (min as number) > (max as number)) {
+      return `${checkId} min_bytes cannot exceed max_bytes`;
+    }
+    return null;
+  }
+  if (checkId === 'image.dimensions_parseable') {
+    const allowedKeys = new Set(['min_width', 'min_height', 'max_width', 'max_height']);
+    for (const key of Object.keys(obj)) {
+      if (!allowedKeys.has(key)) return `${checkId} does not accept param "${key}"`;
+    }
+    for (const key of allowedKeys) {
+      const value = obj[key];
+      if (value === undefined) continue;
+      if (
+        !Number.isInteger(value) ||
+        (value as number) < 1 ||
+        (value as number) > MAX_IMAGE_DIMENSION
+      ) {
+        return `${checkId} ${key} must be an integer between 1 and ${MAX_IMAGE_DIMENSION}`;
+      }
+    }
+    const minWidth = obj['min_width'];
+    const maxWidth = obj['max_width'];
+    const minHeight = obj['min_height'];
+    const maxHeight = obj['max_height'];
+    if (typeof minWidth === 'number' && typeof maxWidth === 'number' && minWidth > maxWidth) {
+      return `${checkId} min_width cannot exceed max_width`;
+    }
+    if (typeof minHeight === 'number' && typeof maxHeight === 'number' && minHeight > maxHeight) {
+      return `${checkId} min_height cannot exceed max_height`;
+    }
+    return null;
+  }
+  if (checkId === 'media.container_duration_parseable') {
+    const allowedKeys = new Set(['min_duration_ms', 'max_duration_ms']);
+    for (const key of Object.keys(obj)) {
+      if (!allowedKeys.has(key)) return `${checkId} does not accept param "${key}"`;
+    }
+    for (const key of allowedKeys) {
+      const value = obj[key];
+      if (value === undefined) continue;
+      if (
+        !Number.isInteger(value) ||
+        (value as number) < 0 ||
+        (value as number) > MAX_MEDIA_DURATION_MS
+      ) {
+        return `${checkId} ${key} must be an integer between 0 and ${MAX_MEDIA_DURATION_MS}`;
+      }
+    }
+    const minDuration = obj['min_duration_ms'];
+    const maxDuration = obj['max_duration_ms'];
+    if (
+      typeof minDuration === 'number' &&
+      typeof maxDuration === 'number' &&
+      minDuration > maxDuration
+    ) {
+      return `${checkId} min_duration_ms cannot exceed max_duration_ms`;
+    }
+    return null;
+  }
+  const noParamChecks = new Set([
+    'image.file_exists_readable',
+    'image.signature_valid',
+    'pdf.file_exists_readable',
+    'pdf.header_valid',
+    'pdf.basic_structure',
+    'media.file_exists_readable',
+    'media.magic_matches',
+  ]);
+  if (noParamChecks.has(checkId)) {
+    if (Object.keys(obj).length > 0) return `${checkId} does not accept params`;
+    return null;
+  }
   return null;
 }
 
@@ -297,6 +540,17 @@ export const RouteBriefFlagsSchema = z
   .strict();
 export type RouteBriefFlags = z.infer<typeof RouteBriefFlagsSchema>;
 
+export const HumanCheckpointDeclarationSchema = z
+  .object({
+    id: z.string().min(1).max(80),
+    kind: CheckpointKindSchema,
+    title: z.string().min(1).max(120),
+    prompt: z.string().min(1).max(1200).optional(),
+    required: z.boolean().optional(),
+  })
+  .strict();
+export type HumanCheckpointDeclaration = z.infer<typeof HumanCheckpointDeclarationSchema>;
+
 /**
  * Structured brief persisted with a Run and passed to the server route derivation. Structured
  * criteria are deliberately loose here so malformed declared predicates reach route derivation
@@ -310,6 +564,8 @@ export const VerificationBriefSchema = z
     check_criteria: z.array(z.unknown()).max(24).optional(),
     external_commitment: z.boolean().optional(),
     flags: RouteBriefFlagsSchema.optional(),
+    human_judgment_criteria: z.array(z.string().min(1).max(500)).max(24).optional(),
+    human_checkpoints: z.array(HumanCheckpointDeclarationSchema).max(8).optional(),
   })
   .strict();
 export type VerificationBrief = z.infer<typeof VerificationBriefSchema>;
@@ -325,7 +581,9 @@ export const RouteDecisionSchema = z
       }),
     ),
     reason_codes: z.array(RouteReasonCodeSchema),
-    mapping_version: z.literal(ROUTE_MAPPING_VERSION),
+    mapping_version: z.enum(ROUTE_MAPPING_VERSIONS),
+    human_checkpoint_required: z.boolean().default(false),
+    human_checkpoint_reasons: z.array(HumanCheckpointReasonSchema).default([]),
   })
   .strict()
   .superRefine((val, ctx) => {
@@ -336,6 +594,7 @@ export const RouteDecisionSchema = z
       'R-COMPLEX-01': 'check_plus_verifier',
       'R-COMPLEX-02': 'check_plus_verifier',
       'R-COMPLEX-FC-01': 'check_plus_verifier',
+      'R-HUMAN-01': 'human_checkpoint',
     };
     if (expectedRoute[val.matched_rule_id] !== val.route) {
       ctx.addIssue({
@@ -351,6 +610,27 @@ export const RouteDecisionSchema = z
         message: 'check_only routes require mapped criterion_check_ids',
       });
     }
+    if (val.route === 'human_checkpoint' && !val.human_checkpoint_required) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['human_checkpoint_required'],
+        message: 'human_checkpoint routes require human_checkpoint_required=true',
+      });
+    }
+    if (val.human_checkpoint_required && val.human_checkpoint_reasons.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['human_checkpoint_reasons'],
+        message: 'human_checkpoint_required requires at least one reason',
+      });
+    }
+    if (!val.human_checkpoint_required && val.human_checkpoint_reasons.length > 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['human_checkpoint_reasons'],
+        message: 'human_checkpoint_reasons require human_checkpoint_required=true',
+      });
+    }
   });
 export type RouteDecision = z.infer<typeof RouteDecisionSchema>;
 
@@ -362,6 +642,8 @@ export interface RouteBriefInput {
   readonly check_criteria?: readonly unknown[] | undefined;
   readonly external_commitment?: boolean | undefined;
   readonly flags?: RouteBriefFlags | undefined;
+  readonly human_judgment_criteria?: readonly string[] | undefined;
+  readonly human_checkpoints?: readonly HumanCheckpointDeclaration[] | undefined;
 }
 
 function validateStructuredCriteria(
@@ -370,9 +652,6 @@ function validateStructuredCriteria(
 ): { readonly ids: DeterministicCheckId[]; readonly invalid: boolean } {
   const ids: DeterministicCheckId[] = [];
   let invalid = false;
-  const family = artifactKindForFamily
-    ? ARTIFACT_KIND_FAMILY[artifactKindForFamily as CheckOnlyArtifactKind]
-    : undefined;
   const allowed = artifactKindForFamily
     ? allowedCheckIdsForArtifactKind(artifactKindForFamily)
     : null;
@@ -394,7 +673,7 @@ function validateStructuredCriteria(
       invalid = true;
       continue;
     }
-    if (family && allowed && !allowed.includes(checkId as DeterministicCheckId)) {
+    if (allowed && !allowed.includes(checkId as DeterministicCheckId)) {
       invalid = true;
       continue;
     }
@@ -403,11 +682,50 @@ function validateStructuredCriteria(
   return { ids, invalid };
 }
 
-/** Applies ADR-0041 §3 fixed precedence: EXT → NONE → SIMPLE → FC → COMPLEX-02 → COMPLEX-01. */
+function humanReasonCodes(reasons: readonly HumanCheckpointReason[]): RouteReasonCode[] {
+  const out: RouteReasonCode[] = [];
+  for (const reason of reasons) {
+    const code: RouteReasonCode =
+      reason === 'declared_human_criteria'
+        ? 'human_judgment'
+        : reason === 'human_only_artifact_kind'
+          ? 'artifact_kind_not_verifiable'
+          : 'declared_human_checkpoint';
+    if (!out.includes(code)) out.push(code);
+  }
+  return out;
+}
+
+const EMPTY_HUMAN_ROUTE = {
+  human_checkpoint_required: false,
+  human_checkpoint_reasons: [] as HumanCheckpointReason[],
+} as const;
+
+/**
+ * Applies ADR-0041/ADR-0051 fixed precedence:
+ * EXT → NONE → SIMPLE → FC → HUMAN → COMPLEX-02 → COMPLEX-01.
+ * Human routing only reads structured brief fields and artifact kinds; free text can never
+ * downgrade a route.
+ */
 export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
   const acceptanceText = (input.acceptance_criteria ?? [])
     .map((item) => item.trim())
     .filter((item) => item.length > 0);
+  const humanCriteria = (input.human_judgment_criteria ?? [])
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  const declaredCheckpoints = (input.human_checkpoints ?? []).filter(
+    (cp): cp is HumanCheckpointDeclaration =>
+      Boolean(
+        cp &&
+        typeof cp === 'object' &&
+        typeof cp.id === 'string' &&
+        cp.id.trim().length > 0 &&
+        typeof cp.title === 'string' &&
+        cp.title.trim().length > 0,
+      ),
+  );
+  const requiredCheckpoints = declaredCheckpoints.filter((cp) => cp.required !== false);
   const rawCriteria = input.check_criteria ?? [];
   const declaredCount = input.deliverable_count;
   const kindsRaw =
@@ -420,14 +738,21 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
   const singleKind = count === 1 && kindsRaw.length === 1 && kindsRaw[0] ? kindsRaw[0] : undefined;
   const base = { mapping_version: ROUTE_MAPPING_VERSION } as const;
 
+  const declaredHumanReasons: HumanCheckpointReason[] = [];
+  if (humanCriteria.length > 0) declaredHumanReasons.push('declared_human_criteria');
+  if (requiredCheckpoints.length > 0) declaredHumanReasons.push('declared_checkpoint');
+
   if (input.external_commitment === true) {
+    const externalHuman = humanReasonCodes(declaredHumanReasons);
     return {
       ...base,
       route: 'external_commitment',
       matched_rule_id: 'R-EXT-01',
       ...(singleKind ? { artifact_kind: singleKind } : {}),
       criterion_check_ids: validateStructuredCriteria(rawCriteria, '').ids,
-      reason_codes: ['external_commitment'],
+      reason_codes: ['external_commitment', ...externalHuman],
+      human_checkpoint_required: declaredHumanReasons.length > 0,
+      human_checkpoint_reasons: declaredHumanReasons,
     };
   }
 
@@ -439,6 +764,7 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
         matched_rule_id: 'R-COMPLEX-FC-01',
         criterion_check_ids: validateStructuredCriteria(rawCriteria, '').ids,
         reason_codes: ['incomplete_manifest'],
+        ...EMPTY_HUMAN_ROUTE,
       };
     }
     return {
@@ -447,6 +773,7 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
       matched_rule_id: 'R-NONE-01',
       criterion_check_ids: [],
       reason_codes: ['no_deliverable_no_external_commitment'],
+      ...EMPTY_HUMAN_ROUTE,
     };
   }
 
@@ -460,6 +787,16 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
     flags.dynamic_content === true ||
     flags.interactive_semantics === true ||
     flags.user_intent_alignment === true;
+  const anyHumanOnlyKind = kindsRaw.some((kind) => isHumanOnlyArtifactKind(kind));
+  const allHumanOnlyKinds =
+    kindsRaw.length > 0 && kindsRaw.every((kind) => isHumanOnlyArtifactKind(kind));
+  const humanReasons: HumanCheckpointReason[] = [];
+  if (humanCriteria.length > 0) humanReasons.push('declared_human_criteria');
+  if (requiredCheckpoints.length > 0) humanReasons.push('declared_checkpoint');
+  if (anyHumanOnlyKind) humanReasons.push('human_only_artifact_kind');
+  const declaredHumanSignal = humanReasons.some(
+    (reason) => reason === 'declared_human_criteria' || reason === 'declared_checkpoint',
+  );
 
   if (
     count === 1 &&
@@ -467,7 +804,8 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
     singleKind &&
     isCheckOnlyArtifactKind(singleKind) &&
     criteriaComplete &&
-    !flagsComplex
+    !flagsComplex &&
+    humanReasons.length === 0
   ) {
     return {
       ...base,
@@ -476,6 +814,7 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
       artifact_kind: singleKind,
       criterion_check_ids: criteria.ids,
       reason_codes: ['single_allowlisted_artifact_all_criteria_mapped'],
+      ...EMPTY_HUMAN_ROUTE,
     };
   }
 
@@ -490,6 +829,7 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
     rawCriteria.length === 0 &&
     acceptanceText.length === 0 &&
     !flagsComplex &&
+    humanReasons.length === 0 &&
     count === 1 &&
     kindsRaw.length === 1 &&
     singleKind !== undefined &&
@@ -508,8 +848,35 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
       ...(singleKind ? { artifact_kind: singleKind } : {}),
       criterion_check_ids: criteria.ids,
       reason_codes: [fcReason],
+      ...EMPTY_HUMAN_ROUTE,
     };
   }
+
+  const pureHumanRoute =
+    humanReasons.length > 0 &&
+    !flagsComplex &&
+    (allHumanOnlyKinds || (declaredHumanSignal && acceptanceText.length === 0));
+  if (pureHumanRoute) {
+    return {
+      ...base,
+      route: 'human_checkpoint',
+      matched_rule_id: 'R-HUMAN-01',
+      ...(singleKind ? { artifact_kind: singleKind } : {}),
+      criterion_check_ids: criteria.ids,
+      reason_codes: humanReasonCodes(humanReasons),
+      human_checkpoint_required: true,
+      human_checkpoint_reasons: humanReasons,
+    };
+  }
+
+  const humanRouteFields =
+    humanReasons.length > 0
+      ? {
+          human_checkpoint_required: true,
+          human_checkpoint_reasons: humanReasons,
+        }
+      : EMPTY_HUMAN_ROUTE;
+  const humanRouteCodes = humanReasonCodes(humanReasons);
 
   const complex02Reasons: RouteReasonCode[] = [];
   if (count > 1) complex02Reasons.push('multi_artifact');
@@ -527,7 +894,8 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
       matched_rule_id: 'R-COMPLEX-02',
       ...(singleKind ? { artifact_kind: singleKind } : {}),
       criterion_check_ids: criteria.ids,
-      reason_codes: complex02Reasons,
+      reason_codes: [...complex02Reasons, ...humanRouteCodes],
+      ...humanRouteFields,
     };
   }
 
@@ -542,7 +910,8 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
     matched_rule_id: 'R-COMPLEX-01',
     ...(singleKind ? { artifact_kind: singleKind } : {}),
     criterion_check_ids: criteria.ids,
-    reason_codes: complex01Reasons,
+    reason_codes: [...complex01Reasons, ...humanRouteCodes],
+    ...humanRouteFields,
   };
 }
 
@@ -553,6 +922,8 @@ export function buildVerificationBrief(input: {
   readonly checkCriteria?: readonly unknown[] | undefined;
   readonly externalCommitment?: boolean | undefined;
   readonly flags?: RouteBriefFlags | undefined;
+  readonly humanJudgmentCriteria?: readonly string[] | undefined;
+  readonly humanCheckpoints?: readonly HumanCheckpointDeclaration[] | undefined;
 }): VerificationBrief {
   const brief: Record<string, unknown> = { deliverable_count: input.deliverableCount };
   if (input.artifactKind !== undefined && input.artifactKind.trim()) {
@@ -570,6 +941,12 @@ export function buildVerificationBrief(input: {
   if (input.flags !== undefined) {
     brief['flags'] = input.flags;
   }
+  if (input.humanJudgmentCriteria !== undefined) {
+    brief['human_judgment_criteria'] = [...input.humanJudgmentCriteria];
+  }
+  if (input.humanCheckpoints !== undefined) {
+    brief['human_checkpoints'] = [...input.humanCheckpoints];
+  }
   return VerificationBriefSchema.parse(brief);
 }
 
@@ -582,7 +959,8 @@ export function stricterVerificationRoute(
     none: 0,
     check_only: 1,
     check_plus_verifier: 2,
-    external_commitment: 3,
+    human_checkpoint: 3,
+    external_commitment: 4,
   };
   return rank[right] > rank[left] ? right : left;
 }
@@ -628,7 +1006,7 @@ export type AcceptanceSafeSummaryKey = (typeof ACCEPTANCE_SAFE_SUMMARY_KEYS)[num
 export const AcceptanceEvidenceSchema = z
   .object({
     check_id: z.string().min(1).max(80),
-    kind: z.enum(['deterministic', 'sandbox', 'browser', 'static', 'verifier']),
+    kind: z.enum(['deterministic', 'sandbox', 'browser', 'static', 'verifier', 'human']),
     status: CheckStatusSchema,
     summary_ref: z.string().min(1).max(400),
     evidence_ref: z.string().min(1).max(400).optional(),
@@ -649,6 +1027,14 @@ export const AcceptanceEvidenceSchema = z
           code: z.ZodIssueCode.custom,
           path: ['check_id'],
           message: 'verifier evidence must use verifier.semantic_review',
+        });
+      }
+    } else if (evidence.kind === 'human') {
+      if (evidence.check_id !== 'human.checkpoint') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['check_id'],
+          message: 'human evidence must use human.checkpoint',
         });
       }
     } else if (evidence.kind === 'sandbox') {

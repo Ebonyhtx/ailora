@@ -1,5 +1,5 @@
 import { Script } from 'node:vm';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import {
   MAX_BOARD_HTML_BYTES,
   WARN_BROWSER_SMOKE_UNAVAILABLE,
@@ -11,6 +11,12 @@ import {
   type CheckStatus,
 } from '@ailora/protocol';
 import { resolveSafeDataPath } from '../config/workspace-fs.js';
+import {
+  runImageBinaryCheck,
+  runMediaBinaryCheck,
+  runPdfBinaryCheck,
+  type BinaryCheckContext,
+} from './acceptance-binary.js';
 
 /**
  * ADR-0042 deterministic acceptance check catalog. Fact-only, read-only, no LLM calls, no
@@ -24,8 +30,10 @@ export interface AcceptanceCheckTarget {
   readonly kind: string;
   /** Path relative to the Ailora data dir (library/... or tasks/<run>/...). */
   readonly storagePath?: string | undefined;
-  /** Inline content for unit tests/check harnesses. */
+  /** Inline text content for unit tests/check harnesses. */
   readonly content?: string | undefined;
+  /** Inline raw bytes (base64) for binary unit tests/check harnesses. */
+  readonly contentBase64?: string | undefined;
   readonly mimeType?: string | undefined;
   /** Optional explicit structured predicates for this target. */
   readonly checks?: readonly unknown[] | undefined;
@@ -110,23 +118,66 @@ interface LoadedTarget {
   readonly exists: boolean;
   readonly rawBuffer: Buffer;
   readonly rawText: string;
+  readonly tailBuffer: Buffer;
   readonly rawBytes: number;
+  readonly truncated: boolean;
   readonly absolutePath?: string | undefined;
 }
 
+const BINARY_SCAN_LIMIT_BYTES = 16 * 1024 * 1024;
+const BINARY_TAIL_BYTES = 64 * 1024;
+
+function isBinaryArtifactKind(kind: string): boolean {
+  return (
+    kind.startsWith('image_') ||
+    kind === 'pdf_document' ||
+    kind === 'audio_file' ||
+    kind === 'video_file'
+  );
+}
+
 function loadTarget(target: AcceptanceCheckTarget, dataDir: string | undefined): LoadedTarget {
+  const binaryKind = isBinaryArtifactKind(target.kind);
+  if (target.contentBase64 !== undefined) {
+    const rawBuffer = Buffer.from(target.contentBase64, 'base64');
+    return {
+      target,
+      exists: true,
+      rawBuffer,
+      rawText: binaryKind ? '' : rawBuffer.toString('utf8'),
+      tailBuffer:
+        rawBuffer.length > BINARY_TAIL_BYTES
+          ? rawBuffer.subarray(rawBuffer.length - BINARY_TAIL_BYTES)
+          : rawBuffer,
+      rawBytes: rawBuffer.byteLength,
+      truncated: false,
+    };
+  }
   if (target.content !== undefined) {
     const rawBuffer = Buffer.from(target.content, 'utf8');
     return {
       target,
       exists: true,
       rawBuffer,
-      rawText: target.content,
+      rawText: binaryKind ? '' : target.content,
+      tailBuffer:
+        rawBuffer.length > BINARY_TAIL_BYTES
+          ? rawBuffer.subarray(rawBuffer.length - BINARY_TAIL_BYTES)
+          : rawBuffer,
       rawBytes: rawBuffer.byteLength,
+      truncated: false,
     };
   }
   if (!target.storagePath || !dataDir) {
-    return { target, exists: false, rawBuffer: Buffer.alloc(0), rawText: '', rawBytes: 0 };
+    return {
+      target,
+      exists: false,
+      rawBuffer: Buffer.alloc(0),
+      rawText: '',
+      tailBuffer: Buffer.alloc(0),
+      rawBytes: 0,
+      truncated: false,
+    };
   }
   try {
     const resolved = resolveSafeDataPath(dataDir, target.storagePath);
@@ -136,9 +187,41 @@ function loadTarget(target: AcceptanceCheckTarget, dataDir: string | undefined):
         exists: false,
         rawBuffer: Buffer.alloc(0),
         rawText: '',
+        tailBuffer: Buffer.alloc(0),
         rawBytes: 0,
+        truncated: false,
         absolutePath: resolved.absPath,
       };
+    }
+    if (binaryKind) {
+      const stat = statSync(resolved.absPath);
+      const rawBytes = stat.size;
+      const headLength = Math.min(rawBytes, BINARY_SCAN_LIMIT_BYTES);
+      const fd = openSync(resolved.absPath, 'r');
+      try {
+        const rawBuffer = Buffer.alloc(headLength);
+        if (headLength > 0) readSync(fd, rawBuffer, 0, headLength, 0);
+        let tailBuffer = rawBuffer;
+        if (headLength < rawBytes) {
+          const tailLength = Math.min(rawBytes - headLength, BINARY_TAIL_BYTES);
+          tailBuffer = Buffer.alloc(tailLength);
+          if (tailLength > 0) readSync(fd, tailBuffer, 0, tailLength, rawBytes - tailLength);
+        } else if (rawBuffer.length > BINARY_TAIL_BYTES) {
+          tailBuffer = rawBuffer.subarray(rawBuffer.length - BINARY_TAIL_BYTES);
+        }
+        return {
+          target,
+          exists: true,
+          rawBuffer,
+          rawText: '',
+          tailBuffer,
+          rawBytes,
+          truncated: rawBytes > headLength,
+          absolutePath: resolved.absPath,
+        };
+      } finally {
+        closeSync(fd);
+      }
     }
     const bytes = readFileSync(resolved.absPath);
     return {
@@ -146,11 +229,22 @@ function loadTarget(target: AcceptanceCheckTarget, dataDir: string | undefined):
       exists: true,
       rawBuffer: bytes,
       rawText: bytes.toString('utf8'),
+      tailBuffer:
+        bytes.length > BINARY_TAIL_BYTES ? bytes.subarray(bytes.length - BINARY_TAIL_BYTES) : bytes,
       rawBytes: bytes.byteLength,
+      truncated: false,
       absolutePath: resolved.absPath,
     };
   } catch {
-    return { target, exists: false, rawBuffer: Buffer.alloc(0), rawText: '', rawBytes: 0 };
+    return {
+      target,
+      exists: false,
+      rawBuffer: Buffer.alloc(0),
+      rawText: '',
+      tailBuffer: Buffer.alloc(0),
+      rawBytes: 0,
+      truncated: false,
+    };
   }
 }
 
@@ -192,7 +286,7 @@ function parseCriteriaForTarget(
     if (
       !checkId ||
       !isKnownCheckId(checkId) ||
-      (allowed.size > 0 && !allowed.has(checkId)) ||
+      !allowed.has(checkId) ||
       (params !== undefined &&
         (params === null || typeof params !== 'object' || Array.isArray(params))) ||
       validateCheckCriterionParams(checkId, params) !== null
@@ -1078,6 +1172,32 @@ export async function runDeterministicAcceptance(
               }),
             );
           }
+        } else if (
+          checkId.startsWith('image.') ||
+          checkId.startsWith('pdf.') ||
+          checkId.startsWith('media.')
+        ) {
+          const binaryContext: BinaryCheckContext = {
+            buffer: loaded.rawBuffer,
+            rawBytes: loaded.rawBytes,
+            truncated: loaded.truncated,
+            kind: target.kind,
+            mimeType: target.mimeType,
+            title: target.title,
+            path: target.storagePath,
+            params,
+          };
+          const outcome = checkId.startsWith('image.')
+            ? runImageBinaryCheck(checkId, binaryContext)
+            : checkId.startsWith('pdf.')
+              ? runPdfBinaryCheck(checkId, binaryContext)
+              : runMediaBinaryCheck(checkId, binaryContext);
+          checks.push(
+            result(checkId, 'deterministic', outcome.status, outcome.summary_ref, {
+              evidence_ref: evidenceRef,
+              ...(outcome.failure_class ? { failure_class: outcome.failure_class } : {}),
+            }),
+          );
         } else {
           checks.push(
             result(checkId, 'deterministic', 'failed', 'unknown_check_id', {

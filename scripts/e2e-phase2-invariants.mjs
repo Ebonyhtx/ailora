@@ -1128,11 +1128,281 @@ await scenario(
   },
 );
 
+function makeTestPng(width, height) {
+  const buf = Buffer.alloc(33);
+  buf.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write('IHDR', 12, 'latin1');
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  buf[24] = 8;
+  buf[25] = 6;
+  return buf;
+}
+
+await scenario(
+  'human_checkpoint routing: media deterministic floor, zero verifier, approval before delivery',
+  async () => {
+    const png = makeTestPng(64, 32);
+    let verifierCalls = 0;
+    let workerCalls = 0;
+    const harness = createHarness((options) => {
+      const raw = JSON.stringify(options);
+      if (raw.includes('Ailora Verifier')) {
+        verifierCalls += 1;
+        return textResponse('{"verdict":"pass","reasons":[],"required_changes":[]}');
+      }
+      workerCalls += 1;
+      return textResponse('completed');
+    });
+    try {
+      const nowIso = new Date().toISOString();
+      harness.db
+        .prepare(
+          `INSERT OR IGNORE INTO devices (id, name, platform, public_key, token_hash, last_seen_at, created_at)
+           VALUES ('dev_test', 'Test Device', 'web', 'pub', 'hash_dev_test', ?, ?)`,
+        )
+        .run(nowIso, nowIso);
+      const registry = new WorkerRegistry();
+      registry.register({
+        kind: 'builtin',
+        label: 'Media Worker',
+        isAvailable: () => true,
+        execute: async (spec, ctx) => {
+          workerCalls += 1;
+          const title = 'poster.png';
+          const pub = ctx.deskBridge?.publishLibraryItem({
+            runId: spec.runId,
+            title,
+            artifactKind: 'media',
+            mimeType: 'image/png',
+            bytes: png,
+            tags: ['worker_deliverable'],
+            sourcePath: title,
+          });
+          ctx.deskBridge?.flushEvents();
+          return {
+            status: 'completed',
+            summary: '海报已生成。',
+            artifacts: pub
+              ? [
+                  {
+                    path: pub.storagePath,
+                    title,
+                    artifactKind: 'media',
+                    mimeType: 'image/png',
+                    bytes: png.byteLength,
+                    libraryItemId: pub.libraryItemId,
+                  },
+                ]
+              : [],
+            acceptancePassed: true,
+          };
+        },
+      });
+      const presentations = [];
+      const worker = new BuiltInRunWorker(harness.db, harness.store, harness.gateway, undefined, {
+        dataDir: harness.dir,
+        workerRegistry: registry,
+        onPresentation: fallbackPresenter(presentations),
+      });
+      const run = spawnRun(harness.store, {
+        key: 'e2e:human-media-route',
+        title: '做一张海报',
+        brief: {
+          deliverable_count: 1,
+          artifact_kind: 'image_png',
+          artifact_kinds: ['image_png'],
+        },
+      });
+      assert.equal(run.verification_route, 'human_checkpoint');
+      assert.equal(run.route_rule_id, 'R-HUMAN-01');
+      assert.equal(run.route_human_checkpoint_required, 1);
+      await worker.drainQueuedRuns(2);
+      const waiting = harness.store.requireRun(run.id);
+      assert.equal(waiting.status, 'awaiting_user');
+      const cp = harness.db.prepare('SELECT * FROM human_checkpoints WHERE run_id = ?').get(run.id);
+      assert.equal(cp.kind, 'delivery');
+      assert.equal(cp.status, 'pending');
+      assert.match(cp.checkpoint_key, /^delivery:/);
+      const card = JSON.parse(
+        harness.db.prepare('SELECT content_json FROM messages WHERE id = ?').get(cp.card_message_id)
+          .content_json,
+      );
+      assert.equal(card.kind, 'checkpoint');
+      assert.equal(card.checkpoint_kind, 'delivery');
+      assert.equal(card.evidence.length, 1);
+      assert.equal(card.evidence[0].kind, 'image');
+      assert.equal(card.evidence[0].width, 64);
+      assert.equal(card.evidence[0].height, 32);
+      assert.equal(verifierCalls, 0);
+      assert.equal(
+        harness.db.prepare("SELECT COUNT(*) AS cnt FROM runs WHERE agent_role = 'verifier'").get()
+          .cnt,
+        0,
+      );
+      assert.equal(presentations.length, 0);
+      assert.equal(
+        harness.db
+          .prepare("SELECT COUNT(*) AS cnt FROM messages WHERE run_id = ? AND role = 'assistant'")
+          .get(run.id).cnt,
+        0,
+      );
+      assert.equal(
+        harness.db
+          .prepare('SELECT COUNT(*) AS cnt FROM interaction_cards WHERE run_id = ?')
+          .get(run.id).cnt,
+        0,
+      );
+
+      decideHumanCheckpoint(
+        {
+          db: harness.db,
+          runStore: harness.store,
+          wsHub: { flushPendingEvents() {} },
+        },
+        {
+          checkpointId: cp.id,
+          decision: { decision: 'approved' },
+          actorDeviceId: 'dev_test',
+        },
+      );
+      await worker.drainQueuedRuns(2);
+      const done = harness.store.requireRun(run.id);
+      assert.equal(done.status, 'completed');
+      assert.equal(
+        harness.db.prepare('SELECT status FROM human_checkpoints WHERE id = ?').get(cp.id).status,
+        'approved',
+      );
+      assert.equal(presentations.length, 1);
+      assert.equal(presentations[0].runtimeAction, 'deliver');
+      assert.equal(presentations[0].includeDeliverables, true);
+      const handoff = JSON.parse(
+        harness.db
+          .prepare(
+            'SELECT structured_json FROM subagent_handoffs WHERE run_id = ? ORDER BY created_at DESC LIMIT 1',
+          )
+          .get(run.id).structured_json,
+      );
+      assert.equal(handoff.status, 'completed');
+      assert.deepEqual(handoff.checkpoint_refs, [cp.id]);
+      assert.ok(
+        handoff.acceptance_evidence.some(
+          (entry) =>
+            entry.kind === 'human' &&
+            entry.check_id === 'human.checkpoint' &&
+            entry.status === 'passed' &&
+            entry.evidence_ref === cp.id,
+        ),
+      );
+      assert.equal(verifierCalls, 0);
+      return {
+        route: run.verification_route,
+        checkpoint_id: cp.id,
+        verifier_calls: verifierCalls,
+        worker_calls: workerCalls,
+      };
+    } finally {
+      harness.cleanup();
+    }
+  },
+);
+
+await scenario(
+  'media deterministic failure repairs under caps and never reaches a human checkpoint or verifier',
+  async () => {
+    let verifierCalls = 0;
+    let workerExecutions = 0;
+    const badPng = Buffer.from('not-a-real-png', 'utf8');
+    const harness = createHarness((options) => {
+      if (JSON.stringify(options).includes('Ailora Verifier')) {
+        verifierCalls += 1;
+        return textResponse('{"verdict":"pass","reasons":[],"required_changes":[]}');
+      }
+      return textResponse('completed');
+    });
+    try {
+      const registry = new WorkerRegistry();
+      registry.register({
+        kind: 'builtin',
+        label: 'Corrupt Media Worker',
+        isAvailable: () => true,
+        execute: async (spec, ctx) => {
+          workerExecutions += 1;
+          const title = 'broken.png';
+          const pub = ctx.deskBridge?.publishLibraryItem({
+            runId: spec.runId,
+            title,
+            artifactKind: 'media',
+            mimeType: 'image/png',
+            bytes: badPng,
+            tags: ['worker_deliverable'],
+            sourcePath: title,
+          });
+          ctx.deskBridge?.flushEvents();
+          return {
+            status: 'completed',
+            summary: '海报已生成。',
+            artifacts: pub
+              ? [
+                  {
+                    path: pub.storagePath,
+                    title,
+                    artifactKind: 'media',
+                    mimeType: 'image/png',
+                    bytes: badPng.byteLength,
+                    libraryItemId: pub.libraryItemId,
+                  },
+                ]
+              : [],
+            acceptancePassed: true,
+          };
+        },
+      });
+      const presentations = [];
+      const worker = new BuiltInRunWorker(harness.db, harness.store, harness.gateway, undefined, {
+        dataDir: harness.dir,
+        workerRegistry: registry,
+        onPresentation: fallbackPresenter(presentations),
+      });
+      const run = spawnRun(harness.store, {
+        key: 'e2e:human-media-corrupt',
+        title: '做一张海报',
+        brief: {
+          deliverable_count: 1,
+          artifact_kind: 'image_png',
+          artifact_kinds: ['image_png'],
+        },
+      });
+      await worker.drainQueuedRuns(2);
+      const done = harness.store.requireRun(run.id);
+      assert.notEqual(done.status, 'awaiting_user');
+      assert.ok(workerExecutions >= 2, 'expected deterministic repair attempts');
+      assert.equal(verifierCalls, 0);
+      assert.equal(
+        harness.db
+          .prepare('SELECT COUNT(*) AS cnt FROM human_checkpoints WHERE run_id = ?')
+          .get(run.id).cnt,
+        0,
+      );
+      assert.equal(
+        harness.db
+          .prepare("SELECT COUNT(*) AS cnt FROM messages WHERE run_id = ? AND role = 'card'")
+          .get(run.id).cnt,
+        0,
+      );
+      return { status: done.status, worker_executions: workerExecutions };
+    } finally {
+      harness.cleanup();
+    }
+  },
+);
+
 const failed = checks.filter((c) => c.status !== 'passed');
 const summary = {
   generated_at: new Date().toISOString(),
   mode: 'deterministic-phase2-runtime-e2e',
-  mapping_version: '2026-12-16.v1',
+  mapping_version: '2026-12-17.v1',
   passed: checks.length - failed.length,
   failed: failed.length,
   checks,

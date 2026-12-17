@@ -1451,7 +1451,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           .run(run.id, new Date().toISOString()),
       ).toThrow();
       const metrics = summarizeRouteMetrics(h.db);
-      expect(metrics.mapping_version).toBe('2026-12-16.v1');
+      expect(metrics.mapping_version).toBe('2026-12-17.v1');
       expect(metrics.by_route['check_only']).toBe(1);
     } finally {
       h.cleanup();
@@ -3298,8 +3298,8 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(metrics.window_days).toBe(7);
       expect(metrics.observed_from).toBeTruthy();
       expect(metrics.observed_until).toBeTruthy();
-      expect(metrics.by_mapping_version['2026-12-16.v1']).toBe(1);
-      expect(metrics.by_rule_by_version['2026-12-16.v1']?.['R-SIMPLE-01']).toBe(1);
+      expect(metrics.by_mapping_version['2026-12-17.v1']).toBe(1);
+      expect(metrics.by_rule_by_version['2026-12-17.v1']?.['R-SIMPLE-01']).toBe(1);
       const checkOnly = metrics.by_route_metrics['check_only'];
       expect(checkOnly?.runs).toBe(1);
       expect(checkOnly?.input_tokens).toBe(380);

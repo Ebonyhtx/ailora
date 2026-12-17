@@ -1054,3 +1054,558 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
     }
   });
 });
+
+function makePng(width: number, height: number): Buffer {
+  const buf = Buffer.alloc(33);
+  buf.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write('IHDR', 12, 'latin1');
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  buf[24] = 8;
+  buf[25] = 6;
+  return buf;
+}
+
+function makeJpeg(width: number, height: number): Buffer {
+  const buf = Buffer.alloc(24);
+  buf[0] = 0xff;
+  buf[1] = 0xd8;
+  buf[2] = 0xff;
+  buf[3] = 0xc0;
+  buf.writeUInt16BE(17, 4);
+  buf[6] = 8;
+  buf.writeUInt16BE(height, 7);
+  buf.writeUInt16BE(width, 9);
+  return buf;
+}
+
+function makeWebp(width: number, height: number): Buffer {
+  const buf = Buffer.alloc(30);
+  buf.write('RIFF', 0, 'latin1');
+  buf.writeUInt32LE(22, 4);
+  buf.write('WEBP', 8, 'latin1');
+  buf.write('VP8X', 12, 'latin1');
+  buf.writeUInt32LE(10, 16);
+  buf.writeUIntLE(width - 1, 24, 3);
+  buf.writeUIntLE(height - 1, 27, 3);
+  return buf;
+}
+
+function makeGif(width: number, height: number): Buffer {
+  const buf = Buffer.alloc(10);
+  buf.write('GIF89a', 0, 'latin1');
+  buf.writeUInt16LE(width, 6);
+  buf.writeUInt16LE(height, 8);
+  return buf;
+}
+
+function makePdf(
+  options: { readonly objectBody?: string; readonly extraBytes?: Buffer } = {},
+): Buffer {
+  const prefix = Buffer.from('%PDF-1.4\n', 'latin1');
+  const object = Buffer.from(
+    `1 0 obj\n${options.objectBody ?? '<< /Type /Catalog >>'}\nendobj\n`,
+    'latin1',
+  );
+  const extra = options.extraBytes ?? Buffer.alloc(0);
+  const xrefOffset = prefix.length + extra.length + object.length;
+  const rest = Buffer.from(
+    `xref\n0 2\n0000000000 65535 f \n${String(prefix.length).padStart(
+      10,
+      '0',
+    )} 00000 n \nstartxref\n${xrefOffset}\n%%EOF\n`,
+    'latin1',
+  );
+  return Buffer.concat([prefix, extra, object, rest]);
+}
+
+function makeWav(durationMs = 1000): Buffer {
+  const byteRate = 16000;
+  const dataSize = Math.max(1, Math.round((byteRate * durationMs) / 1000));
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0, 'latin1');
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVE', 8, 'latin1');
+  buf.write('fmt ', 12, 'latin1');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(8000, 24);
+  buf.writeUInt32LE(byteRate, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36, 'latin1');
+  buf.writeUInt32LE(dataSize, 40);
+  return buf;
+}
+
+function mp4Box(type: string, payload: Buffer): Buffer {
+  const out = Buffer.alloc(8 + payload.length);
+  out.writeUInt32BE(out.length, 0);
+  out.write(type, 4, 'latin1');
+  payload.copy(out, 8);
+  return out;
+}
+
+function makeMp4(durationMs = 2500): Buffer {
+  const ftyp = mp4Box(
+    'ftyp',
+    Buffer.concat([Buffer.from('isom', 'latin1'), Buffer.alloc(4), Buffer.from('isom', 'latin1')]),
+  );
+  const mvhdPayload = Buffer.alloc(100);
+  mvhdPayload[0] = 0;
+  mvhdPayload.writeUInt32BE(1000, 12);
+  mvhdPayload.writeUInt32BE(Math.round((durationMs / 1000) * 1000), 16);
+  const moov = mp4Box('moov', mp4Box('mvhd', mvhdPayload));
+  return Buffer.concat([ftyp, moov]);
+}
+
+function ebmlSize(n: number): Buffer {
+  if (n < 0x7f) return Buffer.from([0x80 | n]);
+  if (n < 0x3fff) return Buffer.from([0x40 | (n >> 8), n & 0xff]);
+  return Buffer.from([0x20 | (n >> 16), (n >> 8) & 0xff, n & 0xff]);
+}
+
+function ebmlElement(id: readonly number[], payload: Buffer): Buffer {
+  return Buffer.concat([Buffer.from(id), ebmlSize(payload.length), payload]);
+}
+
+function makeWebm(durationMs = 2500): Buffer {
+  const header = ebmlElement([0x1a, 0x45, 0xdf, 0xa3], Buffer.alloc(4));
+  const timecodeScale = ebmlElement([0x2a, 0xd7, 0xb1], Buffer.from([0x0f, 0x42, 0x40]));
+  const durationPayload = Buffer.alloc(8);
+  durationPayload.writeDoubleBE(durationMs, 0);
+  const duration = ebmlElement([0x44, 0x89], durationPayload);
+  const info = ebmlElement([0x15, 0x49, 0xa9, 0x66], Buffer.concat([timecodeScale, duration]));
+  const segment = ebmlElement([0x18, 0x53, 0x80, 0x67], info);
+  return Buffer.concat([header, segment]);
+}
+
+describe('apps/server ADR-0042/0051 binary deterministic check families', () => {
+  it('checks image signature/dimensions over raw buffers with bounds, size, and missing-file failures', async () => {
+    const png = makePng(64, 32);
+    const ok = await runDeterministicAcceptance({
+      runId: 'run_img_ok',
+      targets: [{ title: 'poster.png', kind: 'image_png', contentBase64: png.toString('base64') }],
+    });
+    expect(ok.passed).toBe(true);
+    expect(ok.checks.map((c) => c.check_id).sort()).toEqual(
+      [
+        'image.file_exists_readable',
+        'image.size_within_limit',
+        'image.signature_valid',
+        'image.dimensions_parseable',
+      ].sort(),
+    );
+    expect(ok.checks.find((c) => c.check_id === 'image.dimensions_parseable')?.summary_ref).toBe(
+      'dimensions:64x32',
+    );
+    expect(ok.checks.find((c) => c.check_id === 'image.signature_valid')?.summary_ref).toBe(
+      'signature:png',
+    );
+
+    const jpeg = makeJpeg(80, 60);
+    const jpegOk = await runDeterministicAcceptance({
+      runId: 'run_img_jpeg',
+      targets: [{ title: 'photo.jpg', kind: 'image_jpeg', contentBase64: jpeg.toString('base64') }],
+      checkCriteria: [{ check_id: 'image.dimensions_parseable' }],
+    });
+    expect(jpegOk.passed).toBe(true);
+    expect(jpegOk.checks[0]?.summary_ref).toBe('dimensions:80x60');
+
+    const webp = makeWebp(120, 90);
+    const webpOk = await runDeterministicAcceptance({
+      runId: 'run_img_webp',
+      targets: [
+        { title: 'cover.webp', kind: 'image_webp', contentBase64: webp.toString('base64') },
+      ],
+      checkCriteria: [{ check_id: 'image.dimensions_parseable' }],
+    });
+    expect(webpOk.passed).toBe(true);
+    expect(webpOk.checks[0]?.summary_ref).toBe('dimensions:120x90');
+
+    const gif = makeGif(16, 32);
+    const gifOk = await runDeterministicAcceptance({
+      runId: 'run_img_gif',
+      targets: [{ title: 'anim.gif', kind: 'image_gif', contentBase64: gif.toString('base64') }],
+      checkCriteria: [
+        { check_id: 'image.signature_valid' },
+        { check_id: 'image.dimensions_parseable', params: { min_width: 16, max_height: 32 } },
+      ],
+    });
+    expect(gifOk.passed).toBe(true);
+    expect(gifOk.checks[1]?.summary_ref).toBe('dimensions:16x32');
+
+    // A PNG file declared as JPEG must fail signature validation (raw bytes, never UTF-8).
+    const mismatch = await runDeterministicAcceptance({
+      runId: 'run_img_mismatch',
+      targets: [{ title: 'wrong.jpg', kind: 'image_jpeg', contentBase64: png.toString('base64') }],
+      checkCriteria: [{ check_id: 'image.signature_valid' }],
+    });
+    expect(mismatch.passed).toBe(false);
+    expect(mismatch.failure_class).toBe('deliverable_defect');
+    expect(mismatch.checks[0]?.summary_ref).toContain('signature_mismatch');
+
+    const tooBig = await runDeterministicAcceptance({
+      runId: 'run_img_big',
+      targets: [{ title: 'poster.png', kind: 'image_png', contentBase64: png.toString('base64') }],
+      checkCriteria: [{ check_id: 'image.size_within_limit', params: { max_bytes: 10 } }],
+    });
+    expect(tooBig.passed).toBe(false);
+    expect(tooBig.checks[0]?.summary_ref).toContain('size_exceeded');
+
+    const bounds = await runDeterministicAcceptance({
+      runId: 'run_img_bounds',
+      targets: [{ title: 'poster.png', kind: 'image_png', contentBase64: png.toString('base64') }],
+      checkCriteria: [
+        { check_id: 'image.dimensions_parseable', params: { min_width: 100, max_width: 500 } },
+      ],
+    });
+    expect(bounds.passed).toBe(false);
+    expect(bounds.checks[0]?.summary_ref).toContain('dimensions_out_of_bounds');
+
+    const corrupt = await runDeterministicAcceptance({
+      runId: 'run_img_corrupt',
+      targets: [
+        {
+          title: 'bad.png',
+          kind: 'image_png',
+          contentBase64: Buffer.from('not-a-png').toString('base64'),
+        },
+      ],
+      checkCriteria: [
+        { check_id: 'image.signature_valid' },
+        { check_id: 'image.dimensions_parseable' },
+      ],
+    });
+    expect(corrupt.passed).toBe(false);
+    expect(corrupt.checks.every((c) => c.status === 'failed')).toBe(true);
+
+    const missing = await runDeterministicAcceptance({
+      runId: 'run_img_missing',
+      targets: [{ title: 'gone.png', kind: 'image_png', storagePath: 'library/gone.png' }],
+      dataDir: '/tmp/ailora-watch-nonexistent',
+    });
+    expect(missing.passed).toBe(false);
+    expect(missing.failure_class).toBe('missing_artifact');
+    expect(missing.checks[0]?.check_id).toBe('image.file_exists_readable');
+  });
+
+  it('checks PDF header/structure fail-closed over raw bytes and never auto-passes encrypted/object-stream files', async () => {
+    const pdf = makePdf();
+    const ok = await runDeterministicAcceptance({
+      runId: 'run_pdf_ok',
+      targets: [
+        { title: 'report.pdf', kind: 'pdf_document', contentBase64: pdf.toString('base64') },
+      ],
+    });
+    expect(ok.passed).toBe(true);
+    expect(ok.checks.map((c) => c.check_id).sort()).toEqual(
+      [
+        'pdf.file_exists_readable',
+        'pdf.size_within_limit',
+        'pdf.header_valid',
+        'pdf.basic_structure',
+      ].sort(),
+    );
+    expect(ok.checks.find((c) => c.check_id === 'pdf.basic_structure')?.summary_ref).toContain(
+      'pdf_structure_ok',
+    );
+
+    const binaryPdf = makePdf({ extraBytes: Buffer.from([0x80, 0xff, 0x00, 0xfe]) });
+    const binaryOk = await runDeterministicAcceptance({
+      runId: 'run_pdf_binary',
+      targets: [
+        { title: 'binary.pdf', kind: 'pdf_document', contentBase64: binaryPdf.toString('base64') },
+      ],
+      checkCriteria: [{ check_id: 'pdf.basic_structure' }],
+    });
+    expect(binaryOk.passed).toBe(true);
+
+    const badHeader = Buffer.from(
+      makePdf().toString('latin1').replace('%PDF-1.4', 'NOTPDF-1'),
+      'latin1',
+    );
+    const headerFail = await runDeterministicAcceptance({
+      runId: 'run_pdf_header',
+      targets: [
+        { title: 'bad.pdf', kind: 'pdf_document', contentBase64: badHeader.toString('base64') },
+      ],
+      checkCriteria: [{ check_id: 'pdf.header_valid' }],
+    });
+    expect(headerFail.passed).toBe(false);
+    expect(headerFail.checks[0]?.summary_ref).toContain('pdf_header_invalid');
+
+    const noEof = Buffer.from(makePdf().toString('latin1').replace('%%EOF', ''), 'latin1');
+    const eofFail = await runDeterministicAcceptance({
+      runId: 'run_pdf_eof',
+      targets: [
+        { title: 'bad.pdf', kind: 'pdf_document', contentBase64: noEof.toString('base64') },
+      ],
+      checkCriteria: [{ check_id: 'pdf.basic_structure' }],
+    });
+    expect(eofFail.passed).toBe(false);
+    expect(eofFail.checks[0]?.summary_ref).toBe('pdf_missing_eof');
+
+    const encrypted = makePdf({ objectBody: '<< /Type /Catalog /Encrypt 2 0 R >>' });
+    const encryptedResult = await runDeterministicAcceptance({
+      runId: 'run_pdf_encrypted',
+      targets: [
+        { title: 'locked.pdf', kind: 'pdf_document', contentBase64: encrypted.toString('base64') },
+      ],
+      checkCriteria: [{ check_id: 'pdf.basic_structure' }],
+    });
+    expect(encryptedResult.passed).toBe(false);
+    expect(encryptedResult.status).toBe('unavailable');
+    expect(encryptedResult.checks[0]?.summary_ref).toBe('pdf_encrypted');
+
+    const objStm = makePdf({ objectBody: '<< /Type /ObjStm /N 1 >>' });
+    const objStmResult = await runDeterministicAcceptance({
+      runId: 'run_pdf_objstm',
+      targets: [
+        { title: 'compressed.pdf', kind: 'pdf_document', contentBase64: objStm.toString('base64') },
+      ],
+      checkCriteria: [{ check_id: 'pdf.basic_structure' }],
+    });
+    expect(objStmResult.passed).toBe(false);
+    expect(objStmResult.status).toBe('unavailable');
+    expect(objStmResult.checks[0]?.summary_ref).toBe('pdf_object_stream_compressed');
+
+    const noObjects = makePdf({ objectBody: '<< /Type /Catalog >>' });
+    const noObjText = noObjects.toString('latin1').replace(/\d+ 0 obj/, 'catalog');
+    const noObjResult = await runDeterministicAcceptance({
+      runId: 'run_pdf_no_objects',
+      targets: [
+        {
+          title: 'empty.pdf',
+          kind: 'pdf_document',
+          contentBase64: Buffer.from(noObjText, 'latin1').toString('base64'),
+        },
+      ],
+      checkCriteria: [{ check_id: 'pdf.basic_structure' }],
+    });
+    expect(noObjResult.passed).toBe(false);
+    expect(noObjResult.checks[0]?.summary_ref).toBe('pdf_no_objects');
+  });
+
+  it('checks media magic and container durations (WAV/MP4/WebM) with not_applicable for unreliable formats', async () => {
+    const wav = makeWav(1000);
+    const wavOk = await runDeterministicAcceptance({
+      runId: 'run_wav_ok',
+      targets: [
+        {
+          title: 'voice.wav',
+          kind: 'audio_file',
+          mimeType: 'audio/wav',
+          contentBase64: wav.toString('base64'),
+        },
+      ],
+    });
+    expect(wavOk.passed).toBe(true);
+    expect(wavOk.checks.find((c) => c.check_id === 'media.magic_matches')?.summary_ref).toBe(
+      'magic:wav',
+    );
+    expect(
+      wavOk.checks.find((c) => c.check_id === 'media.container_duration_parseable')?.summary_ref,
+    ).toBe('duration_ms:1000');
+
+    const mp4 = makeMp4(2500);
+    const mp4Ok = await runDeterministicAcceptance({
+      runId: 'run_mp4_ok',
+      targets: [
+        {
+          title: 'clip.mp4',
+          kind: 'video_file',
+          mimeType: 'video/mp4',
+          contentBase64: mp4.toString('base64'),
+        },
+      ],
+    });
+    expect(mp4Ok.passed).toBe(true);
+    expect(mp4Ok.checks.find((c) => c.check_id === 'media.magic_matches')?.summary_ref).toBe(
+      'magic:mp4',
+    );
+    expect(
+      mp4Ok.checks.find((c) => c.check_id === 'media.container_duration_parseable')?.summary_ref,
+    ).toBe('duration_ms:2500');
+
+    const webm = makeWebm(2500);
+    const webmOk = await runDeterministicAcceptance({
+      runId: 'run_webm_ok',
+      targets: [
+        {
+          title: 'clip.webm',
+          kind: 'video_file',
+          mimeType: 'video/webm',
+          contentBase64: webm.toString('base64'),
+        },
+      ],
+    });
+    expect(webmOk.passed).toBe(true);
+    expect(webmOk.checks.find((c) => c.check_id === 'media.magic_matches')?.summary_ref).toBe(
+      'magic:webm',
+    );
+    expect(
+      webmOk.checks.find((c) => c.check_id === 'media.container_duration_parseable')?.summary_ref,
+    ).toBe('duration_ms:2500');
+
+    const mp3 = Buffer.from('ID3\x04\x00\x00\x00\x00\x00\x00', 'latin1');
+    const mp3Ok = await runDeterministicAcceptance({
+      runId: 'run_mp3_ok',
+      targets: [
+        {
+          title: 'track.mp3',
+          kind: 'audio_file',
+          mimeType: 'audio/mpeg',
+          contentBase64: mp3.toString('base64'),
+        },
+      ],
+    });
+    expect(mp3Ok.passed).toBe(true);
+    expect(
+      mp3Ok.checks.find((c) => c.check_id === 'media.container_duration_parseable')?.status,
+    ).toBe('not_applicable');
+    expect(
+      mp3Ok.checks.find((c) => c.check_id === 'media.container_duration_parseable')?.summary_ref,
+    ).toBe('duration_not_applicable:mp3');
+
+    const mismatch = await runDeterministicAcceptance({
+      runId: 'run_media_mismatch',
+      targets: [
+        {
+          title: 'clip.mp4',
+          kind: 'video_file',
+          mimeType: 'video/webm',
+          contentBase64: mp4.toString('base64'),
+        },
+      ],
+      checkCriteria: [{ check_id: 'media.magic_matches' }],
+    });
+    expect(mismatch.passed).toBe(false);
+    expect(mismatch.checks[0]?.summary_ref).toContain('magic_mismatch');
+
+    const badWav = Buffer.from('RIFFxxxxWAVEbroken', 'latin1');
+    const badWavResult = await runDeterministicAcceptance({
+      runId: 'run_wav_bad',
+      targets: [{ title: 'bad.wav', kind: 'audio_file', contentBase64: badWav.toString('base64') }],
+      checkCriteria: [{ check_id: 'media.container_duration_parseable' }],
+    });
+    expect(badWavResult.passed).toBe(false);
+    expect(badWavResult.failure_class).toBe('deliverable_defect');
+
+    const durationBounds = await runDeterministicAcceptance({
+      runId: 'run_wav_bounds',
+      targets: [{ title: 'voice.wav', kind: 'audio_file', contentBase64: wav.toString('base64') }],
+      checkCriteria: [
+        {
+          check_id: 'media.container_duration_parseable',
+          params: { min_duration_ms: 2000, max_duration_ms: 5000 },
+        },
+      ],
+    });
+    expect(durationBounds.passed).toBe(false);
+    expect(durationBounds.checks[0]?.summary_ref).toContain('duration_out_of_bounds');
+
+    const boundsOnMp3 = await runDeterministicAcceptance({
+      runId: 'run_mp3_bounds',
+      targets: [{ title: 'track.mp3', kind: 'audio_file', contentBase64: mp3.toString('base64') }],
+      checkCriteria: [
+        { check_id: 'media.container_duration_parseable', params: { max_duration_ms: 5000 } },
+      ],
+    });
+    expect(boundsOnMp3.passed).toBe(false);
+    expect(boundsOnMp3.status).toBe('unavailable');
+    expect(boundsOnMp3.checks[0]?.summary_ref).toContain('duration_bounds_unverifiable');
+  });
+
+  it('rejects explicit family criteria for kinds without allowed checks and derives defaults through observer', async () => {
+    const bypassPatch = await runDeterministicAcceptance({
+      runId: 'run_family_bypass_patch',
+      targets: [{ title: 'fix.diff', kind: 'code_patch', content: '--- a\n+++ b\n' }],
+      checkCriteria: [{ check_id: 'doc.file_exists' }],
+    });
+    expect(bypassPatch.passed).toBe(false);
+    expect(bypassPatch.checks.some((c) => c.summary_ref === 'invalid_check_criteria')).toBe(true);
+
+    const bypassUnknown = await runDeterministicAcceptance({
+      runId: 'run_family_bypass_unknown',
+      targets: [{ title: 'blob.bin', kind: 'mystery_binary', content: 'abc' }],
+      checkCriteria: [{ check_id: 'doc.file_exists' }],
+    });
+    expect(bypassUnknown.passed).toBe(false);
+    expect(bypassUnknown.checks.some((c) => c.summary_ref === 'invalid_check_criteria')).toBe(true);
+
+    const wrongFamilyTarget = await runDeterministicAcceptance({
+      runId: 'run_family_wrong_target_check',
+      targets: [
+        {
+          title: 'report.md',
+          kind: 'markdown_document',
+          content: '# ok',
+          checks: [{ check_id: 'web.syntax_parse' }],
+        },
+      ],
+    });
+    expect(wrongFamilyTarget.passed).toBe(false);
+    expect(wrongFamilyTarget.checks.some((c) => c.summary_ref === 'invalid_check_criteria')).toBe(
+      true,
+    );
+
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const run = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'watch-pdf-default',
+        trace_id: 'tr_pdf_default',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '生成 PDF',
+        intent: '生成 PDF',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 3, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+        verification_brief: {
+          deliverable_count: 1,
+          artifact_kind: 'pdf_document',
+          artifact_kinds: ['pdf_document'],
+        },
+      }).run;
+      expect(run.verification_route).toBe('human_checkpoint');
+      expect(run.route_rule_id).toBe('R-HUMAN-01');
+      expect(run.route_human_checkpoint_required).toBe(1);
+      expect(JSON.parse(run.route_human_checkpoint_reasons_json ?? '[]')).toEqual([
+        'human_only_artifact_kind',
+      ]);
+      store.transitionRun(run.id, 'running');
+      store.transitionRun(run.id, 'completed');
+      const observer = new WatchObserver(db);
+      const pdf = makePdf();
+      const inspection = await observer.inspectAcceptance(run.id, 'tr_pdf_default', {
+        artifacts: [
+          {
+            artifactId: 'lib_pdf_1',
+            title: 'report.pdf',
+            kind: 'pdf_document',
+            contentBase64: pdf.toString('base64'),
+          },
+        ],
+      });
+      expect(inspection.passed).toBe(true);
+      expect(inspection.checks.map((c) => c.check_id).sort()).toEqual(
+        [
+          'pdf.file_exists_readable',
+          'pdf.size_within_limit',
+          'pdf.header_valid',
+          'pdf.basic_structure',
+        ].sort(),
+      );
+    } finally {
+      db.close();
+    }
+  });
+});

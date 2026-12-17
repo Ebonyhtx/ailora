@@ -1318,13 +1318,19 @@ export function createBuiltinWorkerTools(
         }
         const mime = guessMimeType(resolved.absPath);
         const buf = readFileSync(resolved.absPath);
-        if (mime.startsWith('image/') || mime.startsWith('video/') || mime.startsWith('audio/')) {
+        if (
+          mime.startsWith('image/') ||
+          mime.startsWith('video/') ||
+          mime.startsWith('audio/') ||
+          mime === 'application/pdf'
+        ) {
+          const mediaKind = mime === 'application/pdf' ? 'pdf' : 'media';
           endStep(
             sid,
-            `查看媒体 ${path}`,
+            mediaKind === 'pdf' ? `查看文档 ${path}` : `查看媒体 ${path}`,
             'worker.read',
             true,
-            `已查看媒体文件 \`${resolved.relPosix}\`（${mime}，${buf.byteLength} 字节）。`,
+            `已查看${mediaKind === 'pdf' ? 'PDF 文档' : '媒体文件'} \`${resolved.relPosix}\`（${mime}，${buf.byteLength} 字节）。`,
             { path, mime },
             { path },
           );
@@ -1333,6 +1339,12 @@ export function createBuiltinWorkerTools(
             path: resolved.relPosix,
             mime_type: mime,
             bytes: buf.byteLength,
+            binary: true,
+            ...(mediaKind === 'pdf' ? { document_kind: 'pdf' } : {}),
+            note:
+              mediaKind === 'pdf'
+                ? 'PDF content is not UTF-8 text; inspect metadata only, do not decode bytes as text.'
+                : 'Media content is binary; inspect metadata only.',
           };
         }
         const rawText = buf.toString('utf8');

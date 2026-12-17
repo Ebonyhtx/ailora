@@ -71,6 +71,20 @@ import {
   CheckpointDecisionRequestSchema,
   CheckpointEvidenceRefSchema,
   HumanCheckpointRequestSchema,
+  ARTIFACT_FAMILIES,
+  ARTIFACT_KIND_FAMILY,
+  DETERMINISTIC_CHECK_IDS,
+  HUMAN_ONLY_ARTIFACT_KINDS,
+  HUMAN_CHECKPOINT_REASONS,
+  KNOWN_ARTIFACT_KINDS,
+  VerificationBriefSchema,
+  allowedCheckIdsForArtifactKind,
+  artifactFamilyForKind,
+  buildVerificationBrief,
+  inferArtifactKindFromMetadata,
+  isHumanOnlyArtifactKind,
+  stricterVerificationRoute,
+  validateCheckCriterionParams,
   canonicalSpendFingerprint,
   type ApprovalRecord,
   type SubagentDispatch,
@@ -712,8 +726,8 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
   ];
 
   it('freezes numeric caps, versions, artifact kinds, and check catalog ids', () => {
-    expect(ROUTE_MAPPING_VERSION).toBe('2026-12-16.v1');
-    expect(CHECK_CATALOG_VERSION).toBe('2026-12-16.v1');
+    expect(ROUTE_MAPPING_VERSION).toBe('2026-12-17.v1');
+    expect(CHECK_CATALOG_VERSION).toBe('2026-12-17.v1');
     expect(MAX_AUTO_ACCEPTANCE_RETRIES).toBe(2);
     expect(MAX_RETRY_COST_USD).toBe(0.5);
     expect(WORKER_FAILURE_RETRY_MAX).toBe(1);
@@ -1385,5 +1399,384 @@ describe('@ailora/protocol ADR-0050 human checkpoints', () => {
         quote_ref: 'q-1',
       }),
     ).not.toBe(a);
+  });
+});
+
+describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & human routing', () => {
+  it('defines closed image/pdf/media families, check ids, and parameter contracts', () => {
+    expect(ARTIFACT_FAMILIES).toEqual([
+      'web_app',
+      'document',
+      'data_result',
+      'image',
+      'pdf',
+      'media',
+    ]);
+    expect(CHECK_IDS_BY_FAMILY.image).toEqual([
+      'image.file_exists_readable',
+      'image.size_within_limit',
+      'image.signature_valid',
+      'image.dimensions_parseable',
+    ]);
+    expect(CHECK_IDS_BY_FAMILY.pdf).toEqual([
+      'pdf.file_exists_readable',
+      'pdf.size_within_limit',
+      'pdf.header_valid',
+      'pdf.basic_structure',
+    ]);
+    expect(CHECK_IDS_BY_FAMILY.media).toEqual([
+      'media.file_exists_readable',
+      'media.size_within_limit',
+      'media.magic_matches',
+      'media.container_duration_parseable',
+    ]);
+    expect(new Set(DETERMINISTIC_CHECK_IDS).size).toBe(DETERMINISTIC_CHECK_IDS.length);
+    for (const kind of HUMAN_ONLY_ARTIFACT_KINDS) {
+      expect(KNOWN_ARTIFACT_KINDS).toContain(kind);
+      expect(CHECK_ONLY_ARTIFACT_KINDS).not.toContain(kind);
+      expect(isHumanOnlyArtifactKind(kind)).toBe(true);
+      expect(allowedCheckIdsForArtifactKind(kind).length).toBeGreaterThan(0);
+    }
+    expect(CHECK_ONLY_ARTIFACT_KINDS).toEqual([
+      'static_html',
+      'markdown_document',
+      'plain_text_document',
+      'json_data',
+      'csv_data',
+    ]);
+    expect(artifactFamilyForKind('image_png')).toBe('image');
+    expect(artifactFamilyForKind('pdf_document')).toBe('pdf');
+    expect(artifactFamilyForKind('audio_file')).toBe('media');
+    expect(artifactFamilyForKind('video_file')).toBe('media');
+    expect(artifactFamilyForKind('code_patch')).toBeNull();
+    expect(ARTIFACT_KIND_FAMILY).toMatchObject({ image_png: 'image', pdf_document: 'pdf' });
+    expect(validateCheckCriterionParams('image.size_within_limit', { max_bytes: 1024 })).toBeNull();
+    expect(
+      validateCheckCriterionParams('image.size_within_limit', { min_bytes: 10, max_bytes: 5 }),
+    ).toContain('cannot exceed');
+    expect(validateCheckCriterionParams('image.size_within_limit', { max_bytes: 4.5 })).toContain(
+      'max_bytes',
+    );
+    expect(validateCheckCriterionParams('image.size_within_limit', { bogus: 1 })).toContain(
+      'does not accept',
+    );
+    expect(
+      validateCheckCriterionParams('image.dimensions_parseable', {
+        min_width: 16,
+        max_width: 1920,
+        min_height: 16,
+        max_height: 1080,
+      }),
+    ).toBeNull();
+    expect(
+      validateCheckCriterionParams('image.dimensions_parseable', {
+        min_width: 200,
+        max_width: 100,
+      }),
+    ).toContain('min_width');
+    expect(validateCheckCriterionParams('image.dimensions_parseable', { min_width: 0 })).toContain(
+      'min_width',
+    );
+    expect(
+      validateCheckCriterionParams('media.container_duration_parseable', {
+        min_duration_ms: 100,
+        max_duration_ms: 5000,
+      }),
+    ).toBeNull();
+    expect(
+      validateCheckCriterionParams('media.container_duration_parseable', {
+        min_duration_ms: 5000,
+        max_duration_ms: 100,
+      }),
+    ).toContain('cannot exceed');
+    expect(validateCheckCriterionParams('pdf.header_valid', undefined)).toBeNull();
+    expect(validateCheckCriterionParams('pdf.header_valid', {})).toBeNull();
+    expect(validateCheckCriterionParams('pdf.header_valid', { x: 1 })).toContain(
+      'does not accept params',
+    );
+    expect(validateCheckCriterionParams('image.signature_valid', { x: 1 })).toContain(
+      'does not accept params',
+    );
+    expect(
+      CheckCriterionSchema.safeParse({
+        check_id: 'image.size_within_limit',
+        params: { max_bytes: 0 },
+      }).success,
+    ).toBe(false);
+    expect(
+      CheckCriterionSchema.safeParse({
+        check_id: 'media.container_duration_parseable',
+        params: { min_duration_ms: 1 },
+      }).success,
+    ).toBe(true);
+  });
+
+  it('derives human_checkpoint routing from structured fields/kinds only with fixed precedence', () => {
+    const extWithHuman = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      external_commitment: true,
+      human_judgment_criteria: ['语气要克制'],
+    });
+    expect(extWithHuman.route).toBe('external_commitment');
+    expect(extWithHuman.matched_rule_id).toBe('R-EXT-01');
+    expect(extWithHuman.human_checkpoint_required).toBe(true);
+    expect(extWithHuman.human_checkpoint_reasons).toEqual(['declared_human_criteria']);
+    expect(extWithHuman.reason_codes).toContain('human_judgment');
+
+    const none = deriveRouteDecision({
+      deliverable_count: 0,
+      human_judgment_criteria: ['审美'],
+    });
+    expect(none.route).toBe('none');
+    expect(none.human_checkpoint_required).toBe(false);
+
+    const declaredCriteriaNoSemantic = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      human_judgment_criteria: ['排版清雅'],
+    });
+    expect(declaredCriteriaNoSemantic.route).toBe('human_checkpoint');
+    expect(declaredCriteriaNoSemantic.matched_rule_id).toBe('R-HUMAN-01');
+    expect(declaredCriteriaNoSemantic.human_checkpoint_required).toBe(true);
+    expect(declaredCriteriaNoSemantic.human_checkpoint_reasons).toEqual([
+      'declared_human_criteria',
+    ]);
+    expect(declaredCriteriaNoSemantic.reason_codes).toEqual(['human_judgment']);
+    expect(RouteDecisionSchema.safeParse(declaredCriteriaNoSemantic).success).toBe(true);
+
+    const declaredCheckpoint = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'static_html',
+      artifact_kinds: ['static_html'],
+      human_checkpoints: [{ id: 'aesthetic-1', kind: 'aesthetic', title: '看看气质' }],
+    });
+    expect(declaredCheckpoint.route).toBe('human_checkpoint');
+    expect(declaredCheckpoint.human_checkpoint_reasons).toEqual(['declared_checkpoint']);
+    expect(declaredCheckpoint.reason_codes).toEqual(['declared_human_checkpoint']);
+
+    const optionalCheckpointOnly = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      human_checkpoints: [{ id: 'opt-1', kind: 'custom', title: '可选确认', required: false }],
+      acceptance_criteria: ['内容准确'],
+    });
+    expect(optionalCheckpointOnly.route).toBe('check_plus_verifier');
+    expect(optionalCheckpointOnly.human_checkpoint_required).toBe(false);
+    expect(optionalCheckpointOnly.reason_codes).toEqual(['semantic_criteria']);
+
+    const humanCriteriaPlusSemantic = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      acceptance_criteria: ['内容准确'],
+      human_judgment_criteria: ['文风克制'],
+    });
+    expect(humanCriteriaPlusSemantic.route).toBe('check_plus_verifier');
+    expect(humanCriteriaPlusSemantic.matched_rule_id).toBe('R-COMPLEX-01');
+    expect(humanCriteriaPlusSemantic.human_checkpoint_required).toBe(true);
+    expect(humanCriteriaPlusSemantic.human_checkpoint_reasons).toEqual(['declared_human_criteria']);
+    expect(humanCriteriaPlusSemantic.reason_codes).toEqual(['semantic_criteria', 'human_judgment']);
+
+    const mediaUnmarked = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'image_png',
+      artifact_kinds: ['image_png'],
+      acceptance_criteria: ['看起来温暖'],
+    });
+    expect(mediaUnmarked.route).toBe('human_checkpoint');
+    expect(mediaUnmarked.human_checkpoint_required).toBe(true);
+    expect(mediaUnmarked.human_checkpoint_reasons).toEqual(['human_only_artifact_kind']);
+    expect(mediaUnmarked.reason_codes).toEqual(['artifact_kind_not_verifiable']);
+    expect(mediaUnmarked.criterion_check_ids).toEqual([]);
+
+    const pdfWithCheckCriteria = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'pdf_document',
+      artifact_kinds: ['pdf_document'],
+      check_criteria: [{ check_id: 'pdf.header_valid' }, { check_id: 'pdf.basic_structure' }],
+    });
+    expect(pdfWithCheckCriteria.route).toBe('human_checkpoint');
+    expect(pdfWithCheckCriteria.criterion_check_ids).toEqual([
+      'pdf.header_valid',
+      'pdf.basic_structure',
+    ]);
+
+    const multiMixed = deriveRouteDecision({
+      deliverable_count: 2,
+      artifact_kinds: ['markdown_document', 'image_png'],
+      acceptance_criteria: [],
+    });
+    expect(multiMixed.route).toBe('check_plus_verifier');
+    expect(multiMixed.matched_rule_id).toBe('R-COMPLEX-02');
+    expect(multiMixed.human_checkpoint_required).toBe(true);
+    expect(multiMixed.human_checkpoint_reasons).toEqual(['human_only_artifact_kind']);
+    expect(multiMixed.reason_codes).toEqual([
+      'multi_artifact',
+      'artifact_kind_not_allowlisted',
+      'artifact_kind_not_verifiable',
+    ]);
+
+    const humanWithFlag = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'image_jpeg',
+      artifact_kinds: ['image_jpeg'],
+      human_judgment_criteria: ['构图舒服'],
+      flags: { cross_artifact_consistency: true },
+    });
+    expect(humanWithFlag.route).toBe('check_plus_verifier');
+    expect(humanWithFlag.matched_rule_id).toBe('R-COMPLEX-02');
+    expect(humanWithFlag.human_checkpoint_required).toBe(true);
+    expect(humanWithFlag.human_checkpoint_reasons).toEqual([
+      'declared_human_criteria',
+      'human_only_artifact_kind',
+    ]);
+
+    const freeTextNoDowngrade = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+      acceptance_criteria: ['色调温暖、选图高级、价格可接受'],
+    });
+    expect(freeTextNoDowngrade.route).toBe('check_plus_verifier');
+    expect(freeTextNoDowngrade.matched_rule_id).toBe('R-COMPLEX-01');
+    expect(freeTextNoDowngrade.human_checkpoint_required).toBe(false);
+
+    const simpleStillSimple = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'plain_text_document',
+      artifact_kinds: ['plain_text_document'],
+      check_criteria: [
+        { check_id: 'doc.file_exists' },
+        { check_id: 'doc.non_empty' },
+        { check_id: 'doc.encoding_format_parseable' },
+        { check_id: 'doc.links_reachable' },
+      ],
+    });
+    expect(simpleStillSimple.route).toBe('check_only');
+    expect(simpleStillSimple.human_checkpoint_required).toBe(false);
+  });
+
+  it('keeps old briefs compatible and validates human brief/route/evidence shapes', () => {
+    const oldBrief = VerificationBriefSchema.parse({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      check_criteria: [{ check_id: 'doc.file_exists' }],
+    });
+    expect(oldBrief.human_judgment_criteria).toBeUndefined();
+    expect(oldBrief.human_checkpoints).toBeUndefined();
+
+    const brief = buildVerificationBrief({
+      deliverableCount: 1,
+      artifactKind: 'pdf_document',
+      artifactKinds: ['pdf_document'],
+      humanJudgmentCriteria: ['版式舒展'],
+      humanCheckpoints: [{ id: 'review-1', kind: 'delivery', title: '交付前看一眼' }],
+    });
+    expect(brief.human_judgment_criteria).toEqual(['版式舒展']);
+    expect(brief.human_checkpoints?.[0]?.id).toBe('review-1');
+    expect(
+      VerificationBriefSchema.safeParse({
+        deliverable_count: 1,
+        human_judgment_criteria: ['x'.repeat(501)],
+      }).success,
+    ).toBe(false);
+    expect(
+      VerificationBriefSchema.safeParse({
+        deliverable_count: 1,
+        human_checkpoints: [{ id: 'x', kind: 'not_a_kind', title: 't' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      DelegateWorkerInputSchema.safeParse({
+        goal: '做一张海报',
+        artifact_kind: 'image_png',
+        human_judgment_criteria: ['气质温柔'],
+        human_checkpoints: [{ id: 'poster-1', kind: 'aesthetic', title: '确认海报' }],
+      }).success,
+    ).toBe(true);
+
+    const legacyRoute = RouteDecisionSchema.parse({
+      route: 'none',
+      matched_rule_id: 'R-NONE-01',
+      criterion_check_ids: [],
+      reason_codes: ['no_deliverable_no_external_commitment'],
+      mapping_version: '2026-12-16.v1',
+    });
+    expect(legacyRoute.human_checkpoint_required).toBe(false);
+    expect(legacyRoute.human_checkpoint_reasons).toEqual([]);
+    expect(
+      RouteDecisionSchema.safeParse({
+        route: 'human_checkpoint',
+        matched_rule_id: 'R-HUMAN-01',
+        criterion_check_ids: [],
+        reason_codes: ['human_judgment'],
+        mapping_version: '2026-12-17.v1',
+        human_checkpoint_required: false,
+        human_checkpoint_reasons: [],
+      }).success,
+    ).toBe(false);
+    expect(
+      RouteDecisionSchema.safeParse({
+        route: 'check_plus_verifier',
+        matched_rule_id: 'R-COMPLEX-01',
+        criterion_check_ids: [],
+        reason_codes: ['semantic_criteria', 'human_judgment'],
+        mapping_version: '2026-12-17.v1',
+        human_checkpoint_required: true,
+        human_checkpoint_reasons: [],
+      }).success,
+    ).toBe(false);
+    expect(HUMAN_CHECKPOINT_REASONS).toEqual([
+      'declared_human_criteria',
+      'human_only_artifact_kind',
+      'declared_checkpoint',
+    ]);
+    expect(stricterVerificationRoute('check_only', 'human_checkpoint')).toBe('human_checkpoint');
+    expect(stricterVerificationRoute('external_commitment', 'human_checkpoint')).toBe(
+      'external_commitment',
+    );
+
+    expect(
+      AcceptanceEvidenceSchema.safeParse({
+        check_id: 'human.checkpoint',
+        kind: 'human',
+        status: 'passed',
+        summary_ref: 'human_checkpoint_approved',
+        evidence_ref: 'chk_1',
+      }).success,
+    ).toBe(true);
+    expect(
+      AcceptanceEvidenceSchema.safeParse({
+        check_id: 'human.other',
+        kind: 'human',
+        status: 'passed',
+        summary_ref: 'x',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('infers media/pdf/image canonical kinds from mime and extension metadata', () => {
+    expect(inferArtifactKindFromMetadata({ mimeType: 'image/png' })).toBe('image_png');
+    expect(inferArtifactKindFromMetadata({ title: 'poster.JPG' })).toBe('image_jpeg');
+    expect(inferArtifactKindFromMetadata({ mimeType: 'image/webp; charset=binary' })).toBe(
+      'image_webp',
+    );
+    expect(inferArtifactKindFromMetadata({ path: 'tasks/r/a.gif' })).toBe('image_gif');
+    expect(
+      inferArtifactKindFromMetadata({ artifactKind: 'file', mimeType: 'application/pdf' }),
+    ).toBe('pdf_document');
+    expect(inferArtifactKindFromMetadata({ title: 'report.pdf' })).toBe('pdf_document');
+    expect(inferArtifactKindFromMetadata({ mimeType: 'audio/mpeg' })).toBe('audio_file');
+    expect(inferArtifactKindFromMetadata({ path: 'tasks/r/voice.m4a' })).toBe('audio_file');
+    expect(inferArtifactKindFromMetadata({ mimeType: 'video/mp4' })).toBe('video_file');
+    expect(inferArtifactKindFromMetadata({ title: 'clip.webm' })).toBe('video_file');
+    expect(inferArtifactKindFromMetadata({ artifactKind: 'media', mimeType: 'image/png' })).toBe(
+      'image_png',
+    );
+    expect(inferArtifactKindFromMetadata({ mimeType: 'text/markdown' })).toBe('markdown_document');
   });
 });

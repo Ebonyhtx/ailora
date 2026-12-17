@@ -58,6 +58,8 @@ export interface RunRow {
   readonly route_reason_codes_json?: string | undefined;
   readonly route_mapping_version?: string | null | undefined;
   readonly verification_brief_json?: string | undefined;
+  readonly route_human_checkpoint_required?: number | null | undefined;
+  readonly route_human_checkpoint_reasons_json?: string | null | undefined;
   readonly plan_version?: number | undefined;
   readonly acceptance_status?: string | undefined;
   readonly created_at: string;
@@ -183,6 +185,12 @@ export class RunStore {
           ? { external_commitment: brief.external_commitment }
           : {}),
         ...(brief.flags !== undefined ? { flags: brief.flags } : {}),
+        ...(brief.human_judgment_criteria !== undefined
+          ? { human_judgment_criteria: brief.human_judgment_criteria }
+          : {}),
+        ...(brief.human_checkpoints !== undefined
+          ? { human_checkpoints: brief.human_checkpoints }
+          : {}),
       });
       this.db
         .prepare(
@@ -192,8 +200,9 @@ export class RunStore {
              credential_scope_json, acceptance_criteria_json, worker_id, worker_label, worker_role,
              parent_run_id, agent_role, verification_route, route_rule_id, route_artifact_kind,
              route_criterion_check_ids_json, route_reason_codes_json, route_mapping_version,
-             verification_brief_json, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             verification_brief_json, route_human_checkpoint_required,
+             route_human_checkpoint_reasons_json, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -221,6 +230,8 @@ export class RunStore {
           JSON.stringify(routeDecision.reason_codes),
           routeDecision.mapping_version,
           JSON.stringify(brief),
+          routeDecision.human_checkpoint_required ? 1 : 0,
+          JSON.stringify(routeDecision.human_checkpoint_reasons),
           nowIso,
           nowIso,
         );

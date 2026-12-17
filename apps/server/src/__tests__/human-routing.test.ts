@@ -1,0 +1,477 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MockLanguageModelV4 } from 'ai/test';
+import { describe, expect, it } from 'vitest';
+import type { VerificationBrief } from '@ailora/protocol';
+import { ApprovalGate, CheckpointStore } from '../approval/index.js';
+import { openAiloraDatabase, runMigrations } from '../db/index.js';
+import { decideHumanCheckpoint } from '../interaction/checkpoint-routes.js';
+import { ModelGateway } from '../llm/index.js';
+import {
+  BuiltInRunWorker,
+  RunStore,
+  createSqliteFallbackDeskBridge,
+} from '../orchestrator/index.js';
+import { SealedVault, SecretRedactor } from '../vault/index.js';
+import { BuiltinGeneralWorkerAdapter, WorkerRegistry } from '../worker/index.js';
+
+type MockResponse = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>;
+
+const USAGE = {
+  inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
+  outputTokens: { total: 8, text: 8, reasoning: 0 },
+};
+
+function textResponse(text: string): MockResponse {
+  return {
+    content: [{ type: 'text', text }],
+    finishReason: { unified: 'stop', raw: 'stop' },
+    usage: USAGE,
+    warnings: [],
+  };
+}
+
+function toolResponse(toolName: string, input: unknown, id = `tc_${toolName}`): MockResponse {
+  return {
+    content: [
+      {
+        type: 'tool-call',
+        toolCallId: id,
+        toolName,
+        input: JSON.stringify(input),
+      },
+    ],
+    finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+    usage: USAGE,
+    warnings: [],
+  };
+}
+
+function makePng(width: number, height: number): Buffer {
+  const buf = Buffer.alloc(33);
+  buf.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write('IHDR', 12, 'latin1');
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  buf[24] = 8;
+  buf[25] = 6;
+  return buf;
+}
+
+function setupRuntime(handler: (options: unknown) => MockResponse) {
+  const dir = mkdtempSync(join(tmpdir(), 'ailora-human-routing-'));
+  const db = openAiloraDatabase({ dbPath: ':memory:' });
+  runMigrations(db);
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO devices (id, name, platform, public_key, token_hash, last_seen_at, created_at)
+     VALUES ('dev_test', 'Test Device', 'web', 'pub', 'hash_dev_test', ?, ?)`,
+  ).run(nowIso, nowIso);
+  const vault = new SealedVault(join(dir, 'vault.enc'), new SecretRedactor());
+  vault.create('human-routing-test-master-key-32bytes');
+  vault.setSecret('cred://openai', 'sk-human-routing-fake');
+  const model = new MockLanguageModelV4({
+    doGenerate: async (options) => handler(options),
+    doStream: async () => {
+      throw new Error('unexpected stream');
+    },
+  });
+  const gateway = new ModelGateway({
+    db,
+    vault,
+    catalog: {
+      balanced: [
+        {
+          provider: 'openai',
+          modelId: 'routing-mock',
+          credentialHandle: 'cred://openai',
+          inputCostPer1M: 0.5,
+          outputCostPer1M: 1.0,
+        },
+      ],
+    },
+    resolveLanguageModel: () => model,
+  });
+  const runStore = new RunStore(db);
+  const approvalGate = new ApprovalGate(db);
+  const checkpointStore = new CheckpointStore(db);
+  const deskBridge = createSqliteFallbackDeskBridge(db, dir, () => {});
+  return {
+    dir,
+    db,
+    vault,
+    gateway,
+    runStore,
+    approvalGate,
+    checkpointStore,
+    deskBridge,
+    cleanup() {
+      vault.lock();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+function spawnRun(
+  store: RunStore,
+  key: string,
+  brief: VerificationBrief,
+  options: { readonly title?: string; readonly criteria?: readonly string[] } = {},
+): string {
+  return store.spawnRun({
+    schema_version: '1.0',
+    idempotency_key: key,
+    trace_id: `tr_${key}`,
+    thread_id: 'thread_main',
+    session_key: 'ailora:web:thread_main',
+    title: options.title ?? '交付检查',
+    intent: options.title ?? '交付检查',
+    acceptance_criteria: [...(options.criteria ?? [])],
+    mode: 'react',
+    credential_scope: [],
+    constraints: { max_rounds: 8, max_cost_usd: 1.0, timeout_ms: 120_000, durability: 'async' },
+    input_refs: [],
+    verification_brief: brief,
+  }).run.id;
+}
+
+function writeWorkspaceFile(
+  h: ReturnType<typeof setupRuntime>,
+  runId: string,
+  rel: string,
+  bytes: Buffer | string,
+): void {
+  const dir = join(h.dir, 'tasks', runId);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, rel), bytes);
+}
+
+function makeWorker(
+  h: ReturnType<typeof setupRuntime>,
+  presentations: Array<{ action: string; includeDeliverables: boolean }>,
+) {
+  const registry = new WorkerRegistry();
+  registry.register(new BuiltinGeneralWorkerAdapter());
+  return new BuiltInRunWorker(h.db, h.runStore, h.gateway, undefined, {
+    dataDir: h.dir,
+    approvalGate: h.approvalGate,
+    deskBridge: h.deskBridge,
+    workerRegistry: registry,
+    onPresentation: async (request) => {
+      presentations.push({
+        action: request.runtimeAction,
+        includeDeliverables: request.includeDeliverables,
+      });
+      return {
+        deliverToChat: true,
+        action: request.runtimeAction,
+        safeSummaryKey: request.runtimeSafeSummaryKey,
+        presentationText: '已经准备好交付。',
+        includeDeliverables: request.includeDeliverables,
+      };
+    },
+  });
+}
+
+function checkpointDeps(h: ReturnType<typeof setupRuntime>, onResumed?: () => void) {
+  return {
+    db: h.db,
+    runStore: h.runStore,
+    approvalGate: h.approvalGate,
+    onRunResumed: onResumed,
+    wsHub: { flushPendingEvents() {} },
+  };
+}
+
+describe('ADR-0051 human delivery routing, media floor checks, and verifier boundary', () => {
+  it('routes image deliverables through deterministic checks to a delivery checkpoint and delivers only after approval', async () => {
+    let workerCalls = 0;
+    let verifierCalls = 0;
+    const h = setupRuntime((options) => {
+      const raw = JSON.stringify(options);
+      if (raw.includes('Ailora Verifier')) {
+        verifierCalls += 1;
+        return textResponse('{"verdict":"pass","reasons":[],"required_changes":[]}');
+      }
+      workerCalls += 1;
+      if (workerCalls % 2 === 1) {
+        return toolResponse(
+          'finish',
+          { summary: '海报已经画好。', deliverable_paths: ['poster.png'] },
+          `tc_finish_${workerCalls}`,
+        );
+      }
+      return textResponse('海报已完成。');
+    });
+    try {
+      const runId = spawnRun(
+        h.runStore,
+        'human:media:approve',
+        {
+          deliverable_count: 1,
+          artifact_kind: 'image_png',
+          artifact_kinds: ['image_png'],
+        },
+        { title: '做一张海报' },
+      );
+      const runRow = h.runStore.requireRun(runId);
+      expect(runRow.verification_route).toBe('human_checkpoint');
+      expect(runRow.route_rule_id).toBe('R-HUMAN-01');
+      expect(runRow.route_human_checkpoint_required).toBe(1);
+      writeWorkspaceFile(h, runId, 'poster.png', makePng(64, 32));
+
+      const presentations: Array<{ action: string; includeDeliverables: boolean }> = [];
+      const worker = makeWorker(h, presentations);
+      await worker.drainQueuedRuns(1);
+      const waiting = h.runStore.requireRun(runId);
+      expect(waiting.status).toBe('awaiting_user');
+      const rows = h.checkpointStore.listRowsByRun(runId);
+      expect(rows).toHaveLength(1);
+      const checkpoint = rows[0]!;
+      expect(checkpoint.kind).toBe('delivery');
+      expect(checkpoint.status).toBe('pending');
+      expect(checkpoint.checkpoint_key).toMatch(/^delivery:/);
+      const card = JSON.parse(
+        (
+          h.db
+            .prepare('SELECT content_json FROM messages WHERE id = ?')
+            .get(checkpoint.card_message_id) as { content_json: string }
+        ).content_json,
+      ) as Record<string, unknown>;
+      expect(card).toMatchObject({
+        kind: 'checkpoint',
+        checkpoint_kind: 'delivery',
+        status: 'pending',
+      });
+      const evidence = card['evidence'] as Array<Record<string, unknown>>;
+      expect(evidence).toHaveLength(1);
+      expect(evidence[0]).toMatchObject({
+        kind: 'image',
+        title: expect.stringContaining('poster'),
+        mime_type: 'image/png',
+        width: 64,
+        height: 32,
+      });
+      expect(typeof evidence[0]?.['library_item_id']).toBe('string');
+      expect(verifierCalls).toBe(0);
+      expect(
+        h.db.prepare("SELECT COUNT(*) AS cnt FROM runs WHERE agent_role = 'verifier'").get(),
+      ).toEqual({ cnt: 0 });
+      expect(
+        h.db
+          .prepare('SELECT COUNT(*) AS cnt FROM verification_decisions WHERE run_id = ?')
+          .get(runId),
+      ).toEqual({ cnt: 0 });
+      expect(presentations).toHaveLength(0);
+      // No worker bubbles/cards leaked as assistant messages.
+      expect(
+        h.db
+          .prepare("SELECT COUNT(*) AS cnt FROM messages WHERE run_id = ? AND role = 'assistant'")
+          .get(runId),
+      ).toEqual({ cnt: 0 });
+
+      let resumed = 0;
+      decideHumanCheckpoint(
+        checkpointDeps(h, () => (resumed += 1)),
+        {
+          checkpointId: checkpoint.id,
+          decision: { decision: 'approved' },
+          actorDeviceId: 'dev_test',
+        },
+      );
+      expect(resumed).toBe(1);
+      await worker.drainQueuedRuns(1);
+      const done = h.runStore.requireRun(runId);
+      expect(done.status).toBe('completed');
+      expect(h.checkpointStore.getById(checkpoint.id)?.status).toBe('approved');
+      expect(presentations.some((p) => p.action === 'deliver')).toBe(true);
+      const handoffRow = h.db
+        .prepare(
+          'SELECT structured_json FROM subagent_handoffs WHERE run_id = ? ORDER BY created_at DESC LIMIT 1',
+        )
+        .get(runId) as { structured_json: string };
+      const handoff = JSON.parse(handoffRow.structured_json) as Record<string, unknown>;
+      expect(handoff['status']).toBe('completed');
+      expect(handoff['checkpoint_refs']).toEqual([checkpoint.id]);
+      const acceptanceEvidence = handoff['acceptance_evidence'] as Array<Record<string, unknown>>;
+      expect(
+        acceptanceEvidence.some(
+          (entry) =>
+            entry['kind'] === 'human' &&
+            entry['check_id'] === 'human.checkpoint' &&
+            entry['status'] === 'passed' &&
+            entry['evidence_ref'] === checkpoint.id,
+        ),
+      ).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('keeps verifier scoped to objective criteria and requires a human checkpoint for subjective criteria with changes/reject lifecycle', async () => {
+    let workerCalls = 0;
+    let verifierCalls = 0;
+    const verifierPrompts: string[] = [];
+    const h = setupRuntime((options) => {
+      const raw = JSON.stringify(options);
+      if (raw.includes('Ailora Verifier')) {
+        verifierCalls += 1;
+        verifierPrompts.push(raw);
+        return textResponse('{"verdict":"pass","reasons":[],"required_changes":[]}');
+      }
+      workerCalls += 1;
+      if (workerCalls % 2 === 1) {
+        return toolResponse(
+          'finish',
+          { summary: '文章写好了。', deliverable_paths: ['essay.md'] },
+          `tc_finish_${workerCalls}`,
+        );
+      }
+      return textResponse('文章已完成。');
+    });
+    try {
+      const runId = spawnRun(
+        h.runStore,
+        'human:text:verifier-then-human',
+        {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+          human_judgment_criteria: ['文风克制'],
+        },
+        { title: '写一篇随笔', criteria: ['内容准确'] },
+      );
+      const runRow = h.runStore.requireRun(runId);
+      expect(runRow.verification_route).toBe('check_plus_verifier');
+      expect(runRow.route_rule_id).toBe('R-COMPLEX-01');
+      expect(runRow.route_human_checkpoint_required).toBe(1);
+      writeWorkspaceFile(h, runId, 'essay.md', '# 随笔\n\n内容准确，条理清楚。\n');
+
+      const presentations: Array<{ action: string; includeDeliverables: boolean }> = [];
+      const worker = makeWorker(h, presentations);
+      await worker.drainQueuedRuns(1);
+      expect(verifierCalls).toBeGreaterThanOrEqual(1);
+      for (const prompt of verifierPrompts) {
+        expect(prompt).not.toContain('文风克制');
+        expect(prompt).toContain('Never judge aesthetics');
+      }
+      const verification = h.db
+        .prepare(
+          'SELECT verdict FROM verification_decisions WHERE run_id = ? ORDER BY checked_at DESC LIMIT 1',
+        )
+        .get(runId) as { verdict: string };
+      expect(verification.verdict).toBe('pass');
+      const waiting = h.runStore.requireRun(runId);
+      expect(waiting.status).toBe('awaiting_user');
+      const checkpoints = h.checkpointStore.listRowsByRun(runId);
+      expect(checkpoints).toHaveLength(1);
+      const first = h.checkpointStore.getById(checkpoints[0]!.id)!;
+      expect(first.kind).toBe('delivery');
+      expect(first.status).toBe('pending');
+      expect(first.prompt).toContain('需要你亲自判断');
+      expect(first.prompt).toContain('文风克制');
+      expect(first.evidence.length).toBeGreaterThan(0);
+      expect(first.evidence[0]?.kind).toBe('document');
+
+      // Request changes: resumes worker, re-enters acceptance, and asks for approval again.
+      decideHumanCheckpoint(checkpointDeps(h), {
+        checkpointId: first.id,
+        decision: { decision: 'changes_requested', comment: '文风再克制一些' },
+        actorDeviceId: 'dev_test',
+      });
+      await worker.drainQueuedRuns(1);
+      const waitingAfterChanges = h.runStore.requireRun(runId);
+      expect(waitingAfterChanges.status).toBe('awaiting_user');
+      const afterChanges = h.checkpointStore.listRowsByRun(runId);
+      expect(afterChanges).toHaveLength(2);
+      expect(afterChanges[0]?.status).toBe('changes_requested');
+      const second = afterChanges[1]!;
+      expect(second.status).toBe('pending');
+      expect(second.checkpoint_key).toBe(first.checkpoint_key);
+      expect(second.id).not.toBe(first.id);
+      const steer = h.db
+        .prepare(
+          "SELECT payload_json FROM router_signals WHERE run_id = ? AND signal_type = 'worker.steer' ORDER BY created_at DESC LIMIT 1",
+        )
+        .get(runId) as { payload_json: string };
+      expect(steer.payload_json).toContain('文风再克制一些');
+
+      // Reject: cancels the run without any further model call or user bubble.
+      const callsBeforeReject = workerCalls + verifierCalls;
+      decideHumanCheckpoint(checkpointDeps(h), {
+        checkpointId: second.id,
+        decision: { decision: 'rejected' },
+        actorDeviceId: 'dev_test',
+      });
+      const cancelled = h.runStore.requireRun(runId);
+      expect(cancelled.status).toBe('cancelled');
+      await worker.drainQueuedRuns(1);
+      expect(workerCalls + verifierCalls).toBe(callsBeforeReject);
+      expect(
+        h.db
+          .prepare("SELECT COUNT(*) AS cnt FROM messages WHERE run_id = ? AND role = 'assistant'")
+          .get(runId),
+      ).toEqual({ cnt: 0 });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('never reaches human checkpoint or verifier when deterministic checks keep failing and repair caps exhaust', async () => {
+    let workerCalls = 0;
+    let verifierCalls = 0;
+    const h = setupRuntime((options) => {
+      const raw = JSON.stringify(options);
+      if (raw.includes('Ailora Verifier')) {
+        verifierCalls += 1;
+        return textResponse('{"verdict":"pass","reasons":[],"required_changes":[]}');
+      }
+      workerCalls += 1;
+      if (workerCalls % 2 === 1) {
+        return toolResponse(
+          'finish',
+          { summary: '写好了。', deliverable_paths: ['empty.md'] },
+          `tc_finish_${workerCalls}`,
+        );
+      }
+      return textResponse('完成了。');
+    });
+    try {
+      const runId = spawnRun(
+        h.runStore,
+        'human:text:det-fail',
+        {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+          human_judgment_criteria: ['文风克制'],
+        },
+        { title: '写一篇随笔', criteria: ['内容准确'] },
+      );
+      writeWorkspaceFile(h, runId, 'empty.md', '');
+      const presentations: Array<{ action: string; includeDeliverables: boolean }> = [];
+      const worker = makeWorker(h, presentations);
+      await worker.drainQueuedRuns(1);
+      const finalRun = h.runStore.requireRun(runId);
+      expect(finalRun.status).not.toBe('awaiting_user');
+      expect(verifierCalls).toBe(0);
+      expect(
+        h.db.prepare('SELECT COUNT(*) AS cnt FROM human_checkpoints WHERE run_id = ?').get(runId),
+      ).toEqual({ cnt: 0 });
+      expect(
+        h.db
+          .prepare("SELECT COUNT(*) AS cnt FROM messages WHERE run_id = ? AND role = 'card'")
+          .get(runId),
+      ).toEqual({ cnt: 0 });
+      expect(
+        h.db.prepare("SELECT COUNT(*) AS cnt FROM runs WHERE agent_role = 'verifier'").get(),
+      ).toEqual({ cnt: 0 });
+      expect(workerCalls).toBeGreaterThanOrEqual(2);
+    } finally {
+      h.cleanup();
+    }
+  });
+});

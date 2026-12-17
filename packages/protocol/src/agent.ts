@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CheckpointKindSchema } from './checkpoints.js';
 import { AiloraError } from './errors.js';
 import { RouteBriefFlagsSchema } from './verification.js';
 
@@ -141,7 +142,7 @@ export const DelegateDeliverableSchema = z
       .max(64)
       .optional()
       .describe(
-        'ADR-0042 declared artifact kind (static_html, markdown_document, plain_text_document, json_data, csv_data, code_patch). Use code_patch ONLY for a unified diff/patch file (.patch/.diff); source-code files such as .js/.mjs/.ts/.py use plain_text_document, README/docs use markdown_document, apps use static_html. Leave undeclared when unsure; unknown/missing kinds fail closed to verification.',
+        'ADR-0042/0051 declared artifact kind (static_html, markdown_document, plain_text_document, json_data, csv_data, code_patch, image_png, image_jpeg, image_webp, image_gif, pdf_document, audio_file, video_file). Use code_patch ONLY for a unified diff/patch file (.patch/.diff); source-code files such as .js/.mjs/.ts/.py use plain_text_document, README/docs use markdown_document, apps use static_html; media/PDF/image deliverables use their exact kind so deterministic floor checks and human-delivery routing apply. Leave undeclared when unsure; unknown/missing kinds fail closed to verification.',
       ),
   })
   .strict();
@@ -190,7 +191,7 @@ export const DelegateWorkerInputSchema = z
       .max(64)
       .optional()
       .describe(
-        'Declared ADR-0042 artifact kind for a single-deliverable brief (static_html, markdown_document, plain_text_document, json_data, csv_data, code_patch). code_patch is ONLY for unified diff/patch files; source-code files (.js/.mjs/.ts/.py/etc.) are plain_text_document. Required to prove check_only; never invent a kind you cannot prove.',
+        'Declared ADR-0042/0051 artifact kind for a single-deliverable brief (static_html, markdown_document, plain_text_document, json_data, csv_data, code_patch, image_png, image_jpeg, image_webp, image_gif, pdf_document, audio_file, video_file). code_patch is ONLY for unified diff/patch files; source-code files (.js/.mjs/.ts/.py/etc.) are plain_text_document; images/PDF/audio/video use their exact kind (they route through deterministic floor checks then a human delivery checkpoint). Never invent a kind you cannot prove.',
       ),
     artifact_kinds: z
       .array(z.string().max(64))
@@ -211,6 +212,30 @@ export const DelegateWorkerInputSchema = z
         'True when the task sends/publishes/submits externally or delivers content before payment. Forces external_commitment verification; never check_only.',
       ),
     route_flags: RouteBriefFlagsSchema.optional(),
+    human_judgment_criteria: z
+      .array(z.string().min(1).max(500))
+      .max(24)
+      .optional()
+      .describe(
+        'Subjective/aesthetic/direction/price-willingness criteria that only a human can judge (ADR-0051). Never put these in acceptance_criteria; the verifier never evaluates them. Their presence routes to a human delivery checkpoint.',
+      ),
+    human_checkpoints: z
+      .array(
+        z
+          .object({
+            id: z.string().min(1).max(80),
+            kind: CheckpointKindSchema,
+            title: z.string().min(1).max(120),
+            prompt: z.string().min(1).max(1200).optional(),
+            required: z.boolean().optional(),
+          })
+          .strict(),
+      )
+      .max(8)
+      .optional()
+      .describe(
+        'Task-declared human checkpoints. Each id matches a worker request_human_checkpoint checkpoint_key; required (default true) checkpoints must be decided by a human before final delivery.',
+      ),
     context_refs: z.array(z.string().min(1).max(200)).max(12).optional(),
     worker_profile: z
       .enum(['builtin', 'codex', 'claude_code', 'acp', 'http_agent'])

@@ -117,7 +117,7 @@ function sanitizeSafeNote(raw: string): string | null {
   return cleaned.slice(0, 200);
 }
 
-const INTERNAL_CHECK_TOKEN_RE = /\b(?:web|doc|data)\.[a-z0-9_]+\b/gi;
+const INTERNAL_CHECK_TOKEN_RE = /\b(?:web|doc|data|image|pdf|media|human)\.[a-z0-9_]+\b/gi;
 const INTERNAL_WARNING_TOKEN_RE = /\bWARN_[A-Z0-9_]+\b/g;
 
 function sanitizeVerificationNote(raw: string): string | null {

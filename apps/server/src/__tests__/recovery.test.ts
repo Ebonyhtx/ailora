@@ -386,7 +386,7 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
       expect(result.newRun.status).toBe('queued');
       expect(result.newRun.title).toBe('旧协议文档任务');
       expect(result.newRun.mode).toBe('react');
-      expect(result.newRun.route_mapping_version).toBe('2026-12-16.v1');
+      expect(result.newRun.route_mapping_version).toBe('2026-12-17.v1');
       expect(result.newRun.route_rule_id).not.toBeNull();
       expect(JSON.parse(result.newRun.acceptance_criteria_json ?? '[]')).toEqual([
         '方案包含预算',
