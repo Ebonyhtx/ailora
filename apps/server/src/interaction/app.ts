@@ -49,6 +49,7 @@ import {
   CheckpointStore,
   ConnectorPolicyStore,
   PreapprovalStore,
+  enrichCheckpointRecordForDisplay,
   loadApprovalPolicy,
   parsePaymentRequestJson,
   projectApprovalActionSummary,
@@ -2297,39 +2298,27 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       .prepare('SELECT * FROM human_checkpoints WHERE id = ? OR card_message_id = ? LIMIT 1')
       .get(id, id) as import('../approval/index.js').HumanCheckpointRow | undefined;
     if (checkpointRow) {
-      const rec = rowToCheckpointRecord(checkpointRow);
-      const paymentRequest = parsePaymentRequestJson(checkpointRow.payment_request_json);
-      const ckMsg = deps.db
-        .prepare("SELECT content_json FROM messages WHERE id = ? AND role = 'card'")
-        .get(checkpointRow.card_message_id) as { content_json: string } | undefined;
-      const parsedCard = ckMsg?.content_json
-        ? parseJsonObject(JSON.parse(ckMsg.content_json) as unknown)
-        : {};
+      const enriched = enrichCheckpointRecordForDisplay(deps.db, checkpointRow);
       return c.json({
-        id: rec.id,
+        id: enriched.id,
         source_kind: 'checkpoint',
-        checkpoint_kind: rec.kind,
-        title: rec.title,
-        subtitle: rec.prompt,
-        status: rec.status,
-        thread_id: rec.thread_id,
+        checkpoint_kind: enriched.kind,
+        title: enriched.title,
+        subtitle: enriched.prompt,
+        status: enriched.status,
+        thread_id: enriched.thread_id,
         message_id: checkpointRow.card_message_id,
         expires_at: null,
-        created_at: rec.created_at,
-        decided_at: rec.decided_at ?? null,
+        created_at: enriched.created_at,
+        decided_at: enriched.decided_at ?? null,
         questions: [],
         answers: null,
         approval: null,
         proposal: null,
-        checkpoint: {
-          ...rec,
-          merged_payment: Boolean(paymentRequest),
-          ...(paymentRequest ? { payment_request: paymentRequest } : {}),
-          payment_approval: parsedCard['payment_approval'] ?? null,
-        },
-        evidence: rec.evidence,
-        run: loadRun(rec.run_id),
-        thread: loadThread(rec.thread_id),
+        checkpoint: enriched,
+        evidence: enriched.evidence,
+        run: loadRun(enriched.run_id),
+        thread: loadThread(enriched.thread_id),
       });
     }
 
@@ -3633,10 +3622,12 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       )
       .all(run.id);
     const checkpointStoreForRun = new CheckpointStore(deps.db);
-    const checkpoints = checkpointStoreForRun.listByRun(run.id);
+    const checkpoints = checkpointStoreForRun
+      .listRowsByRun(run.id)
+      .map((row) => enrichCheckpointRecordForDisplay(deps.db, row));
     const pendingCheckpointRow = checkpointStoreForRun.latestPendingForRun(run.id);
     const pendingCheckpoint = pendingCheckpointRow
-      ? rowToCheckpointRecord(pendingCheckpointRow)
+      ? enrichCheckpointRecordForDisplay(deps.db, pendingCheckpointRow)
       : null;
     const approvalRowsForRun = deps.db
       .prepare(
@@ -3889,10 +3880,20 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       c,
       z
         .object({
-          instruction: z.string().min(1).max(2000),
+          instruction: z.string().min(1).max(2000).optional(),
         })
         .extend(SteerBriefFieldsSchema.shape)
-        .strict(),
+        .strict()
+        .refine(
+          (value) =>
+            Boolean(value.instruction?.trim()) ||
+            value.acceptance_criteria !== undefined ||
+            value.verification_brief !== undefined,
+          {
+            message: 'instruction, acceptance_criteria, or verification_brief is required',
+            path: ['instruction'],
+          },
+        ),
     );
     const nowIso = new Date().toISOString();
     const actor = c.get('session')?.deviceId ?? 'user';
@@ -3907,7 +3908,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       ...(body.verification_brief !== undefined
         ? { verificationBrief: body.verification_brief }
         : {}),
-      instruction: body.instruction.trim(),
+      ...(body.instruction?.trim() ? { instruction: body.instruction.trim() } : {}),
       nowIso,
       via: 'api_steer',
       auditActor: actor,

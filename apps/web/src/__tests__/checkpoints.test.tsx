@@ -651,6 +651,75 @@ describe('ADR-0050 request detail and footprint checkpoint decisions', () => {
   });
 });
 
+describe('ADR-0050 merged spend+payment footprint detail', () => {
+  it('renders payment disclosure and the payment-labelled action from run detail checkpoints', async () => {
+    const onDecideCheckpoint = vi.fn(async () => undefined);
+    const mergedCheckpoint = {
+      id: 'chk_fp_merged',
+      run_id: 'run_fp_merged',
+      thread_id: 'thread_main',
+      card_message_id: 'msg_fp_merged',
+      checkpoint_key: null,
+      kind: 'spend' as const,
+      title: '确认支付方案',
+      prompt: '确认购买这本书吗？',
+      evidence: [],
+      allow_comment: true,
+      status: 'pending' as const,
+      spend: { amount: 12.5, currency: 'USD', target: 'Bookshop' },
+      merged_payment: true,
+      payment_request: {
+        connector: 'browser',
+        destination: 'shop.example.com',
+        use_case: 'browser_purchase',
+        impact_summary: '确认支付 $12.5 给 Bookshop',
+        risk_tier: 'high',
+        allowed_scopes: ['once'],
+      },
+      payment_approval: {
+        connector: 'browser',
+        destination: 'shop.example.com',
+        use_case: 'browser_purchase',
+        impact_summary: '确认支付 $12.5 给 Bookshop',
+        risk_tier: 'high' as const,
+        scope: 'once' as const,
+        ttl_minutes: 15,
+      },
+      created_at: '2026-12-17T10:00:00.000Z',
+      updated_at: '2026-12-17T10:00:00.000Z',
+    };
+    const detail: RunDetailPayload = {
+      run: runRecord({ id: 'run_fp_merged', status: 'awaiting_user', title: '并购任务' }),
+      steps: [],
+      checkpoints: [mergedCheckpoint],
+      pending_checkpoint: mergedCheckpoint,
+      approvals: [],
+    };
+    render(
+      <FootprintDetailDialog
+        open
+        detail={detail}
+        displayName="清和"
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        onClose={() => undefined}
+        onStopRun={() => undefined}
+        onDecideCheckpoint={onDecideCheckpoint}
+        nowMs={NOW}
+      />,
+    );
+    expect(screen.getByTestId('footprint-pending-checkpoint')).toBeTruthy();
+    expect(screen.getByTestId('checkpoint-merged-payment')).toBeTruthy();
+    expect(screen.getByText('同时需要确认支付')).toBeTruthy();
+    expect(screen.getByText('高 · 仅本次 · 15 分钟内有效')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '确认并支付' }));
+    await waitFor(() => {
+      expect(onDecideCheckpoint).toHaveBeenCalledWith('chk_fp_merged', 'approved', undefined);
+    });
+  });
+});
+
 describe('ADR-0049 active runs board', () => {
   it('sorts waiting > stuck > running > queued, dedupes runs, and surfaces wait duration', () => {
     const runs: RunRecord[] = [

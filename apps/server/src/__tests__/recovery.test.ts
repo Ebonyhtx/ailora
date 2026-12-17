@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AiloraError, type SpawnRunCommand } from '@ailora/protocol';
+import { CheckpointStore } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import {
   RunStore,
@@ -316,6 +317,56 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
       expect(JSON.parse(steer!.payload_json)).toMatchObject({ instruction: '优先整理成表格' });
 
       expect(() => resumeInterruptedRun({ db, store, runId: parent.id })).toThrowError(AiloraError);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('refuses direct resume while a recovered awaiting_user run still has a pending checkpoint', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const nowIso = '2026-12-17T10:00:00.000Z';
+      const run = store.spawnRun(
+        baseCommand({ idempotency_key: 'k_pending_checkpoint_resume' }),
+        nowIso,
+      ).run;
+      store.transitionRun(run.id, 'running', { leaseOwner: 'worker-pool', nowIso });
+      store.transitionRun(run.id, 'awaiting_user', { reason: 'checkpoint', nowIso });
+      const checkpoints = new CheckpointStore(db);
+      const created = checkpoints.createPendingWithCard({
+        runId: run.id,
+        threadId: 'thread_main',
+        cardMessageId: 'msg_recovery_pending_cp',
+        request: {
+          kind: 'plan',
+          title: '确认方案',
+          prompt: '按这个方案继续吗？',
+          evidence: [],
+          allow_comment: true,
+        },
+        nowMs: Date.parse(nowIso),
+      });
+      runStartupRecovery({ db, nowIso: '2026-12-17T10:05:00.000Z' });
+      expect(store.requireRun(run.id).status).toBe('interrupted');
+      expect(checkpoints.getRowById(created.checkpoint.id)?.status).toBe('pending');
+
+      let caught: AiloraError | null = null;
+      try {
+        resumeInterruptedRun({
+          db,
+          store,
+          runId: run.id,
+          nowIso: '2026-12-17T10:06:00.000Z',
+        });
+      } catch (error) {
+        caught = error as AiloraError;
+      }
+      expect(caught?.code).toBe('ERR_CONFLICT');
+      expect(caught?.details?.['reason']).toBe('pending_checkpoint');
+      expect(store.requireRun(run.id).status).toBe('interrupted');
+      expect(checkpoints.getRowById(created.checkpoint.id)?.status).toBe('pending');
     } finally {
       db.close();
     }

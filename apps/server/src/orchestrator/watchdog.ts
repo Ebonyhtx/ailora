@@ -24,7 +24,7 @@ export function inspectActiveRunsReadOnly(
     .prepare(
       `SELECT id, status, current_round, max_rounds, max_cost_usd, timeout_ms, lease_expires_at, created_at
        FROM runs
-       WHERE status IN ('running', 'queued', 'awaiting_approval')`,
+       WHERE status IN ('running', 'queued', 'awaiting_approval', 'awaiting_user')`,
     )
     .all() as Array<{
     id: string;
@@ -44,6 +44,9 @@ export function inspectActiveRunsReadOnly(
   const findings: WatchdogFinding[] = [];
 
   for (const run of activeRuns) {
+    // D2: awaiting_user is a non-expiring human checkpoint wait; include it in the active
+    // observation list but never flag it as stalled/timeout/failed.
+    if (run.status === 'awaiting_user') continue;
     const costRow = costStmt.get(run.id) as { spent: number };
     if (costRow.spent > run.max_cost_usd) {
       findings.push({
@@ -105,6 +108,7 @@ export function enforceWatchdogFindings(
     const current = store.getRunById(finding.runId);
     if (
       !current ||
+      current.status === 'awaiting_user' ||
       current.status === 'completed' ||
       current.status === 'cancelled' ||
       current.status === 'escalated'

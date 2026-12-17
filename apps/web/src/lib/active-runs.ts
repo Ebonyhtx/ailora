@@ -66,10 +66,7 @@ export function selectActiveRuns(
       )
       .sort(comparePendingRequests);
     const expiredWaitingRequests = runRequests.filter(
-      (request) =>
-        request.source_kind === 'approval' &&
-        request.status === 'expired' &&
-        (request.dismissed_at || request.status === 'expired'),
+      (request) => request.source_kind === 'approval' && request.status === 'expired',
     );
     const headRequest = pendingRequests[0] ?? null;
     const headExpiresAtMs = headRequest?.expires_at

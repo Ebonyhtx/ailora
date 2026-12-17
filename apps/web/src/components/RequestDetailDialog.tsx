@@ -733,8 +733,7 @@ export function RequestDetailDialog({
                     </details>
                   ) : null}
                   {(detail.status === 'expired' || detail.approval.status === 'expired') &&
-                  !detail.approval.dismissed_at &&
-                  !detail.approval.reissued_from_approval_id ? (
+                  !detail.approval.dismissed_at ? (
                     <div className="space-y-2">
                       <p className="request-body-text">
                         {isEn

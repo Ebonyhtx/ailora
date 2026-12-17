@@ -150,6 +150,60 @@ export function rowToCheckpointRecord(row: HumanCheckpointRow): HumanCheckpointR
   });
 }
 
+export type CheckpointDisplayRecord = HumanCheckpointRecord & {
+  readonly merged_payment: boolean;
+  readonly payment_request?: CheckpointPaymentRequest;
+  readonly payment_approval: Record<string, unknown> | null;
+};
+
+/**
+ * Extends a checkpoint row with D12 merged-payment display facts read from the checkpoint row
+ * and its card message payload. Used by request/footprint detail surfaces so a merged
+ * spend+payment checkpoint always renders payment facts and the payment-labelled action.
+ */
+export function enrichCheckpointRecordForDisplay(
+  db: DatabaseSync,
+  row: HumanCheckpointRow,
+): CheckpointDisplayRecord {
+  const rec = rowToCheckpointRecord(row);
+  const paymentRequest = parsePaymentRequestJson(row.payment_request_json);
+  const cardRow = db
+    .prepare("SELECT content_json FROM messages WHERE id = ? AND role = 'card'")
+    .get(row.card_message_id) as { content_json: string } | undefined;
+  let card: Record<string, unknown> = {};
+  if (cardRow?.content_json) {
+    try {
+      const parsed = JSON.parse(cardRow.content_json) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        card = parsed as Record<string, unknown>;
+      }
+    } catch {
+      card = {};
+    }
+  }
+  const rawApproval = card['payment_approval'];
+  const paymentApproval =
+    rawApproval && typeof rawApproval === 'object' && !Array.isArray(rawApproval)
+      ? (rawApproval as Record<string, unknown>)
+      : paymentRequest
+        ? {
+            connector: paymentRequest.connector,
+            destination: paymentRequest.destination,
+            use_case: paymentRequest.use_case,
+            impact_summary: paymentRequest.impact_summary,
+            risk_tier: 'high',
+            scope: 'once',
+            ttl_minutes: 15,
+          }
+        : null;
+  return {
+    ...rec,
+    merged_payment: Boolean(paymentRequest),
+    ...(paymentRequest ? { payment_request: paymentRequest } : {}),
+    payment_approval: paymentApproval,
+  };
+}
+
 export interface CreatePendingCheckpointInput {
   readonly runId: string;
   readonly threadId: string;

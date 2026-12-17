@@ -340,7 +340,7 @@ export function CheckpointDecisionButtons({
           <textarea
             aria-label={isEn ? 'Change request' : '修改意见'}
             className="slip-text-input w-full min-h-[76px]"
-            maxLength={2000}
+            maxLength={4000}
             value={comment}
             onChange={(e) => setComment(e.target.value)}
             placeholder={
@@ -350,7 +350,7 @@ export function CheckpointDecisionButtons({
             }
           />
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span style={{ color: 'var(--ailora-text-muted)' }}>{comment.length}/2000</span>
+            <span style={{ color: 'var(--ailora-text-muted)' }}>{comment.length}/4000</span>
             <span className="flex items-center gap-2">
               <button
                 type="button"

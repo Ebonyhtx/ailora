@@ -219,6 +219,52 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       expect(enforceWatchdogFindings(store, findings)).toBe(1);
       expect(store.requireRun(stalled.id).status).toBe('failed');
 
+      // D2: awaiting_user checkpoints never expire or get flagged by the watchdog.
+      const waiting = store.spawnRun(
+        {
+          schema_version: '1.0',
+          idempotency_key: 'awaiting-user-1',
+          trace_id: 'tr-waiting',
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:u1',
+          title: 'Waiting for human checkpoint',
+          intent: 'Wait for decision',
+          acceptance_criteria: [],
+          mode: 'react',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 3,
+            max_cost_usd: 1.0,
+            timeout_ms: 60_000,
+            durability: 'async',
+          },
+          input_refs: [],
+        },
+        '2026-12-12T10:00:00.000Z',
+      ).run;
+      store.transitionRun(waiting.id, 'running', {
+        leaseOwner: 'worker-pool',
+        leaseExpiresAt: '2026-12-12T10:00:30.000Z',
+        nowIso: '2026-12-12T10:00:05.000Z',
+      });
+      store.transitionRun(waiting.id, 'awaiting_user', {
+        reason: 'checkpoint',
+        nowIso: '2026-12-12T10:00:10.000Z',
+      });
+      const waitingFindings = inspectActiveRunsReadOnly(db, Date.parse('2026-12-12T12:00:00.000Z'));
+      expect(waitingFindings.some((f) => f.runId === waiting.id)).toBe(false);
+      expect(
+        enforceWatchdogFindings(store, [
+          {
+            runId: waiting.id,
+            reason: 'timeout_exceeded',
+            recommendedStatus: 'failed',
+            detail: 'must be ignored for awaiting_user',
+          },
+        ]),
+      ).toBe(0);
+      expect(store.requireRun(waiting.id).status).toBe('awaiting_user');
+
       // Cron scheduler misfire skip vs run_once
       const nextDaily = computeNextCronTimestamp('@daily', Date.parse('2026-12-12T06:00:00.000Z'));
       expect(nextDaily).toBe('2026-12-12T08:00:00.000Z');

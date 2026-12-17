@@ -14,6 +14,7 @@ import {
   PreapprovalStore,
   buildPaymentApprovalRequest,
   buildSpendCheckpointRequest,
+  enrichCheckpointRecordForDisplay,
   writeApprovalCardInTx,
   type SpendPaymentContext,
 } from '../approval/index.js';
@@ -628,6 +629,19 @@ describe('ADR-0050 spend hard gate and D12 merged checkpoint/payment binding', (
         merged_payment: true,
         spend_fingerprint: canonicalSpendFingerprint(facts),
       });
+      const display = enrichCheckpointRecordForDisplay(h.db, merged.checkpoint);
+      expect(display.merged_payment).toBe(true);
+      expect(display.payment_request).toMatchObject({
+        connector: 'browser',
+        destination: 'shop.example.com',
+        use_case: 'browser_purchase',
+      });
+      expect(display.payment_approval).toMatchObject({
+        connector: 'browser',
+        destination: 'shop.example.com',
+        risk_tier: 'high',
+        scope: 'once',
+      });
       const deps = {
         db: h.db,
         runStore: h.runStore,
@@ -1008,6 +1022,66 @@ describe('ADR-0050 D4/D11 approval expiry dismissal, reissue, and HTTP routes', 
       };
       expect(runBody.checkpoints.some((c) => c.id === cp.checkpoint.id)).toBe(true);
       expect(runBody.pending_checkpoint).toBeNull();
+
+      // Merged spend+payment checkpoints expose payment disclosure facts on both detail surfaces.
+      insertRun(h.db, 'run_http_merge');
+      h.runStore.transitionRun('run_http_merge', 'awaiting_user', { reason: 'test' });
+      const mergedContext: SpendPaymentContext = {
+        connector: 'browser',
+        destination: 'shop.example.com',
+        use_case: 'browser_purchase',
+        impact_summary: '确认支付 $12.5 给 Bookshop',
+      };
+      const mergedFacts = { amount: 12.5, currency: 'USD', target: 'Bookshop' };
+      const mergedHttp = makePending(h, {
+        runId: 'run_http_merge',
+        cardMessageId: 'msg_http_merge',
+        request: buildSpendCheckpointRequest(mergedFacts, {
+          impactSummary: mergedContext.impact_summary,
+        }),
+        paymentRequest: buildPaymentApprovalRequest(mergedContext),
+        mergedPayment: true,
+      });
+      const mergedDetailRes = await app.request(`/api/requests/${mergedHttp.checkpoint.id}`, {
+        headers,
+      });
+      expect(mergedDetailRes.status).toBe(200);
+      const mergedDetail = (await mergedDetailRes.json()) as {
+        checkpoint: Record<string, unknown>;
+      };
+      expect(mergedDetail.checkpoint['merged_payment']).toBe(true);
+      expect(mergedDetail.checkpoint['payment_request']).toMatchObject({
+        connector: 'browser',
+        destination: 'shop.example.com',
+        use_case: 'browser_purchase',
+      });
+      expect(mergedDetail.checkpoint['payment_approval']).toMatchObject({
+        connector: 'browser',
+        destination: 'shop.example.com',
+        risk_tier: 'high',
+        scope: 'once',
+      });
+      const mergedRunRes = await app.request('/api/runs/run_http_merge', { headers });
+      expect(mergedRunRes.status).toBe(200);
+      const mergedRunBody = (await mergedRunRes.json()) as {
+        checkpoints: Array<Record<string, unknown>>;
+        pending_checkpoint: Record<string, unknown> | null;
+      };
+      const mergedInRun = mergedRunBody.checkpoints.find(
+        (entry) => entry['id'] === mergedHttp.checkpoint.id,
+      );
+      expect(mergedInRun?.['merged_payment']).toBe(true);
+      expect(mergedInRun?.['payment_approval']).toMatchObject({
+        connector: 'browser',
+        risk_tier: 'high',
+        scope: 'once',
+      });
+      expect(mergedRunBody.pending_checkpoint?.['merged_payment']).toBe(true);
+      expect(mergedRunBody.pending_checkpoint?.['payment_approval']).toMatchObject({
+        connector: 'browser',
+        risk_tier: 'high',
+        scope: 'once',
+      });
 
       // Invalid strict decision body is rejected.
       insertRun(h.db, 'run_http_bad');

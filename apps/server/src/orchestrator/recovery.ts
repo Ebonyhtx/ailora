@@ -11,7 +11,7 @@ import {
   type SpawnRunCommand,
 } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
-import { cancelPendingCheckpointsForRun } from '../approval/index.js';
+import { cancelPendingCheckpointsForRun, CheckpointStore } from '../approval/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
 
 function parseJsonObject(raw: string | null | undefined): Record<string, unknown> {
@@ -281,6 +281,13 @@ export function resumeInterruptedRun(input: {
       throw new AiloraError(
         'ERR_CONFLICT',
         `Run "${run.id}" is ${run.status} and cannot be resumed from interruption`,
+      );
+    }
+    if (new CheckpointStore(input.db).hasPendingForRun(run.id)) {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        'Run is waiting for a human checkpoint decision; decide the checkpoint instead of resuming directly.',
+        { details: { reason: 'pending_checkpoint', run_id: run.id } },
       );
     }
     const instruction = input.instruction?.trim();
