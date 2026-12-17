@@ -1,4 +1,4 @@
-# 19 · Ailora 前端 UI/UX 审计与改造方案（提案）
+# 19 · Ailora 前端 UI/UX 审计与改造方案（已落地）
 
 > **Status**: Completed · 2026-12-17 · W0 已完成（配色、单一令牌源与首屏主题引导、对比度矩阵、可变宋体、动效时长统一、`@layer`/`@theme` 桥接、z-index 令牌与 `audit-ui` 脚本）；W1 已完成（<12px 排印清理、44px 命中区、Phosphor 16/18/20/24 图标规范、`aria-hidden` 与标签、seal/pine/paper/ghost 按钮语义、GPU-only 过渡与 reduced-motion、图片/视频加载属性、Phosphor 高幅度签名动效层与审计扩展，见 ADR-0044）；W2 已完成（Base UI Switch/Tabs/Tooltip 替换手写控件与伪元素提示、表单标签与本地化 aria、TimeField 键盘与 roving activedescendant、ModelEditModal 规范 combobox、共享 `useAiloraDialog`/`ConfirmDialog` 与叠层焦点陷阱、分栏键盘拖动、破坏性操作二次确认（含回收站彻底删除与模型提供商/模型移除）、详情弹窗加载/重试/错误态与失败反馈、ModelsSection 保存失败回滚、`html lang` 同步、搜索/文件树错误与 `aria-busy`/`aria-invalid`、审计新增 `unlabeledControls`/`invalidAria`/`unlinkedTabs`）；`buildBudget` 在 W2 结束时 309KB、W3 后 312KB（W4 懒加载拆分后达标；合并主线 Phase 5 功能后的最终构建为 255,742 B gzip / 256,000 B 预算）；W3 已完成（设置六页：卡片标题衬线 18px/说明 14px/令牌下限、外观纸页微缩预览与移动端主题卡居中、模型紧凑提供商列表与移动端纵向头部、模型编辑弹窗及提供商选择器本地化协议/提供商/全部目录计费注记（迁入 CopyBundle 词典并覆盖缓存写入、非高峰、长上下文、弃用等注记测试）/元信息去重与响应式底部、权限/凭据 MCP 占位本地化、用量统一空态与图表、设备备份去 `.zip`/字节数与恢复文案、设置搜索无匹配隐藏旧面板并同步替换主标题与 `aria-label`、显示 `role="status"` 空态且侧栏不再重复提示；对话交付移除文件大小与重复回退提示改为安静占位、移动端交付组全宽、窄屏气泡外操作改排到气泡下方且保持键盘可达；翻找结果本地化文件类型（含 PDF/Office/CSV）/平台化快捷键提示/搜索加载态；收藏卡片与详情（含引用副标题与回收站）去字节/时间噪声；首次进入提交 spinner 与 `aria-busy`；`SoftScroll` 减少重复测量；移动端伴侣面板/工作区/首次进入/弹窗安全区、`composer-preview-dialog` `100dvw` 与 `inset:0`、聊天顶部留白改为 `--chat-scroll-top` 变量并补横屏规则；新增搜索空态、交付宽度与计费注记回归断言；`audit-ui` 37 场景仅 `buildBudget` 312KB/250KB 仍待 W4）；W4 已完成（隔离 Spike 运行 `shadcn@4.24.1` 生成 Field/Empty/Spinner/Label/Separator/Tooltip/Tabs/Switch 评估，拒绝其 `cn`/CVA/Lucide 新依赖；落地 `components.json`+`@/*` 别名与 Ailora 令牌/Phosphor 版 `Empty`/`Field`/`Spinner` 原语并接入设置搜索空态、用量空态、首次进入表单与 Suspense 加载态；`.ailora-md` 按 Typeset 三控制量 `--md-size/--md-leading/--md-flow` 重写，仅用相邻选择器 `margin-block-start`、补 `line-break: strict` 并清理重复 markdown/引用/气泡引用样式；交互级 `React.lazy`/`Suspense`（配 `SurfaceBoundary` 错误边界与卸载焦点恢复）拆分 Onboarding、Watch、Collection、详情/搜索/文档/浏览器弹窗、设置各页与 `qrcode`，首屏初始 JS 降至 243KB gzip（合并主线后最终 255,742 B gzip）、SettingsDialog 首开 chunk 16.8KB gzip，加载态使用安静 `SurfaceFallback`；Vite 插件在构建期为 `sw.js` 注入版本化预缓存清单（入口 JS/CSS、关键拉丁字体、manifest 与品牌图标，全部预缓存文件内容参与版本哈希、核心预取失败即中止安装），仅 Vite 顶层哈希资源 cache-first、未哈希品牌/伴侣媒体 network-first 且 no-cache 重验证；复核导出模板已由 `getThemeColors`/`getThemePolarity` 驱动；`audit-ui` 37 场景全部通过含 `buildBudget` 255,742 B/256,000 B）；W0–W4 全部完成
 >
@@ -35,7 +35,7 @@ Ailora 的界面是 **「素笺案头 · 开卷双翼」**：安静、克制、�
 2. **先修地基，再谈美化**：单一令牌源、首屏主题变量、真实对比度、字阶与最小字号、44px 点击区、图标光学尺寸、GPU-only 动效，这些是「看起来高级、读起来舒服」的前提。
 3. **字体是第一优先级**：当前 420 条 `@font-face` 占构建 CSS 的 75%，407 个 woff2 / 14.5MB 字体文件，其中 Noto Serif SC 三个静态字重占 9.59MB；同时大量 10–11px 文本与 4.4:1 的浅灰说明文字，直接造成「设置页看不清、不够精致」。
 4. **统一交互原语**：手写 Switch / Tab / Tooltip / NumberField 与原生时间输入并存，导致状态、键盘、无障碍与视觉不一致；用已安装的 Base UI 和少量 shadcn 复制组件收编，保留全部既有 DOM 语义与文案。
-5. **补齐视觉与无障碍验收门禁**：现有 E2E smoke 12/12 全过且零控制台错误，但截图只覆盖浅色主题的少数页面，未覆盖移动端设置页、深色主题与有数据的用量图表——移动端「配对一台新设备」竖排断字这类问题因此漏网。方案将把「四主题 × 桌面/390px × 设置六页 + 自动对比度/字号/点击区检查」纳入验收。
+5. **补齐视觉与无障碍验收门禁**：改造前基线 E2E smoke 12/12 全过且零控制台错误，但截图只覆盖浅色主题的少数页面，未覆盖移动端设置页、深色主题与有数据的用量图表——移动端「配对一台新设备」竖排断字这类问题因此漏网。方案将把「四主题 × 桌面/390px × 设置六页 + 自动对比度/字号/点击区检查」纳入验收。
 
 预计工作量：**W0–W4 共约 6–9 个工作日**，每一波独立可提交、可回退。
 
@@ -163,7 +163,7 @@ Ailora 的界面是 **「素笺案头 · 开卷双翼」**：安静、克制、�
 
 ### 3.8 现有测试与验收盲区
 
-- 正向基础：`pnpm e2e:smoke` 12/12 通过、Console/Page error 均为 0；`CopyBundle` zh/en key 类型完整；所有 `<button>` 均显式 `type`；禁用旧标签与固定设置几何有测试守护。
+- 改造前基线：`pnpm e2e:smoke` 12/12 通过（收尾后 S01–S13 13/13）、Console/Page error 均为 0；`CopyBundle` zh/en key 类型完整；所有 `<button>` 均显式 `type`；禁用旧标签与固定设置几何有测试守护。
 - 盲区：
   - E2E 截图只覆盖浅色主题（`cotton-paper`）和少数页面；深色/青瓷/墨岩主题、有数据的用量图表、移动端设置六页均无截图；
   - 没有自动检查「字号 <12px / 文本对比 <4.5 / 点击区 <44 / 图标无标签 / 页面横向溢出」；
@@ -346,7 +346,7 @@ Ailora 的界面是 **「素笺案头 · 开卷双翼」**：安静、克制、�
 
 1. `pnpm build && pnpm typecheck && pnpm lint && pnpm test`
 2. `node scripts/check-public-repo.mjs && node scripts/check-adr-index.mjs && node scripts/check-boundaries.mjs && node scripts/check-foundation.mjs`
-3. `node scripts/e2e-live.mjs --mode=smoke`：12/12 且 Console/Page error 为 0。
+3. `node scripts/e2e-live.mjs --mode=smoke`：13/13（S01–S13）且 Console/Page error 为 0。
 4. **新增视觉矩阵截图并亲眼看**：至少覆盖 `cotton-paper` 与 `midnight-study` × `1360×860` 与 `390×844` ×（案头、设置六页、模型编辑弹窗、翻找、收藏、关注、交付组、足迹/请示详情）；有数据的用量图表截图一次；字号五档中的 `small` 与 `xlarge` 抽查。
 5. 独立子代理复查 diff（按 AGENTS 硬规则），有 BLOCK 必须修复后复审至 ACCEPT。
 

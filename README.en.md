@@ -75,17 +75,19 @@ pnpm install
 pnpm build          # Build all workspace targets
 pnpm typecheck      # Strict TypeScript
 pnpm lint           # ESLint + Prettier
-pnpm test           # Vitest (server 209 + web 39 + packages/broker)
+pnpm test           # Vitest (server 32 suites / 340 tests + web 9 suites / 63 tests + protocol 1 suite / 23 tests + packages/broker)
 pnpm eval           # Promptfoo 18-gate offline runtime-contract baseline
 pnpm run verify     # Public-repo hygiene, boundary, schema, and UI checks
 pnpm e2e:smoke      # Playwright 13-scenario live acceptance (incl. 390×844 mobile)
+pnpm e2e:phase2     # ADR-0040/0041/0042 deterministic runtime invariant gates (run pnpm build first)
+pnpm e2e:agent      # Real-model continuous acceptance A01–A17 (key only in gitignored .env.e2e-agent)
 ```
 
 Design entry points:
 
 - **Product Landing Page**: [`docs/ailora-landing.html`](docs/ailora-landing.html) (light/dark mark switcher + editorial summary)
 - **Historical Prototype**: [`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html) (early 4-surface preview; labels superseded by [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md))
-- **Constitution & Design System**: [`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md) (full `01`–`17` specs, SQLite migrations through `0014`, JSON Schemas, and ADRs `0001`–`0038`)
+- **Constitution & Design System**: [`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md) (full `01`–`19` specs, SQLite migrations through `0021`, JSON Schemas, and ADRs `0001`–`0044`)
 
 ## Contributing & License
 
