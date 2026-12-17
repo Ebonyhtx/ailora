@@ -12,6 +12,11 @@ export interface SystemTimerJob {
   readonly intervalMs: number;
   /** Optional first delay (defaults to intervalMs; use 0 for immediate first run). */
   readonly initialDelayMs?: number | undefined;
+  /**
+   * Optional dynamic schedule for low-frequency jobs (e.g. heartbeat windows/events).
+   * Returns the next wake timestamp in epoch milliseconds. Must be > nowMs to avoid hot loops.
+   */
+  readonly schedule?: ((nowMs: number) => number) | undefined;
   readonly run: (nowMs: number) => void | Promise<void>;
 }
 
@@ -45,8 +50,12 @@ export class SystemTimerScheduler {
     if (this.started) return;
     this.started = true;
     for (const scheduled of this.jobs.values()) {
-      const delay = scheduled.job.initialDelayMs ?? scheduled.job.intervalMs;
-      scheduled.nextDueMs = nowMs + Math.max(0, delay);
+      if (scheduled.job.schedule) {
+        scheduled.nextDueMs = this.nextDueFor(scheduled.job, nowMs);
+      } else {
+        const delay = scheduled.job.initialDelayMs ?? scheduled.job.intervalMs;
+        scheduled.nextDueMs = nowMs + Math.max(0, delay);
+      }
     }
     this.scheduleNext(nowMs);
   }
@@ -69,7 +78,9 @@ export class SystemTimerScheduler {
     await Promise.all(
       due.map(async (scheduled) => {
         // Advance before running so a slow async job cannot be scheduled twice for the same tick.
-        scheduled.nextDueMs = nowMs + scheduled.job.intervalMs;
+        scheduled.nextDueMs = scheduled.job.schedule
+          ? this.nextDueFor(scheduled.job, nowMs)
+          : nowMs + scheduled.job.intervalMs;
         try {
           await scheduled.job.run(nowMs);
         } catch (err) {
@@ -77,6 +88,24 @@ export class SystemTimerScheduler {
         }
       }),
     );
+  }
+
+  /**
+   * Re-evaluates dynamic schedules and restarts the single timer. Used after a state change
+   * (e.g. a heartbeat event is queued or heartbeat settings change) without adding a timer.
+   */
+  wake(nowMs = Date.now()): void {
+    if (!this.started) return;
+    for (const scheduled of this.jobs.values()) {
+      if (scheduled.job.schedule) {
+        scheduled.nextDueMs = this.nextDueFor(scheduled.job, nowMs);
+      }
+    }
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.scheduleNext(nowMs);
   }
 
   /** Next scheduled wake timestamp across all jobs, or null when stopped/empty. */
@@ -87,6 +116,16 @@ export class SystemTimerScheduler {
       if (scheduled.nextDueMs < earliest) earliest = scheduled.nextDueMs;
     }
     return Number.isFinite(earliest) ? earliest : null;
+  }
+
+  private nextDueFor(job: SystemTimerJob, nowMs: number): number {
+    try {
+      const next = job.schedule ? job.schedule(nowMs) : nowMs + job.intervalMs;
+      if (Number.isFinite(next) && next > nowMs) return next;
+    } catch (err) {
+      this.logger?.warn({ err, job: job.name }, 'system_timer.schedule_failed');
+    }
+    return nowMs + Math.max(1, job.intervalMs);
   }
 
   private scheduleNext(nowMs: number): void {

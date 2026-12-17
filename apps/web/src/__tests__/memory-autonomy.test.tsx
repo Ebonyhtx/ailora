@@ -13,6 +13,8 @@ function makePrefs(overrides: Partial<UiPrefs> = {}): UiPrefs {
     quiet_hours_end: '07:30',
     proactive_reminders_enabled: true,
     max_proactive_per_day: 3,
+    heartbeat_enabled: true,
+    heartbeat_checks_per_day: 3,
     auto_approve_personality_edits: true,
     ...overrides,
   };

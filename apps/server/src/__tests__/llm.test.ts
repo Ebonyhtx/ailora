@@ -1429,7 +1429,7 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
            ) VALUES
              ('mu_cap_1', 'run_capped', 'orchestrator', 'worker', 'openai', 'gpt-4o',
               500, 100, 0, 0, 0, 'unknown', 90, 0.06, '2026-12-12T20:00:00.000Z'),
-             ('mu_chat_tz', NULL, 'interaction', 'chat', 'openai', 'gpt-4o',
+             ('mu_chat_tz', NULL, 'interaction', 'main', 'openai', 'gpt-4o',
               100, 50, 80, 0, 0, 'hit', 60, 0.01, '2026-12-12T20:00:00.000Z')`,
         ).run();
       });
@@ -1448,7 +1448,7 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
       // Tokyo is UTC+9 -> 2026-12-12T20:00:00Z falls on 2026-12-13 local date
       const tokyoUsage = gateway.getUsageBreakdown(undefined, 'Asia/Tokyo');
       expect(tokyoUsage.by_layer.some((l) => l.layer === 'worker')).toBe(true);
-      expect(tokyoUsage.by_layer.some((l) => l.layer === 'chat')).toBe(true);
+      expect(tokyoUsage.by_layer.some((l) => l.layer === 'main')).toBe(true);
       expect(tokyoUsage.daily.some((d) => d.date === '2026-12-13')).toBe(true);
       // Unknown row (500 tokens) excluded from hit-rate denominator: 200+100=300 known input, 150+80=230 cached
       expect(tokyoUsage.totals.cache_hit_rate).toBeGreaterThan(0.7);

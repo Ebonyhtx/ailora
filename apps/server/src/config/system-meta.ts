@@ -15,6 +15,7 @@ export const SYSTEM_META_KEYS = {
   characterStyleNote: 'character_style_note_v1',
   themeId: 'theme_id',
   lastRemDreamDate: 'last_rem_dream_date',
+  heartbeatState: 'heartbeat_state_v1',
   trashReminderMuted: 'trash_reminder_muted',
   llmCatalog: 'llm_catalog_v1',
   llmProfiles: 'llm_profiles_v1',

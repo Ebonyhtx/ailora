@@ -701,7 +701,7 @@ export class MemorySteward {
       tier: 'fast_cheap',
       scenario: 'steward',
       plane: 'steward',
-      layer: 'attention',
+      layer: 'steward',
       traceId: input.traceId,
       maxOutputTokens: 256,
       disableReasoning: true,

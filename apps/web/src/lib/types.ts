@@ -1105,6 +1105,8 @@ export interface UiPrefs {
   readonly quiet_hours_end: string;
   readonly proactive_reminders_enabled: boolean;
   readonly max_proactive_per_day: number;
+  readonly heartbeat_enabled: boolean;
+  readonly heartbeat_checks_per_day: number;
   readonly auto_approve_personality_edits: boolean;
 }
 
@@ -1231,7 +1233,7 @@ export interface UsagePlaneBreakdownItem {
 }
 
 export interface UsageLayerBreakdownItem {
-  readonly layer: 'chat' | 'router' | 'worker' | 'watch' | 'attention';
+  readonly layer: 'main' | 'worker' | 'verifier' | 'steward';
   readonly calls: number;
   readonly input_tokens: number;
   readonly output_tokens: number;

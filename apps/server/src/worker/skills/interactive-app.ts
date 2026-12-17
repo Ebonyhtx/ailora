@@ -268,6 +268,7 @@ export async function generateBoardHtmlDetailed(params: {
         tier: 'deep',
         scenario: 'creation',
         plane: 'orchestrator',
+        layer: 'worker',
         traceId,
         ...(runId !== undefined ? { runId } : {}),
         ...(disableReasoning ? { disableReasoning: true } : {}),

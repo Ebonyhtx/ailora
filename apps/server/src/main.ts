@@ -57,8 +57,11 @@ import {
   prepareLookCandidates,
   restoreDefaultCompanionAvatar,
   runMemoryDreaming,
-  runNightlyHousekeeping,
+  nextHeartbeatDueMs,
+  requestHeartbeatEvent,
   resolveUserTimeZone,
+  runHeartbeatWake,
+  runNightlyHousekeeping,
   withStewardJob,
 } from './steward/index.js';
 import { WatchObserver } from './watch/index.js';
@@ -297,9 +300,24 @@ export function startAiloraServer(
 
   const auth = new AuthAndPairingService(db);
   const wsHub = new RealtimeWsHub(db);
+  const systemTimer = new SystemTimerScheduler({
+    warn: (fields, message) => logger.warn(fields, message),
+  });
   const progress = new ThreadProgressCoordinator({
     onEmit: (snapshot) => {
       wsHub.emitProgress(snapshot.state, snapshot.updatedAt, snapshot.activeRunId);
+      if (snapshot.state === 'needs_attention') {
+        try {
+          const eventMs = Date.parse(snapshot.updatedAt);
+          const queued = requestHeartbeatEvent(db, {
+            trigger: 'progress_needs_attention',
+            ...(Number.isFinite(eventMs) ? { nowMs: eventMs } : {}),
+          });
+          if (queued) systemTimer.wake();
+        } catch (err) {
+          logger.warn({ err }, 'steward.heartbeat.event_enqueue_failed');
+        }
+      }
     },
   });
   const scheduler = new RoutineScheduler(db, runStore);
@@ -856,6 +874,7 @@ export function startAiloraServer(
     progress,
     onApprovalDecided: triggerRunDrain,
     onRunResumed: triggerRunDrain,
+    onHeartbeatSettingsChanged: () => systemTimer.wake(),
     onDrain: () => {
       setImmediate(() => {
         void runtimeHandle?.stop();
@@ -1062,9 +1081,6 @@ export function startAiloraServer(
     logger.info({ report, dream }, 'steward.hourly_cycle.completed');
   };
 
-  const systemTimer = new SystemTimerScheduler({
-    warn: (fields, message) => logger.warn(fields, message),
-  });
   systemTimer.register({
     name: 'ws.ping',
     intervalMs: 25_000,
@@ -1101,6 +1117,23 @@ export function startAiloraServer(
     intervalMs: 60 * 60 * 1000,
     run: async () => {
       await runStewardHourlyCycle();
+    },
+  });
+  systemTimer.register({
+    name: 'steward.heartbeat',
+    intervalMs: 60 * 60 * 1000,
+    schedule: (nowMs) => nextHeartbeatDueMs(db, nowMs),
+    run: async (nowMs) => {
+      const result = await runHeartbeatWake({
+        db,
+        gateway,
+        gate: triage.attentionGate,
+        dataDir: config.dataDir,
+        nowMs,
+      });
+      if (result.surface_target === 'capsule' || result.surface_target === 'digest') {
+        wsHub.flushPendingEvents();
+      }
     },
   });
   systemTimer.start();

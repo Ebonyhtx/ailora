@@ -57,6 +57,8 @@ function makeDefaultApiFixtures() {
         quiet_hours_end: '00:00',
         proactive_reminders_enabled: true,
         max_proactive_per_day: 3,
+        heartbeat_enabled: true,
+        heartbeat_checks_per_day: 3,
         auto_approve_personality_edits: true,
       },
     },
@@ -999,6 +1001,8 @@ describe('Ailora v9.0 Web App', () => {
             quiet_hours_end: '00:00',
             proactive_reminders_enabled: true,
             max_proactive_per_day: 3,
+            heartbeat_enabled: true,
+            heartbeat_checks_per_day: 3,
             auto_approve_personality_edits: true,
           },
         });
@@ -1333,7 +1337,7 @@ describe('Ailora v9.0 Web App', () => {
           ],
           by_layer: [
             {
-              layer: 'chat',
+              layer: 'main',
               calls: 4,
               input_tokens: 1200,
               output_tokens: 480,
@@ -1568,6 +1572,15 @@ describe('Ailora v9.0 Web App', () => {
     });
     expect(within(dlg).queryByText('现在轻整理')).toBeNull();
     expect(within(dlg).queryByText('轻整理记忆与文稿')).toBeNull();
+    expect(within(dlg).getByText('低频巡视')).toBeTruthy();
+    const heartbeatInput = within(dlg).getByLabelText('每日低频巡视次数') as HTMLInputElement;
+    expect(heartbeatInput.value).toBe('3');
+    expect(within(dlg).getByRole('button', { name: '增加巡视次数' })).toBeTruthy();
+    const heartbeatSwitch = within(dlg).getByRole('switch', { name: '低频巡视' });
+    fireEvent.click(heartbeatSwitch);
+    await waitFor(() => {
+      expect(settingsPatchBodies.some((p) => p.heartbeat_enabled === false)).toBe(true);
+    });
 
     // Security & isolated Safe Storage list + sub-view (never shows cred://custom model key)
     fireEvent.click(within(dlg).getByRole('tab', { name: '权限与凭据' }));
@@ -1590,7 +1603,7 @@ describe('Ailora v9.0 Web App', () => {
     await waitFor(
       () => {
         expect(within(dlg).getByText('50%')).toBeTruthy();
-        expect(within(dlg).getByText('陪伴对话')).toBeTruthy();
+        expect(within(dlg).getByText('主对话')).toBeTruthy();
         expect(dlg.querySelector('svg[role="img"]')).toBeTruthy();
         expect(within(dlg).getByText('未收录价格')).toBeTruthy();
         expect(within(dlg).getByText(/1 次调用未收录价格/)).toBeTruthy();

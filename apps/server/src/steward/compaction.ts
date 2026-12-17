@@ -227,7 +227,7 @@ export class ThreadCompactor {
             tier: 'fast_cheap',
             scenario: 'steward',
             plane: 'steward',
-            layer: 'attention',
+            layer: 'steward',
             cacheKey: 'ailora:attention:compact:v1',
             traceId: input.traceId,
             disableReasoning: true,

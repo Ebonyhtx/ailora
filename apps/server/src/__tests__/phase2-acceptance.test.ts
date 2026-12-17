@@ -3289,9 +3289,9 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       h.db
         .prepare('UPDATE runs SET created_at = ? WHERE id = ?')
         .run('2020-01-01T00:00:00.000Z', oldRun.id);
-      insertUsage('mu_main', run.id, 'interaction', 'chat', 100, 20, 50, 0.001);
+      insertUsage('mu_main', run.id, 'interaction', 'main', 100, 20, 50, 0.001);
       insertUsage('mu_worker', run.id, 'capabilities', 'worker', 200, 50, 0, 0.002);
-      insertUsage('mu_verifier', verifierRun.id, 'capabilities', 'worker', 80, 10, 0, 0.0005);
+      insertUsage('mu_verifier', verifierRun.id, 'capabilities', 'verifier', 80, 10, 0, 0.0005);
       const metrics = summarizeRouteMetrics(h.db);
       expect(RouteMetricsSummarySchema.parse(metrics)).toBeTruthy();
       expect(metrics.total_runs).toBe(1);

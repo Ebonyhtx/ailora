@@ -816,6 +816,7 @@ export class BuiltInRunWorker {
               tier: sopItem.id === 'sop.review.weekly' ? 'balanced' : 'fast_cheap',
               scenario: 'watch',
               plane: 'orchestrator',
+              layer: 'worker',
               traceId: run.trace_id,
               runId: run.id,
               system:

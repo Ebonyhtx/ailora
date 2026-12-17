@@ -15,6 +15,12 @@ export interface CopyBundle {
   readonly languageTitle: string;
   readonly liveAvatarTitle: string;
   readonly memoryPauseTitle: string;
+  readonly heartbeatTitle: string;
+  readonly heartbeatDesc: string;
+  readonly heartbeatFrequencyPrefix: string;
+  readonly heartbeatFrequencyUnit: string;
+  readonly heartbeatDecreaseLabel: string;
+  readonly heartbeatIncreaseLabel: string;
   readonly devicesTitle: string;
   readonly navDockSplit: string;
   readonly navExpandFull: string;
@@ -262,6 +268,12 @@ const ZH: CopyBundle = {
   languageTitle: '语言',
   liveAvatarTitle: '动态桌面肖像',
   memoryPauseTitle: '暂缓记下新的日常细节',
+  heartbeatTitle: '低频巡视',
+  heartbeatDesc: '每天安静醒来几次，确认有没有值得说的事；没有就继续保持安静，不会另发消息。',
+  heartbeatFrequencyPrefix: '每天最多',
+  heartbeatFrequencyUnit: '次',
+  heartbeatDecreaseLabel: '减少巡视次数',
+  heartbeatIncreaseLabel: '增加巡视次数',
   devicesTitle: '设备与配对',
   navDockSplit: '并排对照',
   navExpandFull: '展开全屏',
@@ -572,6 +584,13 @@ const EN: CopyBundle = {
   languageTitle: 'Language',
   liveAvatarTitle: 'Living portrait',
   memoryPauseTitle: 'Pause recording new details',
+  heartbeatTitle: 'Quiet check-ins',
+  heartbeatDesc:
+    'Wake quietly a few times a day to see if anything is worth raising; stay silent otherwise, never sending a separate message.',
+  heartbeatFrequencyPrefix: 'Up to',
+  heartbeatFrequencyUnit: 'times a day',
+  heartbeatDecreaseLabel: 'Fewer check-ins',
+  heartbeatIncreaseLabel: 'More check-ins',
   devicesTitle: 'Devices & pairing',
   navDockSplit: 'Dock Side-by-Side',
   navExpandFull: 'Expand Fullscreen',

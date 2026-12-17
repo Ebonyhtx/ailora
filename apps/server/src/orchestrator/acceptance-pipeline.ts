@@ -4307,7 +4307,7 @@ export function summarizeRouteMetrics(db: DatabaseSync): {
     const total = usageByRun.get(row.run_id) ?? zeroUsage();
     addUsage(total, usage);
     usageByRun.set(row.run_id, total);
-    if (row.plane === 'interaction' && row.layer === 'chat') {
+    if (row.plane === 'interaction' && (row.layer === 'main' || row.layer === 'chat')) {
       const main = mainByRun.get(row.run_id) ?? zeroUsage();
       addUsage(main, usage);
       mainByRun.set(row.run_id, main);

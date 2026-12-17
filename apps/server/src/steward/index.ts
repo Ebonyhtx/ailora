@@ -12,5 +12,6 @@ export * from './retention.js';
 export * from './skill-steward.js';
 export * from './jobs.js';
 export * from './housekeeping.js';
+export * from './heartbeat.js';
 export * from './character.js';
 export * from './standing-docs.js';

@@ -908,6 +908,7 @@ export interface CreateInteractionAppDeps {
   readonly ensureVaultMasterKey?: (() => string) | undefined;
   readonly onApprovalDecided?: ((approval: { readonly status: string }) => void) | undefined;
   readonly onRunResumed?: (() => void) | undefined;
+  readonly onHeartbeatSettingsChanged?: (() => void) | undefined;
   readonly progress?: ThreadProgressCoordinator | undefined;
 }
 
@@ -1069,6 +1070,8 @@ const SettingsPatchSchema = z
       .optional(),
     proactive_reminders_enabled: z.boolean().optional(),
     max_proactive_per_day: z.number().int().min(0).max(999).optional(),
+    heartbeat_enabled: z.boolean().optional(),
+    heartbeat_checks_per_day: z.number().int().min(1).max(4).optional(),
     auto_approve_personality_edits: z.boolean().optional(),
   })
   .strict();
@@ -1174,6 +1177,8 @@ const UiPrefsSchema = z
       .default('07:30'),
     proactive_reminders_enabled: z.boolean().default(true),
     max_proactive_per_day: z.number().int().min(0).max(999).default(3),
+    heartbeat_enabled: z.boolean().default(true),
+    heartbeat_checks_per_day: z.number().int().min(1).max(4).default(3),
     auto_approve_personality_edits: z.boolean().default(true),
   })
   .strict();
@@ -5938,6 +5943,12 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       ...(body.max_proactive_per_day !== undefined
         ? { max_proactive_per_day: body.max_proactive_per_day }
         : {}),
+      ...(body.heartbeat_enabled !== undefined
+        ? { heartbeat_enabled: body.heartbeat_enabled }
+        : {}),
+      ...(body.heartbeat_checks_per_day !== undefined
+        ? { heartbeat_checks_per_day: body.heartbeat_checks_per_day }
+        : {}),
       ...(body.auto_approve_personality_edits !== undefined
         ? { auto_approve_personality_edits: body.auto_approve_personality_edits }
         : {}),
@@ -5979,6 +5990,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         body.quiet_hours_end !== undefined ||
         body.proactive_reminders_enabled !== undefined ||
         body.max_proactive_per_day !== undefined ||
+        body.heartbeat_enabled !== undefined ||
+        body.heartbeat_checks_per_day !== undefined ||
         body.auto_approve_personality_edits !== undefined
       ) {
         deps.db
@@ -5996,6 +6009,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         createdAt: nowIso,
       });
     });
+    if (body.heartbeat_enabled !== undefined || body.heartbeat_checks_per_day !== undefined) {
+      deps.onHeartbeatSettingsChanged?.();
+    }
     deps.wsHub.flushPendingEvents();
     return c.json({ ok: true, updated_at: nowIso, ui_prefs: nextPrefs });
   });

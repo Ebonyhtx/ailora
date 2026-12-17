@@ -45,6 +45,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0027',
         '0028',
         '0029',
+        '0030',
       ]);
 
       const second = runMigrations(db);
@@ -54,7 +55,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0029');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0030');
       const seededState = db
         .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
         .get() as { interruption_budget_daily: number };
@@ -531,6 +532,67 @@ describe('apps/server SQLite DB & migrations', () => {
           )
           .run(now, now),
       ).toThrowError();
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('migrates legacy model_usage layers to role attribution and rejects old labels in 0030', () => {
+    const sourceDir = join(process.cwd(), 'src/db/migrations');
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-mig-0030-'));
+    const partialDir = join(dir, 'migrations');
+    mkdirSync(partialDir, { recursive: true });
+    for (const name of readdirSync(sourceDir).filter((n) => /^\d{4}_.+\.sql$/.test(n))) {
+      if (name.startsWith('0030_')) continue;
+      writeFileSync(join(partialDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
+    }
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db, partialDir);
+      const now = '2026-12-17T00:00:00.000Z';
+      const insert = db.prepare(
+        `INSERT INTO model_usage (
+           id, run_id, plane, layer, provider, model,
+           input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+           thinking_tokens, cache_status, latency_ms, cost_usd, created_at
+         ) VALUES (?, NULL, 'interaction', ?, 'openai', 'gpt-4o', 10, 5, 0, 0, 0, 'miss', 1, 0.01, ?)`,
+      );
+      insert.run('mu_chat_old', 'chat', now);
+      insert.run('mu_router_old', 'router', now);
+      insert.run('mu_watch_old', 'watch', now);
+      insert.run('mu_attention_old', 'attention', now);
+      insert.run('mu_worker_old', 'worker', now);
+
+      const applied = runMigrations(db, sourceDir);
+      expect(applied.map((m) => m.version)).toContain('0030');
+      const rows = db.prepare('SELECT id, layer FROM model_usage ORDER BY id').all() as Array<{
+        id: string;
+        layer: string;
+      }>;
+      expect(rows).toEqual([
+        { id: 'mu_attention_old', layer: 'steward' },
+        { id: 'mu_chat_old', layer: 'main' },
+        { id: 'mu_router_old', layer: 'main' },
+        { id: 'mu_watch_old', layer: 'steward' },
+        { id: 'mu_worker_old', layer: 'worker' },
+      ]);
+      expect(() =>
+        db
+          .prepare(
+            `INSERT INTO model_usage (
+               id, run_id, plane, layer, provider, model,
+               input_tokens, output_tokens, cache_read_tokens, latency_ms, cost_usd, created_at
+             ) VALUES ('mu_bad', NULL, 'interaction', 'chat', 'openai', 'gpt-4o', 1, 1, 0, 1, 0, ?)`,
+          )
+          .run(now),
+      ).toThrowError();
+      db.prepare(
+        `INSERT INTO model_usage (
+           id, run_id, plane, layer, provider, model,
+           input_tokens, output_tokens, cache_read_tokens, latency_ms, cost_usd, created_at
+         ) VALUES ('mu_verifier', NULL, 'capabilities', 'verifier', 'openai', 'gpt-4o', 1, 1, 0, 1, 0, ?)`,
+      ).run(now);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });

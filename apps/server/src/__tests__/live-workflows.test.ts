@@ -585,18 +585,28 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
           font_scale: 'large',
           quiet_hours_start: '22:30',
           max_proactive_per_day: 6,
+          heartbeat_enabled: false,
+          heartbeat_checks_per_day: 2,
         }),
       });
       expect(prefPatch.status).toBe(200);
       const prefGet = await ctx.app.request('/api/settings', { headers: ctx.headers });
       expect(prefGet.status).toBe(200);
       const prefState = (await prefGet.json()) as {
-        ui_prefs: { font_scale: string; quiet_hours_start: string; max_proactive_per_day: number };
+        ui_prefs: {
+          font_scale: string;
+          quiet_hours_start: string;
+          max_proactive_per_day: number;
+          heartbeat_enabled: boolean;
+          heartbeat_checks_per_day: number;
+        };
         runtime: { sandbox_ready: boolean };
       };
       expect(prefState.ui_prefs.font_scale).toBe('large');
       expect(prefState.ui_prefs.quiet_hours_start).toBe('22:30');
       expect(prefState.ui_prefs.max_proactive_per_day).toBe(6);
+      expect(prefState.ui_prefs.heartbeat_enabled).toBe(false);
+      expect(prefState.ui_prefs.heartbeat_checks_per_day).toBe(2);
       expect(prefState.runtime.sandbox_ready).toBe(false);
 
       const legacyPolicyPatch = await ctx.app.request('/api/approval-policy', {

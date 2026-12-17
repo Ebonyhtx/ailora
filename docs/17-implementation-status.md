@@ -165,11 +165,13 @@ Wave 3 后 Ailora 已形成**编程闭环**：读后写与 stale 拒写、显式
 
 | **Phase 3 §5.4-C1 system timer & A11/A12/A16 (2026-12-17)** — single cooperative `SystemTimerScheduler` chain replaces four `main.ts` setInterval loops (ws ping/routine tick/maintenance/steward hourly), per-job error isolation; maintenance sub-systems isolated + conditional flush/drain/queued check; hourly steward cycle stages isolated, skill_audit daily, `steward_jobs` read-only list + 30-day retention cleanup | **implemented (2026-12-17)** | `apps/server/src/orchestrator/system-timer.ts`, `apps/server/src/main.ts`, `apps/server/src/steward/jobs.ts`, `apps/server/src/interaction/app.ts`, `apps/server/src/__tests__/system-timer.test.ts`, ADR-0054 §1.8 |
 
+| **Phase 3 §5.4-H heartbeat steward + A18 role model layers (2026-12-17)** — `steward/heartbeat.ts` low-frequency steward: local 1–4/day windows (default 09/13/20), DST-aware, misfire-once, event short wakes (cooldown, max 3/day, shared Attention Gate budget), read-only candidate snapshot incl. look candidates, cheap fast_cheap judge with strict JSON + fail-closed silence, deterministic copy, audit/cost, Attention Gate only exit, no direct bubbles; Settings 分寸 heartbeat toggle/frequency; migration `0030_role_layers.sql` maps `model_usage.layer` to `main|worker|verifier|steward`, legacy labels normalized in usage stats and web labels updated | **implemented (2026-12-17)** | `apps/server/src/steward/heartbeat.ts`, `apps/server/src/orchestrator/system-timer.ts`, `apps/server/src/main.ts`, `apps/server/src/interaction/app.ts`, migration `0030_role_layers.sql`, `apps/web/src/components/settings/{MemoryRhythmSection,UsageSection}.tsx`, `apps/server/src/__tests__/heartbeat.test.ts`, ADR-0055 |
+
 ## 4. 当前验证基线
 
 ```text
 pnpm build / typecheck / lint / test        全绿
-server: 43 suites / 372 tests（含 phase2-acceptance / human-routing / brief-revisions / recovery / progress / compat-cutover / projection / e2e-scanner-contract / browser-verify / longhorizon-modules / skills-runtime-auth / preapprovals / 2026-12-16 audit regressions）
+server: 44 suites / 377 tests（含 phase2-acceptance / human-routing / brief-revisions / recovery / progress / compat-cutover / projection / e2e-scanner-contract / browser-verify / longhorizon-modules / skills-runtime-auth / preapprovals / 2026-12-16 audit regressions）
 protocol: 1 suite / 32 tests
 web:    11 suites / 81 tests (含并入的 web core 4 tests)
 packages + broker: design-tokens 1 suite / 6 tests; model-option-map 2 suites / 10 tests; broker 2 suites (11 passed, 1 Docker-gated node --version integration test skipped without daemon); `packages/core` merged into `apps/web/src/lib/core/`

@@ -14,11 +14,10 @@ export interface UsageSectionProps {
 }
 
 const LAYER_LABELS: Record<string, { zh: string; en: string }> = {
-  chat: { zh: '陪伴对话', en: 'Dialogue' },
-  router: { zh: '轻快分流', en: 'Routing' },
-  worker: { zh: '专注执行', en: 'Execution' },
-  watch: { zh: '进度巡检', en: 'Watch' },
-  attention: { zh: '记忆整理', en: 'Memory' },
+  main: { zh: '主对话', en: 'Main' },
+  worker: { zh: '执行代理', en: 'Worker' },
+  verifier: { zh: '核验代理', en: 'Verifier' },
+  steward: { zh: '后台管家', en: 'Steward' },
 };
 
 const CHART_WIDTH = 640;

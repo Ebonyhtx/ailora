@@ -461,3 +461,5 @@ Portable ZIP archives embed a top-level `manifest.json` verified prior to restor
 }
 ```
 - `GET /api/steward/jobs?limit=` — 只读 steward 作业列表（保留清理 30 天，运行中租约保留；ADR-0054 §1.8）。
+
+- **Heartbeat steward (ADR-0055)**: `ui_prefs_v1` adds `heartbeat_enabled` (default true) and `heartbeat_checks_per_day` (1–4, default 3), both writable through `PATCH /api/settings`; wake audits are `steward.heartbeat.wake` audit rows; notifications enter the existing Attention Gate queue only.

@@ -60,7 +60,8 @@ import {
 import { extractThinkBlocks } from './thinking-bridge.js';
 
 export type ServerPlane = 'interaction' | 'orchestrator' | 'capabilities' | 'steward';
-export type ModelLayer = 'chat' | 'router' | 'worker' | 'watch' | 'attention';
+export type ModelLayer = 'main' | 'worker' | 'verifier' | 'steward';
+export type LegacyModelLayer = 'chat' | 'router' | 'watch' | 'attention';
 export type CacheStatus = 'hit' | 'miss' | 'unknown';
 export type { ModelScenario };
 
@@ -237,17 +238,34 @@ export interface TestProfileInput {
   readonly reasoningEffort?: ReasoningEffort | undefined;
 }
 
+function normalizeUsageLayer(raw: string | null | undefined): ModelLayer {
+  switch (raw) {
+    case 'main':
+    case 'worker':
+    case 'verifier':
+    case 'steward':
+      return raw;
+    case 'chat':
+    case 'router':
+      return 'main';
+    case 'watch':
+    case 'attention':
+      return 'steward';
+    default:
+      return 'steward';
+  }
+}
+
 function resolveLayerFromRequest(layer: ModelLayer | undefined, plane: ServerPlane): ModelLayer {
   if (layer) return layer;
   switch (plane) {
     case 'interaction':
-      return 'chat';
     case 'orchestrator':
-      return 'router';
+      return 'main';
     case 'capabilities':
       return 'worker';
     case 'steward':
-      return 'attention';
+      return 'steward';
   }
 }
 
@@ -1750,7 +1768,7 @@ export class ModelGateway {
     timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
   ): UsageBreakdownReport {
     const rawSql = sinceIso
-      ? `SELECT plane, COALESCE(layer, 'chat') AS layer, provider, model,
+      ? `SELECT plane, COALESCE(layer, 'main') AS layer, provider, model,
                 input_tokens, output_tokens, cache_read_tokens,
                 COALESCE(cache_write_tokens, 0) AS cache_write_tokens,
                 COALESCE(thinking_tokens, 0) AS thinking_tokens,
@@ -1759,7 +1777,7 @@ export class ModelGateway {
          FROM model_usage
          WHERE created_at >= ?
          ORDER BY created_at ASC`
-      : `SELECT plane, COALESCE(layer, 'chat') AS layer, provider, model,
+      : `SELECT plane, COALESCE(layer, 'main') AS layer, provider, model,
                 input_tokens, output_tokens, cache_read_tokens,
                 COALESCE(cache_write_tokens, 0) AS cache_write_tokens,
                 COALESCE(thinking_tokens, 0) AS thinking_tokens,
@@ -1771,7 +1789,7 @@ export class ModelGateway {
     const stmt = this.options.db.prepare(rawSql);
     const rawRows = (sinceIso ? stmt.all(sinceIso) : stmt.all()) as Array<{
       plane: ServerPlane;
-      layer: ModelLayer;
+      layer: string | null;
       provider: string;
       model: string;
       input_tokens: number;
@@ -1896,7 +1914,8 @@ export class ModelGateway {
       pCur.cost_usd += effectiveCost;
       planeMap.set(row.plane, pCur);
 
-      const lCur = layerMap.get(row.layer) ?? {
+      const normalizedLayer = normalizeUsageLayer(row.layer);
+      const lCur = layerMap.get(normalizedLayer) ?? {
         calls: 0,
         input_tokens: 0,
         output_tokens: 0,
@@ -1910,7 +1929,7 @@ export class ModelGateway {
       lCur.cache_read_tokens += row.cache_read_tokens;
       lCur.thinking_tokens += row.thinking_tokens;
       lCur.cost_usd += effectiveCost;
-      layerMap.set(row.layer, lCur);
+      layerMap.set(normalizedLayer, lCur);
 
       const dayKey = formatLocalDay(row.created_at, timeZone);
       const dCur = dailyMap.get(dayKey) ?? {

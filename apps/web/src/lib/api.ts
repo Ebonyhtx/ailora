@@ -784,6 +784,8 @@ export const ailoraApi = {
     quiet_hours_end?: string | undefined;
     proactive_reminders_enabled?: boolean | undefined;
     max_proactive_per_day?: number | undefined;
+    heartbeat_enabled?: boolean | undefined;
+    heartbeat_checks_per_day?: number | undefined;
     auto_approve_personality_edits?: boolean | undefined;
   }): Promise<{ ok: boolean; ui_prefs?: UiPrefs }> {
     return requestJson('/api/settings', {

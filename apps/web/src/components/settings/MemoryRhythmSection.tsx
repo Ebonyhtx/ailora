@@ -32,14 +32,21 @@ export function MemoryRhythmSection({
 }: MemoryRhythmSectionProps) {
   const isEn = locale === 'en-US';
   const [limitDraft, setLimitDraft] = useState(String(uiPrefs.max_proactive_per_day));
+  const [heartbeatDraft, setHeartbeatDraft] = useState(String(uiPrefs.heartbeat_checks_per_day));
   const [pendingToggle, setPendingToggle] = useState<PendingToggle | null>(null);
   const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const limitRef = useRef(uiPrefs.max_proactive_per_day);
+  const heartbeatRef = useRef(uiPrefs.heartbeat_checks_per_day);
 
   useEffect(() => {
     setLimitDraft(String(uiPrefs.max_proactive_per_day));
     limitRef.current = uiPrefs.max_proactive_per_day;
   }, [uiPrefs.max_proactive_per_day]);
+
+  useEffect(() => {
+    setHeartbeatDraft(String(uiPrefs.heartbeat_checks_per_day));
+    heartbeatRef.current = uiPrefs.heartbeat_checks_per_day;
+  }, [uiPrefs.heartbeat_checks_per_day]);
 
   const isPending = (key: string) => pendingKeys.has(key);
 
@@ -105,6 +112,25 @@ export function MemoryRhythmSection({
         ? onPatchUiPrefs({ auto_approve_personality_edits: toggle.nextValue })
         : onToggleMemoryPaused(toggle.nextValue);
     void Promise.resolve(task).catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
+  };
+
+  const commitHeartbeatFrequency = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setHeartbeatDraft(String(heartbeatRef.current));
+      return;
+    }
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isFinite(parsed)) {
+      setHeartbeatDraft(String(heartbeatRef.current));
+      return;
+    }
+    const clamped = Math.max(1, Math.min(4, parsed));
+    setHeartbeatDraft(String(clamped));
+    if (clamped !== heartbeatRef.current) {
+      heartbeatRef.current = clamped;
+      void applyPrefs('heartbeat-freq', { heartbeat_checks_per_day: clamped });
+    }
   };
 
   const commitProactiveLimit = (raw: string) => {
@@ -272,6 +298,44 @@ export function MemoryRhythmSection({
                 />
                 <span style={{ color: 'var(--ailora-text-muted)' }}>
                   {isEn ? 'times a day' : '次 / 天'}
+                </span>
+              </span>
+            </div>
+          ) : null}
+
+          <div className="settings-row">
+            <div className="settings-row-copy">
+              <div className="settings-row-title">{copy.heartbeatTitle}</div>
+              <div className="settings-row-desc">{copy.heartbeatDesc}</div>
+            </div>
+            <Switch
+              checked={uiPrefs.heartbeat_enabled}
+              onCheckedChange={(next) =>
+                void applyPrefs('heartbeat-on', { heartbeat_enabled: next })
+              }
+              ariaLabel={copy.heartbeatTitle}
+              disabled={isPending('heartbeat-on')}
+            />
+          </div>
+
+          {uiPrefs.heartbeat_enabled ? (
+            <div className="settings-subrow">
+              <span className="settings-limit-field">
+                <span>{copy.heartbeatFrequencyPrefix}</span>
+                <NumberField
+                  value={heartbeatDraft}
+                  onChange={setHeartbeatDraft}
+                  onCommit={(next) => commitHeartbeatFrequency(next)}
+                  onBlur={() => commitHeartbeatFrequency(heartbeatDraft)}
+                  min={1}
+                  max={4}
+                  ariaLabel={isEn ? 'Heartbeat checks per day' : '每日低频巡视次数'}
+                  decreaseLabel={copy.heartbeatDecreaseLabel}
+                  increaseLabel={copy.heartbeatIncreaseLabel}
+                  width="156px"
+                />
+                <span style={{ color: 'var(--ailora-text-muted)' }}>
+                  {copy.heartbeatFrequencyUnit}
                 </span>
               </span>
             </div>

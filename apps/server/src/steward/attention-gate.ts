@@ -492,9 +492,11 @@ export interface UiPrefs {
   readonly quiet_hours_end: string;
   readonly proactive_reminders_enabled: boolean;
   readonly max_proactive_per_day: number;
+  readonly heartbeat_enabled: boolean;
+  readonly heartbeat_checks_per_day: number;
 }
 
-function loadUiPrefs(db: DatabaseSync): UiPrefs {
+export function loadUiPrefs(db: DatabaseSync): UiPrefs {
   const raw = readSystemMeta(db, SYSTEM_META_KEYS.uiPrefs);
   const defaults: UiPrefs = {
     quiet_hours_enabled: true,
@@ -502,6 +504,8 @@ function loadUiPrefs(db: DatabaseSync): UiPrefs {
     quiet_hours_end: '07:30',
     proactive_reminders_enabled: true,
     max_proactive_per_day: DEFAULT_DAILY_PROACTIVE_BUDGET,
+    heartbeat_enabled: true,
+    heartbeat_checks_per_day: 3,
   };
   if (!raw) return defaults;
   try {
@@ -521,6 +525,13 @@ function loadUiPrefs(db: DatabaseSync): UiPrefs {
         typeof parsed['max_proactive_per_day'] === 'number'
           ? parsed['max_proactive_per_day']
           : DEFAULT_DAILY_PROACTIVE_BUDGET,
+      heartbeat_enabled:
+        parsed['heartbeat_enabled'] === undefined ? true : Boolean(parsed['heartbeat_enabled']),
+      heartbeat_checks_per_day:
+        typeof parsed['heartbeat_checks_per_day'] === 'number' &&
+        Number.isFinite(parsed['heartbeat_checks_per_day'])
+          ? Math.max(1, Math.min(4, Math.round(parsed['heartbeat_checks_per_day'])))
+          : 3,
     };
   } catch {
     return defaults;
