@@ -548,7 +548,7 @@ async function main() {
 
       if (opts.mode === 'live' && seedMeta?.studio && !opts.apiKey) {
         const applied = await page.evaluate(async (studioPayload) => {
-          const putRes = await fetch('/api/models/studio', {
+          const putRes = await fetch('/api/models/config', {
             method: 'PUT',
             credentials: 'include',
             headers: { 'content-type': 'application/json' },

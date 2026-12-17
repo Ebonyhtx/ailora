@@ -14,6 +14,13 @@ import { isThemeId } from '@ailora/design-tokens';
 import { AiloraError, safeJsonParse } from '@ailora/protocol';
 import { z } from 'zod';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import {
+  CATALOG_META_KEY,
+  MODEL_PROFILES_META_KEY,
+  PROVIDERS_V2_META_KEY,
+  ProvidersConfigV2Schema,
+  type ProvidersConfigV2,
+} from '../llm/index.js';
 import { RoutineConfigSchema } from '../orchestrator/index.js';
 import { getWorkspaceStorageStats, loadCharacterState } from '../steward/index.js';
 import { resolveSafeDataPath, writeLibraryFile } from './library-fs.js';
@@ -86,6 +93,7 @@ export interface ScopedSnapshotPayload {
         readonly ui_prefs: Record<string, unknown> | null;
         readonly character: Record<string, unknown>;
         readonly approval_policy: Record<string, unknown> | null;
+        readonly model_config?: ProvidersConfigV2 | null | undefined;
       }
     | undefined;
   readonly library_files?:
@@ -156,7 +164,7 @@ export function computeBackupPreview(db: DatabaseSync, dataDir: string): BackupP
     .prepare(
       `SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(value)), 0) AS bytes
        FROM system_meta
-       WHERE key IN ('theme_id', 'ui_prefs_v1', 'character_config_v1', 'character_style_note_v1', 'approval_policy_v1')`,
+       WHERE key IN ('theme_id', 'ui_prefs_v1', 'character_config_v1', 'character_style_note_v1', 'approval_policy_v1', 'llm_providers_v2')`,
     )
     .get() as { cnt: number; bytes: number };
 
@@ -260,11 +268,24 @@ export function buildScopedSnapshot(
     const policyRow = db
       .prepare("SELECT value FROM system_meta WHERE key = 'approval_policy_v1'")
       .get() as { value: string } | undefined;
+    const modelRow = db
+      .prepare('SELECT value FROM system_meta WHERE key = ?')
+      .get(PROVIDERS_V2_META_KEY) as { value: string } | undefined;
+    let modelConfig: ProvidersConfigV2 | null = null;
+    if (modelRow) {
+      try {
+        const parsedModel = ProvidersConfigV2Schema.safeParse(safeJsonParse(modelRow.value));
+        modelConfig = parsedModel.success ? parsedModel.data : null;
+      } catch {
+        modelConfig = null;
+      }
+    }
     snapshot.settings = {
       theme_id: themeMeta?.value ?? 'cotton-paper',
       ui_prefs: prefsRow ? safeJsonParse<Record<string, unknown>>(prefsRow.value) : null,
       character: loadCharacterState(db) as unknown as Record<string, unknown>,
       approval_policy: policyRow ? safeJsonParse<Record<string, unknown>>(policyRow.value) : null,
+      model_config: modelConfig,
     };
   }
 
@@ -1066,6 +1087,25 @@ export function planAndRestoreBackup(
           `INSERT INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)
            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
         ).run(JSON.stringify(st.approval_policy), nowIso);
+      }
+      if (st.model_config && typeof st.model_config === 'object') {
+        const parsedModel = ProvidersConfigV2Schema.safeParse(st.model_config);
+        if (parsedModel.success) {
+          const serialized = JSON.stringify(parsedModel.data);
+          const sha256 = createHash('sha256').update(serialized, 'utf8').digest('hex');
+          db.prepare(
+            `INSERT INTO system_meta (key, value, updated_at) VALUES (?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+          ).run(PROVIDERS_V2_META_KEY, serialized, nowIso);
+          db.prepare('DELETE FROM system_meta WHERE key IN (?, ?)').run(
+            MODEL_PROFILES_META_KEY,
+            CATALOG_META_KEY,
+          );
+          db.prepare(
+            `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
+             VALUES (?, ?, ?, ?, 'user', 'backup_restore', ?)`,
+          ).run(`cfg_${randomUUID()}`, PROVIDERS_V2_META_KEY, sha256, serialized, nowIso);
+        }
       }
     }
 

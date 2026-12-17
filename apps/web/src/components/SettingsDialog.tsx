@@ -16,13 +16,11 @@ import type {
   McpInspectPayload,
   McpServerRecord,
   ModelConfigState,
-  ModelStudioConfig,
   PairingInvitePayload,
   PersonalVaultItem,
   PersonalVaultPayload,
   ProviderKind,
   ProvidersConfigV2,
-  ProvidersV2State,
   ReasoningEffort,
   UiPrefs,
   UsageBreakdownPayload,
@@ -69,7 +67,6 @@ export interface SettingsDialogProps {
   readonly currentDeviceId?: string | null | undefined;
   readonly latestInvite: PairingInvitePayload | null;
   readonly modelConfig: ModelConfigState | null;
-  readonly providersState?: ProvidersV2State | null | undefined;
   readonly catalog?: BundledCatalogPayload | null | undefined;
   readonly vaultCredentials?: VaultCredentialsPayload | null | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
@@ -89,14 +86,8 @@ export interface SettingsDialogProps {
   readonly onCreateInvite: () => Promise<void>;
   readonly onRevokeDevice: (id: string) => Promise<void>;
   readonly onRefreshDevices?: (() => Promise<void>) | undefined;
-  readonly onSaveProvidersV2?:
-    | ((payload: {
-        providers_v2: ProvidersConfigV2;
-        inline_secrets?: Record<string, string> | undefined;
-      }) => Promise<void>)
-    | undefined;
-  readonly onSaveModelStudio: (payload: {
-    studio: ModelStudioConfig;
+  readonly onSaveModelConfig: (payload: {
+    providers_v2: ProvidersConfigV2;
     inline_secrets?: Record<string, string> | undefined;
   }) => Promise<void>;
   readonly onTestModel: (draft?: {
@@ -190,7 +181,6 @@ export function SettingsDialog({
   currentDeviceId = null,
   latestInvite,
   modelConfig,
-  providersState = null,
   catalog = null,
   personalVault = null,
   mcpServers = [],
@@ -209,8 +199,7 @@ export function SettingsDialog({
   onCreateInvite,
   onRevokeDevice,
   onRefreshDevices,
-  onSaveProvidersV2,
-  onSaveModelStudio,
+  onSaveModelConfig,
   onTestModel,
   onCreatePersonalVaultItem,
   onUpdatePersonalVaultItem,
@@ -349,10 +338,8 @@ export function SettingsDialog({
         <ModelsSection
           locale={locale}
           modelConfig={modelConfig}
-          providersState={providersState}
           catalog={catalog}
-          onSaveProvidersV2={onSaveProvidersV2}
-          onSaveModelStudio={onSaveModelStudio}
+          onSaveModelConfig={onSaveModelConfig}
           onTestModel={onTestModel}
           onNotify={handleNotify}
         />,

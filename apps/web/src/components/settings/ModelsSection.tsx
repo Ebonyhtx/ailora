@@ -25,14 +25,11 @@ import type {
   LocaleCode,
   ModelConfigState,
   ModelEntryV2,
-  ModelProfile,
   ModelScenario,
-  ModelStudioConfig,
   ProviderEntryV2,
   ProviderGroup,
   ProviderKind,
   ProvidersConfigV2,
-  ProvidersV2State,
   ReasoningEffort,
 } from '../../lib/types.js';
 import { ModelEditModal, resolveModelMetaForUi } from './ModelEditModal.js';
@@ -67,16 +64,9 @@ const TEMPLATE_GROUPS: ReadonlyArray<{
 export interface ModelsSectionProps {
   readonly locale: LocaleCode;
   readonly modelConfig: ModelConfigState | null;
-  readonly providersState?: ProvidersV2State | null | undefined;
   readonly catalog?: BundledCatalogPayload | null | undefined;
-  readonly onSaveProvidersV2?:
-    | ((payload: {
-        providers_v2: ProvidersConfigV2;
-        inline_secrets?: Record<string, string> | undefined;
-      }) => Promise<void>)
-    | undefined;
-  readonly onSaveModelStudio: (payload: {
-    studio: ModelStudioConfig;
+  readonly onSaveModelConfig: (payload: {
+    providers_v2: ProvidersConfigV2;
     inline_secrets?: Record<string, string> | undefined;
   }) => Promise<void>;
   readonly onTestModel: (draft?: {
@@ -129,13 +119,6 @@ const PROTOCOL_CHOICES: ReadonlyArray<{
     providerKind: 'google',
   },
 ];
-
-function inferProtocol(p: ProviderKind): ApiProtocol {
-  if (p === 'openai') return 'openai_responses';
-  if (p === 'anthropic') return 'anthropic_messages';
-  if (p === 'google') return 'google_genai';
-  return 'openai_chat';
-}
 
 function makeUniqueSlug(prefix: string): string {
   const rand =
@@ -199,141 +182,17 @@ function formatReasoningLabel(level: ReasoningEffort, isEn: boolean): string {
   }
 }
 
-function buildFallbackV2FromStudio(studio: ModelStudioConfig | undefined): ProvidersConfigV2 {
-  if (!studio || studio.profiles.length === 0) {
-    return {
-      version: 2,
-      providers: [],
-      assignments: { primaryModelRef: null },
-    };
-  }
-  const byKey = new Map<string, ProviderEntryV2>();
-  const refByProfileId = new Map<string, string>();
-  for (const prof of studio.profiles) {
-    const key = `${prof.provider}:${prof.baseUrl ?? ''}:${prof.credentialHandle}`;
-    const existing = byKey.get(key);
-    const proto = prof.apiProtocol ?? inferProtocol(prof.provider);
-    const entry: ModelEntryV2 = {
-      id: prof.id,
-      modelId: prof.modelId,
-      label: prof.name,
-      kind: prof.modelKind ?? 'chat',
-      ...(prof.contextWindow ? { contextWindow: prof.contextWindow } : {}),
-      ...(prof.maxOutputTokens ? { maxOutputTokens: prof.maxOutputTokens } : {}),
-      ...(prof.capabilities ? { capabilities: prof.capabilities } : {}),
-      ...(prof.reasoningEffort ? { reasoningEffort: prof.reasoningEffort } : {}),
-      inputCostPer1M: prof.inputCostPer1M,
-      outputCostPer1M: prof.outputCostPer1M,
-      ...(prof.cacheReadCostPer1M !== undefined
-        ? { cacheReadCostPer1M: prof.cacheReadCostPer1M }
-        : {}),
-      ...(prof.cacheWriteCostPer1M !== undefined
-        ? { cacheWriteCostPer1M: prof.cacheWriteCostPer1M }
-        : {}),
-      enabled: true,
-    };
-    if (existing) {
-      byKey.set(key, { ...existing, models: [...existing.models, entry] });
-      refByProfileId.set(prof.id, `${existing.id}:${entry.id}`);
-    } else {
-      const prvId = `prv_${prof.id.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 16) || 'main'}`;
-      byKey.set(key, {
-        id: prvId,
-        name: prof.name || prof.provider,
-        providerKind: prof.provider,
-        apiProtocol: proto,
-        ...(prof.baseUrl ? { baseUrl: prof.baseUrl } : {}),
-        credentialHandle: prof.credentialHandle,
-        ...(prof.allowPrivateHost ? { allowPrivateHost: true } : {}),
-        enabled: true,
-        models: [entry],
-      });
-      refByProfileId.set(prof.id, `${prvId}:${entry.id}`);
-    }
-  }
-  const mapId = (id?: string | null) => (id ? (refByProfileId.get(id) ?? null) : null);
-  return {
-    version: 2,
-    providers: [...byKey.values()],
-    assignments: {
-      primaryModelRef:
-        mapId(studio.assignments.dialogue) ??
-        mapId(studio.defaultProfileId) ??
-        refByProfileId.values().next().value ??
-        null,
-      lightweightModelRef: mapId(studio.assignments.quick) ?? mapId(studio.assignments.steward),
-      dialogue: mapId(studio.assignments.dialogue),
-      worker: mapId(studio.assignments.creation),
-      watch: mapId(studio.assignments.watch),
-      attention: mapId(studio.assignments.steward),
-      quick: mapId(studio.assignments.quick),
-      ...(studio.mediaGeneration?.enabled && studio.mediaGeneration.profileId
-        ? { media: mapId(studio.mediaGeneration.profileId) }
-        : {}),
-    },
-    ...(studio.scenarioReasoning ? { scenarioReasoning: studio.scenarioReasoning } : {}),
-  };
-}
-
-function toLegacyStudio(v2: ProvidersConfigV2): ModelStudioConfig {
-  const profiles: ModelProfile[] = [];
-  const profileByRef = new Map<string, string>();
-  for (const prv of v2.providers) {
-    if (!prv.enabled) continue;
-    for (const m of prv.models) {
-      if (!m.enabled) continue;
-      const pid = m.id;
-      profileByRef.set(`${prv.id}:${m.id}`, pid);
-      if (!profileByRef.has(`${prv.id}:${m.modelId}`)) {
-        profileByRef.set(`${prv.id}:${m.modelId}`, pid);
-      }
-      profiles.push({
-        id: pid,
-        name: m.label || `${prv.name} · ${m.modelId}`,
-        provider: prv.providerKind,
-        modelId: m.modelId,
-        credentialHandle: prv.credentialHandle,
-        ...(prv.baseUrl ? { baseUrl: prv.baseUrl } : {}),
-        ...(prv.allowPrivateHost ? { allowPrivateHost: prv.allowPrivateHost } : {}),
-        apiProtocol: prv.apiProtocol,
-        modelKind: m.kind,
-        ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
-        ...(m.maxOutputTokens ? { maxOutputTokens: m.maxOutputTokens } : {}),
-        ...(m.capabilities ? { capabilities: m.capabilities } : {}),
-        ...(m.reasoningEffort ? { reasoningEffort: m.reasoningEffort } : {}),
-        inputCostPer1M: m.inputCostPer1M,
-        outputCostPer1M: m.outputCostPer1M,
-        ...(m.cacheReadCostPer1M !== undefined ? { cacheReadCostPer1M: m.cacheReadCostPer1M } : {}),
-        ...(m.cacheWriteCostPer1M !== undefined
-          ? { cacheWriteCostPer1M: m.cacheWriteCostPer1M }
-          : {}),
-      });
-    }
-  }
-  const mapRef = (ref?: string | null) => (ref ? (profileByRef.get(ref) ?? null) : null);
-  const primaryId = mapRef(v2.assignments.primaryModelRef) ?? profiles[0]?.id ?? null;
-  const quickId = mapRef(v2.assignments.lightweightModelRef) ?? primaryId;
-  return {
-    profiles,
-    defaultProfileId: primaryId,
-    assignments: {
-      dialogue: mapRef(v2.assignments.dialogue) ?? primaryId,
-      creation: mapRef(v2.assignments.worker) ?? primaryId,
-      watch: mapRef(v2.assignments.watch) ?? quickId,
-      steward: mapRef(v2.assignments.attention) ?? quickId,
-      quick: mapRef(v2.assignments.quick) ?? quickId,
-    },
-    ...(v2.scenarioReasoning ? { scenarioReasoning: v2.scenarioReasoning } : {}),
-  };
-}
+const EMPTY_PROVIDERS_CONFIG: ProvidersConfigV2 = {
+  version: 2,
+  providers: [],
+  assignments: { primaryModelRef: null },
+};
 
 export function ModelsSection({
   locale,
   modelConfig,
-  providersState,
   catalog,
-  onSaveProvidersV2,
-  onSaveModelStudio,
+  onSaveModelConfig,
   onTestModel,
   onNotify,
 }: ModelsSectionProps) {
@@ -349,7 +208,7 @@ export function ModelsSection({
   } = useAiloraDialog(pickerOpen, () => setPickerOpen(false));
 
   const [draft, setDraft] = useState<ProvidersConfigV2>(
-    () => providersState?.providers_v2 ?? buildFallbackV2FromStudio(modelConfig?.studio),
+    () => modelConfig?.providers_v2 ?? EMPTY_PROVIDERS_CONFIG,
   );
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -379,7 +238,7 @@ export function ModelsSection({
 
   useEffect(() => {
     if (inFlightCountRef.current > 0) return;
-    const source = providersState?.providers_v2 ?? buildFallbackV2FromStudio(modelConfig?.studio);
+    const source = modelConfig?.providers_v2 ?? EMPTY_PROVIDERS_CONFIG;
     setDraft(source);
     draftRef.current = source;
     lastConfirmedRef.current = source;
@@ -388,7 +247,7 @@ export function ModelsSection({
         ? prev
         : (source.providers[0]?.id ?? null),
     );
-  }, [providersState, modelConfig?.studio]);
+  }, [modelConfig?.providers_v2]);
 
   const templates: readonly CatalogTemplateItem[] =
     catalog && Array.isArray(catalog.templates) && catalog.templates.length > 0
@@ -403,8 +262,8 @@ export function ModelsSection({
   const catalogModelsList = catalog && Array.isArray(catalog.models) ? catalog.models : undefined;
 
   const configuredHandles = useMemo(
-    () => new Set(providersState?.configured_handles ?? modelConfig?.configured_handles ?? []),
-    [modelConfig?.configured_handles, providersState?.configured_handles],
+    () => new Set(modelConfig?.configured_handles ?? []),
+    [modelConfig?.configured_handles],
   );
 
   const selectedProvider = useMemo(
@@ -446,21 +305,12 @@ export function ModelsSection({
 
       const task = saveQueueRef.current
         .then(async () => {
-          if (onSaveProvidersV2) {
-            await onSaveProvidersV2({
-              providers_v2: nextDraft,
-              ...(inlineSecrets && Object.keys(inlineSecrets).length > 0
-                ? { inline_secrets: inlineSecrets }
-                : {}),
-            });
-          } else {
-            await onSaveModelStudio({
-              studio: toLegacyStudio(nextDraft),
-              ...(inlineSecrets && Object.keys(inlineSecrets).length > 0
-                ? { inline_secrets: inlineSecrets }
-                : {}),
-            });
-          }
+          await onSaveModelConfig({
+            providers_v2: nextDraft,
+            ...(inlineSecrets && Object.keys(inlineSecrets).length > 0
+              ? { inline_secrets: inlineSecrets }
+              : {}),
+          });
         })
         .finally(() => {
           inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
@@ -492,7 +342,7 @@ export function ModelsSection({
       );
       return task;
     },
-    [locale, onNotify, onSaveModelStudio, onSaveProvidersV2],
+    [locale, onNotify, onSaveModelConfig],
   );
 
   const allModelRefs = useMemo(() => {

@@ -1110,81 +1110,10 @@ export interface UiPrefs {
   readonly auto_approve_personality_edits: boolean;
 }
 
-export interface ModelRouteConfig {
-  readonly provider: ProviderKind;
-  readonly modelId: string;
-  readonly credentialHandle: string;
-  readonly baseUrl?: string | undefined;
-  readonly allowPrivateHost?: boolean | undefined;
-  readonly apiProtocol?: ApiProtocol | undefined;
-  readonly modelKind?: ModelKind | undefined;
-  readonly contextWindow?: number | undefined;
-  readonly maxOutputTokens?: number | undefined;
-  readonly capabilities?: ModelCapabilities | undefined;
-  readonly reasoningEffort?: ReasoningEffort | undefined;
-  readonly inputCostPer1M: number;
-  readonly outputCostPer1M: number;
-}
-
-export interface ModelProfile {
-  readonly id: string;
-  readonly name: string;
-  readonly provider: ProviderKind;
-  readonly modelId: string;
-  readonly credentialHandle: string;
-  readonly baseUrl?: string | undefined;
-  readonly allowPrivateHost?: boolean | undefined;
-  readonly apiProtocol?: ApiProtocol | undefined;
-  readonly modelKind?: ModelKind | undefined;
-  readonly contextWindow?: number | undefined;
-  readonly maxOutputTokens?: number | undefined;
-  readonly capabilities?: ModelCapabilities | undefined;
-  readonly reasoningEffort?: ReasoningEffort | undefined;
-  readonly inputCostPer1M: number;
-  readonly outputCostPer1M: number;
-  readonly cacheReadCostPer1M?: number | undefined;
-  readonly cacheWriteCostPer1M?: number | undefined;
-}
-
-export interface ScenarioAssignments {
-  readonly dialogue?: string | null | undefined;
-  readonly creation?: string | null | undefined;
-  readonly steward?: string | null | undefined;
-  readonly watch?: string | null | undefined;
-  readonly quick?: string | null | undefined;
-}
-
-export interface MediaGenerationConfig {
-  readonly enabled: boolean;
-  readonly profileId?: string | undefined;
-  readonly provider: 'openai' | 'openai_compatible';
-  readonly modelId: string;
-  readonly credentialHandle: string;
-  readonly baseUrl?: string | undefined;
-  readonly allowPrivateHost?: boolean | undefined;
-}
-
-export interface ModelStudioConfig {
-  readonly profiles: readonly ModelProfile[];
-  readonly defaultProfileId: string | null;
-  readonly assignments: ScenarioAssignments;
-  readonly scenarioReasoning?:
-    Readonly<Partial<Record<ModelScenario, ReasoningEffort>>> | undefined;
-  readonly mediaGeneration?: MediaGenerationConfig | null | undefined;
-}
-
-export interface TierCatalogConfig {
-  readonly fast_cheap?: readonly ModelRouteConfig[] | undefined;
-  readonly balanced?: readonly ModelRouteConfig[] | undefined;
-  readonly deep?: readonly ModelRouteConfig[] | undefined;
-  readonly embedding?: readonly ModelRouteConfig[] | undefined;
-}
-
 export interface ModelConfigState {
   readonly vault_unlocked: boolean;
   readonly configured_handles: readonly string[];
-  readonly catalog: TierCatalogConfig;
-  readonly studio?: ModelStudioConfig | undefined;
+  readonly providers_v2: ProvidersConfigV2;
 }
 
 export type UsageRange = 'today' | '7d' | '30d' | 'all';
@@ -1324,12 +1253,6 @@ export interface ProvidersConfigV2 {
   readonly assignments: LayerAssignmentsV2;
   readonly scenarioReasoning?:
     Readonly<Partial<Record<ModelScenario, ReasoningEffort>>> | undefined;
-}
-
-export interface ProvidersV2State {
-  readonly providers_v2: ProvidersConfigV2;
-  readonly configured_handles: readonly string[];
-  readonly vault_unlocked: boolean;
 }
 
 export type ProviderGroup = 'official' | 'cloud' | 'relay' | 'local';

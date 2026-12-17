@@ -43,11 +43,10 @@ import {
 } from './catalog.js';
 import {
   loadModelConfigFromSingleSource,
+  migrateLegacyModelConfig,
   profileToCandidate,
-  validateAndPersistModelStudio,
   validateAndPersistProvidersV2,
-  validateAndPersistTierCatalog,
-  type ModelStudioConfig,
+  type PersistedModelConfig,
   type ProvidersConfigV2,
 } from './config-store.js';
 import {
@@ -418,9 +417,7 @@ function extractStepToolNames(step: {
 export class ModelGateway {
   private readonly maxAttemptsPerRoute: number;
   private readonly baseBackoffMs: number;
-  private activeCatalog: TierCatalog;
-  private studioConfig: ModelStudioConfig;
-  private providersV2Config: ProvidersConfigV2;
+  private modelConfig: PersistedModelConfig;
   private readonly unfitFieldsByRoute = new Map<string, Set<string>>();
   private readonly providerCooldownUntil = new Map<string, number>();
   private readonly lastPrefixShaByKey = new Map<string, string>();
@@ -428,22 +425,27 @@ export class ModelGateway {
   constructor(private readonly options: ModelGatewayOptions) {
     this.maxAttemptsPerRoute = options.maxAttemptsPerRoute ?? 2;
     this.baseBackoffMs = options.baseBackoffMs ?? 150;
-    const loadedConfig = loadModelConfigFromSingleSource(options.db, options.catalog);
-    this.providersV2Config = loadedConfig.providersV2;
-    this.studioConfig = loadedConfig.studio;
-    this.activeCatalog = loadedConfig.catalog;
+    migrateLegacyModelConfig(options.db);
+    this.modelConfig = loadModelConfigFromSingleSource(options.db, options.catalog);
   }
 
   getCatalog(): TierCatalog {
-    return this.activeCatalog;
+    return this.modelConfig.catalog;
   }
 
-  getStudioConfig(): ModelStudioConfig {
-    return this.studioConfig;
+  getStudioConfig(): PersistedModelConfig['studio'] {
+    return this.modelConfig.studio;
   }
 
   getProvidersV2Config(): ProvidersConfigV2 {
-    return this.providersV2Config;
+    return this.modelConfig.providersV2;
+  }
+
+  /** Reload derived runtime projections after backup restore or external DB changes. */
+  reloadModelConfig(): void {
+    migrateLegacyModelConfig(this.options.db);
+    this.modelConfig = loadModelConfigFromSingleSource(this.options.db, this.options.catalog);
+    this.unfitFieldsByRoute.clear();
   }
 
   getBundledCatalogInfo() {
@@ -464,7 +466,7 @@ export class ModelGateway {
   }
 
   isTierReady(tier: Exclude<ModelTier, 'embedding'>): boolean {
-    const candidates = this.activeCatalog[tier];
+    const candidates = this.modelConfig.catalog[tier];
     if (!candidates || candidates.length === 0) return false;
     if (this.options.resolveLanguageModel) return true;
     if (!this.options.vault.isUnlocked) return false;
@@ -483,12 +485,12 @@ export class ModelGateway {
   }
 
   hasMediaGenerationReady(): boolean {
-    const media = this.studioConfig.mediaGeneration;
+    const media = this.modelConfig.studio.mediaGeneration;
     if (!media || !media.enabled) return false;
     if (this.options.resolveLanguageModel) return true;
     if (!this.options.vault.isUnlocked) return false;
     const linked = media.profileId
-      ? this.studioConfig.profiles.find((p) => p.id === media.profileId)
+      ? this.modelConfig.studio.profiles.find((p) => p.id === media.profileId)
       : undefined;
     const handle = linked?.credentialHandle ?? media.credentialHandle;
     return this.options.vault.listHandles().includes(handle);
@@ -566,53 +568,15 @@ export class ModelGateway {
     return deleted;
   }
 
-  async updateCatalog(newCatalog: TierCatalog): Promise<TierCatalog> {
-    const saved = await validateAndPersistTierCatalog(
-      this.options.db,
-      newCatalog,
-      this.options.allowPrivateEgressHosts,
-      new Date().toISOString(),
-      this.studioConfig.mediaGeneration,
-    );
-    this.providersV2Config = saved.providersV2;
-    this.studioConfig = saved.studio;
-    this.activeCatalog = saved.catalog;
-    this.unfitFieldsByRoute.clear();
-    return saved.catalog;
-  }
-
-  async updateStudioConfig(newStudio: ModelStudioConfig): Promise<{
-    readonly studio: ModelStudioConfig;
-    readonly catalog: TierCatalog;
-  }> {
-    const saved = await validateAndPersistModelStudio(
-      this.options.db,
-      newStudio,
-      this.activeCatalog,
-      this.options.allowPrivateEgressHosts,
-    );
-    this.studioConfig = saved.studio;
-    this.activeCatalog = saved.catalog;
-    this.providersV2Config = saved.providersV2;
-    this.unfitFieldsByRoute.clear();
-    return { studio: saved.studio, catalog: saved.catalog };
-  }
-
-  async updateProvidersV2Config(newV2: ProvidersConfigV2): Promise<{
-    readonly providersV2: ProvidersConfigV2;
-    readonly studio: ModelStudioConfig;
-    readonly catalog: TierCatalog;
-  }> {
+  async updateProvidersV2Config(newV2: ProvidersConfigV2): Promise<PersistedModelConfig> {
     const saved = await validateAndPersistProvidersV2(
       this.options.db,
       newV2,
-      this.activeCatalog,
-      this.studioConfig.mediaGeneration,
+      this.modelConfig.catalog,
+      this.modelConfig.studio.mediaGeneration,
       this.options.allowPrivateEgressHosts,
     );
-    this.providersV2Config = saved.providersV2;
-    this.studioConfig = saved.studio;
-    this.activeCatalog = saved.catalog;
+    this.modelConfig = saved;
     this.unfitFieldsByRoute.clear();
     return saved;
   }
@@ -628,7 +592,7 @@ export class ModelGateway {
     let candidate: ModelRouteCandidate | undefined;
     try {
       if (input.profileId) {
-        const found = this.studioConfig.profiles.find((p) => p.id === input.profileId);
+        const found = this.modelConfig.studio.profiles.find((p) => p.id === input.profileId);
         if (found) candidate = profileToCandidate(found);
       }
 
@@ -705,12 +669,12 @@ export class ModelGateway {
     readonly traceId: string;
     readonly runId?: string | undefined;
   }): Promise<{ readonly bytes: Buffer; readonly mimeType: string } | null> {
-    const media = this.studioConfig.mediaGeneration;
+    const media = this.modelConfig.studio.mediaGeneration;
     if (!media || !media.enabled) return null;
     if (!this.options.vault.isUnlocked) return null;
 
     const linkedProfile = media.profileId
-      ? this.studioConfig.profiles.find((p) => p.id === media.profileId)
+      ? this.modelConfig.studio.profiles.find((p) => p.id === media.profileId)
       : undefined;
     const resolvedHandle = linkedProfile?.credentialHandle ?? media.credentialHandle;
     const resolvedModelId = media.modelId.trim() || linkedProfile?.modelId || 'dall-e-3';
@@ -2055,7 +2019,7 @@ export class ModelGateway {
     scenario: ModelScenario,
     fallbackTier: Exclude<ModelTier, 'embedding'>,
   ): readonly ModelRouteCandidate[] {
-    const explicitTierReasoning = this.studioConfig.scenarioReasoning?.[scenario];
+    const explicitTierReasoning = this.modelConfig.studio.scenarioReasoning?.[scenario];
     const effectiveScenarioReasoning =
       explicitTierReasoning && explicitTierReasoning !== 'default'
         ? explicitTierReasoning
@@ -2077,9 +2041,9 @@ export class ModelGateway {
     };
 
     const assignedId =
-      this.studioConfig.assignments[scenario] ?? this.studioConfig.defaultProfileId;
-    if (assignedId && this.studioConfig.profiles.length > 0) {
-      const assigned = this.studioConfig.profiles.find((p) => p.id === assignedId);
+      this.modelConfig.studio.assignments[scenario] ?? this.modelConfig.studio.defaultProfileId;
+    if (assignedId && this.modelConfig.studio.profiles.length > 0) {
+      const assigned = this.modelConfig.studio.profiles.find((p) => p.id === assignedId);
       if (assigned) {
         const tierFallbacks = this.getCandidates(fallbackTier);
         const primary = applyScenarioReasoning(profileToCandidate(assigned));
@@ -2100,7 +2064,7 @@ export class ModelGateway {
   }
 
   private getCandidates(tier: ModelTier): readonly ModelRouteCandidate[] {
-    const list = this.activeCatalog[tier];
+    const list = this.modelConfig.catalog[tier];
     if (!list || list.length === 0) {
       throw new AiloraError('ERR_LLM_INVALID', `No model candidates configured for tier "${tier}"`);
     }

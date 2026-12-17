@@ -411,46 +411,74 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       const vaultCiphertext = readFileSync(ctx.vaultPath, 'utf8');
       expect(vaultCiphertext).not.toContain('sk-live-secret-should-stay-sealed');
 
-      // SSRF defense rejects link-local metadata IP in custom catalog route
-      const ssrfCatalogRes = await ctx.app.request('/api/models/catalog', {
+      const providerConfig = (overrides: {
+        readonly modelId: string;
+        readonly baseUrl: string;
+        readonly allowPrivateHost?: boolean;
+        readonly inputCostPer1M?: number;
+        readonly outputCostPer1M?: number;
+      }) => ({
+        providers_v2: {
+          version: 2,
+          providers: [
+            {
+              id: 'prv_test',
+              name: 'Local test provider',
+              providerKind: 'openai_compatible',
+              apiProtocol: 'openai_chat',
+              baseUrl: overrides.baseUrl,
+              ...(overrides.allowPrivateHost ? { allowPrivateHost: true } : {}),
+              credentialHandle: 'cred://openai',
+              enabled: true,
+              models: [
+                {
+                  id: 'mdl_test',
+                  modelId: overrides.modelId,
+                  kind: 'chat',
+                  inputCostPer1M: overrides.inputCostPer1M ?? 0,
+                  outputCostPer1M: overrides.outputCostPer1M ?? 0,
+                  enabled: true,
+                },
+              ],
+            },
+          ],
+          assignments: {
+            primaryModelRef: 'prv_test:mdl_test',
+            dialogue: 'prv_test:mdl_test',
+            worker: 'prv_test:mdl_test',
+            attention: 'prv_test:mdl_test',
+            quick: 'prv_test:mdl_test',
+            watch: 'prv_test:mdl_test',
+          },
+        },
+      });
+
+      // SSRF defense rejects link-local metadata IP in custom provider route
+      const ssrfCatalogRes = await ctx.app.request('/api/models/config', {
         method: 'PUT',
         headers: ctx.headers,
-        body: JSON.stringify({
-          catalog: {
-            balanced: [
-              {
-                provider: 'openai_compatible',
-                modelId: 'bad-ssrf',
-                credentialHandle: 'cred://openai',
-                baseUrl: 'http://169.254.169.254/latest/meta-data',
-                inputCostPer1M: 0,
-                outputCostPer1M: 0,
-              },
-            ],
-          },
-        }),
+        body: JSON.stringify(
+          providerConfig({
+            modelId: 'bad-ssrf',
+            baseUrl: 'http://169.254.169.254/latest/meta-data',
+          }),
+        ),
       });
       expect(ssrfCatalogRes.status).toBe(403);
 
       // Valid local Ollama-compatible route with allowPrivateHost hot-swaps catalog cleanly (zero DNS dependency in CI)
-      const validCatalogRes = await ctx.app.request('/api/models/catalog', {
+      const validCatalogRes = await ctx.app.request('/api/models/config', {
         method: 'PUT',
         headers: ctx.headers,
-        body: JSON.stringify({
-          catalog: {
-            balanced: [
-              {
-                provider: 'openai_compatible',
-                modelId: 'qwen-max-compatible',
-                credentialHandle: 'cred://openai',
-                baseUrl: 'http://127.0.0.1:11434/v1',
-                allowPrivateHost: true,
-                inputCostPer1M: 0.4,
-                outputCostPer1M: 1.2,
-              },
-            ],
-          },
-        }),
+        body: JSON.stringify(
+          providerConfig({
+            modelId: 'qwen-max-compatible',
+            baseUrl: 'http://127.0.0.1:11434/v1',
+            allowPrivateHost: true,
+            inputCostPer1M: 0.4,
+            outputCostPer1M: 1.2,
+          }),
+        ),
       });
       expect(validCatalogRes.status).toBe(200);
       expect(ctx.gateway.getCatalog().balanced?.[0]?.modelId).toBe('qwen-max-compatible');
@@ -539,7 +567,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(cleaned).toBe('<div>Safe</div>');
 
       // 4. Multi-profile Studio save + Settings ui_prefs + Auto-titled branch + Chat attachment
-      const studioRes = await ctx.app.request('/api/models/studio', {
+      const studioRes = await ctx.app.request('/api/models/config', {
         method: 'PUT',
         headers: ctx.headers,
         body: JSON.stringify({
@@ -720,44 +748,52 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       const quickText = await quickRes.text();
       expect(quickText).not.toContain('sk-quick-setup-sealed-secret');
       const quickJson = JSON.parse(quickText) as {
-        catalog: {
-          balanced: Array<{ inputCostPer1M?: number; outputCostPer1M?: number }>;
-          deep: Array<{ inputCostPer1M?: number; outputCostPer1M?: number }>;
-        };
-        studio?: {
-          defaultProfileId?: string | null;
-          profiles?: Array<{
-            id?: string;
-            provider?: string;
-            modelId?: string;
-            credentialHandle?: string;
-            contextWindow?: number;
-            maxOutputTokens?: number;
+        providers_v2: {
+          version: 2;
+          providers: Array<{
+            id: string;
+            providerKind: string;
+            apiProtocol: string;
+            baseUrl?: string;
+            credentialHandle: string;
+            models: Array<{
+              id: string;
+              modelId: string;
+              inputCostPer1M: number;
+              outputCostPer1M: number;
+              contextWindow?: number;
+              maxOutputTokens?: number;
+            }>;
           }>;
+          assignments: { primaryModelRef: string | null };
         };
       };
+      const quickProvider = quickJson.providers_v2.providers[0];
+      const quickModel = quickProvider?.models[0];
       // Quick-setup must not freeze catalog prices into custom overrides; leave 0 so the live
       // catalog (effective dates and peak-time windows) remains the pricing authority.
-      expect(quickJson.catalog.balanced[0]?.inputCostPer1M).toBe(0);
-      expect(quickJson.catalog.balanced[0]?.outputCostPer1M).toBe(0);
-      expect(quickJson.catalog.deep[0]?.inputCostPer1M).toBe(0);
-      expect(quickJson.catalog.deep[0]?.outputCostPer1M).toBe(0);
+      expect(quickModel?.inputCostPer1M).toBe(0);
+      expect(quickModel?.outputCostPer1M).toBe(0);
 
-      // Onboarding quick-setup must replace synthesized Day-0 studio profiles so readiness and
-      // worker runs use the selected model/credential instead of stale default profiles.
-      const quickProfile = quickJson.studio?.profiles?.find(
-        (p) => p.id === quickJson.studio?.defaultProfileId,
+      // Onboarding quick-setup must persist the canonical provider/model config so readiness and
+      // worker runs use the selected model/credential instead of stale Day-0 defaults.
+      expect(quickProvider?.providerKind).toBe('openai_compatible');
+      expect(quickProvider?.apiProtocol).toBe('openai_chat');
+      expect(quickProvider?.baseUrl).toBe('https://api.deepseek.com/v1');
+      expect(quickProvider?.credentialHandle).toBe('cred://custom');
+      expect(quickModel?.modelId).toBe('deepseek-v4.1-flash-1214');
+      expect(quickModel?.contextWindow).toBe(1_000_000);
+      expect(quickModel?.maxOutputTokens).toBe(384_000);
+      expect(quickJson.providers_v2.assignments.primaryModelRef).toBe(
+        `${quickProvider?.id}:${quickModel?.id}`,
       );
-      expect(quickProfile?.provider).toBe('openai_compatible');
-      expect(quickProfile?.modelId).toBe('deepseek-v4.1-flash-1214');
-      expect(quickProfile?.credentialHandle).toBe('cred://custom');
-      expect(quickProfile?.contextWindow).toBe(1_000_000);
-      expect(quickProfile?.maxOutputTokens).toBe(384_000);
       const configRes = await ctx.app.request('/api/models/config', { headers: ctx.headers });
       const configJson = (await configRes.json()) as {
-        studio?: { defaultProfileId?: string | null; profiles?: Array<{ id?: string }> };
+        providers_v2?: { assignments?: { primaryModelRef?: string | null } };
       };
-      expect(configJson.studio?.defaultProfileId).toBe(quickProfile?.id);
+      expect(configJson.providers_v2?.assignments?.primaryModelRef).toBe(
+        `${quickProvider?.id}:${quickModel?.id}`,
+      );
 
       const testRes = await ctx.app.request('/api/models/test', {
         method: 'POST',
@@ -1797,7 +1833,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
   it('scrubs removed provider vault credentials on update and preserves personal vault on keep_vault reset', async () => {
     const ctx = setupLiveHarness();
     try {
-      const saveV2Res = await ctx.app.request('/api/settings/providers', {
+      const saveV2Res = await ctx.app.request('/api/models/config', {
         method: 'PUT',
         headers: ctx.headers,
         body: JSON.stringify({
@@ -1848,15 +1884,17 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(saveV2Res.status).toBe(200);
       const savedBody = (await saveV2Res.json()) as {
         configured_handles: string[];
-        studio: {
-          assignments: { dialogue?: string | null; creation?: string | null };
+        providers_v2: {
+          assignments: { primaryModelRef?: string | null; worker?: string | null };
           scenarioReasoning?: Record<string, string>;
         };
       };
       expect(savedBody.configured_handles).toContain('cred://prv_custom_1');
-      expect(savedBody.studio.assignments.dialogue).toBe('mdl_ds_1');
-      expect(savedBody.studio.assignments.creation).toBe('mdl_ds_1');
-      expect(savedBody.studio.scenarioReasoning?.creation).toBe('max');
+      expect(savedBody.providers_v2.assignments.primaryModelRef).toBe('prv_custom_1:mdl_ds_1');
+      expect(savedBody.providers_v2.assignments.worker).toBe(
+        'prv_custom_1:deepseek-v4.1-flash-1017',
+      );
+      expect(savedBody.providers_v2.scenarioReasoning?.creation).toBe('max');
 
       // Add a personal vault secret alongside the model secret
       const pvaultRes = await ctx.app.request('/api/personal-vault', {
@@ -1870,7 +1908,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(pvaultRes.status).toBe(201);
 
       // Removing provider from providers_v2 immediately purges its vault key!
-      const deletePrvRes = await ctx.app.request('/api/settings/providers', {
+      const deletePrvRes = await ctx.app.request('/api/models/config', {
         method: 'PUT',
         headers: ctx.headers,
         body: JSON.stringify({
@@ -1889,7 +1927,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       );
 
       // Save another key and test system reset keep_models=false keeps personal vault intact
-      await ctx.app.request('/api/settings/providers', {
+      await ctx.app.request('/api/models/config', {
         method: 'PUT',
         headers: ctx.headers,
         body: JSON.stringify({
@@ -1918,10 +1956,102 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       });
       expect(resetRes.status).toBe(200);
       const vaultCheck = (await (
-        await ctx.app.request('/api/settings/providers', { headers: ctx.headers })
+        await ctx.app.request('/api/models/config', { headers: ctx.headers })
       ).json()) as { configured_handles: string[] };
       expect(vaultCheck.configured_handles).not.toContain('cred://prv_tmp');
       expect(vaultCheck.configured_handles.some((h) => h.startsWith('cred://pvault_'))).toBe(true);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+  it('restores canonical model config from settings backup and reloads gateway projections', async () => {
+    const ctx = setupLiveHarness();
+    try {
+      const payloadFor = (modelId: string) => ({
+        providers_v2: {
+          version: 2,
+          providers: [
+            {
+              id: 'prv_backup',
+              name: 'Backup Provider',
+              providerKind: 'openai_compatible',
+              apiProtocol: 'openai_chat',
+              baseUrl: 'https://example.com/v1',
+              credentialHandle: 'cred://backup',
+              enabled: true,
+              models: [
+                {
+                  id: 'mdl_backup',
+                  modelId,
+                  kind: 'chat',
+                  inputCostPer1M: 1,
+                  outputCostPer1M: 2,
+                  enabled: true,
+                },
+              ],
+            },
+          ],
+          assignments: {
+            primaryModelRef: 'prv_backup:mdl_backup',
+            dialogue: 'prv_backup:mdl_backup',
+            worker: 'prv_backup:mdl_backup',
+          },
+        },
+        inline_secrets: { 'cred://backup': 'sk-backup-secret-never-export' },
+      });
+
+      const saveA = await ctx.app.request('/api/models/config', {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify(payloadFor('backup-model-a')),
+      });
+      expect(saveA.status).toBe(200);
+
+      const exportRes = await ctx.app.request('/api/backup/export', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ scopes: ['settings'], format: 'json' }),
+      });
+      expect(exportRes.status).toBe(200);
+      const exportText = await exportRes.text();
+      expect(exportText).not.toContain('sk-backup-secret-never-export');
+      const exported = JSON.parse(exportText) as { zip_b64: string };
+
+      const saveB = await ctx.app.request('/api/models/config', {
+        method: 'PUT',
+        headers: ctx.headers,
+        body: JSON.stringify(payloadFor('backup-model-b')),
+      });
+      expect(saveB.status).toBe(200);
+      expect(ctx.gateway.getCatalog().balanced?.[0]?.modelId).toBe('backup-model-b');
+
+      const restoreRes = await ctx.app.request('/api/backup/restore', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          format: 'zip',
+          zip_b64: exported.zip_b64,
+          scopes: ['settings'],
+        }),
+      });
+      expect(restoreRes.status).toBe(200);
+
+      const restoredRes = await ctx.app.request('/api/models/config', {
+        headers: ctx.headers,
+      });
+      const restored = (await restoredRes.json()) as {
+        providers_v2: {
+          providers: Array<{ models: Array<{ modelId: string }> }>;
+        };
+      };
+      expect(restored.providers_v2.providers[0]?.models[0]?.modelId).toBe('backup-model-a');
+      expect(ctx.gateway.getCatalog().balanced?.[0]?.modelId).toBe('backup-model-a');
+      const modelMetaKeys = (
+        ctx.db
+          .prepare("SELECT key FROM system_meta WHERE key LIKE 'llm_%' ORDER BY key")
+          .all() as Array<{ key: string }>
+      ).map((row) => row.key);
+      expect(modelMetaKeys).toEqual(['llm_providers_v2']);
     } finally {
       ctx.cleanup();
     }

@@ -71,8 +71,8 @@
   When V2 is absent, legacy keys remain readable as one-way compatibility fallback, and an
   unpersisted/injected tier catalog preserves its exact ordered route fallback lists.
 - Remaining HTTP/UI projection routes (`/api/models/catalog`, `/api/models/studio`,
-  `/api/settings/providers`) stay compatible in this batch; their final convergence is
-  tracked as the remaining 5.3-2 batch.
+  `/api/settings/providers`) stayed compatible in this batch and were converged with one-time
+  legacy-key migration in [ADR-0057](0057-model-config-single-source-api.md) (2026-12-18).
 
 ### 1.7 Web core merge, contract rename, capability catalog retirement and tooling (D8/D9/D13/D21/D22/D23/D24)
 

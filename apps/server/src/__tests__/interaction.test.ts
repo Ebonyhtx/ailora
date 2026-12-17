@@ -685,7 +685,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
     }
   });
 
-  it('supports M3 selective .zip backup/restore, isolated personal-vault, settings/providers v2, max_proactive 0..999 & True Day-0 Reset', async () => {
+  it('supports M3 selective .zip backup/restore, isolated personal-vault, canonical model config, max_proactive 0..999 & True Day-0 Reset', async () => {
     // 1. Pure-Node zip.ts round-trip + zip-slip guard
     const archive = createZipArchive([
       { path: 'hello/world.txt', data: '你好 Ailora' },
@@ -716,12 +716,12 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       const catJson = (await catRes.json()) as { templates: unknown[]; models: unknown[] };
       expect(catJson.templates.length).toBeGreaterThan(5);
 
-      const prvGetRes = await ctx.app.request('/api/settings/providers', {
+      const prvGetRes = await ctx.app.request('/api/models/config', {
         headers: { authorization: `Bearer ${creds.deviceToken}` },
       });
       expect(prvGetRes.status).toBe(200);
 
-      const prvPutRes = await ctx.app.request('/api/settings/providers', {
+      const prvPutRes = await ctx.app.request('/api/models/config', {
         method: 'PUT',
         headers,
         body: JSON.stringify({
@@ -753,6 +753,46 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         }),
       });
       expect(prvPutRes.status).toBe(200);
+
+      // Duplicate legacy endpoints are gone; legacy `studio` input is normalized into the
+      // canonical providers_v2 response shape on PUT /api/models/config.
+      const oldStudioRes = await ctx.app.request('/api/models/studio', {
+        method: 'PUT',
+        headers,
+        body: '{}',
+      });
+      expect(oldStudioRes.status).toBe(404);
+      const oldProvidersRes = await ctx.app.request('/api/settings/providers', {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(oldProvidersRes.status).toBe(404);
+      const compatRes = await ctx.app.request('/api/models/config', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          studio: {
+            profiles: [
+              {
+                id: 'prof_compat',
+                name: 'Compat Model',
+                provider: 'openai',
+                modelId: 'compat-model',
+                credentialHandle: 'cred://openai',
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+              },
+            ],
+            defaultProfileId: 'prof_compat',
+            assignments: { dialogue: 'prof_compat' },
+            mediaGeneration: null,
+          },
+        }),
+      });
+      expect(compatRes.status).toBe(200);
+      const compatBody = (await compatRes.json()) as {
+        providers_v2: { providers: Array<{ models: Array<{ modelId: string }> }> };
+      };
+      expect(compatBody.providers_v2.providers[0]?.models[0]?.modelId).toBe('compat-model');
 
       const p25Res = await ctx.app.request('/api/settings', {
         method: 'PATCH',

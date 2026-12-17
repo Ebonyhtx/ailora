@@ -1358,7 +1358,7 @@ async function main() {
         await page.waitForTimeout(350);
       } else if (seedMeta?.studio) {
         const applied = await page.evaluate(async (studioPayload) => {
-          const putRes = await fetch('/api/models/studio', {
+          const putRes = await fetch('/api/models/config', {
             method: 'PUT',
             credentials: 'include',
             headers: { 'content-type': 'application/json' },
@@ -3624,13 +3624,33 @@ async function main() {
 
       await settings.getByRole('tab', { name: /模型|Models/ }).click();
       const modelConfigRes = await apiGet(page, '/api/models/config');
-      const studioConfig = modelConfigRes.body?.studio ?? {};
-      const studioProfiles = Array.isArray(studioConfig.profiles) ? studioConfig.profiles : [];
-      const activeProfile =
-        studioProfiles.find((p) => p.id === studioConfig.defaultProfileId) ?? studioProfiles[0];
+      const providersV2 = modelConfigRes.body?.providers_v2 ?? {};
+      const configuredProviders = Array.isArray(providersV2.providers) ? providersV2.providers : [];
+      const primaryRef =
+        typeof providersV2.assignments?.primaryModelRef === 'string'
+          ? providersV2.assignments.primaryModelRef
+          : null;
+      const [primaryProviderId, ...primaryModelParts] = (primaryRef ?? '').split(':');
+      const primaryModelRef = primaryModelParts.join(':');
+      const activeProvider =
+        configuredProviders.find((p) => p.id === primaryProviderId) ??
+        configuredProviders.find((p) => p.enabled !== false) ??
+        configuredProviders[0];
+      const activeModels = Array.isArray(activeProvider?.models) ? activeProvider.models : [];
+      const activeModel =
+        activeModels.find(
+          (m) => m.id === primaryModelRef || m.modelId === primaryModelRef || m.id === 'prof_1',
+        ) ??
+        activeModels.find((m) => m.enabled !== false) ??
+        activeModels[0];
+      const activeProfile = {
+        provider: activeProvider?.providerKind,
+        modelId: activeModel?.modelId,
+        baseUrl: activeProvider?.baseUrl,
+      };
       const expectedModelId =
-        (explicitKey ? opts.model : activeProfile?.modelId) ||
-        activeProfile?.modelId ||
+        (explicitKey ? opts.model : activeProfile.modelId) ||
+        activeProfile.modelId ||
         opts.model ||
         'deepseek-v4.1-flash-1214';
       let expectedOfficialPrice = null;
@@ -3639,9 +3659,9 @@ async function main() {
           pathToFileURL(resolve(ROOT, 'packages', 'model-option-map', 'dist', 'index.js')).href
         );
         const matched = lookupModelPrice({
-          provider: activeProfile?.provider || opts.provider || 'openai_compatible',
+          provider: activeProfile.provider || opts.provider || 'openai_compatible',
           model: expectedModelId,
-          baseUrl: activeProfile?.baseUrl || opts.baseUrl,
+          baseUrl: activeProfile.baseUrl || opts.baseUrl,
           applyTimeWindows: false,
         });
         if (matched?.status === 'priced') expectedOfficialPrice = matched;

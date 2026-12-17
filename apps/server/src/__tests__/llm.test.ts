@@ -1194,34 +1194,41 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
         },
       });
 
-      await gateway.updateStudioConfig({
-        profiles: [
+      const reasonRef = 'prv_reason:prof_reason';
+      await gateway.updateProvidersV2Config({
+        version: 2,
+        providers: [
           {
-            id: 'prof_reason',
-            name: 'Claude Reasoning',
-            provider: 'anthropic',
-            modelId: 'claude-sonnet-4-5',
-            credentialHandle: 'cred://primary',
+            id: 'prv_reason',
+            name: 'Anthropic Reasoning',
+            providerKind: 'anthropic',
+            apiProtocol: 'anthropic_messages',
             baseUrl: 'https://127.0.0.1:19999/v1',
             allowPrivateHost: true,
-            reasoningEffort: 'high',
-            inputCostPer1M: 3,
-            outputCostPer1M: 15,
+            credentialHandle: 'cred://primary',
+            enabled: true,
+            models: [
+              {
+                id: 'prof_reason',
+                modelId: 'claude-sonnet-4-5',
+                label: 'Claude Reasoning',
+                kind: 'chat',
+                reasoningEffort: 'high',
+                inputCostPer1M: 3,
+                outputCostPer1M: 15,
+                enabled: true,
+              },
+            ],
           },
         ],
-        defaultProfileId: 'prof_reason',
         assignments: {
-          dialogue: 'prof_reason',
-          steward: 'prof_reason',
-          quick: 'prof_reason',
-        },
-        mediaGeneration: {
-          enabled: true,
-          profileId: 'prof_reason',
-          provider: 'openai_compatible',
-          modelId: 'dall-e-3',
-          credentialHandle: 'cred://unused',
-          allowPrivateHost: false,
+          primaryModelRef: reasonRef,
+          dialogue: reasonRef,
+          worker: reasonRef,
+          watch: reasonRef,
+          attention: reasonRef,
+          quick: reasonRef,
+          media: reasonRef,
         },
       });
 
@@ -1233,8 +1240,8 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
       expect(gateway.hasMediaGenerationReady()).toBe(true);
 
       // Explicit per-tier scenarioReasoning overrides model default effort across all scenarios
-      await gateway.updateStudioConfig({
-        ...gateway.getStudioConfig(),
+      await gateway.updateProvidersV2Config({
+        ...gateway.getProvidersV2Config(),
         scenarioReasoning: {
           dialogue: 'low',
           creation: 'max',

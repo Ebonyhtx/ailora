@@ -635,23 +635,6 @@ export function loadModelStudioConfig(
   return synthesizeStudioFromCatalog(persistedCatalog);
 }
 
-export function loadProvidersV2Config(
-  db: DatabaseSync,
-  fallbackCatalog: TierCatalog,
-): ProvidersConfigV2 {
-  const row = db
-    .prepare('SELECT value FROM system_meta WHERE key = ?')
-    .get(PROVIDERS_V2_META_KEY) as { value: string } | undefined;
-  if (row) {
-    try {
-      return ProvidersConfigV2Schema.parse(safeJsonParse(row.value, ProvidersConfigV2Schema));
-    } catch {
-      // Seamless automatic v1 -> v2 fallback
-    }
-  }
-  return synthesizeProvidersV2FromStudio(loadModelStudioConfig(db, fallbackCatalog));
-}
-
 async function assertRoutesOutboundSafe(
   routes: readonly { baseUrl?: string | undefined; allowPrivateHost?: boolean | undefined }[],
   allowPrivateEgressHosts: readonly string[],
@@ -672,10 +655,115 @@ export interface PersistedModelConfig {
   readonly catalog: TierCatalog;
 }
 
+export type LegacyModelConfigMigration = 'none' | 'migrated' | 'pruned';
+
 /**
- * ADR-0054: `system_meta.llm_providers_v2` is the single persisted source of truth.
+ * ADR-0057: one-time backend migration to the canonical `llm_providers_v2` key.
+ * - If a valid v2 payload exists, any leftover legacy shadow keys are deleted.
+ * - If v2 is absent/corrupt and legacy `llm_catalog_v1` / `llm_profiles_v1` data is
+ *   valid, it is converted to v2, snapshotted, persisted, and the legacy keys are deleted.
+ * - Invalid legacy payloads are left untouched and the read fallback keeps existing
+ *   fallback semantics.
+ */
+export function migrateLegacyModelConfig(
+  db: DatabaseSync,
+  nowIso = new Date().toISOString(),
+): LegacyModelConfigMigration {
+  const readValue = (key: string): string | undefined => {
+    const row = db.prepare('SELECT value FROM system_meta WHERE key = ?').get(key) as
+      { value: string } | undefined;
+    return row?.value;
+  };
+  const v2Raw = readValue(PROVIDERS_V2_META_KEY);
+  const legacyStudioRaw = readValue(MODEL_PROFILES_META_KEY);
+  const legacyCatalogRaw = readValue(CATALOG_META_KEY);
+  if (legacyStudioRaw === undefined && legacyCatalogRaw === undefined) return 'none';
+
+  if (v2Raw !== undefined) {
+    try {
+      ProvidersConfigV2Schema.parse(safeJsonParse(v2Raw, ProvidersConfigV2Schema));
+      withImmediateTx(db, () => {
+        db.prepare('DELETE FROM system_meta WHERE key IN (?, ?)').run(
+          MODEL_PROFILES_META_KEY,
+          CATALOG_META_KEY,
+        );
+        appendAuditLog(db, {
+          actor: 'system',
+          plane: 'capabilities',
+          action: 'llm.providers_v2.legacy_keys_pruned',
+          targetRef: PROVIDERS_V2_META_KEY,
+          metadata: { had_v2: true },
+          timestamp: nowIso,
+        });
+      });
+      return 'pruned';
+    } catch {
+      // Corrupt v2 falls through to recovery from legacy keys if possible.
+    }
+  }
+
+  let legacyStudio: ModelStudioConfig | null = null;
+  if (legacyStudioRaw !== undefined) {
+    try {
+      legacyStudio = ModelStudioConfigSchema.parse(
+        safeJsonParse(legacyStudioRaw, ModelStudioConfigSchema),
+      );
+    } catch {
+      legacyStudio = null;
+    }
+  }
+  let legacyCatalog: TierCatalog | null = null;
+  if (legacyCatalogRaw !== undefined) {
+    try {
+      legacyCatalog = normalizeCatalog(safeJsonParse(legacyCatalogRaw, TierCatalogSchema));
+    } catch {
+      legacyCatalog = null;
+    }
+  }
+  const studio =
+    legacyStudio ?? (legacyCatalog ? synthesizeStudioFromCatalog(legacyCatalog) : null);
+  if (!studio) return 'none';
+  const parsedV2 = ProvidersConfigV2Schema.safeParse(synthesizeProvidersV2FromStudio(studio));
+  if (!parsedV2.success) return 'none';
+  const providersV2 = parsedV2.data;
+  const serializedV2 = JSON.stringify(providersV2);
+  const sha256 = createHash('sha256').update(serializedV2, 'utf8').digest('hex');
+
+  withImmediateTx(db, () => {
+    db.prepare(
+      `INSERT INTO system_meta (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(PROVIDERS_V2_META_KEY, serializedV2, nowIso);
+    db.prepare('DELETE FROM system_meta WHERE key IN (?, ?)').run(
+      MODEL_PROFILES_META_KEY,
+      CATALOG_META_KEY,
+    );
+    db.prepare(
+      `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
+       VALUES (?, ?, ?, ?, 'user', 'legacy_model_config_migration', ?)`,
+    ).run(`cfg_${randomUUID()}`, PROVIDERS_V2_META_KEY, sha256, serializedV2, nowIso);
+    appendAuditLog(db, {
+      actor: 'system',
+      plane: 'capabilities',
+      action: 'llm.providers_v2.migrated',
+      targetRef: PROVIDERS_V2_META_KEY,
+      metadata: {
+        source: legacyStudio ? 'legacy_studio' : 'legacy_catalog',
+        replaced_invalid_v2: v2Raw !== undefined,
+        provider_count: providersV2.providers.length,
+        sha256,
+      },
+      timestamp: nowIso,
+    });
+  });
+  return 'migrated';
+}
+
+/**
+ * ADR-0054/0057: `system_meta.llm_providers_v2` is the single persisted source of truth.
  * Legacy `llm_profiles_v1` / `llm_catalog_v1` keys are read only as a one-way migration
- * fallback when v2 is absent; studio and tier catalog are derived projections.
+ * fallback when v2 is absent; studio and tier catalog are derived read-only projections.
  */
 export function loadModelConfigFromSingleSource(
   db: DatabaseSync,
@@ -702,67 +790,6 @@ export function loadModelConfigFromSingleSource(
   const studio = loadModelStudioConfig(db, activeCatalog);
   const providersV2 = synthesizeProvidersV2FromStudio(studio);
   return { providersV2, studio, catalog: activeCatalog };
-}
-
-export async function validateAndPersistTierCatalog(
-  db: DatabaseSync,
-  rawCatalog: TierCatalog,
-  allowPrivateEgressHosts: readonly string[] = [],
-  nowIso = new Date().toISOString(),
-  priorMedia: MediaGenerationConfig | null | undefined = null,
-): Promise<PersistedModelConfig> {
-  const parsed = TierCatalogSchema.safeParse(rawCatalog);
-  if (!parsed.success) {
-    throw new AiloraError('ERR_VALIDATION', 'Invalid model tier catalog configuration', {
-      details: { issues: parsed.error.issues },
-    });
-  }
-
-  const catalog = normalizeCatalog(parsed.data);
-  const studio: ModelStudioConfig = {
-    ...synthesizeStudioFromCatalog(catalog),
-    mediaGeneration: priorMedia ?? null,
-  };
-  const providersV2 = synthesizeProvidersV2FromStudio(studio);
-  return validateAndPersistProvidersV2(
-    db,
-    providersV2,
-    catalog,
-    priorMedia,
-    allowPrivateEgressHosts,
-    nowIso,
-  );
-}
-
-export async function validateAndPersistModelStudio(
-  db: DatabaseSync,
-  rawStudio: ModelStudioConfig,
-  existingCatalog: TierCatalog,
-  allowPrivateEgressHosts: readonly string[] = [],
-  nowIso = new Date().toISOString(),
-): Promise<PersistedModelConfig> {
-  const parsed = ModelStudioConfigSchema.safeParse(rawStudio);
-  if (!parsed.success) {
-    throw new AiloraError('ERR_VALIDATION', 'Invalid model studio configuration', {
-      details: { issues: parsed.error.issues },
-    });
-  }
-
-  const studio = parsed.data;
-  await assertRoutesOutboundSafe(studio.profiles, allowPrivateEgressHosts);
-  if (studio.mediaGeneration?.baseUrl) {
-    await assertRoutesOutboundSafe([studio.mediaGeneration], allowPrivateEgressHosts);
-  }
-
-  const providersV2 = synthesizeProvidersV2FromStudio(studio);
-  return validateAndPersistProvidersV2(
-    db,
-    providersV2,
-    existingCatalog,
-    studio.mediaGeneration ?? null,
-    allowPrivateEgressHosts,
-    nowIso,
-  );
 }
 
 export async function validateAndPersistProvidersV2(

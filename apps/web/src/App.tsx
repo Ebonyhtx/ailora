@@ -38,7 +38,6 @@ import type {
   PersonalVaultPayload,
   PresetAvatarId,
   ProviderKind,
-  ProvidersV2State,
   RequestDetailPayload,
   CapsuleItemRecord,
   RequestEntry,
@@ -405,7 +404,6 @@ export function App() {
   const [authorizations, setAuthorizations] = useState<AuthorizationEntry[]>([]);
   const [usageBreakdown, setUsageBreakdown] = useState<UsageBreakdownPayload | null>(null);
   const [usageRange, setUsageRange] = useState<UsageRange>('30d');
-  const [providersState, setProvidersState] = useState<ProvidersV2State | null>(null);
   const [bundledCatalog, setBundledCatalog] = useState<BundledCatalogPayload | null>(null);
   const [personalVault, setPersonalVault] = useState<PersonalVaultPayload | null>(null);
   const [backupPreview, setBackupPreview] = useState<BackupPreviewPayload | null>(null);
@@ -636,10 +634,6 @@ export function App() {
     void ailoraApi
       .getSettingsCatalog()
       .then((c) => setBundledCatalog(c))
-      .catch(() => undefined);
-    void ailoraApi
-      .getProvidersV2()
-      .then((p) => setProvidersState(p))
       .catch(() => undefined);
     void ailoraApi
       .listPersonalVault()
@@ -3173,7 +3167,6 @@ export function App() {
             currentDeviceId={currentDeviceId}
             latestInvite={latestInvite}
             modelConfig={modelConfig}
-            providersState={providersState}
             catalog={bundledCatalog}
             vaultCredentials={vaultCredentials}
             personalVault={personalVault}
@@ -3260,27 +3253,12 @@ export function App() {
               const res = await ailoraApi.listDevices();
               setDevices(res.items);
             }}
-            onSaveProvidersV2={async (payload) => {
-              const res = await ailoraApi.saveProvidersV2(payload);
-              setProvidersState({
-                providers_v2: res.providers_v2,
-                configured_handles: res.configured_handles,
-                vault_unlocked: true,
-              });
-              setModelConfig((prev) => ({
-                vault_unlocked: prev?.vault_unlocked ?? true,
-                configured_handles: res.configured_handles,
-                catalog: prev?.catalog ?? {},
-                studio: res.studio,
-              }));
-            }}
-            onSaveModelStudio={async (payload) => {
-              const res = await ailoraApi.saveModelStudio(payload);
+            onSaveModelConfig={async (payload) => {
+              const res = await ailoraApi.saveModelConfig(payload);
               setModelConfig({
                 vault_unlocked: res.vault_unlocked,
                 configured_handles: res.configured_handles,
-                catalog: res.catalog,
-                studio: res.studio,
+                providers_v2: res.providers_v2,
               });
               void ailoraApi
                 .getVaultCredentials()

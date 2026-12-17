@@ -74,8 +74,8 @@ import {
   ModelStudioConfigSchema,
   ProvidersConfigV2Schema,
   ReasoningEffortSchema,
-  TierCatalogSchema,
   inferModelCapabilities,
+  synthesizeProvidersV2FromStudio,
   synthesizeStudioFromCatalog,
   type ModelGateway,
 } from '../llm/index.js';
@@ -1133,19 +1133,17 @@ const QuickModelSetupSchema = z
   })
   .strict();
 
-const StudioSaveSchema = z
+const ModelConfigSaveSchema = z
   .object({
-    studio: ModelStudioConfigSchema,
+    providers_v2: ProvidersConfigV2Schema.optional(),
+    /** Deprecated compatibility input: converted to canonical providers_v2 before persistence. */
+    studio: ModelStudioConfigSchema.optional(),
     inline_secrets: z.record(z.string(), z.string().max(2048)).optional(),
   })
-  .strict();
-
-const ProvidersV2SaveSchema = z
-  .object({
-    providers_v2: ProvidersConfigV2Schema,
-    inline_secrets: z.record(z.string(), z.string().max(2048)).optional(),
-  })
-  .strict();
+  .strict()
+  .refine((val) => (val.providers_v2 !== undefined) !== (val.studio !== undefined), {
+    message: 'Provide exactly one of providers_v2 or legacy studio',
+  });
 
 const TestModelRequestSchema = z
   .object({
@@ -6105,12 +6103,76 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     deps.gateway.unlockOrInitializeVault(deps.ensureVaultMasterKey());
   };
 
+  const modelConfigPayload = () => {
+    const vaultStatus = deps.gateway.getVaultStatus();
+    return {
+      vault_unlocked: vaultStatus.vault_unlocked,
+      configured_handles: vaultStatus.configured_handles,
+      providers_v2: deps.gateway.getProvidersV2Config(),
+    };
+  };
+
   app.get('/api/models/config', (c) => {
-    return c.json({
-      ...deps.gateway.getVaultStatus(),
-      catalog: deps.gateway.getCatalog(),
-      studio: deps.gateway.getStudioConfig(),
+    return c.json(modelConfigPayload());
+  });
+
+  app.put('/api/models/config', async (c) => {
+    const body = await parseJsonRequest(c, ModelConfigSaveSchema);
+    ensureVaultUnlocked();
+    const priorProviders = deps.gateway.getProvidersV2Config().providers;
+    if (body.inline_secrets) {
+      for (const [handle, secret] of Object.entries(body.inline_secrets)) {
+        const clean = secret.trim();
+        if (clean) {
+          deps.gateway.setCredential(handle, clean);
+        }
+      }
+    }
+    const nextV2 =
+      body.providers_v2 ??
+      (body.studio
+        ? synthesizeProvidersV2FromStudio(body.studio)
+        : (() => {
+            throw new AiloraError('ERR_VALIDATION', 'Model configuration payload is required');
+          })());
+    const saved = await deps.gateway.updateProvidersV2Config(nextV2);
+    const activeHandles = new Set(saved.providersV2.providers.map((p) => p.credentialHandle));
+    const personalHandles = new Set(
+      (
+        deps.db.prepare('SELECT credential_handle FROM personal_vault_items').all() as Array<{
+          credential_handle: string;
+        }>
+      ).map((r) => r.credential_handle),
+    );
+    const removedHandles: string[] = [];
+    for (const prevPrv of priorProviders) {
+      if (
+        !activeHandles.has(prevPrv.credentialHandle) &&
+        !personalHandles.has(prevPrv.credentialHandle) &&
+        deps.gateway.getVaultStatus().configured_handles.includes(prevPrv.credentialHandle)
+      ) {
+        if (deps.gateway.deleteCredential(prevPrv.credentialHandle)) {
+          removedHandles.push(prevPrv.credentialHandle);
+        }
+      }
+    }
+    const nowIso = new Date().toISOString();
+    withImmediateTx(deps.db, () => {
+      appendAuditLog(deps.db, {
+        actor: c.get('session')?.deviceId ?? 'user',
+        plane: 'interaction',
+        action: 'models.config.updated',
+        targetRef: `providers:${saved.providersV2.providers.length}`,
+        metadata: {
+          primaryModelRef: saved.providersV2.assignments.primaryModelRef,
+          providerCount: saved.providersV2.providers.length,
+          ...(removedHandles.length > 0 ? { removedHandles } : {}),
+        },
+        timestamp: nowIso,
+      });
     });
+    deps.wsHub.flushPendingEvents();
+    return c.json({ ok: true, ...modelConfigPayload() });
   });
 
   app.get('/api/vault/credentials', (c) => {
@@ -6524,34 +6586,6 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     return c.json(result);
   });
 
-  app.put('/api/models/catalog', async (c) => {
-    const body = await parseJsonRequest(c, z.object({ catalog: TierCatalogSchema }).strict());
-    const saved = await deps.gateway.updateCatalog(
-      body.catalog as Parameters<typeof deps.gateway.updateCatalog>[0],
-    );
-    return c.json({ ok: true, catalog: saved, studio: deps.gateway.getStudioConfig() });
-  });
-
-  app.put('/api/models/studio', async (c) => {
-    const body = await parseJsonRequest(c, StudioSaveSchema);
-    ensureVaultUnlocked();
-    if (body.inline_secrets) {
-      for (const [handle, secret] of Object.entries(body.inline_secrets)) {
-        const clean = secret.trim();
-        if (clean) {
-          deps.gateway.setCredential(handle, clean);
-        }
-      }
-    }
-    const saved = await deps.gateway.updateStudioConfig(body.studio);
-    return c.json({
-      ok: true,
-      ...deps.gateway.getVaultStatus(),
-      catalog: saved.catalog,
-      studio: saved.studio,
-    });
-  });
-
   app.post('/api/models/quick-setup', async (c) => {
     const body = await parseJsonRequest(c, QuickModelSetupSchema);
     const credHandle =
@@ -6605,13 +6639,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     // Keep the editable studio profiles in sync with the onboarding quick-setup choice,
     // including inferred model metadata (context window / output budget / capabilities) so
     // readiness checks and worker runs use the selected model instead of stale Day-0 defaults.
-    const saved = await deps.gateway.updateStudioConfig(synthesizeStudioFromCatalog(nextCatalog));
-    return c.json({
-      ok: true,
-      ...deps.gateway.getVaultStatus(),
-      catalog: saved.catalog,
-      studio: saved.studio,
-    });
+    await deps.gateway.updateProvidersV2Config(
+      synthesizeProvidersV2FromStudio(synthesizeStudioFromCatalog(nextCatalog)),
+    );
+    return c.json({ ok: true, ...modelConfigPayload() });
   });
 
   app.post('/api/models/test', async (c) => {
@@ -6635,72 +6666,6 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
   app.get('/api/settings/catalog', (c) => {
     return c.json(deps.gateway.getBundledCatalogInfo());
-  });
-
-  app.get('/api/settings/providers', (c) => {
-    const vaultStatus = deps.gateway.getVaultStatus();
-    return c.json({
-      providers_v2: deps.gateway.getProvidersV2Config(),
-      configured_handles: vaultStatus.configured_handles,
-      vault_unlocked: vaultStatus.vault_unlocked,
-    });
-  });
-
-  app.put('/api/settings/providers', async (c) => {
-    const body = await parseJsonRequest(c, ProvidersV2SaveSchema);
-    ensureVaultUnlocked();
-    const priorProviders = deps.gateway.getProvidersV2Config().providers;
-    if (body.inline_secrets) {
-      for (const [handle, secret] of Object.entries(body.inline_secrets)) {
-        const clean = secret.trim();
-        if (clean) {
-          deps.gateway.setCredential(handle, clean);
-        }
-      }
-    }
-    const saved = await deps.gateway.updateProvidersV2Config(body.providers_v2);
-    const activeHandles = new Set(saved.providersV2.providers.map((p) => p.credentialHandle));
-    const personalHandles = new Set(
-      (
-        deps.db.prepare('SELECT credential_handle FROM personal_vault_items').all() as Array<{
-          credential_handle: string;
-        }>
-      ).map((r) => r.credential_handle),
-    );
-    const removedHandles: string[] = [];
-    for (const prevPrv of priorProviders) {
-      if (
-        !activeHandles.has(prevPrv.credentialHandle) &&
-        !personalHandles.has(prevPrv.credentialHandle) &&
-        deps.gateway.getVaultStatus().configured_handles.includes(prevPrv.credentialHandle)
-      ) {
-        if (deps.gateway.deleteCredential(prevPrv.credentialHandle)) {
-          removedHandles.push(prevPrv.credentialHandle);
-        }
-      }
-    }
-    const nowIso = new Date().toISOString();
-    withImmediateTx(deps.db, () => {
-      appendAuditLog(deps.db, {
-        actor: c.get('session')?.deviceId ?? 'user',
-        plane: 'interaction',
-        action: 'settings.providers_v2.update',
-        targetRef: `providers:${saved.providersV2.providers.length}`,
-        metadata: {
-          primaryModelRef: saved.providersV2.assignments.primaryModelRef,
-          providerCount: saved.providersV2.providers.length,
-          ...(removedHandles.length > 0 ? { removedHandles } : {}),
-        },
-        timestamp: nowIso,
-      });
-    });
-    deps.wsHub.flushPendingEvents();
-    return c.json({
-      ok: true,
-      providers_v2: saved.providersV2,
-      studio: saved.studio,
-      configured_handles: deps.gateway.getVaultStatus().configured_handles,
-    });
   });
 
   app.get('/api/personal-vault', (c) => {
@@ -7432,7 +7397,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         },
         dryRunQuery,
       );
-      if (!dryRunQuery) deps.wsHub.flushPendingEvents();
+      if (!dryRunQuery) {
+        deps.gateway.reloadModelConfig();
+        deps.wsHub.flushPendingEvents();
+      }
       return c.json(result);
     }
 
@@ -7480,7 +7448,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         },
         isDryRun,
       );
-      if (!isDryRun) deps.wsHub.flushPendingEvents();
+      if (!isDryRun) {
+        deps.gateway.reloadModelConfig();
+        deps.wsHub.flushPendingEvents();
+      }
       return c.json(result);
     }
     if (body.format === 'zip' || typeof body.zip_b64 === 'string') {
@@ -7497,7 +7468,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         },
         isDryRun,
       );
-      if (!isDryRun) deps.wsHub.flushPendingEvents();
+      if (!isDryRun) {
+        deps.gateway.reloadModelConfig();
+        deps.wsHub.flushPendingEvents();
+      }
       return c.json(result);
     }
 
@@ -7514,7 +7488,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       },
       isDryRun,
     );
-    if (!isDryRun) deps.wsHub.flushPendingEvents();
+    if (!isDryRun) {
+      deps.gateway.reloadModelConfig();
+      deps.wsHub.flushPendingEvents();
+    }
     return c.json(result);
   });
 
@@ -7718,11 +7695,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     restoreDefaultCompanionAvatar(deps.db, nowIso);
 
     if (!body.keep_models) {
-      await deps.gateway.updateStudioConfig({
-        profiles: [],
-        defaultProfileId: null,
-        assignments: {},
-        mediaGeneration: null,
+      await deps.gateway.updateProvidersV2Config({
+        version: 2,
+        providers: [],
+        assignments: { primaryModelRef: null },
       });
     }
 

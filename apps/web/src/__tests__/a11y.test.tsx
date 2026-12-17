@@ -9,7 +9,7 @@ import { NumberField } from '../components/ui/NumberField.js';
 import { TimeField } from '../components/ui/TimeField.js';
 import { useAiloraDialog } from '../components/ui/useAiloraDialog.js';
 import { getCopy } from '../lib/i18n.js';
-import type { ProvidersV2State } from '../lib/types.js';
+import type { ModelConfigState } from '../lib/types.js';
 
 describe('W2 accessibility primitives and safety', () => {
   beforeEach(() => {
@@ -482,7 +482,7 @@ describe('W2 accessibility primitives and safety', () => {
   });
 
   it('rolls back optimistic model changes when saving fails', async () => {
-    const providersState: ProvidersV2State = {
+    const modelConfig: ModelConfigState = {
       vault_unlocked: true,
       configured_handles: ['cred://prv_test'],
       providers_v2: {
@@ -511,17 +511,15 @@ describe('W2 accessibility primitives and safety', () => {
       },
     };
     const onNotify = vi.fn();
-    const onSaveProvidersV2 = vi.fn(async () => {
+    const onSaveModelConfig = vi.fn(async () => {
       throw new Error('save failed');
     });
     const { container } = render(
       <ModelsSection
         locale="zh-CN"
-        modelConfig={null}
-        providersState={providersState}
+        modelConfig={modelConfig}
         catalog={null}
-        onSaveProvidersV2={onSaveProvidersV2}
-        onSaveModelStudio={vi.fn(async () => undefined)}
+        onSaveModelConfig={onSaveModelConfig}
         onTestModel={vi.fn(async () => ({ ok: true }))}
         onNotify={onNotify}
       />,
@@ -531,7 +529,7 @@ describe('W2 accessibility primitives and safety', () => {
     expect(toggle.getAttribute('aria-checked')).toBe('true');
     fireEvent.click(toggle);
     await waitFor(() => {
-      expect(onSaveProvidersV2).toHaveBeenCalled();
+      expect(onSaveModelConfig).toHaveBeenCalled();
       expect(onNotify).toHaveBeenCalled();
     });
     await waitFor(() => {

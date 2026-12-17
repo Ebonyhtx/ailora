@@ -1109,7 +1109,7 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
       ).cnt;
       expect(auditAfter).toBe(auditBefore + 1);
       const vaultStatus = (await (
-        await h.app.request('/api/settings/providers', { headers: h.headers })
+        await h.app.request('/api/models/config', { headers: h.headers })
       ).json()) as { configured_handles: string[] };
       expect(vaultStatus.configured_handles).not.toContain('cred://pvault_test');
 

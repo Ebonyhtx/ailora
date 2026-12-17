@@ -34,7 +34,6 @@ import type {
   LocaleCode,
   MessageRecord,
   ModelConfigState,
-  ModelStudioConfig,
   PairingInvitePayload,
   PersonalVaultItem,
   PersonalVaultPayload,
@@ -42,7 +41,6 @@ import type {
   ApiProtocol,
   ProviderKind,
   ProvidersConfigV2,
-  ProvidersV2State,
   ReasoningEffort,
   RequestDetailPayload,
   RequestEntry,
@@ -54,7 +52,6 @@ import type {
   SparkRecord,
   SystemResetResult,
   ThreadRecord,
-  TierCatalogConfig,
   UiPrefs,
   UsageBreakdownPayload,
   UsageRange,
@@ -823,6 +820,16 @@ export const ailoraApi = {
     return requestJson('/api/models/config');
   },
 
+  saveModelConfig(input: {
+    providers_v2: ProvidersConfigV2;
+    inline_secrets?: Record<string, string> | undefined;
+  }): Promise<{ ok: boolean } & ModelConfigState> {
+    return requestJson('/api/models/config', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
   unlockVault(
     master_key: string,
   ): Promise<{ vault_unlocked: boolean; configured_handles: string[] }> {
@@ -848,31 +855,6 @@ export const ailoraApi = {
     });
   },
 
-  updateModelCatalog(
-    catalog: TierCatalogConfig,
-  ): Promise<{ ok: boolean; catalog: TierCatalogConfig }> {
-    return requestJson('/api/models/catalog', {
-      method: 'PUT',
-      body: JSON.stringify({ catalog }),
-    });
-  },
-
-  saveModelStudio(input: {
-    studio: ModelStudioConfig;
-    inline_secrets?: Record<string, string> | undefined;
-  }): Promise<{
-    ok: boolean;
-    vault_unlocked: boolean;
-    configured_handles: string[];
-    catalog: TierCatalogConfig;
-    studio: ModelStudioConfig;
-  }> {
-    return requestJson('/api/models/studio', {
-      method: 'PUT',
-      body: JSON.stringify(input),
-    });
-  },
-
   quickSetupModel(input: {
     provider: ProviderKind;
     api_key?: string | undefined;
@@ -880,13 +862,7 @@ export const ailoraApi = {
     base_url?: string | undefined;
     allow_private_host?: boolean | undefined;
     reasoning_effort?: ReasoningEffort | undefined;
-  }): Promise<{
-    ok: boolean;
-    vault_unlocked: boolean;
-    configured_handles: string[];
-    catalog: TierCatalogConfig;
-    studio?: ModelStudioConfig | undefined;
-  }> {
+  }): Promise<{ ok: boolean } & ModelConfigState> {
     return requestJson('/api/models/quick-setup', {
       method: 'POST',
       body: JSON.stringify(input),
@@ -922,25 +898,6 @@ export const ailoraApi = {
 
   getSettingsCatalog(): Promise<BundledCatalogPayload> {
     return requestJson('/api/settings/catalog');
-  },
-
-  getProvidersV2(): Promise<ProvidersV2State> {
-    return requestJson('/api/settings/providers');
-  },
-
-  saveProvidersV2(input: {
-    providers_v2: ProvidersConfigV2;
-    inline_secrets?: Record<string, string> | undefined;
-  }): Promise<{
-    ok: boolean;
-    providers_v2: ProvidersConfigV2;
-    studio: ModelStudioConfig;
-    configured_handles: readonly string[];
-  }> {
-    return requestJson('/api/settings/providers', {
-      method: 'PUT',
-      body: JSON.stringify(input),
-    });
   },
 
   listPersonalVault(): Promise<PersonalVaultPayload> {

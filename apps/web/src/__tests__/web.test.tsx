@@ -280,35 +280,32 @@ function makeDefaultApiFixtures() {
     modelConfig: {
       vault_unlocked: true,
       configured_handles: ['cred://custom'],
-      catalog: {
-        balanced: [
+      providers_v2: {
+        version: 2,
+        providers: [
           {
-            provider: 'openai_compatible',
-            modelId: 'deepseek-chat',
-            credentialHandle: 'cred://custom',
+            id: 'prv_custom',
+            name: 'DeepSeek',
+            providerKind: 'openai_compatible',
+            apiProtocol: 'openai_chat',
             baseUrl: 'https://api.deepseek.com/v1',
-            inputCostPer1M: 0,
-            outputCostPer1M: 0,
+            credentialHandle: 'cred://custom',
+            enabled: true,
+            models: [
+              {
+                id: 'prof_1',
+                modelId: 'deepseek-chat',
+                label: 'DeepSeek 主力',
+                kind: 'chat',
+                reasoningEffort: 'default',
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+            ],
           },
         ],
-      },
-      studio: {
-        profiles: [
-          {
-            id: 'prof_1',
-            name: 'DeepSeek 主力',
-            provider: 'openai_compatible',
-            modelId: 'deepseek-chat',
-            credentialHandle: 'cred://custom',
-            baseUrl: 'https://api.deepseek.com/v1',
-            reasoningEffort: 'default',
-            inputCostPer1M: 0,
-            outputCostPer1M: 0,
-          },
-        ],
-        defaultProfileId: 'prof_1',
-        assignments: { dialogue: 'prof_1' },
-        mediaGeneration: null,
+        assignments: { primaryModelRef: 'prv_custom:prof_1', dialogue: 'prv_custom:prof_1' },
       },
     },
   };
@@ -1390,36 +1387,6 @@ describe('Ailora v9.0 Web App', () => {
           models: [],
         });
       }
-      if (url === '/api/settings/providers') {
-        return jsonResponse({
-          providers_v2: {
-            version: 2,
-            providers: [
-              {
-                id: 'prv_openai',
-                name: 'OpenAI',
-                providerKind: 'openai',
-                apiProtocol: 'openai_responses',
-                credentialHandle: 'cred://openai',
-                enabled: true,
-                models: [
-                  {
-                    id: 'm1',
-                    modelId: 'gpt-4o',
-                    kind: 'chat',
-                    inputCostPer1M: 0,
-                    outputCostPer1M: 0,
-                    enabled: true,
-                  },
-                ],
-              },
-            ],
-            assignments: { primaryModelRef: 'prv_openai:gpt-4o' },
-          },
-          configured_handles: ['cred://openai'],
-          vault_unlocked: true,
-        });
-      }
       if (url === '/api/personal-vault') {
         return jsonResponse({
           vault_unlocked: true,
@@ -2249,11 +2216,7 @@ describe('Ailora v9.0 Web App', () => {
       if (url === '/api/library') return jsonResponse({ items: fixtures.library });
       if (url === '/api/identity/files') return jsonResponse({ items: fixtures.identityDocs });
       if (url === '/api/devices') return jsonResponse({ items: fixtures.devices });
-      if (url === '/api/models/config') return jsonResponse(fixtures.modelConfig);
-      if (url === '/api/settings/catalog') {
-        return jsonResponse({ version: 2, revision: 53, templates: [], models: [] });
-      }
-      if (url === '/api/settings/providers') {
+      if (url === '/api/models/config') {
         if (init?.method === 'PUT') {
           const body = JSON.parse(String(init.body ?? '{}')) as {
             providers_v2: typeof storedProvidersV2;
@@ -2272,8 +2235,8 @@ describe('Ailora v9.0 Web App', () => {
           return jsonResponse({
             ok: true,
             providers_v2: storedProvidersV2,
-            studio: fixtures.modelConfig.studio,
             configured_handles: storedHandles,
+            vault_unlocked: true,
           });
         }
         return jsonResponse({
@@ -2281,6 +2244,9 @@ describe('Ailora v9.0 Web App', () => {
           configured_handles: storedHandles,
           vault_unlocked: true,
         });
+      }
+      if (url === '/api/settings/catalog') {
+        return jsonResponse({ version: 2, revision: 53, templates: [], models: [] });
       }
       if (url.startsWith('/api/sync/events')) return jsonResponse({ items: [], next_seq: 1 });
       return jsonResponse({});
