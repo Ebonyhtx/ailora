@@ -151,6 +151,15 @@ function parsePairingLink(raw: string): { inviteId: string; secret: string } | n
   return null;
 }
 
+function detectPresetIdFromKey(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (/^sk-ant-/i.test(trimmed)) return 'anthropic';
+  if (/^sk-proj-/i.test(trimmed)) return 'openai';
+  if (/^AIza/.test(trimmed)) return 'google';
+  if (/^sk-or-/i.test(trimmed)) return 'openrouter';
+  return null;
+}
+
 export function OnboardingHero({
   locale,
   canBootstrap,
@@ -192,6 +201,7 @@ export function OnboardingHero({
   const [baseUrl, setBaseUrl] = useState('https://api.deepseek.com/anthropic');
   const [apiKey, setApiKey] = useState('');
   const [modelNotice, setModelNotice] = useState<string | null>(null);
+  const [showModelAdvanced, setShowModelAdvanced] = useState(false);
 
   const hasLinkedPrefill = Boolean(prefillInviteId && prefillSecret);
   const activePreset = MODEL_PRESETS.find((p) => p.id === selectedPreset) ?? MODEL_PRESETS[0]!;
@@ -347,8 +357,8 @@ export function OnboardingHero({
                       : '配对信息已经随链接带好，给这台设备起个名字，点一下就能坐回桌前。'
                     : canBootstrap && !showInviteForm
                       ? isEn
-                        ? 'First, name your companion and this device, then pick a model to start talking. Everything stays on your own device.'
-                        : '先给伙伴和这台设备起个名字，再挑一个对话模型就能开始。所有对话、手稿与记忆都只留在这台设备里。'
+                        ? 'Name your companion and this device, then pick a model to start. Everything stays on your own device.'
+                        : '先给伙伴和这台设备起个名字，再挑一个模型就能开始。一切都只留在这台设备里。'
                       : isEn
                         ? 'Open Settings → Devices & Backup → Pairing on the device where Ailora already lives, then scan or paste the pairing link here.'
                         : '先在已有 Ailora 的设备上打开「设置 → 设备与备份 → 配对一台新设备」，再扫描二维码或把配对链接粘贴到下面。'}
@@ -616,8 +626,8 @@ export function OnboardingHero({
               </h2>
               <p className="onboarding-lead">
                 {isEn
-                  ? 'Pick a service you already use, fill in your key, and start chatting. You can fine-tune everything later in Settings → Models.'
-                  : '选一个常用的服务并填入密钥即可开始聊天；也可以先跳过，之后在「设置 → 模型」里慢慢调整。'}
+                  ? 'Pick a service and paste your key to begin — or skip and finish later in Settings → Models.'
+                  : '选一个常用服务，粘贴密钥就能开始；也可以先跳过，之后在「设置 → 模型」里补齐。'}
               </p>
             </div>
 
@@ -647,41 +657,63 @@ export function OnboardingHero({
 
             <div className="onboarding-form-grid">
               {activePreset.needsKey ? (
-                <label className="onboarding-field">
-                  <span>API 密钥</span>
+                <label className="onboarding-field onboarding-field-wide">
+                  <span>{isEn ? 'Paste API key' : '粘贴 API 密钥'}</span>
                   <input
                     type="password"
                     name="ailora-onboarding-api-key"
                     autoComplete="new-password"
                     value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setApiKey(next);
+                      const detected = detectPresetIdFromKey(next);
+                      if (detected && detected !== selectedPreset) {
+                        const preset = MODEL_PRESETS.find((p) => p.id === detected);
+                        if (preset) handleSelectPreset(preset);
+                      }
+                    }}
                     placeholder={keyPlaceholder}
                     className="ailora-field ailora-mono"
                   />
                 </label>
               ) : null}
+            </div>
 
-              <label className="onboarding-field">
-                <span>{isEn ? 'Model name' : '模型名称'}</span>
-                <input
-                  type="text"
-                  value={modelId}
-                  onChange={(e) => setModelId(e.target.value)}
-                  className="ailora-field ailora-mono"
-                />
-              </label>
+            <div className="onboarding-model-advanced">
+              <button
+                type="button"
+                aria-expanded={showModelAdvanced}
+                onClick={() => setShowModelAdvanced((v) => !v)}
+                className="onboarding-secondary-link"
+              >
+                {isEn ? 'More options (model & endpoint)' : '更多设置（模型与接口）'}
+              </button>
+              {showModelAdvanced || selectedPreset === 'custom' ? (
+                <div className="onboarding-form-grid pt-2">
+                  <label className="onboarding-field">
+                    <span>{isEn ? 'Model name' : '模型名称'}</span>
+                    <input
+                      type="text"
+                      value={modelId}
+                      onChange={(e) => setModelId(e.target.value)}
+                      className="ailora-field ailora-mono"
+                    />
+                  </label>
 
-              {activePreset.provider === 'openai_compatible' ? (
-                <label className="onboarding-field onboarding-field-wide">
-                  <span>{isEn ? 'Endpoint URL' : '接口地址'}</span>
-                  <input
-                    type="url"
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="https://api.example.com/v1"
-                    className="ailora-field ailora-mono"
-                  />
-                </label>
+                  {activePreset.provider === 'openai_compatible' ? (
+                    <label className="onboarding-field onboarding-field-wide">
+                      <span>{isEn ? 'Endpoint URL' : '接口地址'}</span>
+                      <input
+                        type="url"
+                        value={baseUrl}
+                        onChange={(e) => setBaseUrl(e.target.value)}
+                        placeholder="https://api.example.com/v1"
+                        className="ailora-field ailora-mono"
+                      />
+                    </label>
+                  ) : null}
+                </div>
               ) : null}
             </div>
 

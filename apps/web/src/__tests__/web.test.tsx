@@ -20,6 +20,7 @@ import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
 import { getCopy } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { FootprintDetailDialog } from '../components/FootprintDetailDialog.js';
+import { OnboardingHero } from '../components/OnboardingHero.js';
 import { SecuritySection } from '../components/settings/SecuritySection.js';
 import { RequestDetailDialog } from '../components/RequestDetailDialog.js';
 import { ailoraApi } from '../lib/api.js';
@@ -964,6 +965,44 @@ describe('Ailora v9.0 Web App', () => {
       expect(screen.getByRole('button', { name: 'DeepSeek' })).toBeTruthy();
       expect(screen.getByRole('button', { name: '稍后再配，先看看' })).toBeTruthy();
     });
+  });
+
+  it('lets onboarding finish model setup by pasting a single key and auto-detecting its provider', async () => {
+    const onBootstrapComplete = vi.fn(async () => true);
+    const onQuickModelSetup = vi.fn(async () => undefined);
+    const { container } = render(
+      <OnboardingHero
+        locale="zh-CN"
+        canBootstrap
+        errorText={null}
+        onBootstrapComplete={onBootstrapComplete}
+        onRedeemInvite={async () => false}
+        onQuickModelSetup={onQuickModelSetup}
+        onEnterDeskAfterModel={() => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '开始同桌' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Claude' })).toBeTruthy());
+    const keyInput = container.querySelector(
+      'input[name="ailora-onboarding-api-key"]',
+    ) as HTMLInputElement;
+    fireEvent.change(keyInput, { target: { value: 'sk-ant-demo-key' } });
+    expect(screen.getByRole('button', { name: 'Claude' }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+    expect(screen.queryByText('模型名称')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '更多设置（模型与接口）' }));
+    expect(screen.getByText('模型名称')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '填好了，走进桌前' }));
+    await waitFor(() =>
+      expect(onQuickModelSetup).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: 'anthropic',
+          model_id: 'claude-sonnet-5-5',
+          api_key: 'sk-ant-demo-key',
+        }),
+      ),
+    );
   });
 
   it('prefills a pairing link into the new-device HERO and redeems without manual entry', async () => {
