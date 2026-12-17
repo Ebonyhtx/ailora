@@ -61,6 +61,18 @@ import type {
   TrashListPayload,
 } from '../lib/types.js';
 import { DeviceFileTree } from './DeviceFileTree.js';
+import { CollectionTrashGrid } from './CollectionTrashGrid.js';
+import { CollectionOfficePreview } from './CollectionOfficePreview.js';
+import {
+  classifyLibraryItem,
+  formatDisplayTitle,
+  formatSeconds,
+  parseBoardConfig,
+  resolveCodeBadge,
+  resolveCollectionBoardIcon,
+  type CategoryFilter,
+  type LibraryItemKind,
+} from './collection-helpers.js';
 
 export interface CollectionWorkspaceProps {
   readonly copy: CopyBundle;
@@ -130,121 +142,6 @@ export interface CollectionWorkspaceProps {
         readonly libraryItemIds: readonly string[];
       }) => Promise<void>)
     | undefined;
-}
-
-type CategoryFilter = 'all' | 'apps' | 'docs' | 'images' | 'videos' | 'files';
-type LibraryItemKind =
-  | 'image'
-  | 'video'
-  | 'audio'
-  | 'pdf'
-  | 'spreadsheet'
-  | 'slides'
-  | 'document'
-  | 'html'
-  | 'code'
-  | 'markdown'
-  | 'binary';
-
-function parseBoardConfig(raw: string): BoardConfig {
-  try {
-    return JSON.parse(raw) as BoardConfig;
-  } catch {
-    return {};
-  }
-}
-
-function formatSeconds(sec: number): string {
-  const safe = Math.max(0, Math.floor(sec));
-  const m = String(Math.floor(safe / 60)).padStart(2, '0');
-  const s = String(safe % 60).padStart(2, '0');
-  return `${m}:${s}`;
-}
-
-function classifyLibraryItem(item: LibraryItemRecord): LibraryItemKind {
-  const mime = item.mime_type.toLowerCase();
-  const name = item.title.toLowerCase();
-  if (mime.startsWith('image/')) return 'image';
-  if (mime.startsWith('video/')) return 'video';
-  if (mime.startsWith('audio/')) return 'audio';
-  if (mime === 'application/pdf' || name.endsWith('.pdf')) return 'pdf';
-  if (
-    mime.includes('spreadsheet') ||
-    mime.includes('excel') ||
-    mime.includes('csv') ||
-    mime.includes('tab-separated') ||
-    /\.(?:xlsx|xls|csv|tsv)$/i.test(name)
-  ) {
-    return 'spreadsheet';
-  }
-  if (
-    mime.includes('presentation') ||
-    mime.includes('powerpoint') ||
-    /\.(?:pptx|ppt)$/i.test(name)
-  ) {
-    return 'slides';
-  }
-  if (mime.includes('wordprocessing') || mime.includes('msword') || /\.(?:docx|doc)$/i.test(name)) {
-    return 'document';
-  }
-  if (item.artifact_kind === 'html_preview' || mime.includes('html') || /\.html?$/i.test(name)) {
-    return 'html';
-  }
-  if (
-    mime.includes('json') ||
-    mime.includes('javascript') ||
-    mime.includes('typescript') ||
-    mime.includes('xml') ||
-    mime.includes('yaml') ||
-    mime.includes('css') ||
-    /\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|css|scss|json|yaml|yml|toml|sh|bash|sql|xml)$/i.test(
-      name,
-    )
-  ) {
-    return 'code';
-  }
-  if (
-    item.artifact_kind === 'markdown' ||
-    mime.includes('markdown') ||
-    mime.startsWith('text/') ||
-    /\.(?:md|markdown|txt|log)$/i.test(name)
-  ) {
-    return 'markdown';
-  }
-  return 'binary';
-}
-
-function resolveCodeBadge(title: string, mimeType: string): string {
-  const ext = /\.([a-z0-9]+)$/i.exec(title.trim())?.[1]?.toUpperCase();
-  if (ext) return ext;
-  if (mimeType.includes('json')) return 'JSON';
-  if (mimeType.includes('html')) return 'HTML';
-  return 'CODE';
-}
-
-function resolveCollectionBoardIcon(title: string) {
-  const t = title.toLowerCase();
-  if (/计算|math|calc|算/.test(t)) return Calculator;
-  if (/清单|待办|打卡|todo|check|任务/.test(t)) return CheckSquare;
-  if (/ppt|幻灯片|简报|slide|演示/.test(t)) return Presentation;
-  if (/手机|phone|mobile|屏幕|机型/.test(t)) return Smartphone;
-  if (/日记|手记|笔记|书|阅读|散文|doc|note/.test(t)) return BookOpen;
-  if (/日程|日历|排期|calendar|schedule|计划/.test(t)) return CalendarDays;
-  if (/灵感|想法|画板|spark|idea/.test(t)) return Sparkles;
-  return LayoutGrid;
-}
-
-function formatDisplayTitle(rawTitle: string, isEn: boolean, mimeType?: string): string {
-  const clean = rawTitle.trim();
-  if (/^(?:media-generation|generated|upload|tmp)[-_]/i.test(clean) || clean.length > 42) {
-    if (mimeType?.startsWith('video/')) {
-      return isEn ? 'Generated Video Clip' : '收藏的视频片段';
-    }
-    if (mimeType?.startsWith('image/')) {
-      return isEn ? 'Saved Artwork' : '收藏的画作图片';
-    }
-  }
-  return clean;
 }
 
 export function CollectionWorkspace({
@@ -1706,235 +1603,26 @@ export function CollectionWorkspace({
 
         {/* Recycle Bin (30-day retention) */}
         {viewingTrash ? (
-          trashCount === 0 ? (
-            <div
-              className="py-14 text-center text-xs ailora-serif rounded-3xl"
-              style={{
-                color: 'var(--ailora-text-muted)',
-                background: 'var(--ailora-surface-paper)',
-                border: '1px dashed var(--ailora-border-subtle)',
-              }}
-            >
-              {copy.collectionTrashEmpty}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
-              {(trash?.boards ?? []).map((tb) => {
-                const daysText = isEn
-                  ? `${tb.days_remaining}d left`
-                  : `保留 ${tb.days_remaining} 天`;
-                const busy = trashBusyId === tb.id;
-                const selected = selectedBoardIds.includes(tb.id);
-                return (
-                  <div
-                    key={tb.id}
-                    className="rounded-2xl p-4 space-y-3"
-                    onClick={() => {
-                      if (selectMode) toggleBoardSelected(tb.id);
-                    }}
-                    style={{
-                      background: 'var(--ailora-surface-paper)',
-                      border: selected
-                        ? '1px solid var(--ailora-accent-seal)'
-                        : '1px solid var(--ailora-border-subtle)',
-                      cursor: selectMode ? 'pointer' : undefined,
-                    }}
-                  >
-                    <div className="flex items-start gap-2.5">
-                      {selectMode ? (
-                        <button
-                          type="button"
-                          aria-label={copy.collectionSelectedPrefix}
-                          aria-pressed={selected}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleBoardSelected(tb.id);
-                          }}
-                          className="collection-select-toggle mt-0.5 w-5 h-5 rounded-md shrink-0 flex items-center justify-center cursor-pointer"
-                          style={{
-                            background: selected
-                              ? 'var(--ailora-accent-seal)'
-                              : 'var(--ailora-surface-elevated)',
-                            border: selected
-                              ? '1px solid var(--ailora-accent-seal)'
-                              : '1px solid var(--ailora-border-strong)',
-                            color: 'var(--ailora-accent-seal-ink)',
-                          }}
-                        >
-                          {selected ? <Check size={16} aria-hidden="true" /> : null}
-                        </button>
-                      ) : null}
-                      <div className="space-y-1 min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="ailora-serif text-sm font-medium truncate">
-                            {tb.title}
-                          </span>
-                          <span
-                            className="rounded-full px-2 py-0.5 text-xs shrink-0"
-                            style={{
-                              background: 'var(--ailora-surface-subtle)',
-                              color: 'var(--ailora-accent-seal)',
-                            }}
-                          >
-                            {isEn ? 'App' : '应用'}
-                          </span>
-                        </div>
-                        <div
-                          className="text-xs tabular-nums"
-                          style={{ color: 'var(--ailora-text-muted)' }}
-                        >
-                          {daysText}
-                        </div>
-                      </div>
-                    </div>
-                    <div
-                      className="flex items-center justify-between gap-2 pt-1"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        disabled={busy || !onRestoreBoard}
-                        onClick={() => {
-                          const restore = onRestoreBoard;
-                          if (!restore) return;
-                          void runTrashAction(tb.id, () => restore(tb.id));
-                        }}
-                        className="rounded-full px-3 py-1.5 text-xs font-medium inline-flex items-center gap-1 border-0 cursor-pointer disabled:opacity-50"
-                        style={{
-                          background: 'var(--ailora-surface-elevated)',
-                          color: 'var(--ailora-text-primary)',
-                        }}
-                      >
-                        <RotateCcw
-                          size={16}
-                          aria-hidden="true"
-                          className="ailora-sig sig-refresh"
-                        />
-                        <span>{copy.collectionRestoreBtn}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy || !onPermanentDeleteBoard}
-                        onClick={() =>
-                          setDeleteTarget({ kind: 'board', id: tb.id, mode: 'permanent' })
-                        }
-                        className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer disabled:opacity-50"
-                        style={{
-                          background: 'transparent',
-                          color: 'var(--ailora-accent-danger)',
-                        }}
-                      >
-                        {copy.collectionDeleteForeverBtn}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-
-              {(trash?.library_items ?? []).map((ti) => {
-                const daysText = isEn
-                  ? `${ti.days_remaining}d left`
-                  : `保留 ${ti.days_remaining} 天`;
-                const busy = trashBusyId === ti.id;
-                const selected = selectedItemIds.includes(ti.id);
-                return (
-                  <div
-                    key={ti.id}
-                    className="rounded-2xl p-4 space-y-3"
-                    onClick={() => {
-                      if (selectMode) toggleItemSelected(ti.id);
-                    }}
-                    style={{
-                      background: 'var(--ailora-surface-paper)',
-                      border: selected
-                        ? '1px solid var(--ailora-accent-seal)'
-                        : '1px solid var(--ailora-border-subtle)',
-                      cursor: selectMode ? 'pointer' : undefined,
-                    }}
-                  >
-                    <div className="flex items-start gap-2.5">
-                      {selectMode ? (
-                        <button
-                          type="button"
-                          aria-label={copy.collectionSelectedPrefix}
-                          aria-pressed={selected}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleItemSelected(ti.id);
-                          }}
-                          className="collection-select-toggle mt-0.5 w-5 h-5 rounded-md shrink-0 flex items-center justify-center cursor-pointer"
-                          style={{
-                            background: selected
-                              ? 'var(--ailora-accent-seal)'
-                              : 'var(--ailora-surface-elevated)',
-                            border: selected
-                              ? '1px solid var(--ailora-accent-seal)'
-                              : '1px solid var(--ailora-border-strong)',
-                            color: 'var(--ailora-accent-seal-ink)',
-                          }}
-                        >
-                          {selected ? <Check size={16} aria-hidden="true" /> : null}
-                        </button>
-                      ) : null}
-                      <div className="space-y-1 min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="ailora-serif text-sm font-medium truncate">
-                            {formatDisplayTitle(ti.title, isEn, ti.mime_type)}
-                          </span>
-                        </div>
-                        <div
-                          className="text-xs tabular-nums"
-                          style={{ color: 'var(--ailora-text-muted)' }}
-                        >
-                          {daysText}
-                        </div>
-                      </div>
-                    </div>
-                    <div
-                      className="flex items-center justify-between gap-2 pt-1"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        disabled={busy || !onRestoreLibraryItem}
-                        onClick={() => {
-                          const restore = onRestoreLibraryItem;
-                          if (!restore) return;
-                          void runTrashAction(ti.id, () => restore(ti.id));
-                        }}
-                        className="rounded-full px-3 py-1.5 text-xs font-medium inline-flex items-center gap-1 border-0 cursor-pointer disabled:opacity-50"
-                        style={{
-                          background: 'var(--ailora-surface-elevated)',
-                          color: 'var(--ailora-text-primary)',
-                        }}
-                      >
-                        <RotateCcw
-                          size={16}
-                          aria-hidden="true"
-                          className="ailora-sig sig-refresh"
-                        />
-                        <span>{copy.collectionRestoreBtn}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy || !onPermanentDeleteLibraryItem}
-                        onClick={() =>
-                          setDeleteTarget({ kind: 'item', id: ti.id, mode: 'permanent' })
-                        }
-                        className="rounded-full px-3 py-1.5 text-xs border-0 cursor-pointer disabled:opacity-50"
-                        style={{
-                          background: 'transparent',
-                          color: 'var(--ailora-accent-danger)',
-                        }}
-                      >
-                        {copy.collectionDeleteForeverBtn}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )
+          <CollectionTrashGrid
+            copy={copy}
+            isEn={isEn}
+            trash={trash}
+            trashCount={trashCount}
+            selectMode={selectMode}
+            selectedBoardIds={selectedBoardIds}
+            selectedItemIds={selectedItemIds}
+            trashBusyId={trashBusyId}
+            onToggleBoardSelected={toggleBoardSelected}
+            onToggleItemSelected={toggleItemSelected}
+            onTrashAction={runTrashAction}
+            onRestoreBoard={onRestoreBoard}
+            onRestoreLibraryItem={onRestoreLibraryItem}
+            canRestoreBoard={Boolean(onRestoreBoard)}
+            canRestoreLibraryItem={Boolean(onRestoreLibraryItem)}
+            canPermanentDeleteBoard={Boolean(onPermanentDeleteBoard)}
+            canPermanentDeleteLibraryItem={Boolean(onPermanentDeleteLibraryItem)}
+            onRequestPermanentDelete={(target) => setDeleteTarget({ ...target, mode: 'permanent' })}
+          />
         ) : viewingFilesTree ? (
           <DeviceFileTree
             copy={copy}
@@ -2473,236 +2161,21 @@ export function CollectionWorkspace({
                 {renderLiteraryMarkdown(rawText || ' ')}
               </article>
             )
-          ) : activeItemKind === 'spreadsheet' ? (
-            /* Rich Spreadsheet / CSV Semantic Data Table Viewer */
-            <div className="collection-doc-sheet rounded-[22px] p-5 sm:p-6 space-y-4">
-              {officePreviewLoading ? (
-                <div
-                  className="py-12 text-center text-xs"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  {isEn ? 'Reading spreadsheet…' : '正在解析表格内容…'}
-                </div>
-              ) : officePreview?.kind === 'table' && officePreview.sheets.length > 0 ? (
-                <>
-                  {officePreview.sheets.length > 1 ? (
-                    <BaseTabs.Root
-                      value={String(activeSheetIdx)}
-                      onValueChange={(value) => {
-                        const next = Number(value);
-                        if (Number.isInteger(next)) setActiveSheetIdx(next);
-                      }}
-                    >
-                      <BaseTabs.List
-                        aria-label={copy.sheetsTablistLabel}
-                        className="flex flex-wrap gap-1.5"
-                      >
-                        {officePreview.sheets.map((s, sIdx) => (
-                          <BaseTabs.Tab
-                            key={`${s.name}-${sIdx}`}
-                            value={String(sIdx)}
-                            id={`sheet-tab-${sIdx}`}
-                            aria-controls={`sheet-panel-${sIdx}`}
-                            className="rounded-full px-3 py-1 text-xs cursor-pointer"
-                            style={{
-                              background:
-                                activeSheetIdx === sIdx
-                                  ? 'var(--ailora-accent-seal)'
-                                  : 'var(--ailora-surface-subtle)',
-                              color:
-                                activeSheetIdx === sIdx
-                                  ? 'var(--ailora-accent-seal-ink)'
-                                  : 'var(--ailora-text-secondary)',
-                              border: '0',
-                            }}
-                          >
-                            {s.name}
-                          </BaseTabs.Tab>
-                        ))}
-                      </BaseTabs.List>
-                    </BaseTabs.Root>
-                  ) : null}
-                  {officePreview.sheets.length > 1
-                    ? officePreview.sheets.map((s, idx) =>
-                        idx === activeSheetIdx ? null : (
-                          <div
-                            key={`${s.name}-sheet-panel-${idx}`}
-                            id={`sheet-panel-${idx}`}
-                            role="tabpanel"
-                            aria-labelledby={`sheet-tab-${idx}`}
-                            hidden
-                          />
-                        ),
-                      )
-                    : null}
-                  {(() => {
-                    const sheet = officePreview.sheets[activeSheetIdx] ?? officePreview.sheets[0]!;
-                    const multiSheets = officePreview.sheets.length > 1;
-                    return (
-                      <div
-                        role={multiSheets ? 'tabpanel' : undefined}
-                        id={multiSheets ? `sheet-panel-${activeSheetIdx}` : undefined}
-                        aria-labelledby={multiSheets ? `sheet-tab-${activeSheetIdx}` : undefined}
-                        className="space-y-4"
-                      >
-                        <div
-                          className="ailora-table-wrapper"
-                          role="region"
-                          tabIndex={0}
-                          aria-label={`${activeItem.title} - ${sheet.name}`}
-                        >
-                          <table className="ailora-data-table">
-                            <thead>
-                              <tr>
-                                {sheet.headers.map((h, i) => (
-                                  <th key={i} scope="col">
-                                    {h}
-                                  </th>
-                                ))}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {sheet.rows.map((row, rIdx) => (
-                                <tr key={rIdx}>
-                                  {row.map((cell, cIdx) => (
-                                    <td key={cIdx}>{cell}</td>
-                                  ))}
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                        <div
-                          className="text-xs flex items-center justify-between"
-                          style={{ color: 'var(--ailora-text-muted)' }}
-                        >
-                          <span className="tabular-nums">
-                            {isEn
-                              ? `${sheet.rows.length} shown of ${sheet.totalRows} rows`
-                              : `显示 ${sheet.rows.length} / 共 ${sheet.totalRows} 行`}
-                          </span>
-                          <span>{sheet.name}</span>
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </>
-              ) : (
-                <div
-                  className="py-10 text-center text-xs"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  {isEn
-                    ? 'Unable to parse spreadsheet preview. Use Download above.'
-                    : '暂无法预览此表格，请通过右上角下载查看原文件。'}
-                </div>
-              )}
-            </div>
-          ) : activeItemKind === 'slides' ? (
-            /* Rich Presentation Slide Deck Outline Stage */
-            <div className="space-y-3">
-              {officePreviewLoading ? (
-                <div
-                  className="collection-doc-sheet rounded-[22px] p-10 text-center text-xs"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  {isEn ? 'Reading slides…' : '正在整理幻灯片页面…'}
-                </div>
-              ) : officePreview?.kind === 'slides' && officePreview.slides.length > 0 ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {officePreview.slides.map((slide) => (
-                    <div
-                      key={slide.index}
-                      className="collection-doc-sheet rounded-[20px] p-5 space-y-2.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className="rounded-full px-2 py-0.5 text-xs tabular-nums"
-                          style={{
-                            background: 'var(--ailora-surface-subtle)',
-                            color: 'var(--ailora-accent-seal)',
-                          }}
-                        >
-                          {isEn ? `Slide ${slide.index}` : `第 ${slide.index} 页`}
-                        </span>
-                      </div>
-                      <h3 className="ailora-serif text-base font-medium m-0">{slide.title}</h3>
-                      {slide.bullets.length > 0 ? (
-                        <ul
-                          className="m-0 pl-4 space-y-1 text-xs leading-relaxed"
-                          style={{ color: 'var(--ailora-text-secondary)' }}
-                        >
-                          {slide.bullets.map((b, i) => (
-                            <li key={i}>{b}</li>
-                          ))}
-                        </ul>
-                      ) : null}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div
-                  className="collection-doc-sheet rounded-[22px] p-10 text-center text-xs"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  {isEn
-                    ? 'Unable to preview slides. Use Download above.'
-                    : '暂无法预览此演示文稿，请下载原文件查看。'}
-                </div>
-              )}
-            </div>
-          ) : activeItemKind === 'document' ? (
-            /* Word Document Editorial Reader */
-            <article className="collection-doc-sheet mx-auto max-w-[760px] rounded-[22px] px-6 py-7 sm:px-10 sm:py-9 ailora-serif text-[15.5px] leading-[1.84] space-y-4">
-              {officePreviewLoading ? (
-                <div
-                  className="py-8 text-center text-xs"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  {isEn ? 'Reading document…' : '正在加载文档正文…'}
-                </div>
-              ) : officePreview?.kind === 'document' && officePreview.paragraphs.length > 0 ? (
-                officePreview.paragraphs.map((para, pIdx) => (
-                  <p key={pIdx} className="m-0">
-                    {para}
-                  </p>
-                ))
-              ) : (
-                <div
-                  className="py-8 text-center text-xs"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  {isEn
-                    ? 'Use Download above to view this document.'
-                    : '请点击右上角下载查看原文档。'}
-                </div>
-              )}
-            </article>
-          ) : (
-            /* Binary / Downloadable Attachment Card */
-            <div className="collection-doc-sheet rounded-[22px] p-10 flex flex-col items-center justify-center gap-4 text-center">
-              <div
-                className="w-14 h-14 rounded-2xl flex items-center justify-center"
-                style={{
-                  background: 'var(--ailora-surface-subtle)',
-                  color: 'var(--ailora-accent-indigo)',
-                }}
-              >
-                <FileText size={24} aria-hidden="true" />
-              </div>
-              <div className="space-y-1">
-                <div className="ailora-serif text-base font-medium">{activeItem.title}</div>
-              </div>
-              <a
-                href={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
-                download={activeItem.title}
-                className="ailora-btn ailora-btn-paper ailora-btn-sm rounded-full no-underline"
-              >
-                <Download size={16} aria-hidden="true" />
-                <span>{isEn ? 'Download File' : '下载文件'}</span>
-              </a>
-            </div>
-          )
+          ) : activeItemKind === 'spreadsheet' ||
+            activeItemKind === 'slides' ||
+            activeItemKind === 'document' ||
+            activeItemKind === 'binary' ? (
+            <CollectionOfficePreview
+              activeItem={activeItem}
+              activeItemKind={activeItemKind}
+              isEn={isEn}
+              copy={copy}
+              officePreview={officePreview}
+              officePreviewLoading={officePreviewLoading}
+              activeSheetIdx={activeSheetIdx}
+              onActiveSheetIdxChange={setActiveSheetIdx}
+            />
+          ) : null
         ) : (
           /* Collection Gallery Landing: Filter Bar with Counts + Apps + Deliverables */
           <div className="space-y-5">
