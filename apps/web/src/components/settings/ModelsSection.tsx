@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BUNDLED_CATALOG, lookupModelPrice } from '@ailora/model-option-map';
 import {
   Check,
@@ -6,16 +6,14 @@ import {
   Lock,
   PencilSimple as Pencil,
   Plus,
-  MagnifyingGlass as Search,
   Sparkle as Sparkles,
   Trash as Trash2,
-  X,
 } from '@phosphor-icons/react';
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { Select } from '../ui/Select.js';
 import { Switch } from '../ui/Switch.js';
 import { ConfirmDialog } from '../ui/ConfirmDialog.js';
-import { useAiloraDialog } from '../ui/useAiloraDialog.js';
+
 import { formatLocalizedError } from '../../lib/errors.js';
 import { getCopy } from '../../lib/i18n.js';
 import type {
@@ -27,40 +25,23 @@ import type {
   ModelEntryV2,
   ModelScenario,
   ProviderEntryV2,
-  ProviderGroup,
   ProviderKind,
   ProvidersConfigV2,
   ReasoningEffort,
 } from '../../lib/types.js';
 import { ModelEditModal, resolveModelMetaForUi } from './ModelEditModal.js';
-
-function getTemplateName(tpl: CatalogTemplateItem): string {
-  return tpl.displayName || tpl.name || tpl.id;
-}
-
-function getTemplateProvider(tpl: CatalogTemplateItem): ProviderKind {
-  return tpl.provider ?? tpl.providerKind ?? 'openai_compatible';
-}
-
-function getTemplateBaseUrl(tpl: CatalogTemplateItem): string {
-  return tpl.baseUrl ?? tpl.defaultBaseUrl ?? '';
-}
-
-function getTemplateModels(tpl: CatalogTemplateItem): readonly string[] {
-  return tpl.defaultModels ?? tpl.suggestedModels ?? [];
-}
-
-const TEMPLATE_GROUPS: ReadonlyArray<{
-  readonly group: ProviderGroup;
-  readonly zh: string;
-  readonly en: string;
-}> = [
-  { group: 'official', zh: '官方直连', en: 'Official Labs' },
-  { group: 'cloud', zh: '主流云平台', en: 'Cloud Platforms' },
-  { group: 'relay', zh: '聚合平台', en: 'Gateways' },
-  { group: 'local', zh: '本地运行', en: 'Local Runtimes' },
-];
-
+import {
+  EMPTY_PROVIDERS_CONFIG,
+  PROTOCOL_CHOICES,
+  formatReasoningLabel,
+  getTemplateBaseUrl,
+  getTemplateModels,
+  getTemplateName,
+  getTemplateProvider,
+  makeUniqueSlug,
+  withUpdatedProviderFields,
+} from './model-section-helpers.js';
+import { ModelProviderPicker } from './ModelProviderPicker.js';
 export interface ModelsSectionProps {
   readonly locale: LocaleCode;
   readonly modelConfig: ModelConfigState | null;
@@ -88,106 +69,6 @@ export interface ModelsSectionProps {
   readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
-const PROTOCOL_CHOICES: ReadonlyArray<{
-  readonly value: ApiProtocol;
-  readonly labelZh: string;
-  readonly labelEn: string;
-  readonly providerKind: ProviderKind;
-}> = [
-  {
-    value: 'openai_chat',
-    labelZh: 'OpenAI Chat 接口 (/v1/chat/completions)',
-    labelEn: 'OpenAI Chat (/v1/chat/completions)',
-    providerKind: 'openai_compatible',
-  },
-  {
-    value: 'openai_responses',
-    labelZh: 'OpenAI Responses 官方接口 (/v1/responses)',
-    labelEn: 'OpenAI Responses (/v1/responses)',
-    providerKind: 'openai',
-  },
-  {
-    value: 'anthropic_messages',
-    labelZh: 'Anthropic Messages 接口 (/v1/messages)',
-    labelEn: 'Anthropic Messages (/v1/messages)',
-    providerKind: 'anthropic',
-  },
-  {
-    value: 'google_genai',
-    labelZh: 'Google Gemini 原生接口',
-    labelEn: 'Google Gemini (generateContent)',
-    providerKind: 'google',
-  },
-];
-
-function makeUniqueSlug(prefix: string): string {
-  const rand =
-    typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function'
-      ? globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 6)
-      : Math.random().toString(36).slice(2, 8);
-  return `${prefix.replace(/[^a-zA-Z0-9_]/g, '_')}_${Date.now().toString(36)}_${rand}`;
-}
-
-function withUpdatedProviderFields(
-  prv: ProviderEntryV2,
-  patch: {
-    readonly name?: string | undefined;
-    readonly baseUrl?: string | undefined;
-    readonly models?: readonly ModelEntryV2[] | undefined;
-  },
-): ProviderEntryV2 {
-  const next: ProviderEntryV2 = {
-    id: prv.id,
-    name: patch.name !== undefined ? patch.name : prv.name,
-    ...(prv.templateId !== undefined ? { templateId: prv.templateId } : {}),
-    providerKind: prv.providerKind,
-    apiProtocol: prv.apiProtocol,
-    ...(patch.baseUrl !== undefined
-      ? patch.baseUrl
-        ? { baseUrl: patch.baseUrl }
-        : {}
-      : prv.baseUrl !== undefined
-        ? { baseUrl: prv.baseUrl }
-        : {}),
-    credentialHandle: prv.credentialHandle,
-    ...(prv.allowPrivateHost !== undefined ? { allowPrivateHost: prv.allowPrivateHost } : {}),
-    enabled: prv.enabled,
-    models: patch.models ?? prv.models,
-  };
-  return next;
-}
-
-function formatReasoningLabel(level: ReasoningEffort, isEn: boolean): string {
-  switch (level) {
-    case 'default':
-      return isEn ? 'Model Default' : '跟随模型默认';
-    case 'off':
-    case 'disabled':
-    case 'none':
-      return isEn ? `Off (${level})` : `关闭思考 (${level})`;
-    case 'minimal':
-      return isEn ? 'Minimal' : '极简 (minimal)';
-    case 'low':
-      return isEn ? 'Low' : '轻度 (low)';
-    case 'medium':
-      return isEn ? 'Balanced (medium)' : '适中 (medium)';
-    case 'high':
-      return isEn ? 'Deep (high)' : '深度 (high)';
-    case 'xhigh':
-      return isEn ? 'Ultra (xhigh)' : '极高 (xhigh)';
-    case 'max':
-      return isEn ? 'Max' : '极致 (max)';
-    case 'enabled':
-      return isEn ? 'Enabled' : '开启思考 (enabled)';
-  }
-}
-
-const EMPTY_PROVIDERS_CONFIG: ProvidersConfigV2 = {
-  version: 2,
-  providers: [],
-  assignments: { primaryModelRef: null },
-};
-
 export function ModelsSection({
   locale,
   modelConfig,
@@ -198,15 +79,8 @@ export function ModelsSection({
 }: ModelsSectionProps) {
   const isEn = locale === 'en-US';
   const copy = getCopy(locale);
-  const pickerHeadingId = useId();
   const [pickerOpen, setPickerOpen] = useState(false);
-  const {
-    ref: pickerDialogRef,
-    onCancel: onPickerCancel,
-    onClickBackdrop: onPickerBackdrop,
-    dialogProps: pickerDialogProps,
-  } = useAiloraDialog(pickerOpen, () => setPickerOpen(false));
-
+  const [pickerQuery, setPickerQuery] = useState('');
   const [draft, setDraft] = useState<ProvidersConfigV2>(
     () => modelConfig?.providers_v2 ?? EMPTY_PROVIDERS_CONFIG,
   );
@@ -223,7 +97,6 @@ export function ModelsSection({
   const [replacingKeyForId, setReplacingKeyForId] = useState<string | null>(null);
   const [keyFieldNonce, setKeyFieldNonce] = useState(1);
 
-  const [pickerQuery, setPickerQuery] = useState('');
   const [editingModel, setEditingModel] = useState<ModelEntryV2 | null | 'new'>(null);
   const [pendingDelete, setPendingDelete] = useState<
     | { readonly kind: 'provider'; readonly id: string }
@@ -693,16 +566,6 @@ export function ModelsSection({
   const showKeyInput = Boolean(
     selectedProvider && (!hasSavedKey || replacingKeyForId === selectedProvider.id),
   );
-
-  const normalizedQuery = pickerQuery.trim().toLowerCase();
-  const matchesTemplate = (tpl: CatalogTemplateItem) => {
-    if (!normalizedQuery) return true;
-    return (
-      getTemplateName(tpl).toLowerCase().includes(normalizedQuery) ||
-      tpl.id.toLowerCase().includes(normalizedQuery) ||
-      getTemplateModels(tpl).some((m) => m.toLowerCase().includes(normalizedQuery))
-    );
-  };
 
   return (
     <div className="space-y-4">
@@ -1450,152 +1313,16 @@ export function ModelsSection({
         </section>
       ) : null}
 
-      {/* Spacious Provider Preset + Custom Provider Picker Modal */}
-      {pickerOpen ? (
-        <dialog
-          ref={pickerDialogRef}
-          aria-labelledby={pickerHeadingId}
-          aria-label={isEn ? 'Choose a Model Provider' : '选择模型提供方'}
-          className="ailora-dialog ailora-modal m-auto rounded-3xl p-0 shadow-2xl overflow-hidden"
-          style={{
-            width: 'min(620px, calc(100vw - 32px))',
-            maxHeight: '84dvh',
-            background: 'var(--ailora-surface-paper)',
-            border: '1px solid var(--ailora-border-strong)',
-            color: 'var(--ailora-text-primary)',
-          }}
-          onCancel={onPickerCancel}
-          onClick={onPickerBackdrop}
-          {...pickerDialogProps}
-        >
-          <div className="flex flex-col max-h-[84dvh] min-h-0">
-            <div
-              className="flex items-center justify-between px-6 py-4 shrink-0"
-              style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
-            >
-              <h3 id={pickerHeadingId} className="ailora-serif text-base font-semibold m-0">
-                {isEn ? 'Add Model Provider' : '添加模型提供方'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setPickerOpen(false)}
-                aria-label={isEn ? 'Close' : '关闭'}
-                className="icon-btn shrink-0"
-              >
-                <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
-              </button>
-            </div>
-
-            <div className="px-6 pt-3.5 pb-2 shrink-0 space-y-3">
-              <div className="relative">
-                <Search
-                  size={16}
-                  aria-hidden="true"
-                  className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                />
-                <input
-                  type="search"
-                  value={pickerQuery}
-                  onChange={(e) => setPickerQuery(e.target.value)}
-                  placeholder={isEn ? 'Search presets or model names...' : '搜索平台或模型名称…'}
-                  aria-label={isEn ? 'Search providers' : '搜索提供方'}
-                  className="ailora-field w-full pl-9 pr-3 py-2 text-xs"
-                />
-              </div>
-
-              {/* Peer-level Custom Provider Entry */}
-              <button
-                type="button"
-                onClick={addCustomProvider}
-                className="w-full rounded-2xl px-4 py-3 text-left border cursor-pointer flex items-center justify-between gap-3"
-                style={{
-                  borderColor: 'var(--ailora-border-strong)',
-                  background: 'var(--ailora-surface-elevated)',
-                  color: 'var(--ailora-text-primary)',
-                }}
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span
-                    className="w-8 h-8 rounded-xl inline-flex items-center justify-center shrink-0"
-                    style={{
-                      background: 'var(--ailora-action-bg)',
-                      color: 'var(--ailora-action-ink)',
-                    }}
-                  >
-                    <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium">
-                      {isEn ? 'Add Custom Provider' : '添加自定义提供商'}
-                    </div>
-                    <div
-                      className="text-xs mt-0.5 truncate"
-                      style={{ color: 'var(--ailora-text-muted)' }}
-                    >
-                      {isEn
-                        ? 'Any OpenAI, Anthropic, or Gemini compatible Base URL & key'
-                        : '自由填写 OpenAI、Anthropic 或 Gemini 兼容地址与密钥'}
-                    </div>
-                  </div>
-                </div>
-              </button>
-            </div>
-
-            <ScrollArea className="flex-1 min-h-0" viewportClassName="px-6 pb-6 pt-2 space-y-4">
-              {TEMPLATE_GROUPS.map((grp) => {
-                const items = templates.filter((t) => {
-                  const inferredGroup =
-                    t.group ??
-                    (t.id === 'openai' || t.id === 'anthropic' || t.id === 'google'
-                      ? 'official'
-                      : t.id === 'ollama' || t.id === 'lmstudio'
-                        ? 'local'
-                        : 'cloud');
-                  return inferredGroup === grp.group && matchesTemplate(t);
-                });
-                if (items.length === 0) return null;
-                return (
-                  <div key={grp.group} className="space-y-2 pt-1 first:pt-0">
-                    <div
-                      className="text-xs font-medium px-0.5 tracking-wide"
-                      style={{ color: 'var(--ailora-text-secondary)' }}
-                    >
-                      {isEn ? grp.en : grp.zh}
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                      {items.map((tpl) => {
-                        const modelsList = getTemplateModels(tpl);
-                        return (
-                          <button
-                            key={tpl.id}
-                            type="button"
-                            onClick={() => addProviderFromTemplate(tpl)}
-                            className="min-h-[52px] rounded-xl px-3 py-2.5 text-left text-[13px] border cursor-pointer transition-transform active:scale-[0.98]"
-                            style={{
-                              borderColor: 'var(--ailora-border-subtle)',
-                              background: 'var(--ailora-surface-elevated)',
-                              color: 'var(--ailora-text-primary)',
-                            }}
-                          >
-                            <div className="font-medium truncate">{getTemplateName(tpl)}</div>
-                            <div
-                              className="text-xs truncate mt-0.5"
-                              style={{ color: 'var(--ailora-text-muted)' }}
-                            >
-                              {modelsList[0] ?? (isEn ? 'Custom Model' : '自由填入模型')}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </ScrollArea>
-          </div>
-        </dialog>
-      ) : null}
+      <ModelProviderPicker
+        open={pickerOpen}
+        locale={locale}
+        templates={templates}
+        query={pickerQuery}
+        onQueryChange={setPickerQuery}
+        onAddCustomProvider={addCustomProvider}
+        onAddTemplate={addProviderFromTemplate}
+        onClose={() => setPickerOpen(false)}
+      />
 
       {selectedProvider ? (
         <ModelEditModal

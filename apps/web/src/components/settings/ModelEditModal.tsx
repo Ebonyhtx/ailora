@@ -1,11 +1,5 @@
 import { useEffect, useId, useMemo, useState } from 'react';
-import {
-  BUNDLED_CATALOG,
-  lookupModelPrice,
-  resolveModelMeta,
-  type BundledCatalogData,
-  type ModelCatalogEntry,
-} from '@ailora/model-option-map';
+import { BUNDLED_CATALOG, lookupModelPrice } from '@ailora/model-option-map';
 import {
   Check,
   CaretDown as ChevronDown,
@@ -19,14 +13,16 @@ import { NumberField } from '../ui/NumberField.js';
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { Switch } from '../ui/Switch.js';
 import { useAiloraDialog } from '../ui/useAiloraDialog.js';
-import { formatLocalizedError } from '../../lib/errors.js';
 import {
-  getCopy,
-  localizeApiProtocol,
-  localizeCatalogPricingNote,
-  localizeProviderKind,
-  type CopyBundle,
-} from '../../lib/i18n.js';
+  ALL_REASONING_CANDIDATES,
+  defaultReasoningMapSnippet,
+  formatProviderMeta,
+  resolveModelMetaForUi,
+} from './model-edit-helpers.js';
+import { ModelPricingFields } from './ModelPricingFields.js';
+export { matchCatalogSpec, resolveModelMetaForUi } from './model-edit-helpers.js';
+import { formatLocalizedError } from '../../lib/errors.js';
+import { getCopy } from '../../lib/i18n.js';
 import type {
   ApiProtocol,
   CatalogModelSpec,
@@ -35,15 +31,6 @@ import type {
   ProviderKind,
   ReasoningEffort,
 } from '../../lib/types.js';
-
-function formatProviderMeta(kind: ProviderKind, protocol: ApiProtocol, copy: CopyBundle): string {
-  const kindLabel = localizeProviderKind(kind, copy);
-  const protocolLabel = localizeApiProtocol(protocol, copy);
-  return protocolLabel.toLowerCase().includes(kindLabel.toLowerCase())
-    ? protocolLabel
-    : `${kindLabel} · ${protocolLabel}`;
-}
-
 export interface ModelEditModalProps {
   readonly open: boolean;
   readonly model: ModelEntryV2 | null;
@@ -71,140 +58,6 @@ export interface ModelEditModalProps {
       }) => Promise<{ ok: boolean; latency_ms?: number | undefined; message?: string | undefined }>)
     | undefined;
   readonly onClose: () => void;
-}
-
-function buildEffectiveCatalog(
-  catalogModels: readonly CatalogModelSpec[] | undefined,
-): BundledCatalogData {
-  if (!catalogModels || catalogModels.length === 0) {
-    return BUNDLED_CATALOG;
-  }
-  const byId = new Map<string, ModelCatalogEntry>();
-  for (const m of BUNDLED_CATALOG.models) {
-    byId.set(m.id.toLowerCase(), m);
-  }
-  for (const m of catalogModels) {
-    const key = m.id.toLowerCase();
-    if (!byId.has(key)) {
-      byId.set(key, {
-        id: m.id,
-        ...(m.pattern ? { pattern: m.pattern } : {}),
-        ...(m.label ? { label: m.label } : {}),
-        kind: m.kind,
-        contextWindow: m.contextWindow,
-        maxOutputTokens: m.maxOutputTokens,
-        capabilities: {
-          vision: Boolean(m.capabilities.vision),
-          pdf: Boolean(m.capabilities.pdf),
-          audio: Boolean(m.capabilities.audio),
-          video: Boolean(m.capabilities.video),
-          tools: m.capabilities.tools ?? true,
-          reasoning: Boolean(m.capabilities.reasoning),
-          imageGen: Boolean(m.capabilities.imageGen),
-          videoGen: Boolean(m.capabilities.videoGen),
-          promptCaching: m.capabilities.promptCaching ?? true,
-          structuredOutput: Boolean(m.capabilities.structuredOutput),
-          nativeWebSearch: Boolean(m.capabilities.nativeWebSearch),
-          midConversationSystem: Boolean(m.capabilities.midConversationSystem),
-        },
-        reasoningLevels: m.reasoningLevels.filter(
-          (l): l is Exclude<ReasoningEffort, 'default'> => l !== 'default',
-        ),
-        ...(m.defaultReasoningLevel && m.defaultReasoningLevel !== 'default'
-          ? { defaultReasoningLevel: m.defaultReasoningLevel }
-          : {}),
-        ...(m.reasoningParamMap ? { reasoningParamMap: m.reasoningParamMap } : {}),
-      });
-    }
-  }
-  return {
-    ...BUNDLED_CATALOG,
-    models: [...byId.values()],
-  };
-}
-
-export function resolveModelMetaForUi(input: {
-  readonly modelId: string;
-  readonly providerKind: ProviderKind;
-  readonly apiProtocol: ApiProtocol;
-  readonly templateId?: string | undefined;
-  readonly baseUrl?: string | undefined;
-  readonly catalogModels?: readonly CatalogModelSpec[] | undefined;
-}) {
-  const effectiveCatalog = buildEffectiveCatalog(input.catalogModels);
-  return resolveModelMeta({
-    provider: input.providerKind,
-    templateId: input.templateId,
-    baseUrl: input.baseUrl,
-    apiProtocol: input.apiProtocol,
-    modelId: input.modelId,
-    smartConfig: true,
-    catalog: effectiveCatalog,
-  });
-}
-
-export function matchCatalogSpec(
-  modelId: string,
-  catalogModels: readonly CatalogModelSpec[],
-  context?: {
-    readonly providerKind?: ProviderKind | undefined;
-    readonly apiProtocol?: ApiProtocol | undefined;
-    readonly templateId?: string | undefined;
-    readonly baseUrl?: string | undefined;
-  },
-): CatalogModelSpec | null {
-  const clean = modelId.trim();
-  if (!clean) return null;
-  const resolved = resolveModelMetaForUi({
-    modelId: clean,
-    providerKind: context?.providerKind ?? 'openai_compatible',
-    apiProtocol: context?.apiProtocol ?? 'openai_chat',
-    templateId: context?.templateId,
-    baseUrl: context?.baseUrl,
-    catalogModels,
-  });
-  if (!resolved.matchedEntryId) return null;
-  return {
-    id: resolved.matchedEntryId,
-    kind: resolved.modelKind,
-    contextWindow: resolved.contextWindow,
-    maxOutputTokens: resolved.maxOutputTokens,
-    capabilities: resolved.capabilities,
-    reasoningLevels: resolved.reasoningLevels,
-    defaultReasoningLevel: resolved.defaultReasoningLevel,
-    ...(resolved.reasoningParamMap ? { reasoningParamMap: resolved.reasoningParamMap } : {}),
-  };
-}
-
-const ALL_REASONING_CANDIDATES: readonly ReasoningEffort[] = [
-  'disabled',
-  'none',
-  'off',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-  'enabled',
-];
-
-function defaultReasoningMapSnippet(modelId: string, protocol: ApiProtocol): string {
-  const id = modelId.toLowerCase();
-  if (protocol === 'anthropic_messages') {
-    return /deepseek|glm-5\.[234]|glm-4/.test(id)
-      ? 'reasoningLevel == "disabled"\n  ? {\n      "thinking": {\n        "type": "disabled"\n      }\n    }\n  : {\n      "thinking": {\n        "type": "enabled"\n      },\n      "output_config": {\n        "effort": reasoningLevel\n      }\n    }'
-      : 'reasoningLevel == "disabled"\n  ? {\n      "thinking": {\n        "type": "disabled"\n      }\n    }\n  : {\n      "thinking": {\n        "type": "adaptive"\n      },\n      "output_config": {\n        "effort": reasoningLevel == "enabled" ? "high" : reasoningLevel\n      }\n    }';
-  }
-  if (protocol === 'openai_responses') {
-    return '{\n  "reasoning": {\n    "effort": reasoningLevel == "disabled" ? "none" : reasoningLevel == "enabled" ? "high" : reasoningLevel\n  }\n}';
-  }
-  if (protocol === 'google_genai') {
-    return '{\n  "generationConfig": {\n    "thinkingConfig": {\n      "thinkingLevel": reasoningLevel\n    }\n  }\n}';
-  }
-  return /deepseek-flash|deepseek-v4/.test(id)
-    ? 'reasoningLevel == "disabled"\n  ? {\n      "thinking": {\n        "type": "disabled"\n      }\n    }\n  : {\n      "thinking": {\n        "type": "enabled"\n      },\n      "reasoning_effort": reasoningLevel\n    }'
-    : '{\n  "reasoning_effort": reasoningLevel == "disabled" ? "none" : reasoningLevel == "enabled" ? "high" : reasoningLevel\n}';
 }
 
 export function ModelEditModal({
@@ -432,8 +285,6 @@ export function ModelEditModal({
       applyTimeWindows: false,
     });
   }, [baseUrl, modelId, providerKind, templateId]);
-  const formatUsd = (value: number) =>
-    `$${new Intl.NumberFormat(isEn ? 'en-US' : 'zh-CN', { maximumFractionDigits: 4 }).format(value)}`;
   const hasCustomOverride = [
     inputCostDraft,
     outputCostDraft,
@@ -737,197 +588,21 @@ export function ModelEditModal({
             </div>
           </section>
 
-          {/* Built-in official price reference + optional custom override */}
-          <section className="model-edit-price" aria-label={isEn ? 'Price estimate' : '价格估算'}>
-            <div className="model-edit-price-head">
-              <div>
-                <div className="model-edit-eyebrow">{isEn ? 'Pricing' : '计费'}</div>
-                <h4 className="model-edit-title">{isEn ? 'Price estimate' : '价格估算'}</h4>
-              </div>
-              <div className="model-edit-price-tags">
-                <span className="model-edit-price-unit">USD / 1M tokens</span>
-                <span
-                  className="model-edit-price-badge"
-                  data-status={officialPrice?.status ?? 'unknown'}
-                >
-                  {hasCustomOverride
-                    ? isEn
-                      ? 'Custom override'
-                      : '自定义覆盖'
-                    : !officialPrice
-                      ? isEn
-                        ? 'Awaiting model ID'
-                        : '待填写模型 ID'
-                      : officialPrice.status === 'free'
-                        ? isEn
-                          ? 'Local · free'
-                          : '本地 · 免费'
-                        : officialPrice.status === 'priced'
-                          ? isEn
-                            ? 'Official reference'
-                            : '官方参考'
-                          : isEn
-                            ? 'Not catalogued'
-                            : '未收录'}
-                </span>
-              </div>
-            </div>
-
-            {officialPrice?.status === 'priced' ? (
-              <>
-                <div className="model-edit-price-metrics">
-                  {(
-                    [
-                      {
-                        key: 'input',
-                        label: isEn ? 'Input' : '输入',
-                        value: officialPrice.inputPer1M,
-                      },
-                      {
-                        key: 'output',
-                        label: isEn ? 'Output' : '输出',
-                        value: officialPrice.outputPer1M,
-                      },
-                      {
-                        key: 'cacheRead',
-                        label: isEn ? 'Cache read' : '缓存读取',
-                        value: officialPrice.cacheReadPer1M,
-                      },
-                      {
-                        key: 'cacheWrite',
-                        label: isEn ? 'Cache write' : '缓存写入',
-                        value: officialPrice.cacheWritePer1M,
-                      },
-                    ] as const
-                  ).map((metric) => (
-                    <div key={metric.key} className="model-edit-price-metric">
-                      <span className="model-edit-price-metric-label">{metric.label}</span>
-                      <strong>{metric.value === undefined ? '—' : formatUsd(metric.value)}</strong>
-                    </div>
-                  ))}
-                </div>
-                <div className="model-edit-price-meta">
-                  {officialPrice.providerLabel ?? officialPrice.providerId}
-                  {officialPrice.checkedAt ? ` · ${officialPrice.checkedAt}` : ''}
-                  {officialPrice.stale ? (isEn ? ' · latest known price' : ' · 最近已知价格') : ''}
-                  {officialPrice.note
-                    ? ` · ${localizeCatalogPricingNote(officialPrice.note, locale, copy)}`
-                    : ''}
-                </div>
-              </>
-            ) : (
-              <p className="model-edit-price-note">
-                {!officialPrice
-                  ? isEn
-                    ? 'Enter a model ID to match the built-in public reference price.'
-                    : '填入模型 ID 后会自动匹配内置公开参考价。'
-                  : officialPrice.status === 'free'
-                    ? isEn
-                      ? 'Runs locally — no provider token billing.'
-                      : '本地运行模型，不产生云端调用费用。'
-                    : isEn
-                      ? 'Not in the built-in list yet. Leave overrides blank and usage stays unpriced.'
-                      : '内置清单尚未收录该型号；不填自定义价时，用量会标为未定价。'}
-              </p>
-            )}
-
-            <div className="model-edit-price-divider" />
-            <div className="model-edit-override-head">
-              <span className="model-edit-label">
-                {isEn ? 'Custom rates (optional)' : '自定义价格（可选）'}
-              </span>
-              <span className="model-edit-hint">
-                {officialPrice?.status === 'priced'
-                  ? isEn
-                    ? 'Blank follows official reference'
-                    : '留空沿用官方参考价'
-                  : isEn
-                    ? 'Leave blank to keep unpriced'
-                    : '留空则保持未定价'}
-              </span>
-            </div>
-            <div className="model-edit-price-fields">
-              {(
-                [
-                  {
-                    key: 'input',
-                    label: isEn ? 'Input' : '输入',
-                    value: inputCostDraft,
-                    set: setInputCostDraft,
-                    placeholder:
-                      officialPrice?.status === 'priced'
-                        ? String(officialPrice.inputPer1M ?? '')
-                        : '0',
-                    ariaLabel: isEn ? 'Custom input price per million tokens' : '自定义输入价格',
-                  },
-                  {
-                    key: 'output',
-                    label: isEn ? 'Output' : '输出',
-                    value: outputCostDraft,
-                    set: setOutputCostDraft,
-                    placeholder:
-                      officialPrice?.status === 'priced'
-                        ? String(officialPrice.outputPer1M ?? '')
-                        : '0',
-                    ariaLabel: isEn ? 'Custom output price per million tokens' : '自定义输出价格',
-                  },
-                  {
-                    key: 'cacheRead',
-                    label: isEn ? 'Cache read' : '缓存读取',
-                    value: cacheReadCostDraft,
-                    set: setCacheReadCostDraft,
-                    placeholder:
-                      officialPrice?.status === 'priced' &&
-                      officialPrice.cacheReadPer1M !== undefined
-                        ? String(officialPrice.cacheReadPer1M)
-                        : '—',
-                    ariaLabel: isEn
-                      ? 'Custom cache read price per million tokens'
-                      : '自定义缓存读取价格',
-                  },
-                  {
-                    key: 'cacheWrite',
-                    label: isEn ? 'Cache write' : '缓存写入',
-                    value: cacheWriteCostDraft,
-                    set: setCacheWriteCostDraft,
-                    placeholder:
-                      officialPrice?.status === 'priced' &&
-                      officialPrice.cacheWritePer1M !== undefined
-                        ? String(officialPrice.cacheWritePer1M)
-                        : '—',
-                    ariaLabel: isEn
-                      ? 'Custom cache write price per million tokens'
-                      : '自定义缓存写入价格',
-                  },
-                ] as const
-              ).map((field) => (
-                <label key={field.key} className="model-edit-price-field">
-                  <span>
-                    {field.label}
-                    <em>$ / 1M</em>
-                  </span>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={field.value}
-                    onChange={(e) => field.set(e.target.value)}
-                    placeholder={field.placeholder}
-                    aria-label={field.ariaLabel}
-                    className="ailora-field w-full px-3 py-2 text-xs"
-                  />
-                </label>
-              ))}
-            </div>
-            <p className="model-edit-price-note">
-              {officialPrice?.status === 'priced'
-                ? isEn
-                  ? 'Entered rates override the built-in reference for usage estimates.'
-                  : '填写后，用量估算按自定义价格计算；未填项目继续沿用参考价。'
-                : isEn
-                  ? 'Entered rates are used for usage estimates; blank items stay unpriced.'
-                  : '填写后，用量估算按自定义价格计算；未填写的项目仍会标为未定价。'}
-            </p>
-          </section>
+          <ModelPricingFields
+            isEn={isEn}
+            locale={locale}
+            copy={copy}
+            officialPrice={officialPrice}
+            hasCustomOverride={hasCustomOverride}
+            inputCostDraft={inputCostDraft}
+            setInputCostDraft={setInputCostDraft}
+            outputCostDraft={outputCostDraft}
+            setOutputCostDraft={setOutputCostDraft}
+            cacheReadCostDraft={cacheReadCostDraft}
+            setCacheReadCostDraft={setCacheReadCostDraft}
+            cacheWriteCostDraft={cacheWriteCostDraft}
+            setCacheWriteCostDraft={setCacheWriteCostDraft}
+          />
 
           {/* Collapsible Advanced Configuration */}
           <div className="model-edit-advanced">
