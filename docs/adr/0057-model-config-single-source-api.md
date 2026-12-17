@@ -57,8 +57,10 @@ client still carried the three representations separately:
      archived into `config_snapshots` (`legacy_model_config_archive`) and deleted with an
      `llm.providers_v2.legacy_keys_pruned` audit entry.
    - Pre-ADR-0057 v2 payloads that are structurally valid except for duplicate provider/model
-     ids are deterministically repaired (duplicate ids renamed, cross-provider assignment refs
-     remapped) rather than quarantined: raw and repaired payloads are snapshotted
+     ids are deterministically repaired (duplicate ids renamed; unambiguous provider-scoped
+     assignment refs — including refs to a renamed duplicate provider's distinct model ids —
+     remapped; ambiguous duplicate `provider:model` refs stay on the first occurrence) rather
+     than quarantined: raw and repaired payloads are snapshotted
      (`providers_v2_duplicate_ids_repaired_raw` / `providers_v2_duplicate_ids_repaired`) and
      audited (`llm.providers_v2.repaired`) in `BEGIN IMMEDIATE`.
    - If v2 is absent/corrupt/duplicate-repairable-failed and valid legacy studio/catalog rows

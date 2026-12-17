@@ -534,6 +534,69 @@ describe('Model configuration single-source migration and reload', () => {
     } finally {
       h.cleanup();
     }
+
+    const h2 = setup();
+    try {
+      insertMeta(h2.db, PROVIDERS_V2_META_KEY, {
+        version: 2,
+        providers: [
+          {
+            id: 'p',
+            name: 'First',
+            providerKind: 'openai',
+            apiProtocol: 'openai_responses',
+            credentialHandle: 'cred://openai',
+            enabled: true,
+            models: [
+              {
+                id: 'm1',
+                modelId: 'gpt-a',
+                kind: 'chat',
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+            ],
+          },
+          {
+            id: 'p',
+            name: 'Second',
+            providerKind: 'openai',
+            apiProtocol: 'openai_responses',
+            credentialHandle: 'cred://openai2',
+            enabled: true,
+            models: [
+              {
+                id: 'm2',
+                modelId: 'gpt-b',
+                kind: 'chat',
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+            ],
+          },
+        ],
+        assignments: {
+          primaryModelRef: 'p:m1',
+          dialogue: 'p:m1',
+          worker: 'p:m2',
+        },
+      });
+      expect(migrateLegacyModelConfig(h2.db)).toBe('repaired');
+      const repairedGateway = new ModelGateway({
+        db: h2.db,
+        vault: h2.vault,
+        catalog: fallbackCatalog,
+      });
+      const repairedV2 = repairedGateway.getProvidersV2Config();
+      expect(repairedV2.assignments.primaryModelRef).toBe('p:m1');
+      expect(repairedV2.assignments.dialogue).toBe('p:m1');
+      expect(repairedV2.assignments.worker).toBe('p_2:m2');
+      expect(repairedGateway.getPrimaryRouteMeta('creation').route?.modelId).toBe('gpt-b');
+    } finally {
+      h2.cleanup();
+    }
   });
 
   it('survives duplicate legacy studio profile ids and merges empty studio assignments with catalog tiers', () => {
@@ -572,6 +635,56 @@ describe('Model configuration single-source migration and reload', () => {
       expect(gateway.getPrimaryRouteMeta('dialogue').route?.modelId).toBe('gpt-first');
     } finally {
       h.cleanup();
+    }
+
+    const hReserved = setup();
+    try {
+      insertMeta(hReserved.db, MODEL_PROFILES_META_KEY, {
+        profiles: [
+          {
+            id: 'p',
+            name: 'First',
+            provider: 'openai',
+            modelId: 'gpt-one',
+            credentialHandle: 'cred://openai',
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
+          },
+          {
+            id: 'p',
+            name: 'Duplicate',
+            provider: 'openai',
+            modelId: 'gpt-dup',
+            credentialHandle: 'cred://openai',
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
+          },
+          {
+            id: 'p_2',
+            name: 'Reserved original',
+            provider: 'openai',
+            modelId: 'gpt-reserved',
+            credentialHandle: 'cred://openai',
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
+          },
+        ],
+        defaultProfileId: 'p_2',
+        assignments: { dialogue: 'p_2' },
+      } satisfies ModelStudioConfig);
+      const reservedGateway = new ModelGateway({
+        db: hReserved.db,
+        vault: hReserved.vault,
+        catalog: fallbackCatalog,
+      });
+      const reservedProfiles = reservedGateway
+        .getProvidersV2Config()
+        .providers.flatMap((p) => p.models);
+      expect(reservedProfiles.find((m) => m.id === 'p_2')?.modelId).toBe('gpt-reserved');
+      expect(reservedProfiles.find((m) => m.modelId === 'gpt-dup')?.id).not.toBe('p_2');
+      expect(reservedGateway.getPrimaryRouteMeta('dialogue').route?.modelId).toBe('gpt-reserved');
+    } finally {
+      hReserved.cleanup();
     }
 
     const h2 = setup();

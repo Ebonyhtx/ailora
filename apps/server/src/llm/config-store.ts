@@ -735,6 +735,7 @@ export function compileProvidersV2ToStudio(v2: ProvidersConfigV2): ModelStudioCo
 }
 
 function normalizeLegacyStudioProfileIds(studio: ModelStudioConfig): ModelStudioConfig {
+  const reservedIds = new Set(studio.profiles.map((p) => p.id));
   const usedIds = new Set<string>();
   const profiles: ModelProfile[] = [];
   let changed = false;
@@ -744,7 +745,7 @@ function normalizeLegacyStudioProfileIds(studio: ModelStudioConfig): ModelStudio
       changed = true;
       let suffix = 2;
       let candidate = `${profile.id.slice(0, 64 - `_${suffix}`.length)}_${suffix}`;
-      while (usedIds.has(candidate)) {
+      while (usedIds.has(candidate) || reservedIds.has(candidate)) {
         suffix += 1;
         candidate = `${profile.id.slice(0, 64 - `_${suffix}`.length)}_${suffix}`;
       }
@@ -754,7 +755,8 @@ function normalizeLegacyStudioProfileIds(studio: ModelStudioConfig): ModelStudio
     profiles.push(id === profile.id ? profile : { ...profile, id });
   }
   if (!changed) return studio;
-  // Duplicate legacy ids were ambiguous; deterministic assignments keep the first occurrence.
+  // Duplicate legacy ids were ambiguous; deterministic assignments keep the first occurrence,
+  // while original unique ids are never stolen by generated duplicate-renamed ids.
   return { ...studio, profiles };
 }
 
@@ -852,12 +854,13 @@ function repairProvidersV2DuplicateIds(v2: ProvidersConfigV2): {
 
   const usedProviderIds = new Set<string>();
   const usedModelIds = new Set<string>();
-  const firstOwnerByModelId = new Map<string, string>();
+  const claimedOldRefs = new Set<string>();
   const modelRefRemap = new Map<string, string>();
   let providerRenames = 0;
   let modelRenames = 0;
 
   const providers: ProviderEntryV2[] = v2.providers.map((provider) => {
+    const oldProviderId = provider.id;
     let providerId = provider.id;
     if (usedProviderIds.has(providerId)) {
       providerRenames += 1;
@@ -873,6 +876,7 @@ function repairProvidersV2DuplicateIds(v2: ProvidersConfigV2): {
     usedProviderIds.add(providerId);
 
     const models: ModelEntryV2[] = provider.models.map((model) => {
+      const oldModelId = model.id;
       let modelId = model.id;
       if (usedModelIds.has(modelId)) {
         modelRenames += 1;
@@ -884,17 +888,18 @@ function repairProvidersV2DuplicateIds(v2: ProvidersConfigV2): {
         }
         modelId = candidate;
         allModelIds.add(modelId);
-        // A cross-provider duplicate keeps provider-scoped refs unambiguous; a duplicate
-        // inside the same provider keeps refs pointing at the first occurrence.
-        if (firstOwnerByModelId.get(model.id) !== providerId) {
-          const oldRef = `${providerId}:${model.id}`;
-          if (!modelRefRemap.has(oldRef)) modelRefRemap.set(oldRef, `${providerId}:${modelId}`);
-        }
-      } else {
-        firstOwnerByModelId.set(modelId, providerId);
       }
       usedModelIds.add(modelId);
-      return modelId === model.id ? model : { ...model, id: modelId };
+      // Remap a legacy provider-scoped ref only when it unambiguously identified this
+      // occurrence: a duplicate provider id with distinct model ids still resolves to the
+      // renamed provider, while a duplicated `provider:model` pair stays on the first one.
+      const oldRef = `${oldProviderId}:${oldModelId}`;
+      const newRef = `${providerId}:${modelId}`;
+      if (!claimedOldRefs.has(oldRef)) {
+        claimedOldRefs.add(oldRef);
+        if (oldRef !== newRef) modelRefRemap.set(oldRef, newRef);
+      }
+      return modelId === oldModelId ? model : { ...model, id: modelId };
     });
     return { ...provider, id: providerId, models };
   });
