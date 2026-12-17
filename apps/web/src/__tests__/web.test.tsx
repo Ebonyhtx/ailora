@@ -1990,9 +1990,12 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.click(topBtn);
     fireEvent.click(topBtn);
     await waitFor(() => {
-      expect(screen.getByText('搭建桌前计算器')).toBeTruthy();
+      expect(screen.getAllByText('搭建桌前计算器').length).toBeGreaterThan(0);
     });
-    fireEvent.click(screen.getByText('搭建桌前计算器').closest('button')!);
+    const historySection = document.querySelector(
+      '[data-section="footprint-dates"]',
+    ) as HTMLElement;
+    fireEvent.click(within(historySection).getByText('搭建桌前计算器').closest('button')!);
     await waitFor(() => {
       expect(screen.getByText('子智能体 01')).toBeTruthy();
       expect(screen.getByText('正在核验键盘按键')).toBeTruthy();

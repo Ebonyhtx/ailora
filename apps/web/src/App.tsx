@@ -455,6 +455,7 @@ export function App() {
   const highlightTimerRef = useRef<number | null>(null);
   const refreshTimersRef = useRef<Map<string, number>>(new Map());
   const inspectRunIdRef = useRef<string | null>(null);
+  const inspectRequestDetailRef = useRef<RequestDetailPayload | null>(null);
   const inspectRoutineIdRef = useRef<string | null>(null);
   const inspectRunSeqRef = useRef(0);
   const inspectRoutineSeqRef = useRef(0);
@@ -480,6 +481,10 @@ export function App() {
   useEffect(() => {
     if (inspectRunDetail) inspectRunIdRef.current = inspectRunDetail.run.id;
   }, [inspectRunDetail]);
+
+  useEffect(() => {
+    inspectRequestDetailRef.current = inspectRequestDetail;
+  }, [inspectRequestDetail]);
 
   useEffect(() => {
     if (inspectRoutineDetail) inspectRoutineIdRef.current = inspectRoutineDetail.routine.id;
@@ -2004,7 +2009,7 @@ export function App() {
 
   const handleApproveSlip = useCallback(
     async (
-      messageId: string,
+      _messageId: string,
       approvalId: string,
       decision: 'approved' | 'denied',
       scope: 'once' | 'run',
@@ -2014,8 +2019,6 @@ export function App() {
         readonly rememberBrowserSession?: boolean | undefined;
       },
     ) => {
-      setMessages((prev) => prev.filter((m) => m.id !== messageId));
-      setPresence((prev) => (prev === 'wait' ? 'idle' : prev));
       try {
         await ailoraApi.decideApproval(approvalId, {
           decision,
@@ -2036,11 +2039,101 @@ export function App() {
         if (grantRes) {
           setCapabilityGrants(Array.isArray(grantRes.items) ? grantRes.items : []);
         }
-      } catch {
-        await loadMessagesForThread(activeThreadIdRef.current);
+      } catch (err) {
+        await loadMessagesForThread(activeThreadIdRef.current).catch(() => undefined);
+        throw err;
       }
     },
     [loadMessagesForThread],
+  );
+
+  const refreshRequestAndRunSurfaces = useCallback(async () => {
+    const [reqRes, runRes] = await Promise.all([
+      ailoraApi.listRequests().catch(() => null),
+      ailoraApi.listRuns().catch(() => null),
+    ]);
+    if (reqRes) setRequests(reqRes.items);
+    if (runRes) setRuns(runRes.items);
+  }, []);
+
+  const refreshOpenDetailSurfaces = useCallback(async () => {
+    const requestDetail = inspectRequestDetailRef.current;
+    if (requestDetail) {
+      const detail = await ailoraApi.getRequestDetail(requestDetail.id).catch(() => null);
+      if (detail) setInspectRequestDetail(detail);
+    }
+    const runId = inspectRunIdRef.current;
+    if (runId) {
+      const detail = await ailoraApi.getRunDetails(runId).catch(() => null);
+      if (detail) setInspectRunDetail(detail);
+    }
+  }, []);
+
+  const handleDecideCheckpoint = useCallback(
+    async (
+      checkpointId: string,
+      decision: 'approved' | 'changes_requested' | 'rejected',
+      comment?: string,
+    ) => {
+      try {
+        await ailoraApi.decideCheckpoint(checkpointId, {
+          decision,
+          ...(comment ? { comment } : {}),
+        });
+        await Promise.all([
+          refreshRequestAndRunSurfaces(),
+          refreshOpenDetailSurfaces(),
+          loadMessagesForThread(activeThreadIdRef.current, { clearStreamOnSettled: true }),
+        ]);
+      } catch (err) {
+        await loadMessagesForThread(activeThreadIdRef.current).catch(() => undefined);
+        throw err;
+      }
+    },
+    [loadMessagesForThread, refreshOpenDetailSurfaces, refreshRequestAndRunSurfaces],
+  );
+
+  const handleDismissApproval = useCallback(
+    async (approvalId: string) => {
+      try {
+        await ailoraApi.dismissApproval(approvalId);
+        await Promise.all([
+          refreshRequestAndRunSurfaces(),
+          refreshOpenDetailSurfaces(),
+          loadMessagesForThread(activeThreadIdRef.current),
+        ]);
+      } catch (err) {
+        await loadMessagesForThread(activeThreadIdRef.current).catch(() => undefined);
+        throw err;
+      }
+    },
+    [loadMessagesForThread, refreshOpenDetailSurfaces, refreshRequestAndRunSurfaces],
+  );
+
+  const handleReissueApproval = useCallback(
+    async (approvalId: string) => {
+      try {
+        const result = await ailoraApi.reissueApproval(approvalId);
+        await refreshRequestAndRunSurfaces();
+        const requestDetail = inspectRequestDetailRef.current;
+        if (requestDetail) {
+          const detail =
+            (await ailoraApi.getRequestDetail(result.approval.id).catch(() => null)) ??
+            (await ailoraApi.getRequestDetail(requestDetail.id).catch(() => null));
+          if (detail) setInspectRequestDetail(detail);
+        }
+        const runId = inspectRunIdRef.current;
+        if (runId) {
+          const detail = await ailoraApi.getRunDetails(runId).catch(() => null);
+          if (detail) setInspectRunDetail(detail);
+        }
+        await loadMessagesForThread(activeThreadIdRef.current);
+      } catch (err) {
+        await loadMessagesForThread(activeThreadIdRef.current).catch(() => undefined);
+        throw err;
+      }
+    },
+    [loadMessagesForThread, refreshRequestAndRunSurfaces],
   );
 
   const handleDecideRoutineSetup = useCallback(
@@ -2281,6 +2374,7 @@ export function App() {
             status?: string;
             expires_at?: string;
           };
+          if (p.kind === 'checkpoint') return p.status === 'pending' || !p.status;
           if (p.status && p.status !== 'pending') return false;
           if (p.expires_at && Date.parse(p.expires_at) <= Date.now()) return false;
           return p.kind === 'approval' || p.blocks_presence === true;
@@ -2569,6 +2663,11 @@ export function App() {
                   handleResolveChoice(messageId, label, selectedIds, answers)
                 }
                 onApproveSlip={handleApproveSlip}
+                onDecideCheckpoint={(_messageId, checkpointId, decision, comment) =>
+                  handleDecideCheckpoint(checkpointId, decision, comment)
+                }
+                onDismissApproval={(_messageId, approvalId) => handleDismissApproval(approvalId)}
+                onReissueApproval={(_messageId, approvalId) => handleReissueApproval(approvalId)}
                 onDecideRoutineSetup={handleDecideRoutineSetup}
                 onSelectThemeFromSlip={handleSelectThemeFromSlip}
                 onDecideProposalSlip={handleDecideProposalSlip}
@@ -3390,6 +3489,11 @@ export function App() {
               setActiveBoardId(boardId);
               runCalmViewTransition(() => setWorkspaceView('collection'));
             }}
+            onDecideCheckpoint={(checkpointId, decision, comment) =>
+              handleDecideCheckpoint(checkpointId, decision, comment)
+            }
+            onReissueApproval={(approvalId) => handleReissueApproval(approvalId)}
+            onDismissApproval={(approvalId) => handleDismissApproval(approvalId)}
           />
         </SurfaceBoundary>
       ) : null}
@@ -3432,6 +3536,17 @@ export function App() {
               await loadMessagesForThread(activeThreadIdRef.current, {
                 clearStreamOnSettled: true,
               });
+            }}
+            onDecideCheckpoint={(checkpointId, decision, comment) =>
+              handleDecideCheckpoint(checkpointId, decision, comment)
+            }
+            onReissueApproval={(approvalId) => handleReissueApproval(approvalId)}
+            onDismissApproval={(approvalId) => handleDismissApproval(approvalId)}
+            onOpenAttachment={(libraryItemId) => {
+              setInspectRequestDetail(null);
+              setActiveBoardId(null);
+              setSelectedLibraryItemId(libraryItemId);
+              runCalmViewTransition(() => setWorkspaceView('collection'));
             }}
           />
         </SurfaceBoundary>

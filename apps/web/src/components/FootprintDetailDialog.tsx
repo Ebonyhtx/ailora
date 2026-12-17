@@ -15,6 +15,8 @@ import {
 import { formatDeskDate, type CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
+import { CheckpointDetailSection, type CheckpointDecision } from './CheckpointCard.js';
+import { formatLongPendingHint } from '../lib/request-queue.js';
 import type {
   LocaleCode,
   ProjectedEvidence,
@@ -39,6 +41,12 @@ export interface FootprintDetailDialogProps {
   readonly onStopRun: (runId: string) => void;
   readonly onOpenLibraryItem?: ((libraryItemId: string) => void) | undefined;
   readonly onOpenBoard?: ((boardId: string) => void) | undefined;
+  readonly onDecideCheckpoint?:
+    | ((checkpointId: string, decision: CheckpointDecision, comment?: string) => Promise<void>)
+    | undefined;
+  readonly onReissueApproval?: ((approvalId: string) => Promise<void>) | undefined;
+  readonly onDismissApproval?: ((approvalId: string) => Promise<void>) | undefined;
+  readonly nowMs?: number | undefined;
 }
 
 type PlanStepVisualStatus = ProjectedPlanStep['status'];
@@ -399,6 +407,10 @@ export function FootprintDetailDialog({
   onStopRun,
   onOpenLibraryItem,
   onOpenBoard,
+  onDecideCheckpoint,
+  onReissueApproval,
+  onDismissApproval,
+  nowMs,
 }: FootprintDetailDialogProps) {
   const {
     ref,
@@ -408,6 +420,47 @@ export function FootprintDetailDialog({
   } = useAiloraDialog(open, onClose);
   const [selectedKey, setSelectedKey] = useState<string>('summary');
   const isEn = locale === 'en-US';
+  const [checkpointBusy, setCheckpointBusy] = useState(false);
+  const [checkpointError, setCheckpointError] = useState<string | null>(null);
+  const effectiveNowMs = nowMs ?? Date.now();
+  const runCheckpointDecision = async (
+    checkpointId: string,
+    decision: CheckpointDecision,
+    comment?: string,
+  ) => {
+    if (!onDecideCheckpoint || checkpointBusy) return;
+    setCheckpointBusy(true);
+    setCheckpointError(null);
+    try {
+      await onDecideCheckpoint(checkpointId, decision, comment);
+    } catch (err) {
+      setCheckpointError(
+        err instanceof Error && err.message ? err.message : '操作没有完成，请稍后再试。',
+      );
+    } finally {
+      setCheckpointBusy(false);
+    }
+  };
+  const runApprovalAction = async (action: (() => Promise<void>) | undefined) => {
+    if (!action || checkpointBusy) return;
+    setCheckpointBusy(true);
+    setCheckpointError(null);
+    try {
+      await action();
+    } catch (err) {
+      setCheckpointError(
+        err instanceof Error && err.message ? err.message : '操作没有完成，请稍后再试。',
+      );
+    } finally {
+      setCheckpointBusy(false);
+    }
+  };
+  const checkpointsForRun = detail?.checkpoints ?? [];
+  const pendingCheckpointForRun =
+    detail?.pending_checkpoint ?? checkpointsForRun.find((cp) => cp.status === 'pending') ?? null;
+  const expiredApprovalsForRun = (detail?.approvals ?? []).filter(
+    (approval) => approval.status === 'expired' || Boolean(approval.dismissed_at),
+  );
 
   const run = detail?.run ?? null;
   const steps = detail?.steps ?? [];
@@ -505,7 +558,12 @@ export function FootprintDetailDialog({
     setSelectedKey('summary');
   }, [run?.id]);
 
-  const isActive = run ? run.status === 'running' || run.status === 'queued' : false;
+  const isActive = run
+    ? run.status === 'running' ||
+      run.status === 'queued' ||
+      run.status === 'awaiting_approval' ||
+      run.status === 'awaiting_user'
+    : false;
 
   const statusBadge = useMemo(() => {
     if (!run)
@@ -530,6 +588,7 @@ export function FootprintDetailDialog({
           fg: 'var(--ailora-text-secondary)',
         };
       case 'awaiting_approval':
+      case 'awaiting_user':
         return {
           label: isEn ? 'Waiting for you' : '等你点个头',
           bg: 'rgba(176, 116, 40, 0.14)',
@@ -1036,6 +1095,170 @@ export function FootprintDetailDialog({
                   {selectedEntry ? selectedEntry.workerLabel : displayName}
                 </span>
               </div>
+
+              {checkpointsForRun.length > 0 || expiredApprovalsForRun.length > 0 ? (
+                <section
+                  aria-label={isEn ? 'Checkpoints and approvals' : '人工确认与审批'}
+                  className="rounded-2xl p-3.5 space-y-3"
+                  data-testid="footprint-checkpoints"
+                  style={{
+                    background: 'var(--ailora-surface-elevated)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                  }}
+                >
+                  <div
+                    className="text-xs font-medium"
+                    style={{ color: 'var(--ailora-text-secondary)' }}
+                  >
+                    {isEn ? 'Checkpoints & approvals' : '人工确认与审批'}
+                  </div>
+                  {pendingCheckpointForRun ? (
+                    <div className="space-y-2" data-testid="footprint-pending-checkpoint">
+                      <div className="ailora-serif text-sm font-medium">
+                        {pendingCheckpointForRun.title}
+                      </div>
+                      {(() => {
+                        const waitHint = formatLongPendingHint(
+                          pendingCheckpointForRun.created_at,
+                          effectiveNowMs,
+                          locale,
+                        );
+                        return waitHint ? <div className="cp-wait-hint">{waitHint}</div> : null;
+                      })()}
+                      <CheckpointDetailSection
+                        checkpoint={pendingCheckpointForRun}
+                        locale={locale}
+                        timezone={timezone}
+                        nowMs={effectiveNowMs}
+                        busy={checkpointBusy}
+                        error={checkpointError}
+                        onDecide={
+                          onDecideCheckpoint
+                            ? (decision, comment) =>
+                                void runCheckpointDecision(
+                                  pendingCheckpointForRun.id,
+                                  decision,
+                                  comment,
+                                )
+                            : undefined
+                        }
+                        onOpenAttachment={onOpenLibraryItem}
+                      />
+                    </div>
+                  ) : null}
+                  {checkpointsForRun.filter((cp) => cp.status !== 'pending').length > 0 ? (
+                    <ul className="space-y-1 list-none p-0 m-0">
+                      {checkpointsForRun
+                        .filter((cp) => cp.status !== 'pending')
+                        .map((cp) => (
+                          <li
+                            key={cp.id}
+                            className="flex items-start justify-between gap-2 rounded-xl px-2.5 py-1.5 text-xs"
+                            style={{
+                              background: 'var(--ailora-surface-paper)',
+                              color: 'var(--ailora-text-secondary)',
+                            }}
+                          >
+                            <span className="min-w-0">
+                              <span className="block truncate font-medium">{cp.title}</span>
+                              {cp.decision_comment ? (
+                                <span className="block text-[11px] opacity-80">
+                                  {cp.decision_comment}
+                                </span>
+                              ) : null}
+                            </span>
+                            <span
+                              className="shrink-0 text-[11px]"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {cp.status === 'approved'
+                                ? isEn
+                                  ? 'Approved'
+                                  : '已同意'
+                                : cp.status === 'changes_requested'
+                                  ? isEn
+                                    ? 'Changes requested'
+                                    : '已提修改'
+                                  : cp.status === 'rejected'
+                                    ? isEn
+                                      ? 'Stopped'
+                                      : '已停下'
+                                    : isEn
+                                      ? 'Cancelled'
+                                      : '已取消'}
+                            </span>
+                          </li>
+                        ))}
+                    </ul>
+                  ) : null}
+                  {expiredApprovalsForRun.length > 0 ? (
+                    <div className="space-y-1.5" data-testid="footprint-expired-approvals">
+                      <div className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+                        {isEn ? 'Expired approvals' : '已过期的审批'}
+                      </div>
+                      {expiredApprovalsForRun.map((approval) => (
+                        <div
+                          key={approval.id}
+                          className="flex items-start justify-between gap-2 rounded-xl px-2.5 py-1.5 text-xs"
+                          style={{
+                            background: 'var(--ailora-surface-paper)',
+                            color: 'var(--ailora-text-secondary)',
+                          }}
+                        >
+                          <span className="min-w-0">
+                            <span className="block truncate">
+                              {approval.action_summary || approval.impact_summary}
+                            </span>
+                            <span
+                              className="block text-[11px]"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {approval.dismissed_at
+                                ? isEn
+                                  ? 'Ignored'
+                                  : '已忽略'
+                                : isEn
+                                  ? 'Expired'
+                                  : '已过期'}
+                            </span>
+                          </span>
+                          <span className="flex items-center gap-1.5 shrink-0">
+                            {onReissueApproval && approval.status === 'expired' ? (
+                              <button
+                                type="button"
+                                className="slip-btn slip-btn-secondary !min-h-0 !px-2 !py-1 text-[11px]"
+                                disabled={checkpointBusy}
+                                onClick={() =>
+                                  void runApprovalAction(() => onReissueApproval(approval.id))
+                                }
+                              >
+                                {isEn ? 'Reissue' : '重新发起'}
+                              </button>
+                            ) : null}
+                            {onDismissApproval && !approval.dismissed_at ? (
+                              <button
+                                type="button"
+                                className="slip-btn slip-btn-quiet !min-h-0 !px-2 !py-1 text-[11px]"
+                                disabled={checkpointBusy}
+                                onClick={() =>
+                                  void runApprovalAction(() => onDismissApproval(approval.id))
+                                }
+                              >
+                                {isEn ? 'Ignore' : '忽略'}
+                              </button>
+                            ) : null}
+                          </span>
+                        </div>
+                      ))}
+                      {checkpointError ? (
+                        <div className="cp-decision-error" role="alert">
+                          {checkpointError}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
 
               {selectedPlanStep ? (
                 <div className="flex flex-wrap items-center gap-2 text-xs">

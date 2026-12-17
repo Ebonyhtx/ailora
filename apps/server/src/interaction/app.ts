@@ -3615,6 +3615,39 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const pendingCheckpoint = pendingCheckpointRow
       ? rowToCheckpointRecord(pendingCheckpointRow)
       : null;
+    const approvalRowsForRun = deps.db
+      .prepare(
+        `SELECT id, run_id, status, scope, risk_tier, connector, destination, use_case,
+                impact_summary, expires_at, decided_at, dismissed_at, dismissed_by_device_id,
+                checkpoint_id, spend_fingerprint, reissued_from_approval_id, created_at
+         FROM approvals WHERE run_id = ? ORDER BY created_at DESC LIMIT 50`,
+      )
+      .all(run.id) as Array<Record<string, unknown>>;
+    const approvalsForRun = approvalRowsForRun.map((row) => {
+      const connector = String(row['connector'] ?? '');
+      const destination = String(row['destination'] ?? '');
+      const useCase = String(row['use_case'] ?? '');
+      const impactSummary = String(row['impact_summary'] ?? '');
+      const riskTier: 'low' | 'medium' | 'high' =
+        row['risk_tier'] === 'high' || row['risk_tier'] === 'medium' ? row['risk_tier'] : 'low';
+      const scope: 'once' | 'run' | 'always' =
+        row['scope'] === 'run' || row['scope'] === 'always' ? row['scope'] : 'once';
+      const projected = projectApprovalActionSummary({
+        connector,
+        destination: formatApprovalDestinationLabel(useCase, destination, 'zh'),
+        use_case: useCase,
+        impact_summary: impactSummary,
+        risk_tier: riskTier,
+        scope,
+        expires_at: (row['expires_at'] as string | null) ?? null,
+      });
+      return {
+        ...row,
+        destination: formatApprovalDestinationLabel(useCase, destination, 'zh'),
+        action_summary: projected.action_summary,
+        risk_reason: projected.risk_reason,
+      };
+    });
     return c.json({
       run: {
         ...run,
@@ -3630,6 +3663,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       latest_checkpoint: checkpoint,
       checkpoints,
       pending_checkpoint: pendingCheckpoint,
+      approvals: approvalsForRun,
       footprint,
       plan_projection: footprint,
       watch_findings: watchFindings,

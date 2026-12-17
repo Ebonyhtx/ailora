@@ -32,6 +32,100 @@ export interface SlipOption {
   readonly note?: string | undefined;
 }
 
+export type CheckpointEvidenceKind =
+  'file' | 'image' | 'video' | 'audio' | 'pdf' | 'document' | 'link' | 'text';
+
+export interface CheckpointEvidenceRef {
+  readonly kind: CheckpointEvidenceKind;
+  readonly title: string;
+  readonly library_item_id?: string | undefined;
+  readonly path_ref?: string | undefined;
+  readonly mime_type?: string | undefined;
+  readonly bytes?: number | undefined;
+  readonly width?: number | undefined;
+  readonly height?: number | undefined;
+  readonly duration_ms?: number | undefined;
+  readonly note?: string | undefined;
+  readonly text?: string | undefined;
+}
+
+export interface CheckpointSpend {
+  readonly amount?: number | undefined;
+  readonly currency?: string | undefined;
+  readonly balance_text?: string | undefined;
+  readonly quote_ref?: string | undefined;
+  readonly target?: string | undefined;
+}
+
+export interface CheckpointPaymentApproval {
+  readonly connector: string;
+  readonly destination: string;
+  readonly use_case: string;
+  readonly impact_summary: string;
+  readonly risk_tier?: string | undefined;
+  readonly scope?: string | undefined;
+  readonly ttl_minutes?: number | undefined;
+}
+
+export interface HumanCheckpointRecord {
+  readonly id: string;
+  readonly run_id: string;
+  readonly thread_id: string;
+  readonly card_message_id?: string | undefined;
+  readonly checkpoint_key: string | null;
+  readonly kind: 'plan' | 'direction' | 'aesthetic' | 'spend' | 'delivery' | 'custom';
+  readonly title: string;
+  readonly prompt: string;
+  readonly evidence: readonly CheckpointEvidenceRef[];
+  readonly allow_comment: boolean;
+  readonly status: 'pending' | 'approved' | 'changes_requested' | 'rejected' | 'cancelled';
+  readonly decision_comment?: string | null | undefined;
+  readonly decided_by_device_id?: string | null | undefined;
+  readonly decided_at?: string | null | undefined;
+  readonly consumed_at?: string | null | undefined;
+  readonly spend?: CheckpointSpend | undefined;
+  readonly spend_fingerprint?: string | null | undefined;
+  readonly linked_approval_id?: string | null | undefined;
+  readonly injected_at?: string | null | undefined;
+  readonly created_at: string;
+  readonly updated_at: string;
+  readonly merged_payment?: boolean | undefined;
+  readonly payment_request?:
+    | {
+        readonly connector: string;
+        readonly destination: string;
+        readonly use_case: string;
+        readonly impact_summary: string;
+        readonly script_preview?: string | undefined;
+        readonly risk_tier: string;
+        readonly allowed_scopes?: readonly string[] | undefined;
+      }
+    | undefined;
+  readonly payment_approval?: CheckpointPaymentApproval | null | undefined;
+}
+
+export interface RunApprovalSummary {
+  readonly id: string;
+  readonly run_id: string;
+  readonly status: 'pending' | 'approved' | 'denied' | 'expired';
+  readonly scope: 'once' | 'run' | 'always';
+  readonly risk_tier: 'low' | 'medium' | 'high';
+  readonly connector: string;
+  readonly destination: string;
+  readonly use_case: string;
+  readonly impact_summary: string;
+  readonly action_summary?: string | undefined;
+  readonly risk_reason?: string | undefined;
+  readonly expires_at: string | null;
+  readonly decided_at?: string | null | undefined;
+  readonly dismissed_at?: string | null | undefined;
+  readonly dismissed_by_device_id?: string | null | undefined;
+  readonly checkpoint_id?: string | null | undefined;
+  readonly spend_fingerprint?: string | null | undefined;
+  readonly reissued_from_approval_id?: string | null | undefined;
+  readonly created_at: string;
+}
+
 export interface EphemeralSlipPayload {
   readonly kind:
     | 'choice'
@@ -44,7 +138,8 @@ export interface EphemeralSlipPayload {
     | 'card'
     | 'browser_session'
     | 'proposal'
-    | 'routine_setup';
+    | 'routine_setup'
+    | 'checkpoint';
   readonly id: string;
   readonly card_id?: string | undefined;
   readonly title?: string | undefined;
@@ -79,6 +174,7 @@ export interface EphemeralSlipPayload {
   readonly status?:
     | 'pending'
     | 'approved'
+    | 'changes_requested'
     | 'denied'
     | 'expired'
     | 'resolved'
@@ -87,8 +183,30 @@ export interface EphemeralSlipPayload {
     | 'live'
     | 'ended'
     | 'rejected'
+    | 'cancelled'
     | 'stale'
     | undefined;
+  readonly action_summary?: string | undefined;
+  readonly risk_reason?: string | undefined;
+  readonly approval_status?: string | undefined;
+  readonly approved_at?: string | null | undefined;
+  readonly decided_at?: string | null | undefined;
+  readonly dismissed_at?: string | null | undefined;
+  readonly dismissed_by_device_id?: string | null | undefined;
+  readonly reissued_from_approval_id?: string | null | undefined;
+  readonly checkpoint_id?: string | undefined;
+  readonly checkpoint_kind?:
+    'plan' | 'direction' | 'aesthetic' | 'spend' | 'delivery' | 'custom' | undefined;
+  readonly checkpoint_key?: string | null | undefined;
+  readonly evidence?: readonly CheckpointEvidenceRef[] | undefined;
+  readonly allow_comment?: boolean | undefined;
+  readonly spend?: CheckpointSpend | undefined;
+  readonly spend_fingerprint?: string | null | undefined;
+  readonly merged_payment?: boolean | undefined;
+  readonly payment_approval?: CheckpointPaymentApproval | null | undefined;
+  readonly payment_reconfirm?: boolean | undefined;
+  readonly previous_approval_id?: string | null | undefined;
+  readonly created_at?: string | undefined;
 }
 
 export type BrowserProviderKind =
@@ -478,6 +596,9 @@ export interface RunDetailPayload {
     readonly state_json: string;
     readonly next_step: string | null;
   } | null;
+  readonly checkpoints?: readonly HumanCheckpointRecord[] | undefined;
+  readonly pending_checkpoint?: HumanCheckpointRecord | null | undefined;
+  readonly approvals?: readonly RunApprovalSummary[] | undefined;
   readonly watch_findings?: readonly WatchFindingRecord[] | undefined;
   readonly watch_signals?:
     | readonly {
@@ -523,13 +644,36 @@ export interface GoalDetailPayload {
 
 export interface RequestEntry {
   readonly id: string;
-  readonly source_kind: 'approval' | 'card' | 'proposal';
+  readonly source_kind: 'approval' | 'card' | 'proposal' | 'checkpoint';
+  readonly action_summary?: string | undefined;
+  readonly risk_reason?: string | undefined;
+  readonly run_id?: string | null | undefined;
+  readonly connector?: string | undefined;
+  readonly destination?: string | undefined;
+  readonly use_case?: string | undefined;
+  readonly scope?: string | undefined;
+  readonly dismissed_at?: string | null | undefined;
+  readonly checkpoint_id?: string | null | undefined;
+  readonly checkpoint_kind?: string | undefined;
+  readonly reissued_from_approval_id?: string | null | undefined;
+  readonly evidence?: readonly CheckpointEvidenceRef[] | undefined;
+  readonly spend?: CheckpointSpend | null | undefined;
+  readonly merged_payment?: boolean | undefined;
   readonly proposal_kind?: string | undefined;
   readonly doc_key?: string | undefined;
   readonly title: string;
   readonly subtitle: string;
   readonly status:
-    'pending' | 'approved' | 'denied' | 'expired' | 'answered' | 'dismissed' | 'rejected' | 'stale';
+    | 'pending'
+    | 'approved'
+    | 'changes_requested'
+    | 'cancelled'
+    | 'denied'
+    | 'expired'
+    | 'answered'
+    | 'dismissed'
+    | 'rejected'
+    | 'stale';
   readonly thread_id: string;
   readonly message_id: string;
   readonly approval_id?: string | undefined;
@@ -543,7 +687,10 @@ export interface RequestEntry {
 export interface RequestDetailPayload {
   readonly id: string;
   readonly card_id?: string | undefined;
-  readonly source_kind: 'approval' | 'card' | 'proposal';
+  readonly source_kind: 'approval' | 'card' | 'proposal' | 'checkpoint';
+  readonly action_summary?: string | undefined;
+  readonly risk_reason?: string | undefined;
+  readonly dismissed_at?: string | null | undefined;
   readonly proposal_kind?: string | undefined;
   readonly doc_key?: string | undefined;
   readonly card_kind?: string | undefined;
@@ -567,6 +714,8 @@ export interface RequestDetailPayload {
     readonly destination_label_en?: string | undefined;
     readonly use_case: string;
     readonly impact_summary: string;
+    readonly action_summary?: string | undefined;
+    readonly risk_reason?: string | undefined;
     readonly script_preview: string | null;
     readonly scope: string;
     readonly risk_tier: string;
@@ -575,7 +724,14 @@ export interface RequestDetailPayload {
     readonly decided_at: string | null;
     readonly consumed_at: string | null;
     readonly granted_by_device_id: string | null;
+    readonly dismissed_at?: string | null | undefined;
+    readonly dismissed_by_device_id?: string | null | undefined;
+    readonly checkpoint_id?: string | null | undefined;
+    readonly spend_fingerprint?: string | null | undefined;
+    readonly reissued_from_approval_id?: string | null | undefined;
   } | null;
+  readonly checkpoint?: HumanCheckpointRecord | null | undefined;
+  readonly evidence?: readonly CheckpointEvidenceRef[] | undefined;
   readonly proposal: {
     readonly id: string;
     readonly doc_key: string;

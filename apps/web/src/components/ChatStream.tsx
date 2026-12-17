@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ArrowDown,
   Check,
@@ -20,7 +29,15 @@ import { Tooltip } from './ui/Tooltip.js';
 import { useModalOverlay } from './ui/useAiloraDialog.js';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
-import { ailoraApi } from '../lib/api.js';
+import { ailoraApi, ApiRequestError } from '../lib/api.js';
+import { formatLocalizedError } from '../lib/errors.js';
+import {
+  buildWaitQueue,
+  findUrgentApproval,
+  formatCountdown,
+  formatLongPendingHint,
+  isApprovalExpired,
+} from '../lib/request-queue.js';
 import {
   performDeliveryDownload,
   resolveDownloadOptions,
@@ -42,6 +59,10 @@ import type {
   MessageRecord,
   OfficePreviewPayload,
 } from '../lib/types.js';
+
+const CheckpointCard = lazy(() =>
+  import('./CheckpointCard.js').then((module) => ({ default: module.CheckpointCard })),
+);
 
 export interface ChatStreamProps {
   readonly threadId: string;
@@ -70,7 +91,19 @@ export interface ChatStreamProps {
       readonly rememberScope?: boolean | undefined;
       readonly rememberBrowserSession?: boolean | undefined;
     },
-  ) => void;
+  ) => void | Promise<void>;
+  readonly onDecideCheckpoint?:
+    | ((
+        messageId: string,
+        checkpointId: string,
+        decision: 'approved' | 'changes_requested' | 'rejected',
+        comment?: string,
+      ) => void | Promise<void>)
+    | undefined;
+  readonly onDismissApproval?:
+    ((messageId: string, approvalId: string) => void | Promise<void>) | undefined;
+  readonly onReissueApproval?:
+    ((messageId: string, approvalId: string) => void | Promise<void>) | undefined;
   readonly onSelectThemeFromSlip: (messageId: string, themeId: ThemeId) => void;
   readonly onDecideProposalSlip?: (
     messageId: string,
@@ -721,6 +754,9 @@ export function ChatStream({
   onScrollTargetHandled,
   onResolveChoice,
   onApproveSlip,
+  onDecideCheckpoint,
+  onDismissApproval,
+  onReissueApproval,
   onSelectThemeFromSlip,
   onDecideProposalSlip,
   onDecideRoutineSetup,
@@ -742,6 +778,10 @@ export function ChatStream({
   const [otherOpen, setOtherOpen] = useState<Record<string, Record<string, boolean>>>({});
   const [otherDrafts, setOtherDrafts] = useState<Record<string, Record<string, string>>>({});
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [activeQueueId, setActiveQueueId] = useState<string | null>(null);
+  const [slipBusyId, setSlipBusyId] = useState<string | null>(null);
+  const [slipErrors, setSlipErrors] = useState<Record<string, string>>({});
+  const [slipEndedIds, setSlipEndedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [lightbox, setLightbox] = useState<LightboxGalleryState | null>(null);
   const [deliveryOverlay, setDeliveryOverlay] = useState<{
     readonly groupId: string;
@@ -900,6 +940,31 @@ export function ChatStream({
     return () => window.removeEventListener('keydown', onKey);
   }, [lightbox]);
 
+  const waitQueue = useMemo(
+    () => buildWaitQueue(messages, nowMs, dismissedIds),
+    [messages, nowMs, dismissedIds],
+  );
+  useEffect(() => {
+    if (activeQueueId && waitQueue.some((item) => item.messageId === activeQueueId)) return;
+    setActiveQueueId(waitQueue[0]?.messageId ?? null);
+  }, [activeQueueId, waitQueue]);
+  const activeQueueItem = useMemo(() => {
+    if (activeQueueId) {
+      const found = waitQueue.find((item) => item.messageId === activeQueueId);
+      if (found) return found;
+    }
+    return waitQueue[0] ?? null;
+  }, [activeQueueId, waitQueue]);
+  const activeQueueMessageId = activeQueueItem?.messageId ?? null;
+  const urgentApproval = useMemo(
+    () => findUrgentApproval(waitQueue, activeQueueMessageId, nowMs),
+    [activeQueueMessageId, nowMs, waitQueue],
+  );
+  const waitQueueCount = waitQueue.length;
+  const hiddenQueueCount = waitQueue.filter(
+    (item) => item.messageId !== activeQueueMessageId,
+  ).length;
+
   const visibleItems = useMemo(() => {
     return messages.filter((msg) => {
       if (dismissedIds.has(msg.id)) return false;
@@ -907,6 +972,10 @@ export function ChatStream({
         const parsed = parseContentJson(msg.content_json);
         const slip = parsed.slip;
         if (!slip) return false;
+        const isQueueSlip =
+          (slip.kind === 'approval' && Boolean(slip.approval_id)) ||
+          (slip.kind === 'checkpoint' && Boolean(slip.checkpoint_id));
+        if (isQueueSlip) return msg.id === activeQueueMessageId;
         if (slip.status && slip.status !== 'pending') return false;
         if (slip.expires_at && Date.parse(slip.expires_at) <= nowMs) return false;
         if (
@@ -920,7 +989,7 @@ export function ChatStream({
       }
       return true;
     });
-  }, [messages, dismissedIds, nowMs, locale]);
+  }, [messages, dismissedIds, nowMs, locale, activeQueueMessageId]);
 
   const shouldVirtualize = visibleItems.length > 200;
 
@@ -1720,6 +1789,75 @@ export function ChatStream({
     });
   };
 
+  const clearSlipError = (msgId: string) => {
+    setSlipErrors((prev) => {
+      if (!(msgId in prev)) return prev;
+      const next = { ...prev };
+      delete next[msgId];
+      return next;
+    });
+  };
+
+  const runSlipAction = async (msgId: string, action: () => Promise<void> | void) => {
+    if (slipBusyId) return;
+    setSlipBusyId(msgId);
+    clearSlipError(msgId);
+    try {
+      await action();
+      dismissSoon(msgId);
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.details['run_ended'] === true) {
+        setSlipEndedIds((prev) => (prev.has(msgId) ? prev : new Set([...prev, msgId])));
+      }
+      setSlipErrors((prev) => ({ ...prev, [msgId]: formatLocalizedError(err, locale) }));
+    } finally {
+      setSlipBusyId(null);
+    }
+  };
+
+  const handleApprovalSlip = (
+    msgId: string,
+    approvalId: string,
+    decision: 'approved' | 'denied',
+    scope: 'once' | 'run',
+    options?: {
+      readonly rememberForRoutine?: boolean | undefined;
+      readonly rememberScope?: boolean | undefined;
+      readonly rememberBrowserSession?: boolean | undefined;
+    },
+  ) => {
+    void runSlipAction(msgId, () => onApproveSlip(msgId, approvalId, decision, scope, options));
+  };
+
+  const handleCheckpointSlip = (
+    msgId: string,
+    checkpointId: string,
+    decision: 'approved' | 'changes_requested' | 'rejected',
+    comment?: string,
+  ) => {
+    if (!onDecideCheckpoint) {
+      setSlipErrors((prev) => ({
+        ...prev,
+        [msgId]:
+          locale === 'en-US'
+            ? 'This decision is unavailable right now.'
+            : '现在暂时无法回应这张确认。',
+      }));
+      return;
+    }
+    void runSlipAction(msgId, () => onDecideCheckpoint(msgId, checkpointId, decision, comment));
+  };
+
+  const handleDismissSlip = (msgId: string, approvalId: string) => {
+    if (!onDismissApproval) return;
+    void runSlipAction(msgId, () => onDismissApproval(msgId, approvalId));
+  };
+
+  const handleReissueSlip = (msgId: string, approvalId: string) => {
+    if (!onReissueApproval) return;
+    void runSlipAction(msgId, () => onReissueApproval(msgId, approvalId));
+  };
+
   const renderRow = (msg: MessageRecord, index: number, absoluteTop?: number) => {
     const parsed = parseContentJson(msg.content_json);
     const wrapperStyle: React.CSSProperties =
@@ -1964,8 +2102,49 @@ export function ChatStream({
         );
       }
 
+      if (slip.kind === 'checkpoint' && slip.checkpoint_id) {
+        return wrapSlipRow(
+          <Suspense
+            fallback={
+              <div className="ephemeral-slip slip-card cp-card" data-slip-kind="checkpoint">
+                <div className="slip-card-header">
+                  <div className="slip-card-heading">
+                    <span className="slip-card-eyebrow">{isEn ? 'Checkpoint' : '请你确认'}</span>
+                    <div className="slip-card-title ailora-serif">
+                      {slip.title || (isEn ? 'Checkpoint' : '请你确认')}
+                    </div>
+                  </div>
+                </div>
+                <div className="slip-card-body">
+                  <p className="slip-lead-text">{slip.prompt}</p>
+                </div>
+              </div>
+            }
+          >
+            <CheckpointCard
+              slip={slip}
+              locale={locale}
+              nowMs={nowMs}
+              busy={slipBusyId === msg.id}
+              error={slipErrors[msg.id] ?? null}
+              onDecide={(decision, comment) =>
+                handleCheckpointSlip(msg.id, slip.checkpoint_id!, decision, comment)
+              }
+              onOpenAttachment={onOpenAttachment}
+            />
+          </Suspense>,
+        );
+      }
+
       const questions = normalizeSlipQuestions(slip, locale);
       const isApproval = slip.kind === 'approval' && Boolean(slip.approval_id);
+      const isExpiredApproval = isApproval && isApprovalExpired(slip, nowMs);
+      const approvalBusy = slipBusyId === msg.id;
+      const approvalError = slipErrors[msg.id] ?? null;
+      const approvalEnded = slipEndedIds.has(msg.id);
+      const approvalWaitHint = formatLongPendingHint(slip.created_at, nowMs, locale);
+      const isPaymentReconfirm = slip.payment_reconfirm === true;
+      const isMergedApproval = slip.merged_payment === true;
       const showSinglePromptBelowTitle =
         Boolean(slip.prompt) && slip.prompt !== slip.title && (questions.length <= 1 || isApproval);
       const eyebrow = isApproval
@@ -1987,17 +2166,153 @@ export function ChatStream({
         slip.title ||
         (questions.length === 1 ? questions[0]?.prompt : undefined) ||
         (isEn ? 'A small note' : '小小一张笺');
+      const approvalRiskLabel =
+        slip.risk_tier === 'high'
+          ? isEn
+            ? 'High'
+            : '高'
+          : slip.risk_tier === 'medium'
+            ? isEn
+              ? 'Moderate'
+              : '适中'
+            : slip.risk_tier === 'low'
+              ? isEn
+                ? 'Light'
+                : '轻'
+              : null;
+      const approvalExpiresLabel = (() => {
+        if (!slip.expires_at) return null;
+        const parsed = Date.parse(slip.expires_at);
+        if (!Number.isFinite(parsed)) return null;
+        try {
+          return new Intl.DateTimeFormat(locale, {
+            month: 'short',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            timeZone: timezone || undefined,
+          }).format(new Date(parsed));
+        } catch {
+          return slip.expires_at;
+        }
+      })();
+      const approvalSummaryText =
+        slip.action_summary?.trim() ||
+        describeApprovalScope(slip.connector ?? '', slip.use_case, isEn);
+      const approvalRiskReason =
+        slip.risk_reason?.trim() ||
+        (slip.risk_tier === 'high'
+          ? isEn
+            ? 'This is high risk and needs your confirmation in person.'
+            : '这是高风险操作，需要你在场逐次确认。'
+          : null);
+
+      if (isApproval && isExpiredApproval) {
+        return wrapSlipRow(
+          renderSlip({
+            eyebrow,
+            title: `${fallbackTitle} · ${isEn ? 'Expired' : '已过期'}`,
+            headerAction: approvalWaitHint ? (
+              <span className="cp-wait-hint">{approvalWaitHint}</span>
+            ) : undefined,
+            body: (
+              <div className="space-y-3 cp-expired-card" data-approval-expired="true">
+                <p className="slip-lead-text">
+                  {isEn
+                    ? 'This confirmation has expired. Reissue it for a fresh 15-minute window, or ignore it.'
+                    : '这张确认已经过期。可以重新发起（新的 15 分钟有效期），或者忽略它。'}
+                </p>
+                <div className="slip-detail-list">
+                  <div className="slip-detail-row">
+                    <span className="slip-detail-label">{isEn ? 'Action' : '动作'}</span>
+                    <span className="slip-detail-value">{approvalSummaryText}</span>
+                  </div>
+                  {slip.destination && !/^tasks\//.test(slip.destination.trim()) ? (
+                    <div className="slip-detail-row">
+                      <span className="slip-detail-label">{isEn ? 'Target' : '去处'}</span>
+                      <span className="slip-detail-value">{slip.destination}</span>
+                    </div>
+                  ) : null}
+                  {approvalRiskReason ? (
+                    <div className="slip-detail-row">
+                      <span className="slip-detail-label">{isEn ? 'Why' : '缘由'}</span>
+                      <span className="slip-detail-value">{approvalRiskReason}</span>
+                    </div>
+                  ) : null}
+                </div>
+                {approvalEnded ? (
+                  <div className="request-settled-note">
+                    {isEn
+                      ? 'This task has ended, so this confirmation cannot be reissued.'
+                      : '这件事已经结束，不能再重新发起。'}
+                  </div>
+                ) : null}
+                {approvalError ? (
+                  <div className="cp-decision-error" role="alert">
+                    {approvalError}
+                  </div>
+                ) : null}
+              </div>
+            ),
+            footer: approvalEnded ? undefined : (
+              <>
+                <button
+                  type="button"
+                  className="slip-btn slip-btn-primary"
+                  disabled={approvalBusy}
+                  onClick={() => handleReissueSlip(msg.id, slip.approval_id!)}
+                >
+                  {approvalBusy
+                    ? isEn
+                      ? 'Reissuing…'
+                      : '正在重新发起…'
+                    : isEn
+                      ? 'Reissue'
+                      : '重新发起'}
+                </button>
+                <button
+                  type="button"
+                  className="slip-btn slip-btn-quiet"
+                  disabled={approvalBusy}
+                  onClick={() => handleDismissSlip(msg.id, slip.approval_id!)}
+                >
+                  {isEn ? 'Ignore' : '忽略'}
+                </button>
+              </>
+            ),
+          }),
+        );
+      }
 
       if (isApproval) {
         const scopeGrantLabel = isEn ? 'Always allow scope' : '以后同范围都准许';
         const packageGrantLabel = isEn ? 'Always allow package' : '以后同包名都准许';
+        const primaryLabel = approvalBusy
+          ? isEn
+            ? 'Sending…'
+            : '正在回应…'
+          : isPaymentReconfirm || isMergedApproval
+            ? isEn
+              ? 'Confirm and pay'
+              : '确认并支付'
+            : copy.approveOnce;
         return wrapSlipRow(
           renderSlip({
             eyebrow,
             title: fallbackTitle,
+            headerAction: approvalWaitHint ? (
+              <span className="cp-wait-hint">{approvalWaitHint}</span>
+            ) : undefined,
             body: (
-              <div className="space-y-3">
-                {showSinglePromptBelowTitle && slip.prompt ? (
+              <div className="space-y-3" data-approval-pending="true">
+                {slip.action_summary ? (
+                  <p className="slip-action-summary" data-testid="approval-action-summary">
+                    {slip.action_summary}
+                  </p>
+                ) : null}
+                {showSinglePromptBelowTitle &&
+                slip.prompt &&
+                slip.prompt !== slip.action_summary ? (
                   <p className="slip-lead-text">{slip.prompt}</p>
                 ) : null}
                 {slip.connector || slip.destination ? (
@@ -2005,9 +2320,7 @@ export function ChatStream({
                     {slip.connector ? (
                       <div className="slip-detail-row">
                         <span className="slip-detail-label">{isEn ? 'Scope' : '范围'}</span>
-                        <span className="slip-detail-value">
-                          {describeApprovalScope(slip.connector, slip.use_case, isEn)}
-                        </span>
+                        <span className="slip-detail-value">{approvalSummaryText}</span>
                       </div>
                     ) : null}
                     {slip.destination && !/^tasks\//.test(slip.destination.trim()) ? (
@@ -2016,6 +2329,27 @@ export function ChatStream({
                         <span className="slip-detail-value">{slip.destination}</span>
                       </div>
                     ) : null}
+                    {slip.risk_tier || slip.risk_reason ? (
+                      <div className="slip-detail-row">
+                        <span className="slip-detail-label">{isEn ? 'Risk' : '风险'}</span>
+                        <span className="slip-detail-value">
+                          {[approvalRiskLabel, approvalRiskReason].filter(Boolean).join(' · ')}
+                        </span>
+                      </div>
+                    ) : null}
+                    {approvalExpiresLabel ? (
+                      <div className="slip-detail-row">
+                        <span className="slip-detail-label">
+                          {isEn ? 'Valid until' : '有效期至'}
+                        </span>
+                        <span className="slip-detail-value">{approvalExpiresLabel}</span>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+                {approvalError ? (
+                  <div className="cp-decision-error" role="alert">
+                    {approvalError}
                   </div>
                 ) : null}
               </div>
@@ -2025,20 +2359,28 @@ export function ChatStream({
                 <button
                   type="button"
                   className="slip-btn slip-btn-primary"
-                  onClick={() => {
-                    dismissSoon(msg.id);
-                    onApproveSlip(msg.id, slip.approval_id!, 'approved', 'once');
-                  }}
+                  disabled={approvalBusy}
+                  onClick={() => handleApprovalSlip(msg.id, slip.approval_id!, 'approved', 'once')}
                 >
-                  {copy.approveOnce}
+                  {primaryLabel}
                 </button>
-                {slip.allow_browser_session || (slip.allow_scope_grant && !slip.allow_remember) ? (
+                {isPaymentReconfirm ? (
                   <button
                     type="button"
                     className="slip-btn slip-btn-secondary"
-                    onClick={() => {
-                      dismissSoon(msg.id);
-                      onApproveSlip(
+                    disabled={approvalBusy}
+                    onClick={() => handleApprovalSlip(msg.id, slip.approval_id!, 'denied', 'once')}
+                  >
+                    {isEn ? 'Change something' : '改一下'}
+                  </button>
+                ) : slip.allow_browser_session ||
+                  (slip.allow_scope_grant && !slip.allow_remember) ? (
+                  <button
+                    type="button"
+                    className="slip-btn slip-btn-secondary"
+                    disabled={approvalBusy}
+                    onClick={() =>
+                      handleApprovalSlip(
                         msg.id,
                         slip.approval_id!,
                         'approved',
@@ -2046,8 +2388,8 @@ export function ChatStream({
                         slip.allow_browser_session
                           ? { rememberBrowserSession: true }
                           : { rememberScope: true },
-                      );
-                    }}
+                      )
+                    }
                   >
                     {slip.allow_browser_session
                       ? isEn
@@ -2061,12 +2403,12 @@ export function ChatStream({
                   <button
                     type="button"
                     className="slip-btn slip-btn-secondary"
-                    onClick={() => {
-                      dismissSoon(msg.id);
-                      onApproveSlip(msg.id, slip.approval_id!, 'approved', 'run', {
+                    disabled={approvalBusy}
+                    onClick={() =>
+                      handleApprovalSlip(msg.id, slip.approval_id!, 'approved', 'run', {
                         rememberForRoutine: true,
-                      });
-                    }}
+                      })
+                    }
                   >
                     {scopeGrantLabel}
                   </button>
@@ -2074,19 +2416,16 @@ export function ChatStream({
                 <button
                   type="button"
                   className="slip-btn slip-btn-quiet"
-                  onClick={() => {
-                    dismissSoon(msg.id);
-                    onApproveSlip(msg.id, slip.approval_id!, 'denied', 'once');
-                  }}
+                  disabled={approvalBusy}
+                  onClick={() => handleApprovalSlip(msg.id, slip.approval_id!, 'denied', 'once')}
                 >
-                  {copy.denyBtn}
+                  {isPaymentReconfirm ? (isEn ? 'Stop here' : '先停下') : copy.denyBtn}
                 </button>
               </>
             ),
           }),
         );
       }
-
       const rendered = renderQuestionCard(msg, slip);
       return wrapSlipRow(
         renderSlip({
@@ -2421,6 +2760,34 @@ export function ChatStream({
                   </span>
                 </div>
               )}
+            </div>
+          ) : null}
+
+          {waitQueueCount > 1 || urgentApproval ? (
+            <div
+              className="chat-queue-bar"
+              data-testid="wait-queue-bar"
+              data-queue-count={waitQueueCount}
+              data-hidden-count={hiddenQueueCount}
+            >
+              {urgentApproval ? (
+                <button
+                  type="button"
+                  className="chat-queue-urgent"
+                  onClick={() => setActiveQueueId(urgentApproval.item.messageId)}
+                >
+                  {locale === 'en-US'
+                    ? `One confirmation expires soon (${formatCountdown(urgentApproval.remainingMs)}) · Handle it first`
+                    : `一个确认即将过期（${formatCountdown(urgentApproval.remainingMs)}）· 先处理`}
+                </button>
+              ) : null}
+              {hiddenQueueCount > 0 ? (
+                <span className="chat-queue-more">
+                  {locale === 'en-US'
+                    ? `${hiddenQueueCount} more waiting for you`
+                    : `还有 ${hiddenQueueCount} 个等你确认`}
+                </span>
+              ) : null}
             </div>
           ) : null}
         </div>

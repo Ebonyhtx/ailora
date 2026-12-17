@@ -67,6 +67,8 @@ export interface CopyBundle {
   readonly requestStatus: {
     readonly pending: string;
     readonly approved: string;
+    readonly changes_requested: string;
+    readonly cancelled: string;
     readonly denied: string;
     readonly expired: string;
     readonly answered: string;
@@ -316,6 +318,8 @@ const ZH: CopyBundle = {
   requestStatus: {
     pending: '待定',
     approved: '已同意',
+    changes_requested: '待你修改',
+    cancelled: '已取消',
     denied: '已拒绝',
     expired: '已过期',
     answered: '已答复',
@@ -624,6 +628,8 @@ const EN: CopyBundle = {
   requestStatus: {
     pending: 'Pending',
     approved: 'Approved',
+    changes_requested: 'Changes requested',
+    cancelled: 'Cancelled',
     denied: 'Denied',
     expired: 'Expired',
     answered: 'Answered',

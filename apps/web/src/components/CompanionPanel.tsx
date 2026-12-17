@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Suspense, lazy, useMemo, useState } from 'react';
 import { Tabs as BaseTabs } from '@base-ui/react/tabs';
 import {
   Bell,
@@ -15,6 +15,7 @@ import {
 } from '@phosphor-icons/react';
 import { Tooltip } from './ui/Tooltip.js';
 import type { PresenceState, ProgressState } from '@ailora/protocol';
+import { formatWaitElapsed, formatLongPendingHint } from '../lib/request-queue.js';
 import {
   formatCommitmentCadence,
   formatCommitmentNextRun,
@@ -35,6 +36,10 @@ import type {
   RunRecord,
 } from '../lib/types.js';
 import { CompanionVisual } from './PortraitFrame.js';
+
+const ActiveRunsBoard = lazy(() =>
+  import('./ActiveRunsBoard.js').then((module) => ({ default: module.ActiveRunsBoard })),
+);
 
 export interface CompanionPanelProps {
   readonly open: boolean;
@@ -370,7 +375,7 @@ export function CompanionPanel({
           <>
             {/* Top Block: 约定 (Routines) */}
             {orderedRoutines.length > 0 ? (
-              <section className="space-y-2">
+              <section data-section="commitments" className="space-y-2">
                 <div
                   className="text-xs font-medium px-1"
                   style={{ color: 'var(--ailora-text-muted)' }}
@@ -444,6 +449,18 @@ export function CompanionPanel({
               </section>
             ) : null}
 
+            {/* Active tasks board (4.5): same runs data, current-state view; hidden when empty */}
+            <Suspense fallback={null}>
+              <ActiveRunsBoard
+                runs={runs}
+                requests={requests}
+                copy={copy}
+                locale={locale}
+                timezone={timezone}
+                onInspectRun={onInspectRun}
+              />
+            </Suspense>
+
             {/* Chronological Date-Grouped Footprints (zero extra header noise) */}
             {groupedRuns.length === 0 && orderedRoutines.length === 0 ? (
               <div
@@ -460,7 +477,11 @@ export function CompanionPanel({
                   const defaultCollapsed = bucketIndex > 1;
                   const isCollapsed = collapsedDays[bucket.label] ?? defaultCollapsed;
                   return (
-                    <section key={bucket.label} className="space-y-1.5">
+                    <section
+                      key={bucket.label}
+                      data-section="footprint-dates"
+                      className="space-y-1.5"
+                    >
                       <button
                         type="button"
                         onClick={() => toggleDay(bucket.label, defaultCollapsed)}
@@ -478,10 +499,13 @@ export function CompanionPanel({
                       {!isCollapsed ? (
                         <ul className="space-y-1 list-none p-0 m-0">
                           {bucket.items.map((run) => {
+                            const isWaiting =
+                              run.status === 'awaiting_approval' || run.status === 'awaiting_user';
                             const isRunning = run.status === 'running' || run.status === 'queued';
-                            const rawSubtitle = isRunning
-                              ? run.active_step_name || run.summary_md || ''
-                              : run.summary_md || run.active_step_name || '';
+                            const rawSubtitle =
+                              isRunning || isWaiting
+                                ? run.active_step_name || run.summary_md || ''
+                                : run.summary_md || run.active_step_name || '';
                             const fallbackSubtitle = rawSubtitle
                               .replace(/[#*`>_~[\]]/g, ' ')
                               .replace(/\s+/g, ' ')
@@ -500,15 +524,27 @@ export function CompanionPanel({
                                 <button
                                   type="button"
                                   onClick={() => onInspectRun(run.id)}
+                                  data-run-id={run.id}
+                                  data-status={run.status}
                                   className="w-full flex items-start justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs cursor-pointer border-0 "
                                   style={{
                                     background: 'var(--ailora-surface-elevated)',
                                     color: 'var(--ailora-text-primary)',
+                                    boxShadow: isWaiting
+                                      ? 'inset 2px 0 0 var(--ailora-accent-amber)'
+                                      : undefined,
                                   }}
                                 >
                                   <div className="min-w-0 flex-1 space-y-0.5">
                                     <div className="flex items-center gap-1.5 min-w-0">
-                                      {isRunning ? (
+                                      {isWaiting ? (
+                                        <Clock
+                                          size={16}
+                                          className="shrink-0"
+                                          style={{ color: 'var(--ailora-accent-amber)' }}
+                                          aria-hidden="true"
+                                        />
+                                      ) : isRunning ? (
                                         <Loader2
                                           size={16}
                                           className="animate-spin motion-reduce:animate-none shrink-0"
@@ -517,6 +553,11 @@ export function CompanionPanel({
                                         />
                                       ) : null}
                                       <span className="truncate font-medium">{run.title}</span>
+                                      {isWaiting ? (
+                                        <span className="active-run-badge">
+                                          {locale === 'en-US' ? 'Waiting' : '等确认'}
+                                        </span>
+                                      ) : null}
                                     </div>
                                     {subtitle ? (
                                       <div
@@ -702,18 +743,37 @@ export function CompanionPanel({
                         </span>
                         <span className="flex items-center gap-1.5 shrink-0">
                           <span
+                            className="text-right"
                             style={{
                               color: 'var(--ailora-text-muted)',
                               fontSize: 'var(--ailora-text-xs)',
                             }}
                           >
-                            {formatDeskDate(req.created_at, locale, timezone)}
+                            <span className="block">
+                              {formatDeskDate(req.created_at, locale, timezone)}
+                            </span>
+                            {req.status === 'pending' ? (
+                              <span className="block">
+                                {locale === 'en-US'
+                                  ? `waiting ${formatWaitElapsed(req.created_at, Date.now(), locale)}`
+                                  : `已等 ${formatWaitElapsed(req.created_at, Date.now(), locale)}`}
+                              </span>
+                            ) : null}
+                            {req.status === 'pending' &&
+                            formatLongPendingHint(req.created_at, Date.now(), locale) ? (
+                              <span className="block cp-wait-hint">
+                                {formatLongPendingHint(req.created_at, Date.now(), locale)}
+                              </span>
+                            ) : null}
                           </span>
                           <span
                             className="rounded-full px-2 py-0.5 text-xs font-medium"
                             style={{ background: pillBg, color: pillInk }}
                           >
-                            {copy.requestStatus[req.status]}
+                            {req.dismissed_at
+                              ? copy.requestStatus.dismissed
+                              : ((copy.requestStatus as Record<string, string>)[req.status] ??
+                                req.status)}
                           </span>
                           <ChevronRight
                             size={16}

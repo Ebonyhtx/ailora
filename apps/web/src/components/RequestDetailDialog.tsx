@@ -9,11 +9,14 @@ import {
   ShieldWarning as ShieldAlert,
   X,
 } from '@phosphor-icons/react';
+import { useState } from 'react';
 import type { InteractionQuestion } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import type { LocaleCode, RequestDetailPayload, RequestEntry } from '../lib/types.js';
 import { SoftScrollArea } from './SoftScroll.js';
+import { CheckpointDetailSection, type CheckpointDecision } from './CheckpointCard.js';
+import { formatLongPendingHint } from '../lib/request-queue.js';
 
 export interface RequestDetailDialogProps {
   readonly open: boolean;
@@ -27,6 +30,13 @@ export interface RequestDetailDialogProps {
   readonly onOpenRun?: ((runId: string) => void) | undefined;
   readonly onDecideProposal?:
     ((proposalId: string, decision: 'approve' | 'reject') => Promise<void>) | undefined;
+  readonly onDecideCheckpoint?:
+    | ((checkpointId: string, decision: CheckpointDecision, comment?: string) => Promise<void>)
+    | undefined;
+  readonly onReissueApproval?: ((approvalId: string) => Promise<void>) | undefined;
+  readonly onDismissApproval?: ((approvalId: string) => Promise<void>) | undefined;
+  readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
+  readonly nowMs?: number | undefined;
 }
 
 const ANSWER_KEY_LABELS: Record<string, string> = {
@@ -332,6 +342,11 @@ export function RequestDetailDialog({
   onJumpToThread,
   onOpenRun,
   onDecideProposal,
+  onDecideCheckpoint,
+  onReissueApproval,
+  onDismissApproval,
+  onOpenAttachment,
+  nowMs,
 }: RequestDetailDialogProps) {
   const {
     ref,
@@ -340,6 +355,41 @@ export function RequestDetailDialog({
     dialogProps,
   } = useAiloraDialog(open, onClose);
   const isEn = locale === 'en-US';
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const effectiveNowMs = nowMs ?? Date.now();
+  const runCheckpointDecision = async (
+    checkpointId: string,
+    decision: CheckpointDecision,
+    comment?: string,
+  ) => {
+    if (!onDecideCheckpoint || actionBusy) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      await onDecideCheckpoint(checkpointId, decision, comment);
+    } catch (err) {
+      setActionError(
+        err instanceof Error && err.message ? err.message : '操作没有完成，请稍后再试。',
+      );
+    } finally {
+      setActionBusy(false);
+    }
+  };
+  const runApprovalLifecycle = async (action: (() => Promise<void>) | undefined) => {
+    if (!action || actionBusy) return;
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      await action();
+    } catch (err) {
+      setActionError(
+        err instanceof Error && err.message ? err.message : '操作没有完成，请稍后再试。',
+      );
+    } finally {
+      setActionBusy(false);
+    }
+  };
 
   const statusLabel = (status: RequestEntry['status']): string => {
     const map = copy.requestStatus as Record<string, string>;
@@ -473,6 +523,42 @@ export function RequestDetailDialog({
                 <Clock size={16} aria-hidden="true" />
                 <span>{timeline}</span>
               </div>
+              {detail.status === 'pending'
+                ? (() => {
+                    const waitHint = formatLongPendingHint(
+                      detail.created_at,
+                      effectiveNowMs,
+                      locale,
+                    );
+                    return waitHint ? <div className="cp-wait-hint">{waitHint}</div> : null;
+                  })()
+                : null}
+
+              {detail.checkpoint ? (
+                <section
+                  className="request-sheet space-y-3"
+                  data-testid="checkpoint-detail-section"
+                >
+                  <div className="request-section-label">
+                    {isEn ? 'Human checkpoint' : '人工确认'}
+                  </div>
+                  <CheckpointDetailSection
+                    checkpoint={detail.checkpoint}
+                    locale={locale}
+                    timezone={timezone}
+                    nowMs={effectiveNowMs}
+                    busy={actionBusy}
+                    error={actionError}
+                    onDecide={
+                      detail.checkpoint.status === 'pending'
+                        ? (decision, comment) =>
+                            void runCheckpointDecision(detail.checkpoint!.id, decision, comment)
+                        : undefined
+                    }
+                    onOpenAttachment={onOpenAttachment}
+                  />
+                </section>
+              ) : null}
 
               {detail.questions.length > 0 ? (
                 <section className="space-y-3">
@@ -621,8 +707,20 @@ export function RequestDetailDialog({
                         : ''}
                     </span>
                   </div>
+                  {detail.approval.action_summary || detail.action_summary ? (
+                    <p className="slip-action-summary" data-testid="request-action-summary">
+                      {detail.approval.action_summary ?? detail.action_summary}
+                    </p>
+                  ) : null}
+                  {detail.approval.risk_reason || detail.risk_reason ? (
+                    <p className="request-body-text" data-testid="request-risk-reason">
+                      {detail.approval.risk_reason ?? detail.risk_reason}
+                    </p>
+                  ) : null}
                   {detail.approval.impact_summary &&
-                  detail.approval.impact_summary !== detail.title ? (
+                  detail.approval.impact_summary !== detail.title &&
+                  detail.approval.impact_summary !==
+                    (detail.approval.action_summary ?? detail.action_summary) ? (
                     <p className="request-body-text">{detail.approval.impact_summary}</p>
                   ) : null}
                   {detail.approval.script_preview ? (
@@ -633,6 +731,65 @@ export function RequestDetailDialog({
                       </summary>
                       <pre className="request-code">{detail.approval.script_preview}</pre>
                     </details>
+                  ) : null}
+                  {(detail.status === 'expired' || detail.approval.status === 'expired') &&
+                  !detail.approval.dismissed_at &&
+                  !detail.approval.reissued_from_approval_id ? (
+                    <div className="space-y-2">
+                      <p className="request-body-text">
+                        {isEn
+                          ? 'This confirmation has expired. Reissue it for a fresh 15 minutes, or ignore it.'
+                          : '这张确认已经过期。可以重新发起（新的 15 分钟有效期），或者忽略它。'}
+                      </p>
+                      {actionError ? (
+                        <div className="cp-decision-error" role="alert">
+                          {actionError}
+                        </div>
+                      ) : null}
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {onReissueApproval ? (
+                          <button
+                            type="button"
+                            className="slip-btn slip-btn-primary"
+                            disabled={actionBusy}
+                            onClick={() =>
+                              void runApprovalLifecycle(() =>
+                                onReissueApproval(detail.approval!.id),
+                              )
+                            }
+                          >
+                            {actionBusy
+                              ? isEn
+                                ? 'Reissuing…'
+                                : '正在重新发起…'
+                              : isEn
+                                ? 'Reissue'
+                                : '重新发起'}
+                          </button>
+                        ) : null}
+                        {onDismissApproval ? (
+                          <button
+                            type="button"
+                            className="slip-btn slip-btn-quiet"
+                            disabled={actionBusy}
+                            onClick={() =>
+                              void runApprovalLifecycle(() =>
+                                onDismissApproval(detail.approval!.id),
+                              )
+                            }
+                          >
+                            {isEn ? 'Ignore' : '忽略'}
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
+                  {detail.approval.dismissed_at ? (
+                    <div className="request-empty-answer">
+                      {isEn
+                        ? 'Ignored — no permission was granted or consumed.'
+                        : '已忽略，没有授权或消耗任何额度。'}
+                    </div>
                   ) : null}
                 </section>
               ) : null}

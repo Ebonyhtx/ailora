@@ -6832,3 +6832,344 @@
     opacity: 0.72;
   }
 }
+
+/* ---------------------------------------------------------------------------
+ * ADR-0050 human checkpoints, approval card upgrades, wait queue, active board
+ * ------------------------------------------------------------------------- */
+.slip-action-summary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  font-weight: 500;
+  color: var(--ailora-text-primary);
+}
+
+.cp-wait-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ailora-accent-amber);
+  background: color-mix(in srgb, var(--ailora-accent-amber) 12%, transparent);
+  white-space: nowrap;
+}
+
+.cp-card .slip-card-header {
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.cp-evidence-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cp-evidence-card {
+  min-width: 0;
+  border-radius: 14px;
+  padding: 8px;
+  background: var(--ailora-surface-paper);
+  border: 1px solid var(--ailora-border-subtle);
+  color: var(--ailora-text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+button.cp-evidence-card {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cp-evidence-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.cp-evidence-title > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cp-evidence-media {
+  padding: 6px;
+}
+
+.cp-evidence-image-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.cp-evidence-image-btn img {
+  display: block;
+  width: 100%;
+  max-height: 168px;
+  object-fit: cover;
+  border-radius: 10px;
+}
+
+.cp-evidence-video {
+  display: block;
+  width: 100%;
+  max-height: 168px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.cp-evidence-audio {
+  width: 100%;
+  height: 34px;
+  margin-top: 6px;
+}
+
+.cp-evidence-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--ailora-text-muted);
+  min-width: 0;
+}
+
+.cp-evidence-caption > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cp-evidence-note {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--ailora-text-muted);
+  word-break: break-word;
+}
+
+.cp-evidence-invalid {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--ailora-accent-danger);
+}
+
+.cp-evidence-text {
+  grid-column: 1 / -1;
+}
+
+.cp-evidence-text-body {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow-y: auto;
+  color: var(--ailora-text-secondary);
+}
+
+.cp-evidence-link {
+  display: block;
+  margin-top: 4px;
+  color: var(--ailora-accent-seal);
+  text-decoration: none;
+  word-break: break-all;
+  font-size: 11px;
+}
+
+.cp-evidence-file {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cp-evidence-file-meta {
+  font-size: 11px;
+  color: var(--ailora-text-muted);
+}
+
+.cp-spend-block {
+  border-radius: 14px;
+  padding: 8px 10px;
+  background: var(--ailora-surface-subtle);
+}
+
+.cp-spend-source {
+  font-size: 11px;
+  color: var(--ailora-text-muted);
+}
+
+.cp-merged-payment {
+  margin-top: 8px;
+  border-radius: 12px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  background: color-mix(in srgb, var(--ailora-accent-amber) 10%, transparent);
+  color: var(--ailora-text-primary);
+}
+
+.cp-merged-title {
+  font-weight: 500;
+  margin-bottom: 4px;
+  color: var(--ailora-accent-amber);
+}
+
+.cp-stop-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-radius: 12px;
+  padding: 8px 10px;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--ailora-accent-danger) 8%, transparent);
+  color: var(--ailora-text-primary);
+}
+
+.cp-decision-error {
+  font-size: 12px;
+  color: var(--ailora-accent-danger);
+  line-height: 1.45;
+}
+
+.cp-decision-comment {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border-radius: 12px;
+  padding: 8px 10px;
+  font-size: 12px;
+  background: var(--ailora-surface-subtle);
+}
+
+.chat-queue-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: 6px auto 2px;
+  padding: 6px 12px;
+  max-width: min(100%, 560px);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--ailora-text-secondary);
+  background: var(--ailora-surface-elevated);
+  border: 1px solid var(--ailora-border-subtle);
+}
+
+.chat-queue-urgent {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ailora-accent-amber);
+  padding: 2px 4px;
+  border-radius: 999px;
+}
+
+.chat-queue-more {
+  color: var(--ailora-text-muted);
+}
+
+.active-runs-board {
+  min-width: 0;
+}
+
+.active-run-card {
+  transition:
+    transform 150ms ease,
+    opacity 150ms ease;
+}
+
+.active-run-card:hover {
+  transform: translateY(-1px);
+}
+
+.active-run-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.active-run-dot[data-kind='waiting'] {
+  color: var(--ailora-accent-amber);
+}
+
+.active-run-dot[data-kind='stuck'] {
+  color: var(--ailora-accent-danger);
+}
+
+.active-run-dot[data-kind='running'] .active-run-pip {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--ailora-accent-indigo);
+  animation: active-run-breathe 2.4s ease-in-out infinite;
+}
+
+.active-run-dot[data-kind='queued'] .active-run-pip {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: 1.5px solid var(--ailora-border-strong);
+}
+
+.active-run-badge {
+  flex-shrink: 0;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ailora-accent-amber);
+  background: color-mix(in srgb, var(--ailora-accent-amber) 14%, transparent);
+}
+
+@keyframes active-run-breathe {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .active-run-dot[data-kind='running'] .active-run-pip {
+    animation: none;
+  }
+  .active-run-card {
+    transition: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .cp-evidence-grid {
+    grid-template-columns: 1fr;
+  }
+  .chat-queue-bar {
+    border-radius: 14px;
+  }
+}

@@ -66,13 +66,21 @@ export class ApiRequestError extends Error {
   readonly code: string;
   readonly status: number;
   readonly retryable: boolean;
+  readonly details: Record<string, unknown>;
 
-  constructor(code: string, message: string, status: number, retryable = false) {
+  constructor(
+    code: string,
+    message: string,
+    status: number,
+    retryable = false,
+    details: Record<string, unknown> = {},
+  ) {
     super(message);
     this.name = 'ApiRequestError';
     this.code = code;
     this.status = status;
     this.retryable = retryable;
+    this.details = details;
   }
 }
 
@@ -100,6 +108,7 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
         errEnv.data.error.message,
         res.status,
         errEnv.data.error.retryable,
+        errEnv.data.error.details ?? {},
       );
     }
     throw new ApiRequestError('ERR_HTTP', `HTTP ${res.status}`, res.status, res.status >= 500);
@@ -394,6 +403,39 @@ export const ailoraApi = {
     return requestJson(`/api/approvals/${encodeURIComponent(id)}/decide`, {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  },
+
+  decideCheckpoint(
+    id: string,
+    input: {
+      decision: 'approved' | 'changes_requested' | 'rejected';
+      comment?: string | undefined;
+    },
+  ): Promise<{
+    ok: boolean;
+    checkpoint: import('./types.js').HumanCheckpointRecord;
+    run: RunRecord;
+  }> {
+    return requestJson(`/api/checkpoints/${encodeURIComponent(id)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  dismissApproval(id: string): Promise<ApprovalItem> {
+    return requestJson(`/api/approvals/${encodeURIComponent(id)}/dismiss`, {
+      method: 'POST',
+    });
+  },
+
+  reissueApproval(id: string): Promise<{
+    ok: boolean;
+    approval: ApprovalItem;
+    original_approval_id: string;
+  }> {
+    return requestJson(`/api/approvals/${encodeURIComponent(id)}/reissue`, {
+      method: 'POST',
     });
   },
 

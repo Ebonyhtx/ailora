@@ -2301,7 +2301,9 @@ async function main() {
         throw new Error('Companion 足迹 panel missing 约定 section after routine creation');
       }
       const commitmentButtons = await page
-        .locator('aside[aria-label="Companion Panel"][data-open="true"] ul button')
+        .locator(
+          'aside[aria-label="Companion Panel"][data-open="true"] section[data-section="commitments"] ul button',
+        )
         .allInnerTexts();
       uiAudit.commitments = commitmentButtons.slice(0, 12);
       await shot('A07-02-commitments-panel.png');
@@ -4883,7 +4885,7 @@ async function main() {
         .click();
       await page.waitForTimeout(300);
       // Expand any collapsed date buckets.
-      const runSections = asideOpen.locator('.space-y-4 section');
+      const runSections = asideOpen.locator('.space-y-4 section[data-section="footprint-dates"]');
       for (let i = 0; i < (await runSections.count()); i += 1) {
         const sec = runSections.nth(i);
         if ((await sec.locator('ul').count()) === 0) {
@@ -4895,7 +4897,9 @@ async function main() {
           await page.waitForTimeout(220);
         }
       }
-      const runButtons = asideOpen.locator('.space-y-4 section ul li button');
+      const runButtons = asideOpen.locator(
+        '.space-y-4 section[data-section="footprint-dates"] ul li button',
+      );
       const runEntries = await runButtons.count();
       if (runEntries === 0) {
         throw new Error('Footprint panel lists no run records for audit');
@@ -4905,7 +4909,9 @@ async function main() {
         if ((await panel.count()) === 0) {
           await openCompanionPanel(page);
         }
-        const buttons = panel.locator('.space-y-4 section ul li button');
+        const buttons = panel.locator(
+          '.space-y-4 section[data-section="footprint-dates"] ul li button',
+        );
         const countNow = await buttons.count();
         if (i >= countNow) break;
         const btn = buttons.nth(i);

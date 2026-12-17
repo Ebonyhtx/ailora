@@ -1,0 +1,818 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CheckpointCard } from '../components/CheckpointCard.js';
+import { ChatStream } from '../components/ChatStream.js';
+import { RequestDetailDialog } from '../components/RequestDetailDialog.js';
+import { FootprintDetailDialog } from '../components/FootprintDetailDialog.js';
+import { ActiveRunsBoard } from '../components/ActiveRunsBoard.js';
+import { CompanionPanel } from '../components/CompanionPanel.js';
+import { ApiRequestError } from '../lib/api.js';
+import { getCopy } from '../lib/i18n.js';
+import { buildWaitQueue } from '../lib/request-queue.js';
+import { selectActiveRuns } from '../lib/active-runs.js';
+import type {
+  EphemeralSlipPayload,
+  MessageRecord,
+  RequestDetailPayload,
+  RequestEntry,
+  RunDetailPayload,
+  RunRecord,
+} from '../lib/types.js';
+
+afterEach(() => cleanup());
+
+const NOW = Date.parse('2026-12-17T12:00:00.000Z');
+
+function message(
+  id: string,
+  payload: Record<string, unknown>,
+  createdAt = '2026-12-17T10:00:00.000Z',
+): MessageRecord {
+  return {
+    id,
+    thread_id: 'thread_main',
+    role: 'card',
+    content_json: JSON.stringify({ id, ...payload }),
+    client_mutation_id: null,
+    run_id: 'run_1',
+    unread: 0,
+    created_at: createdAt,
+  };
+}
+
+function chatProps(overrides: Record<string, unknown> = {}) {
+  return {
+    threadId: 'thread_main',
+    messages: [] as MessageRecord[],
+    streamingText: null,
+    copy: getCopy('zh-CN'),
+    locale: 'zh-CN' as const,
+    timezone: 'Asia/Shanghai',
+    chapterDate: '十二月十七日',
+    onResolveChoice: () => undefined,
+    onApproveSlip: vi.fn(),
+    onSelectThemeFromSlip: () => undefined,
+    ...overrides,
+  };
+}
+
+function requestEntry(overrides: Partial<RequestEntry>): RequestEntry {
+  return {
+    id: 'apr_1',
+    source_kind: 'approval',
+    title: '需要确认',
+    subtitle: 'browser · shop.example.com',
+    status: 'pending',
+    thread_id: 'thread_main',
+    message_id: 'msg_1',
+    expires_at: null,
+    created_at: '2026-12-17T10:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function runRecord(overrides: Partial<RunRecord>): RunRecord {
+  return {
+    id: 'run_1',
+    thread_id: 'thread_main',
+    title: '任务',
+    mode: 'react',
+    status: 'running',
+    current_round: 1,
+    max_rounds: 6,
+    created_at: '2026-12-17T10:00:00.000Z',
+    updated_at: '2026-12-17T11:55:00.000Z',
+    completed_at: null,
+    ...overrides,
+  };
+}
+
+describe('ADR-0050 checkpoint card and evidence rendering', () => {
+  it('renders spend/evidence sections, invalid evidence, and all decision flows', () => {
+    const onDecide = vi.fn();
+    const slip: EphemeralSlipPayload = {
+      id: 'msg_cp',
+      kind: 'checkpoint',
+      checkpoint_id: 'chk_1',
+      checkpoint_kind: 'spend',
+      title: '确认支付方案',
+      prompt: '确认购买这本书吗？',
+      evidence: [
+        { kind: 'image', title: '封面', library_item_id: 'lib_img', mime_type: 'image/png' },
+        { kind: 'video', title: '演示', library_item_id: 'lib_video', mime_type: 'video/mp4' },
+        { kind: 'audio', title: '语音', library_item_id: 'lib_audio', mime_type: 'audio/mpeg' },
+        {
+          kind: 'pdf',
+          title: '订单.pdf',
+          library_item_id: 'lib_pdf',
+          mime_type: 'application/pdf',
+        },
+        { kind: 'text', title: '备注', text: '这是纯文本证据' },
+        { kind: 'link', title: '商品页', path_ref: 'https://shop.example.com/item' },
+        { kind: 'image', title: '失效图片' },
+      ],
+      allow_comment: true,
+      status: 'pending',
+      spend: { amount: 12.5, currency: 'USD', target: 'Bookshop', balance_text: '余额 $80' },
+      merged_payment: true,
+      payment_approval: {
+        connector: 'browser',
+        destination: 'shop.example.com',
+        use_case: 'browser_purchase',
+        impact_summary: '确认支付 $12.5 给 Bookshop',
+        risk_tier: 'high',
+        scope: 'once',
+        ttl_minutes: 15,
+      },
+      created_at: '2026-12-17T10:00:00.000Z',
+    };
+    const view = render(
+      <CheckpointCard
+        slip={slip}
+        locale="zh-CN"
+        nowMs={NOW}
+        busy={false}
+        error={null}
+        onDecide={onDecide}
+      />,
+    );
+    const card = view.container.querySelector('[data-slip-kind="checkpoint"]') as HTMLElement;
+    expect(card).toBeTruthy();
+    expect(card.dataset['mergedPayment']).toBe('true');
+    expect(within(card).getByText(/请你确认/)).toBeTruthy();
+    expect(within(card).getByText('确认支付方案')).toBeTruthy();
+    expect(within(card).getByText('确认购买这本书吗？')).toBeTruthy();
+    expect(within(card).getByText(/USD 12.5/)).toBeTruthy();
+    expect(within(card).getByText(/余额 \$80/)).toBeTruthy();
+    expect(within(card).getByText(/来自页面文本，仅供参考/)).toBeTruthy();
+    expect(within(card).getByText('同时需要确认支付')).toBeTruthy();
+    expect(within(card).getByText('这是纯文本证据')).toBeTruthy();
+    expect(card.querySelector('img')?.getAttribute('src')).toBe('/api/library/lib_img/raw');
+    expect(card.querySelector('video')?.getAttribute('preload')).toBe('metadata');
+    expect(card.querySelector('video')?.hasAttribute('autoplay')).toBe(false);
+    expect(card.querySelector('audio')?.getAttribute('preload')).toBe('none');
+    expect(within(card).getByText('订单.pdf')).toBeTruthy();
+    expect(within(card).getByText('证据已失效，无法预览')).toBeTruthy();
+    expect(card.querySelector('a')?.getAttribute('href')).toBe('https://shop.example.com/item');
+
+    fireEvent.click(within(card).getByRole('button', { name: '确认并支付' }));
+    expect(onDecide).toHaveBeenLastCalledWith('approved');
+
+    fireEvent.click(within(card).getByRole('button', { name: '改一下' }));
+    const textarea = within(card).getByLabelText('修改意见') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: '换成精装版' } });
+    fireEvent.click(within(card).getByRole('button', { name: '按这个改' }));
+    expect(onDecide).toHaveBeenLastCalledWith('changes_requested', '换成精装版');
+
+    // Comment can be submitted blank too (server falls back to the default instruction).
+    fireEvent.change(textarea, { target: { value: '' } });
+    fireEvent.click(within(card).getByRole('button', { name: '按这个改' }));
+    expect(onDecide).toHaveBeenLastCalledWith('changes_requested', undefined);
+
+    // Stop requires a second confirmation and never fires on the first click.
+    fireEvent.click(within(card).getByRole('button', { name: '收起' }));
+    fireEvent.click(within(card).getByRole('button', { name: '先停下' }));
+    expect(onDecide).toHaveBeenCalledTimes(3);
+    expect(within(card).getByText(/确定先停下吗/)).toBeTruthy();
+    fireEvent.click(within(card).getByRole('button', { name: '确定停下' }));
+    expect(onDecide).toHaveBeenLastCalledWith('rejected');
+
+    view.unmount();
+    const busyView = render(
+      <CheckpointCard
+        slip={slip}
+        locale="zh-CN"
+        nowMs={NOW}
+        busy
+        error="没有保存成功"
+        onDecide={onDecide}
+      />,
+    );
+    const busyCard = busyView.container.querySelector(
+      '[data-slip-kind="checkpoint"]',
+    ) as HTMLElement;
+    expect(
+      (within(busyCard).getByRole('button', { name: '正在回应…' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(within(busyCard).getByRole('alert').textContent).toContain('没有保存成功');
+  });
+
+  it('shows the weak long-pending hint only after 24 hours', () => {
+    const base: EphemeralSlipPayload = {
+      id: 'msg_long',
+      kind: 'checkpoint',
+      checkpoint_id: 'chk_long',
+      checkpoint_kind: 'plan',
+      title: '长期等待',
+      prompt: '等你决定',
+      evidence: [],
+      allow_comment: true,
+      status: 'pending',
+      created_at: new Date(NOW - 23 * 60 * 60 * 1000).toISOString(),
+    };
+    const view = render(
+      <CheckpointCard
+        slip={base}
+        locale="zh-CN"
+        nowMs={NOW}
+        busy={false}
+        error={null}
+        onDecide={() => undefined}
+      />,
+    );
+    expect(view.container.textContent).not.toContain('已等待');
+    view.rerender(
+      <CheckpointCard
+        slip={{ ...base, created_at: new Date(NOW - 25 * 60 * 60 * 1000).toISOString() }}
+        locale="zh-CN"
+        nowMs={NOW}
+        busy={false}
+        error={null}
+        onDecide={() => undefined}
+      />,
+    );
+    expect(view.container.textContent).toContain('已等待 1 天');
+  });
+});
+
+describe('ADR-0050 approval card upgrade, expiry UX, and wait queue', () => {
+  it('renders server-generated action summary/risk reason with legacy fallback and busy/error recovery', async () => {
+    const copy = getCopy('zh-CN');
+    const onApproveSlip = vi.fn(() => new Promise<void>(() => undefined));
+    const pendingMessage = message('msg_approval', {
+      kind: 'approval',
+      approval_id: 'apr_approval',
+      title: '读取页面',
+      prompt: '读取页面',
+      action_summary: '服务端生成的动作摘要：读取 example.com 首页',
+      risk_reason: '服务端风险说明：只读取公开内容。',
+      connector: 'http',
+      destination: 'example.com',
+      use_case: 'worker_web_fetch',
+      risk_tier: 'low',
+      expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      status: 'pending',
+      created_at: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(),
+    });
+    const view = render(
+      <ChatStream {...chatProps({ messages: [pendingMessage], onApproveSlip })} />,
+    );
+    expect(screen.getByTestId('approval-action-summary').textContent).toContain(
+      '服务端生成的动作摘要',
+    );
+    expect(screen.getByText(/服务端风险说明/)).toBeTruthy();
+    expect(screen.getByText('已等待 1 天')).toBeTruthy();
+    const approveBtn = screen.getByRole('button', { name: copy.approveOnce }) as HTMLButtonElement;
+    fireEvent.click(approveBtn);
+    expect(onApproveSlip).toHaveBeenCalledWith(
+      'msg_approval',
+      'apr_approval',
+      'approved',
+      'once',
+      undefined,
+    );
+    await waitFor(() => {
+      expect(
+        (screen.getByRole('button', { name: '正在回应…' }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+    });
+    // Optimistic hide only happens after the promise resolves, never on failure.
+    expect(view.container.textContent).toContain('服务端生成的动作摘要');
+
+    cleanup();
+    const failingApprove = vi.fn(async () => {
+      throw new ApiRequestError('ERR_CONFLICT', 'failed', 409);
+    });
+    render(
+      <ChatStream
+        {...chatProps({
+          messages: [pendingMessage],
+          onApproveSlip: failingApprove,
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: copy.approveOnce }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toBeTruthy();
+    });
+    expect(screen.getByTestId('approval-action-summary').textContent).toContain(
+      '服务端生成的动作摘要',
+    );
+
+    cleanup();
+    const legacy = message('msg_legacy', {
+      kind: 'approval',
+      approval_id: 'apr_legacy',
+      title: '搜索资料',
+      prompt: '搜索资料',
+      connector: 'search',
+      destination: 'web',
+      use_case: 'worker_web_search',
+      status: 'pending',
+    });
+    render(<ChatStream {...chatProps({ messages: [legacy] })} />);
+    expect(screen.getByText('网页搜索')).toBeTruthy();
+  });
+
+  it('renders expired approvals quietly with reissue/ignore and marks ended runs', async () => {
+    const onReissueApproval = vi.fn(async () => undefined);
+    const onDismissApproval = vi.fn(async () => undefined);
+    const expired = message('msg_expired', {
+      kind: 'approval',
+      approval_id: 'apr_expired',
+      title: '过期确认',
+      prompt: '过期确认',
+      action_summary: '向 shop.example.com 支付款项（仅本次）',
+      connector: 'browser',
+      destination: 'shop.example.com',
+      use_case: 'browser_purchase',
+      risk_tier: 'high',
+      status: 'pending',
+      expires_at: new Date(NOW - 5 * 60 * 1000).toISOString(),
+      created_at: new Date(NOW - 60 * 60 * 1000).toISOString(),
+    });
+    render(
+      <ChatStream
+        {...chatProps({
+          messages: [expired],
+          onReissueApproval,
+          onDismissApproval,
+        })}
+      />,
+    );
+    expect(screen.getByText(/已过期/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重新发起' }));
+    expect(onReissueApproval).toHaveBeenCalledWith('msg_expired', 'apr_expired');
+    await waitFor(() => {
+      expect(screen.queryByText('过期确认 · 已过期')).toBeNull();
+    });
+
+    cleanup();
+    const rejecting = vi.fn(async () => {
+      throw new ApiRequestError('ERR_CONFLICT', 'run ended', 409, false, { run_ended: true });
+    });
+    render(
+      <ChatStream
+        {...chatProps({
+          messages: [expired],
+          onReissueApproval: rejecting,
+        })}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '重新发起' }));
+    await waitFor(() => {
+      expect(screen.getByText(/这件事已经结束/)).toBeTruthy();
+    });
+    expect(screen.queryByRole('button', { name: '重新发起' })).toBeNull();
+  });
+
+  it('orders the queue by earliest expiry and keeps the current checkpoint until the user switches', async () => {
+    const later = message('msg_later', {
+      kind: 'approval',
+      approval_id: 'apr_later',
+      title: '较晚过期',
+      prompt: '较晚过期',
+      action_summary: '较晚过期的动作',
+      status: 'pending',
+      expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      created_at: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const urgent = message('msg_urgent', {
+      kind: 'approval',
+      approval_id: 'apr_urgent',
+      title: '即将过期',
+      prompt: '即将过期',
+      action_summary: '即将过期的动作',
+      status: 'pending',
+      expires_at: new Date(Date.now() + 90_000).toISOString(),
+      created_at: new Date(Date.now() - 30_000).toISOString(),
+    });
+    const checkpoint = message('msg_cp_wait', {
+      kind: 'checkpoint',
+      checkpoint_id: 'chk_wait',
+      checkpoint_kind: 'plan',
+      title: '当前检查点',
+      prompt: '正在填写意见',
+      evidence: [],
+      allow_comment: true,
+      status: 'pending',
+      created_at: new Date(Date.now() - 120_000).toISOString(),
+    });
+    // Sorting helper assertion.
+    const queue = buildWaitQueue([checkpoint, later, urgent], Date.now());
+    expect(queue.map((item) => item.messageId)).toEqual(['msg_urgent', 'msg_later', 'msg_cp_wait']);
+
+    // Start with the checkpoint visible so it becomes the pinned current card.
+    const view = render(<ChatStream {...chatProps({ messages: [checkpoint] })} />);
+    expect(await screen.findByText('当前检查点')).toBeTruthy();
+    view.rerender(<ChatStream {...chatProps({ messages: [checkpoint, later, urgent] })} />);
+    // The checkpoint is not ripped away; the urgent approval is offered on the queue bar.
+    expect(screen.getByText('当前检查点')).toBeTruthy();
+    expect(screen.queryByText('即将过期的动作')).toBeNull();
+    const urgentBtn = screen.getByRole('button', { name: /一个确认即将过期/ });
+    expect(screen.getByText(/还有 2 个等你确认/)).toBeTruthy();
+    fireEvent.click(urgentBtn);
+    expect(await screen.findByText('即将过期的动作')).toBeTruthy();
+    expect(screen.queryByText('当前检查点')).toBeNull();
+    expect(screen.getByText(/还有 2 个等你确认/)).toBeTruthy();
+  });
+
+  it('keeps an expired head blocking until reissued or ignored', async () => {
+    const copy = getCopy('zh-CN');
+    const expiredHead = message('msg_exp_head', {
+      kind: 'approval',
+      approval_id: 'apr_exp_head',
+      title: '过期的审批',
+      prompt: '过期的审批',
+      action_summary: '过期的动作摘要',
+      status: 'expired',
+      expires_at: new Date(Date.now() - 120_000).toISOString(),
+      created_at: new Date(Date.now() - 300_000).toISOString(),
+    });
+    const next = message('msg_next', {
+      kind: 'checkpoint',
+      checkpoint_id: 'chk_next',
+      checkpoint_kind: 'plan',
+      title: '下一张检查点',
+      prompt: '处理完上一张再出现',
+      evidence: [],
+      allow_comment: true,
+      status: 'pending',
+      created_at: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const onDismissApproval = vi.fn(async () => undefined);
+    render(
+      <ChatStream
+        {...chatProps({
+          messages: [expiredHead, next],
+          onDismissApproval,
+        })}
+      />,
+    );
+    expect(screen.getByText('过期的审批 · 已过期')).toBeTruthy();
+    expect(screen.queryByText('下一张检查点')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '忽略' }));
+    expect(onDismissApproval).toHaveBeenCalledWith('msg_exp_head', 'apr_exp_head');
+    expect(await screen.findByText('下一张检查点')).toBeTruthy();
+    void copy;
+  });
+});
+
+describe('ADR-0050 request detail and footprint checkpoint decisions', () => {
+  const baseDetail: RequestDetailPayload = {
+    id: 'chk_detail',
+    source_kind: 'checkpoint',
+    title: '确认方案',
+    subtitle: '按这个方案继续吗？',
+    status: 'pending',
+    thread_id: 'thread_main',
+    message_id: 'msg_cp',
+    expires_at: null,
+    created_at: '2026-12-16T10:00:00.000Z',
+    decided_at: null,
+    questions: [],
+    answers: null,
+    approval: null,
+    proposal: null,
+    run: { id: 'run_1', title: '任务', status: 'awaiting_user' },
+    thread: { id: 'thread_main', title: '主线' },
+    checkpoint: {
+      id: 'chk_detail',
+      run_id: 'run_1',
+      thread_id: 'thread_main',
+      checkpoint_key: null,
+      kind: 'plan',
+      title: '确认方案',
+      prompt: '按这个方案继续吗？',
+      evidence: [{ kind: 'text', title: '方案', text: '先写提纲' }],
+      allow_comment: true,
+      status: 'pending',
+      created_at: '2026-12-16T10:00:00.000Z',
+      updated_at: '2026-12-16T10:00:00.000Z',
+    },
+  };
+
+  it('supports direct checkpoint decisions in the request ledger detail', async () => {
+    const onDecideCheckpoint = vi.fn(async () => undefined);
+    render(
+      <RequestDetailDialog
+        open
+        detail={baseDetail}
+        loading={false}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        copy={getCopy('zh-CN')}
+        onClose={() => undefined}
+        onDecideCheckpoint={onDecideCheckpoint}
+        nowMs={NOW}
+      />,
+    );
+    expect(screen.getByTestId('checkpoint-detail-section')).toBeTruthy();
+    expect(screen.getByText('先写提纲')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '可以，继续' }));
+    await waitFor(() => {
+      expect(onDecideCheckpoint).toHaveBeenCalledWith('chk_detail', 'approved', undefined);
+    });
+    fireEvent.click(screen.getByRole('button', { name: '改一下' }));
+    fireEvent.change(screen.getByLabelText('修改意见'), { target: { value: '加个时间表' } });
+    fireEvent.click(screen.getByRole('button', { name: '按这个改' }));
+    await waitFor(() => {
+      expect(onDecideCheckpoint).toHaveBeenLastCalledWith(
+        'chk_detail',
+        'changes_requested',
+        '加个时间表',
+      );
+    });
+  });
+
+  it('shows expired approval reissue/dismiss actions in request detail and footprint', async () => {
+    const onReissueApproval = vi.fn(async () => undefined);
+    const onDismissApproval = vi.fn(async () => undefined);
+    const expiredApprovalDetail: RequestDetailPayload = {
+      ...baseDetail,
+      id: 'apr_expired',
+      source_kind: 'approval',
+      title: '支付确认已过期',
+      subtitle: 'browser · shop.example.com',
+      status: 'expired',
+      action_summary: '向 shop.example.com 支付款项（仅本次）',
+      risk_reason: '支付会实际扣款',
+      questions: [],
+      checkpoint: undefined,
+      approval: {
+        id: 'apr_expired',
+        connector: 'browser',
+        destination: 'shop.example.com',
+        use_case: 'browser_purchase',
+        impact_summary: '支付确认已过期',
+        action_summary: '向 shop.example.com 支付款项（仅本次）',
+        risk_reason: '支付会实际扣款',
+        script_preview: null,
+        scope: 'once',
+        risk_tier: 'high',
+        status: 'expired',
+        expires_at: '2026-12-17T11:55:00.000Z',
+        decided_at: '2026-12-17T11:55:00.000Z',
+        consumed_at: null,
+        granted_by_device_id: null,
+      },
+    };
+    render(
+      <RequestDetailDialog
+        open
+        detail={expiredApprovalDetail}
+        loading={false}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        copy={getCopy('zh-CN')}
+        onClose={() => undefined}
+        onReissueApproval={onReissueApproval}
+        onDismissApproval={onDismissApproval}
+        nowMs={NOW}
+      />,
+    );
+    expect(screen.getByTestId('request-action-summary').textContent).toContain('支付款项');
+    fireEvent.click(screen.getByRole('button', { name: '重新发起' }));
+    await waitFor(() => expect(onReissueApproval).toHaveBeenCalledWith('apr_expired'));
+    fireEvent.click(screen.getByRole('button', { name: '忽略' }));
+    await waitFor(() => expect(onDismissApproval).toHaveBeenCalledWith('apr_expired'));
+
+    cleanup();
+    const onDecideCheckpoint = vi.fn(async () => undefined);
+    const runDetail: RunDetailPayload = {
+      run: runRecord({ id: 'run_fp', status: 'awaiting_user' }),
+      steps: [],
+      checkpoints: [
+        {
+          ...baseDetail.checkpoint!,
+          id: 'chk_fp_pending',
+          run_id: 'run_fp',
+          status: 'pending',
+          title: '待确认方案',
+        },
+        {
+          ...baseDetail.checkpoint!,
+          id: 'chk_fp_done',
+          run_id: 'run_fp',
+          status: 'approved',
+          title: '已确认方案',
+          decision_comment: '按你说的来',
+        },
+      ],
+      pending_checkpoint: {
+        ...baseDetail.checkpoint!,
+        id: 'chk_fp_pending',
+        run_id: 'run_fp',
+        status: 'pending',
+        title: '待确认方案',
+      },
+      approvals: [
+        {
+          id: 'apr_fp_expired',
+          run_id: 'run_fp',
+          status: 'expired',
+          scope: 'once',
+          risk_tier: 'high',
+          connector: 'browser',
+          destination: 'shop.example.com',
+          use_case: 'browser_purchase',
+          impact_summary: '过期支付',
+          action_summary: '过期的支付摘要',
+          expires_at: '2026-12-17T11:50:00.000Z',
+          dismissed_at: '2026-12-17T11:51:00.000Z',
+          created_at: '2026-12-17T11:35:00.000Z',
+        },
+      ],
+    };
+    render(
+      <FootprintDetailDialog
+        open
+        detail={runDetail}
+        displayName="清和"
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        onClose={() => undefined}
+        onStopRun={() => undefined}
+        onDecideCheckpoint={onDecideCheckpoint}
+        onReissueApproval={onReissueApproval}
+        onDismissApproval={onDismissApproval}
+        nowMs={NOW}
+      />,
+    );
+    expect(screen.getByTestId('footprint-pending-checkpoint')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '可以，继续' }));
+    await waitFor(() => {
+      expect(onDecideCheckpoint).toHaveBeenCalledWith('chk_fp_pending', 'approved', undefined);
+    });
+    expect(screen.getByText('已确认方案')).toBeTruthy();
+    expect(screen.getByText('过期的支付摘要')).toBeTruthy();
+    expect(screen.getByText('已忽略')).toBeTruthy();
+  });
+});
+
+describe('ADR-0049 active runs board', () => {
+  it('sorts waiting > stuck > running > queued, dedupes runs, and surfaces wait duration', () => {
+    const runs: RunRecord[] = [
+      runRecord({
+        id: 'run_run',
+        status: 'running',
+        title: '运行中',
+        updated_at: '2026-12-17T11:50:00.000Z',
+      }),
+      runRecord({
+        id: 'run_wait',
+        status: 'awaiting_approval',
+        title: '等待确认',
+        updated_at: '2026-12-17T11:40:00.000Z',
+      }),
+      runRecord({
+        id: 'run_paused',
+        status: 'paused',
+        title: '暂停中',
+        updated_at: '2026-12-17T11:45:00.000Z',
+      }),
+      runRecord({
+        id: 'run_queued',
+        status: 'queued',
+        title: '排队中',
+        updated_at: '2026-12-17T11:55:00.000Z',
+      }),
+      runRecord({
+        id: 'run_done',
+        status: 'completed',
+        title: '已完成',
+        updated_at: '2026-12-17T11:58:00.000Z',
+      }),
+      runRecord({
+        id: 'run_failed_old',
+        status: 'failed',
+        title: '很久前失败',
+        updated_at: '2026-12-10T11:58:00.000Z',
+      }),
+    ];
+    const requests: RequestEntry[] = [
+      requestEntry({
+        id: 'chk_wait',
+        source_kind: 'checkpoint',
+        checkpoint_id: 'chk_wait',
+        run_id: 'run_wait',
+        status: 'pending',
+        expires_at: null,
+        created_at: new Date(NOW - 25 * 60 * 60 * 1000).toISOString(),
+        title: '等待确认',
+      }),
+    ];
+    const ordered = selectActiveRuns(runs, requests, NOW);
+    expect(ordered.map((entry) => entry.run.id)).toEqual([
+      'run_wait',
+      'run_paused',
+      'run_run',
+      'run_queued',
+    ]);
+    const onInspectRun = vi.fn();
+    render(
+      <ActiveRunsBoard
+        runs={runs}
+        requests={requests}
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        onInspectRun={onInspectRun}
+        nowMs={NOW}
+      />,
+    );
+    const board = document.querySelector('[data-section="active"]') as HTMLElement;
+    expect(board).toBeTruthy();
+    expect(within(board).getAllByRole('button').length).toBe(4);
+    const waitingBtn = within(board).getByText('等待确认').closest('button') as HTMLButtonElement;
+    expect(waitingBtn.dataset['status']).toBe('awaiting_approval');
+    expect(waitingBtn.dataset['progress']).toBe('awaiting_user');
+    expect(within(board).getByText('等你确认')).toBeTruthy();
+    expect(within(board).getByText('已等待 1 天')).toBeTruthy();
+    expect(within(board).getByTestId('active-run-long-pending').textContent).toContain(
+      '已等待 1 天',
+    );
+    fireEvent.click(waitingBtn);
+    expect(onInspectRun).toHaveBeenCalledWith('run_wait');
+
+    cleanup();
+    const empty = render(
+      <ActiveRunsBoard
+        runs={[runRecord({ status: 'completed', title: '已完成' })]}
+        requests={[]}
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        onInspectRun={onInspectRun}
+        nowMs={NOW}
+      />,
+    );
+    expect(empty.container.querySelector('[data-section="active"]')).toBeNull();
+  });
+
+  it('places the board between commitments and footprint history and badges waiting history runs', async () => {
+    const copy = getCopy('zh-CN');
+    const run = runRecord({
+      id: 'run_companion_wait',
+      status: 'awaiting_user',
+      title: '等确认的任务',
+      created_at: '2026-12-17T09:00:00.000Z',
+    });
+    const requests: RequestEntry[] = [
+      requestEntry({
+        id: 'chk_c',
+        source_kind: 'checkpoint',
+        checkpoint_id: 'chk_c',
+        run_id: run.id,
+        status: 'pending',
+        title: '等确认的任务',
+        created_at: '2026-12-17T09:30:00.000Z',
+      }),
+    ];
+    render(
+      <CompanionPanel
+        open
+        activeTab="tracks"
+        displayName="清和"
+        presence="wait"
+        progress="awaiting_user"
+        liveVideoEnabled={false}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        routines={[
+          {
+            id: 'rtn_1',
+            title: '每天早上七点早安',
+            kind: 'routine',
+            cron_expr: '0 7 * * *',
+            enabled: 1,
+            next_run_at: '2026-12-18T07:00:00.000Z',
+            created_at: '2026-12-16T00:00:00.000Z',
+            updated_at: '2026-12-16T00:00:00.000Z',
+            goal_id: null,
+          } as never,
+        ]}
+        runs={[run]}
+        requests={requests}
+        identityDocs={[]}
+        onChangeTab={() => undefined}
+        onClose={() => undefined}
+        onWhisperEditPortrait={() => undefined}
+        onInspectRun={() => undefined}
+        onInspectRequest={() => undefined}
+        onOpenIdentityDoc={() => undefined}
+      />,
+    );
+    const board = (await screen.findByText('进行中')).closest('section') as HTMLElement;
+    expect(board.dataset['section']).toBe('active');
+    const commitments = screen.getByText('约定');
+    const history = document.querySelector('[data-section="footprint-dates"]') as HTMLElement;
+    expect(
+      commitments.compareDocumentPosition(board) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(board.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(history).getByText('等确认')).toBeTruthy();
+  });
+});
