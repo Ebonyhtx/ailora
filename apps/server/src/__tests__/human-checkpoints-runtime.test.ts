@@ -15,7 +15,7 @@ import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import { decideHumanCheckpoint } from '../interaction/checkpoint-routes.js';
 import { ModelGateway } from '../llm/index.js';
 import {
-  BuiltInRunWorker,
+  RunWorker,
   RunStore,
   createSqliteFallbackDeskBridge,
 } from '../orchestrator/index.js';
@@ -139,7 +139,7 @@ function makeWorker(
 ) {
   const registry = options.registry ?? new WorkerRegistry();
   if (!registry.get('builtin')) registry.register(new BuiltinGeneralWorkerAdapter());
-  return new BuiltInRunWorker(h.db, h.runStore, h.gateway, undefined, {
+  return new RunWorker(h.db, h.runStore, h.gateway, undefined, {
     dataDir: h.dir,
     approvalGate: h.approvalGate,
     deskBridge: h.deskBridge,

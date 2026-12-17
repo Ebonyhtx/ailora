@@ -2,7 +2,7 @@
 /**
  * Deterministic Phase 2 (ADR-0040/0041/0042) runtime E2E invariant harness.
  *
- * Runs the built server runtime (SQLite migrations, RunStore, BuiltInRunWorker,
+ * Runs the built server runtime (SQLite migrations, RunStore, RunWorker,
  * WatchObserver deterministic gate, graded verification/acceptance pipeline, main
  * presentation exit and Gateway) against a scripted model, and asserts the four hard
  * agent-boundary invariants with non-vacuous triggers:
@@ -33,7 +33,7 @@ const { getBriefRevisionStatus, openAiloraDatabase, runMigrations, withImmediate
   await dist('db/index.js');
 const { ModelGateway } = await dist('llm/index.js');
 const {
-  BuiltInRunWorker,
+  RunWorker,
   RunStore,
   parseRunRecoveryState,
   createSqliteFallbackDeskBridge,
@@ -253,7 +253,7 @@ try {
   registry.register(makeMarkdownAdapter(adapterState));
   const records = [];
   const progressEvents = [];
-  const worker = new BuiltInRunWorker(probe.db, probe.store, probe.gateway, undefined, {
+  const worker = new RunWorker(probe.db, probe.store, probe.gateway, undefined, {
     dataDir: probe.dir,
     workerRegistry: registry,
     onPresentation: fallbackPresenter(records),
@@ -348,7 +348,7 @@ try {
   registry.register(makeMarkdownAdapter(adapterState));
   const records = [];
   const progressEvents = [];
-  const worker = new BuiltInRunWorker(failing.db, failing.store, failing.gateway, undefined, {
+  const worker = new RunWorker(failing.db, failing.store, failing.gateway, undefined, {
     dataDir: failing.dir,
     workerRegistry: registry,
     onPresentation: fallbackPresenter(records),
@@ -443,7 +443,7 @@ try {
   registry.register(makeMarkdownAdapter(adapterState));
   const records = [];
   const progressEvents = [];
-  const worker = new BuiltInRunWorker(
+  const worker = new RunWorker(
     unavailable.db,
     unavailable.store,
     unavailable.gateway,
@@ -912,7 +912,7 @@ await scenario(
           key: `e2e:checkpoint-${mode}`,
           title: '确认方案后再做',
         });
-        const worker = new BuiltInRunWorker(harness.db, harness.store, harness.gateway, undefined, {
+        const worker = new RunWorker(harness.db, harness.store, harness.gateway, undefined, {
           dataDir: harness.dir,
         });
         await worker.drainQueuedRuns(2);
@@ -1204,7 +1204,7 @@ await scenario(
         },
       });
       const presentations = [];
-      const worker = new BuiltInRunWorker(harness.db, harness.store, harness.gateway, undefined, {
+      const worker = new RunWorker(harness.db, harness.store, harness.gateway, undefined, {
         dataDir: harness.dir,
         workerRegistry: registry,
         onPresentation: fallbackPresenter(presentations),
@@ -1363,7 +1363,7 @@ await scenario(
         },
       });
       const presentations = [];
-      const worker = new BuiltInRunWorker(harness.db, harness.store, harness.gateway, undefined, {
+      const worker = new RunWorker(harness.db, harness.store, harness.gateway, undefined, {
         dataDir: harness.dir,
         workerRegistry: registry,
         onPresentation: fallbackPresenter(presentations),
@@ -1444,7 +1444,7 @@ await scenario(
       const registry = new WorkerRegistry();
       registry.register(new BuiltinGeneralWorkerAdapter());
       const presentations = [];
-      const worker = new BuiltInRunWorker(harness.db, harness.store, harness.gateway, undefined, {
+      const worker = new RunWorker(harness.db, harness.store, harness.gateway, undefined, {
         dataDir: harness.dir,
         approvalGate,
         deskBridge,

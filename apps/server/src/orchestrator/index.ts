@@ -2,7 +2,6 @@ export * from './checkpointer.js';
 export * from './recovery.js';
 export * from './progress-events.js';
 export * from './agent-roles.js';
-export * from './sop-runner.js';
 export * from './watchdog.js';
 export * from './scheduler.js';
 export {
@@ -28,9 +27,8 @@ export {
   type GoalLinkRow,
   type LinkRoutineToGoalResult,
 } from './routine-service.js';
-export * from './built-in-sops.js';
+export * from './run-worker.js';
 export * from './signal-bus.js';
-export * from './sop-dag.js';
 export * from './pool.js';
 export {
   projectRunFootprint,

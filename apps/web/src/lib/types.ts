@@ -1436,8 +1436,7 @@ export type BuiltInSopId =
   | 'sop.digest.daily'
   | 'sop.review.weekly'
   | 'sop.library.triage'
-  | 'sop.reminder.deliver'
-  | 'sop.agent.task';
+  | 'sop.reminder.deliver';
 
 export interface BuiltInSopSummary {
   readonly sop_id: BuiltInSopId;
@@ -1452,7 +1451,7 @@ export interface RoutineRecord {
   readonly id: string;
   readonly title: string;
   readonly cron_expr: string;
-  readonly sop_id: string;
+  readonly sop_id: string | null;
   readonly enabled: number;
   readonly next_run_at: string;
   readonly last_run_at?: string | null | undefined;

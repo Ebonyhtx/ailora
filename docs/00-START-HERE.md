@@ -63,7 +63,7 @@ interaction/router ── 纯聊天 ──► direct_reply（即时回答，不�
 ```text
 apps/server/src/
   interaction/   网关、鉴权、One Agent Core（`agent-core.ts`）、Turn 控制面、消息/收藏/备份 HTTP
-  orchestrator/  Run 状态机、SOP/DAG、调度器、checkpointer、watchdog、ConcurrentRunPool
+  orchestrator/  Run 状态机、内置固定例行流程（ADR-0056）、调度器、checkpointer、watchdog、ConcurrentRunPool
   worker/        内置 peer agent 运行时、规范 Worker 工具集（见 `worker/builtin-tools.ts`）、外部 adapter、SKILL 目录
   watch/         只读验收/足迹投影
   capabilities/  连接器、MCP、sandbox-broker 客户端、浏览器
@@ -74,7 +74,7 @@ apps/server/src/
   db/            node:sqlite、迁移、事务
   config/        配置与安全默认值
 packages/
-  core/ protocol/ design-tokens/ model-option-map/   （零 JSX）
+  protocol/ design-tokens/ model-option-map/   （零 JSX）
 apps/web/         Vite + React + Tailwind v4；`web.test.tsx` 是 DOM 契约
 services/sandbox-broker/   无网络、只读、cap-drop=ALL 的隔离执行
 scripts/         门禁、E2E、部署与仓库检查
@@ -82,7 +82,7 @@ docs/            公开事实源；本地私有材料永不提交、永不互相
 ```
 
 **请求入口**：`apps/server/src/main.ts` → `interaction/app.ts` → `DualModeTurnRouter.handleUserTurn`。  
-**Run 入口**：`orchestrator/checkpointer.ts` (`RunStore`) + `orchestrator/built-in-sops.ts` (`BuiltInRunWorker`) + `orchestrator/pool.ts` (`ConcurrentRunPool`)。  
+**Run 入口**：`orchestrator/checkpointer.ts` (`RunStore`) + `orchestrator/run-worker.ts` (`RunWorker`) + `orchestrator/pool.ts` (`ConcurrentRunPool`)。  
 **模型调用**：只经 `llm/gateway.ts`；任何新调用都不得绕过 `ModelGateway` 写 usage。
 
 ---

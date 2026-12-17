@@ -37,7 +37,7 @@ export interface RoutineRow {
   readonly id: string;
   readonly title: string;
   readonly cron_expr: string;
-  readonly sop_id: string;
+  readonly sop_id: string | null;
   readonly config_json: string;
   readonly misfire_policy: 'skip' | 'run_once';
   readonly enabled: number;
@@ -210,7 +210,7 @@ export interface RegisterRoutineInput {
   readonly threadId?: string | undefined;
   readonly title: string;
   readonly cronExpr: string;
-  readonly sopId: string;
+  readonly sopId?: string | null | undefined;
   readonly misfirePolicy?: 'skip' | 'run_once' | undefined;
   readonly config?: z.input<typeof RoutineConfigSchema> | undefined;
   readonly nextRunAtIso?: string | undefined;
@@ -351,7 +351,7 @@ export function insertRoutineRecord(db: DatabaseSync, input: RegisterRoutineInpu
       id,
       input.title,
       resolvedCronExpr,
-      input.sopId,
+      input.sopId ?? null,
       JSON.stringify(storedConfig),
       input.misfirePolicy ?? 'run_once',
       resolvedNextRunAt,
@@ -442,7 +442,7 @@ export function createRoutineWithWatchGoal(
       threadId,
       title: input.title,
       cronExpr: input.cronExpr,
-      sopId: input.sopId,
+      sopId: input.sopId ?? null,
       ...(input.misfirePolicy ? { misfirePolicy: input.misfirePolicy } : {}),
       config: input.config,
       ...(input.nextRunAtIso ? { nextRunAtIso: input.nextRunAtIso } : {}),

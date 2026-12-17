@@ -993,7 +993,17 @@ export function planAndRestoreBackup(
         finalConfig['target_thread_id'] = resolvedThreadId;
       }
       delete finalConfig['goal_id'];
-      const normalizedConfigJson = JSON.stringify(RoutineConfigSchema.parse(finalConfig));
+      const restoredConfig = RoutineConfigSchema.parse(finalConfig);
+      const normalizedConfigJson = JSON.stringify(restoredConfig);
+      const rawSopId = typeof r['sop_id'] === 'string' ? r['sop_id'] : null;
+      const normalizedSopId =
+        rawSopId === 'sop.agent.task'
+          ? null
+          : rawSopId === null
+            ? restoredConfig.kind === 'agent'
+              ? null
+              : 'sop.digest.daily'
+            : rawSopId;
       db.prepare(
         `INSERT INTO routines (
            id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
@@ -1005,7 +1015,7 @@ export function planAndRestoreBackup(
         routineId,
         String(r['title'] ?? 'Restored Routine'),
         String(r['cron_expr'] ?? '0 8 * * *'),
-        String(r['sop_id'] ?? 'sop.digest.daily'),
+        normalizedSopId,
         normalizedConfigJson,
         String(r['misfire_policy'] ?? 'run_once'),
         Number(r['enabled'] ?? 1),

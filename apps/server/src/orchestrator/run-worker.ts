@@ -9,11 +9,9 @@ import {
   MAX_BOARD_HTML_BYTES,
   canonicalSpendFingerprint,
   formatApprovalDestinationLabel,
-  SopSpecSchema,
   WORKER_HEARTBEAT_INTERVAL_MS,
   type BrowserToolBridge,
   type ProgressState,
-  type SopSpec,
   type WorkerAdapterKind,
 } from '@ailora/protocol';
 import {
@@ -64,7 +62,6 @@ import { normalizeRunAgentRole } from './agent-roles.js';
 import { ConcurrentRunPool } from './pool.js';
 import type { RuntimeProgressCallback } from './progress-events.js';
 import { RouterSignalBus } from './signal-bus.js';
-import { SopDagRunner } from './sop-runner.js';
 
 export {
   containsCspBlockedEval,
@@ -76,11 +73,29 @@ export {
 export type BuiltInSopId =
   'sop.digest.daily' | 'sop.review.weekly' | 'sop.library.triage' | 'sop.reminder.deliver';
 
+export type BuiltInSopStepKind = 'collect' | 'synthesize' | 'publish' | 'deliver';
+
+export interface BuiltInSopStep {
+  readonly stepId: string;
+  readonly name: string;
+  readonly capability: string;
+  readonly kind: BuiltInSopStepKind;
+}
+
+/**
+ * Fixed built-in routine flows (ADR-0056): plain sequential functions with durable step
+ * ledger rows. They are not a generic DAG/SOP engine; no user-defined SOP spec exists.
+ */
 export interface BuiltInSopCatalogItem {
   readonly id: BuiltInSopId;
   readonly titleZh: string;
   readonly titleEn: string;
-  readonly spec: SopSpec;
+  readonly description: string;
+  readonly constraints: {
+    readonly maxCostUsd: number;
+    readonly timeoutMs: number;
+  };
+  readonly steps: readonly BuiltInSopStep[];
 }
 
 export const BUILT_IN_SOPS: readonly BuiltInSopCatalogItem[] = [
@@ -88,121 +103,92 @@ export const BUILT_IN_SOPS: readonly BuiltInSopCatalogItem[] = [
     id: 'sop.digest.daily',
     titleZh: '每日案头晨报',
     titleEn: 'Daily Desk Digest',
-    spec: SopSpecSchema.parse({
-      schema_version: '1.0',
-      sop_id: 'sop.digest.daily',
-      title: '每日案头晨报',
-      description: 'Gather recent notes, sparks, and memories into a calm desk digest.',
-      constraints: { max_cost_usd: 0.25, timeout_ms: 180_000, durability: 'async' },
-      steps: [
-        {
-          step_id: 'collect_context',
-          name: '汇总近况与惦记',
-          capability: 'steward.context.read',
-          depends_on: [],
-          idempotency_key_template: '{run_id}:{step_id}',
-        },
-        {
-          step_id: 'synthesize_digest',
-          name: '拟写晨间摘要',
-          capability: 'llm.fast_cheap.generate',
-          depends_on: ['collect_context'],
-          idempotency_key_template: '{run_id}:{step_id}',
-        },
-        {
-          step_id: 'publish_digest',
-          name: '归档并递交轻声提示',
-          capability: 'interaction.digest.publish',
-          depends_on: ['synthesize_digest'],
-          idempotency_key_template: '{run_id}:{step_id}',
-        },
-      ],
-    }),
+    description: 'Gather recent notes, sparks, and memories into a calm desk digest.',
+    constraints: { maxCostUsd: 0.25, timeoutMs: 180_000 },
+    steps: [
+      {
+        stepId: 'collect_context',
+        name: '汇总近况与惦记',
+        capability: 'steward.context.read',
+        kind: 'collect',
+      },
+      {
+        stepId: 'synthesize_digest',
+        name: '拟写晨间摘要',
+        capability: 'llm.fast_cheap.generate',
+        kind: 'synthesize',
+      },
+      {
+        stepId: 'publish_digest',
+        name: '归档并递交轻声提示',
+        capability: 'interaction.digest.publish',
+        kind: 'publish',
+      },
+    ],
   },
   {
     id: 'sop.review.weekly',
     titleZh: '每周回顾手记',
     titleEn: 'Weekly Reflection Review',
-    spec: SopSpecSchema.parse({
-      schema_version: '1.0',
-      sop_id: 'sop.review.weekly',
-      title: '每周回顾手记',
-      description: 'Compile weekly reflection letter grounded in stored memories and goals.',
-      constraints: { max_cost_usd: 0.4, timeout_ms: 240_000, durability: 'async' },
-      steps: [
-        {
-          step_id: 'collect_week_context',
-          name: '梳理过去七天行迹与记忆',
-          capability: 'steward.context.read',
-          depends_on: [],
-          idempotency_key_template: '{run_id}:{step_id}',
-        },
-        {
-          step_id: 'compose_reflection',
-          name: '整理一周复盘信笺',
-          capability: 'llm.balanced.generate',
-          depends_on: ['collect_week_context'],
-          idempotency_key_template: '{run_id}:{step_id}',
-        },
-        {
-          step_id: 'archive_review',
-          name: '放入 Ailora 的家并记入对话',
-          capability: 'library.markdown.save',
-          depends_on: ['compose_reflection'],
-          idempotency_key_template: '{run_id}:{step_id}',
-        },
-      ],
-    }),
+    description: 'Compile weekly reflection letter grounded in stored memories and goals.',
+    constraints: { maxCostUsd: 0.4, timeoutMs: 240_000 },
+    steps: [
+      {
+        stepId: 'collect_week_context',
+        name: '梳理过去七天行迹与记忆',
+        capability: 'steward.context.read',
+        kind: 'collect',
+      },
+      {
+        stepId: 'compose_reflection',
+        name: '整理一周复盘信笺',
+        capability: 'llm.balanced.generate',
+        kind: 'synthesize',
+      },
+      {
+        stepId: 'archive_review',
+        name: '放入 Ailora 的家并记入对话',
+        capability: 'library.markdown.save',
+        kind: 'publish',
+      },
+    ],
   },
   {
     id: 'sop.library.triage',
     titleZh: '整理惦记与留存文档',
     titleEn: 'Sparks & Library Triage',
-    spec: SopSpecSchema.parse({
-      schema_version: '1.0',
-      sop_id: 'sop.library.triage',
-      title: '整理惦记与留存文档',
-      description: 'Organize pending sparks and summarize saved library items.',
-      constraints: { max_cost_usd: 0.25, timeout_ms: 180_000, durability: 'async' },
-      steps: [
-        {
-          step_id: 'scan_items',
-          name: '清点尚未整理的惦记与文档',
-          capability: 'steward.sparks.read',
-          depends_on: [],
-          idempotency_key_template: '{run_id}:{step_id}',
-        },
-        {
-          step_id: 'apply_triage',
-          name: '归纳主题并生成整理目录',
-          capability: 'library.triage.apply',
-          depends_on: ['scan_items'],
-          idempotency_key_template: '{run_id}:{step_id}',
-        },
-      ],
-    }),
+    description: 'Organize pending sparks and summarize saved library items.',
+    constraints: { maxCostUsd: 0.25, timeoutMs: 180_000 },
+    steps: [
+      {
+        stepId: 'scan_items',
+        name: '清点尚未整理的惦记与文档',
+        capability: 'steward.sparks.read',
+        kind: 'collect',
+      },
+      {
+        stepId: 'apply_triage',
+        name: '归纳主题并生成整理目录',
+        capability: 'library.triage.apply',
+        kind: 'synthesize',
+      },
+    ],
   },
   {
     id: 'sop.reminder.deliver',
     titleZh: '轻声提醒',
     titleEn: 'Gentle Reminder',
-    spec: SopSpecSchema.parse({
-      schema_version: '1.0',
-      sop_id: 'sop.reminder.deliver',
-      title: '轻声提醒',
-      description:
-        'Deliver a timely, warm reminder directly in dialogue without creating extraneous files.',
-      constraints: { max_cost_usd: 0.1, timeout_ms: 60_000, durability: 'async' },
-      steps: [
-        {
-          step_id: 'deliver_reminder',
-          name: '到点递出轻声提醒',
-          capability: 'interaction.reminder.deliver',
-          depends_on: [],
-          idempotency_key_template: '{run_id}:{step_id}',
-        },
-      ],
-    }),
+    description:
+      'Deliver a timely, warm reminder directly in dialogue without creating extraneous files.',
+    constraints: { maxCostUsd: 0.1, timeoutMs: 60_000 },
+    steps: [
+      {
+        stepId: 'deliver_reminder',
+        name: '到点递出轻声提醒',
+        capability: 'interaction.reminder.deliver',
+        kind: 'deliver',
+      },
+    ],
   },
 ];
 
@@ -214,7 +200,14 @@ function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-export interface BuiltInRunWorkerOptions {
+function getRunSpentUsd(db: DatabaseSync, runId: string): number {
+  const row = db
+    .prepare('SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM model_usage WHERE run_id = ?')
+    .get(runId) as { spent: number };
+  return row.spent;
+}
+
+export interface RunWorkerOptions {
   readonly dataDir?: string | undefined;
   readonly approvalGate?: ApprovalGate | undefined;
   readonly preapprovalStore?: PreapprovalStore | undefined;
@@ -559,8 +552,7 @@ export function createSqliteFallbackDeskBridge(
   };
 }
 
-export class BuiltInRunWorker {
-  private readonly sopRunner: SopDagRunner;
+export class RunWorker {
   private readonly dataDir: string;
   private readonly workerRegistry: WorkerRegistry;
   private readonly deskBridge: WorkerDeskBridge;
@@ -573,10 +565,9 @@ export class BuiltInRunWorker {
     private readonly store: RunStore,
     private readonly gateway: ModelGateway,
     private readonly onEventsFlushed?: (() => void) | undefined,
-    private readonly options?: BuiltInRunWorkerOptions | undefined,
+    private readonly options?: RunWorkerOptions | undefined,
   ) {
     this.dataDir = options?.dataDir ?? resolve(process.cwd(), '.ailora-worker-tmp');
-    this.sopRunner = new SopDagRunner(db, store);
     this.workerRegistry = options?.workerRegistry ?? new WorkerRegistry();
     if (!this.workerRegistry.get('builtin')) {
       this.workerRegistry.register(new BuiltinGeneralWorkerAdapter());
@@ -694,168 +685,262 @@ export class BuiltInRunWorker {
 
   private async executeBuiltInSop(
     run: RunRow,
-    sopItem: BuiltInSopCatalogItem,
+    flow: BuiltInSopCatalogItem,
     helpers?: {
       readonly abortSignal?: AbortSignal | undefined;
       readonly drainSteers?: (() => readonly WorkerSteerMessage[]) | undefined;
     },
   ): Promise<void> {
-    const abortedStep = (stepId: string, attempt: number) => ({
-      step_id: stepId,
-      attempt,
-      status: 'succeeded' as const,
-      summary: 'Paused before side effects',
-      outputs: { paused: true },
-      artifacts: [],
-    });
-    if (sopItem.id === 'sop.reminder.deliver') {
-      const cp = this.store.getLatestCheckpoint(run.id);
-      const rawIntent = cp?.state?.['intent'];
-      const runIntent =
-        typeof rawIntent === 'string' && rawIntent.trim() ? rawIntent.trim() : run.title;
-      await this.sopRunner.execute({
-        runId: run.id,
-        spec: sopItem.spec,
-        signal: helpers?.abortSignal,
-        stepExecutor: async ({ step, attempt, signal }) => {
-          if (signal?.aborted) return abortedStep(step.step_id, attempt);
-          const nowIso = new Date().toISOString();
-          // ADR-0041 §6: reminder SOP creates an internal candidate/handoff; the main
-          // presentation exit is the only path that writes a user message. Explicit reminders
-          // stay exempt from silence/budget gates and never trigger a verifier.
-          const presented = await presentSopOutcome({
-            db: this.db,
-            dataDir: this.dataDir,
-            run,
-            isReminder: true,
-            reminderDetail: runIntent,
-            isRoutine: true,
-            ...(this.options?.onPresentation
-              ? { onPresentation: this.options.onPresentation }
-              : {}),
-          });
-          if (signal?.aborted) return abortedStep(step.step_id, attempt);
-          if (presented.deliverToChat) {
-            this.postRunReplyToThread(run.thread_id, run.id, presented.presentationText, nowIso, {
-              includeDeliverables: false,
-            });
-          }
-          withImmediateTx(this.db, () => {
-            this.db
-              .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
-              .run(projectModelText(presented.presentationText).slice(0, 2000), nowIso, run.id);
-          });
-          return {
-            step_id: step.step_id,
-            attempt,
+    const signal = helpers?.abortSignal;
+    let currentRun = run;
+    if (
+      currentRun.status === 'paused' ||
+      currentRun.status === 'awaiting_user' ||
+      currentRun.status === 'awaiting_approval'
+    ) {
+      // A paused run or human wait resumes through its explicit decision/resume path.
+      return;
+    }
+    if (currentRun.status === 'queued' || currentRun.status === 'failed') {
+      currentRun = this.store.transitionRun(currentRun.id, 'running', {
+        leaseOwner: 'worker-pool',
+        leaseExpiresAt: new Date(Date.now() + 180_000).toISOString(),
+      });
+    } else if (currentRun.status === 'running') {
+      withImmediateTx(this.db, () => {
+        this.db
+          .prepare(
+            'UPDATE runs SET lease_owner = ?, lease_expires_at = ?, updated_at = ? WHERE id = ?',
+          )
+          .run(
+            'worker-pool',
+            new Date(Date.now() + 180_000).toISOString(),
+            new Date().toISOString(),
+            currentRun.id,
+          );
+      });
+    } else {
+      return;
+    }
+    if (signal?.aborted) return;
+
+    const startedMs = Date.parse(currentRun.created_at);
+    const settleLimitFailure = (): boolean => {
+      const failWith = (status: 'failed' | 'escalated', reason: string): void => {
+        this.store.transitionRun(currentRun.id, status, { reason });
+        this.emitRunProgress(
+          currentRun,
+          currentRun.parent_run_id ? 'idle' : 'needs_attention',
+          currentRun.parent_run_id ? 'child_failed' : 'run_failed',
+          { terminal: true },
+        );
+        this.onEventsFlushed?.();
+      };
+      if (Date.now() - startedMs > currentRun.timeout_ms) {
+        failWith('failed', 'run_timeout_exceeded');
+        return false;
+      }
+      if (getRunSpentUsd(this.db, currentRun.id) > currentRun.max_cost_usd) {
+        failWith('escalated', 'run_cost_budget_exceeded');
+        return false;
+      }
+      return true;
+    };
+
+    if (flow.id === 'sop.reminder.deliver') {
+      const step = flow.steps[0];
+      if (!step) return;
+      if (!settleLimitFailure()) return;
+      const idempotencyKey = `${currentRun.id}:${step.stepId}`;
+      const reservation = this.store.reserveStep({
+        runId: currentRun.id,
+        stepIndex: 0,
+        name: step.name,
+        capability: step.capability,
+        idempotencyKey,
+      });
+      if (!reservation.alreadySucceeded) {
+        const cp = this.store.getLatestCheckpoint(currentRun.id);
+        const rawIntent = cp?.state?.['intent'];
+        const runIntent =
+          typeof rawIntent === 'string' && rawIntent.trim() ? rawIntent.trim() : currentRun.title;
+        const nowIso = new Date().toISOString();
+        // ADR-0041 §6: reminder flow creates an internal candidate/handoff; the main
+        // presentation exit is the only path that writes a user message. Explicit reminders
+        // stay exempt from silence/budget gates and never trigger a verifier.
+        const presented = await presentSopOutcome({
+          db: this.db,
+          dataDir: this.dataDir,
+          run: currentRun,
+          isReminder: true,
+          reminderDetail: runIntent,
+          isRoutine: true,
+          ...(this.options?.onPresentation ? { onPresentation: this.options.onPresentation } : {}),
+        });
+        if (signal?.aborted) return;
+        if (presented.deliverToChat) {
+          this.postRunReplyToThread(
+            currentRun.thread_id,
+            currentRun.id,
+            presented.presentationText,
+            nowIso,
+            { includeDeliverables: false },
+          );
+        }
+        withImmediateTx(this.db, () => {
+          this.db
+            .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
+            .run(
+              projectModelText(presented.presentationText).slice(0, 2000),
+              nowIso,
+              currentRun.id,
+            );
+        });
+        this.store.completeStep(
+          reservation.step.id,
+          {
+            step_id: step.stepId,
+            attempt: 1,
             status: 'succeeded',
-            summary: `Delivered reminder: ${run.title}`,
+            summary: `Delivered reminder: ${currentRun.title}`,
             outputs: { delivered: true },
             artifacts: [],
-          };
-        },
+          },
+          { nextStep: null },
+        );
+      }
+      if (signal?.aborted) return;
+      this.store.transitionRun(currentRun.id, 'completed', {
+        checkpointState: { completed_steps: [step.stepId], contextByStep: {} },
+        nextStep: null,
+        reason: 'sop_completed',
       });
-      this.emitRunProgress(run, 'idle', 'reminder_complete', { terminal: true });
+      this.emitRunProgress(currentRun, 'idle', 'reminder_complete', { terminal: true });
       this.onEventsFlushed?.();
       return;
     }
 
-    const result = await this.sopRunner.execute({
-      runId: run.id,
-      spec: sopItem.spec,
-      signal: helpers?.abortSignal,
-      stepExecutor: async ({ step, attempt, contextByStep, signal }) => {
-        if (signal?.aborted) return abortedStep(step.step_id, attempt);
-        if (step.step_id.startsWith('collect') || step.step_id === 'scan_items') {
-          const sparks = this.db
-            .prepare(
-              "SELECT id, content, created_at FROM sparks WHERE status = 'captured' ORDER BY created_at DESC LIMIT 12",
-            )
-            .all() as Array<{ id: string; content: string; created_at: string }>;
-          const claims = this.db
-            .prepare(
-              "SELECT topic, text FROM claims WHERE status = 'active' ORDER BY salience DESC LIMIT 12",
-            )
-            .all() as Array<{ topic: string; text: string }>;
-          const goals = this.db
-            .prepare(
-              "SELECT title, status FROM goals WHERE status = 'active' ORDER BY updated_at DESC LIMIT 10",
-            )
-            .all() as Array<{ title: string; status: string }>;
-          return {
-            step_id: step.step_id,
-            attempt,
-            status: 'succeeded',
-            summary: `Collected ${sparks.length} sparks, ${claims.length} claims, ${goals.length} goals`,
-            outputs: { sparks, claims, goals },
-            artifacts: [],
-          };
-        }
+    const steps = flow.steps;
+    const contextByStep: Record<string, Record<string, unknown>> = {};
+    const collectStep = steps.find((step) => step.kind === 'collect');
+    const synthStep = steps.find((step) => step.kind === 'synthesize');
 
-        if (
-          step.step_id === 'synthesize_digest' ||
-          step.step_id === 'compose_reflection' ||
-          step.step_id === 'apply_triage'
-        ) {
-          const collectKey = Object.keys(contextByStep)[0] ?? '';
-          const collected = (contextByStep[collectKey] ?? {}) as {
-            sparks?: Array<{ content: string }>;
-            claims?: Array<{ topic: string; text: string }>;
-            goals?: Array<{ title: string }>;
-          };
-
-          const sparkLines = (collected.sparks ?? []).map((s) => `- ${s.content}`).join('\n');
-          const claimLines = (collected.claims ?? [])
-            .map((c) => `- [${c.topic}] ${c.text}`)
-            .join('\n');
-          const goalLines = (collected.goals ?? []).map((g) => `- ${g.title}`).join('\n');
-
-          let bodyMd = '';
-          if (this.gateway.isTierReady('fast_cheap')) {
-            const gen = await this.gateway.generateText({
-              tier: sopItem.id === 'sop.review.weekly' ? 'balanced' : 'fast_cheap',
-              scenario: 'watch',
-              plane: 'orchestrator',
-              layer: 'worker',
-              traceId: run.trace_id,
-              runId: run.id,
-              system:
-                'You are Ailora compiling a calm, concise personal desk note in warm prose Markdown. Stick strictly to the supplied data.',
-              prompt: `Task: ${sopItem.titleZh}\nGoals:\n${goalLines || '(none)'}\nSparks:\n${sparkLines || '(none)'}\nMemories:\n${claimLines || '(none)'}`,
-              ...(signal ? { abortSignal: signal } : {}),
-            });
-            if (signal?.aborted) return abortedStep(step.step_id, attempt);
-            bodyMd = gen.text;
-          } else {
-            bodyMd = [
-              `# ${sopItem.titleZh}`,
-              '',
-              `### 眼下记挂的「惦记」(${(collected.sparks ?? []).length} 条)`,
-              sparkLines || '- 暂无未整理的惦记。',
-              '',
-              `### 进行中的「关注」(${(collected.goals ?? []).length} 项)`,
-              goalLines || '- 案头暂未挂起固定事项。',
-              '',
-              `### 重点记忆锚点 (${(collected.claims ?? []).length} 条)`,
-              claimLines || '- 记忆库仍很轻盈。',
-            ].join('\n');
+    for (let idx = 0; idx < steps.length; idx += 1) {
+      const step = steps[idx];
+      if (!step) continue;
+      if (signal?.aborted) return;
+      if (!settleLimitFailure()) return;
+      const idempotencyKey = `${currentRun.id}:${step.stepId}`;
+      const reservation = this.store.reserveStep({
+        runId: currentRun.id,
+        stepIndex: idx,
+        name: step.name,
+        capability: step.capability,
+        idempotencyKey,
+      });
+      if (reservation.alreadySucceeded) {
+        const savedCtx = this.db
+          .prepare('SELECT value_json FROM run_context WHERE run_id = ? AND key = ?')
+          .get(currentRun.id, `step.${step.stepId}`) as { value_json: string } | undefined;
+        if (savedCtx) {
+          try {
+            const parsed = JSON.parse(savedCtx.value_json) as { outputs?: Record<string, unknown> };
+            contextByStep[step.stepId] = parsed.outputs ?? {};
+          } catch {
+            // Ignore malformed historical checkpoint context; later steps fall back safely.
           }
-
-          if (signal?.aborted) return abortedStep(step.step_id, attempt);
-          return {
-            step_id: step.step_id,
-            attempt,
-            status: 'succeeded',
-            summary: `Composed ${sopItem.titleZh}`,
-            outputs: { markdown: bodyMd },
-            artifacts: [],
-          };
         }
+        continue;
+      }
 
-        if (signal?.aborted) return abortedStep(step.step_id, attempt);
-        const synthKey = Object.keys(contextByStep).at(-1) ?? '';
-        const synth = contextByStep[synthKey] as { markdown?: string } | undefined;
-        const md = synth?.markdown ?? `${sopItem.titleZh} 已完成。`;
+      let result: {
+        readonly step_id: string;
+        readonly attempt: number;
+        readonly status: 'succeeded';
+        readonly summary: string;
+        readonly outputs: Record<string, unknown>;
+        readonly artifacts: [];
+      };
+
+      if (step.kind === 'collect') {
+        const sparks = this.db
+          .prepare(
+            "SELECT id, content, created_at FROM sparks WHERE status = 'captured' ORDER BY created_at DESC LIMIT 12",
+          )
+          .all() as Array<{ id: string; content: string; created_at: string }>;
+        const claims = this.db
+          .prepare(
+            "SELECT topic, text FROM claims WHERE status = 'active' ORDER BY salience DESC LIMIT 12",
+          )
+          .all() as Array<{ topic: string; text: string }>;
+        const goals = this.db
+          .prepare(
+            "SELECT title, status FROM goals WHERE status = 'active' ORDER BY updated_at DESC LIMIT 10",
+          )
+          .all() as Array<{ title: string; status: string }>;
+        result = {
+          step_id: step.stepId,
+          attempt: 1,
+          status: 'succeeded',
+          summary: `Collected ${sparks.length} sparks, ${claims.length} claims, ${goals.length} goals`,
+          outputs: { sparks, claims, goals },
+          artifacts: [],
+        };
+      } else if (step.kind === 'synthesize') {
+        const collected = (collectStep ? contextByStep[collectStep.stepId] : {}) as {
+          sparks?: Array<{ content: string }>;
+          claims?: Array<{ topic: string; text: string }>;
+          goals?: Array<{ title: string }>;
+        };
+        const sparkLines = (collected.sparks ?? []).map((s) => `- ${s.content}`).join('\n');
+        const claimLines = (collected.claims ?? [])
+          .map((c) => `- [${c.topic}] ${c.text}`)
+          .join('\n');
+        const goalLines = (collected.goals ?? []).map((g) => `- ${g.title}`).join('\n');
+
+        let bodyMd = '';
+        if (this.gateway.isTierReady('fast_cheap')) {
+          const gen = await this.gateway.generateText({
+            tier: flow.id === 'sop.review.weekly' ? 'balanced' : 'fast_cheap',
+            scenario: 'watch',
+            plane: 'orchestrator',
+            layer: 'worker',
+            traceId: currentRun.trace_id,
+            runId: currentRun.id,
+            system:
+              'You are Ailora compiling a calm, concise personal desk note in warm prose Markdown. Stick strictly to the supplied data.',
+            prompt: `Task: ${flow.titleZh}\nGoals:\n${goalLines || '(none)'}\nSparks:\n${sparkLines || '(none)'}\nMemories:\n${claimLines || '(none)'}`,
+            ...(signal ? { abortSignal: signal } : {}),
+          });
+          if (signal?.aborted) return;
+          bodyMd = gen.text;
+        } else {
+          bodyMd = [
+            `# ${flow.titleZh}`,
+            '',
+            `### 眼下记挂的「惦记」(${(collected.sparks ?? []).length} 条)`,
+            sparkLines || '- 暂无未整理的惦记。',
+            '',
+            `### 进行中的「关注」(${(collected.goals ?? []).length} 项)`,
+            goalLines || '- 案头暂未挂起固定事项。',
+            '',
+            `### 重点记忆锚点 (${(collected.claims ?? []).length} 条)`,
+            claimLines || '- 记忆库仍很轻盈。',
+          ].join('\n');
+        }
+        if (signal?.aborted) return;
+        result = {
+          step_id: step.stepId,
+          attempt: 1,
+          status: 'succeeded',
+          summary: `Composed ${flow.titleZh}`,
+          outputs: { markdown: bodyMd },
+          artifacts: [],
+        };
+      } else {
+        const synth = (synthStep ? contextByStep[synthStep.stepId] : undefined) as
+          { markdown?: string } | undefined;
+        const md = synth?.markdown ?? `${flow.titleZh} 已完成。`;
         const nowIso = new Date().toISOString();
         const libId = `lib_${randomUUID()}`;
         const libDir = resolve(this.dataDir, 'library');
@@ -871,8 +956,8 @@ export class BuiltInRunWorker {
             )
             .run(
               libId,
-              run.id,
-              sopItem.titleZh,
+              currentRun.id,
+              flow.titleZh,
               sha256Hex(md),
               `library/${libId}.md`,
               Buffer.byteLength(md, 'utf8'),
@@ -882,56 +967,61 @@ export class BuiltInRunWorker {
             eventType: 'library.updated',
             entityType: 'library_item',
             entityId: libId,
-            payload: { title: sopItem.titleZh, run_id: run.id },
+            payload: { title: flow.titleZh, run_id: currentRun.id },
             createdAt: nowIso,
           });
         });
 
-        return {
-          step_id: step.step_id,
-          attempt,
+        result = {
+          step_id: step.stepId,
+          attempt: 1,
           status: 'succeeded',
-          summary: `Published ${sopItem.titleZh} to library`,
+          summary: `Published ${flow.titleZh} to library`,
           outputs: { library_item_id: libId },
           artifacts: [],
         };
-      },
-    });
-
-    if (result.status === 'awaiting_approval') {
-      this.emitRunProgress(run, 'awaiting_user', 'approval_required');
-    } else if (result.status === 'completed') {
-      const presented = await presentSopOutcome({
-        db: this.db,
-        dataDir: this.dataDir,
-        run,
-        isReminder: false,
-        isRoutine: Boolean(run.idempotency_key?.startsWith('routine:')),
-        ...(this.options?.onPresentation ? { onPresentation: this.options.onPresentation } : {}),
-      });
-      const nowIso = new Date().toISOString();
-      if (presented.deliverToChat) {
-        this.postRunReplyToThread(run.thread_id, run.id, presented.presentationText, nowIso, {
-          includeDeliverables: presented.includeDeliverables,
-        });
       }
-      withImmediateTx(this.db, () => {
-        this.db
-          .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
-          .run(projectModelText(presented.presentationText).slice(0, 2000), nowIso, run.id);
+
+      if (signal?.aborted) return;
+      this.store.completeStep(reservation.step.id, result, {
+        nextStep: steps[idx + 1]?.stepId ?? null,
       });
-      this.emitRunProgress(run, 'idle', 'delivery_complete', { terminal: true });
-    } else if (result.status === 'failed' || result.status === 'escalated') {
-      this.emitRunProgress(
-        run,
-        run.parent_run_id ? 'idle' : 'needs_attention',
-        run.parent_run_id ? 'child_failed' : 'run_failed',
-        { terminal: true },
-      );
-    } else {
-      this.emitRunProgress(run, 'idle', 'sop_settled', { terminal: true });
+      contextByStep[step.stepId] = result.outputs;
     }
 
+    if (signal?.aborted) return;
+    this.store.transitionRun(currentRun.id, 'completed', {
+      checkpointState: { completed_steps: steps.map((step) => step.stepId), contextByStep },
+      nextStep: null,
+      reason: 'sop_completed',
+    });
+
+    const presented = await presentSopOutcome({
+      db: this.db,
+      dataDir: this.dataDir,
+      run: currentRun,
+      isReminder: false,
+      isRoutine: Boolean(currentRun.idempotency_key?.startsWith('routine:')),
+      ...(this.options?.onPresentation ? { onPresentation: this.options.onPresentation } : {}),
+    });
+    const nowIso = new Date().toISOString();
+    if (presented.deliverToChat) {
+      this.postRunReplyToThread(
+        currentRun.thread_id,
+        currentRun.id,
+        presented.presentationText,
+        nowIso,
+        {
+          includeDeliverables: presented.includeDeliverables,
+        },
+      );
+    }
+    withImmediateTx(this.db, () => {
+      this.db
+        .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
+        .run(projectModelText(presented.presentationText).slice(0, 2000), nowIso, currentRun.id);
+    });
+    this.emitRunProgress(currentRun, 'idle', 'delivery_complete', { terminal: true });
     this.onEventsFlushed?.();
   }
 

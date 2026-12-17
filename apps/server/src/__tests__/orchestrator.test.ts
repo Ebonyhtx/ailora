@@ -2,86 +2,29 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { AiloraError, type SopSpec } from '@ailora/protocol';
-import { ApprovalGate } from '../approval/index.js';
+import { AiloraError } from '@ailora/protocol';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import {
   BUILT_IN_SOPS,
-  BuiltInRunWorker,
+  RunWorker,
   ConcurrentRunPool,
   RoutineScheduler,
   RouterSignalBus,
   RunStore,
-  SopDagRunner,
   computeNextCronTimestamp,
   describeCronScheduleZh,
   enforceWatchdogFindings,
   inspectActiveRunsReadOnly,
-  orderSopSteps,
-  verifySopDagAcyclic,
 } from '../orchestrator/index.js';
 import { SealedVault } from '../vault/index.js';
 
-describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Scheduler)', () => {
-  it('spawns idempotent runs, validates SOP DAG cycles, handles HumanGate pause/resume, and trips circuit breaker at 3', async () => {
+describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, Scheduler)', () => {
+  it('spawns idempotent runs, validates built-in routine flows, and trips circuit breaker at 3', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
       const store = new RunStore(db);
-      const gate = new ApprovalGate(db);
-
-      // Cycle detection in SOP DAG
-      const cyclicSop: SopSpec = {
-        schema_version: '1.0',
-        sop_id: 'sop.test.cycle',
-        title: 'Cyclic',
-        description: 'Invalid cyclic SOP',
-        constraints: { max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
-        steps: [
-          {
-            step_id: 'step_a',
-            name: 'A',
-            capability: 'http.get',
-            depends_on: ['step_b'],
-            idempotency_key_template: '{run_id}:{step_id}',
-          },
-          {
-            step_id: 'step_b',
-            name: 'B',
-            capability: 'http.get',
-            depends_on: ['step_a'],
-            idempotency_key_template: '{run_id}:{step_id}',
-          },
-        ],
-      };
-      expect(() => orderSopSteps(cyclicSop)).toThrowError(AiloraError);
-
-      // Valid 2-step SOP with HumanGate on step 2
-      const validSop: SopSpec = {
-        schema_version: '1.0',
-        sop_id: 'sop.digest.daily',
-        title: 'Daily Digest',
-        description: 'Collect items then send digest',
-        constraints: { max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
-        steps: [
-          {
-            step_id: 'send_digest',
-            name: 'Send Digest',
-            capability: 'email',
-            depends_on: ['collect_items'],
-            idempotency_key_template: '{run_id}:{step_id}',
-            human_gate: { required: true, risk_tier: 'medium', use_case: 'send_digest' },
-          },
-          {
-            step_id: 'collect_items',
-            name: 'Collect Items',
-            capability: 'rss',
-            depends_on: [],
-            idempotency_key_template: '{run_id}:{step_id}',
-          },
-        ],
-      };
 
       const cmd = {
         schema_version: '1.0' as const,
@@ -110,59 +53,25 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       expect(spawned2.created).toBe(false);
       expect(spawned2.run.id).toBe(spawned1.run.id);
 
-      const runner = new SopDagRunner(db, store, gate);
-      const executedSteps: string[] = [];
-
-      // First execution runs collect_items cleanly, then pauses at HumanGate before send_digest
-      const paused = await runner.execute({
-        runId: spawned1.run.id,
-        spec: validSop,
-        stepExecutor: async ({ step }) => {
-          executedSteps.push(step.step_id);
-          return {
-            step_id: step.step_id,
-            attempt: 1,
-            status: 'succeeded',
-            summary: `Executed ${step.step_id}`,
-            outputs: { items: 3 },
-            artifacts: [],
-          };
-        },
-      });
-      expect(paused.status).toBe('awaiting_approval');
-      expect(paused.awaitingApprovalId).toBeDefined();
-      expect(executedSteps).toEqual(['collect_items']);
-
-      // Approve and resume: collect_items idempotency skips re-execution, runs only send_digest
-      withImmediateTx(db, () => {
-        db.prepare(
-          `INSERT INTO devices (id, name, platform, public_key, token_hash, last_seen_at, created_at)
-           VALUES ('dev-1', 'Web', 'web', 'pk', 'th-1', '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z')`,
-        ).run();
-      });
-      gate.decideApproval(paused.awaitingApprovalId!, {
-        decision: 'approve',
-        decided_by_device_id: 'dev-1',
-      });
-
-      const finished = await runner.execute({
-        runId: spawned1.run.id,
-        spec: validSop,
-        approvedGateIdsByStep: { send_digest: paused.awaitingApprovalId! },
-        stepExecutor: async ({ step }) => {
-          executedSteps.push(step.step_id);
-          return {
-            step_id: step.step_id,
-            attempt: 1,
-            status: 'succeeded',
-            summary: `Sent ${step.step_id}`,
-            outputs: { sent: true },
-            artifacts: [],
-          };
-        },
-      });
-      expect(finished.status).toBe('completed');
-      expect(executedSteps).toEqual(['collect_items', 'send_digest']);
+      // Built-in routine flows (ADR-0056) are plain sequential descriptors, not DAG specs.
+      expect(BUILT_IN_SOPS.map((flow) => flow.id)).toEqual([
+        'sop.digest.daily',
+        'sop.review.weekly',
+        'sop.library.triage',
+        'sop.reminder.deliver',
+      ]);
+      for (const flow of BUILT_IN_SOPS) {
+        expect(flow.description.length).toBeGreaterThan(0);
+        expect(flow.steps.length).toBeGreaterThan(0);
+        const stepIds = flow.steps.map((step) => step.stepId);
+        expect(new Set(stepIds).size).toBe(stepIds.length);
+        if (flow.id === 'sop.reminder.deliver') {
+          expect(flow.steps.map((step) => step.kind)).toEqual(['deliver']);
+        } else {
+          expect(flow.steps[0]?.kind).toBe('collect');
+          expect(flow.steps.filter((step) => step.kind === 'synthesize')).toHaveLength(1);
+        }
+      }
 
       // Incident 3-reopen circuit breaker escalates a running run
       const r2 = store.spawnRun({ ...cmd, idempotency_key: 'turn-inc-2' }).run;
@@ -363,10 +272,8 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       bus.claimNext(new Date(Date.now() + 120_000).toISOString());
       expect(bus.fail(normId, 'err 3', 0)).toBe('dropped');
 
-      // 2. SOP DAGs remain acyclic for scheduled and explicit runs
-      for (const s of BUILT_IN_SOPS) {
-        expect(verifySopDagAcyclic(s.spec)).toBe(true);
-      }
+      // 2. Built-in flows expose stable unique identifiers
+      expect(new Set(BUILT_IN_SOPS.map((flow) => flow.id)).size).toBe(BUILT_IN_SOPS.length);
 
       // 3. ConcurrentRunPool maxConcurrency=2 + parked steer + interrupt/resume + completion signal
       const pool = new ConcurrentRunPool(db, store, bus, 2);
@@ -487,7 +394,7 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       expect(
         (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
       ).toBe(0);
-      const worker = new BuiltInRunWorker(db, store, gateway, undefined, {
+      const worker = new RunWorker(db, store, gateway, undefined, {
         dataDir: dir,
         onPresentation: async (request) => ({
           deliverToChat: true,
@@ -558,7 +465,7 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       const rtn = scheduler.registerRoutine({
         title: '仓库每日巡检',
         cronExpr: '@hourly',
-        sopId: 'sop.agent.task',
+        sopId: null,
         nextRunAtIso: '2026-12-14T02:00:00.000Z',
         nowMs: tInit,
         goalId: 'gol_watch_1',
@@ -571,6 +478,7 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
       });
       expect(rtn.goal_id).toBe('gol_watch_1');
       expect(rtn.thread_id).toBe('thread_main');
+      expect(rtn.sop_id).toBeNull();
 
       const ticks = scheduler.tickDueRoutines({
         threadId: 'thread_main',
@@ -658,7 +566,7 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
           return { text: '# 晨报\n\n恢复后的摘要' };
         },
       } as unknown as ModelGateway;
-      const worker = new BuiltInRunWorker(db, store, fakeGateway, undefined, { dataDir: dir });
+      const worker = new RunWorker(db, store, fakeGateway, undefined, { dataDir: dir });
       const run = store.spawnRun({
         schema_version: '1.0',
         idempotency_key: 'sop_pause_test',
@@ -750,8 +658,8 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
         },
       } as unknown as ModelGateway;
       let slotCallbacks = 0;
-      const slotState: { worker?: BuiltInRunWorker } = {};
-      const worker = new BuiltInRunWorker(db, store, fakeGateway, undefined, {
+      const slotState: { worker?: RunWorker } = {};
+      const worker = new RunWorker(db, store, fakeGateway, undefined, {
         dataDir: dir,
         onSlotAvailable: () => {
           slotCallbacks += 1;

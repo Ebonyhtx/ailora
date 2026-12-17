@@ -14,7 +14,7 @@ import {
 } from '@ailora/protocol';
 import { ApprovalGate, PreapprovalStore } from '../approval/index.js';
 import { SandboxBrokerClient } from '../capabilities/index.js';
-import { formatApprovalCardDestination } from '../orchestrator/built-in-sops.js';
+import { formatApprovalCardDestination } from '../orchestrator/run-worker.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunStore, createSqliteFallbackDeskBridge } from '../orchestrator/index.js';

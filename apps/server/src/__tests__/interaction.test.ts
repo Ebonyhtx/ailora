@@ -1314,6 +1314,13 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       )) as { ok: boolean; routine_id: string; goal_id: string | null };
       expect(oneShotAgent.ok).toBe(true);
       expect(oneShotAgent.goal_id).toBeNull();
+      expect(
+        (
+          db.prepare('SELECT sop_id FROM routines WHERE id = ?').get(oneShotAgent.routine_id) as {
+            sop_id: string | null;
+          }
+        ).sop_id,
+      ).toBeNull();
       expect((db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt).toBe(
         2,
       );
@@ -1906,7 +1913,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       ctx.db
         .prepare(
           `INSERT INTO routines (id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at)
-           VALUES ('rtn_route', 'Daily read', '@daily', 'sop.agent.task', '{}', 'run_once', 1, ?, ?)`,
+           VALUES ('rtn_route', 'Daily read', '@daily', NULL, '{}', 'run_once', 1, ?, ?)`,
         )
         .run(futureIso, nowIso);
       const spawned = ctx.runStore.spawnRun({
@@ -2149,13 +2156,15 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(allowed.goal_id).toBeTruthy();
       expect(allowed.goal_created).toBe(true);
       const routineRow = ctx.db
-        .prepare('SELECT config_json, goal_id, thread_id FROM routines WHERE id = ?')
+        .prepare('SELECT config_json, goal_id, thread_id, sop_id FROM routines WHERE id = ?')
         .get(allowed.routine_id!) as {
         config_json: string;
         goal_id: string | null;
         thread_id: string;
+        sop_id: string | null;
       };
       expect(JSON.parse(routineRow.config_json).permission_mode).toBe('auto');
+      expect(routineRow.sop_id).toBeNull();
       expect(routineRow.goal_id).toBe(allowed.goal_id);
       expect(routineRow.thread_id).toBe('thread_main');
       const createdGoal = ctx.db
@@ -3252,6 +3261,23 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
                 created_at: nowIso,
               },
               {
+                id: 'rtn_restore_legacy_agent',
+                title: '旧代理约定',
+                cron_expr: '0 9 * * *',
+                sop_id: 'sop.agent.task',
+                config_json: JSON.stringify({
+                  kind: 'agent',
+                  intent: '旧代理恢复',
+                  target_thread_id: 'thread_main',
+                }),
+                misfire_policy: 'run_once',
+                enabled: 1,
+                next_run_at: nowIso,
+                thread_id: 'thread_main',
+                goal_id: null,
+                created_at: nowIso,
+              },
+              {
                 id: 'rtn_restore_orphan_lifecycle',
                 title: '缺目标生命周期约定',
                 cron_expr: '0 9 * * *',
@@ -3288,6 +3314,13 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       };
       expect(restoredRoutine.thread_id).toBe('thread_main');
       expect(restoredRoutine.goal_id).toBeNull();
+      expect(
+        (
+          ctx.db
+            .prepare('SELECT sop_id FROM routines WHERE id = ?')
+            .get('rtn_restore_legacy_agent') as { sop_id: string | null }
+        ).sop_id,
+      ).toBeNull();
       const restoredConfig = JSON.parse(restoredRoutine.config_json) as Record<string, unknown>;
       expect(restoredConfig['goal_id']).toBeUndefined();
       expect(restoredConfig['target_thread_id']).toBe('thread_main');

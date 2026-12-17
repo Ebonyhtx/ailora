@@ -46,6 +46,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0028',
         '0029',
         '0030',
+        '0031',
       ]);
 
       const second = runMigrations(db);
@@ -55,7 +56,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0030');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0031');
       const seededState = db
         .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
         .get() as { interruption_budget_daily: number };
@@ -191,7 +192,8 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0023_') ||
           name.startsWith('0024_') ||
           name.startsWith('0025_') ||
-          name.startsWith('0028_')
+          name.startsWith('0028_') ||
+          name.startsWith('0031_')
         ) {
           continue;
         }
@@ -593,6 +595,118 @@ describe('apps/server SQLite DB & migrations', () => {
            input_tokens, output_tokens, cache_read_tokens, latency_ms, cost_usd, created_at
          ) VALUES ('mu_verifier', NULL, 'capabilities', 'verifier', 'openai', 'gpt-4o', 1, 1, 0, 1, 0, ?)`,
       ).run(now);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('makes routines.sop_id nullable and drops pseudo sop.agent.task in migration 0031', () => {
+    const sourceDir = join(process.cwd(), 'src/db/migrations');
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-mig-0031-'));
+    const partialDir = join(dir, 'migrations');
+    mkdirSync(partialDir, { recursive: true });
+    for (const name of readdirSync(sourceDir).filter((n) => /^\d{4}_.+\.sql$/.test(n))) {
+      if (name.startsWith('0031_')) continue;
+      writeFileSync(join(partialDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
+    }
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db, partialDir);
+      const now = '2026-12-17T00:00:00.000Z';
+      db.prepare(
+        `INSERT INTO goals (id, kind, title, status, created_at, updated_at)
+         VALUES ('gol_sop31', 'goal', '整理目标', 'active', ?, ?)`,
+      ).run(now, now);
+      const insert = db.prepare(
+        `INSERT INTO routines (
+           id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+           next_run_at, created_at, thread_id, goal_id, paused_by, resume_enabled
+         ) VALUES (?, ?, '0 8 * * *', ?, ?, 'run_once', 1, ?, ?, 'thread_main', ?, ?, ?)`,
+      );
+      insert.run(
+        'rtn_agent_31',
+        'Agent routine',
+        'sop.agent.task',
+        '{"kind":"agent"}',
+        now,
+        now,
+        'gol_sop31',
+        null,
+        null,
+      );
+      insert.run(
+        'rtn_reminder_31',
+        'Reminder routine',
+        'sop.reminder.deliver',
+        '{"kind":"reminder"}',
+        now,
+        now,
+        null,
+        'goal_lifecycle',
+        1,
+      );
+
+      const applied = runMigrations(db, sourceDir);
+      expect(applied.map((m) => m.version)).toContain('0031');
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      const columns = db.prepare('PRAGMA table_info(routines)').all() as Array<{
+        name: string;
+        notnull: number;
+      }>;
+      expect(columns.find((c) => c.name === 'sop_id')?.notnull).toBe(0);
+      const rows = db
+        .prepare('SELECT id, sop_id, goal_id, paused_by, resume_enabled FROM routines ORDER BY id')
+        .all() as Array<{
+        id: string;
+        sop_id: string | null;
+        goal_id: string | null;
+        paused_by: string | null;
+        resume_enabled: number | null;
+      }>;
+      expect(rows).toEqual([
+        {
+          id: 'rtn_agent_31',
+          sop_id: null,
+          goal_id: 'gol_sop31',
+          paused_by: null,
+          resume_enabled: null,
+        },
+        {
+          id: 'rtn_reminder_31',
+          sop_id: 'sop.reminder.deliver',
+          goal_id: null,
+          paused_by: 'goal_lifecycle',
+          resume_enabled: 1,
+        },
+      ]);
+      const indexes = (
+        db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'routines'")
+          .all() as Array<{ name: string }>
+      ).map((row) => row.name);
+      expect(indexes).toEqual(
+        expect.arrayContaining(['idx_routines_due', 'idx_routines_thread', 'idx_routines_goal']),
+      );
+      // Nullable column accepts new agent routines with no pseudo flow id.
+      expect(() =>
+        db
+          .prepare(
+            `INSERT INTO routines (
+               id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
+               next_run_at, created_at, thread_id
+             ) VALUES ('rtn_new_31', 'New agent routine', '0 9 * * *', NULL, '{}', 'run_once', 1, ?, ?, 'thread_main')`,
+          )
+          .run(now, now),
+      ).not.toThrowError();
+      db.prepare('DELETE FROM goals WHERE id = ?').run('gol_sop31');
+      expect(
+        (
+          db.prepare('SELECT goal_id FROM routines WHERE id = ?').get('rtn_agent_31') as {
+            goal_id: string | null;
+          }
+        ).goal_id,
+      ).toBeNull();
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });

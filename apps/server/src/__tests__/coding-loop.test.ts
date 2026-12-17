@@ -9,7 +9,7 @@ import type { SandboxBrokerClient } from '../capabilities/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import {
-  BuiltInRunWorker,
+  RunWorker,
   RunStore,
   createSqliteFallbackDeskBridge,
 } from '../orchestrator/index.js';
@@ -726,7 +726,7 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
 
       const registry = new WorkerRegistry();
       registry.register(new BuiltinGeneralWorkerAdapter());
-      const worker = new BuiltInRunWorker(h.db, h.runStore, h.gateway, undefined, {
+      const worker = new RunWorker(h.db, h.runStore, h.gateway, undefined, {
         onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
@@ -905,7 +905,7 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       const registry = new WorkerRegistry();
       registry.register(adapter);
       const observer = new WatchObserver(h.db);
-      const worker = new BuiltInRunWorker(h.db, h.runStore, h.gateway, undefined, {
+      const worker = new RunWorker(h.db, h.runStore, h.gateway, undefined, {
         onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
@@ -1095,7 +1095,7 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       };
       const registry = new WorkerRegistry();
       registry.register(boardAdapter);
-      const worker = new BuiltInRunWorker(h.db, h.runStore, h.gateway, undefined, {
+      const worker = new RunWorker(h.db, h.runStore, h.gateway, undefined, {
         onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
@@ -1177,7 +1177,7 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       };
       const registry = new WorkerRegistry();
       registry.register(adapter);
-      const worker = new BuiltInRunWorker(h.db, h.runStore, h.gateway, undefined, {
+      const worker = new RunWorker(h.db, h.runStore, h.gateway, undefined, {
         onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,
@@ -1251,7 +1251,7 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       };
       const registry = new WorkerRegistry();
       registry.register(adapter);
-      const worker = new BuiltInRunWorker(h.db, h.runStore, h.gateway, undefined, {
+      const worker = new RunWorker(h.db, h.runStore, h.gateway, undefined, {
         onPresentation: deliverWithFallback,
         dataDir: h.dir,
         workerRegistry: registry,

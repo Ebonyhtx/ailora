@@ -36,13 +36,11 @@ ailora/
 │   ├── protocol/               # Zod schemas, Commands, HTTP/WSS frames, Error taxonomy
 │   ├── design-tokens/          # W3C DTCG 2025.10 theme.tokens.json + contrast validator + compilers
 │   ├── model-option-map/       # Bundled provider/model catalog + cascading option map (NO JSX)
-│   ├── core/                   # Platform-agnostic client engine: WS/event_log cursor sync,
-│   │                           #   Outbox queue abstraction, streaming buffer (NO JSX)
 │   └── config/                 # Shared eslint/vitest helpers
 ├── apps/
 │   ├── server/                 # Single-Brain Core (ailora-core):
 │   │                           #   src/interaction/   Gateway, auth, pairing, presence, One Agent Core, chat, composeState
-│   │                           #   src/orchestrator/  Durable Run engine, SOP/DAG, ConcurrentRunPool, watchdog
+│   │                           #   src/orchestrator/  Durable Run engine, built-in routine flows, ConcurrentRunPool, watchdog
 │   │                           #   src/worker/        Peer agent runtime, canonical worker toolset, skill catalog, external adapters
 │   │                           #   src/watch/         Read-only acceptance inspection + footprint/goal projection
 │   │                           #   src/capabilities/  Host connectors, MCP client, sandbox-broker RPC, lazy browser CDP
@@ -72,7 +70,7 @@ ailora/
 1. **Single Billing Authority**: Wraps `ai` (`streamText`, `generateText`, `generateObject`, `embed`) and atomically logs `(run_id, plane, provider, model, input_tokens, output_tokens, cache_read_tokens, latency_ms, cost_usd)` into `model_usage`.
 2. **Prefix-Stable Caching**: `composeState` aligns static Persona + Tool Schemas + Pinned Core Memory first so Anthropic/OpenAI/Gemini prefix caches yield high `cache_read_tokens` hits (dramatically cutting latency & cost).
 3. **Logical Tiers & Classified Fallback**:
-   - Tiers: `fast_cheap` (sparks triage, compaction, summaries, milestone verification), `balanced` (companion chat, SOPs), `deep` (complex coding/planning), `embedding` (compact `768d` memory vectors tracked in `system_meta`).
+   - Tiers: `fast_cheap` (sparks triage, compaction, summaries, milestone verification), `balanced` (companion chat, built-in routine flows), `deep` (complex coding/planning), `embedding` (compact `768d` memory vectors tracked in `system_meta`).
    - `429` / `5xx` / timeout → exponential backoff + fallback chain; `401` / `403` / invalid config → immediate fail with actionable user notice.
 
 ---

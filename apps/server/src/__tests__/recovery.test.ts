@@ -73,7 +73,7 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
           idempotency_key: 'k_legacy',
           title: '旧协议任务',
           mode: 'sop',
-          sop_id: 'sop.agent.task',
+          sop_id: 'sop.reminder.deliver',
         }),
         nowIso,
       ).run;
@@ -579,7 +579,7 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
       const nowIso = '2026-12-17T12:00:00.000Z';
       db.prepare(
         `INSERT INTO routines (id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at)
-         VALUES ('rtn_redo', '每日整理', '0 9 * * *', 'sop.agent.task', '{}', 'run_once', 1, ?, ?)`,
+         VALUES ('rtn_redo', '每日整理', '0 9 * * *', NULL, '{}', 'run_once', 1, ?, ?)`,
       ).run(nowIso, nowIso);
       db.prepare(
         `INSERT INTO goals (id, kind, title, status, created_at, updated_at)

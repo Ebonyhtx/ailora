@@ -171,51 +171,6 @@ export const SkillManifestSchema = z
 
 export type SkillManifest = z.infer<typeof SkillManifestSchema>;
 
-export const SopSpecSchema = z
-  .object({
-    schema_version: z.literal('1.0'),
-    sop_id: z.string().regex(/^sop\.[a-z0-9_]+(\.[a-z0-9_]+)+$/),
-    title: z.string().min(1).max(120),
-    description: z.string().min(1),
-    constraints: z
-      .object({
-        max_cost_usd: z.number().min(0.01).max(25.0),
-        timeout_ms: z.number().int().min(1000).max(3_600_000),
-        durability: z.enum(['async', 'exit', 'sync']),
-      })
-      .strict(),
-    steps: z
-      .array(
-        z
-          .object({
-            step_id: z.string().regex(/^[a-z0-9_-]{2,48}$/),
-            name: z.string().min(1),
-            capability: z.string().min(1),
-            depends_on: z.array(z.string()),
-            idempotency_key_template: z.string().min(3),
-            human_gate: z
-              .object({
-                required: z.boolean(),
-                risk_tier: RiskTierSchema,
-                use_case: z.string().min(1),
-              })
-              .strict()
-              .optional(),
-            retry_policy: z
-              .object({
-                max_attempts: z.number().int().min(1).max(5),
-                backoff_ms: z.number().int().min(100).max(60_000),
-              })
-              .strict()
-              .optional(),
-          })
-          .strict(),
-      )
-      .min(1),
-  })
-  .strict();
-
-export type SopSpec = z.infer<typeof SopSpecSchema>;
 
 export const BoardActionSchema = z.enum([
   'quote_to_chat',

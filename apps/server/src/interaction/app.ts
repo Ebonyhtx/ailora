@@ -191,7 +191,7 @@ interface RoutineRouteRow {
   readonly id: string;
   readonly title: string;
   readonly cron_expr: string;
-  readonly sop_id: string;
+  readonly sop_id: string | null;
   readonly config_json: string;
   readonly misfire_policy: string;
   readonly enabled: number;
@@ -934,7 +934,7 @@ const RoutineSetupParamsSchema = z
   .object({
     title: z.string().min(1).max(120),
     cron_expr: z.string().min(1).max(64),
-    sop_id: z.string().min(1).max(120),
+    sop_id: z.string().min(1).max(120).nullable(),
     intent: z.string().min(1).max(4000),
     goal_id: z.string().min(1).max(128).nullable(),
     time_zone: z.string().min(1).max(80),
@@ -6989,7 +6989,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         sop_id: s.id,
         title_zh: s.titleZh,
         title_en: s.titleEn,
-        description: s.spec.description,
+        description: s.description,
       })),
       routines,
     });
@@ -7073,8 +7073,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         : undefined;
     const resolvedKind =
       body.kind ?? (body.sop_id?.startsWith('sop.reminder') ? 'reminder' : 'sop');
-    const resolvedSopId =
-      body.sop_id ?? (resolvedKind === 'agent' ? 'sop.agent.task' : 'sop.reminder.deliver');
+    const resolvedSopId = resolvedKind === 'agent' ? null : (body.sop_id ?? 'sop.reminder.deliver');
     const createdResult = createRoutineWithWatchGoal(deps.db, {
       threadId,
       title: body.title,
@@ -7267,16 +7266,16 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         thread_id: body.thread_id ?? 'thread_main',
         session_key: `ailora:sop:${body.sop_id}`,
         title: sopMeta.titleZh,
-        intent: sopMeta.spec.description,
+        intent: sopMeta.description,
         acceptance_criteria: [],
         mode: 'sop',
         sop_id: body.sop_id,
         credential_scope: [],
         constraints: {
-          max_rounds: Math.max(4, sopMeta.spec.steps.length + 2),
-          max_cost_usd: sopMeta.spec.constraints.max_cost_usd,
-          timeout_ms: sopMeta.spec.constraints.timeout_ms,
-          durability: sopMeta.spec.constraints.durability,
+          max_rounds: Math.max(4, sopMeta.steps.length + 2),
+          max_cost_usd: sopMeta.constraints.maxCostUsd,
+          timeout_ms: sopMeta.constraints.timeoutMs,
+          durability: 'async',
         },
         input_refs: [],
       },

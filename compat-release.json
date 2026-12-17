@@ -29,7 +29,7 @@
       "symbols": ["reconcileRunCompletion"]
     },
     {
-      "path": "apps/server/src/orchestrator/built-in-sops.ts",
+      "path": "apps/server/src/orchestrator/run-worker.ts",
       "patterns": ["json_extract\\(config_json, '\\$\\.source_run_id'\\)"]
     },
     {

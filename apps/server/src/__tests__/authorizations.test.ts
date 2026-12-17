@@ -83,7 +83,7 @@ describe('ADR-0053 connector policy honesty and unified authorization view', () 
 
       db.prepare(
         `INSERT INTO routines (id, title, cron_expr, sop_id, config_json, next_run_at, created_at)
-         VALUES ('rtn_1', '每日整理', '@daily', 'sop.agent.task', '{}', ?, ?)`,
+         VALUES ('rtn_1', '每日整理', '@daily', NULL, '{}', ?, ?)`,
       ).run(FUTURE_ISO, NOW_ISO);
       const routinePre = store.create(
         {

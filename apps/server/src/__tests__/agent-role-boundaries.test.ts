@@ -8,7 +8,7 @@ import { AiloraError, toolsForProfileNames } from '@ailora/protocol';
 import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
-import { BuiltInRunWorker, RunStore } from '../orchestrator/index.js';
+import { RunWorker, RunStore } from '../orchestrator/index.js';
 import type { AcceptancePresentationRequest } from '../orchestrator/acceptance-pipeline.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 
@@ -100,7 +100,7 @@ function createGateway(
 /**
  * Deterministic runtime E2E harness for ADR-0040/0047 two-layer roles:
  * main → worker (depth 1) and pipeline-dispatched read-only verifier root, real
- * BuiltInRunWorker + RunStore + role-filtered built-in tools, with a scripted model provider.
+ * RunWorker + RunStore + role-filtered built-in tools, with a scripted model provider.
  */
 describe('ADR-0040/0047 two-layer roles — pipeline verifier and single presentation exit', () => {
   it('runs main→worker→pipeline verifier end-to-end with read-only verifier tools and zero subagent bubbles/cards', async () => {
@@ -171,7 +171,7 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
       expect(workerRun.agent_role).toBe('worker');
 
       const presentations: AcceptancePresentationRequest[] = [];
-      const worker = new BuiltInRunWorker(db, store, gateway, undefined, {
+      const worker = new RunWorker(db, store, gateway, undefined, {
         dataDir: dir,
         onPresentation: async (request) => {
           presentations.push(request);
@@ -297,7 +297,7 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
         isRoot?: boolean | undefined;
         terminal?: boolean | undefined;
       }> = [];
-      const worker = new BuiltInRunWorker(db, store, gateway, undefined, {
+      const worker = new RunWorker(db, store, gateway, undefined, {
         dataDir: dir,
         onProgress: (event) => {
           progressEvents.push({
@@ -504,7 +504,7 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
         isRoot?: boolean | undefined;
         terminal?: boolean | undefined;
       }> = [];
-      const worker = new BuiltInRunWorker(db, store, gateway, undefined, {
+      const worker = new RunWorker(db, store, gateway, undefined, {
         dataDir: dir,
         approvalGate: new ApprovalGate(db),
         onProgress: (event) => {

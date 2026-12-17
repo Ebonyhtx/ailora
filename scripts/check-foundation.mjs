@@ -22,7 +22,6 @@ function verifyJsonAndSchemas() {
     'packages/design-tokens/theme.tokens.json',
     'docs/schemas/character.schema.json',
     'docs/schemas/mcp.schema.json',
-    'docs/schemas/sop.schema.json',
     'docs/schemas/board.schema.json',
     'docs/schemas/skill.schema.json',
     'apps/web/components.json',

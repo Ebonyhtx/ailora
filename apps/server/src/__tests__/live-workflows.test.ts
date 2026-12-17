@@ -26,7 +26,7 @@ import {
 import { createInteractionAgentTools } from '../interaction/tools.js';
 import { ModelGateway } from '../llm/index.js';
 import {
-  BuiltInRunWorker,
+  RunWorker,
   RunStore,
   containsCspBlockedEval,
   extractCleanBoardHtml,
@@ -336,7 +336,7 @@ function setupLiveHarness(options: { unlockVaultInitially?: boolean } = {}) {
       interactive_count: 1,
     }),
   } as unknown as BrowserToolBridge;
-  const worker = new BuiltInRunWorker(db, runStore, gateway, () => wsHub.flushPendingEvents(), {
+  const worker = new RunWorker(db, runStore, gateway, () => wsHub.flushPendingEvents(), {
     dataDir: dir,
     browserBroker: fakeBrowserBridge,
   });

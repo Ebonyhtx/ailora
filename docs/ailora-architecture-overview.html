@@ -212,7 +212,7 @@
     },
     {
       id: 'p2', badge: 'PLANE 2', title: 'Orchestrator (`orchestrator/`)',
-      summary: 'SQLite 持久化状态机、SOP/DAG 引擎、步级 Checkpoint、Cron 调度与只读 Watchdog。',
+      summary: 'SQLite 持久化状态机、内置固定例行流程（ADR-0056）、步级 Checkpoint、Cron 调度与只读 Watchdog。',
       bullets: [
         '每个 Run 强制携带 `max_rounds`、`max_cost_usd`、`timeout_ms` 与 3 次异常熔断（`escalated`）。',
         '状态变更与 `event_log` 增量写入严格包裹在 `BEGIN IMMEDIATE ... COMMIT` 单事务中。',

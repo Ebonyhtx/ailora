@@ -19,7 +19,7 @@ import { sanitizePresentationTitle } from '../interaction/acceptance-presentatio
 import { buildLiveWorkspaceSnapshot } from '../interaction/agent-core.js';
 import { createInteractionAgentTools } from '../interaction/tools.js';
 import { ModelGateway } from '../llm/index.js';
-import { BuiltInRunWorker, RunStore, type RunRow } from '../orchestrator/index.js';
+import { RunWorker, RunStore, type RunRow } from '../orchestrator/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import { WatchObserver } from '../watch/index.js';
 import {
@@ -327,7 +327,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       const registry = new WorkerRegistry();
       registry.register(makeMarkdownAdapter(adapterState));
       const records: unknown[] = [];
-      const worker = new BuiltInRunWorker(h.db, h.store, h.gateway, undefined, {
+      const worker = new RunWorker(h.db, h.store, h.gateway, undefined, {
         dataDir: h.dir,
         workerRegistry: registry,
         onPresentation: makeRealPresenterCallback({ gateway: h.gateway, records }),
@@ -525,7 +525,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       };
       const records: unknown[] = [];
       const realCallback = makeRealPresenterCallback({ gateway: h.gateway, records });
-      const worker = new BuiltInRunWorker(h.db, h.store, h.gateway, undefined, {
+      const worker = new RunWorker(h.db, h.store, h.gateway, undefined, {
         dataDir: h.dir,
         workerRegistry: registry,
         watchObserver,
@@ -711,7 +711,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         };
       };
       const progressEvents: Array<{ state: string; reason: string }> = [];
-      const worker = new BuiltInRunWorker(h.db, h.store, h.gateway, undefined, {
+      const worker = new RunWorker(h.db, h.store, h.gateway, undefined, {
         dataDir: h.dir,
         workerRegistry: registry,
         watchObserver: failingObserver,
@@ -826,7 +826,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       registry.register(makeMarkdownAdapter(adapterState));
       const records: unknown[] = [];
       const progressEvents: Array<{ state: string; reason: string }> = [];
-      const worker = new BuiltInRunWorker(h.db, h.store, h.gateway, undefined, {
+      const worker = new RunWorker(h.db, h.store, h.gateway, undefined, {
         dataDir: h.dir,
         workerRegistry: registry,
         onPresentation: makeRealPresenterCallback({ gateway: h.gateway, records }),
@@ -1038,7 +1038,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       registry.register(makeMarkdownAdapter(adapterState));
       const records: unknown[] = [];
       const progressEvents: Array<{ state: string; reason: string }> = [];
-      const worker = new BuiltInRunWorker(h.db, h.store, h.gateway, undefined, {
+      const worker = new RunWorker(h.db, h.store, h.gateway, undefined, {
         dataDir: h.dir,
         workerRegistry: registry,
         onPresentation: makeRealPresenterCallback({ gateway: h.gateway, records }),
@@ -1120,7 +1120,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         },
       });
       const progressEvents: Array<{ state: string; reason: string }> = [];
-      const worker = new BuiltInRunWorker(h.db, h.store, h.gateway, undefined, {
+      const worker = new RunWorker(h.db, h.store, h.gateway, undefined, {
         dataDir: h.dir,
         workerRegistry: registry,
         onProgress: (event) => {
@@ -1370,7 +1370,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           userSafeNotes: request.handoff.presentation_context.user_safe_notes,
         }),
       });
-      const worker = new BuiltInRunWorker(h.db, h.store, h.gateway, undefined, {
+      const worker = new RunWorker(h.db, h.store, h.gateway, undefined, {
         dataDir: h.dir,
         workerRegistry: registry,
         watchObserver: failingObserver,
@@ -2534,7 +2534,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       const registry = new WorkerRegistry();
       registry.register(makeMarkdownAdapter(adapterState));
       const workerRecords: AcceptancePresentationRequest[] = [];
-      const worker = new BuiltInRunWorker(h.db, h.store, h.gateway, undefined, {
+      const worker = new RunWorker(h.db, h.store, h.gateway, undefined, {
         dataDir: h.dir,
         workerRegistry: registry,
         onPresentation: fallbackPresenter(workerRecords),
@@ -2854,7 +2854,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           };
         },
       });
-      const worker = new BuiltInRunWorker(h.db, h.store, h.gateway, undefined, {
+      const worker = new RunWorker(h.db, h.store, h.gateway, undefined, {
         dataDir: h.dir,
         workerRegistry: registry,
         onPresentation: async (request) => ({
@@ -3395,7 +3395,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       const adapterState = { calls: 0 };
       const registry = new WorkerRegistry();
       registry.register(makeMarkdownAdapter(adapterState));
-      const worker = new BuiltInRunWorker(h.db, h.store, h.gateway, undefined, {
+      const worker = new RunWorker(h.db, h.store, h.gateway, undefined, {
         dataDir: h.dir,
         workerRegistry: registry,
         onPresentation: async (request) => ({

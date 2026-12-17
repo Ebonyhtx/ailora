@@ -28,7 +28,7 @@ import {
 import { ModelGateway, type TierCatalog } from './llm/index.js';
 import {
   BrowserBroker,
-  BuiltInRunWorker,
+  RunWorker,
   SystemTimerScheduler,
   RoutineScheduler,
   RunStore,
@@ -322,7 +322,7 @@ export function startAiloraServer(
   });
   const scheduler = new RoutineScheduler(db, runStore);
 
-  let runWorker: BuiltInRunWorker | null = null;
+  let runWorker: RunWorker | null = null;
   const triggerRunDrain = () => {
     setImmediate(() => {
       void runWorker
@@ -433,7 +433,7 @@ export function startAiloraServer(
     },
   };
 
-  runWorker = new BuiltInRunWorker(
+  runWorker = new RunWorker(
     db,
     runStore,
     gateway,

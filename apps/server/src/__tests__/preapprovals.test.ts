@@ -8,7 +8,7 @@ import type { HostHttpConnector } from '../capabilities/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import {
-  BuiltInRunWorker,
+  RunWorker,
   RoutineScheduler,
   RunStore,
   createSqliteFallbackDeskBridge,
@@ -60,7 +60,7 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
       ).run(nowIso, nowIso);
       db.prepare(
         `INSERT INTO routines (id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at)
-         VALUES ('rtn_scope', 'Daily read', '@daily', 'sop.agent.task', '{}', 'run_once', 1, ?, ?)`,
+         VALUES ('rtn_scope', 'Daily read', '@daily', NULL, '{}', 'run_once', 1, ?, ?)`,
       ).run(nowIso, nowIso);
       const store = new PreapprovalStore(db);
       const gate = new ApprovalGate(db);
@@ -258,7 +258,7 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
       const routine = scheduler.registerRoutine({
         title: 'Daily article read',
         cronExpr: '@daily',
-        sopId: 'sop.agent.task',
+        sopId: null,
         config: {
           kind: 'agent',
           permission_mode: 'auto',
@@ -281,7 +281,7 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
       const registry = new WorkerRegistry();
       registry.register(new BuiltinGeneralWorkerAdapter());
       const deskBridge = createSqliteFallbackDeskBridge(db, dir, () => undefined);
-      const worker = new BuiltInRunWorker(db, runStore, gateway, undefined, {
+      const worker = new RunWorker(db, runStore, gateway, undefined, {
         dataDir: dir,
         approvalGate,
         preapprovalStore,

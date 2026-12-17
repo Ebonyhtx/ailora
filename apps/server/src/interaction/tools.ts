@@ -2662,7 +2662,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           cleanModelText(title) || cleanModelText(reminder_text).slice(0, 48) || '轻声提醒';
         const intentText = cleanModelText(reminder_text) || cleanTitle;
         const resolvedKind = kind === 'agent' ? 'agent' : 'reminder';
-        const resolvedSopId = resolvedKind === 'agent' ? 'sop.agent.task' : 'sop.reminder.deliver';
+        const resolvedSopId = resolvedKind === 'agent' ? null : 'sop.reminder.deliver';
         if (goal_id) {
           const ownedGoal = ctx.db
             .prepare('SELECT id, thread_id, status FROM goals WHERE id = ?')

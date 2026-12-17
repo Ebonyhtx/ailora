@@ -291,6 +291,8 @@ export class RoutineScheduler {
     defaultThreadId: string,
   ): RunRow {
     const isAgentTask = cfg.kind === 'agent';
+    // Agent routines no longer carry a pseudo SOP id; fixed reminder/content routines keep one.
+    const flowId = isAgentTask ? null : routine.sop_id;
     const runThreadId = cfg.target_thread_id ?? routine.thread_id ?? defaultThreadId;
     const resolvedGoalId = routine.goal_id;
     const existingGoal = resolvedGoalId
@@ -307,8 +309,8 @@ export class RoutineScheduler {
         title: routine.title,
         intent: cfg.intent ?? 'Scheduled routine execution',
         acceptance_criteria: [],
-        mode: isAgentTask ? 'react' : 'sop',
-        ...(isAgentTask ? {} : { sop_id: routine.sop_id }),
+        mode: flowId ? 'sop' : 'react',
+        ...(flowId ? { sop_id: flowId } : {}),
         credential_scope: cfg.credential_scope ?? [],
         constraints: {
           max_rounds: cfg.max_rounds ?? 8,
@@ -321,8 +323,10 @@ export class RoutineScheduler {
           ? (WORKER_ADAPTER_LABELS[
               (cfg.worker_adapter as keyof typeof WORKER_ADAPTER_LABELS) ?? 'builtin'
             ] ?? 'Ailora')
-          : '例行整理',
-        worker_role: isAgentTask ? 'scheduled' : 'sop',
+          : flowId
+            ? '例行整理'
+            : 'Ailora',
+        worker_role: isAgentTask ? 'scheduled' : flowId ? 'sop' : 'scheduled',
       },
       nowIso,
     );
