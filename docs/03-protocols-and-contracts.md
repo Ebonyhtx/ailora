@@ -460,3 +460,4 @@ Portable ZIP archives embed a top-level `manifest.json` verified prior to restor
   ]
 }
 ```
+- `GET /api/steward/jobs?limit=` — 只读 steward 作业列表（保留清理 30 天，运行中租约保留；ADR-0054 §1.8）。

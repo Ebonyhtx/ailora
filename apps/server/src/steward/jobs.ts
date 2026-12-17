@@ -116,3 +116,55 @@ export async function withStewardJob<T>(
     throw err;
   }
 }
+
+export interface StewardJobListRow {
+  readonly id: string;
+  readonly job_type: string;
+  readonly status: string;
+  readonly dry_run: number;
+  readonly lease_owner: string;
+  readonly lease_expires_at: string;
+  readonly idempotency_key: string | null;
+  readonly summary_json: string;
+  readonly started_at: string;
+  readonly finished_at: string | null;
+}
+
+/** Read-only inspection surface for recent steward jobs (A16). */
+export function listStewardJobs(
+  db: DatabaseSync,
+  options: { readonly limit?: number | undefined } = {},
+): readonly StewardJobListRow[] {
+  const raw = options.limit ?? 50;
+  const limit = Number.isFinite(raw) ? Math.max(1, Math.min(200, Math.floor(raw))) : 50;
+  return db
+    .prepare(
+      `SELECT id, job_type, status, dry_run, lease_owner, lease_expires_at, idempotency_key,
+              summary_json, started_at, finished_at
+       FROM steward_jobs
+       ORDER BY started_at DESC
+       LIMIT ?`,
+    )
+    .all(limit) as unknown as StewardJobListRow[];
+}
+
+/** Bounded retention for completed/failed steward jobs (A16). Running leases are preserved. */
+export function pruneStewardJobs(
+  db: DatabaseSync,
+  options: {
+    readonly olderThanDays?: number | undefined;
+    readonly nowMs?: number | undefined;
+  } = {},
+): number {
+  const days = options.olderThanDays ?? 30;
+  const nowMs = options.nowMs ?? Date.now();
+  const cutoffIso = new Date(nowMs - Math.max(1, days) * 24 * 60 * 60 * 1000).toISOString();
+  const res = db
+    .prepare(
+      `DELETE FROM steward_jobs
+       WHERE status IN ('completed', 'failed')
+         AND COALESCE(finished_at, started_at) < ?`,
+    )
+    .run(cutoffIso);
+  return Number(res.changes ?? 0);
+}

@@ -55,7 +55,7 @@
 | E2E smoke (S01–S13: 7 passed / 6 skipped / 0 failed; live-only scenarios report skipped) + workspace test suites | shipped | `scripts/e2e-live.mjs`, `**/__tests__` |
 
 ### 1.3 Tests
-- Server: 42 suites / 370 tests (`apps/server/src/__tests__/`, including `phase2-acceptance.test.ts`, `projection.test.ts`, `recovery.test.ts`, `progress.test.ts`, `compat-cutover.test.ts`, `e2e-scanner-contract.test.ts`, `browser-verify.test.ts`, `longhorizon-modules.test.ts`, `skills-runtime-auth.test.ts`, `preapprovals.test.ts`, `browser-hardening.test.ts`, plus audit regressions in `interaction.test.ts`, `audit-hardening.test.ts`, `steward.test.ts`, and `config.test.ts`).
+- Server: 43 suites / 372 tests (`apps/server/src/__tests__/`, including `phase2-acceptance.test.ts`, `projection.test.ts`, `recovery.test.ts`, `progress.test.ts`, `compat-cutover.test.ts`, `e2e-scanner-contract.test.ts`, `browser-verify.test.ts`, `longhorizon-modules.test.ts`, `skills-runtime-auth.test.ts`, `preapprovals.test.ts`, `browser-hardening.test.ts`, plus audit regressions in `interaction.test.ts`, `audit-hardening.test.ts`, `steward.test.ts`, and `config.test.ts`).
 - Protocol: 1 suite / 32 tests (`packages/protocol/src/__tests__/protocol.test.ts`).
 - Web: 11 suites / 81 tests (`apps/web/src/__tests__/web.test.tsx`, `errors.test.ts`, `memory-autonomy.test.tsx`, `ws-multiplexer.test.ts`, `motion.test.ts`, `theme-init.test.ts`, `a11y.test.tsx`, `copy.test.ts`, `primitives.test.tsx`, `core.test.ts`, plus the additional web UI regression suite).
 - Packages + broker: core 1 suite / 4 tests; design-tokens 1 suite / 6 tests; model-option-map 2 suites / 11 tests; broker 2 suites including 1 Docker-gated `node --version` integration test skipped when no daemon/image.
@@ -186,7 +186,7 @@ The architecture reform is tracked by [`ADR-0021`](adr/0021-one-agent-core-turn-
 ## 5. Verification Pyramid
 
 - **Static & boundary**: `pnpm build && pnpm typecheck && pnpm lint`; `scripts/check-{public-repo,boundaries,foundation}.mjs`.
-- **Unit/contract**: Vitest across server/web/packages/broker (server 42 suites / 370 tests, web 11 suites / 81 tests including merged core, protocol 1 suite / 32 tests, design-tokens 1 suite / 6 tests, model-option-map 2 suites / 10 tests, broker 2 suites / 11 passed with 1 Docker-gated skipped).
+- **Unit/contract**: Vitest across server/web/packages/broker (server 43 suites / 372 tests, web 11 suites / 81 tests including merged core, protocol 1 suite / 32 tests, design-tokens 1 suite / 6 tests, model-option-map 2 suites / 10 tests, broker 2 suites / 11 passed with 1 Docker-gated skipped).
 - **Live E2E**: `node scripts/e2e-live.mjs --mode=smoke` (S01–S13: 7 passed / 6 skipped / 0 failed, zero console/page errors; live-only scenarios report `skipped` with reason) and `--mode=live` with a real provider.
 - **Phase 2 runtime boundary E2E**: `pnpm e2e:phase2` (5/5 deterministic checks over the built runtime; requires `pnpm build`).
 - **Deterministic evals**: `pnpm eval` / `evals/run-evals.mjs` (18 offline runtime-contract gates via `evals/local-harness.mjs`; Promptfoo dependency removed; ADR-0028/0029) before changing prompts/routing/models.

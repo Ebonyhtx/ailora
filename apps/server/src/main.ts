@@ -29,6 +29,7 @@ import { ModelGateway, type TierCatalog } from './llm/index.js';
 import {
   BrowserBroker,
   BuiltInRunWorker,
+  SystemTimerScheduler,
   RoutineScheduler,
   RunStore,
   createSqliteFallbackDeskBridge,
@@ -52,6 +53,7 @@ import {
   isLocalNightWindow,
   localDreamDateKey,
   lookSlotForHour,
+  pruneStewardJobs,
   prepareLookCandidates,
   restoreDefaultCompanionAvatar,
   runMemoryDreaming,
@@ -868,29 +870,11 @@ export function startAiloraServer(
   });
   injectWebSocket(server);
 
-  const pingInterval = setInterval(() => {
-    wsHub.pingAll();
-  }, 25_000);
-  pingInterval.unref?.();
-
-  const routineInterval = setInterval(() => {
-    try {
-      const ticks = scheduler.tickDueRoutines({ threadId: 'thread_main' });
-      if (ticks.length > 0) {
-        wsHub.flushPendingEvents();
-        triggerRunDrain();
-      }
-    } catch (err) {
-      // Never let a single malformed/dangling routine row take down the server; the data
-      // integrity fix is enforced at thread deletion and backup restore, this is defense-in-depth.
-      logger.warn({ err }, 'scheduler.tick_failed');
-    }
-  }, 2_000);
-  routineInterval.unref?.();
-
-  const maintenanceInterval = setInterval(() => {
+  const runMaintenanceCycle = () => {
     let expiredCount = 0;
     let expiredAttention = 0;
+    let transitioned = 0;
+    let watchNewCount = 0;
     try {
       const attentionMaintenance = runAttentionMaintenance({ approvalGate, triage });
       expiredCount = attentionMaintenance.expiredApprovals;
@@ -898,129 +882,228 @@ export function startAiloraServer(
     } catch (err) {
       logger.warn({ err }, 'attention.maintenance_failed');
     }
-    const findings = inspectActiveRunsReadOnly(db);
-    const transitioned = enforceWatchdogFindings(runStore, findings);
-    const watchNew = watchObserver.inspectAll();
-    if (expiredCount > 0 || transitioned > 0 || watchNew.length > 0 || expiredAttention > 0) {
+    try {
+      const findings = inspectActiveRunsReadOnly(db);
+      transitioned = enforceWatchdogFindings(runStore, findings);
+    } catch (err) {
+      logger.warn({ err }, 'watchdog.enforce_failed');
+    }
+    try {
+      const watchNew = watchObserver.inspectAll();
+      watchNewCount = watchNew.length;
+    } catch (err) {
+      logger.warn({ err }, 'watch.inspect_failed');
+    }
+    const attentionChanged =
+      expiredCount > 0 || transitioned > 0 || watchNewCount > 0 || expiredAttention > 0;
+    if (attentionChanged) {
       wsHub.flushPendingEvents();
     }
-    triggerRunDrain();
-  }, 10_000);
-  maintenanceInterval.unref?.();
+    const hasQueued = Boolean(
+      db.prepare("SELECT 1 AS queued FROM runs WHERE status = 'queued' LIMIT 1").get(),
+    );
+    if (attentionChanged || hasQueued) {
+      triggerRunDrain();
+    }
+  };
 
-  const housekeepingInterval = setInterval(
-    async () => {
+  const runStewardHourlyCycle = async () => {
+    const nowIso = new Date().toISOString();
+    const hourKey = nowIso.slice(0, 13);
+    const userTz = resolveUserTimeZone(db);
+    const localDate = localDreamDateKey(nowIso, userTz);
+    let report: unknown = null;
+    let dream: unknown = null;
+    let changed = false;
+
+    let housekeepingStageOk = false;
+    try {
+      const housekeepingJob = await withStewardJob(
+        db,
+        {
+          jobType: 'housekeeping',
+          idempotencyKey: `housekeeping:${hourKey}`,
+          leaseMs: 15 * 60 * 1000,
+          nowMs: Date.parse(nowIso),
+        },
+        () => runNightlyHousekeeping({ db, dataDir: config.dataDir }),
+      );
+      report = housekeepingJob.result ?? null;
+      changed = changed || Boolean(report);
+      housekeepingStageOk = true;
+    } catch (err) {
+      logger.warn({ err }, 'steward.housekeeping.stage_failed');
+    }
+
+    try {
+      const lastRemRow = db
+        .prepare('SELECT value FROM system_meta WHERE key = ?')
+        .get(SYSTEM_META_KEYS.lastRemDreamDate) as { value: string } | undefined;
+      const shouldRunRem =
+        isLocalNightWindow(nowIso, userTz) && (!lastRemRow || lastRemRow.value !== localDate);
+      const dreamStage = shouldRunRem ? 'rem' : 'light';
+      const dreamJob = await withStewardJob(
+        db,
+        {
+          jobType: 'dreaming',
+          idempotencyKey: `dreaming:${dreamStage}:${localDate}:${hourKey}`,
+          leaseMs: 15 * 60 * 1000,
+          nowMs: Date.parse(nowIso),
+        },
+        () =>
+          runMemoryDreaming({
+            db,
+            dataDir: config.dataDir,
+            gateway,
+            mode: dreamStage,
+            timeZone: userTz,
+          }),
+      );
+      dream = dreamJob.result ?? null;
+      const dreamStatus =
+        dream && typeof dream === 'object' && 'status' in dream
+          ? (dream as { status?: string }).status
+          : undefined;
+      if (shouldRunRem && dreamStatus === 'completed') {
+        withImmediateTx(db, () => {
+          db.prepare(
+            `INSERT INTO system_meta (key, value, updated_at)
+             VALUES (?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+          ).run(SYSTEM_META_KEYS.lastRemDreamDate, localDate, new Date().toISOString());
+        });
+      }
+    } catch (err) {
+      logger.warn({ err }, 'steward.dreaming.stage_failed');
+    }
+
+    try {
+      const reminderJob = await withStewardJob(
+        db,
+        {
+          jobType: 'trash_reminders',
+          leaseMs: 10 * 60 * 1000,
+          nowMs: Date.parse(nowIso),
+        },
+        () =>
+          createTrashExpiryReminders({
+            db,
+            gate: triage.attentionGate,
+            threadId: 'thread_main',
+          }),
+      );
+      const reminders = reminderJob.result ?? [];
+      changed = changed || reminders.some((r) => r.created);
+    } catch (err) {
+      logger.warn({ err }, 'steward.reminders.stage_failed');
+    }
+
+    if (housekeepingStageOk) {
       try {
-        const nowIso = new Date().toISOString();
-        const hourKey = nowIso.slice(0, 13);
-        const housekeepingJob = await withStewardJob(
-          db,
-          {
-            jobType: 'housekeeping',
-            idempotencyKey: `housekeeping:${hourKey}`,
-            leaseMs: 15 * 60 * 1000,
-            nowMs: Date.parse(nowIso),
-          },
-          () => runNightlyHousekeeping({ db, dataDir: config.dataDir }),
-        );
-        const report = housekeepingJob.result ?? null;
-
-        const userTz = resolveUserTimeZone(db);
-        const localDate = localDreamDateKey(nowIso, userTz);
-        const lastRemRow = db
-          .prepare('SELECT value FROM system_meta WHERE key = ?')
-          .get(SYSTEM_META_KEYS.lastRemDreamDate) as { value: string } | undefined;
-        const shouldRunRem =
-          isLocalNightWindow(nowIso, userTz) && (!lastRemRow || lastRemRow.value !== localDate);
-        const dreamStage = shouldRunRem ? 'rem' : 'light';
-        const dreamJob = await withStewardJob(
-          db,
-          {
-            jobType: 'dreaming',
-            idempotencyKey: `dreaming:${dreamStage}:${localDate}:${hourKey}`,
-            leaseMs: 15 * 60 * 1000,
-            nowMs: Date.parse(nowIso),
-          },
-          () =>
-            runMemoryDreaming({
-              db,
-              dataDir: config.dataDir,
-              gateway,
-              mode: dreamStage,
-              timeZone: userTz,
-            }),
-        );
-        const dream = dreamJob.result ?? null;
-        if (shouldRunRem && dream?.status === 'completed') {
-          withImmediateTx(db, () => {
-            db.prepare(
-              `INSERT INTO system_meta (key, value, updated_at)
-               VALUES (?, ?, ?)
-               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-            ).run(SYSTEM_META_KEYS.lastRemDreamDate, localDate, new Date().toISOString());
-          });
-        }
-
-        const reminderJob = await withStewardJob(
-          db,
-          {
-            jobType: 'trash_reminders',
-            leaseMs: 10 * 60 * 1000,
-            nowMs: Date.parse(nowIso),
-          },
-          () =>
-            createTrashExpiryReminders({
-              db,
-              gate: triage.attentionGate,
-              threadId: 'thread_main',
-            }),
-        );
-        const reminders = reminderJob.result ?? [];
-        const skillJob = await withStewardJob(
+        // Skill audit is a daily sweep (idempotent per local date) rather than hourly.
+        await withStewardJob(
           db,
           {
             jobType: 'skill_audit',
-            idempotencyKey: `skill_audit:${hourKey}`,
+            idempotencyKey: `skill_audit:${localDate}`,
             leaseMs: 10 * 60 * 1000,
             nowMs: Date.parse(nowIso),
           },
           () => skillSteward.audit(config.dataDir),
         );
-        void skillJob;
-        const lookSlot = lookSlotForHour(nowIso, userTz);
-        if (lookSlot) {
-          await withStewardJob(
-            db,
-            {
-              jobType: 'look_candidates',
-              idempotencyKey: `look:${lookSlot.dateKey}:${lookSlot.slot}`,
-              leaseMs: 5 * 60 * 1000,
-              nowMs: Date.parse(nowIso),
-            },
-            () =>
-              prepareLookCandidates({
-                db,
-                nowIso,
-                timeZone: userTz,
-              }),
-          );
-        }
-        // Always project Markdown after steward maintenance so export never lags SQLite.
-        projector.syncIdentityDocs({
-          displayName: loadCharacterState(db).character.display_name,
-        });
-        projector.exportMarkdownFiles(config.dataDir, new Date().toISOString(), userTz);
-        if (report || dream || reminders.some((r) => r.created)) {
-          wsHub.flushPendingEvents();
-        }
-        logger.info({ report, dream }, 'steward.housekeeping.completed');
       } catch (err) {
-        logger.warn({ err }, 'steward.housekeeping.failed');
+        logger.warn({ err }, 'steward.skill_audit.stage_failed');
+      }
+    }
+
+    try {
+      const lookSlot = lookSlotForHour(nowIso, userTz);
+      if (lookSlot) {
+        await withStewardJob(
+          db,
+          {
+            jobType: 'look_candidates',
+            idempotencyKey: `look:${lookSlot.dateKey}:${lookSlot.slot}`,
+            leaseMs: 5 * 60 * 1000,
+            nowMs: Date.parse(nowIso),
+          },
+          () =>
+            prepareLookCandidates({
+              db,
+              nowIso,
+              timeZone: userTz,
+            }),
+        );
+      }
+    } catch (err) {
+      logger.warn({ err }, 'steward.look_candidates.stage_failed');
+    }
+
+    try {
+      // Always project Markdown after steward maintenance so export never lags SQLite.
+      projector.syncIdentityDocs({
+        displayName: loadCharacterState(db).character.display_name,
+      });
+      projector.exportMarkdownFiles(config.dataDir, new Date().toISOString(), userTz);
+    } catch (err) {
+      logger.warn({ err }, 'steward.projection.stage_failed');
+    }
+
+    try {
+      const pruned = pruneStewardJobs(db, { nowMs: Date.parse(nowIso) });
+      if (pruned > 0) changed = true;
+    } catch (err) {
+      logger.warn({ err }, 'steward.jobs.prune_failed');
+    }
+
+    if (changed) {
+      wsHub.flushPendingEvents();
+    }
+    logger.info({ report, dream }, 'steward.hourly_cycle.completed');
+  };
+
+  const systemTimer = new SystemTimerScheduler({
+    warn: (fields, message) => logger.warn(fields, message),
+  });
+  systemTimer.register({
+    name: 'ws.ping',
+    intervalMs: 25_000,
+    run: () => {
+      wsHub.pingAll();
+    },
+  });
+  systemTimer.register({
+    name: 'routine.tick',
+    intervalMs: 2_000,
+    run: () => {
+      try {
+        const ticks = scheduler.tickDueRoutines({ threadId: 'thread_main' });
+        if (ticks.length > 0) {
+          wsHub.flushPendingEvents();
+          triggerRunDrain();
+        }
+      } catch (err) {
+        // Never let a single malformed/dangling routine row take down the server; the data
+        // integrity fix is enforced at thread deletion and backup restore, this is defense-in-depth.
+        logger.warn({ err }, 'scheduler.tick_failed');
       }
     },
-    60 * 60 * 1000,
-  );
-  housekeepingInterval.unref?.();
+  });
+  systemTimer.register({
+    name: 'maintenance',
+    intervalMs: 10_000,
+    run: () => {
+      runMaintenanceCycle();
+    },
+  });
+  systemTimer.register({
+    name: 'steward.hourly_cycle',
+    intervalMs: 60 * 60 * 1000,
+    run: async () => {
+      await runStewardHourlyCycle();
+    },
+  });
+  systemTimer.start();
 
   logger.info(
     { host: config.host, port: config.port, env: config.nodeEnv },
@@ -1031,10 +1114,7 @@ export function startAiloraServer(
     host: config.host,
     port: config.port,
     async stop() {
-      clearInterval(pingInterval);
-      clearInterval(routineInterval);
-      clearInterval(maintenanceInterval);
-      clearInterval(housekeepingInterval);
+      systemTimer.stop();
       if (memoryExportTimer) clearTimeout(memoryExportTimer);
       unsubscribeClaims();
       await Promise.all(

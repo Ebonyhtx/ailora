@@ -1,0 +1,108 @@
+/**
+ * Single cooperative timer for system maintenance jobs (ADR-0054 / Phase 3 5.4-C1).
+ *
+ * Replaces the previous independent setInterval loops (WS ping, routine tick, maintenance,
+ * steward housekeeping) with one setTimeout chain. Every job is registered with a fixed
+ * interval, executed independently, and errors are isolated so one failing job never blocks
+ * or aborts the others. RoutineScheduler keeps its own misfire/timezone/lease semantics; this
+ * module only decides when its tick is invoked.
+ */
+export interface SystemTimerJob {
+  readonly name: string;
+  readonly intervalMs: number;
+  /** Optional first delay (defaults to intervalMs; use 0 for immediate first run). */
+  readonly initialDelayMs?: number | undefined;
+  readonly run: (nowMs: number) => void | Promise<void>;
+}
+
+export interface SystemTimerLogger {
+  warn(fields: Record<string, unknown>, message: string): void;
+}
+
+interface ScheduledJob {
+  readonly job: SystemTimerJob;
+  nextDueMs: number;
+}
+
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+export class SystemTimerScheduler {
+  private readonly jobs = new Map<string, ScheduledJob>();
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private started = false;
+
+  constructor(private readonly logger?: SystemTimerLogger | undefined) {}
+
+  register(job: SystemTimerJob): void {
+    if (!Number.isFinite(job.intervalMs) || job.intervalMs <= 0) {
+      throw new Error(`System timer job "${job.name}" must have a positive intervalMs`);
+    }
+    this.jobs.set(job.name, { job, nextDueMs: 0 });
+  }
+
+  /** Starts the single timer chain. Safe to call more than once. */
+  start(nowMs = Date.now()): void {
+    if (this.started) return;
+    this.started = true;
+    for (const scheduled of this.jobs.values()) {
+      const delay = scheduled.job.initialDelayMs ?? scheduled.job.intervalMs;
+      scheduled.nextDueMs = nowMs + Math.max(0, delay);
+    }
+    this.scheduleNext(nowMs);
+  }
+
+  stop(): void {
+    this.started = false;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+  }
+
+  /** Runs all jobs due at nowMs (sequential for deterministic tests), isolating failures. */
+  async tick(nowMs = Date.now()): Promise<void> {
+    const due: ScheduledJob[] = [];
+    for (const scheduled of this.jobs.values()) {
+      if (scheduled.nextDueMs <= nowMs) due.push(scheduled);
+    }
+    due.sort((a, b) => a.nextDueMs - b.nextDueMs || a.job.name.localeCompare(b.job.name));
+    await Promise.all(
+      due.map(async (scheduled) => {
+        // Advance before running so a slow async job cannot be scheduled twice for the same tick.
+        scheduled.nextDueMs = nowMs + scheduled.job.intervalMs;
+        try {
+          await scheduled.job.run(nowMs);
+        } catch (err) {
+          this.logger?.warn({ err, job: scheduled.job.name }, 'system_timer.job_failed');
+        }
+      }),
+    );
+  }
+
+  /** Next scheduled wake timestamp across all jobs, or null when stopped/empty. */
+  nextWakeAtMs(): number | null {
+    if (!this.started || this.jobs.size === 0) return null;
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const scheduled of this.jobs.values()) {
+      if (scheduled.nextDueMs < earliest) earliest = scheduled.nextDueMs;
+    }
+    return Number.isFinite(earliest) ? earliest : null;
+  }
+
+  private scheduleNext(nowMs: number): void {
+    if (!this.started) return;
+    this.timer = null;
+    const next = this.nextWakeAtMs();
+    if (next === null) return;
+    const delay = Math.min(MAX_TIMEOUT_MS, Math.max(1, next - nowMs));
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      if (!this.started) return;
+      const tickNow = Date.now();
+      void this.tick(tickNow).finally(() => {
+        if (this.started) this.scheduleNext(Date.now());
+      });
+    }, delay);
+    this.timer.unref?.();
+  }
+}

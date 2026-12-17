@@ -119,6 +119,7 @@ import {
   runNightlyHousekeeping,
   SkillSteward,
   updateCharacterState,
+  listStewardJobs,
   withStewardJob,
   type AttentionTriageEngine,
   type IdentityAndMarkdownProjector,
@@ -6119,6 +6120,13 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         };
       }),
     });
+  });
+
+  app.get('/api/steward/jobs', (c) => {
+    const rawLimit = Number.parseInt(c.req.query('limit') ?? '50', 10);
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, rawLimit)) : 50;
+    const items = listStewardJobs(deps.db, { limit });
+    return c.json({ items });
   });
 
   app.post('/api/steward/housekeeping', async (c) => {

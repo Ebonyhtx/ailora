@@ -91,6 +91,24 @@
   and manual dispatch; the local pre-commit hook now runs only the staged public-repo check,
   leaving full gates to CI/release.
 
+### 1.8 Single system timer, maintenance isolation and steward job retention (5.4-C1/A11/A12/A16)
+
+- `orchestrator/system-timer.ts` provides one cooperative `setTimeout` chain for all system
+  jobs (`ws.ping` 25s, `routine.tick` 2s, `maintenance` 10s, `steward.hourly_cycle` 1h).
+  Each job runs independently with error isolation; the previous four independent
+  `setInterval` loops in `main.ts` are removed. `RoutineScheduler` keeps its own
+  misfire/timezone/lease-safe tick body.
+- The maintenance pass isolates attention-expiry, watchdog enforcement and watch inspection
+  in separate try/catch blocks, only flushes/drains when a transition occurred or queued runs
+  exist, and routine ticks remain `next_run_at` driven via `RoutineScheduler`.
+- The hourly steward cycle isolates every stage (housekeeping, dreaming, trash reminders,
+  daily skill audit, look-candidates, Markdown projection, job retention) so one failure
+  never skips the remaining stage work. `skill_audit` is idempotent once per local day rather
+  than hourly.
+- `steward_jobs` now has read-only `GET /api/steward/jobs?limit=` (`listStewardJobs`) and
+  bounded retention (`pruneStewardJobs`, deletes completed/failed rows older than 30 days
+  while preserving running leases), invoked by the hourly cycle.
+
 ## 2. Red lines preserved
 
 No approval/payment/delete/send red line changes; no external content bypass; no new secret
