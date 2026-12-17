@@ -2,12 +2,14 @@
 /**
  * Architecture boundary & zero-JSX verifier.
  * Uses the single boundary matrix shared with `eslint.config.mjs`
- * (`scripts/boundary-matrix.mjs`) so the fast gate and ESLint enforce identical rules.
+ * (`scripts/boundary-matrix.mjs`) and the installed TypeScript parser for import extraction
+ * so the fast gate and ESLint enforce the same rules without regex false positives.
  */
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, posix, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import ts from 'typescript';
 import {
   BOUNDARY_IGNORE_PATTERNS,
   ELEMENT_BOUNDARIES,
@@ -23,129 +25,75 @@ const ALLOWED_BY_ELEMENT = new Map(
   ELEMENT_BOUNDARIES.map((element) => [element.type, new Set(element.allow)]),
 );
 
+function globToRegExp(pattern) {
+  let out = '^';
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === '*') {
+      if (pattern[i + 1] === '*') {
+        if (pattern[i + 2] === '/') {
+          out += '(?:.*/)?';
+          i += 2;
+        } else {
+          out += '.*';
+          i += 1;
+        }
+      } else {
+        out += '[^/]*';
+      }
+    } else if (ch === '?') {
+      out += '[^/]';
+    } else {
+      out += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  return new RegExp(`${out}$`);
+}
+
+const IGNORE_REGEXES = BOUNDARY_IGNORE_PATTERNS.map(globToRegExp);
+
 function isIgnoredPath(relPath) {
-  return BOUNDARY_IGNORE_PATTERNS.some((pattern) => {
-    if (pattern === '**/*.test.ts') return relPath.endsWith('.test.ts');
-    if (pattern === '**/*.spec.ts') return relPath.endsWith('.spec.ts');
-    if (pattern === '**/*.test.tsx') return relPath.endsWith('.test.tsx');
-    if (pattern === '**/*.spec.tsx') return relPath.endsWith('.spec.tsx');
-    return false;
-  });
+  return IGNORE_REGEXES.some((re) => re.test(relPath));
 }
 
 /**
- * Lightweight import extractor that skips comments and string contents so commented
- * examples or template prose never trigger false positives. Covers static imports,
- * re-exports (`from`), side-effect imports, dynamic `import()` and `require()`.
+ * Extract module specifiers using the TypeScript AST. Covers static imports, re-exports,
+ * side-effect imports, import-equals, dynamic `import()` and `require()`, while ignoring
+ * comments, regex literals, template text and non-import `from` identifiers.
  * @returns {Array<{ specifier: string; line: number }>}
  */
-export function extractImportSpecifiers(text) {
-  /** @type {Array<{ type: 'ident' | 'string' | 'punct'; value: string | null; line: number }>} */
-  const tokens = [];
-  let i = 0;
-  let line = 1;
-  const advance = (count) => {
-    for (let k = 0; k < count && i < text.length; k += 1, i += 1) {
-      if (text[i] === '\n') line += 1;
-    }
-  };
-  const isIdentStart = (ch) => /[A-Za-z_$]/.test(ch);
-  const isIdentPart = (ch) => /[A-Za-z0-9_$]/.test(ch);
-
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === '/' && text[i + 1] === '/') {
-      while (i < text.length && text[i] !== '\n') i += 1;
-      continue;
-    }
-    if (ch === '/' && text[i + 1] === '*') {
-      advance(2);
-      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) {
-        if (text[i] === '\n') line += 1;
-        i += 1;
-      }
-      advance(2);
-      continue;
-    }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      const quote = ch;
-      const startLine = line;
-      let value = '';
-      let interpolated = false;
-      advance(1);
-      while (i < text.length) {
-        const c = text[i];
-        if (c === '\\') {
-          if (i + 1 < text.length) {
-            value += text[i + 1];
-            if (text[i + 1] === '\n') line += 1;
-          }
-          advance(2);
-          continue;
-        }
-        if (quote === '`' && c === '$' && text[i + 1] === '{') {
-          interpolated = true;
-        }
-        if (c === quote) {
-          advance(1);
-          break;
-        }
-        if (c === '\n') line += 1;
-        value += c;
-        advance(1);
-      }
-      tokens.push({
-        type: 'string',
-        value: quote === '`' && interpolated ? null : value,
-        line: startLine,
-      });
-      continue;
-    }
-    if (isIdentStart(ch)) {
-      const startLine = line;
-      let value = '';
-      while (i < text.length && isIdentPart(text[i])) {
-        value += text[i];
-        i += 1;
-      }
-      tokens.push({ type: 'ident', value, line: startLine });
-      continue;
-    }
-    if (ch === '(' || ch === ')') {
-      tokens.push({ type: 'punct', value: ch, line });
-      i += 1;
-      continue;
-    }
-    if (ch === '\n') line += 1;
-    i += 1;
-  }
-
+export function extractImportSpecifiers(text, fileName = 'file.ts') {
+  const scriptKind = fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const sourceFile = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, scriptKind);
+  /** @type {Array<{ specifier: string; line: number }>} */
   const specs = [];
-  const tokenAt = (index) => tokens[index];
-  for (let idx = 0; idx < tokens.length; idx += 1) {
-    const token = tokenAt(idx);
-    if (!token || token.type !== 'ident') continue;
-    if (token.value === 'from' || token.value === 'import') {
-      const next = tokenAt(idx + 1);
-      if (next?.type === 'string' && next.value) {
-        specs.push({ specifier: next.value, line: next.line });
-        continue;
-      }
-      if (token.value === 'import') {
-        const open = tokenAt(idx + 1);
-        const arg = tokenAt(idx + 2);
-        if (open?.type === 'punct' && open.value === '(' && arg?.type === 'string' && arg.value) {
-          specs.push({ specifier: arg.value, line: arg.line });
-        }
-      }
-    } else if (token.value === 'require') {
-      const open = tokenAt(idx + 1);
-      const arg = tokenAt(idx + 2);
-      if (open?.type === 'punct' && open.value === '(' && arg?.type === 'string' && arg.value) {
-        specs.push({ specifier: arg.value, line: arg.line });
+  const push = (node) => {
+    if (!node || !ts.isStringLiteralLike(node)) return;
+    const pos = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+    specs.push({ specifier: node.text, line: pos.line + 1 });
+  };
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      if (node.moduleSpecifier) push(node.moduleSpecifier);
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference)
+    ) {
+      push(node.moduleReference.expression);
+    } else if (ts.isCallExpression(node)) {
+      if (node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments.length > 0) {
+        push(node.arguments[0]);
+      } else if (
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === 'require' &&
+        node.arguments.length > 0
+      ) {
+        push(node.arguments[0]);
       }
     }
-  }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
   return specs;
 }
 
@@ -178,6 +126,7 @@ export function scanSource(relPath, text) {
   const source = elementDefinitionForPath(normalized);
   if (!source) return violations;
   const isPure = PURE_PACKAGE_ELEMENTS.includes(source.type);
+  const ignoredByBoundaries = isIgnoredPath(normalized);
   if (isPure && normalized.endsWith('.tsx')) {
     violations.push({
       file: normalized,
@@ -185,9 +134,8 @@ export function scanSource(relPath, text) {
       message: `must not contain JSX (.tsx forbidden in ${source.type})`,
     });
   }
-  if (isIgnoredPath(normalized)) return violations;
   const allowed = ALLOWED_BY_ELEMENT.get(source.type) ?? new Set([source.type]);
-  for (const { specifier, line } of extractImportSpecifiers(text)) {
+  for (const { specifier, line } of extractImportSpecifiers(text, normalized)) {
     if (isPure && isForbiddenPureImport(specifier)) {
       violations.push({
         file: normalized,
@@ -196,6 +144,7 @@ export function scanSource(relPath, text) {
       });
       continue;
     }
+    if (ignoredByBoundaries) continue;
     const target = targetElementForSpecifier(normalized, specifier);
     if (!target || target === source.type) continue;
     if (!allowed.has(target)) {
@@ -237,16 +186,35 @@ function selfTest() {
       expect: 1,
     },
     {
-      name: 'pure package forbids react-dom/client',
+      name: 'pure package forbids react-dom/client and jsx',
       rel: 'packages/model-option-map/src/bad.tsx',
       text: "import 'react-dom/client';",
       expect: 2,
     },
     {
-      name: 'comments and string literals are not imports',
+      name: 'pure package test files still enforce forbidden imports like eslint',
+      rel: 'packages/protocol/src/x.test.ts',
+      text: "import 'expo';",
+      expect: 1,
+    },
+    {
+      name: 'comments, strings, regexes and non-import from identifiers are ignored',
       rel: 'packages/protocol/src/clean.ts',
-      text: "// import x from '@ailora/web';\nexport const note = \"require('expo')\";",
+      text: [
+        "// import x from '@ailora/web';",
+        'export const note = "require(\'expo\')";',
+        "const re = /from 'x'/;",
+        "const o = { from: '../worker/foo.js' };",
+        "const from = '@ailora/web';",
+        "const fn = typeof o.from === 'function';",
+      ].join('\n'),
       expect: 0,
+    },
+    {
+      name: 'regex literal containing quote does not hide a real dynamic import',
+      rel: 'apps/server/src/interaction/bad.ts',
+      text: "const re = /'/;\nconst x = await import('../worker/foo.js');",
+      expect: 1,
     },
     {
       name: 'relative cross-element import is caught without spaces',
@@ -267,9 +235,9 @@ function selfTest() {
       expect: 0,
     },
     {
-      name: 'test files are ignored in both gates',
+      name: 'test files ignore cross-element boundary rules like boundaries/ignore',
       rel: 'apps/server/src/watch/__tests__/x.test.ts',
-      text: "import '../worker/foo.js';",
+      text: "import '../../worker/foo.js';",
       expect: 0,
     },
     {
@@ -277,6 +245,12 @@ function selfTest() {
       rel: 'apps/web/src/bad.ts',
       text: "import x from '../../../apps/server/src/orchestrator/foo.js';",
       expect: 1,
+    },
+    {
+      name: 'object property named from does not trigger a false boundary violation',
+      rel: 'apps/server/src/interaction/x.ts',
+      text: "const o = { from: '../worker/foo.js' };",
+      expect: 0,
     },
   ];
   for (const testCase of cases) {

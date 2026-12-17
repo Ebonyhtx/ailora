@@ -34,6 +34,7 @@ jobs:
       - name: Verify public-repo, boundaries, and foundation gates
         run: |
           node scripts/check-public-repo.mjs
+          node scripts/check-boundaries.mjs --self-test
           node scripts/check-boundaries.mjs
           node scripts/check-foundation.mjs
 

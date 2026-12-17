@@ -55,7 +55,9 @@ jobs:
           fi
 
       - name: Architecture boundary gate (check-boundaries)
-        run: node scripts/check-boundaries.mjs
+        run: |
+          node scripts/check-boundaries.mjs --self-test
+          node scripts/check-boundaries.mjs
 
       - name: Foundation contracts, SQLite DDL & prototype gate (check-foundation)
         run: node scripts/check-foundation.mjs

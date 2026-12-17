@@ -1,7 +1,7 @@
 /**
  * Single architectural boundary matrix (11 server elements + shared packages + client roots).
  * Consumed by both `eslint.config.mjs` (full import resolution) and `scripts/check-boundaries.mjs`
- * (fast dependency-free gate) so the two checks can never drift apart.
+ * (fast gate) so the two checks can never drift apart.
  */
 
 /** @typedef {{ readonly type: string; readonly pattern: string; readonly allow: readonly string[] }} ElementBoundary */
