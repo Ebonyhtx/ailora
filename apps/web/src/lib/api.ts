@@ -26,6 +26,7 @@ import type {
   FsEntryRecord,
   FsFilePreview,
   GoalDetailPayload,
+  GoalDeleteImpact,
   GoalRecord,
   HousekeepingReport,
   IdentityDocRecord,
@@ -285,7 +286,6 @@ export const ailoraApi = {
     subtitle?: string | null | undefined;
     kind?: 'tracker' | 'goal' | undefined;
     parent_id?: string | null | undefined;
-    routine_id?: string | null | undefined;
     thread_id?: string | undefined;
   }): Promise<GoalRecord> {
     return requestJson('/api/goals', {
@@ -302,7 +302,6 @@ export const ailoraApi = {
       notes_md?: string | null | undefined;
       kind?: 'tracker' | 'goal' | undefined;
       status?: 'active' | 'done' | 'archived' | undefined;
-      routine_id?: string | null | undefined;
     },
   ): Promise<GoalRecord> {
     return requestJson(`/api/goals/${encodeURIComponent(id)}`, {
@@ -311,14 +310,21 @@ export const ailoraApi = {
     });
   },
 
-  deleteGoal(
-    id: string,
-  ): Promise<{ readonly ok: boolean; readonly paused_routine_ids?: readonly string[] }> {
+  deleteGoal(id: string): Promise<{
+    readonly ok: boolean;
+    readonly deleted_goal_ids?: readonly string[];
+    readonly deleted_routine_ids?: readonly string[];
+    readonly deleted_routine_titles?: readonly string[];
+  }> {
     return requestJson(`/api/goals/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
   getGoalDetail(id: string): Promise<GoalDetailPayload> {
     return requestJson(`/api/goals/${encodeURIComponent(id)}/detail`);
+  },
+
+  getGoalDeleteImpact(id: string): Promise<GoalDeleteImpact> {
+    return requestJson(`/api/goals/${encodeURIComponent(id)}/delete-impact`);
   },
 
   listApprovals(): Promise<{ items: ApprovalItem[] }> {

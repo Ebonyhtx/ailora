@@ -80,6 +80,7 @@ export function CommitmentDetailDialog({
 
   const visibleHistory = showAllHistory ? history : history.slice(0, 5);
   const isEnabled = routine ? routine.enabled === 1 : false;
+  const closedByGoal = routine?.closed_by_goal === true;
   const permissionMode = config?.permission_mode ?? routine?.permission_mode ?? 'auto';
   const cadenceLabel = routine ? formatCommitmentCadence(routine.cron_expr, locale) : '';
   const nextRunLabel = routine
@@ -124,7 +125,15 @@ export function CommitmentDetailDialog({
                     color: isEnabled ? 'var(--ailora-user-bubble-ink)' : 'var(--ailora-text-muted)',
                   }}
                 >
-                  {isEnabled ? (isEn ? 'Active' : '已启用') : isEn ? 'Paused' : '已暂停'}
+                  {closedByGoal
+                    ? copy.goalRoutineClosedBadge
+                    : isEnabled
+                      ? isEn
+                        ? 'Active'
+                        : '已启用'
+                      : isEn
+                        ? 'Paused'
+                        : '已暂停'}
                 </span>
                 <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                   {config?.kind === 'agent'
@@ -210,7 +219,7 @@ export function CommitmentDetailDialog({
                     void onToggleEnabled(routine.id, next).finally(() => setBusy(null));
                   }}
                   ariaLabel={isEn ? 'Enabled' : '已启用'}
-                  disabled={busy === 'toggle'}
+                  disabled={busy === 'toggle' || closedByGoal}
                 />
               </div>
 
@@ -254,6 +263,15 @@ export function CommitmentDetailDialog({
                 </button>
               </div>
             </div>
+
+            {closedByGoal ? (
+              <p
+                className="text-[11px] leading-relaxed m-0 px-1"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                {copy.goalRoutinesClosedNote}
+              </p>
+            ) : null}
 
             {/* Run History */}
             <div className="space-y-2">
@@ -376,8 +394,9 @@ export function CommitmentDetailDialog({
 
             <button
               type="button"
-              disabled={busy === 'run'}
+              disabled={busy === 'run' || closedByGoal}
               onClick={() => {
+                if (closedByGoal) return;
                 setBusy('run');
                 void onTriggerNow(routine.id).finally(() => setBusy(null));
               }}

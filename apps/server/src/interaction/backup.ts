@@ -815,9 +815,9 @@ export function planAndRestoreBackup(
     for (const g of goals) {
       db.prepare(
         `INSERT INTO goals (
-           id, kind, parent_id, title, subtitle, notes_md, routine_id, status, thread_id, created_at, updated_at
+           id, kind, parent_id, title, subtitle, notes_md, status, thread_id, created_at, updated_at
          )
-         VALUES (?, ?, NULL, ?, ?, ?, NULL, ?, ?, ?, ?)
+         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
       ).run(
         String(g['id']),
@@ -889,7 +889,18 @@ export function planAndRestoreBackup(
       );
     }
 
-    const restoredRoutineIds = new Set<string>();
+    const legacyGoalByRoutine = new Map<
+      string,
+      { readonly goalId: string; readonly threadId: string }
+    >();
+    for (const g of goals) {
+      const routinePointer = typeof g['routine_id'] === 'string' ? g['routine_id'] : null;
+      if (!routinePointer || legacyGoalByRoutine.has(routinePointer)) continue;
+      legacyGoalByRoutine.set(routinePointer, {
+        goalId: String(g['id']),
+        threadId: resolveRestoredThreadId(g['thread_id']),
+      });
+    }
     for (const r of routines) {
       const rawConfigJson = String(r['config_json'] ?? '{}');
       let configObj: Record<string, unknown> | null = null;
@@ -914,7 +925,6 @@ export function planAndRestoreBackup(
           'kind',
           'permission_mode',
           'worker_adapter',
-          'goal_id',
           'one_shot',
           'target_thread_id',
           'remind_at',
@@ -937,33 +947,38 @@ export function planAndRestoreBackup(
         configTargetThreadId && threadExists(configTargetThreadId)
           ? configTargetThreadId
           : resolveRestoredThreadId(r['thread_id']);
+      const routineId = String(r['id']);
+      const legacyGoalPointer = legacyGoalByRoutine.get(routineId);
       const rawGoalId =
         typeof r['goal_id'] === 'string'
           ? r['goal_id']
-          : typeof normalizedConfig.goal_id === 'string'
-            ? normalizedConfig.goal_id
-            : null;
+          : configObj && typeof configObj['goal_id'] === 'string'
+            ? configObj['goal_id']
+            : legacyGoalPointer && legacyGoalPointer.threadId === resolvedThreadId
+              ? legacyGoalPointer.goalId
+              : null;
       const candidateGoal = rawGoalId
         ? (db.prepare('SELECT id, thread_id FROM goals WHERE id = ?').get(rawGoalId) as
             { id: string; thread_id: string } | undefined)
         : undefined;
       const goalId =
         candidateGoal && candidateGoal.thread_id === resolvedThreadId ? candidateGoal.id : null;
+      const pausedBy = r['paused_by'] === 'goal_lifecycle' ? 'goal_lifecycle' : null;
+      const resumeEnabledRaw = r['resume_enabled'];
+      const resumeEnabled =
+        resumeEnabledRaw === 0 || resumeEnabledRaw === 1 ? resumeEnabledRaw : null;
       const finalConfig: Record<string, unknown> = { ...normalizedConfig };
       if (configTargetThreadId || (configObj && 'target_thread_id' in configObj)) {
         finalConfig['target_thread_id'] = resolvedThreadId;
       }
-      if (goalId) finalConfig['goal_id'] = goalId;
-      else delete finalConfig['goal_id'];
+      delete finalConfig['goal_id'];
       const normalizedConfigJson = JSON.stringify(RoutineConfigSchema.parse(finalConfig));
-      const routineId = String(r['id']);
-      restoredRoutineIds.add(routineId);
       db.prepare(
         `INSERT INTO routines (
            id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
-           next_run_at, thread_id, goal_id, created_at
+           next_run_at, thread_id, goal_id, paused_by, resume_enabled, created_at
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
       ).run(
         routineId,
@@ -976,26 +991,9 @@ export function planAndRestoreBackup(
         String(r['next_run_at'] ?? nowIso),
         resolvedThreadId,
         goalId,
+        pausedBy,
+        resumeEnabled,
         String(r['created_at'] ?? nowIso),
-      );
-    }
-
-    // Restore legacy single-routine pointers only when both sides are in this restore scope,
-    // share a thread, and do not contradict an existing canonical routine.goal_id link.
-    for (const g of goals) {
-      const routineId = typeof g['routine_id'] === 'string' ? g['routine_id'] : null;
-      if (!routineId || !restoredRoutineIds.has(routineId)) continue;
-      const goalId = String(g['id']);
-      const goalRow = db.prepare('SELECT thread_id FROM goals WHERE id = ?').get(goalId) as
-        { thread_id: string } | undefined;
-      const routineRow = db
-        .prepare('SELECT thread_id, goal_id FROM routines WHERE id = ?')
-        .get(routineId) as { thread_id: string; goal_id: string | null } | undefined;
-      if (!goalRow || !routineRow || goalRow.thread_id !== routineRow.thread_id) continue;
-      if (routineRow.goal_id !== null && routineRow.goal_id !== goalId) continue;
-      db.prepare('UPDATE goals SET routine_id = ? WHERE id = ? AND routine_id IS NULL').run(
-        routineId,
-        goalId,
       );
     }
 

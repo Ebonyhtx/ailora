@@ -164,28 +164,6 @@ function resolveDelegatedContextRefs(
   return { refs: out, unresolved };
 }
 
-function resolveRoutineGoalId(
-  db: DatabaseSync,
-  routineId: string,
-  routine: { readonly goal_id?: string | null; readonly config_json?: string | null },
-): string | null {
-  let configGoalId: string | null = null;
-  if (routine.config_json) {
-    try {
-      const parsed = JSON.parse(routine.config_json) as Record<string, unknown>;
-      if (typeof parsed['goal_id'] === 'string' && parsed['goal_id']) {
-        configGoalId = parsed['goal_id'];
-      }
-    } catch {
-      configGoalId = null;
-    }
-  }
-  const legacy = db
-    .prepare('SELECT id FROM goals WHERE routine_id = ? ORDER BY updated_at DESC LIMIT 1')
-    .get(routineId) as { id: string } | undefined;
-  return routine.goal_id ?? configGoalId ?? legacy?.id ?? null;
-}
-
 function cleanModelText(value: string | null | undefined): string {
   return value ? projectModelText(value, { stripXmlTags: true }).trim() : '';
 }
@@ -1973,7 +1951,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         if (scope === 'desk' || scope === 'all') {
           result['goals'] = ctx.db
             .prepare(
-              "SELECT id, title, subtitle, routine_id, status FROM goals WHERE status = 'active' AND thread_id = ? ORDER BY updated_at DESC LIMIT 20",
+              "SELECT id, title, subtitle, status FROM goals WHERE status = 'active' AND thread_id = ? ORDER BY updated_at DESC LIMIT 20",
             )
             .all(ctx.threadId);
           result['routines'] = ctx.db
@@ -2213,7 +2191,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     manage_watch: tool({
       description:
-        'Create, update, add sub-goals, complete, or reopen ongoing Watch (关注) goals cleanly so they appear in Watch immediately without creating HTML files. Pass `routine_id` to attach an existing commitment in the same conversation to the goal (or to a new/updated goal).',
+        'Create, update, add sub-goals, complete, or reopen ongoing Watch (关注) goals cleanly so they appear in Watch immediately without creating HTML files. Pass `routine_id` to attach an existing commitment in the same conversation to the goal (or to a new/updated goal). Completing hides linked commitments with the goal; reopening restores them; deleting the goal deletes them.',
       inputSchema: z.object({
         action: z.enum(['create', 'add_subgoal', 'update', 'complete', 'reopen']).default('create'),
         kind: z.enum(['goal', 'tracker']).optional(),
@@ -2319,8 +2297,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           withImmediateTx(ctx.db, () => {
             ctx.db
               .prepare(
-                `INSERT INTO goals (id, kind, parent_id, title, subtitle, routine_id, status, thread_id, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, NULL, 'active', ?, ?, ?)`,
+                `INSERT INTO goals (id, kind, parent_id, title, subtitle, status, thread_id, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
               )
               .run(
                 newId,
@@ -2393,7 +2371,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             error: 'Target Watch item is closed; reopen it before attaching a commitment.',
           };
         }
-        let pausedRoutineIds: string[] = [];
+        let closedRoutineIds: string[] = [];
+        let reopenedRoutineIds: string[] = [];
         withImmediateTx(ctx.db, () => {
           if (cleanedTitle && action === 'update') {
             ctx.db
@@ -2416,7 +2395,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               status: nextStatus,
               nowIso,
             });
-            pausedRoutineIds = transition.pausedRoutineIds;
+            closedRoutineIds = transition.closedRoutineIds;
+            reopenedRoutineIds = transition.reopenedRoutineIds;
           }
           if (nextStatus !== 'done') attachRoutine(target.id);
           if (!nextStatus) {
@@ -2446,7 +2426,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           goal_id: target.id,
           status: nextStatus ?? 'active',
           ...(routine_id ? { routine_id } : {}),
-          ...(pausedRoutineIds.length > 0 ? { paused_routine_ids: pausedRoutineIds } : {}),
+          closed_routine_ids: closedRoutineIds,
+          reopened_routine_ids: reopenedRoutineIds,
         };
       },
     }),
@@ -2493,9 +2474,17 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         if (action === 'pause' || action === 'resume') {
           if (!routine_id) return { ok: false, error: 'routine_id is required to pause/resume.' };
           const ownedRoutine = ctx.db
-            .prepare('SELECT id, thread_id, goal_id, config_json FROM routines WHERE id = ?')
+            .prepare(
+              'SELECT id, thread_id, goal_id, paused_by, resume_enabled FROM routines WHERE id = ?',
+            )
             .get(routine_id) as
-            | { id: string; thread_id: string; goal_id: string | null; config_json: string }
+            | {
+                id: string;
+                thread_id: string;
+                goal_id: string | null;
+                paused_by: string | null;
+                resume_enabled: number | null;
+              }
             | undefined;
           if (!ownedRoutine || ownedRoutine.thread_id !== ctx.threadId) {
             return {
@@ -2504,7 +2493,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             };
           }
           if (action === 'resume') {
-            const linkedGoalId = resolveRoutineGoalId(ctx.db, routine_id, ownedRoutine);
+            if (ownedRoutine.paused_by === 'goal_lifecycle') {
+              return {
+                ok: false,
+                error:
+                  'This commitment is closed with its Watch item; reopen the Watch item to restore it.',
+              };
+            }
+            const linkedGoalId = ownedRoutine.goal_id;
             if (linkedGoalId) {
               const linkedGoal = ctx.db
                 .prepare('SELECT status FROM goals WHERE id = ?')
@@ -2519,10 +2515,16 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             }
           }
           const enabled = action === 'resume' ? 1 : 0;
+          const nextResumeEnabled =
+            action === 'pause' && ownedRoutine.paused_by === 'goal_lifecycle'
+              ? 0
+              : ownedRoutine.resume_enabled;
           withImmediateTx(ctx.db, () => {
             ctx.db
-              .prepare('UPDATE routines SET enabled = ?, thread_id = ? WHERE id = ?')
-              .run(enabled, ctx.threadId, routine_id);
+              .prepare(
+                'UPDATE routines SET enabled = ?, thread_id = ?, resume_enabled = ? WHERE id = ?',
+              )
+              .run(enabled, ctx.threadId, nextResumeEnabled, routine_id);
             appendEventLog(ctx.db, {
               eventType: 'routine.updated',
               entityType: 'routine',

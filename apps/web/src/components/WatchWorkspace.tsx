@@ -38,6 +38,7 @@ import { ConfirmDialog } from './ui/ConfirmDialog.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import type {
   ComposerContextRef,
+  GoalDeleteImpact,
   GoalDerivedStatus,
   GoalDetailPayload,
   GoalRecord,
@@ -143,8 +144,33 @@ export function WatchWorkspace({
   const [detailSubTitle, setDetailSubTitle] = useState('');
   const [detailRoutineTitle, setDetailRoutineTitle] = useState('');
   const [detailRoutineTime, setDetailRoutineTime] = useState('09:00');
-  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{
+    readonly goalId: string;
+    readonly loading: boolean;
+    readonly error: boolean;
+    readonly routines: GoalDeleteImpact['routines'];
+  } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const beginDeleteGoal = (goalId: string) => {
+    setOpenMenuId(null);
+    setPendingDelete({ goalId, loading: true, error: false, routines: [] });
+    void ailoraApi
+      .getGoalDeleteImpact(goalId)
+      .then((impact) => {
+        setPendingDelete((current) =>
+          current && current.goalId === goalId
+            ? { goalId, loading: false, error: false, routines: impact.routines }
+            : current,
+        );
+      })
+      .catch(() => {
+        setPendingDelete((current) =>
+          current && current.goalId === goalId
+            ? { goalId, loading: false, error: true, routines: [] }
+            : current,
+        );
+      });
+  };
   const closeDetail = () => {
     setDetailGoalId(null);
     setDetailData(null);
@@ -250,7 +276,7 @@ export function WatchWorkspace({
 
   const handleAddDetailRoutine = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!detailData || !detailRoutineTitle.trim()) return;
+    if (!detailData || detailData.goal.status !== 'active' || !detailRoutineTitle.trim()) return;
     const [hhRaw = '09', mmRaw = '00'] = detailRoutineTime.split(':');
     const hh = String(Math.min(23, Math.max(0, Number.parseInt(hhRaw, 10) || 9)));
     const mm = String(Math.min(59, Math.max(0, Number.parseInt(mmRaw, 10) || 0)));
@@ -282,6 +308,7 @@ export function WatchWorkspace({
   };
 
   const routineBadgeLabel = (rt: RoutineRecord): string => {
+    if (rt.closed_by_goal) return copy.goalRoutineClosedBadge;
     if (rt.enabled === 1) return isEn ? 'Enabled' : '已启用';
     if (rt.cron_expr.trim() === '@once') return isEn ? 'Completed' : '已完成';
     return isEn ? 'Paused' : '已暂停';
@@ -785,8 +812,7 @@ export function WatchWorkspace({
                                 type="button"
                                 role="menuitem"
                                 onClick={() => {
-                                  setOpenMenuId(null);
-                                  setPendingDeleteId(goal.id);
+                                  beginDeleteGoal(goal.id);
                                 }}
                                 className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
                                 style={{ color: 'var(--ailora-accent-danger)' }}
@@ -1248,7 +1274,7 @@ export function WatchWorkspace({
                         <button
                           type="button"
                           aria-label={copy.branchDelete}
-                          onClick={() => setPendingDeleteId(sub.id)}
+                          onClick={() => beginDeleteGoal(sub.id)}
                           className="icon-btn"
                         >
                           <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
@@ -1384,36 +1410,48 @@ export function WatchWorkspace({
                   </p>
                 )}
 
-                <form onSubmit={(e) => void handleAddDetailRoutine(e)} className="flex gap-2">
-                  <input
-                    type="text"
-                    value={detailRoutineTitle}
-                    aria-label={copy.fieldRoutineTitleLabel}
-                    onChange={(e) => setDetailRoutineTitle(e.target.value)}
-                    placeholder={isEn ? 'Daily check routine…' : '添一个每日约定…'}
-                    className="flex-1 min-w-0 rounded-xl px-3 py-2 text-xs"
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-subtle)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
-                  />
-                  <TimeField
-                    value={detailRoutineTime}
-                    onChange={setDetailRoutineTime}
-                    ariaLabel={isEn ? 'Reminder time' : '提醒时间'}
-                    hourLabel={copy.timeHour}
-                    minuteLabel={copy.timeMinute}
-                    nowLabel={copy.timeNow}
-                  />
-                  <button
-                    type="submit"
-                    aria-label={isEn ? 'Add daily routine' : '添加定时约定'}
-                    className="icon-btn"
-                  >
-                    <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
-                  </button>
-                </form>
+                {detailData.routines.some((rt) => rt.closed_by_goal === true) ? (
+                  <p className="text-xs px-1 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                    {copy.goalRoutinesClosedNote}
+                  </p>
+                ) : null}
+
+                {detailData.goal.status === 'active' ? (
+                  <form onSubmit={(e) => void handleAddDetailRoutine(e)} className="flex gap-2">
+                    <input
+                      type="text"
+                      value={detailRoutineTitle}
+                      aria-label={copy.fieldRoutineTitleLabel}
+                      onChange={(e) => setDetailRoutineTitle(e.target.value)}
+                      placeholder={isEn ? 'Daily check routine…' : '添一个每日约定…'}
+                      className="flex-1 min-w-0 rounded-xl px-3 py-2 text-xs"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        border: '1px solid var(--ailora-border-subtle)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    />
+                    <TimeField
+                      value={detailRoutineTime}
+                      onChange={setDetailRoutineTime}
+                      ariaLabel={isEn ? 'Reminder time' : '提醒时间'}
+                      hourLabel={copy.timeHour}
+                      minuteLabel={copy.timeMinute}
+                      nowLabel={copy.timeNow}
+                    />
+                    <button
+                      type="submit"
+                      aria-label={isEn ? 'Add daily routine' : '添加定时约定'}
+                      className="icon-btn"
+                    >
+                      <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
+                    </button>
+                  </form>
+                ) : (
+                  <p className="text-xs px-1 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                    {copy.goalClosedAddHint}
+                  </p>
+                )}
               </section>
 
               {/* Activity timeline: runs + deliverables + apps */}
@@ -1589,16 +1627,29 @@ export function WatchWorkspace({
         )}
       </dialog>
       <ConfirmDialog
-        open={pendingDeleteId !== null}
-        title={copy.confirmDeleteTitle}
-        body={copy.confirmDeleteBody}
+        open={pendingDelete !== null}
+        title={copy.confirmDeleteGoalTitle}
+        body={
+          pendingDelete === null
+            ? ''
+            : pendingDelete.loading
+              ? copy.confirmDeleteGoalLoading
+              : pendingDelete.error
+                ? copy.confirmDeleteGoalLoadError
+                : pendingDelete.routines.length === 0
+                  ? copy.confirmDeleteGoalNoRoutines
+                  : `${copy.confirmDeleteGoalWithRoutines}${pendingDelete.routines
+                      .map((rt) => `「${rt.title}」`)
+                      .join(isEn ? ', ' : '、')}`
+        }
         confirmLabel={copy.confirmDeleteConfirm}
         cancelLabel={copy.cancelAction}
-        onCancel={() => setPendingDeleteId(null)}
+        confirmDisabled={pendingDelete === null || pendingDelete.loading || pendingDelete.error}
+        onCancel={() => setPendingDelete(null)}
         onConfirm={() => {
-          const id = pendingDeleteId;
-          setPendingDeleteId(null);
-          if (!id) return;
+          if (!pendingDelete || pendingDelete.loading || pendingDelete.error) return;
+          const id = pendingDelete.goalId;
+          setPendingDelete(null);
           setActionError(null);
           void onDeleteGoal(id).catch(() => setActionError(copy.collectionActionFailed));
         }}

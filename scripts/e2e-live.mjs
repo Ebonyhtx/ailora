@@ -2237,8 +2237,8 @@ async function main() {
       };
     });
 
-    // S13: Goal lifecycle (archive/unarchive reachable), deleting a goal pauses linked routines,
-    // and Settings exposes capability switches instead of approval history.
+    // S13: Goal lifecycle (archive hides linked routines with binding kept, unarchive restores
+    // them), deleting a goal deletes linked routines, and Settings exposes capability switches.
     await recordScenario('S13', 'Watch Lifecycle & Capability Switches', async () => {
       await page.setViewportSize({ width: 1360, height: 860 });
       await ensureDialogueView(page).catch(() => undefined);
@@ -2280,9 +2280,9 @@ async function main() {
         if (archiveRes.status !== 200 || archiveRes.body.status !== 'archived') {
           throw new Error(`S13 archive failed: ${JSON.stringify(archiveRes)}`);
         }
-        if (!(archiveRes.body.paused_routine_ids ?? []).includes(routineId)) {
+        if (!(archiveRes.body.closed_routine_ids ?? []).includes(routineId)) {
           throw new Error(
-            `S13 archive did not pause linked routine: ${JSON.stringify(archiveRes.body)}`,
+            `S13 archive did not close linked routine: ${JSON.stringify(archiveRes.body)}`,
           );
         }
         const routinesAfterArchive = await fetch('/api/routines', { credentials: 'include' }).then(
@@ -2291,9 +2291,25 @@ async function main() {
         const archivedRoutine = (routinesAfterArchive.routines ?? []).find(
           (r) => r.id === routineId,
         );
-        if (!archivedRoutine || archivedRoutine.enabled !== 0 || archivedRoutine.goal_id !== null) {
+        if (archivedRoutine) {
           throw new Error(
-            `S13 linked routine still attached or enabled after archive: ${JSON.stringify(archivedRoutine)}`,
+            `S13 lifecycle-closed routine still visible in global list: ${JSON.stringify(archivedRoutine)}`,
+          );
+        }
+        const archivedDetail = await fetch(`/api/goals/${goalId}/detail`, {
+          credentials: 'include',
+        }).then((r) => r.json());
+        const archivedDetailRoutine = (archivedDetail.routines ?? []).find(
+          (r) => r.id === routineId,
+        );
+        if (
+          !archivedDetailRoutine ||
+          archivedDetailRoutine.enabled !== 0 ||
+          archivedDetailRoutine.goal_id !== goalId ||
+          archivedDetailRoutine.closed_by_goal !== true
+        ) {
+          throw new Error(
+            `S13 archived goal detail lost closed routine binding: ${JSON.stringify(archivedDetailRoutine)}`,
           );
         }
 
@@ -2312,24 +2328,38 @@ async function main() {
           throw new Error(`S13 create delete routine failed: ${JSON.stringify(delRoutineRes)}`);
         }
         const delRoutineId = delRoutineRes.body.id;
+        const impact = await fetch(`/api/goals/${delGoalId}/delete-impact`, {
+          credentials: 'include',
+        }).then((r) => r.json());
+        if (
+          impact.routine_count !== 1 ||
+          !(impact.routines ?? []).some(
+            (r) => r.id === delRoutineId && r.title === 'S13 删除目标约定',
+          )
+        ) {
+          throw new Error(`S13 delete-impact missing linked routine: ${JSON.stringify(impact)}`);
+        }
         const deleteRes = await postJson(`/api/goals/${delGoalId}`, undefined, 'DELETE');
         if (deleteRes.status !== 200) {
           throw new Error(`S13 delete goal failed: ${JSON.stringify(deleteRes)}`);
         }
-        if (!(deleteRes.body.paused_routine_ids ?? []).includes(delRoutineId)) {
+        if (
+          !(deleteRes.body.deleted_routine_ids ?? []).includes(delRoutineId) ||
+          !(deleteRes.body.deleted_routine_titles ?? []).includes('S13 删除目标约定')
+        ) {
           throw new Error(
-            `S13 delete goal did not report paused routine: ${JSON.stringify(deleteRes.body)}`,
+            `S13 delete goal did not report deleted routine: ${JSON.stringify(deleteRes.body)}`,
           );
         }
         const routinesAfterDelete = await fetch('/api/routines', { credentials: 'include' }).then(
           (r) => r.json(),
         );
-        const detachedRoutine = (routinesAfterDelete.routines ?? []).find(
+        const deletedRoutine = (routinesAfterDelete.routines ?? []).find(
           (r) => r.id === delRoutineId,
         );
-        if (!detachedRoutine || detachedRoutine.enabled !== 0 || detachedRoutine.goal_id !== null) {
+        if (deletedRoutine) {
           throw new Error(
-            `S13 deleted goal routine remained attached or enabled: ${JSON.stringify(detachedRoutine)}`,
+            `S13 deleted goal routine still exists: ${JSON.stringify(deletedRoutine)}`,
           );
         }
         return {
@@ -2394,6 +2424,16 @@ async function main() {
       }, lifecycle.goalId);
       if (statusAfterUnarchive !== 'active') {
         throw new Error(`Unarchive menu did not reactivate goal: status=${statusAfterUnarchive}`);
+      }
+      const restoredRoutine = await page.evaluate(async (routineId) => {
+        const res = await fetch('/api/routines', { credentials: 'include' });
+        const json = await res.json();
+        return (json.routines ?? []).find((r) => r.id === routineId) ?? null;
+      }, lifecycle.routineId);
+      if (!restoredRoutine || restoredRoutine.enabled !== 1) {
+        throw new Error(
+          `Unarchive did not restore linked routine: ${JSON.stringify(restoredRoutine)}`,
+        );
       }
 
       // Settings -> capability switch row, revoke reset, and default/connector policy reset.

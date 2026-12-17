@@ -219,7 +219,6 @@ export interface GoalRecord {
   readonly title: string;
   readonly subtitle: string | null;
   readonly notes_md?: string | null | undefined;
-  readonly routine_id?: string | null | undefined;
   readonly status: 'active' | 'done' | 'archived';
   readonly thread_id?: string | undefined;
   readonly derived_status?: GoalDerivedStatus | undefined;
@@ -230,8 +229,21 @@ export interface GoalRecord {
   readonly current_state?: GoalCurrentState | undefined;
   readonly attention_marker?: 'needs_action' | 'new_information' | 'none' | undefined;
   readonly evaluated_at?: string | undefined;
-  readonly paused_routine_ids?: readonly string[] | undefined;
+  readonly closed_routine_ids?: readonly string[] | undefined;
+  readonly reopened_routine_ids?: readonly string[] | undefined;
   readonly updated_at: string;
+}
+
+export interface GoalDeleteImpact {
+  readonly goal_id: string;
+  readonly goal_ids: readonly string[];
+  readonly routine_count: number;
+  readonly routines: readonly {
+    readonly id: string;
+    readonly title: string;
+    readonly enabled: number;
+    readonly closed_by_goal: boolean;
+  }[];
 }
 
 export interface PreapprovalItem {
@@ -1238,6 +1250,9 @@ export interface RoutineRecord {
   readonly permission_mode?: 'auto' | 'ask' | undefined;
   readonly intent?: string | undefined;
   readonly goal_id?: string | null | undefined;
+  readonly paused_by?: string | null | undefined;
+  readonly resume_enabled?: number | null | undefined;
+  readonly closed_by_goal?: boolean | undefined;
 }
 
 export interface RoutineHistoryEntry {
@@ -1258,9 +1273,9 @@ export interface RoutineDetailPayload {
     readonly permission_mode: 'auto' | 'ask';
     readonly one_shot: boolean;
     readonly time_zone?: string | undefined;
-    readonly goal_id?: string | undefined;
   };
   readonly history: readonly RoutineHistoryEntry[];
+  readonly hidden_by_goal?: boolean | undefined;
 }
 
 export type ActivePresence = PresenceState;

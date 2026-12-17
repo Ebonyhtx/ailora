@@ -39,6 +39,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0020',
         '0021',
         '0022',
+        '0023',
       ]);
 
       const second = runMigrations(db);
@@ -48,7 +49,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0022');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0023');
       const seededState = db
         .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
         .get() as { interruption_budget_daily: number };
@@ -177,7 +178,12 @@ describe('apps/server SQLite DB & migrations', () => {
         .filter((name) => /^\d{4}_.+\.sql$/.test(name))
         .sort();
       for (const name of files) {
-        if (name.startsWith('0013_') || name.startsWith('0020_') || name.startsWith('0021_')) {
+        if (
+          name.startsWith('0013_') ||
+          name.startsWith('0020_') ||
+          name.startsWith('0021_') ||
+          name.startsWith('0023_')
+        ) {
           continue;
         }
         writeFileSync(join(fullDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');

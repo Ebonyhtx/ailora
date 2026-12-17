@@ -43,7 +43,7 @@ export class RoutineScheduler {
   registerRoutine(input: RegisterRoutineInput): RoutineRow {
     return withImmediateTxIfNeeded(this.db, () => {
       const threadId = input.threadId ?? input.config?.target_thread_id ?? 'thread_main';
-      const resolvedGoalId = input.goalId ?? input.config?.goal_id ?? null;
+      const resolvedGoalId = input.goalId ?? null;
       if (resolvedGoalId) {
         const goal = getOwnedGoal(this.db, resolvedGoalId, threadId);
         if (!goal) {
@@ -253,6 +253,12 @@ export class RoutineScheduler {
     if (!routine) {
       throw new AiloraError('ERR_NOT_FOUND', `Routine "${routineId}" not found`);
     }
+    if (routine.paused_by === 'goal_lifecycle') {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        'This commitment is closed with its Watch item; reopen the Watch item before triggering it.',
+      );
+    }
     const cfg = parseRoutineConfig(routine.config_json);
     const nowMs = options.nowMs ?? Date.now();
     const nowIso = new Date(nowMs).toISOString();
@@ -286,7 +292,7 @@ export class RoutineScheduler {
   ): RunRow {
     const isAgentTask = cfg.kind === 'agent';
     const runThreadId = cfg.target_thread_id ?? routine.thread_id ?? defaultThreadId;
-    const resolvedGoalId = routine.goal_id ?? cfg.goal_id ?? null;
+    const resolvedGoalId = routine.goal_id;
     const existingGoal = resolvedGoalId
       ? getOwnedGoal(this.db, resolvedGoalId, runThreadId)
       : undefined;

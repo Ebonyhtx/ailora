@@ -1,6 +1,6 @@
 # ADR-0038: Goal Lifecycle, Attention Unification & Background Steward Closure
 
-- **Status**: Accepted (2026-12-16)
+- **Status**: Accepted (2026-12-16; §1 goal lifecycle amended 2026-12-17 by ADR-0048)
 - **Date**: 2026-12-16
 - **Domain**: Interaction / Orchestrator / Steward / Watch / DB / Web UI / Protocol / Testing
 - **Amends**: ADR-0021 (one agent core/handoff), ADR-0022 (attention gate/handoff/steward),
@@ -30,22 +30,22 @@ implemented modules and real user-visible behavior:
 
 ### 1. Goal lifecycle and canonical ownership
 
-- `orchestrator/routine-service.ts` centralizes goal/routine relationship rules:
-  `collectGoalSubtreeIds`, `pauseRoutinesLinkedToGoals`, `setGoalLifecycleStatus`,
-  `deleteGoalTree`, and `createRoutineWithWatchGoal` all canonicalize writes to
-  `routines.goal_id` (keeping legacy `goals.routine_id` / `config_json.goal_id` mirrored through
-  existing helpers).
-- Completing, archiving, or deleting a goal disables all linked routines in the goal subtree and
-  returns `paused_routine_ids`. All three transitions also detach each linked routine (clearing
-  `routines.goal_id`, `config_json.goal_id`, and legacy `goals.routine_id` pointers) while
-  recording `previous_goal_id` in events; deleting a goal detaches and pauses before removal
-  (never leaves hidden enabled routines) and emits event/audit tombstones. HTTP
-  (`POST/PATCH/DELETE /api/goals`), `PATCH /api/routines/:id` (`goal_id: string | null` binds,
-  detaches, or migrates a single routine, including legacy `goals.routine_id` pointers) and
-  inline `manage_watch` use the same service functions. Creating or moving a routine onto a
-  completed/archived goal is rejected (`400`), and `PATCH /api/routines/:id {enabled:true}` on a
-  closed-goal binding is rejected (`409`); legacy-only goal links are backfilled, paused, and
-  detached when a goal closes.
+- **Amended 2026-12-17 by ADR-0048**: the original detach-on-close rules below are superseded.
+  `routines.goal_id` is now the sole canonical link (migration `0023` backfills legacy pointers,
+  restores high-confidence lifecycle victims, strips `config_json.goal_id`, and drops
+  `goals.routine_id`). Completing or archiving a goal hides and disables linked routines across
+  the goal subtree while keeping the binding (`paused_by='goal_lifecycle'`,
+  `resume_enabled` records prior enablement); reopening restores only previously enabled
+  routines and leaves manually paused ones visible. Deleting a goal subtree permanently deletes
+  linked routines and their `approval_preapprovals`, preserves history runs with
+  `routine_id`/`goal_id` NULL, writes routine tombstones and audits goal/routine ids+titles;
+  `GET /api/goals/:id/delete-impact` previews deletions for the confirmation dialog. Guards:
+  closed-lifecycle/closed-goal enable or move → `409`, binding to a closed goal → `400`,
+  `PATCH /api/routines/:id {enabled:false}` while lifecycle-closed clears `resume_enabled`,
+  detaching restores `enabled=resume_enabled`, and triggering a lifecycle-closed routine → `409`.
+  The serialized service still owns every transition (`closeRoutinesForGoals`,
+  `reopenRoutinesForGoals`, `deleteRoutinesForGoals`, `setGoalLifecycleStatus`,
+  `deleteGoalTree`, `createRoutineWithWatchGoal`).
 - Sub-goals are limited to one level (a goal with `parent_id` cannot itself be a parent); the
   serialized service rejects deeper nesting, HTTP/UI hide the add-subgoal form for a sub-goal,
   and the detail view explains the one-level rule.

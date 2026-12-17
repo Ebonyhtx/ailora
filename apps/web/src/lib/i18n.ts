@@ -221,6 +221,16 @@ export interface CopyBundle {
   readonly confirmDeleteTitle: string;
   readonly confirmDeleteBody: string;
   readonly confirmDeleteConfirm: string;
+  readonly confirmDeleteGoalTitle: string;
+  readonly confirmDeleteGoalNoRoutines: string;
+  readonly confirmDeleteGoalWithRoutines: string;
+  readonly confirmDeleteGoalLoading: string;
+  readonly confirmDeleteGoalLoadError: string;
+  readonly goalRoutinesClosedNote: string;
+  readonly goalRoutinesReopenedNote: string;
+  readonly goalDeletedRoutinesNote: string;
+  readonly goalRoutineClosedBadge: string;
+  readonly goalClosedAddHint: string;
   readonly confirmTrashTitle: string;
   readonly confirmTrashBody: string;
   readonly unknownLabel: string;
@@ -505,6 +515,16 @@ const ZH: CopyBundle = {
   confirmDeleteTitle: '确认删除？',
   confirmDeleteBody: '删除后无法恢复，确定要继续吗？',
   confirmDeleteConfirm: '确认删除',
+  confirmDeleteGoalTitle: '删除这个关注？',
+  confirmDeleteGoalNoRoutines: '名下没有约定，删除后无法恢复。',
+  confirmDeleteGoalWithRoutines: '名下这些约定会一并删除，历史运行仍会保留：',
+  confirmDeleteGoalLoading: '正在查看名下的约定…',
+  confirmDeleteGoalLoadError: '没能确认名下约定，请稍后再试。',
+  goalRoutinesClosedNote: '关注已收起，名下的约定会暂时隐藏；恢复关注后会自动打开。',
+  goalRoutinesReopenedNote: '关注已恢复，之前打开的约定也恢复了。',
+  goalDeletedRoutinesNote: '已删除关注和名下约定，历史运行仍保留。',
+  goalRoutineClosedBadge: '随关注收起',
+  goalClosedAddHint: '恢复关注后可继续添加约定。',
   confirmTrashTitle: '移入回收站？',
   confirmTrashBody: '会先放进回收站，30 天内可以恢复。',
   unknownLabel: '未注明',
@@ -768,6 +788,17 @@ const EN: CopyBundle = {
   confirmDeleteTitle: 'Delete this?',
   confirmDeleteBody: 'This cannot be undone. Continue?',
   confirmDeleteConfirm: 'Delete',
+  confirmDeleteGoalTitle: 'Delete this Watch item?',
+  confirmDeleteGoalNoRoutines: 'No routines are linked. This cannot be undone.',
+  confirmDeleteGoalWithRoutines: 'These linked routines will be deleted too; past runs are kept:',
+  confirmDeleteGoalLoading: 'Checking linked routines…',
+  confirmDeleteGoalLoadError: 'Could not check linked routines. Please try again.',
+  goalRoutinesClosedNote:
+    'This Watch item is closed; linked routines stay hidden and reopen with it.',
+  goalRoutinesReopenedNote: 'Watch item reopened; previously active routines are back.',
+  goalDeletedRoutinesNote: 'Deleted the Watch item and its routines; past runs are kept.',
+  goalRoutineClosedBadge: 'Closed with Watch item',
+  goalClosedAddHint: 'Reopen the Watch item to add routines again.',
   confirmTrashTitle: 'Move to Trash?',
   confirmTrashBody: 'It will move to Trash and can be restored within 30 days.',
   unknownLabel: 'Not specified',

@@ -6,6 +6,7 @@ export interface ConfirmDialogProps {
   readonly body: string;
   readonly confirmLabel: string;
   readonly cancelLabel: string;
+  readonly confirmDisabled?: boolean | undefined;
   readonly tone?: 'default' | 'seal' | undefined;
   readonly onConfirm: () => void;
   readonly onCancel: () => void;
@@ -20,6 +21,7 @@ export function ConfirmDialog({
   body,
   confirmLabel,
   cancelLabel,
+  confirmDisabled = false,
   tone = 'seal',
   onConfirm,
   onCancel,
@@ -51,6 +53,7 @@ export function ConfirmDialog({
             <button
               type="button"
               className={tone === 'seal' ? 'ailora-btn ailora-btn-seal' : 'settings-btn'}
+              disabled={confirmDisabled}
               onClick={onConfirm}
             >
               {confirmLabel}

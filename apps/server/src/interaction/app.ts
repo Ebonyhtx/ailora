@@ -67,6 +67,7 @@ import {
 import {
   BUILT_IN_SOPS,
   RoutineScheduler,
+  collectGoalSubtreeIds,
   createRoutineWithWatchGoal,
   deleteGoalTree,
   deriveGoalStatus,
@@ -161,7 +162,6 @@ interface GoalRouteRow {
   readonly title: string;
   readonly subtitle: string | null;
   readonly notes_md?: string | null | undefined;
-  readonly routine_id: string | null;
   readonly status: string;
   readonly thread_id?: string | undefined;
   readonly created_at: string;
@@ -181,6 +181,8 @@ interface RoutineRouteRow {
   readonly last_status: string | null;
   readonly thread_id: string;
   readonly goal_id: string | null;
+  readonly paused_by: string | null;
+  readonly resume_enabled: number | null;
   readonly created_at: string;
 }
 
@@ -242,10 +244,10 @@ function loadGoalRoutines(db: DatabaseSync, goal: GoalRouteRow): RoutineRouteRow
   return db
     .prepare(
       `SELECT * FROM routines
-       WHERE goal_id = ? OR id = ?
+       WHERE goal_id = ?
        ORDER BY enabled DESC, created_at DESC`,
     )
-    .all(goal.id, goal.routine_id) as unknown as RoutineRouteRow[];
+    .all(goal.id) as unknown as RoutineRouteRow[];
 }
 
 function decorateRoutineRow(raw: RoutineRouteRow): Record<string, unknown> {
@@ -256,6 +258,9 @@ function decorateRoutineRow(raw: RoutineRouteRow): Record<string, unknown> {
     permission_mode: cfg.permission_mode,
     intent: cfg.intent,
     goal_id: raw.goal_id ?? null,
+    paused_by: raw.paused_by ?? null,
+    resume_enabled: raw.resume_enabled ?? null,
+    closed_by_goal: raw.paused_by === 'goal_lifecycle',
   };
 }
 
@@ -402,16 +407,16 @@ function describeGoalActivityEvent(
 ): { readonly title: string; readonly summary: string } {
   if (entityType === 'goal') {
     if (Array.isArray(payload['deleted_goal_ids'])) {
-      return { title: '目标已删除', summary: '目标及其子目标已删除，关联约定已暂停并解除绑定。' };
+      return { title: '目标已删除', summary: '目标及其子目标已删除，名下约定已一并删除。' };
     }
     if (payload['status'] === 'done') {
-      return { title: '目标已完成', summary: '标记为已完成，关联约定已暂停并解除绑定。' };
+      return { title: '目标已完成', summary: '标记为已完成，关联约定已收起，恢复后会自动打开。' };
     }
     if (payload['status'] === 'archived') {
-      return { title: '目标已归档', summary: '收进归档，关联约定已暂停并解除绑定。' };
+      return { title: '目标已归档', summary: '收进归档，关联约定已收起，恢复后会自动打开。' };
     }
     if (payload['status'] === 'active') {
-      return { title: '目标恢复追踪', summary: '重新回到进行中的关注项。' };
+      return { title: '目标恢复追踪', summary: '重新回到进行中的关注项，关联约定已恢复。' };
     }
     if (Array.isArray(payload['paused_routine_ids']) && payload['paused_routine_ids'].length > 0) {
       return { title: '关联约定已暂停', summary: '目标状态变化后自动暂停了关联约定。' };
@@ -434,18 +439,29 @@ function describeGoalActivityEvent(
   if (payload['enabled'] === false) {
     const reason = payload['paused_reason'];
     if (reason === 'goal_completed') {
-      return { title: `${label}已暂停`, summary: '目标完成后自动暂停。' };
+      return { title: `${label}已收起`, summary: '目标完成后自动收起，恢复关注后会一起打开。' };
     }
     if (reason === 'goal_archived') {
-      return { title: `${label}已暂停`, summary: '目标归档后自动暂停。' };
+      return { title: `${label}已收起`, summary: '目标归档后自动收起，恢复关注后会一起打开。' };
     }
     if (reason === 'goal_deleted') {
-      return { title: `${label}已暂停`, summary: '目标删除后暂停并解除关联。' };
+      return { title: `${label}已删除`, summary: '目标删除时一并删除。' };
     }
     return { title: `${label}已暂停`, summary: '已暂停自动运行。' };
   }
+  if (payload['reopened_by_goal'] === true) {
+    return payload['enabled'] === true
+      ? { title: `${label}已恢复`, summary: '恢复关注后自动重新打开。' }
+      : { title: `${label}已回到列表`, summary: '恢复关注后回到约定列表（保持手动暂停）。' };
+  }
   if (payload['goal_id'] === null && 'goal_id' in payload) {
-    return { title: `${label}已解除关联`, summary: '不再归属于之前的目标。' };
+    return {
+      title: `${label}已解除关联`,
+      summary:
+        payload['detached_from_goal'] === true && payload['enabled'] === true
+          ? '不再随关注收起，已恢复运行。'
+          : '不再归属于之前的目标。',
+    };
   }
   if (payload['goal_id']) {
     return { title: `${label}已关联`, summary: '已绑定到当前目标。' };
@@ -463,7 +479,7 @@ function loadGoalEvents(db: DatabaseSync, goal: GoalRouteRow, limit = 20): GoalA
        FROM event_log
        WHERE (entity_type = 'goal' AND entity_id = ?)
           OR (entity_type = 'routine' AND (
-               entity_id IN (SELECT id FROM routines WHERE goal_id = ? OR id = ?)
+               entity_id IN (SELECT id FROM routines WHERE goal_id = ?)
                OR (CASE WHEN json_valid(payload_json) = 1
                         THEN json_extract(payload_json, '$.goal_id') END) = ?
                OR (CASE WHEN json_valid(payload_json) = 1
@@ -472,7 +488,7 @@ function loadGoalEvents(db: DatabaseSync, goal: GoalRouteRow, limit = 20): GoalA
        ORDER BY created_at DESC, seq DESC
        LIMIT ?`,
     )
-    .all(goal.id, goal.id, goal.routine_id, goal.id, goal.id, limit) as Array<{
+    .all(goal.id, goal.id, goal.id, goal.id, limit) as Array<{
     seq: number;
     event_type: string;
     entity_type: string;
@@ -563,8 +579,8 @@ function deriveGoalCurrentState(
       code: 'done',
       label_zh: '已完成',
       label_en: 'Finished',
-      reason_zh: '目标已标记完成，关联约定已暂停并解除绑定。',
-      reason_en: 'Marked done; linked routines are paused and detached.',
+      reason_zh: '目标已标记完成，关联约定已收起，恢复后会自动打开。',
+      reason_en: 'Marked done; linked routines are closed and will reopen with the goal.',
       attention: 'none',
       provenance: { source: 'goal', ref_id: goal.id, at: goal.updated_at },
     };
@@ -574,8 +590,8 @@ function deriveGoalCurrentState(
       code: 'archived',
       label_zh: '已归档',
       label_en: 'Archived',
-      reason_zh: '已收进归档，关联约定已暂停并解除绑定。',
-      reason_en: 'Archived; linked routines are paused and detached.',
+      reason_zh: '已收进归档，关联约定已收起，恢复后会自动打开。',
+      reason_en: 'Archived; linked routines are closed and will reopen with the goal.',
       attention: 'none',
       provenance: { source: 'goal', ref_id: goal.id, at: goal.updated_at },
     };
@@ -1064,7 +1080,6 @@ const GoalCreateSchema = z
     subtitle: z.string().max(400).nullable().optional(),
     kind: z.enum(['tracker', 'goal']).default('goal'),
     parent_id: z.string().min(1).nullable().optional(),
-    routine_id: z.string().min(1).nullable().optional(),
     thread_id: z.string().min(1).max(128).optional(),
   })
   .strict();
@@ -1076,7 +1091,6 @@ const GoalPatchSchema = z
     notes_md: z.string().max(32_000).nullable().optional(),
     kind: z.enum(['tracker', 'goal']).optional(),
     status: z.enum(['active', 'done', 'archived']).optional(),
-    routine_id: z.string().min(1).nullable().optional(),
   })
   .strict();
 
@@ -3665,8 +3679,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     withImmediateTx(deps.db, () => {
       deps.db
         .prepare(
-          `INSERT INTO goals (id, kind, parent_id, title, subtitle, routine_id, status, thread_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+          `INSERT INTO goals (id, kind, parent_id, title, subtitle, status, thread_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
         )
         .run(
           id,
@@ -3674,7 +3688,6 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           parentId,
           body.title.trim(),
           body.subtitle ?? null,
-          body.routine_id ?? null,
           threadId,
           nowIso,
           nowIso,
@@ -3692,15 +3705,6 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         },
         createdAt: nowIso,
       });
-      if (body.routine_id) {
-        const linked = linkRoutineToGoal(deps.db, {
-          routineId: body.routine_id,
-          goalId: id,
-          threadId,
-          nowIso,
-        });
-        if (!linked.ok) throw new AiloraError('ERR_VALIDATION', linked.error);
-      }
     });
     deps.wsHub.flushPendingEvents();
     const createdGoal = deps.db
@@ -3725,12 +3729,12 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const id = c.req.param('id');
     const body = await parseJsonRequest(c, GoalPatchSchema);
     const nowIso = new Date().toISOString();
-    let pausedRoutineIds: string[] = [];
+    let closedRoutineIds: string[] = [];
+    let reopenedRoutineIds: string[] = [];
     withImmediateTx(deps.db, () => {
       const existing = deps.db
-        .prepare('SELECT id, thread_id, routine_id, status FROM goals WHERE id = ?')
-        .get(id) as
-        { id: string; thread_id: string; routine_id: string | null; status: string } | undefined;
+        .prepare('SELECT id, thread_id, status FROM goals WHERE id = ?')
+        .get(id) as { id: string; thread_id: string; status: string } | undefined;
       if (!existing) throw new AiloraError('ERR_NOT_FOUND', `Goal "${id}" not found`);
       if (body.title !== undefined) {
         deps.db
@@ -3752,38 +3756,14 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           .prepare('UPDATE goals SET kind = ?, updated_at = ? WHERE id = ?')
           .run(body.kind, nowIso, id);
       }
-      if (body.routine_id !== undefined) {
-        if (body.routine_id === null) {
-          // Only routines canonically owned by this goal are detached; a stale legacy
-          // routine_id pointer must not unbind a routine that now belongs to another goal.
-          const linkedRoutineIds = (
-            deps.db.prepare('SELECT id FROM routines WHERE goal_id = ?').all(id) as Array<{
-              id: string;
-            }>
-          ).map((r) => r.id);
-          for (const routineId of new Set(linkedRoutineIds)) {
-            detachGoalFromRoutine(deps.db, routineId, nowIso);
-          }
-          deps.db
-            .prepare('UPDATE goals SET routine_id = NULL, updated_at = ? WHERE id = ?')
-            .run(nowIso, id);
-        } else {
-          const linked = linkRoutineToGoal(deps.db, {
-            routineId: body.routine_id,
-            goalId: id,
-            threadId: existing.thread_id,
-            nowIso,
-          });
-          if (!linked.ok) throw new AiloraError('ERR_VALIDATION', linked.error);
-        }
-      }
       if (body.status !== undefined) {
         const transition = setGoalLifecycleStatus(deps.db, {
           goalId: id,
           status: body.status,
           nowIso,
         });
-        pausedRoutineIds = transition.pausedRoutineIds;
+        closedRoutineIds = transition.closedRoutineIds;
+        reopenedRoutineIds = transition.reopenedRoutineIds;
       }
       if (body.status === undefined) {
         appendEventLog(deps.db, {
@@ -3808,7 +3788,41 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         linkedRoutines,
         loadGoalActivity(deps.db, updatedGoal, 20),
       ),
-      ...(pausedRoutineIds.length > 0 ? { paused_routine_ids: pausedRoutineIds } : {}),
+      closed_routine_ids: closedRoutineIds,
+      reopened_routine_ids: reopenedRoutineIds,
+    });
+  });
+
+  app.get('/api/goals/:id/delete-impact', (c) => {
+    const id = c.req.param('id');
+    const goal = deps.db.prepare('SELECT id FROM goals WHERE id = ?').get(id) as
+      { id: string } | undefined;
+    if (!goal) throw new AiloraError('ERR_NOT_FOUND', `Goal "${id}" not found`);
+    const goalIds = collectGoalSubtreeIds(deps.db, id);
+    const placeholders = goalIds.map(() => '?').join(',');
+    const rows = deps.db
+      .prepare(
+        `SELECT id, title, enabled, goal_id, paused_by FROM routines
+         WHERE goal_id IN (${placeholders})
+         ORDER BY created_at ASC, id ASC`,
+      )
+      .all(...goalIds) as Array<{
+      id: string;
+      title: string;
+      enabled: number;
+      goal_id: string;
+      paused_by: string | null;
+    }>;
+    return c.json({
+      goal_id: id,
+      goal_ids: goalIds,
+      routine_count: rows.length,
+      routines: rows.map((row) => ({
+        id: row.id,
+        title: row.title,
+        enabled: row.enabled,
+        closed_by_goal: row.paused_by === 'goal_lifecycle',
+      })),
     });
   });
 
@@ -3825,7 +3839,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         targetRef: id,
         metadata: {
           deleted_goal_ids: result.goalIds,
-          paused_routine_ids: result.pausedRoutineIds,
+          deleted_routine_ids: result.deletedRoutineIds,
+          deleted_routine_titles: result.deletedRoutineTitles,
         },
         timestamp: nowIso,
       });
@@ -3833,8 +3848,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     deps.wsHub.flushPendingEvents();
     return c.json({
       ok: true,
-      paused_routine_ids: result?.pausedRoutineIds ?? [],
-      detached_goal_ids: result?.goalIds ?? [],
+      deleted_goal_ids: result?.goalIds ?? [],
+      deleted_routine_ids: result?.deletedRoutineIds ?? [],
+      deleted_routine_titles: result?.deletedRoutineTitles ?? [],
     });
   });
 
@@ -6684,7 +6700,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
   app.get('/api/routines', (c) => {
     const rawRoutines = deps.db
-      .prepare('SELECT * FROM routines ORDER BY created_at DESC')
+      .prepare('SELECT * FROM routines WHERE paused_by IS NULL ORDER BY created_at DESC')
       .all() as unknown as RoutineRouteRow[];
     const routines = rawRoutines.map((r) => decorateRoutineRow(r));
     return c.json({
@@ -6732,7 +6748,12 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       created_at: r.created_at,
       updated_at: r.updated_at,
     }));
-    return c.json({ routine, config: cfg, history });
+    return c.json({
+      routine,
+      config: cfg,
+      history,
+      hidden_by_goal: raw.paused_by === 'goal_lifecycle',
+    });
   });
 
   app.post('/api/routines', async (c) => {
@@ -6828,6 +6849,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
             config_json: string;
             thread_id: string;
             goal_id: string | null;
+            paused_by: string | null;
+            resume_enabled: number | null;
           }
         | undefined;
       if (!existing) {
@@ -6835,14 +6858,16 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       }
       const parsedConfig = parseRoutineConfig(existing.config_json);
       if (body.enabled === true) {
-        const legacyGoal = deps.db
-          .prepare('SELECT id FROM goals WHERE routine_id = ? ORDER BY updated_at DESC LIMIT 1')
-          .get(id) as { id: string } | undefined;
-        const linkedGoalId = existing.goal_id ?? parsedConfig.goal_id ?? legacyGoal?.id ?? null;
-        if (linkedGoalId) {
+        if (existing.paused_by === 'goal_lifecycle') {
+          throw new AiloraError(
+            'ERR_CONFLICT',
+            'This commitment is closed with its Watch item; reopen the Watch item to restore it.',
+          );
+        }
+        if (existing.goal_id) {
           const linkedGoal = deps.db
             .prepare('SELECT status FROM goals WHERE id = ?')
-            .get(linkedGoalId) as { status: string } | undefined;
+            .get(existing.goal_id) as { status: string } | undefined;
           if (linkedGoal && linkedGoal.status !== 'active') {
             throw new AiloraError(
               'ERR_CONFLICT',
@@ -6855,12 +6880,19 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         ...parsedConfig,
         ...(body.permission_mode !== undefined ? { permission_mode: body.permission_mode } : {}),
       };
+      const nextResumeEnabled =
+        body.enabled === false && existing.paused_by === 'goal_lifecycle'
+          ? 0
+          : existing.resume_enabled;
       deps.db
-        .prepare('UPDATE routines SET enabled = ?, title = ?, config_json = ? WHERE id = ?')
+        .prepare(
+          'UPDATE routines SET enabled = ?, title = ?, config_json = ?, resume_enabled = ? WHERE id = ?',
+        )
         .run(
           body.enabled !== undefined ? (body.enabled ? 1 : 0) : existing.enabled,
           body.title?.trim() ?? existing.title,
           JSON.stringify(nextCfg),
+          nextResumeEnabled,
           id,
         );
       if (body.goal_id !== undefined) {
@@ -6873,7 +6905,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
             threadId: existing.thread_id,
             nowIso,
           });
-          if (!linked.ok) throw new AiloraError('ERR_VALIDATION', linked.error);
+          if (!linked.ok) {
+            throw new AiloraError(linked.code ?? 'ERR_VALIDATION', linked.error);
+          }
         }
       }
       appendEventLog(deps.db, {
@@ -6885,6 +6919,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
           ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
           ...(body.permission_mode !== undefined ? { permission_mode: body.permission_mode } : {}),
           ...(body.goal_id !== undefined ? { goal_id: body.goal_id } : {}),
+          ...(body.enabled === false && existing.paused_by === 'goal_lifecycle'
+            ? { resume_enabled: 0 }
+            : {}),
         },
         createdAt: nowIso,
       });
@@ -6908,9 +6945,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const id = c.req.param('id');
     const nowIso = new Date().toISOString();
     withImmediateTx(deps.db, () => {
-      deps.db
-        .prepare('UPDATE goals SET routine_id = NULL, updated_at = ? WHERE routine_id = ?')
-        .run(nowIso, id);
+      deps.db.prepare('DELETE FROM approval_preapprovals WHERE routine_id = ?').run(id);
       const res = deps.db.prepare('DELETE FROM routines WHERE id = ?').run(id);
       if (res.changes === 0) {
         throw new AiloraError('ERR_NOT_FOUND', `Routine "${id}" not found`);

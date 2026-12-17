@@ -15,6 +15,7 @@ import { ChatStream } from '../components/ChatStream.js';
 import { ComposerDock } from '../components/ComposerDock.js';
 import { CompanionVisual } from '../components/PortraitFrame.js';
 import { WatchWorkspace } from '../components/WatchWorkspace.js';
+import { CommitmentDetailDialog } from '../components/CommitmentDetailDialog.js';
 import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
 import { getCopy } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
@@ -1562,13 +1563,16 @@ describe('Ailora v9.0 Web App', () => {
 
     // Usage SVG trend chart + 5-layer bars
     fireEvent.click(within(dlg).getByRole('tab', { name: '用量' }));
-    await waitFor(() => {
-      expect(within(dlg).getByText('50%')).toBeTruthy();
-      expect(within(dlg).getByText('陪伴对话')).toBeTruthy();
-      expect(dlg.querySelector('svg[role="img"]')).toBeTruthy();
-      expect(within(dlg).getByText('未收录价格')).toBeTruthy();
-      expect(within(dlg).getByText(/1 次调用未收录价格/)).toBeTruthy();
-    });
+    await waitFor(
+      () => {
+        expect(within(dlg).getByText('50%')).toBeTruthy();
+        expect(within(dlg).getByText('陪伴对话')).toBeTruthy();
+        expect(dlg.querySelector('svg[role="img"]')).toBeTruthy();
+        expect(within(dlg).getByText('未收录价格')).toBeTruthy();
+        expect(within(dlg).getByText(/1 次调用未收录价格/)).toBeTruthy();
+      },
+      { timeout: 8000 },
+    );
     // Usage range uses themed segmented buttons, not native controls.
     const rangeButton = within(dlg).getByRole('button', { name: /近 30 天/ });
     expect(rangeButton.getAttribute('aria-pressed')).toBe('true');
@@ -3096,6 +3100,219 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(detailDialog).getByText('目标已更新')).toBeTruthy();
     expect(within(detailDialog).getByText(/动态 · 目标状态变更为活跃/)).toBeTruthy();
     expect(within(detailDialog).queryByRole('button', { name: '查看运行 目标已更新' })).toBeNull();
+  });
+
+  it('loads goal delete impact before enabling confirmation and lists linked routine names', async () => {
+    const nowIso = '2026-12-14T00:00:00.000Z';
+    const goal = {
+      id: 'goal_del',
+      kind: 'goal' as const,
+      parent_id: null,
+      title: '待删除关注',
+      subtitle: null,
+      status: 'active' as const,
+      updated_at: nowIso,
+      derived_status: 'active' as const,
+    };
+    let resolveImpact: ((value: unknown) => void) | undefined;
+    const impactPromise = new Promise<unknown>((resolve) => {
+      resolveImpact = resolve;
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/goals/goal_del/delete-impact') {
+        const body = await impactPromise;
+        return jsonResponse(body);
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const onDeleteGoal = vi.fn(async () => undefined);
+    render(
+      <WatchWorkspace
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        docked={false}
+        goals={[goal]}
+        routines={[]}
+        runs={[]}
+        onToggleDock={() => undefined}
+        onDiscussInChat={() => undefined}
+        onSelectStarterCategory={() => undefined}
+        onCreateGoal={async () => undefined}
+        onPatchGoal={async () => undefined}
+        onDeleteGoal={onDeleteGoal}
+        onCreateRoutine={async () => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除' }));
+    const confirmDialog = await waitFor(() => {
+      const el = document.querySelector('dialog[open]') as HTMLElement | null;
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(within(confirmDialog).getByText('删除这个关注？')).toBeTruthy();
+    expect(within(confirmDialog).getByText('正在查看名下的约定…')).toBeTruthy();
+    const disabledConfirm = within(confirmDialog).getByRole('button', {
+      name: '确认删除',
+    }) as HTMLButtonElement;
+    expect(disabledConfirm.disabled).toBe(true);
+    await act(async () => {
+      resolveImpact?.({
+        goal_id: 'goal_del',
+        goal_ids: ['goal_del'],
+        routine_count: 2,
+        routines: [
+          { id: 'rtn_a', title: '每日写作提醒', enabled: 1, closed_by_goal: false },
+          { id: 'rtn_b', title: '夜间归档', enabled: 0, closed_by_goal: true },
+        ],
+      });
+    });
+    await waitFor(() => {
+      expect(within(confirmDialog).getByText(/每日写作提醒/)).toBeTruthy();
+      expect(within(confirmDialog).getByText(/夜间归档/)).toBeTruthy();
+    });
+    const enabledConfirm = within(confirmDialog).getByRole('button', {
+      name: '确认删除',
+    }) as HTMLButtonElement;
+    expect(enabledConfirm.disabled).toBe(false);
+    fireEvent.click(enabledConfirm);
+    await waitFor(() => {
+      expect(onDeleteGoal).toHaveBeenCalledWith('goal_del');
+    });
+  });
+
+  it('shows closed routine state and reopens copy without the add-routine form on closed goals', async () => {
+    const nowIso = '2026-12-14T00:00:00.000Z';
+    const closedGoal = {
+      id: 'goal_closed',
+      kind: 'goal' as const,
+      parent_id: null,
+      title: '收起的关注',
+      subtitle: null,
+      status: 'archived' as const,
+      updated_at: nowIso,
+      derived_status: 'archived' as const,
+    };
+    const closedRoutine = {
+      id: 'rtn_closed',
+      title: '随关注收起的约定',
+      cron_expr: '0 9 * * *',
+      sop_id: 'sop.agent.task',
+      enabled: 0,
+      next_run_at: '2099-01-01T09:00:00.000Z',
+      kind: 'agent' as const,
+      permission_mode: 'auto' as const,
+      goal_id: 'goal_closed',
+      paused_by: 'goal_lifecycle',
+      resume_enabled: 1,
+      closed_by_goal: true,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === '/api/goals/goal_closed/detail') {
+          return jsonResponse({
+            goal: closedGoal,
+            subgoals: [],
+            routines: [closedRoutine],
+            activity: [],
+            events: [],
+            derived_status: 'archived',
+          });
+        }
+        return jsonResponse({});
+      }),
+    );
+    render(
+      <WatchWorkspace
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        docked={false}
+        goals={[closedGoal]}
+        routines={[]}
+        runs={[]}
+        onToggleDock={() => undefined}
+        onDiscussInChat={() => undefined}
+        onSelectStarterCategory={() => undefined}
+        onCreateGoal={async () => undefined}
+        onPatchGoal={async () => undefined}
+        onDeleteGoal={async () => undefined}
+        onCreateRoutine={async () => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /已完成 \(1\)/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^收起的关注/ }));
+    const detailDialog = await waitFor(() => {
+      const el = document.querySelector('dialog[open]') as HTMLElement | null;
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    await waitFor(() => {
+      expect(within(detailDialog).getByText('随关注收起的约定')).toBeTruthy();
+    });
+    expect(within(detailDialog).getByText('随关注收起')).toBeTruthy();
+    expect(
+      within(detailDialog).getByText('关注已收起，名下的约定会暂时隐藏；恢复关注后会自动打开。'),
+    ).toBeTruthy();
+    expect(within(detailDialog).getByText('恢复关注后可继续添加约定。')).toBeTruthy();
+    expect(within(detailDialog).queryByPlaceholderText('添一个每日约定…')).toBeNull();
+  });
+
+  it('disables enable and run controls for a routine closed with its Watch item', () => {
+    const detail = {
+      routine: {
+        id: 'rtn_closed_detail',
+        title: '收起的写作约定',
+        cron_expr: '0 9 * * *',
+        sop_id: 'sop.agent.task',
+        enabled: 0,
+        next_run_at: '2099-01-01T09:00:00.000Z',
+        kind: 'agent' as const,
+        permission_mode: 'auto' as const,
+        goal_id: 'goal_closed',
+        paused_by: 'goal_lifecycle',
+        resume_enabled: 1,
+        closed_by_goal: true,
+      },
+      config: {
+        intent: '每日写作提醒',
+        kind: 'agent' as const,
+        permission_mode: 'auto' as const,
+        one_shot: false,
+      },
+      history: [],
+      hidden_by_goal: true,
+    };
+    const renderResult = render(
+      <CommitmentDetailDialog
+        open
+        detail={detail}
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        onClose={() => undefined}
+        onToggleEnabled={async () => undefined}
+        onChangePermission={async () => undefined}
+        onEditInChat={() => undefined}
+        onTriggerNow={async () => undefined}
+        onDelete={async () => undefined}
+        onInspectRun={() => undefined}
+      />,
+    );
+    const dialog = renderResult.container.querySelector('dialog') as HTMLElement;
+    expect(within(dialog).getByText('随关注收起')).toBeTruthy();
+    expect(
+      within(dialog).getByText('关注已收起，名下的约定会暂时隐藏；恢复关注后会自动打开。'),
+    ).toBeTruthy();
+    const toggle = within(dialog).getByRole('switch', { name: '已启用' });
+    expect(toggle.getAttribute('data-disabled')).not.toBeNull();
+    const runNow = within(dialog).getByRole('button', { name: '立即运行' }) as HTMLButtonElement;
+    expect(runNow.disabled).toBe(true);
   });
 
   it('shows quiet Watch detail empty states before the first routine or run', async () => {

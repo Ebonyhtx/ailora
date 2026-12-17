@@ -2698,21 +2698,27 @@ export function App() {
               onPatchGoal={async (id, input) => {
                 const updated = await ailoraApi.patchGoal(id, input);
                 setGoals((prev) => prev.map((g) => (g.id === id ? updated : g)));
+                if (input.status !== undefined) {
+                  void ailoraApi
+                    .listRoutines()
+                    .then((r) => setRoutines(r.routines))
+                    .catch(() => undefined);
+                  if ((updated.closed_routine_ids?.length ?? 0) > 0) {
+                    showTransientNote(copy.goalRoutinesClosedNote);
+                  } else if ((updated.reopened_routine_ids?.length ?? 0) > 0) {
+                    showTransientNote(copy.goalRoutinesReopenedNote);
+                  }
+                }
               }}
               onDeleteGoal={async (id) => {
                 const res = await ailoraApi.deleteGoal(id);
                 setGoals((prev) => prev.filter((g) => g.id !== id && g.parent_id !== id));
-                // Refresh commitments even when only previously-disabled routines were detached.
                 void ailoraApi
                   .listRoutines()
                   .then((r) => setRoutines(r.routines))
                   .catch(() => undefined);
-                if (res.paused_routine_ids && res.paused_routine_ids.length > 0) {
-                  showTransientNote(
-                    locale === 'en-US'
-                      ? 'Deleted the goal and paused its linked routines.'
-                      : '已删除关注，并把它名下的约定一并暂停了。',
-                  );
+                if ((res.deleted_routine_titles?.length ?? 0) > 0) {
+                  showTransientNote(copy.goalDeletedRoutinesNote);
                 }
               }}
               onCreateRoutine={async (input) => {

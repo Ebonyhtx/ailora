@@ -3990,7 +3990,7 @@ async function main() {
         throw new Error(`Look candidates endpoint malformed: ${look.text.slice(0, 240)}`);
       }
 
-      // Archive/unarchive via real Watch UI; deleting a goal pauses + detaches routines.
+      // Archive/unarchive via real Watch UI; deleting a goal deletes linked routines.
       const archivedGoal = await apiSend(page, 'POST', '/api/goals', {
         title: 'A17 归档验收目标',
         subtitle: '验证归档可达与取消归档',
@@ -4017,21 +4017,28 @@ async function main() {
       if (
         archiveRes.status !== 200 ||
         archiveRes.body?.status !== 'archived' ||
-        !(archiveRes.body?.paused_routine_ids ?? []).includes(archivedRoutineId)
+        !(archiveRes.body?.closed_routine_ids ?? []).includes(archivedRoutineId)
       ) {
-        throw new Error(`A17 archive did not pause routine: ${archiveRes.text.slice(0, 240)}`);
+        throw new Error(`A17 archive did not close routine: ${archiveRes.text.slice(0, 240)}`);
       }
       const routinesAfterArchive = (await apiGet(page, '/api/routines')).body?.routines ?? [];
-      const archivedRoutineAfterArchive = routinesAfterArchive.find(
+      if (routinesAfterArchive.some((r) => r.id === archivedRoutineId)) {
+        throw new Error('A17 lifecycle-closed routine stayed visible in global list');
+      }
+      const archivedDetail = (
+        await apiGet(page, `/api/goals/${encodeURIComponent(archivedGoalId)}/detail`)
+      ).body;
+      const archivedDetailRoutine = (archivedDetail?.routines ?? []).find(
         (r) => r.id === archivedRoutineId,
       );
       if (
-        !archivedRoutineAfterArchive ||
-        archivedRoutineAfterArchive.enabled !== 0 ||
-        archivedRoutineAfterArchive.goal_id !== null
+        !archivedDetailRoutine ||
+        archivedDetailRoutine.enabled !== 0 ||
+        archivedDetailRoutine.goal_id !== archivedGoalId ||
+        archivedDetailRoutine.closed_by_goal !== true
       ) {
         throw new Error(
-          `A17 archived goal routine stayed attached or enabled: ${JSON.stringify(archivedRoutineAfterArchive)}`,
+          `A17 archived goal detail lost closed routine binding: ${JSON.stringify(archivedDetailRoutine)}`,
         );
       }
 
@@ -4070,6 +4077,18 @@ async function main() {
       if (unarchivedStatus !== 'active') {
         throw new Error(`A17 unarchive did not reactivate goal: ${unarchivedStatus}`);
       }
+      let restoredRoutine = null;
+      for (let i = 0; i < 20; i += 1) {
+        await page.waitForTimeout(200);
+        const routinesNow = (await apiGet(page, '/api/routines')).body?.routines ?? [];
+        restoredRoutine = routinesNow.find((r) => r.id === archivedRoutineId) ?? null;
+        if (restoredRoutine?.enabled === 1) break;
+      }
+      if (!restoredRoutine || restoredRoutine.enabled !== 1) {
+        throw new Error(
+          `A17 unarchive did not restore linked routine: ${JSON.stringify(restoredRoutine)}`,
+        );
+      }
 
       const deleteGoal = await apiSend(page, 'POST', '/api/goals', { title: 'A17 待删除目标' });
       const deleteGoalId = String(deleteGoal.body?.id ?? '');
@@ -4082,19 +4101,28 @@ async function main() {
       });
       const deleteRoutineId = String(deleteRoutine.body?.id ?? '');
       if (!deleteRoutineId) throw new Error('A17 delete target routine create failed');
+      const deleteImpact = (
+        await apiGet(page, `/api/goals/${encodeURIComponent(deleteGoalId)}/delete-impact`)
+      ).body;
+      if (
+        deleteImpact?.routine_count !== 1 ||
+        !(deleteImpact?.routines ?? []).some(
+          (r) => r.id === deleteRoutineId && r.title === 'A17 删除目标约定',
+        )
+      ) {
+        throw new Error(`A17 delete-impact missing routine: ${JSON.stringify(deleteImpact)}`);
+      }
       const deleteRes = await apiSend(page, 'DELETE', `/api/goals/${deleteGoalId}`);
       if (
         deleteRes.status !== 200 ||
-        !(deleteRes.body?.paused_routine_ids ?? []).includes(deleteRoutineId)
+        !(deleteRes.body?.deleted_routine_ids ?? []).includes(deleteRoutineId) ||
+        !(deleteRes.body?.deleted_routine_titles ?? []).includes('A17 删除目标约定')
       ) {
-        throw new Error(`A17 delete did not pause routine: ${deleteRes.text.slice(0, 240)}`);
+        throw new Error(`A17 delete did not delete routine: ${deleteRes.text.slice(0, 240)}`);
       }
       const routinesAfterDelete = (await apiGet(page, '/api/routines')).body?.routines ?? [];
-      const detached = routinesAfterDelete.find((r) => r.id === deleteRoutineId);
-      if (!detached || detached.enabled !== 0 || detached.goal_id !== null) {
-        throw new Error(
-          `A17 deleted goal routine still attached/enabled: ${JSON.stringify(detached)}`,
-        );
+      if (routinesAfterDelete.some((r) => r.id === deleteRoutineId)) {
+        throw new Error('A17 deleted goal routine still visible in global list');
       }
       // Cleanup the temporary reactivated goal so A16 audits only intended flow data.
       await apiSend(page, 'DELETE', `/api/goals/${archivedGoalId}`);
@@ -4105,7 +4133,7 @@ async function main() {
         capabilityGrants: Array.isArray(grantsRes.body?.items) ? grantsRes.body.items.length : 0,
         capsuleKeys: Object.keys(capsule.body ?? {}),
         archivedAndUnarchived: true,
-        deletedGoalPausedRoutine: true,
+        deletedGoalDeletedRoutine: true,
       };
     });
 

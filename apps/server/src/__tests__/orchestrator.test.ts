@@ -515,10 +515,10 @@ describe('apps/server Durable Orchestrator (RunStore, SOP/DAG, Watchdog, Schedul
         sopId: 'sop.agent.task',
         nextRunAtIso: '2026-12-14T02:00:00.000Z',
         nowMs: tInit,
+        goalId: 'gol_watch_1',
         config: {
           kind: 'agent',
           permission_mode: 'ask',
-          goal_id: 'gol_watch_1',
           intent: '巡检主干最新构建状态并汇总异常',
           target_thread_id: 'thread_main',
         },
