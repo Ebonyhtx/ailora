@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { AiloraError } from '@ailora/protocol';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
@@ -281,6 +284,56 @@ describe('ADR-0043 release N compatibility cutover', () => {
       expect(status.verifiedAt).toBe('2026-12-17T03:00:00.000Z');
     } finally {
       db.close();
+    }
+  });
+
+  it('archives legacy attention signals when migration 0032 runs before the startup cutover', () => {
+    const sourceDir = join(process.cwd(), 'src/db/migrations');
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-compat-0032-'));
+    const partialDir = join(dir, 'migrations');
+    mkdirSync(partialDir, { recursive: true });
+    for (const name of readdirSync(sourceDir).filter((n) => /^\d{4}_.+\.sql$/.test(n))) {
+      if (name.startsWith('0032_')) continue;
+      writeFileSync(join(partialDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
+    }
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db, partialDir);
+      const runId = seedRun(db, 'compat:upgrade-attention');
+      const now = '2026-12-18T02:00:00.000Z';
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO router_signals (
+             id, lane, source_layer, signal_type, thread_id, run_id, payload_json, status,
+             attempts, available_at, created_at, updated_at
+           ) VALUES ('sig_upgrade_attention', 'background', 'worker', 'attention.run_completed',
+                     'thread_main', ?, ?, 'pending', 0, ?, ?, ?)`,
+        ).run(runId, JSON.stringify({ title: '旧通知', status: 'completed' }), now, now, now);
+      });
+      const applied = runMigrations(db, sourceDir);
+      expect(applied.map((m) => m.version)).toContain('0032');
+      const pendingBeforeCutover = db
+        .prepare("SELECT status FROM router_signals WHERE id = 'sig_upgrade_attention'")
+        .get() as { status: string } | undefined;
+      expect(pendingBeforeCutover?.status).toBe('pending');
+
+      const result = runCompatCutover(db, { nowIso: '2026-12-18T02:05:00.000Z' });
+      expect(result.drainedSignals).toBe(1);
+      const drained = db
+        .prepare("SELECT status FROM router_signals WHERE id = 'sig_upgrade_attention'")
+        .get() as { status: string };
+      expect(drained.status).toBe('done');
+      const archived = db
+        .prepare(
+          "SELECT payload_json FROM legacy_data_archive WHERE dataset = 'router_signals' AND entity_id = 'sig_upgrade_attention'",
+        )
+        .get() as { payload_json: string } | undefined;
+      expect(archived).toBeTruthy();
+      expect(JSON.parse(archived!.payload_json).payload_json).toContain('旧通知');
+      expect(() => verifyCompatCutoverData(db)).not.toThrow();
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

@@ -67,7 +67,7 @@ apps/server/src/
   worker/        内置 peer agent 运行时、规范 Worker 工具集（见 `worker/builtin-tools.ts`）、外部 adapter、SKILL 目录
   watch/         只读验收/足迹投影
   capabilities/  连接器、MCP、sandbox-broker 客户端、浏览器
-  steward/       claims、压缩、dreaming、projector、triage、housekeeping
+  steward/       claims、压缩、dreaming、projector、housekeeping
   approval/      审批门（fail-closed）
   vault/         AES-256-GCM + Argon2id、cred:// 句柄、SSRF 防护
   llm/           ModelGateway（model_usage 唯一写者）、目录、缓存、单一文本投影 `projection.ts`

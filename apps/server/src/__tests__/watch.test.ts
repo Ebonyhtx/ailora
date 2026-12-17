@@ -55,8 +55,8 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
           db.prepare(
             `INSERT INTO run_steps (
                id, run_id, step_index, name, capability, idempotency_key,
-               status, started_at, finished_at
-             ) VALUES (?, ?, ?, 'fetch_url', 'http.get', ?, 'succeeded', ?, ?)`,
+               status, error_code, started_at, finished_at
+             ) VALUES (?, ?, ?, 'fetch_url', 'http.get', ?, 'failed', 'ERR_HTTP_TIMEOUT', ?, ?)`,
           ).run(
             `step_${i}`,
             run.id,
@@ -1610,6 +1610,63 @@ describe('apps/server ADR-0042/0051 binary deterministic check families', () => 
           'pdf.basic_structure',
         ].sort(),
       );
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('Watchdog loop detection precision', () => {
+  it('does not flag legitimate consecutive successful MCP/browser/edit steps as a loop', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const run = store.spawnRun(
+        {
+          schema_version: '1.0',
+          idempotency_key: 'watch-test-success-repeat',
+          trace_id: 'tr-watch-success-repeat',
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:thread_main',
+          title: 'Repeated successful tool calls',
+          intent: 'Run a multi-step interactive session',
+          acceptance_criteria: [],
+          mode: 'react',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 20,
+            max_cost_usd: 1.0,
+            timeout_ms: 600_000,
+            durability: 'async',
+          },
+          input_refs: [],
+        },
+        '2026-12-18T10:00:00.000Z',
+      ).run;
+      store.transitionRun(run.id, 'running', { nowIso: '2026-12-18T10:00:01.000Z' });
+      withImmediateTx(db, () => {
+        for (let i = 1; i <= 4; i += 1) {
+          db.prepare(
+            `INSERT INTO run_steps (
+               id, run_id, step_index, name, capability, idempotency_key,
+               status, started_at, finished_at
+             ) VALUES (?, ?, ?, 'browser click', 'browser', ?, 'succeeded', ?, ?)`,
+          ).run(
+            `step_ok_${i}`,
+            run.id,
+            i,
+            `k_ok_${i}`,
+            '2026-12-18T10:00:10.000Z',
+            '2026-12-18T10:00:11.000Z',
+          );
+        }
+      });
+      const findings = inspectActiveRunsReadOnly(db, Date.parse('2026-12-18T10:00:30.000Z'));
+      expect(findings.filter((f) => f.runId === run.id && f.reason === 'loop_detected')).toEqual(
+        [],
+      );
+      expect(store.requireRun(run.id).status).toBe('running');
     } finally {
       db.close();
     }

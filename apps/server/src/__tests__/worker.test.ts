@@ -1557,7 +1557,11 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(isInternalDeliverablePath('./result.md')).toBe(true);
       expect(isInternalDeliverablePath(' RESULT.md ')).toBe(true);
       expect(isInternalDeliverablePath('././RESULT.md')).toBe(true);
+      expect(isInternalDeliverablePath('tasks/run_abc/RESULT.md')).toBe(true);
+      expect(isInternalDeliverablePath('/tasks/run_abc/result.md')).toBe(true);
       expect(isInternalDeliverablePath('notes/result.md')).toBe(false);
+      expect(isInternalDeliverablePath('tasks/run_abc/notes/result.md')).toBe(false);
+      expect(isInternalDeliverablePath('tasks/result.md')).toBe(false);
     } finally {
       h.cleanup();
     }

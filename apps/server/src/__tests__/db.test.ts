@@ -784,6 +784,15 @@ describe('apps/server SQLite DB & migrations', () => {
       );
       insertSignal.run('sig_dead_watch', 'watch.stalled', 'pending', now, now, now);
       insertSignal.run('sig_dead_dispatch', 'run.dispatch', 'pending', now, now, now);
+      insertSignal.run('sig_live_attention', 'attention.run_completed', 'pending', now, now, now);
+      insertSignal.run(
+        'sig_live_attention_processing',
+        'attention.run_completed',
+        'processing',
+        now,
+        now,
+        now,
+      );
       insertSignal.run('sig_live_steer', 'worker.steer', 'pending', now, now, now);
       db.prepare(
         `INSERT INTO run_steers (
@@ -807,6 +816,16 @@ describe('apps/server SQLite DB & migrations', () => {
       expect(rows.find((row) => row.id === 'sig_dead_watch')?.processed_at).toBeTruthy();
       expect(rows.find((row) => row.id === 'sig_dead_dispatch')).toMatchObject({
         status: 'done',
+      });
+      expect(rows.find((row) => row.id === 'sig_live_attention')).toEqual({
+        id: 'sig_live_attention',
+        status: 'pending',
+        processed_at: null,
+      });
+      expect(rows.find((row) => row.id === 'sig_live_attention_processing')).toEqual({
+        id: 'sig_live_attention_processing',
+        status: 'processing',
+        processed_at: null,
       });
       expect(rows.find((row) => row.id === 'sig_live_steer')).toEqual({
         id: 'sig_live_steer',

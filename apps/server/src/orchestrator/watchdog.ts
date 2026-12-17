@@ -51,14 +51,17 @@ export function inspectActiveRunsReadOnly(
     'SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM model_usage WHERE run_id = ?',
   );
   const stepsStmt = db.prepare(
-    `SELECT name, capability, error_code
+    `SELECT name, capability, status, error_code
      FROM run_steps
      WHERE run_id = ?
      ORDER BY step_index DESC LIMIT 8`,
   );
   const reopenCountStmt = db.prepare(
-    `SELECT COUNT(*) AS cnt FROM run_checkpoints
-     WHERE run_id = ? AND next_step = 'reopen'`,
+    `SELECT
+       (SELECT COUNT(*) FROM run_checkpoints WHERE run_id = ? AND next_step = 'reopen')
+         AS checkpoint_reopens,
+       (SELECT COALESCE(MAX(reopen_count), 0) FROM run_incidents WHERE run_id = ?)
+         AS incident_reopens`,
   );
 
   const findings: WatchdogFinding[] = [];
@@ -115,31 +118,41 @@ export function inspectActiveRunsReadOnly(
     const recentSteps = stepsStmt.all(run.id) as Array<{
       name: string;
       capability: string;
+      status: string;
       error_code: string | null;
     }>;
     if (recentSteps.length >= MAX_CONSECUTIVE_DUPLICATE_STEPS) {
+      // Only repeated *failed* steps count as a loop. Successful repeated calls (e.g. several
+      // MCP/browser actions or edits in one session) are legitimate work and are bounded by
+      // max_rounds/cost budgets instead of being escalated as a loop.
       const signatures = recentSteps.map((step) =>
-        step.error_code
-          ? `hash:${step.error_code}`
-          : `${step.capability}:${projectModelText(step.name)}`,
+        step.status === 'failed'
+          ? `${step.capability}:${projectModelText(step.name)}:${step.error_code ?? 'failed'}`
+          : null,
       );
-      const lead = signatures[0]!;
-      let streak = 1;
-      for (let i = 1; i < signatures.length; i += 1) {
-        if (signatures[i] === lead) streak += 1;
-        else break;
-      }
-      if (streak >= MAX_CONSECUTIVE_DUPLICATE_STEPS) {
-        findings.push({
-          runId: run.id,
-          reason: 'loop_detected',
-          recommendedStatus: 'escalated',
-          detail: `Step "${lead}" repeated ${streak} consecutive times`,
-        });
+      const lead = signatures[0];
+      if (lead) {
+        let streak = 1;
+        for (let i = 1; i < signatures.length; i += 1) {
+          if (signatures[i] === lead) streak += 1;
+          else break;
+        }
+        if (streak >= MAX_CONSECUTIVE_DUPLICATE_STEPS) {
+          findings.push({
+            runId: run.id,
+            reason: 'loop_detected',
+            recommendedStatus: 'escalated',
+            detail: `Failed step "${lead}" repeated ${streak} consecutive times`,
+          });
+        }
       }
     }
 
-    const reopens = (reopenCountStmt.get(run.id) as { cnt: number }).cnt;
+    const reopenRow = reopenCountStmt.get(run.id, run.id) as {
+      checkpoint_reopens: number;
+      incident_reopens: number;
+    };
+    const reopens = Math.max(reopenRow.checkpoint_reopens, reopenRow.incident_reopens);
     if (reopens >= MAX_INCIDENT_REOPENS) {
       findings.push({
         runId: run.id,

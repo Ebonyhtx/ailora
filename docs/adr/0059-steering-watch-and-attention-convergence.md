@@ -45,9 +45,12 @@ Three duplicated or dead paths remained after the Phase 2–5 convergence work:
 - Dead writers are removed: WATCH no longer writes `router_signals`; `delegate_worker` no
   longer emits `run.dispatch`; `steer_worker` non-steer actions (cancel/pause/resume/redo)
   rely on explicit run transitions/runControl and no longer insert `worker.cancel` rows.
-- Migration `0032_steering_convergence.sql` closes any pending/processing non-`worker.steer`
-  rows as `done` and drops the empty `run_steers` table. The historical `source_layer` CHECK
-  enum from migration `0002` is retained for existing rows; new steer rows write `chat`.
+- Migration `0032_steering_convergence.sql` closes any pending/processing dead advisory
+  non-`worker.steer` rows as `done` and drops the empty `run_steers` table. Pending/processing
+  legacy `attention.run_completed` rows are intentionally left untouched for the ADR-0043
+  N+1 compatibility cutover to archive verbatim before marking them done (startup runs
+  migrations before `runCompatCutover`). The historical `source_layer` CHECK enum from
+  migration `0002` is retained for existing rows; new steer rows write `chat`.
 - The Day-0 reset no longer references `run_steers`.
 
 ### 2.2 WATCH records findings; Watchdog owns active-run enforcement
@@ -57,9 +60,12 @@ Three duplicated or dead paths remained after the Phase 2–5 convergence work:
   ADR-0042 read-only deterministic acceptance gate and still fails closed when the reopen
   circuit breaker is open.
 - `orchestrator/watchdog.ts` now also detects `loop_detected` (three consecutive identical
-  step signatures) and `reopen_limit_exceeded` (`run_checkpoints.next_step = 'reopen'` count
-  reaches `MAX_INCIDENT_REOPENS`). `enforceWatchdogFindings` escalates/fails those runs like
-  other watchdog findings.
+  **failed** step signatures; successful repeated MCP/browser/edit calls are legitimate work
+  bounded by round/cost limits and are never loop-escalated) and `reopen_limit_exceeded`
+  (either persisted `run_checkpoints.next_step = 'reopen'` rows or the `run_incidents`
+  reopen counter reaches `MAX_INCIDENT_REOPENS`). Acceptance repair is capped at two attempts,
+  so normal pipelines trip earlier; this remains a defensive guard for legacy/manual reopen
+  data. `enforceWatchdogFindings` escalates/fails those runs like other watchdog findings.
 - `GET /api/runs/:id` keeps returning historical `watch_signals` rows for read-only display;
   no new `watch.*` rows are produced.
 
@@ -84,9 +90,17 @@ Three duplicated or dead paths remained after the Phase 2–5 convergence work:
 - `apps/server/src/__tests__/orchestrator.test.ts`: single versioned steer enqueue/drain,
   `run_steers` absence, and pool durable-steer drain.
 - `apps/server/src/__tests__/watch.test.ts`: observer liveness/cost findings with zero
-  router signals, watchdog loop/reopen findings and escalation, acceptance circuit breaker
-  still read-only.
+  router signals, watchdog failed-step loop/reopen findings and escalation, a regression
+  proving repeated successful browser/MCP-style calls are not flagged, acceptance circuit
+  breaker still read-only.
 - `apps/server/src/__tests__/db.test.ts`: migration `0032` closes dead non-steer signals,
-  keeps pending `worker.steer`, and drops `run_steers`.
+  keeps pending `worker.steer` and pending/processing legacy `attention.run_completed` rows
+  for the cutover, and drops `run_steers`.
+- `apps/server/src/__tests__/compat-cutover.test.ts`: upgrade-path regression proving a
+  pending legacy attention signal survives migration `0032` and is archived/drained by the
+  startup `runCompatCutover`.
+- `apps/server/src/__tests__/worker.test.ts` + `phase2-acceptance.test.ts`: legacy
+  `RESULT.md` filtering recognizes canonical `worker_source_path:tasks/<runId>/RESULT.md`
+  tags and resolved task-root paths while keeping nested `result.md` files deliverable.
 - Existing interaction/steward/recovery/checkpoint tests migrated to `AttentionGate` and the
   shared steer helper without behavior regressions.

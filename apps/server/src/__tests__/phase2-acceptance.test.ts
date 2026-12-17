@@ -2374,6 +2374,9 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       const storagePath = `library/${run.id}-external.md`;
       mkdirSync(join(h.dir, 'library'), { recursive: true });
       writeFileSync(join(h.dir, storagePath), '# 外部产物\n\n完整内容。\n', 'utf8');
+      mkdirSync(join(h.dir, `tasks/${run.id}`), { recursive: true });
+      const legacyResultStorage = `tasks/${run.id}/RESULT.md`;
+      writeFileSync(join(h.dir, legacyResultStorage), '# 内部记录\n\n不该交付。\n', 'utf8');
       const nowIso = new Date().toISOString();
       h.db
         .prepare(
@@ -2383,6 +2386,20 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
                      '["worker_deliverable","external_adapter","worker_source_path:external.md"]', ?)`,
         )
         .run(run.id, 'e'.repeat(64), storagePath, nowIso);
+      h.db
+        .prepare(
+          `INSERT INTO library_items (
+             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+           ) VALUES ('lib_legacy_result_1', ?, 'RESULT.md', 'markdown', 'text/markdown', ?, ?, 22,
+                     ?, ?)`,
+        )
+        .run(
+          run.id,
+          'r'.repeat(64),
+          legacyResultStorage,
+          JSON.stringify(['worker_deliverable', `worker_source_path:tasks/${run.id}/RESULT.md`]),
+          nowIso,
+        );
       const outcome = await runAcceptancePipeline({
         db: h.db,
         dataDir: h.dir,
