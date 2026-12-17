@@ -55,7 +55,8 @@ function verifyDeployAndEvalConfigs() {
     throw new Error('deploy/litestream.yml must not include unsupported age: block in v0.5+');
   }
   const required = [
-    'evals/promptfooconfig.yaml',
+    'evals/run-evals.mjs',
+    'evals/local-harness.mjs',
     'deploy/compose.yaml',
     'deploy/Caddyfile',
     'deploy/docker/Dockerfile.core',
@@ -68,8 +69,12 @@ function verifyDeployAndEvalConfigs() {
     }
   }
   execFileSync(process.execPath, ['--check', join(ROOT, 'eslint.config.mjs')], { stdio: 'pipe' });
+  execFileSync(process.execPath, ['--check', join(ROOT, 'evals/run-evals.mjs')], { stdio: 'pipe' });
+  execFileSync(process.execPath, ['--check', join(ROOT, 'evals/local-harness.mjs')], {
+    stdio: 'pipe',
+  });
   console.log(
-    '[foundation] OK: ESLint syntax, Promptfoo config & Docker/Caddy/Litestream files verified.',
+    '[foundation] OK: ESLint syntax, eval runner & Docker/Caddy/Litestream files verified.',
   );
 }
 

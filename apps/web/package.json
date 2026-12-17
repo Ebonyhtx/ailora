@@ -13,7 +13,6 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@ailora/core": "workspace:*",
     "@ailora/design-tokens": "workspace:*",
     "@ailora/model-option-map": "workspace:*",
     "@ailora/protocol": "workspace:*",

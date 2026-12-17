@@ -567,6 +567,15 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(studioRes.status).toBe(200);
       const studioBodyText = await studioRes.text();
       expect(studioBodyText).not.toContain('sk-studio-secret-token-value');
+      // Single persisted model-config source (ADR-0054): derived legacy keys are removed.
+      const modelMetaKeys = (
+        ctx.db
+          .prepare("SELECT key FROM system_meta WHERE key LIKE 'llm_%' ORDER BY key")
+          .all() as Array<{
+          key: string;
+        }>
+      ).map((row) => row.key);
+      expect(modelMetaKeys).toEqual(['llm_providers_v2']);
 
       const prefPatch = await ctx.app.request('/api/settings', {
         method: 'PATCH',

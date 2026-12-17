@@ -27,7 +27,6 @@ const PURE_PACKAGE_RULES = {
     '@ailora/web',
     '@ailora/mobile',
   ],
-  'packages/core': ['react', 'react-dom', 'react-native', 'expo', '@ailora/web', '@ailora/mobile'],
   'packages/model-option-map': [
     'react',
     'react-dom',

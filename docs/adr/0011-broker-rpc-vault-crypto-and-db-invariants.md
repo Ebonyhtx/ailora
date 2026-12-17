@@ -26,4 +26,4 @@ Following UI/UX alignment, an end-to-end audit of Ailora's non-UI engineering fo
 
 ## Consequences
 - Every critical security rule (`once`-only high-risk payments, immutable `audit_logs`, broker auth, SSRF pinning, zero JSX in shared packages) is anchored at the schema, container, ESLint, and CI layers before application code begins.
-- Future code implementations in `apps/server`, `services/sandbox-broker`, and `packages/*` must satisfy these contracts and the deterministic golden Promptfoo suite (`evals/promptfooconfig.yaml`).
+- Future code implementations in `apps/server`, `services/sandbox-broker`, and `packages/*` must satisfy these contracts and the deterministic golden eval suite (`evals/run-evals.mjs` via `evals/local-harness.mjs`; Promptfoo removed by ADR-0054).

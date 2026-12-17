@@ -169,7 +169,7 @@ implemented modules and real user-visible behavior:
   context/page crashes as real browser failures (not static-floor fallback);
   `steward.test.ts` also verifies default identity syncs preserve a renamed companion display
   name; `agent-core.test.ts` covers
-  clause-scoped past-work exemption and capability tails; `wave4-steward-lifecycles.test.ts`
+  clause-scoped past-work exemption and capability tails; `steward-lifecycles.test.ts`
   covers expired explicit/approval attention rows, Attention Gate enqueue/dedupe/cooldown audit
   rows, and read-side capsule/digest expiry filtering. Web test covers archived goal reachability,
   attention badge, unarchive, detail and chat prefills, one-level subgoal form hide + event

@@ -42,11 +42,8 @@ import {
   type TierCatalog,
 } from './catalog.js';
 import {
-  loadModelStudioConfig,
-  loadPersistedTierCatalog,
-  loadProvidersV2Config,
+  loadModelConfigFromSingleSource,
   profileToCandidate,
-  synthesizeStudioFromCatalog,
   validateAndPersistModelStudio,
   validateAndPersistProvidersV2,
   validateAndPersistTierCatalog,
@@ -413,9 +410,10 @@ export class ModelGateway {
   constructor(private readonly options: ModelGatewayOptions) {
     this.maxAttemptsPerRoute = options.maxAttemptsPerRoute ?? 2;
     this.baseBackoffMs = options.baseBackoffMs ?? 150;
-    this.activeCatalog = loadPersistedTierCatalog(options.db) ?? options.catalog;
-    this.studioConfig = loadModelStudioConfig(options.db, this.activeCatalog);
-    this.providersV2Config = loadProvidersV2Config(options.db, this.activeCatalog);
+    const loadedConfig = loadModelConfigFromSingleSource(options.db, options.catalog);
+    this.providersV2Config = loadedConfig.providersV2;
+    this.studioConfig = loadedConfig.studio;
+    this.activeCatalog = loadedConfig.catalog;
   }
 
   getCatalog(): TierCatalog {
@@ -555,13 +553,14 @@ export class ModelGateway {
       this.options.db,
       newCatalog,
       this.options.allowPrivateEgressHosts,
+      new Date().toISOString(),
+      this.studioConfig.mediaGeneration,
     );
-    this.activeCatalog = saved;
-    if (this.studioConfig.profiles.length === 0) {
-      this.studioConfig = synthesizeStudioFromCatalog(saved);
-    }
-    this.providersV2Config = loadProvidersV2Config(this.options.db, saved);
-    return saved;
+    this.providersV2Config = saved.providersV2;
+    this.studioConfig = saved.studio;
+    this.activeCatalog = saved.catalog;
+    this.unfitFieldsByRoute.clear();
+    return saved.catalog;
   }
 
   async updateStudioConfig(newStudio: ModelStudioConfig): Promise<{

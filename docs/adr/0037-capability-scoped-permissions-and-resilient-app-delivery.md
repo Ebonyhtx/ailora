@@ -135,7 +135,7 @@ absorbed by the product/agent:
   phrase and lowercase English, legacy `summary_md` read-time sanitization on `/api/runs` and
   routine detail history), `message-time.test.ts` (DSML/trailing-summary stripping and split-chunk
   streaming suppression while preserving paired `summary` HTML and tags containing literal `dsml`),
-  `wave6-preapprovals.test.ts` (routine approval cards set only `allow_remember`, never
+  `preapprovals.test.ts` (routine approval cards set only `allow_remember`, never
   `allow_scope_grant`), `worker.test.ts` (appMode persists implicit `interactive-app` skill slug
   and records terminal outcomes only; cancelled unwinds record nothing; worker summary DSML
   cleanup), `web.test.tsx` (Settings capability switches only, compact

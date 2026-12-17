@@ -28,7 +28,7 @@
 
 ## 2. Monorepo Package Architecture
 
-> **Hard Boundary**: `packages/protocol`, `packages/design-tokens`, and `packages/core` MUST contain **zero JSX** and zero DOM or React Native UI imports.
+> **Hard Boundary**: `packages/protocol`, `packages/design-tokens`, and `packages/model-option-map` MUST contain **zero JSX** and zero DOM or React Native UI imports; `@ailora/core` was merged into `apps/web/src/lib/core/` (single consumer, 2026-12-17).
 
 ```text
 ailora/

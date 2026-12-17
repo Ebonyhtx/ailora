@@ -1,5 +1,4 @@
 import { BUNDLED_CATALOG } from './bundled-catalog.js';
-import { evaluateCelExpression } from './cel.js';
 import { composeMatchedRulePatches } from './merge-patch.js';
 import type {
   ApiProtocol,
@@ -10,6 +9,7 @@ import type {
   ModelCatalogEntry,
   ModelCapabilities,
   ModelKind,
+  ModelOptionContext,
   ModelOptionRule,
   ProviderKind,
   ProviderTemplate,
@@ -585,7 +585,7 @@ function resolveBudgetTokens(effort: ReasoningEffort): {
 }
 
 /**
- * Evaluates all 5 rule tiers via Restricted CEL + RFC 7396 Merge Patch to emit
+ * Evaluates all 5 rule tiers via predicate functions + RFC 7396 Merge Patch to emit
  * deterministic provider SDK options and cache keys for any model/protocol combo.
  */
 export function compileProviderRequestOptions(
@@ -609,7 +609,7 @@ export function compileProviderRequestOptions(
   const budgets = resolveBudgetTokens(effort);
   const siteHost = extractHost(input.baseUrl);
 
-  const celContext: Record<string, unknown> = {
+  const context: ModelOptionContext & Record<string, unknown> = {
     provider: input.provider,
     templateId: meta.templateId ?? '',
     apiProtocol: meta.protocol,
@@ -626,13 +626,13 @@ export function compileProviderRequestOptions(
 
   const matched: ModelOptionRule[] = [];
   for (const rule of catalog.rules) {
-    if (evaluateCelExpression(rule.when, celContext)) {
+    if (rule.when(context)) {
       matched.push(rule);
     }
   }
 
   let compiled = composeMatchedRulePatches(matched);
-  compiled = interpolatePlaceholders(compiled, celContext);
+  compiled = interpolatePlaceholders(compiled, context);
 
   // Clean out null keys left by template interpolation edge cases and ensure structured shape
   const finalOptions: Record<string, Record<string, unknown>> = {};

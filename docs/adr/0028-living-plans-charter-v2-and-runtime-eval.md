@@ -13,7 +13,7 @@ Field review of ADR-0027 surfaced five follow-up defects:
 2. **One-shot plan lock was too rigid.** Real development and long-horizon projects change scope, uncover blockers, split steps, reorder work, and reopen finished items. Forbidding checklist revisions and restricting steps to 3–7 conflicted with how complex work is actually executed.
 3. **The four-line charter was too narrow and under-sourced.** It came mostly from coding-agent heuristics and did not explicitly cover verification instruments, long/resumed/scheduled work, truthful failure reporting, or revising a stale plan. A clear account of its evidence base and limits was missing.
 4. **Desktop message actions were too loud.** The visible hover trigger covered the full row (including blank space), and the floating pill had a border, background, shadow, and no reveal delay, so sweeping the cursor revealed buttons on unrelated bubbles.
-5. **The Promptfoo baseline was stale scaffolding.** `evals/promptfooconfig.yaml` referenced a non-existent prompt file and an unimplemented `ailora:local-harness` provider, and its Fast Path assertions predated ADR-0021 (which removed semantic L0 routing).
+5. **The original Promptfoo baseline was stale scaffolding** (referenced a non-existent prompt file and an unimplemented provider, and its Fast Path assertions predated ADR-0021). On 2026-12-17 (ADR-0054) Promptfoo was removed entirely and the 18 gates run in-process through `evals/run-evals.mjs` over `evals/local-harness.mjs`.
 
 ## Decision
 
@@ -66,7 +66,7 @@ These principles synthesize official prompt-engineering guidance (concise high-s
 
 ### 5. Runtime-contract eval baseline v2 (18 gates)
 
-- `evals/promptfooconfig.yaml` now runs 18 offline deterministic gates via `exec:node local-harness.mjs` (`evals/local-harness.mjs`). Each gate imports the real built server/protocol modules from `apps/server/dist` / `packages/protocol/dist` (never fixtures that merely echo expectations) and checks one current invariant from ADR-0021–0028:
+- `evals/run-evals.mjs` runs 18 offline deterministic gates via `evals/local-harness.mjs` (Promptfoo removed by ADR-0054). Each gate imports the real built server/protocol modules from `apps/server/dist` / `packages/protocol/dist` (never fixtures that merely echo expectations) and checks one current invariant from ADR-0021–0028:
   - Agent Core & prompts: explicit Turn controls, unbacked-claim validator, conversation tool boundary, strict delegation schema, charter injection/rules, timestamp hygiene.
   - Plans/worker/acceptance: living plan revision/add/patch/remove/100-step limit, read stats + unavailable shell, acceptance deliverable excerpt/sanitization/recovered-shell handling.
   - Security/attention: high-risk `once` scope, payment pre-approval 15m TTL, connector policy default/deny, untrusted wrapping, SSRF/metadata/DNS rebinding, skill vetting/least privilege, vault redaction/surrogates, out-of-band approval gate, quiet-hours wrap.

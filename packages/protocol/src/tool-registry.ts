@@ -9,7 +9,7 @@ import {
 import { CheckpointKindSchema } from './checkpoints.js';
 import { SteerBriefFieldsSchema } from './verification.js';
 import { AiloraError } from './errors.js';
-import { ContentBlockSchema, InteractionQuestionSchema } from './runtime-v2.js';
+import { ContentBlockSchema, InteractionQuestionSchema } from './content.js';
 
 /**
  * Unified tool registry (`docs/adr/0034-toolchain-hardening-unified-registry-and-long-horizon-runtime.md`

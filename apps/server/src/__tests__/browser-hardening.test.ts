@@ -1243,33 +1243,8 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
         }),
       ).rejects.toMatchObject({ code: 'ERR_APPROVAL_DENIED' });
 
-      // Capability list + lazy detail + policy reflection
-      const listRes = await h.app.request('/api/capabilities', { headers: h.headers });
-      expect(listRes.status).toBe(200);
-      const listJson = (await listRes.json()) as {
-        items: Array<{ id: string; kind: string; policy?: string }>;
-      };
-      expect(listJson.items.some((c) => c.id === 'connector:browser')).toBe(true);
-      expect(listJson.items.some((c) => c.id === 'connector:http')).toBe(true);
-
-      const detailRes = await h.app.request('/api/capabilities/connector%3Ahttp', {
-        headers: h.headers,
-      });
-      expect(detailRes.status).toBe(200);
-      const detail = (await detailRes.json()) as {
-        id: string;
-        docs_md: string;
-        policy: string;
-        actions: string[];
-      };
-      expect(detail.policy).toBe('deny');
-      expect(detail.docs_md).toContain('HTTP 429');
-      expect(detail.actions).toContain('web_fetch');
-
-      const missingCap = await h.app.request('/api/capabilities/connector%3Anope', {
-        headers: h.headers,
-      });
-      expect(missingCap.status).toBe(404);
+      // Retired capability catalog endpoints return 404; connector policies remain the API.
+      expect((await h.app.request('/api/capabilities', { headers: h.headers })).status).toBe(404);
 
       // Connector policies API
       const putPolicy = await h.app.request('/api/connector-policies/browser', {
@@ -1397,7 +1372,9 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
       expect(((await blockedPair.json()) as { error: { code: string } }).error.code).toBe(
         'ERR_CONFLICT',
       );
-      const readDuringDrain = await h.app.request('/api/capabilities', { headers: h.headers });
+      const readDuringDrain = await h.app.request('/api/connector-policies', {
+        headers: h.headers,
+      });
       expect(readDuringDrain.status).toBe(200);
 
       const resumeRes = await h.app.request('/api/system/resume', {

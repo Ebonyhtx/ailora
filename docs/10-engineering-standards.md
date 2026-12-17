@@ -15,7 +15,7 @@
    - Zero scattered `process.env` reads—validate environment variables once at boot using `zod` inside `apps/server/src/config/env.ts`.
 3. **Unidirectional Layer Boundaries (Enforced by `eslint-plugin-boundaries`)**:
    - `packages/protocol` & `packages/design-tokens` → depend on zero workspace packages.
-   - `packages/core` → depends only on `packages/protocol` & `packages/design-tokens` (**zero React/DOM/RN UI imports**).
+   - `apps/web/src/lib/core/` (former `@ailora/core`) → pure sync/stream/outbox/theme helpers depending only on `@ailora/protocol` & `@ailora/design-tokens` (**zero JSX/DOM imports**).
    - `apps/server`:
      - `interaction/` → calls `orchestrator/` commands and reads `db/` views; **MUST NOT** import `capabilities/` or `vault/` decryption.
      - `orchestrator/` → invokes `worker/`, `watch/`, `capabilities/`, `approval/`, `llm/`; **MUST NOT** import `interaction/` socket/UI internals.

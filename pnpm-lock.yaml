@@ -99,9 +99,6 @@ importers:
 
   apps/web:
     dependencies:
-      '@ailora/core':
-        specifier: workspace:*
-        version: link:../../packages/core
       '@ailora/design-tokens':
         specifier: workspace:*
         version: link:../../packages/design-tokens
@@ -178,15 +175,6 @@ importers:
       vitest:
         specifier: ^3.0.0
         version: 3.2.7(@types/node@24.19.5)(jiti@2.7.0)(jsdom@26.1.0)(lightningcss@1.33.0)
-
-  packages/core:
-    dependencies:
-      '@ailora/design-tokens':
-        specifier: workspace:*
-        version: link:../design-tokens
-      '@ailora/protocol':
-        specifier: workspace:*
-        version: link:../protocol
 
   packages/design-tokens: {}
 

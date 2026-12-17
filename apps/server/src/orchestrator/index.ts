@@ -44,7 +44,6 @@ export {
 } from '../watch/index.js';
 export * from './browser-broker.js';
 export * from './browser-bridge.js';
-export * from './capability-catalog.js';
 export {
   summarizeRouteMetrics,
   listVerificationDecisionsForRunTree,

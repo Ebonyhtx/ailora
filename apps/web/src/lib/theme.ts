@@ -1,4 +1,4 @@
-import { resolveClientTheme } from '@ailora/core';
+import { resolveClientTheme } from './core/index.js';
 import {
   THEME_IDS,
   getThemeColors,

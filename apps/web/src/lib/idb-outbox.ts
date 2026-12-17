@@ -4,7 +4,7 @@ import {
   type OutboxDispatcher,
   type OutboxStorageAdapter,
   type QueuedOutboxEntry,
-} from '@ailora/core';
+} from './core/index.js';
 import type { OutboxMutation } from '@ailora/protocol';
 
 const DB_NAME = 'ailora_pwa_v1';
@@ -12,7 +12,7 @@ const STORE_NAME = 'outbox';
 const QUEUE_KEY = 'pending_mutations';
 
 /**
- * Browser IndexedDB-backed persistence adapter for `@ailora/core`'s `OutboxQueue`.
+ * Browser IndexedDB-backed persistence adapter for shared `OutboxQueue`.
  * Falls back safely to an in-memory map if IndexedDB is unavailable in constrained webviews or tests.
  */
 export function createIndexedDbOutboxAdapter(dbName = DB_NAME): OutboxStorageAdapter {

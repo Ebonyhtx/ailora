@@ -94,7 +94,6 @@ export default tseslint.config(
         { type: 'protocol', pattern: 'packages/protocol/src/**' },
         { type: 'design-tokens', pattern: 'packages/design-tokens/src/**' },
         { type: 'model-option-map', pattern: 'packages/model-option-map/src/**' },
-        { type: 'core', pattern: 'packages/core/src/**' },
         { type: 'server-config', pattern: 'apps/server/src/config/**' },
         { type: 'server-db', pattern: 'apps/server/src/db/**' },
         { type: 'server-llm', pattern: 'apps/server/src/llm/**' },
@@ -123,7 +122,6 @@ export default tseslint.config(
             { from: ['protocol'], allow: ['protocol'] },
             { from: ['design-tokens'], allow: ['design-tokens'] },
             { from: ['model-option-map'], allow: ['model-option-map'] },
-            { from: ['core'], allow: ['core', 'protocol', 'design-tokens'] },
             { from: ['server-config'], allow: ['server-config', 'protocol'] },
             { from: ['server-db'], allow: ['server-db', 'server-config', 'protocol'] },
             { from: ['server-vault'], allow: ['server-vault', 'server-config', 'protocol'] },
@@ -202,15 +200,7 @@ export default tseslint.config(
             },
             {
               from: ['web', 'mobile', 'desktop'],
-              allow: [
-                'web',
-                'mobile',
-                'desktop',
-                'core',
-                'protocol',
-                'design-tokens',
-                'model-option-map',
-              ],
+              allow: ['web', 'mobile', 'desktop', 'protocol', 'design-tokens', 'model-option-map'],
             },
             { from: ['sandbox-broker'], allow: ['sandbox-broker', 'protocol'] },
           ],
@@ -219,12 +209,7 @@ export default tseslint.config(
     },
   },
   {
-    files: [
-      'packages/core/**',
-      'packages/protocol/**',
-      'packages/design-tokens/**',
-      'packages/model-option-map/**',
-    ],
+    files: ['packages/protocol/**', 'packages/design-tokens/**', 'packages/model-option-map/**'],
     rules: {
       'no-restricted-imports': [
         'error',

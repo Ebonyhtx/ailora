@@ -12,16 +12,12 @@ import {
   type BrokerExecRequest,
   type BrowserToolBridge,
 } from '@ailora/protocol';
-import { ApprovalGate, ConnectorPolicyStore, PreapprovalStore } from '../approval/index.js';
+import { ApprovalGate, PreapprovalStore } from '../approval/index.js';
 import { SandboxBrokerClient } from '../capabilities/index.js';
 import { formatApprovalCardDestination } from '../orchestrator/built-in-sops.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
-import {
-  RunStore,
-  createSqliteFallbackDeskBridge,
-  getCapabilityDetail,
-} from '../orchestrator/index.js';
+import { RunStore, createSqliteFallbackDeskBridge } from '../orchestrator/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import {
   CORE_WORKER_TOOL_CONTRACTS,
@@ -349,17 +345,6 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       ]) {
         expect(getToolDefinition(name)?.approval).toBeTruthy();
       }
-
-      const policyStore = new ConnectorPolicyStore(h.db);
-      const toolDetail = getCapabilityDetail(h.db, policyStore, 'tool:worker-toolchain');
-      expect(toolDetail?.actions.slice().sort()).toEqual(workerTools);
-      expect(toolDetail?.docs_md).toContain('`shell`');
-      const sandboxDetail = getCapabilityDetail(h.db, policyStore, 'connector:sandbox');
-      expect(sandboxDetail?.actions).toEqual(
-        expect.arrayContaining(['shell_job_start', 'package_install', 'run_tests', 'run_build']),
-      );
-      const browserDetail = getCapabilityDetail(h.db, policyStore, 'connector:browser');
-      expect(browserDetail?.actions).toContain('smoke_test_html');
     } finally {
       h.cleanup();
     }

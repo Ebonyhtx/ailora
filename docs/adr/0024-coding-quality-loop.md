@@ -70,4 +70,4 @@ No migration is required; `run_context` holds bounded JSON records scoped to a r
 - Reopened or restarted coding runs retain read guards, tool context and idempotent side effects without a new replay table.
 - Runs with explicit acceptance criteria fail closed after at most one reopen; advisory runs complete without blocking.
 - Coding tools gain repository context and structured diff/patch operations while keeping the five-layer runtime and dependency set unchanged.
-- Tests: `apps/server/src/__tests__/wave3-coding-loop.test.ts`, worker/watch/orchestrator regression updates, broker image contract test, plus an optional Docker integration test.
+- Tests: `apps/server/src/__tests__/coding-loop.test.ts`, worker/watch/orchestrator regression updates, broker image contract test, plus an optional Docker integration test.

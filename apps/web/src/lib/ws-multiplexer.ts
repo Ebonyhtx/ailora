@@ -1,4 +1,4 @@
-import { ResumableStreamAssembler, SyncCursorTracker, type StreamSnapshot } from '@ailora/core';
+import { ResumableStreamAssembler, SyncCursorTracker, type StreamSnapshot } from './core/index.js';
 import {
   WsServerFrameSchema,
   type EventLogEntry,

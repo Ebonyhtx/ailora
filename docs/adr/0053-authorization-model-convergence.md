@@ -91,7 +91,7 @@ non-delegable and always require explicit per-action approval.
 - `apps/server/src/__tests__/human-checkpoints.test.ts`: HTTP `GET /api/authorizations` and
   `POST /api/authorizations/:id/revoke` (authenticated 401/404 checks), plus route-level
   `200`/`400 ERR_VALIDATION` connector-policy semantics for browser/HTTP/MCP.
-- `apps/server/src/__tests__/capabilities.test.ts` and `wave5-browser-hardening.test.ts`:
+- `apps/server/src/__tests__/capabilities.test.ts` and `browser-hardening.test.ts`:
   MCP `callTool` and sandbox exec/job calls reject with `ERR_APPROVAL_DENIED` under `deny`.
 - `apps/web/src/__tests__/web.test.tsx`: unified Settings list rendering (typed rows, remaining
   uses, expiry, browser session, revoke callback, reset) plus App settings fixture.

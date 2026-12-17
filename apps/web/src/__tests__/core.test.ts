@@ -8,7 +8,7 @@ import {
   SyncCursorTracker,
   assertRunTransition,
   resolveClientTheme,
-} from '../index.js';
+} from '../lib/core/index.js';
 
 const mkMutation = (id: string): OutboxMutation => ({
   client_mutation_id: id,
@@ -28,7 +28,7 @@ const mkEvent = (seq: number): EventLogEntry => ({
   created_at: '2026-12-12T10:00:00Z',
 });
 
-describe('@ailora/core OutboxQueue', () => {
+describe('web core OutboxQueue', () => {
   it('deduplicates client_mutation_id and preserves FIFO order across retryable disconnects', async () => {
     const queue = new OutboxQueue(new MemoryOutboxStorage());
     expect((await queue.enqueue(mkMutation('mut-00000001'))).enqueued).toBe(true);
@@ -55,7 +55,7 @@ describe('@ailora/core OutboxQueue', () => {
   });
 });
 
-describe('@ailora/core SyncCursorTracker', () => {
+describe('web core SyncCursorTracker', () => {
   it('deduplicates replayed events, halts cleanly at sequence gaps, and handles 410 resets', () => {
     const tracker = new SyncCursorTracker(2);
     const res = tracker.applyBatch([mkEvent(1), mkEvent(2), mkEvent(3), mkEvent(5)]);
@@ -75,7 +75,7 @@ describe('@ailora/core SyncCursorTracker', () => {
   });
 });
 
-describe('@ailora/core ResumableStreamAssembler', () => {
+describe('web core ResumableStreamAssembler', () => {
   it('reorders buffered chunks, ignores replayed chunks, and stops cleanly on demand', () => {
     const assembler = new ResumableStreamAssembler();
 
@@ -144,7 +144,7 @@ describe('@ailora/core ResumableStreamAssembler', () => {
   });
 });
 
-describe('@ailora/core run machine & theme resolver', () => {
+describe('web core run machine & theme resolver', () => {
   it('enforces state transitions, incident breaker, and client theme resolution', () => {
     expect(() => assertRunTransition('queued', 'running')).not.toThrow();
     expect(() => assertRunTransition('completed', 'running')).toThrowError();

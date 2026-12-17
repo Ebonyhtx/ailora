@@ -666,12 +666,51 @@ async function assertRoutesOutboundSafe(
   }
 }
 
+export interface PersistedModelConfig {
+  readonly providersV2: ProvidersConfigV2;
+  readonly studio: ModelStudioConfig;
+  readonly catalog: TierCatalog;
+}
+
+/**
+ * ADR-0054: `system_meta.llm_providers_v2` is the single persisted source of truth.
+ * Legacy `llm_profiles_v1` / `llm_catalog_v1` keys are read only as a one-way migration
+ * fallback when v2 is absent; studio and tier catalog are derived projections.
+ */
+export function loadModelConfigFromSingleSource(
+  db: DatabaseSync,
+  fallbackCatalog: TierCatalog,
+): PersistedModelConfig {
+  const v2Row = db
+    .prepare('SELECT value FROM system_meta WHERE key = ?')
+    .get(PROVIDERS_V2_META_KEY) as { value: string } | undefined;
+  if (v2Row) {
+    try {
+      const providersV2 = ProvidersConfigV2Schema.parse(
+        safeJsonParse(v2Row.value, ProvidersConfigV2Schema),
+      );
+      const studio = compileProvidersV2ToStudio(providersV2, undefined);
+      const catalog = compileStudioToCatalog(studio, fallbackCatalog);
+      return { providersV2, studio, catalog };
+    } catch {
+      // Corrupt v2 payload falls through to the legacy projection below.
+    }
+  }
+  // Legacy/no persisted v2: the active tier catalog keeps its exact ordered route
+  // lists (fallback semantics) while studio and v2 are derived projections.
+  const activeCatalog = loadPersistedTierCatalog(db) ?? fallbackCatalog;
+  const studio = loadModelStudioConfig(db, activeCatalog);
+  const providersV2 = synthesizeProvidersV2FromStudio(studio);
+  return { providersV2, studio, catalog: activeCatalog };
+}
+
 export async function validateAndPersistTierCatalog(
   db: DatabaseSync,
   rawCatalog: TierCatalog,
   allowPrivateEgressHosts: readonly string[] = [],
   nowIso = new Date().toISOString(),
-): Promise<TierCatalog> {
+  priorMedia: MediaGenerationConfig | null | undefined = null,
+): Promise<PersistedModelConfig> {
   const parsed = TierCatalogSchema.safeParse(rawCatalog);
   if (!parsed.success) {
     throw new AiloraError('ERR_VALIDATION', 'Invalid model tier catalog configuration', {
@@ -680,37 +719,19 @@ export async function validateAndPersistTierCatalog(
   }
 
   const catalog = normalizeCatalog(parsed.data);
-  const tiers: readonly ModelTier[] = ['fast_cheap', 'balanced', 'deep', 'embedding'];
-  for (const tier of tiers) {
-    await assertRoutesOutboundSafe(catalog[tier] ?? [], allowPrivateEgressHosts);
-  }
-
-  const serialized = JSON.stringify(catalog);
-  const sha256 = createHash('sha256').update(serialized, 'utf8').digest('hex');
-
-  withImmediateTx(db, () => {
-    db.prepare(
-      `INSERT INTO system_meta (key, value, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    ).run(CATALOG_META_KEY, serialized, nowIso);
-
-    db.prepare(
-      `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
-       VALUES (?, ?, ?, ?, 'user', 'runtime_model_catalog_update', ?)`,
-    ).run(`cfg_${randomUUID()}`, CATALOG_META_KEY, sha256, serialized, nowIso);
-
-    appendAuditLog(db, {
-      actor: 'user',
-      plane: 'capabilities',
-      action: 'llm.catalog.updated',
-      targetRef: CATALOG_META_KEY,
-      metadata: { sha256 },
-      timestamp: nowIso,
-    });
-  });
-
-  return catalog;
+  const studio: ModelStudioConfig = {
+    ...synthesizeStudioFromCatalog(catalog),
+    mediaGeneration: priorMedia ?? null,
+  };
+  const providersV2 = synthesizeProvidersV2FromStudio(studio);
+  return validateAndPersistProvidersV2(
+    db,
+    providersV2,
+    catalog,
+    priorMedia,
+    allowPrivateEgressHosts,
+    nowIso,
+  );
 }
 
 export async function validateAndPersistModelStudio(
@@ -719,11 +740,7 @@ export async function validateAndPersistModelStudio(
   existingCatalog: TierCatalog,
   allowPrivateEgressHosts: readonly string[] = [],
   nowIso = new Date().toISOString(),
-): Promise<{
-  readonly studio: ModelStudioConfig;
-  readonly catalog: TierCatalog;
-  readonly providersV2: ProvidersConfigV2;
-}> {
+): Promise<PersistedModelConfig> {
   const parsed = ModelStudioConfigSchema.safeParse(rawStudio);
   if (!parsed.success) {
     throw new AiloraError('ERR_VALIDATION', 'Invalid model studio configuration', {
@@ -737,48 +754,15 @@ export async function validateAndPersistModelStudio(
     await assertRoutesOutboundSafe([studio.mediaGeneration], allowPrivateEgressHosts);
   }
 
-  const compiledCatalog = compileStudioToCatalog(studio, existingCatalog);
   const providersV2 = synthesizeProvidersV2FromStudio(studio);
-  const serializedStudio = JSON.stringify(studio);
-  const serializedCatalog = JSON.stringify(compiledCatalog);
-  const serializedV2 = JSON.stringify(providersV2);
-  const sha256 = createHash('sha256').update(serializedStudio, 'utf8').digest('hex');
-
-  withImmediateTx(db, () => {
-    db.prepare(
-      `INSERT INTO system_meta (key, value, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    ).run(MODEL_PROFILES_META_KEY, serializedStudio, nowIso);
-
-    db.prepare(
-      `INSERT INTO system_meta (key, value, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    ).run(CATALOG_META_KEY, serializedCatalog, nowIso);
-
-    db.prepare(
-      `INSERT INTO system_meta (key, value, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    ).run(PROVIDERS_V2_META_KEY, serializedV2, nowIso);
-
-    db.prepare(
-      `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
-       VALUES (?, ?, ?, ?, 'user', 'runtime_model_studio_update', ?)`,
-    ).run(`cfg_${randomUUID()}`, MODEL_PROFILES_META_KEY, sha256, serializedStudio, nowIso);
-
-    appendAuditLog(db, {
-      actor: 'user',
-      plane: 'capabilities',
-      action: 'llm.studio.updated',
-      targetRef: MODEL_PROFILES_META_KEY,
-      metadata: { profile_count: studio.profiles.length, sha256 },
-      timestamp: nowIso,
-    });
-  });
-
-  return { studio, catalog: compiledCatalog, providersV2 };
+  return validateAndPersistProvidersV2(
+    db,
+    providersV2,
+    existingCatalog,
+    studio.mediaGeneration ?? null,
+    allowPrivateEgressHosts,
+    nowIso,
+  );
 }
 
 export async function validateAndPersistProvidersV2(
@@ -806,8 +790,6 @@ export async function validateAndPersistProvidersV2(
   const studio = compileProvidersV2ToStudio(providersV2, priorMedia);
   const compiledCatalog = compileStudioToCatalog(studio, existingCatalog);
   const serializedV2 = JSON.stringify(providersV2);
-  const serializedStudio = JSON.stringify(studio);
-  const serializedCatalog = JSON.stringify(compiledCatalog);
   const sha256 = createHash('sha256').update(serializedV2, 'utf8').digest('hex');
 
   withImmediateTx(db, () => {
@@ -816,18 +798,11 @@ export async function validateAndPersistProvidersV2(
        VALUES (?, ?, ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
     ).run(PROVIDERS_V2_META_KEY, serializedV2, nowIso);
-
-    db.prepare(
-      `INSERT INTO system_meta (key, value, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    ).run(MODEL_PROFILES_META_KEY, serializedStudio, nowIso);
-
-    db.prepare(
-      `INSERT INTO system_meta (key, value, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    ).run(CATALOG_META_KEY, serializedCatalog, nowIso);
+    // Single-source convergence: remove derived/legacy shadow copies.
+    db.prepare('DELETE FROM system_meta WHERE key IN (?, ?)').run(
+      MODEL_PROFILES_META_KEY,
+      CATALOG_META_KEY,
+    );
 
     db.prepare(
       `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)

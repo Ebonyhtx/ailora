@@ -229,7 +229,14 @@ describe('0023 goal-routine lifecycle migration', () => {
         ).rowid;
 
         const applied = runMigrations(db);
-        expect(applied.map((m) => m.version)).toEqual(['0023', '0024', '0025', '0027', '0028']);
+        expect(applied.map((m) => m.version)).toEqual([
+          '0023',
+          '0024',
+          '0025',
+          '0027',
+          '0028',
+          '0029',
+        ]);
         expect(runMigrations(db)).toEqual([]);
 
         const goalColumns = (
@@ -323,7 +330,7 @@ describe('0023 goal-routine lifecycle migration', () => {
               value: string;
             }
           ).value,
-        ).toBe('0028');
+        ).toBe('0029');
       } finally {
         db.close();
       }

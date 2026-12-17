@@ -107,15 +107,7 @@ export type RuleTier =
   | 'templateModelRules'
   | 'builtinProviderModelRules';
 
-export interface ModelOptionRule {
-  readonly id: string;
-  readonly tier: RuleTier;
-  readonly priority?: number | undefined;
-  readonly when: string;
-  readonly mergePatch: Record<string, unknown>;
-}
-
-export interface CelEvaluationContext {
+export interface ModelOptionContext {
   readonly provider: string;
   readonly templateId?: string | undefined;
   readonly apiProtocol: ApiProtocol;
@@ -124,9 +116,20 @@ export interface CelEvaluationContext {
   readonly siteHost?: string | undefined;
   readonly reasoningEffort: ReasoningEffort;
   readonly reasoningBudgetTokens?: number | undefined;
+  readonly googleThinkingBudget?: number | undefined;
   readonly contextWindow?: number | undefined;
   readonly maxOutputTokens?: number | undefined;
   readonly capabilities?: ModelCapabilities | undefined;
+}
+
+export type ModelOptionPredicate = (context: ModelOptionContext) => boolean;
+
+export interface ModelOptionRule {
+  readonly id: string;
+  readonly tier: RuleTier;
+  readonly priority?: number | undefined;
+  readonly when: ModelOptionPredicate;
+  readonly mergePatch: Record<string, unknown>;
 }
 
 export interface ResolveModelMetaInput {

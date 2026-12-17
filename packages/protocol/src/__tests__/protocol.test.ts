@@ -419,7 +419,7 @@ describe('@ailora/protocol manifests & focus mode', () => {
     expect(shouldSurfaceAttention('work', 0.3, true)).toBe(true);
   });
 
-  it('validates runtime-v2 rich content blocks, multi-question cards, adapters, and safe vault items', () => {
+  it('validates rich content blocks, multi-question cards, adapters, and safe vault items', () => {
     expect(
       ContentBlockSchema.safeParse({
         type: 'gallery',

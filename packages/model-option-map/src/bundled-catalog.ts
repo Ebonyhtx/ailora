@@ -13,16 +13,32 @@ export {
   UPSTREAM_CATALOG_REVISION,
 };
 
+const OFF_DISABLED_NONE = new Set(['off', 'disabled', 'none']);
+const DEFAULT_OFF_DISABLED_NONE_ENABLED_MAX = new Set([
+  'default',
+  'off',
+  'disabled',
+  'none',
+  'enabled',
+  'max',
+]);
+const DEFAULT_OFF_DISABLED_NONE = new Set(['default', 'off', 'disabled', 'none']);
+const ENABLED_MAX = new Set(['enabled', 'max']);
+const GPT5_OFF_RE = /^(?:openai\/)?gpt-5/i;
+const O_SERIES_RE = /^(?:openai\/)?o(?:1|3|4)(?:-mini|-pro)?$/i;
+
 /**
- * 5-tier declarative parameter mapping rules evaluated via Restricted CEL
- * and merged via ordered RFC 7396 JSON Merge Patch.
+ * 5-tier parameter mapping rules (plain deterministic predicated functions, no embedded
+ * expression language) merged via ordered RFC 7396 JSON Merge Patch.
  */
 export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   // Tier 1 (lowest): builtinProviderModelRules
   {
     id: 'builtin-openai-responses-reasoning-on',
     tier: 'builtinProviderModelRules',
-    when: "apiProtocol == 'openai_responses' && !(reasoningEffort in ['default', 'off', 'disabled', 'none', 'enabled', 'max'])",
+    when: (c) =>
+      c.apiProtocol === 'openai_responses' &&
+      !DEFAULT_OFF_DISABLED_NONE_ENABLED_MAX.has(c.reasoningEffort),
     mergePatch: {
       openai: {
         reasoningEffort: '${reasoningEffort}',
@@ -32,7 +48,7 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   {
     id: 'builtin-openai-responses-reasoning-enabled-max',
     tier: 'builtinProviderModelRules',
-    when: "apiProtocol == 'openai_responses' && reasoningEffort in ['enabled', 'max']",
+    when: (c) => c.apiProtocol === 'openai_responses' && ENABLED_MAX.has(c.reasoningEffort),
     mergePatch: {
       openai: {
         reasoningEffort: 'high',
@@ -42,7 +58,10 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   {
     id: 'builtin-openai-official-chat-reasoning-on',
     tier: 'builtinProviderModelRules',
-    when: "provider == 'openai' && apiProtocol == 'openai_chat' && !(reasoningEffort in ['default', 'off', 'disabled', 'none', 'enabled', 'max'])",
+    when: (c) =>
+      c.provider === 'openai' &&
+      c.apiProtocol === 'openai_chat' &&
+      !DEFAULT_OFF_DISABLED_NONE_ENABLED_MAX.has(c.reasoningEffort),
     mergePatch: {
       openai: {
         reasoningEffort: '${reasoningEffort}',
@@ -52,7 +71,10 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   {
     id: 'builtin-compat-chat-reasoning-on',
     tier: 'builtinProviderModelRules',
-    when: "provider != 'openai' && apiProtocol == 'openai_chat' && !(reasoningEffort in ['default', 'off', 'disabled', 'none', 'enabled', 'max'])",
+    when: (c) =>
+      c.provider !== 'openai' &&
+      c.apiProtocol === 'openai_chat' &&
+      !DEFAULT_OFF_DISABLED_NONE_ENABLED_MAX.has(c.reasoningEffort),
     mergePatch: {
       ailoraCompatible: {
         reasoningEffort: '${reasoningEffort}',
@@ -62,7 +84,10 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   {
     id: 'builtin-compat-chat-reasoning-enabled-max',
     tier: 'builtinProviderModelRules',
-    when: "provider != 'openai' && apiProtocol == 'openai_chat' && reasoningEffort in ['enabled', 'max']",
+    when: (c) =>
+      c.provider !== 'openai' &&
+      c.apiProtocol === 'openai_chat' &&
+      ENABLED_MAX.has(c.reasoningEffort),
     mergePatch: {
       ailoraCompatible: {
         reasoningEffort: 'high',
@@ -72,7 +97,10 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   {
     id: 'builtin-compat-chat-reasoning-disabled',
     tier: 'builtinProviderModelRules',
-    when: "provider != 'openai' && apiProtocol == 'openai_chat' && reasoningEffort in ['off', 'disabled', 'none']",
+    when: (c) =>
+      c.provider !== 'openai' &&
+      c.apiProtocol === 'openai_chat' &&
+      OFF_DISABLED_NONE.has(c.reasoningEffort),
     mergePatch: {
       ailoraCompatible: {
         reasoningEffort: 'none',
@@ -82,7 +110,8 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   {
     id: 'builtin-anthropic-thinking-on',
     tier: 'builtinProviderModelRules',
-    when: "apiProtocol == 'anthropic_messages' && !(reasoningEffort in ['default', 'off', 'disabled', 'none'])",
+    when: (c) =>
+      c.apiProtocol === 'anthropic_messages' && !DEFAULT_OFF_DISABLED_NONE.has(c.reasoningEffort),
     mergePatch: {
       anthropic: {
         thinking: {
@@ -95,7 +124,7 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   {
     id: 'builtin-anthropic-thinking-off',
     tier: 'builtinProviderModelRules',
-    when: "apiProtocol == 'anthropic_messages' && reasoningEffort in ['off', 'disabled', 'none']",
+    when: (c) => c.apiProtocol === 'anthropic_messages' && OFF_DISABLED_NONE.has(c.reasoningEffort),
     mergePatch: {
       anthropic: {
         thinking: {
@@ -107,7 +136,8 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   {
     id: 'builtin-google-thinking-on',
     tier: 'builtinProviderModelRules',
-    when: "apiProtocol == 'google_genai' && !(reasoningEffort in ['default', 'off', 'disabled', 'none'])",
+    when: (c) =>
+      c.apiProtocol === 'google_genai' && !DEFAULT_OFF_DISABLED_NONE.has(c.reasoningEffort),
     mergePatch: {
       google: {
         thinkingConfig: {
@@ -119,7 +149,7 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   {
     id: 'builtin-google-thinking-off',
     tier: 'builtinProviderModelRules',
-    when: "apiProtocol == 'google_genai' && reasoningEffort in ['off', 'disabled', 'none']",
+    when: (c) => c.apiProtocol === 'google_genai' && OFF_DISABLED_NONE.has(c.reasoningEffort),
     mergePatch: {
       google: {
         thinkingConfig: {
@@ -133,7 +163,10 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   {
     id: 'template-deepseek-reasoning-toggle',
     tier: 'templateModelRules',
-    when: "templateId == 'deepseek' && apiProtocol == 'openai_chat' && reasoningEffort in ['off', 'disabled', 'none']",
+    when: (c) =>
+      c.templateId === 'deepseek' &&
+      c.apiProtocol === 'openai_chat' &&
+      OFF_DISABLED_NONE.has(c.reasoningEffort),
     mergePatch: {
       ailoraCompatible: {
         reasoningEffort: null,
@@ -145,7 +178,7 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   {
     id: 'model-api-o-series-skip-off',
     tier: 'modelApiRules',
-    when: "modelId.matches('^(?:openai/)?o(?:1|3|4)(?:-mini|-pro)?$') && reasoningEffort in ['off', 'disabled', 'none']",
+    when: (c) => O_SERIES_RE.test(c.modelId) && OFF_DISABLED_NONE.has(c.reasoningEffort),
     mergePatch: {
       openai: null,
     },
@@ -153,7 +186,7 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   {
     id: 'model-api-gpt5-off-to-minimal',
     tier: 'modelApiRules',
-    when: "modelId.matches('^(?:openai/)?gpt-5') && reasoningEffort in ['off', 'disabled', 'none']",
+    when: (c) => GPT5_OFF_RE.test(c.modelId) && OFF_DISABLED_NONE.has(c.reasoningEffort),
     mergePatch: {
       openai: {
         reasoningEffort: 'minimal',
@@ -165,7 +198,7 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   {
     id: 'model-deepseek-reasoner-no-off-override',
     tier: 'modelRules',
-    when: "modelId.contains('deepseek-reasoner') || modelId.contains('deepseek-r1')",
+    when: (c) => c.modelId.includes('deepseek-reasoner') || c.modelId.includes('deepseek-r1'),
     mergePatch: {
       ailoraCompatible: null,
     },

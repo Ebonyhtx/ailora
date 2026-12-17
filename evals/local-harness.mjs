@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * Ailora deterministic runtime-contract harness (Promptfoo `exec:` provider).
+ * Ailora deterministic runtime-contract gates.
  *
  * Each gate imports the real built server/protocol modules and checks one current
- * architectural invariant from ADR-0021..0028. No LLM calls, no network, no credentials.
- * The provider contract receives: argv[2]=prompt, argv[3]=options JSON, argv[4]=context JSON.
+ * architectural invariant from ADR-0021..0029/0046/0053. No LLM calls, no network, no
+ * credentials. `run-evals.mjs` runs all gates in-process; CLI mode accepts
+ * argv[2]=prompt, argv[3]=options JSON, argv[4]=context JSON for ad-hoc runs.
  */
 
 import { createHash } from 'node:crypto';
@@ -61,7 +62,7 @@ function safeErrorCode(err) {
   return `${err.code ?? ''} ${err.message ?? ''}`.trim();
 }
 
-const gates = {
+export const gates = {
   async turn_control() {
     const { resolveTurnControl } = await importServer('interaction/turn-control.js');
     const spark = resolveTurnControl('/spark 记一下周末买猫砂');
@@ -923,4 +924,4 @@ async function main() {
   }
 }
 
-await main();
+if (process.argv[1]?.endsWith('local-harness.mjs')) await main();

@@ -135,7 +135,6 @@ async function main() {
       '--filter',
       '@ailora/design-tokens',
       '--filter',
-      '@ailora/core',
       '--filter',
       '@ailora/server',
       'build',

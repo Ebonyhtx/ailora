@@ -1,42 +1,31 @@
 import { describe, expect, it } from 'vitest';
 import {
   BUNDLED_CATALOG,
-  CelSyntaxError,
   applyMergePatch,
   compileProviderRequestOptions,
   composeMatchedRulePatches,
   detectRuleConflicts,
-  evaluateCelExpression,
   findProviderTemplate,
   resolveModelMeta,
-  validateCelExpression,
   type ModelOptionRule,
 } from '../index.js';
 
-describe('@ailora/model-option-map CEL & RFC 7396 Merge Patch', () => {
-  it('evaluates restricted CEL expressions deterministically without eval', () => {
-    const ctx = {
-      provider: 'openai_compatible',
+describe('@ailora/model-option-map predicate rules & RFC 7396 Merge Patch', () => {
+  it('evaluates builtin option rule predicates deterministically', () => {
+    const context = {
+      provider: 'openai_compatible' as const,
       templateId: 'deepseek',
-      apiProtocol: 'openai_chat',
+      apiProtocol: 'openai_chat' as const,
       modelId: 'deepseek-reasoner',
-      reasoningEffort: 'high',
+      reasoningEffort: 'high' as const,
       contextWindow: 128_000,
     };
-
-    expect(
-      evaluateCelExpression(
-        "provider == 'openai_compatible' && modelId.contains('reasoner') && !(reasoningEffort in ['off', 'default'])",
-        ctx,
-      ),
-    ).toBe(true);
-    expect(
-      evaluateCelExpression("modelId.startsWith('deepseek-') && contextWindow >= 128000", ctx),
-    ).toBe(true);
-    expect(evaluateCelExpression("modelId.matches('^deepseek-(?:r1|reasoner)$')", ctx)).toBe(true);
-    expect(evaluateCelExpression('has(templateId) && size(modelId) > 5', ctx)).toBe(true);
-    expect(validateCelExpression("apiProtocol == 'openai_responses'").valid).toBe(true);
-    expect(() => evaluateCelExpression('unknown((', ctx)).toThrowError(CelSyntaxError);
+    const evaluate = (id: string): boolean =>
+      BUNDLED_CATALOG.rules.find((rule) => rule.id === id)!.when(context);
+    expect(evaluate('builtin-compat-chat-reasoning-on')).toBe(true);
+    expect(evaluate('builtin-openai-responses-reasoning-on')).toBe(false);
+    expect(evaluate('model-deepseek-reasoner-no-off-override')).toBe(true);
+    expect(evaluate('model-api-gpt5-off-to-minimal')).toBe(false);
   });
 
   it('merges ordered rules via RFC 7396 and detects same-tier conflicts fail-closed', () => {
@@ -50,13 +39,13 @@ describe('@ailora/model-option-map CEL & RFC 7396 Merge Patch', () => {
       {
         id: 'tier1-default',
         tier: 'builtinProviderModelRules',
-        when: 'true',
+        when: () => true,
         mergePatch: { openai: { reasoningEffort: 'low', foo: 'bar' } },
       },
       {
         id: 'tier5-override',
         tier: 'modelRules',
-        when: 'true',
+        when: () => true,
         mergePatch: { openai: { reasoningEffort: 'xhigh', foo: null } },
       },
     ];
@@ -68,13 +57,13 @@ describe('@ailora/model-option-map CEL & RFC 7396 Merge Patch', () => {
       {
         id: 'dup-a',
         tier: 'modelApiRules',
-        when: 'true',
+        when: () => true,
         mergePatch: { openai: { reasoningEffort: 'low' } },
       },
       {
         id: 'dup-b',
         tier: 'modelApiRules',
-        when: 'true',
+        when: () => true,
         mergePatch: { openai: { reasoningEffort: 'high' } },
       },
     ];

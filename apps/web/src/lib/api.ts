@@ -5,7 +5,7 @@ import {
   type FocusMode,
   type OutboxMutation,
 } from '@ailora/protocol';
-import type { OutboxDispatchResult } from '@ailora/core';
+import type { OutboxDispatchResult } from './core/index.js';
 import type {
   ActiveStreamSnapshot,
   ApprovalItem,

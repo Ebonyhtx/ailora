@@ -87,9 +87,7 @@ import {
   deleteGoalTree,
   deriveGoalStatus,
   detachGoalFromRoutine,
-  getCapabilityDetail,
   linkRoutineToGoal,
-  listCapabilities,
   nextEnabledRunAt,
   parseRoutineConfig,
   parseRunRecoveryState,
@@ -3364,16 +3362,6 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       reset_connector_policies: connectorPoliciesReset,
       approval_policy: loadApprovalPolicy(deps.db),
     });
-  });
-
-  app.get('/api/capabilities', (c) => {
-    return c.json({ items: listCapabilities(deps.db, connectorPolicy) });
-  });
-
-  app.get('/api/capabilities/:id', (c) => {
-    const detail = getCapabilityDetail(deps.db, connectorPolicy, c.req.param('id'));
-    if (!detail) throw new AiloraError('ERR_NOT_FOUND', 'Capability not found');
-    return c.json(detail);
   });
 
   app.get('/api/messages/:id/receipt', (c) => {

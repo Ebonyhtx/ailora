@@ -54,6 +54,43 @@
   budget source. `user_state.interruption_budget_daily` remains legacy storage projected as the
   effective value in `/api/attention/capsule`, never read by runtime budget checks.
 
+### 1.5 Model option rules become ordinary predicates (D1)
+
+- `packages/model-option-map` no longer embeds a Restricted CEL evaluator. Rule `when`
+  fields are typed deterministic predicate functions over `ModelOptionContext`; the 474-line
+  `cel.ts` interpreter and its syntax/validation exports were deleted. Bundled 5-tier rule
+  behavior and RFC 7396 merge-patch composition are unchanged and covered by predicate tests.
+
+### 1.6 Model configuration persistence converges on `llm_providers_v2` (D2 foundation)
+
+- `system_meta.llm_providers_v2` is the sole persisted model configuration. The tier-catalog
+  and studio save paths normalize into V2 and delegate to `validateAndPersistProvidersV2`,
+  which writes only `llm_providers_v2` inside `BEGIN IMMEDIATE` and deletes derived legacy
+  shadow keys `llm_profiles_v1` / `llm_catalog_v1`.
+- `loadModelConfigFromSingleSource` derives studio and tier catalog projections from V2.
+  When V2 is absent, legacy keys remain readable as one-way compatibility fallback, and an
+  unpersisted/injected tier catalog preserves its exact ordered route fallback lists.
+- Remaining HTTP/UI projection routes (`/api/models/catalog`, `/api/models/studio`,
+  `/api/settings/providers`) stay compatible in this batch; their final convergence is
+  tracked as the remaining 5.3-2 batch.
+
+### 1.7 Web core merge, contract rename, capability catalog retirement and tooling (D8/D9/D13/D21/D22/D23/D24)
+
+- `packages/core` (single consumer) was merged into `apps/web/src/lib/core/`; the workspace
+  package, dependency, ESLint element and boundary rule were removed and the lockfile updated.
+- `packages/protocol/src/runtime-v2.ts` was renamed to `content.ts` (same exported contract,
+  no runtime `v2` surface).
+- `orchestrator/capability-catalog.ts` and `/api/capabilities[/:id]` were removed (no UI
+  consumer; connector policies and the self-handbook remain the authoritative capability docs).
+- Wave-numbered test files were renamed by module concern (`plan-delivery`, `coding-loop`,
+  `steward-lifecycles`, `browser-hardening`, `preapprovals`; web `a11y`, `copy`, `primitives`).
+- Promptfoo was removed; `evals/run-evals.mjs` runs the same 18 offline deterministic gates
+  in-process over `evals/local-harness.mjs` (which guards its CLI entrypoint). `pnpm eval`
+  builds then executes the runner directly; no Promptfoo dependency remains.
+- `.github/workflows/e2e.yml` runs `pnpm e2e:phase2` and `pnpm e2e:smoke` on a daily schedule
+  and manual dispatch; the local pre-commit hook now runs only the staged public-repo check,
+  leaving full gates to CI/release.
+
 ## 2. Red lines preserved
 
 No approval/payment/delete/send red line changes; no external content bypass; no new secret
@@ -63,7 +100,7 @@ storage; migration `0029` is forward-only and preserves all existing board rows 
 
 - `apps/server/src/__tests__/db.test.ts`: migration `0029` normalizes legacy board kinds and
   strips dead config keys, rejects new non-`html_app` rows.
-- `apps/server/src/__tests__/steward.test.ts` / `wave4-steward-lifecycles.test.ts`: alignment
+- `apps/server/src/__tests__/steward.test.ts` / `steward-lifecycles.test.ts`: alignment
   file single-source version/body, retired inbox endpoints/pending recall exclusion,
   budget directive synchronization, memory projection filename.
 - `apps/server/src/__tests__/live-workflows.test.ts`, `worker.test.ts`: board manifest
