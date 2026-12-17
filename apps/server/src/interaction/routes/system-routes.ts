@@ -1,0 +1,383 @@
+import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { Hono } from 'hono';
+import { z } from 'zod';
+import { AiloraError, MessageReceiptSchema, safeJsonParse } from '@ailora/protocol';
+import { appendAuditLog, appendEventLog, withImmediateTx } from '../../db/index.js';
+import { resetCompatCutoverState } from '../compat-cutover-migration.js';
+import { restoreDefaultCompanionAvatar } from '../../steward/index.js';
+import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
+
+export function registerSystemRoutes(
+  app: Hono<HonoEnv>,
+  deps: InteractionRouteDeps,
+  drainState: { draining: boolean },
+): void {
+  const workspaceDataDir = deps.workspaceDataDir;
+  app.get('/api/messages/:id/receipt', (c) => {
+    const row = deps.db
+      .prepare(
+        'SELECT id, thread_id, role, content_json, run_id, created_at, cited_claim_ids_json FROM messages WHERE id = ?',
+      )
+      .get(c.req.param('id')) as
+      | {
+          id: string;
+          thread_id: string;
+          role: string;
+          content_json: string;
+          run_id: string | null;
+          created_at: string;
+          cited_claim_ids_json: string;
+        }
+      | undefined;
+    if (!row) throw new AiloraError('ERR_NOT_FOUND', `Message "${c.req.param('id')}" not found`);
+    const parsedContent = safeJsonParse<{
+      text?: string;
+      attachments?: Array<Record<string, unknown>>;
+      refs?: Array<{ url?: string }>;
+    }>(row.content_json);
+    let citedIds: string[] = [];
+    try {
+      const rawIds = JSON.parse(row.cited_claim_ids_json) as unknown;
+      if (Array.isArray(rawIds)) citedIds = rawIds.map((v) => String(v));
+    } catch {
+      citedIds = [];
+    }
+    let claimRows: Array<Record<string, unknown>> = [];
+    if (citedIds.length > 0) {
+      const placeholders = citedIds.map(() => '?').join(', ');
+      claimRows = deps.db
+        .prepare(
+          `SELECT id, topic, text, source_quote, source_uri, source_message_id, status, version
+         FROM claims WHERE id IN (${placeholders})`,
+        )
+        .all(...citedIds) as Array<Record<string, unknown>>;
+    }
+    const runRow = row.run_id
+      ? (deps.db.prepare('SELECT id, status FROM runs WHERE id = ?').get(row.run_id) as
+          { id: string; status: string } | undefined)
+      : undefined;
+    const stepsCount = row.run_id
+      ? (
+          deps.db
+            .prepare('SELECT COUNT(*) AS cnt FROM run_steps WHERE run_id = ?')
+            .get(row.run_id) as { cnt: number }
+        ).cnt
+      : 0;
+    const approvalRows = row.run_id
+      ? (deps.db
+          .prepare('SELECT id FROM approvals WHERE run_id = ? ORDER BY created_at ASC')
+          .all(row.run_id) as Array<{ id: string }>)
+      : [];
+    const sources = new Set<string>();
+    for (const claim of claimRows) {
+      if (typeof claim['source_uri'] === 'string' && claim['source_uri']) {
+        sources.add(claim['source_uri']);
+      }
+    }
+    for (const ref of parsedContent.refs ?? []) {
+      if (typeof ref.url === 'string' && ref.url) sources.add(ref.url);
+    }
+    return c.json(
+      MessageReceiptSchema.parse({
+        message_id: row.id,
+        thread_id: row.thread_id,
+        role: row.role,
+        created_at: row.created_at,
+        text: parsedContent.text ?? '',
+        cited_claim_ids: citedIds,
+        cited_claims: claimRows.map((claim) => ({
+          claim_id: String(claim['id']),
+          topic: String(claim['topic'] ?? 'fact'),
+          text: String(claim['text'] ?? ''),
+          source_quote: String(claim['source_quote'] ?? ''),
+          source_uri: (claim['source_uri'] as string | null) ?? null,
+          source_message_id: (claim['source_message_id'] as string | null) ?? null,
+          status: String(claim['status'] ?? 'active'),
+          version: Number(claim['version'] ?? 1),
+        })),
+        provenance: {
+          run_id: row.run_id,
+          run_status: runRow?.status ?? null,
+          steps_total: stepsCount,
+          sources: [...sources].slice(0, 40),
+          attachments: parsedContent.attachments ?? [],
+          approval_ids: approvalRows.map((a) => a.id),
+        },
+        note: '逐条回执展示生成这条回复时实际召回的已确认记忆及其来源；外部网页内容始终按不可信数据处理。',
+      }),
+    );
+  });
+
+  app.post('/api/system/drain', (c) => {
+    drainState.draining = true;
+    let checkpointed = false;
+    try {
+      deps.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      checkpointed = true;
+    } catch {
+      checkpointed = false;
+    }
+    const activeRuns = (
+      deps.db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user')",
+        )
+        .get() as { cnt: number }
+    ).cnt;
+    setImmediate(() => deps.onDrain?.());
+    return c.json({
+      draining: true,
+      checkpointed,
+      active_runs: activeRuns,
+      note: 'No new work is accepted; WAL checkpoint flushed.',
+    });
+  });
+
+  app.get('/api/system/drain', (c) => {
+    const activeRuns = (
+      deps.db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user')",
+        )
+        .get() as { cnt: number }
+    ).cnt;
+    return c.json({ draining: drainState.draining, active_runs: activeRuns });
+  });
+
+  app.post('/api/system/resume', (c) => {
+    drainState.draining = false;
+    return c.json({ draining: false, note: 'Ailora resumed accepting new work.' });
+  });
+
+  app.get('/api/system/reset/preview', (c) => {
+    const count = (sql: string): number =>
+      Number((deps.db.prepare(sql).get() as { cnt: number }).cnt);
+    const vault = deps.gateway.getVaultStatus();
+    const customSkillsRoot = join(workspaceDataDir, 'workspace', 'custom-skills');
+    let customSkills = 0;
+    if (existsSync(customSkillsRoot)) {
+      try {
+        const entries = readdirSync(customSkillsRoot, { withFileTypes: true }).filter((e) =>
+          e.isDirectory(),
+        );
+        customSkills = entries.length;
+      } catch {
+        customSkills = 0;
+      }
+    }
+    const items = [
+      {
+        kind: 'messages',
+        label: '对话与支线',
+        count: count('SELECT COUNT(*) AS cnt FROM messages'),
+      },
+      {
+        kind: 'files',
+        label: '收藏与文件',
+        count: count('SELECT COUNT(*) AS cnt FROM library_items'),
+      },
+      { kind: 'apps', label: '应用', count: count('SELECT COUNT(*) AS cnt FROM boards') },
+      { kind: 'runs', label: '任务与计划', count: count('SELECT COUNT(*) AS cnt FROM runs') },
+      { kind: 'memory', label: '记忆与手稿', count: count('SELECT COUNT(*) AS cnt FROM claims') },
+      {
+        kind: 'pending',
+        label: '未决请示',
+        count:
+          count("SELECT COUNT(*) AS cnt FROM approvals WHERE status = 'pending'") +
+          count("SELECT COUNT(*) AS cnt FROM interaction_cards WHERE status = 'pending'") +
+          count("SELECT COUNT(*) AS cnt FROM personality_proposals WHERE status = 'pending'"),
+      },
+      {
+        kind: 'trash',
+        label: '回收站',
+        count:
+          count('SELECT COUNT(*) AS cnt FROM library_items WHERE deleted_at IS NOT NULL') +
+          count('SELECT COUNT(*) AS cnt FROM boards WHERE deleted_at IS NOT NULL'),
+      },
+      {
+        kind: 'permissions',
+        label: '已记住的授权',
+        count:
+          count('SELECT COUNT(*) AS cnt FROM capability_grants WHERE revoked_at IS NULL') +
+          count('SELECT COUNT(*) AS cnt FROM approval_preapprovals WHERE revoked_at IS NULL'),
+      },
+      {
+        kind: 'vault',
+        label: '私密凭据',
+        count: count('SELECT COUNT(*) AS cnt FROM personal_vault_items'),
+      },
+      { kind: 'skills', label: '自定义工作手则', count: customSkills },
+    ];
+    return c.json({
+      items,
+      vault_unlocked: vault.vault_unlocked,
+      configured_handles: vault.configured_handles,
+      note: '重置会回到初次打开时的状态，且不可撤销。建议先导出一份备份。',
+      backup_endpoint: '/api/backup/export',
+    });
+  });
+
+  app.post('/api/system/reset', async (c) => {
+    const body = await parseJsonRequest(
+      c,
+      z
+        .object({
+          confirm: z.literal('RESET'),
+          keep_models: z.boolean().default(false),
+          keep_vault: z.boolean().default(false),
+        })
+        .strict(),
+    );
+    const nowIso = new Date().toISOString();
+
+    if (!body.keep_vault && deps.gateway.getVaultStatus().vault_unlocked) {
+      const vaultItems = deps.db
+        .prepare('SELECT credential_handle FROM personal_vault_items')
+        .all() as Array<{ credential_handle: string }>;
+      for (const item of vaultItems) {
+        deps.gateway.deleteCredential(item.credential_handle);
+      }
+    }
+    if (!body.keep_models && deps.gateway.getVaultStatus().vault_unlocked) {
+      const keptPersonalHandles = new Set(
+        body.keep_vault
+          ? (
+              deps.db.prepare('SELECT credential_handle FROM personal_vault_items').all() as Array<{
+                credential_handle: string;
+              }>
+            ).map((r) => r.credential_handle)
+          : [],
+      );
+      for (const handle of [...deps.gateway.getVaultStatus().configured_handles]) {
+        if (!keptPersonalHandles.has(handle)) {
+          deps.gateway.deleteCredential(handle);
+        }
+      }
+    }
+
+    withImmediateTx(deps.db, () => {
+      deps.db.exec(`
+      DELETE FROM thread_summaries;
+      DELETE FROM messages_fts;
+      DELETE FROM messages;
+      DELETE FROM active_streams;
+      DELETE FROM interaction_cards;
+      DELETE FROM router_signals;
+      DELETE FROM watch_findings;
+      DELETE FROM memory_dream_runs;
+      DELETE FROM run_plan_steps;
+      DELETE FROM run_checkpoints;
+      DELETE FROM run_context;
+      DELETE FROM run_incidents;
+      DELETE FROM run_steps;
+      DELETE FROM runs;
+      DELETE FROM approvals;
+      DELETE FROM capability_grants;
+      DELETE FROM approval_preapprovals;
+      DELETE FROM connector_policies;
+      DELETE FROM attention_queue;
+      DELETE FROM sparks;
+      DELETE FROM goals;
+      DELETE FROM boards;
+      DELETE FROM library_items;
+      DELETE FROM model_usage;
+      DELETE FROM routines;
+      DELETE FROM claims_fts;
+      DELETE FROM claim_versions;
+      DELETE FROM claims;
+      DELETE FROM personality_proposals;
+      DELETE FROM config_snapshots;
+      DELETE FROM evolution_proposals;
+      DELETE FROM skill_registry;
+      DELETE FROM steward_jobs;
+      DELETE FROM threads;
+    `);
+      resetCompatCutoverState(deps.db, nowIso);
+
+      if (!body.keep_vault) {
+        deps.db.prepare('DELETE FROM personal_vault_items').run();
+      }
+
+      deps.db
+        .prepare(
+          `INSERT INTO threads (id, kind, title, pinned, created_at, updated_at)
+         VALUES ('thread_main', 'main', '主线', 1, ?, ?)`,
+        )
+        .run(nowIso, nowIso);
+
+      deps.db
+        .prepare(
+          `UPDATE user_state
+         SET focus_mode = 'life', memory_paused = 0, interrupts_today = 0, updated_at = ?
+         WHERE id = 1`,
+        )
+        .run(nowIso);
+
+      deps.db
+        .prepare(
+          "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1', 'ui_prefs_v1', 'theme_id', 'alignment_synthesis_v1', 'alignment_version', 'attention_feedback_v1', 'trash_reminder_muted', 'last_rem_dream_date', 'approval_policy_v1')",
+        )
+        .run();
+      deps.db.prepare("DELETE FROM system_meta WHERE key LIKE 'turn_prompt_snapshot_v%'").run();
+      if (!body.keep_models) {
+        const emptyConfig = JSON.stringify({
+          version: 2,
+          providers: [],
+          assignments: { primaryModelRef: null, media: null },
+          mediaGeneration: null,
+        });
+        deps.db
+          .prepare("DELETE FROM system_meta WHERE key IN ('llm_profiles_v1', 'llm_catalog_v1')")
+          .run();
+        deps.db
+          .prepare(
+            `INSERT INTO system_meta (key, value, updated_at) VALUES ('llm_providers_v2', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+          )
+          .run(emptyConfig, nowIso);
+      }
+
+      deps.db.prepare('DELETE FROM identity_docs').run();
+      appendAuditLog(deps.db, {
+        actor: c.get('session')?.deviceId ?? 'user',
+        plane: 'interaction',
+        action: 'system.reset',
+        targetRef: 'workspace',
+        metadata: { keep_models: body.keep_models, keep_vault: body.keep_vault },
+        timestamp: nowIso,
+      });
+    });
+
+    for (const subdir of ['library', 'tasks', 'memory', 'workspace', 'cache', 'logs']) {
+      const target = join(workspaceDataDir, subdir);
+      if (existsSync(target)) {
+        rmSync(target, { recursive: true, force: true });
+      }
+    }
+
+    restoreDefaultCompanionAvatar(deps.db, nowIso);
+
+    if (!body.keep_models) {
+      deps.gateway.reloadModelConfig();
+    }
+
+    deps.projector.syncIdentityDocs({ displayName: 'Ailora' }, nowIso);
+    withImmediateTx(deps.db, () => {
+      appendEventLog(deps.db, {
+        eventType: 'settings.updated',
+        entityType: 'user_state',
+        entityId: '1',
+        payload: { reset_at: nowIso, keep_models: body.keep_models, keep_vault: body.keep_vault },
+        createdAt: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json({
+      ok: true,
+      reset_at: nowIso,
+      keep_models: body.keep_models,
+      keep_vault: body.keep_vault,
+    });
+  });
+}
