@@ -18,7 +18,7 @@ Before Wave 5, the implementation launched Playwright in-process from the worker
 
 ## Decision
 
-### 1. One BrowserBroker, four providers
+### 1. One BrowserSessionManager, four providers
 
 All surfaces implement the same action contract (`navigate`, `snapshot`, `click`, `type`, `scroll`, `screenshot`, `takeover`, `handback`, `close`):
 
@@ -98,9 +98,9 @@ Ailora cannot inject into arbitrary system Safari/Chrome on iOS/Android. “Cont
 
 ## Implementation Notes (Wave 5, 2026-12-14)
 
-- **Shipped**: `orchestrator/browser-broker.ts` implements one action contract (`navigate`/`snapshot`/`click`/`type`/`scroll`/`screenshot`/`takeover`/`handback`/`close`), persisted `browser_sessions` + `browser_session_events`, restart recovery, live cards, SSRF/allowlist checks, CAPTCHA/login pauses, 429 hard stops, purchase pre-approval + fresh `once` approval, and Footprint evidence on close.
-- **Managed provider**: `capabilities/browser-provider.ts` (`PlaywrightCdpBrowserEngine`) connects over loopback/internal CDP to the `ailora-browser` sidecar acquired through `sandbox-broker`; downloads are validated and saved under `tasks/<run-id>/quarantine/`.
-- **Extension + WSL bridge**: `orchestrator/browser-bridge.ts` provides hashed pairing tokens, per-tab grants, WebSocket `/browser-bridge`, and bounded action dispatch; `extensions/ailora-browser/` is an unpacked Chrome/Edge MV3 artifact with a Side Panel (`tabs`/`scripting`/`sidePanel`/`storage`; `debugger` is optional only). Store packaging/review is not done.
-- **Mobile viewer**: shipped as the narrow-viewport (`<= 640px`) PWA `浏览` tab + `BrowserSessionDialog` (status, screenshot, takeover/handback/stop) over the same BrowserBroker session; `mobile-viewer` reuses the managed engine. Native `apps/mobile` remote streaming/WebRTC and on-device WebView remain v1.1.
+- **Shipped**: `orchestrator/browser-session-manager.ts` implements one action contract (`navigate`/`snapshot`/`click`/`type`/`scroll`/`screenshot`/`takeover`/`handback`/`close`), persisted `browser_sessions` + `browser_session_events`, restart recovery, live cards, SSRF/allowlist checks, CAPTCHA/login pauses, 429 hard stops, purchase pre-approval + fresh `once` approval, and Footprint evidence on close.
+- **Managed provider**: `capabilities/browser-engine.ts` (`PlaywrightCdpBrowserEngine`) connects over loopback/internal CDP to the `ailora-browser` sidecar acquired through `sandbox-broker`; downloads are validated and saved under `tasks/<run-id>/quarantine/`.
+- **Extension + WSL bridge**: `orchestrator/browser-extension-bridge.ts` provides hashed pairing tokens, per-tab grants, WebSocket `/browser-bridge`, and bounded action dispatch; `extensions/ailora-browser/` is an unpacked Chrome/Edge MV3 artifact with a Side Panel (`tabs`/`scripting`/`sidePanel`/`storage`; `debugger` is optional only). Store packaging/review is not done.
+- **Mobile viewer**: shipped as the narrow-viewport (`<= 640px`) PWA `浏览` tab + `BrowserSessionDialog` (status, screenshot, takeover/handback/stop) over the same BrowserSessionManager session; `mobile-viewer` reuses the managed engine. Native `apps/mobile` remote streaming/WebRTC and on-device WebView remain v1.1.
 - **Live card & Footprint**: a `browser_session` card collapses to `ended` on close; closing the card only hides the slip locally, while `停止` closes the session and writes a `run_steps` evidence row.
 - **Honest limits**: `local-headed` uses the same configured CDP URL; there is no browser-in-browser native shell yet; extension live UI was verified with unit/bridge tests, not a live browser E2E.

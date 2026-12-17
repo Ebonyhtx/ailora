@@ -27,7 +27,7 @@ A full toolchain audit found that Ailora's layer boundaries and canonical primit
 - `sandbox-broker` verifies token signature/expiry/binding for every job route; missing, tampered, expired or mismatched tokens are rejected. Broker does not trust a caller-supplied "approved" flag.
 - `shell` always authorizes `worker_shell_exec`; on `ERR_APPROVAL_REQUIRED` the worker returns an interrupted result and the orchestrator suspends (`awaiting_approval`). On resume, `ActionAuthorizer` consumes the active run grant or approved receipt.
 - Automatic acceptance checks authorize `worker_acceptance_check` once per batch and run each check with a signed token; missing approval suspends the run through the same approval card path. External CLI jobs use `worker_external_agent`; persistent shell jobs use `worker_shell_job`; package installs use `worker_package_install`; stdio MCP uses `worker_mcp_stdio`.
-- MCP, BrowserBroker and HTTP connector continue to call `ActionAuthorizer` whenever their policy/risk tier requires approval; optional `approval_id` arguments are never treated as permission to skip the check.
+- MCP, BrowserSessionManager and HTTP connector continue to call `ActionAuthorizer` whenever their policy/risk tier requires approval; optional `approval_id` arguments are never treated as permission to skip the check.
 
 ### 2. Strict worker file boundary and explicit read-only resources
 
@@ -58,11 +58,11 @@ A full toolchain audit found that Ailora's layer boundaries and canonical primit
 - Migration `0012` adds `boards.source_run_id` and `boards.deliverable_key` with a unique `(source_run_id, deliverable_key)` index (backfilled from `config_json.source_run_id`), allowing one run to own multiple keyed boards while preserving in-place retry updates per key.
 - `publishBoard` accepts `deliverableKey`; desk bridge, board config and delivery projection use it. `finish` accepts `publish_boards[]` (max 8), verifies every app before publishing, publishes partial successes with per-app status, and reports explicit partial failure instead of merging apps into one HTML.
 - `delegate_worker` accepts an optional `project_apps[]` batch; it fans out one durable interactive-app Run per app (independent workspace, `deliverable_key`, state, verification) through Orchestrator helpers. A single app remains one Run; Turn never generates HTML.
-- The interactive-app builder becomes a Worker skill over the generic workspace/browser tools: it writes `apps/<key>/index.html` through `write`/`edit`/`apply_patch`, discovers files with `glob`/`grep`, verifies via BrowserBroker, runs workspace checks/acceptance criteria, and never publishes a fallback template on model failure (fail closed with no delivery bubble).
+- The interactive-app builder becomes a Worker skill over the generic workspace/browser tools: it writes `apps/<key>/index.html` through `write`/`edit`/`apply_patch`, discovers files with `glob`/`grep`, verifies via BrowserSessionManager, runs workspace checks/acceptance criteria, and never publishes a fallback template on model failure (fail closed with no delivery bubble).
 
 ### 7. Unified browser verification and failure semantics
 
-- Add a `verify_html` action to `BrowserToolBridge` implemented by `BrowserBroker` (using the managed browser sidecar/CDP, never `chromium.launch` in core), returning `{ ok, verifiable, errors, warnings, smoke_tested_in_browser }`. Workers and `finish` call this bridge.
+- Add a `verify_html` action to `BrowserSessionPort` implemented by `BrowserSessionManager` (using the managed browser sidecar/CDP, never `chromium.launch` in core), returning `{ ok, verifiable, errors, warnings, smoke_tested_in_browser }`. Workers and `finish` call this bridge.
 - If no browser provider is available, verification returns `verifiable: false`; callers fail closed for interactive app publishing and record a clear unavailable status rather than silently passing `ok: true`. (Amended by ADR-0037: a CSP-safe parseable self-contained app now passes a deterministic static floor with `smokeTestedInBrowser: false` + warning when the sidecar is unavailable; real browser-reported errors still fail.)
 - Remove `buildFallbackBoardTemplate` from the publish path.
 

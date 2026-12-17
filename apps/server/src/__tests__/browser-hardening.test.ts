@@ -30,7 +30,7 @@ import {
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
 import {
-  BrowserBroker,
+  BrowserSessionManager,
   BrowserExtensionBridge,
   RunStore,
   isPrivateOrLocalUrl,
@@ -214,7 +214,7 @@ function createHarness() {
   } as unknown as SandboxBrokerClient;
   const bridge = new BrowserExtensionBridge(db);
   const clock = { now: T0 };
-  const broker = new BrowserBroker({
+  const broker = new BrowserSessionManager({
     db,
     dataDir: dir,
     approvalGate,
@@ -259,7 +259,7 @@ function createHarness() {
     triage,
     gateway,
     dataDir: dir,
-    browserBroker: broker,
+    browserSessionManager: broker,
     connectorPolicy,
     preapprovalStore,
     onDrain: () => {
@@ -296,7 +296,7 @@ function createHarness() {
   };
 }
 
-describe('Wave 5 — BrowserBroker sessions, takeover, policy and purchase safety', () => {
+describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purchase safety', () => {
   it('opens a managed session with live card, quarantine screenshot, and closes only on explicit stop with Footprint evidence', async () => {
     const h = createHarness();
     try {

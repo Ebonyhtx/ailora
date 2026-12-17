@@ -40,8 +40,8 @@ export {
   type ProjectedChildRun,
   type RunFootprintProjection,
 } from '../watch/index.js';
-export * from './browser-broker.js';
-export * from './browser-bridge.js';
+export * from './browser-session-manager.js';
+export * from './browser-extension-bridge.js';
 export {
   summarizeRouteMetrics,
   listVerificationDecisionsForRunTree,

@@ -7,7 +7,7 @@ import {
   isKnownCheckId,
   validateCheckCriterionParams,
   type AcceptanceEvidence,
-  type BrowserToolBridge,
+  type BrowserSessionPort,
   type CheckStatus,
 } from '@ailora/protocol';
 import { resolveSafeDataPath } from '../config/workspace-fs.js';
@@ -77,7 +77,7 @@ export interface DeterministicCheckOptions {
   readonly targets: readonly AcceptanceCheckTarget[];
   readonly expectedArtifactKind?: string | undefined;
   readonly checkCriteria?: readonly unknown[] | undefined;
-  readonly browserBridge?: Pick<BrowserToolBridge, 'verifyHtml'> | undefined;
+  readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml'> | undefined;
   readonly linkChecker?: LinkChecker | undefined;
 }
 
@@ -873,10 +873,10 @@ export async function runDeterministicAcceptance(
                   },
                 ),
               );
-            } else if (typeof options.browserBridge?.verifyHtml === 'function') {
+            } else if (typeof options.browserPort?.verifyHtml === 'function') {
               let browserResult;
               try {
-                browserResult = await options.browserBridge.verifyHtml({
+                browserResult = await options.browserPort.verifyHtml({
                   runId: options.runId,
                   html: sanitizeBoardHtml(content),
                 });

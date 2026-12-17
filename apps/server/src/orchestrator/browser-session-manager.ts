@@ -15,7 +15,7 @@ import {
   type BrowserSessionOpenInput,
   type BrowserSessionRecord,
   type BrowserSnapshot,
-  type BrowserToolBridge,
+  type BrowserSessionPort,
   wrapUntrustedExternalContent,
 } from '@ailora/protocol';
 import {
@@ -35,7 +35,7 @@ import { PlaywrightCdpBrowserEngine, type ManagedBrowserEngine } from '../capabi
 import type { SandboxBrokerClient } from '../capabilities/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import { projectModelText } from '../llm/index.js';
-import { BrowserExtensionBridge } from './browser-bridge.js';
+import { BrowserExtensionBridge } from './browser-extension-bridge.js';
 
 interface BrowserSessionRow {
   id: string;
@@ -75,7 +75,7 @@ export interface BrowserLiveCardCallbacks {
   }): void;
 }
 
-export interface BrowserBrokerOptions {
+export interface BrowserSessionManagerOptions {
   readonly db: DatabaseSync;
   readonly dataDir: string;
   readonly approvalGate: ApprovalGate;
@@ -246,18 +246,18 @@ export function classifyBrowserActionIntent(input: {
 }
 
 /**
- * One BrowserBroker for every surface (`ADR-0023`): managed Chromium sidecar, desktop MV3
+ * One BrowserSessionManager for every surface (`ADR-0023`): managed Chromium sidecar, desktop MV3
  * extension tabs, mobile remote viewing/takeover, and local/WSL bridge. Sessions own a
  * persisted lease, the takeover state machine, download quarantine, 429 hard stops, and
  * purchase pre-approval/fresh-confirmation checks.
  */
-export class BrowserBroker implements BrowserToolBridge {
+export class BrowserSessionManager implements BrowserSessionPort {
   private readonly engine: ManagedBrowserEngine;
   readonly bridge: BrowserExtensionBridge;
   private readonly preapprovalStore: PreapprovalStore;
   private readonly sessionGrantStore: BrowserSessionGrantStore;
 
-  constructor(private readonly options: BrowserBrokerOptions) {
+  constructor(private readonly options: BrowserSessionManagerOptions) {
     this.engine = options.managedEngine ?? new PlaywrightCdpBrowserEngine();
     this.bridge = options.bridge ?? new BrowserExtensionBridge(options.db);
     this.preapprovalStore = options.preapprovalStore ?? new PreapprovalStore(options.db);
@@ -798,11 +798,11 @@ export class BrowserBroker implements BrowserToolBridge {
             use_case: 'browser_purchase',
             run_id: runId,
             risk_tier: 'high',
-            actor: 'orchestrator:browser-broker',
+            actor: 'orchestrator:browser-session-manager',
             nowMs,
           });
           spendStore.markConsumed(spendResolution.checkpoint.id, {
-            actor: 'orchestrator:browser-broker',
+            actor: 'orchestrator:browser-session-manager',
             approvalId: spendResolution.approvalId,
             nowMs,
           });
@@ -875,7 +875,7 @@ export class BrowserBroker implements BrowserToolBridge {
           use_case: 'browser_purchase',
           run_id: runId,
           risk_tier: 'high',
-          actor: 'orchestrator:browser-broker',
+          actor: 'orchestrator:browser-session-manager',
           nowMs,
         });
       };
@@ -883,7 +883,7 @@ export class BrowserBroker implements BrowserToolBridge {
         withImmediateTx(this.options.db, () => {
           consumeApproval();
           spendStore.markConsumed(spendCheckpointId, {
-            actor: 'orchestrator:browser-broker',
+            actor: 'orchestrator:browser-session-manager',
             approvalId,
             nowMs,
           });
@@ -925,7 +925,7 @@ export class BrowserBroker implements BrowserToolBridge {
           intent === 'send'
             ? `在 ${destination} 发送或发布内容，需要你本次确认`
             : `在 ${destination} 执行删除操作，需要你本次确认`,
-        actor: 'orchestrator:browser-broker',
+        actor: 'orchestrator:browser-session-manager',
         nowMs,
       });
       return;
@@ -938,7 +938,7 @@ export class BrowserBroker implements BrowserToolBridge {
       runId,
       site: destination,
       actionClass: action,
-      actor: 'orchestrator:browser-broker',
+      actor: 'orchestrator:browser-session-manager',
       nowMs,
     });
     if (sessionGrant) return;
@@ -957,7 +957,7 @@ export class BrowserBroker implements BrowserToolBridge {
           type: '输入',
         }[action]
       }`,
-      actor: 'orchestrator:browser-broker',
+      actor: 'orchestrator:browser-session-manager',
       nowMs,
     });
   }

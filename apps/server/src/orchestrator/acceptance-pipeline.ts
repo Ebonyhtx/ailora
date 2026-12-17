@@ -20,7 +20,7 @@ import {
   type AcceptanceAction,
   type AcceptanceEvidence,
   type AcceptanceSafeSummaryKey,
-  type BrowserToolBridge,
+  type BrowserSessionPort,
   type FailureClass,
   type ProgressState,
   type RouteDecision,
@@ -127,7 +127,7 @@ export interface RunAcceptancePipelineInput {
       }) => void)
     | undefined;
   readonly watchObserver: Pick<WatchObserver, 'inspectAcceptance'>;
-  readonly browserBridge?: Pick<BrowserToolBridge, 'verifyHtml'> | undefined;
+  readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml'> | undefined;
   readonly workerRegistry?: import('../worker/index.js').WorkerRegistry | undefined;
   readonly approvalGate?: import('../approval/index.js').ApprovalGate | undefined;
   readonly onPresentation?: AcceptancePresentationCallback | undefined;
@@ -2993,7 +2993,7 @@ async function runWorkerAcceptancePipeline(
           : {}),
         ...(expectedKind ? { expectedArtifactKind: expectedKind } : {}),
         dataDir,
-        ...(input.browserBridge ? { browserBridge: input.browserBridge } : {}),
+        ...(input.browserPort ? { browserPort: input.browserPort } : {}),
       });
       return normalizeInspectionResult(raw);
     };

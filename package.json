@@ -33,12 +33,14 @@
     "audit:ui": "node scripts/audit-ui.mjs",
     "stage:website": "node scripts/stage-website.mjs",
     "deploy:website": "node scripts/stage-website.mjs && npx -y cf@1.1.0 deploy _site",
-    "verify": "node scripts/check-public-repo.mjs && node scripts/check-adr-index.mjs && node scripts/generate-theme-css.mjs --check && node scripts/check-boundaries.mjs --self-test && node scripts/check-boundaries.mjs && node scripts/check-foundation.mjs && node scripts/check-compat-release.mjs",
+    "verify": "node scripts/check-public-repo.mjs && node scripts/check-adr-index.mjs && node scripts/generate-theme-css.mjs --check && node scripts/check-boundaries.mjs --self-test && node scripts/check-boundaries.mjs && node scripts/check-foundation.mjs && node scripts/check-compat-release.mjs && pnpm check:schemas",
     "e2e:live": "node scripts/e2e-live.mjs --mode=live",
     "e2e:smoke": "node scripts/e2e-live.mjs --mode=smoke",
     "e2e:agent": "node scripts/e2e-agent.mjs",
     "eval": "pnpm build && node evals/run-evals.mjs",
-    "e2e:phase2": "node scripts/e2e-phase2-invariants.mjs"
+    "e2e:phase2": "node scripts/e2e-phase2-invariants.mjs",
+    "generate:schemas": "pnpm --filter @ailora/protocol build && node scripts/generate-schemas.mjs",
+    "check:schemas": "pnpm --filter @ailora/protocol build && node scripts/generate-schemas.mjs --check"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
@@ -52,6 +54,7 @@
     "turbo": "^2.0.0",
     "typescript": "^5.8.0",
     "typescript-eslint": "^8.0.0",
-    "vitest": "^3.0.0"
+    "vitest": "^3.0.0",
+    "zod-to-json-schema": "^3.25.2"
   }
 }

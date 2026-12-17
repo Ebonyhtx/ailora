@@ -3598,7 +3598,7 @@ export function createBuiltinWorkerTools(
 
     browser: tool({
       description:
-        'Browse public web pages through the managed BrowserBroker (navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close), open the live session card, or verify a local HTML deliverable.',
+        'Browse public web pages through the managed BrowserSessionManager (navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close), open the live session card, or verify a local HTML deliverable.',
       inputSchema: z.object({
         action: z.enum([
           'inspect_url',
@@ -3655,7 +3655,7 @@ export function createBuiltinWorkerTools(
           const html = readFileSync(resolved.absPath, 'utf8');
           const verified = await verifyInteractiveAppHtml(html, {
             runBrowserSmoke: true,
-            browserBridge: ctx.browserBroker,
+            browserPort: ctx.browserSessionManager,
             runId: spec.runId,
           });
           const browserUnavailable = verified.ok && !verified.smokeTestedInBrowser;
@@ -3685,7 +3685,7 @@ export function createBuiltinWorkerTools(
               : 'Fix the reported errors, then re-run smoke_test_html.',
           };
         }
-        if (!ctx.browserBroker) {
+        if (!ctx.browserSessionManager) {
           return { ok: false, error: 'Browser runtime is not attached in this worker.' };
         }
         if (url) {
@@ -3729,13 +3729,13 @@ export function createBuiltinWorkerTools(
         try {
           let targetSessionId = session_id;
           if (!targetSessionId) {
-            const opened = await ctx.browserBroker.openSession({
+            const opened = await ctx.browserSessionManager.openSession({
               runId: spec.runId,
               threadId: spec.threadId,
               ...(url ? { url } : {}),
             });
             targetSessionId = opened.id;
-            const snap = await ctx.browserBroker.performAction({
+            const snap = await ctx.browserSessionManager.performAction({
               session_id: targetSessionId,
               action: 'snapshot',
             });
@@ -3773,7 +3773,7 @@ export function createBuiltinWorkerTools(
               ...(snap.error ? { error: snap.error } : {}),
             };
           }
-          const res = await ctx.browserBroker.performAction({
+          const res = await ctx.browserSessionManager.performAction({
             session_id: targetSessionId,
             action: brokerAction,
             ...(url ? { url } : {}),
@@ -4383,7 +4383,7 @@ export function createBuiltinWorkerTools(
               const rawHtml = readFileSync(htmlRes.absPath, 'utf8');
               const verification = await verifyInteractiveAppHtml(rawHtml, {
                 runBrowserSmoke: true,
-                browserBridge: ctx.browserBroker,
+                browserPort: ctx.browserSessionManager,
                 runId: spec.runId,
               });
               if (!verification.ok || !verification.verifiable) {

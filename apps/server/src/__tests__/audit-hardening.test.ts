@@ -10,7 +10,7 @@ import {
   getToolDefinition,
   toolsForProfileNames,
   type BrokerExecRequest,
-  type BrowserToolBridge,
+  type BrowserSessionPort,
 } from '@ailora/protocol';
 import { ApprovalGate, PreapprovalStore } from '../approval/index.js';
 import { SandboxBrokerClient } from '../capabilities/index.js';
@@ -35,7 +35,7 @@ type Exec = (input: unknown) => Promise<Record<string, unknown>>;
 const exec = (toolEntry: unknown, input: unknown): Promise<Record<string, unknown>> =>
   (toolEntry as { execute: Exec }).execute(input);
 
-function createFakeBrowserBridge(): BrowserToolBridge {
+function createFakeBrowserBridge(): BrowserSessionPort {
   return {
     openSession: async () => {
       throw new Error('not used');
@@ -677,7 +677,7 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
     const workspace = join(h.dir, `tasks/${runId}`);
     mkdirSync(workspace, { recursive: true });
     const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
-    const ctxExtra = { deskBridge: bridge, browserBroker: createFakeBrowserBridge() };
+    const ctxExtra = { deskBridge: bridge, browserSessionManager: createFakeBrowserBridge() };
     const html = (name: string) =>
       `<!doctype html><html><body><h1>${name}</h1><button type="button" id="b">Go</button><script>document.getElementById("b").addEventListener("click", function () { console.log("ok"); });</script></body></html>`;
     try {

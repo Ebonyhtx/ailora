@@ -77,7 +77,7 @@ These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), 
 | **审批门（Approval Gate）** | 唯一能授予 `{connector, destination, use_case, scope, expires_at, granted_by}` 的组件；fail-closed。 |
 | **Vault** | 密钥保险库；模型与沙箱只看到 `cred://<alias>` 代理句柄。 |
 | **ModelGateway** | 唯一模型调用入口，也是 `model_usage` 的唯一写者。 |
-| **BrowserBroker** | 统一浏览器动作层：受管 CDP 会话、扩展标签页、窄屏查看与本地桥接共用 `navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close` 契约；会话状态持久化在 `browser_sessions`。 |
+| **BrowserSessionManager** | 统一浏览器动作层：受管 CDP 会话、扩展标签页、窄屏查看与本地桥接共用 `navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close` 契约；会话状态持久化在 `browser_sessions`。 |
 | **连接器策略** | 每个 connector 的 `allow / ask / deny` 档位（默认 `ask`）；`deny` 直接阻断，`allow` 仍保留支付/外发等高风险审批。 |
 | **自动读网页** | `权限与凭据` 中的开关（`approval_policy_v1.web_fetch`，默认 `auto`）：开启时可直接读取公开网页；关闭（`ask`）时 Turn 的 `read_webpage` 与 worker 的 `web_fetch` / `web_search` 在发起网络请求或写入步骤前就停住并说明需要先开启。外部发信、永久删除与付款始终不可豁免。 |
 | **沙箱接入** | 部署层配置（如 `AILORA_SANDBOX_BROKER_URL`）：接上 `sandbox-broker` 后可隔离执行 `shell`；未接通时 `shell` 直接报告不可用且不写失败步骤，没有主机 shell 回退，也没有逐命令白名单。`runtime.sandbox_ready` 仅作诊断字段，不再作为设置中的不可编辑项显示。 |

@@ -10,7 +10,7 @@ import {
   canonicalSpendFingerprint,
   formatApprovalDestinationLabel,
   WORKER_HEARTBEAT_INTERVAL_MS,
-  type BrowserToolBridge,
+  type BrowserSessionPort,
   type ProgressState,
   type WorkerAdapterKind,
 } from '@ailora/protocol';
@@ -216,7 +216,7 @@ export interface RunWorkerOptions {
   readonly sandboxClient?: SandboxBrokerClient | null | undefined;
   readonly sandboxImage?: string | undefined;
   readonly mcpManager?: WorkerMcpBridge | undefined;
-  readonly browserBroker?: BrowserToolBridge | undefined;
+  readonly browserSessionManager?: BrowserSessionPort | undefined;
   readonly deskBridge?: WorkerDeskBridge | undefined;
   readonly workerRegistry?: WorkerRegistry | undefined;
   readonly watchObserver?: Pick<WatchObserver, 'inspectAcceptance'> | undefined;
@@ -1269,7 +1269,7 @@ export class RunWorker {
       sandboxClient: this.options?.sandboxClient ?? undefined,
       sandboxImage: this.options?.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
       mcpManager: this.options?.mcpManager,
-      browserBroker: this.options?.browserBroker,
+      browserSessionManager: this.options?.browserSessionManager,
       deskBridge: this.deskBridge,
       preapprovalStore: this.options?.preapprovalStore,
       ...(typeof taskMeta['routine_id'] === 'string' ? { routineId: taskMeta['routine_id'] } : {}),
@@ -1795,7 +1795,9 @@ export class RunWorker {
           });
         },
         watchObserver: this.watchObserver,
-        ...(this.options?.browserBroker ? { browserBridge: this.options.browserBroker } : {}),
+        ...(this.options?.browserSessionManager
+          ? { browserPort: this.options.browserSessionManager }
+          : {}),
         workerRegistry: this.workerRegistry,
         ...(this.options?.approvalGate ? { approvalGate: this.options.approvalGate } : {}),
         ...(this.options?.onPresentation ? { onPresentation: this.options.onPresentation } : {}),

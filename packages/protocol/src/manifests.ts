@@ -21,7 +21,12 @@ export const CharacterConfigSchema = z
       .object({
         kind: z.enum(['preset', 'custom_file']),
         preset_id: z.enum(['companion', 'orb', 'cat', 'bot', 'fox', 'moon']).optional(),
-        video_companion_enabled: z.boolean().default(false),
+        video_companion_enabled: z
+          .boolean()
+          .default(false)
+          .describe(
+            'Opt-in subtle muted loop video playback in Desk Portrait and Folio (falls back to crisp static poster when disabled, hidden, or prefers-reduced-motion).',
+          ),
         file_path: z
           .string()
           .regex(/^library\/[a-zA-Z0-9._/-]+$/)
@@ -85,19 +90,37 @@ export const McpServerEntrySchema = z
     protocol_version: z
       .string()
       .regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)
+      .describe('Pinned MCP specification date version (e.g. 2025-11-25 or 2026-07-28).')
       .optional(),
-    stateless: z.boolean().default(true),
+    stateless: z
+      .boolean()
+      .default(true)
+      .describe(
+        'Enforce stateless per-request Streamable HTTP transport without session affinity.',
+      ),
     auth_mode: z.enum(['none', 'surrogate_header', 'oauth2_pkce']).default('surrogate_header'),
     oauth: z
       .object({
-        resource_indicator: z.string().url(),
-        protected_resource_metadata_url: z.string().url().optional(),
+        resource_indicator: z
+          .string()
+          .url()
+          .describe('RFC 8707 Resource Indicator binding tokens exclusively to this MCP endpoint.'),
+        protected_resource_metadata_url: z
+          .string()
+          .url()
+          .describe('RFC 9728 Protected Resource Metadata endpoint URL.')
+          .optional(),
         scopes: z.array(z.string().min(1)),
-        pkce_s256: z.literal(true),
+        pkce_s256: z.literal(true).describe('OAuth 2.1 mandatory S256 PKCE code challenge.'),
       })
       .strict()
       .optional(),
-    elicitation_policy: z.enum(['deny', 'approval_gated']).default('approval_gated'),
+    elicitation_policy: z
+      .enum(['deny', 'approval_gated'])
+      .default('approval_gated')
+      .describe(
+        'Server-initiated interactive elicitation is either denied or gated via Ailora approval/.',
+      ),
     command_or_url: z.string().min(1),
     args: z.array(z.string()).optional(),
     manifest_sha256: z.string().regex(/^[a-f0-9]{64}$/),
@@ -110,8 +133,16 @@ export const McpServerEntrySchema = z
           .object({
             risk_tier: RiskTierSchema,
             disabled: z.boolean().default(false),
-            read_only_hint: z.boolean().optional(),
-            destructive_hint: z.boolean().optional(),
+            read_only_hint: z
+              .boolean()
+              .optional()
+              .describe(
+                'Advisory MCP annotation only; NEVER lowers Ailora approval/ policy risk_tier.',
+              ),
+            destructive_hint: z
+              .boolean()
+              .optional()
+              .describe('Advisory MCP annotation only; NEVER bypasses Ailora approval/ gates.'),
           })
           .strict(),
       )
@@ -146,14 +177,19 @@ export const SkillManifestSchema = z
     version: z.string().min(1).max(40),
     license: z.string().max(64).optional(),
     author: z.string().max(120).optional(),
-    sha256: z.string().regex(/^[a-f0-9]{64}$/),
-    allowed_tools: z.array(
-      z
-        .string()
-        .min(2)
-        .max(96)
-        .regex(/^(?!\*$)[a-zA-Z0-9._:/()-]+$/),
-    ),
+    sha256: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .describe('Pinned SHA-256 digest of SKILL.md plus bundled scripts/references.'),
+    allowed_tools: z
+      .array(
+        z
+          .string()
+          .min(2)
+          .max(96)
+          .regex(/^(?!\*$)[a-zA-Z0-9._:/()-]+$/),
+      )
+      .describe("Explicit least-privilege tool scopes; bare '*' wildcards are forbidden."),
     egress_domains: z
       .array(
         z

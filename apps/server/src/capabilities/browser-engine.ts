@@ -62,7 +62,7 @@ export interface BrowserNavigateResult {
 }
 
 /**
- * Low-level managed browser engine contract used by the orchestrator BrowserBroker.
+ * Low-level managed browser engine contract used by the orchestrator BrowserSessionManager.
  * Production uses `PlaywrightCdpBrowserEngine` connected to the isolated `ailora-browser`
  * sidecar; tests can inject a deterministic fake implementing this interface.
  */

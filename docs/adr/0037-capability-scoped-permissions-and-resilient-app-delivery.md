@@ -88,7 +88,7 @@ absorbed by the product/agent:
 ### 3. App verification has a deterministic offline floor, but real browser errors still fail
 
 - `verifyInteractiveAppHtml` keeps static validation (size cap, CSP/eval ban, JS parse,
-  interactive controls hint) as the deterministic floor. When no BrowserBroker/CDP sidecar is
+  interactive controls hint) as the deterministic floor. When no BrowserSessionManager/CDP sidecar is
   available (no bridge, unavailable engine, or transport exception), it falls back to static
   verification with `verifiable: true`, `smokeTestedInBrowser: false`, and an explicit warning
   recording why browser smoke was skipped. Apps become deliverable in minimal/WSL deployments

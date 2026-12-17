@@ -210,7 +210,7 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
     const browserOk = await runDeterministicAcceptance({
       runId: 'run_web_browser_ok',
       targets: [{ title: 'app.html', kind: 'static_html', content: goodHtml }],
-      browserBridge: {
+      browserPort: {
         verifyHtml: async () => ({
           verifiable: true,
           ok: true,
@@ -227,7 +227,7 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
     const browserError = await runDeterministicAcceptance({
       runId: 'run_web_browser_error',
       targets: [{ title: 'app.html', kind: 'static_html', content: goodHtml }],
-      browserBridge: {
+      browserPort: {
         verifyHtml: async () => ({
           verifiable: true,
           ok: false,
@@ -247,7 +247,7 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
     const browserThrow = await runDeterministicAcceptance({
       runId: 'run_web_browser_throw',
       targets: [{ title: 'app.html', kind: 'static_html', content: goodHtml }],
-      browserBridge: {
+      browserPort: {
         verifyHtml: async () => {
           throw new Error('cdp disconnected');
         },

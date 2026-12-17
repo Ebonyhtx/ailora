@@ -940,7 +940,7 @@ export class BrowserSessionGrantStore {
     if (!grant) return null;
     const nowIso = new Date(input.nowMs ?? Date.now()).toISOString();
     appendAuditLog(this.db, {
-      actor: input.actor ?? 'system:browser-broker',
+      actor: input.actor ?? 'system:browser-session-manager',
       plane: 'approval',
       action: 'browser.session_grant.used',
       targetRef: grant.id,

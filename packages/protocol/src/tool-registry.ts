@@ -971,7 +971,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   browser: workerTool({
     name: 'browser',
     description:
-      'Browse public web pages through the managed BrowserBroker (navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close), open the live session card, or verify a local HTML deliverable.',
+      'Browse public web pages through the managed BrowserSessionManager (navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close), open the live session card, or verify a local HTML deliverable.',
     inputSchema: z.object({
       action: z.enum([
         'inspect_url',

@@ -10,7 +10,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockLanguageModelV4 } from 'ai/test';
-import { getToolDefinition, toolsForProfileNames, type BrowserToolBridge } from '@ailora/protocol';
+import { getToolDefinition, toolsForProfileNames, type BrowserSessionPort } from '@ailora/protocol';
 import { describe, expect, it } from 'vitest';
 import { ApprovalGate } from '../approval/index.js';
 import type { HostHttpConnector } from '../capabilities/index.js';
@@ -73,7 +73,7 @@ function toolResponse(
 
 function createFakeBrowserBridge(
   options: { readonly verifiable?: boolean } = {},
-): BrowserToolBridge {
+): BrowserSessionPort {
   return {
     openSession: async () => {
       throw new Error('not used in worker tests');
@@ -285,7 +285,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           approvalGate: h.approvalGate,
           abortSignal: new AbortController().signal,
           drainSteers: () => [],
-          browserBroker: createFakeBrowserBridge(),
+          browserSessionManager: createFakeBrowserBridge(),
         },
       );
 
@@ -546,7 +546,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
             steerQueue = [];
             return drained;
           },
-          browserBroker: createFakeBrowserBridge(),
+          browserSessionManager: createFakeBrowserBridge(),
           onSkillOutcome: (slug, ok) => skillOutcomes.push({ slug, ok }),
           deskBridge: {
             applyAvatarPack: () => ({ packId: 'default', displayName: 'Ailora' }),
@@ -624,6 +624,21 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         'acp',
         'http_agent',
       ]);
+      // Default availability is honest: CLI executors need a sandbox broker and HTTP needs an endpoint.
+      expect(registry.listAdapters().map((a) => a.available)).toEqual([
+        true,
+        false,
+        false,
+        false,
+        false,
+      ]);
+      const wiredAdapters = createDefaultExternalAdapters({
+        sandboxBrokerAvailable: true,
+        httpAgentEndpointUrl: 'https://agent.example.com/hook',
+      });
+      expect(wiredAdapters.map((a) => a.isAvailable())).toEqual([true, true, true, true]);
+      expect(new WorkerRegistry().get('codex')).toBeNull();
+      expect(() => registry.register(wiredAdapters[0]!)).toThrow(/already registered/);
 
       let capturedBody = '';
       let httpCalls = 0;
@@ -1120,7 +1135,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         approvalGate: h.approvalGate,
         abortSignal: new AbortController().signal,
         drainSteers: () => [],
-        browserBroker: createFakeBrowserBridge(),
+        browserSessionManager: createFakeBrowserBridge(),
         deskBridge: bridge,
       };
       const first = await adapter.execute(spec, ctx);
@@ -1222,7 +1237,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           approvalGate: h.approvalGate,
           abortSignal: new AbortController().signal,
           drainSteers: () => [],
-          browserBroker: createFakeBrowserBridge(),
+          browserSessionManager: createFakeBrowserBridge(),
           deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
         },
       );
@@ -1378,7 +1393,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           approvalGate: h.approvalGate,
           abortSignal: new AbortController().signal,
           drainSteers: () => [],
-          browserBroker: createFakeBrowserBridge(),
+          browserSessionManager: createFakeBrowserBridge(),
           deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
         },
       );
@@ -1455,7 +1470,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           approvalGate: h.approvalGate,
           abortSignal: new AbortController().signal,
           drainSteers: () => [],
-          browserBroker: createFakeBrowserBridge(),
+          browserSessionManager: createFakeBrowserBridge(),
           deskBridge: bridge,
         },
       );
@@ -1577,7 +1592,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           approvalGate: h.approvalGate,
           abortSignal: new AbortController().signal,
           drainSteers: () => [],
-          browserBroker: createFakeBrowserBridge(),
+          browserSessionManager: createFakeBrowserBridge(),
           deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
           onStepProgress: (s) => observedStatuses.push(s.name),
         },

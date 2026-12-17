@@ -44,6 +44,9 @@ importers:
       vitest:
         specifier: ^3.0.0
         version: 3.2.7(@types/node@24.19.5)(jiti@2.7.0)(jsdom@26.1.0)(lightningcss@1.33.0)
+      zod-to-json-schema:
+        specifier: ^3.25.2
+        version: 3.25.2(zod@3.25.76)
 
   apps/server:
     dependencies:

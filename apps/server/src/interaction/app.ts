@@ -99,7 +99,7 @@ import {
   summarizeRouteMetrics,
   setGoalLifecycleStatus,
   updateRunBrief,
-  type BrowserBroker,
+  type BrowserSessionManager,
   type RunStore,
 } from '../orchestrator/index.js';
 import {
@@ -873,7 +873,7 @@ export interface CreateInteractionAppDeps {
   readonly dataDir?: string | undefined;
   readonly staticDir?: string | undefined;
   readonly scheduler?: RoutineScheduler | undefined;
-  readonly browserBroker?: BrowserBroker | undefined;
+  readonly browserSessionManager?: BrowserSessionManager | undefined;
   readonly connectorPolicy?: ConnectorPolicyStore | undefined;
   readonly preapprovalStore?: PreapprovalStore | undefined;
   readonly sandboxReady?: boolean | undefined;
@@ -3016,15 +3016,18 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   // Wave 5 — Browser matrix, connector policies, pre-approvals, capabilities & receipts
   // ---------------------------------------------------------------------------
   app.get('/api/browser/sessions', (c) => {
-    if (!deps.browserBroker) return c.json({ items: [] });
+    if (!deps.browserSessionManager) return c.json({ items: [] });
     const activeRaw = c.req.query('active');
     const activeOnly = activeRaw === '1' || activeRaw === 'true';
-    return c.json({ items: deps.browserBroker.listSessions(activeOnly) });
+    return c.json({ items: deps.browserSessionManager.listSessions(activeOnly) });
   });
 
   app.post('/api/browser/sessions', async (c) => {
-    if (!deps.browserBroker) {
-      throw new AiloraError('ERR_BROWSER_BRIDGE_UNAVAILABLE', 'BrowserBroker is not attached');
+    if (!deps.browserSessionManager) {
+      throw new AiloraError(
+        'ERR_BROWSER_BRIDGE_UNAVAILABLE',
+        'BrowserSessionManager is not attached',
+      );
     }
     const body = await parseJsonRequest(
       c,
@@ -3044,7 +3047,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       .prepare('SELECT id, thread_id FROM runs WHERE id = ?')
       .get(body.run_id) as { id: string; thread_id: string } | undefined;
     if (!runRow) throw new AiloraError('ERR_NOT_FOUND', `Run "${body.run_id}" not found`);
-    const session = await deps.browserBroker.openSession({
+    const session = await deps.browserSessionManager.openSession({
       runId: runRow.id,
       threadId: body.thread_id ?? runRow.thread_id,
       provider: body.provider,
@@ -3058,20 +3061,22 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   app.get('/api/browser/sessions/:id', (c) => {
-    if (!deps.browserBroker) throw new AiloraError('ERR_NOT_FOUND', 'Browser session not found');
-    const session = deps.browserBroker.getSession(c.req.param('id'));
+    if (!deps.browserSessionManager)
+      throw new AiloraError('ERR_NOT_FOUND', 'Browser session not found');
+    const session = deps.browserSessionManager.getSession(c.req.param('id'));
     if (!session) throw new AiloraError('ERR_NOT_FOUND', 'Browser session not found');
     return c.json({
       session,
-      events: deps.browserBroker.listEvents(session.id),
+      events: deps.browserSessionManager.listEvents(session.id),
     });
   });
 
   app.get('/api/browser/sessions/:id/events', (c) => {
-    if (!deps.browserBroker) throw new AiloraError('ERR_NOT_FOUND', 'Browser session not found');
+    if (!deps.browserSessionManager)
+      throw new AiloraError('ERR_NOT_FOUND', 'Browser session not found');
     const limitRaw = Number.parseInt(c.req.query('limit') ?? '100', 10);
     return c.json({
-      items: deps.browserBroker.listEvents(
+      items: deps.browserSessionManager.listEvents(
         c.req.param('id'),
         Number.isFinite(limitRaw) ? limitRaw : 100,
       ),
@@ -3079,25 +3084,31 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   app.post('/api/browser/sessions/:id/actions', async (c) => {
-    if (!deps.browserBroker) {
-      throw new AiloraError('ERR_BROWSER_BRIDGE_UNAVAILABLE', 'BrowserBroker is not attached');
+    if (!deps.browserSessionManager) {
+      throw new AiloraError(
+        'ERR_BROWSER_BRIDGE_UNAVAILABLE',
+        'BrowserSessionManager is not attached',
+      );
     }
     const rawBody = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const parsed = BrowserActionRequestSchema.parse({
       ...rawBody,
       session_id: c.req.param('id'),
     });
-    const result = await deps.browserBroker.performAction({ ...parsed, actor: 'user' });
+    const result = await deps.browserSessionManager.performAction({ ...parsed, actor: 'user' });
     deps.wsHub.flushPendingEvents();
     return c.json(result, result.hard_stop ? 429 : 200);
   });
 
   for (const controlAction of ['takeover', 'handback'] as const) {
     app.post(`/api/browser/sessions/:id/${controlAction}`, async (c) => {
-      if (!deps.browserBroker) {
-        throw new AiloraError('ERR_BROWSER_BRIDGE_UNAVAILABLE', 'BrowserBroker is not attached');
+      if (!deps.browserSessionManager) {
+        throw new AiloraError(
+          'ERR_BROWSER_BRIDGE_UNAVAILABLE',
+          'BrowserSessionManager is not attached',
+        );
       }
-      const result = await deps.browserBroker.performAction({
+      const result = await deps.browserSessionManager.performAction({
         session_id: c.req.param('id'),
         action: controlAction,
         actor: 'user',
@@ -3108,10 +3119,13 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   }
 
   app.post('/api/browser/sessions/:id/stop', async (c) => {
-    if (!deps.browserBroker) {
-      throw new AiloraError('ERR_BROWSER_BRIDGE_UNAVAILABLE', 'BrowserBroker is not attached');
+    if (!deps.browserSessionManager) {
+      throw new AiloraError(
+        'ERR_BROWSER_BRIDGE_UNAVAILABLE',
+        'BrowserSessionManager is not attached',
+      );
     }
-    const session = await deps.browserBroker.closeSession(
+    const session = await deps.browserSessionManager.closeSession(
       c.req.param('id'),
       'user_stopped',
       'user',
@@ -3121,8 +3135,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   app.get('/api/browser/sessions/:id/screenshot', (c) => {
-    if (!deps.browserBroker) throw new AiloraError('ERR_NOT_FOUND', 'Screenshot not found');
-    const session = deps.browserBroker.getSession(c.req.param('id'));
+    if (!deps.browserSessionManager) throw new AiloraError('ERR_NOT_FOUND', 'Screenshot not found');
+    const session = deps.browserSessionManager.getSession(c.req.param('id'));
     if (!session?.last_screenshot_path) {
       throw new AiloraError('ERR_NOT_FOUND', 'Screenshot not found');
     }
@@ -3137,26 +3151,26 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   app.post('/api/browser/bridge/pair', async (c) => {
-    if (!deps.browserBroker) {
+    if (!deps.browserSessionManager) {
       throw new AiloraError('ERR_BROWSER_BRIDGE_UNAVAILABLE', 'BrowserBridge is not attached');
     }
     const rawBody = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const label = typeof rawBody['label'] === 'string' ? rawBody['label'] : 'Browser Extension';
     const session = c.get('session');
-    const pairing = deps.browserBroker.bridge.createPairingToken(label, session.deviceId);
+    const pairing = deps.browserSessionManager.bridge.createPairingToken(label, session.deviceId);
     return c.json(pairing, 201);
   });
 
   app.get('/api/browser/bridge/status', (c) => {
-    if (!deps.browserBroker) return c.json({ grants: [] });
-    return c.json({ grants: deps.browserBroker.bridge.listActiveGrants() });
+    if (!deps.browserSessionManager) return c.json({ grants: [] });
+    return c.json({ grants: deps.browserSessionManager.bridge.listActiveGrants() });
   });
 
   app.post('/api/browser/bridge/tokens/:id/revoke', (c) => {
-    if (!deps.browserBroker) {
+    if (!deps.browserSessionManager) {
       throw new AiloraError('ERR_BROWSER_BRIDGE_UNAVAILABLE', 'BrowserBridge is not attached');
     }
-    deps.browserBroker.bridge.revokeToken(c.req.param('id'), c.get('session').deviceId);
+    deps.browserSessionManager.bridge.revokeToken(c.req.param('id'), c.get('session').deviceId);
     return c.json({ ok: true });
   });
 
@@ -7856,13 +7870,13 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     upgradeWebSocket(() => {
       let tokenId: string | null = null;
       const detach = () => {
-        if (tokenId && deps.browserBroker) {
-          deps.browserBroker.bridge.detachConnection(tokenId);
+        if (tokenId && deps.browserSessionManager) {
+          deps.browserSessionManager.bridge.detachConnection(tokenId);
         }
       };
       return {
         onMessage(evt, ws) {
-          if (!deps.browserBroker) {
+          if (!deps.browserSessionManager) {
             ws.send(
               JSON.stringify({
                 type: 'error',
@@ -7890,7 +7904,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
               );
               return;
             }
-            const verified = deps.browserBroker.bridge.verifyToken(hello.data.token);
+            const verified = deps.browserSessionManager.bridge.verifyToken(hello.data.token);
             if (!verified) {
               ws.send(
                 JSON.stringify({
@@ -7903,12 +7917,12 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
               return;
             }
             tokenId = verified;
-            deps.browserBroker.bridge.attachConnection(tokenId, (frame) => {
+            deps.browserSessionManager.bridge.attachConnection(tokenId, (frame) => {
               ws.send(JSON.stringify(frame));
             });
             return;
           }
-          deps.browserBroker.bridge.handleClientFrame(tokenId, raw);
+          deps.browserSessionManager.bridge.handleClientFrame(tokenId, raw);
         },
         onClose: detach,
         onError: detach,

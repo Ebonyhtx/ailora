@@ -1,5 +1,5 @@
 import { Script } from 'node:vm';
-import { MAX_BOARD_HTML_BYTES, type BrowserToolBridge } from '@ailora/protocol';
+import { MAX_BOARD_HTML_BYTES, type BrowserSessionPort } from '@ailora/protocol';
 import type { ModelGateway } from '../../llm/index.js';
 import { projectModelText } from '../../llm/projection.js';
 
@@ -102,14 +102,14 @@ export interface InteractiveAppVerification {
 
 /**
  * Validates interactive HTML micro-app syntax and CSP compliance statically, then (when
- * requested) runs a DOM smoke check through the orchestrator-owned `BrowserToolBridge`
+ * requested) runs a DOM smoke check through the orchestrator-owned `BrowserSessionPort`
  * (managed browser sidecar over CDP). Core never launches Chromium itself.
  */
 export async function verifyInteractiveAppHtml(
   html: string,
   options: {
     readonly runBrowserSmoke?: boolean | undefined;
-    readonly browserBridge?: BrowserToolBridge | undefined;
+    readonly browserPort?: BrowserSessionPort | undefined;
     readonly runId?: string | undefined;
   } = {},
 ): Promise<InteractiveAppVerification> {
@@ -176,16 +176,16 @@ export async function verifyInteractiveAppHtml(
     };
   };
 
-  const bridge = options.browserBridge;
+  const bridge = options.browserPort;
   if (!bridge?.verifyHtml) {
-    return staticFallback('no BrowserBroker attached');
+    return staticFallback('no BrowserSessionManager attached');
   }
 
   let result;
   try {
     result = await bridge.verifyHtml({ runId: options.runId ?? 'verify', html: sanitized });
   } catch (err) {
-    // BrowserBroker already returns `verifiable:false` for genuine sidecar unavailability.
+    // BrowserSessionManager already returns `verifiable:false` for genuine sidecar unavailability.
     // A thrown verification error therefore means the smoke check broke after being attempted:
     // fail closed instead of pretending static verification passed.
     errors.push(

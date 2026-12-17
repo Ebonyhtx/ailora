@@ -120,11 +120,13 @@ export class ExternalCliWorkerAdapter implements WorkerAdapter {
     readonly label: string,
     private readonly binaryName: string,
     private readonly buildArgs: (prompt: string) => readonly string[],
+    private readonly sandboxBrokerAvailable = false,
   ) {}
 
   isAvailable(): boolean {
-    // Availability is determined fail-closed by the sandbox broker at execution time.
-    return true;
+    // The broker and pinned image decide whether the binary exists; the adapter only
+    // advertises availability when a sandbox broker is actually attached.
+    return this.sandboxBrokerAvailable;
   }
 
   async execute(spec: WorkerTaskSpec, ctx: WorkerExecutionContext): Promise<WorkerRunResult> {
@@ -406,14 +408,37 @@ export class HttpAgentWorkerAdapter implements WorkerAdapter {
   }
 }
 
-export function createDefaultExternalAdapters(): readonly WorkerAdapter[] {
+export interface DefaultExternalAdapterOptions {
+  readonly sandboxBrokerAvailable?: boolean | undefined;
+  readonly httpAgentEndpointUrl?: string | undefined;
+}
+
+export function createDefaultExternalAdapters(
+  options: DefaultExternalAdapterOptions = {},
+): readonly WorkerAdapter[] {
+  const cliAvailable = options.sandboxBrokerAvailable ?? false;
   return [
-    new ExternalCliWorkerAdapter('codex', 'Codex CLI', 'codex', (prompt) => ['exec', prompt]),
-    new ExternalCliWorkerAdapter('claude_code', 'Claude Code', 'claude', (prompt) => [
-      '-p',
-      prompt,
-    ]),
-    new ExternalCliWorkerAdapter('acp', 'ACP Agent CLI', 'acp', (prompt) => ['--prompt', prompt]),
-    new HttpAgentWorkerAdapter(),
+    new ExternalCliWorkerAdapter(
+      'codex',
+      'Codex CLI',
+      'codex',
+      (prompt) => ['exec', prompt],
+      cliAvailable,
+    ),
+    new ExternalCliWorkerAdapter(
+      'claude_code',
+      'Claude Code',
+      'claude',
+      (prompt) => ['-p', prompt],
+      cliAvailable,
+    ),
+    new ExternalCliWorkerAdapter(
+      'acp',
+      'ACP Agent CLI',
+      'acp',
+      (prompt) => ['--prompt', prompt],
+      cliAvailable,
+    ),
+    new HttpAgentWorkerAdapter(options.httpAgentEndpointUrl),
   ];
 }

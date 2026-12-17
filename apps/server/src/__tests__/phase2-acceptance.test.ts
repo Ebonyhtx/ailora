@@ -2730,7 +2730,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       mkdirSync(join(dir, `tasks/${run.id}`), { recursive: true });
       const browserCalls: unknown[] = [];
       const shellStarts: unknown[] = [];
-      const browserBroker = {
+      const browserSessionManager = {
         openSession: async () => ({ id: 'bs_replay' }),
         performAction: async (input: unknown) => {
           browserCalls.push(input);
@@ -2790,7 +2790,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         approvalGate: new ApprovalGate(db),
         abortSignal: new AbortController().signal,
         drainSteers: () => [],
-        browserBroker: browserBroker as never,
+        browserSessionManager: browserSessionManager as never,
         sandboxClient: sandboxClient as never,
       });
 

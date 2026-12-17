@@ -162,7 +162,7 @@ describe('ADR-0045 untrusted external content ingress boundaries', () => {
            'Untrusted Test', 'react', 'running', ?, ?)`,
       ).run(nowIso, nowIso);
       const spec = createWorkerSpec('run_untrusted_1');
-      const browserBroker = {
+      const browserSessionManager = {
         openSession: async () => ({
           id: 'brs_untrusted',
           site: 'example.com',
@@ -189,7 +189,7 @@ describe('ADR-0045 untrusted external content ingress boundaries', () => {
         approvalGate,
         httpConnector: httpConnector as never,
         mcpManager: mcpManager as never,
-        browserBroker: browserBroker as never,
+        browserSessionManager: browserSessionManager as never,
         abortSignal: new AbortController().signal,
         drainSteers: () => [],
         onStepFinish: (step) => {

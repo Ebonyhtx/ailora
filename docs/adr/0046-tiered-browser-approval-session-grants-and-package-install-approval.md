@@ -11,7 +11,7 @@
 The 2026-12-17 audit found the browser and sandbox approval boundaries did not match the
 approved product model:
 
-1. `BrowserBroker.verifyActionApproval` applied `ActionAuthorizer` only when the browser
+1. `BrowserSessionManager.verifyActionApproval` applied `ActionAuthorizer` only when the browser
    connector policy was `ask`. When the policy was `allow`, every agent `click`/`type` was
    auto-allowed, including checkout/pay buttons, sending messages, and deleting data; the
    safety red lines (`approval_policy_v1.external_message = always_ask`,
@@ -35,7 +35,7 @@ for this ADR.
 
 ### 1. Browser action intent classification
 
-`BrowserBroker` classifies agent `click`/`type` requests before connector-policy or grant
+`BrowserSessionManager` classifies agent `click`/`type` requests before connector-policy or grant
 resolution using selector, typed text, current URL, and snapshot flags:
 
 - **payment**: snapshot `looks_like_payment`, payment-like URL path, or explicit pay/checkout/

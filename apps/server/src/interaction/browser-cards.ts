@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BrowserSessionRecord } from '@ailora/protocol';
 import { appendEventLog, withImmediateTx } from '../db/index.js';
-import type { BrowserLiveCardCallbacks } from '../orchestrator/browser-broker.js';
+import type { BrowserLiveCardCallbacks } from '../orchestrator/browser-session-manager.js';
 
 function cardState(session: BrowserSessionRecord): string {
   if (session.state === 'closed') return 'ended';

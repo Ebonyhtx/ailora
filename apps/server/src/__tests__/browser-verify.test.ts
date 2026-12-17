@@ -4,10 +4,10 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { BrowserSnapshot } from '@ailora/protocol';
 import { ApprovalGate, ConnectorPolicyStore } from '../approval/index.js';
-import type { ManagedBrowserEngine } from '../capabilities/browser-provider.js';
+import type { ManagedBrowserEngine } from '../capabilities/browser-engine.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
-import { BrowserBroker } from '../orchestrator/browser-broker.js';
+import { BrowserSessionManager } from '../orchestrator/browser-session-manager.js';
 import { guessMimeType } from '../config/workspace-fs.js';
 import {
   generateBoardHtmlDetailed,
@@ -85,7 +85,7 @@ function createBrokerHarness(
   const dir = mkdtempSync(join(tmpdir(), 'ailora-browser-verify-'));
   const db = openAiloraDatabase({ dbPath: ':memory:' });
   runMigrations(db);
-  const broker = new BrowserBroker({
+  const broker = new BrowserSessionManager({
     db,
     dataDir: dir,
     approvalGate: new ApprovalGate(db),
@@ -103,7 +103,7 @@ function createBrokerHarness(
   };
 }
 
-describe('BrowserBroker HTML verification', () => {
+describe('BrowserSessionManager HTML verification', () => {
   it('fails closed with verifiable:false when the engine has no verifyHtml method', async () => {
     const { engine, opened } = createFakeEngine();
     const h = createBrokerHarness(engine, { cdpUrl: 'http://127.0.0.1:9222' });
@@ -289,7 +289,7 @@ describe('verifyInteractiveAppHtml', () => {
       const badHtml = '<button type="button" id="go">Go</button><script>eval("1 + 1");</script>';
       const result = await verifyInteractiveAppHtml(badHtml, {
         runBrowserSmoke: true,
-        browserBridge: h.broker,
+        browserPort: h.broker,
         runId: 'run_verify_1',
       });
       expect(result.ok).toBe(false);
@@ -309,7 +309,7 @@ describe('verifyInteractiveAppHtml', () => {
     expect(result.errors.some((error) => error.includes('1 MiB'))).toBe(true);
   });
 
-  it('falls back to offline static verification when smoke verification is requested without a BrowserBroker', async () => {
+  it('falls back to offline static verification when smoke verification is requested without a BrowserSessionManager', async () => {
     const result = await verifyInteractiveAppHtml(VALID_APP_HTML, { runBrowserSmoke: true });
     expect(result.ok).toBe(true);
     expect(result.verifiable).toBe(true);
@@ -335,7 +335,7 @@ describe('verifyInteractiveAppHtml', () => {
     try {
       const res = await verifyInteractiveAppHtml(VALID_APP_HTML, {
         runBrowserSmoke: true,
-        browserBridge: h.broker,
+        browserPort: h.broker,
         runId: 'run_verify_fallback',
       });
       expect(res.ok).toBe(true);
@@ -359,7 +359,7 @@ describe('verifyInteractiveAppHtml', () => {
     try {
       const res = await verifyInteractiveAppHtml(VALID_APP_HTML, {
         runBrowserSmoke: true,
-        browserBridge: h.broker,
+        browserPort: h.broker,
         runId: 'run_verify_fail',
       });
       expect(res.ok).toBe(false);
@@ -381,7 +381,7 @@ describe('verifyInteractiveAppHtml', () => {
     try {
       const res = await verifyInteractiveAppHtml(VALID_APP_HTML, {
         runBrowserSmoke: true,
-        browserBridge: h.broker,
+        browserPort: h.broker,
         runId: 'run_verify_throw',
       });
       expect(res.ok).toBe(false);
@@ -397,7 +397,7 @@ describe('verifyInteractiveAppHtml', () => {
   it('fails closed when the verifyHtml bridge itself throws after a browser attempt', async () => {
     const res = await verifyInteractiveAppHtml(VALID_APP_HTML, {
       runBrowserSmoke: true,
-      browserBridge: {
+      browserPort: {
         verifyHtml: async () => {
           throw new Error('bridge exploded');
         },
@@ -411,7 +411,7 @@ describe('verifyInteractiveAppHtml', () => {
     expect(res.warnings.some((w) => w.includes('offline static verification'))).toBe(false);
   });
 
-  it('routes smoke verification through the attached BrowserBroker and merges warnings', async () => {
+  it('routes smoke verification through the attached BrowserSessionManager and merges warnings', async () => {
     const verify: EngineVerify = async () => ({
       ok: true,
       errors: [],
@@ -423,7 +423,7 @@ describe('verifyInteractiveAppHtml', () => {
     try {
       const result = await verifyInteractiveAppHtml(VALID_APP_HTML, {
         runBrowserSmoke: true,
-        browserBridge: h.broker,
+        browserPort: h.broker,
         runId: 'run_verify_1',
       });
       expect(result).toEqual({

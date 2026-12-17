@@ -7,7 +7,7 @@ import {
   deriveRouteDecision,
   inferArtifactKindFromMetadata,
   type AcceptanceEvidence,
-  type BrowserToolBridge,
+  type BrowserSessionPort,
 } from '@ailora/protocol';
 import { withImmediateTx } from '../db/index.js';
 import { projectModelText } from '../llm/index.js';
@@ -40,7 +40,7 @@ export interface AcceptanceInspectOptions {
   readonly checkCriteria?: readonly unknown[] | undefined;
   readonly expectedArtifactKind?: string | undefined;
   readonly dataDir?: string | undefined;
-  readonly browserBridge?: Pick<BrowserToolBridge, 'verifyHtml'> | undefined;
+  readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml'> | undefined;
   readonly linkChecker?: LinkChecker | undefined;
 }
 
@@ -61,7 +61,7 @@ export interface WatchObserverOptions {
   readonly maxConsecutiveDuplicateSteps?: number | undefined;
   readonly maxReopens?: number | undefined;
   readonly dataDir?: string | undefined;
-  readonly browserBridge?: Pick<BrowserToolBridge, 'verifyHtml'> | undefined;
+  readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml'> | undefined;
   readonly linkChecker?: LinkChecker | undefined;
 }
 
@@ -120,7 +120,7 @@ export class WatchObserver {
   private readonly maxConsecutiveDuplicateSteps: number;
   private readonly maxReopens: number;
   private readonly dataDir?: string | undefined;
-  private readonly browserBridge?: Pick<BrowserToolBridge, 'verifyHtml'> | undefined;
+  private readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml'> | undefined;
   private readonly linkChecker?: LinkChecker | undefined;
 
   constructor(
@@ -131,7 +131,7 @@ export class WatchObserver {
     this.maxConsecutiveDuplicateSteps = options.maxConsecutiveDuplicateSteps ?? 3;
     this.maxReopens = options.maxReopens ?? 3;
     this.dataDir = options.dataDir;
-    this.browserBridge = options.browserBridge;
+    this.browserPort = options.browserPort;
     this.linkChecker = options.linkChecker;
   }
 
@@ -628,7 +628,7 @@ export class WatchObserver {
       targets,
       ...(expectedKind ? { expectedArtifactKind: expectedKind } : {}),
       ...(checkCriteria !== undefined ? { checkCriteria } : {}),
-      browserBridge: options.browserBridge ?? this.browserBridge,
+      browserPort: options.browserPort ?? this.browserPort,
       linkChecker: options.linkChecker ?? this.linkChecker,
     });
 

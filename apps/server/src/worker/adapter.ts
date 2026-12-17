@@ -1,7 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { AiloraError } from '@ailora/protocol';
 import type {
   ApprovalScope,
-  BrowserToolBridge,
+  BrowserSessionPort,
   CheckpointSpend,
   HumanCheckpointRequest,
   ProgressState,
@@ -179,7 +180,7 @@ export interface WorkerExecutionContext {
   readonly githubConnector?: GitHubConnector | undefined;
   readonly sandboxClient?: SandboxBrokerClient | undefined;
   readonly mcpManager?: WorkerMcpBridge | undefined;
-  readonly browserBroker?: BrowserToolBridge | undefined;
+  readonly browserSessionManager?: BrowserSessionPort | undefined;
   readonly deskBridge?: WorkerDeskBridge | undefined;
   readonly sandboxImage?: string | undefined;
   readonly workerId?: string | undefined;
@@ -265,11 +266,18 @@ export class WorkerRegistry {
   private readonly adapters = new Map<WorkerAdapterKind, WorkerAdapter>();
 
   register(adapter: WorkerAdapter): void {
+    if (this.adapters.has(adapter.kind)) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Worker adapter "${adapter.kind}" is already registered; duplicate registration is rejected.`,
+      );
+    }
     this.adapters.set(adapter.kind, adapter);
   }
 
   get(kind: WorkerAdapterKind = 'builtin'): WorkerAdapter | null {
-    return this.adapters.get(kind) ?? this.adapters.get('builtin') ?? null;
+    // Exact lookup only: a missing external executor must never silently fall back to builtin.
+    return this.adapters.get(kind) ?? null;
   }
 
   listAdapters(): readonly {

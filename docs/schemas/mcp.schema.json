@@ -4,42 +4,16 @@
   "title": "Ailora Pinned MCP Server Registry",
   "description": "Schema for $AILORA_DATA_DIR/config/mcp.json enforcing manifest pinning and egress allowlists.",
   "type": "object",
-  "additionalProperties": false,
-  "required": ["schema_version", "servers"],
   "properties": {
-    "schema_version": {
-      "type": "string",
-      "const": "1.0"
-    },
+    "schema_version": { "type": "string", "const": "1.0" },
     "servers": {
       "type": "array",
       "items": {
         "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "id",
-          "name",
-          "transport",
-          "command_or_url",
-          "manifest_sha256",
-          "egress_allowlist",
-          "default_risk_tier",
-          "enabled"
-        ],
         "properties": {
-          "id": {
-            "type": "string",
-            "pattern": "^[a-z0-9_-]{2,48}$"
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 80
-          },
-          "transport": {
-            "type": "string",
-            "enum": ["stdio_sandbox", "streamable_http"]
-          },
+          "id": { "type": "string", "pattern": "^[a-z0-9_-]{2,48}$" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "transport": { "type": "string", "enum": ["stdio_sandbox", "streamable_http"] },
           "protocol_version": {
             "type": "string",
             "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
@@ -57,8 +31,6 @@
           },
           "oauth": {
             "type": "object",
-            "additionalProperties": false,
-            "required": ["resource_indicator", "scopes", "pkce_s256"],
             "properties": {
               "resource_indicator": {
                 "type": "string",
@@ -70,16 +42,15 @@
                 "format": "uri",
                 "description": "RFC 9728 Protected Resource Metadata endpoint URL."
               },
-              "scopes": {
-                "type": "array",
-                "items": { "type": "string", "minLength": 1 }
-              },
+              "scopes": { "type": "array", "items": { "type": "string", "minLength": 1 } },
               "pkce_s256": {
                 "type": "boolean",
                 "const": true,
                 "description": "OAuth 2.1 mandatory S256 PKCE code challenge."
               }
-            }
+            },
+            "required": ["resource_indicator", "scopes", "pkce_s256"],
+            "additionalProperties": false
           },
           "elicitation_policy": {
             "type": "string",
@@ -87,41 +58,21 @@
             "default": "approval_gated",
             "description": "Server-initiated interactive elicitation is either denied or gated via Ailora approval/."
           },
-          "command_or_url": {
-            "type": "string",
-            "minLength": 1
-          },
-          "args": {
-            "type": "array",
-            "items": { "type": "string" }
-          },
-          "manifest_sha256": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$"
-          },
+          "command_or_url": { "type": "string", "minLength": 1 },
+          "args": { "type": "array", "items": { "type": "string" } },
+          "manifest_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
           "credential_handles": {
             "type": "array",
-            "items": {
-              "type": "string",
-              "pattern": "^cred://[a-z0-9._-]+$"
-            }
+            "items": { "type": "string", "pattern": "^cred:\\/\\/[a-z0-9._-]+$" }
           },
-          "egress_allowlist": {
-            "type": "array",
-            "items": { "type": "string", "minLength": 1 }
-          },
-          "default_risk_tier": {
-            "type": "string",
-            "enum": ["low", "medium", "high"]
-          },
+          "egress_allowlist": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "default_risk_tier": { "type": "string", "enum": ["low", "medium", "high"] },
           "tool_overrides": {
             "type": "object",
             "additionalProperties": {
               "type": "object",
-              "additionalProperties": false,
-              "required": ["risk_tier"],
               "properties": {
-                "risk_tier": { "type": "string", "enum": ["low", "medium", "high"] },
+                "risk_tier": { "$ref": "#/properties/servers/items/properties/default_risk_tier" },
                 "disabled": { "type": "boolean", "default": false },
                 "read_only_hint": {
                   "type": "boolean",
@@ -131,14 +82,27 @@
                   "type": "boolean",
                   "description": "Advisory MCP annotation only; NEVER bypasses Ailora approval/ gates."
                 }
-              }
+              },
+              "required": ["risk_tier"],
+              "additionalProperties": false
             }
           },
-          "enabled": {
-            "type": "boolean"
-          }
-        }
+          "enabled": { "type": "boolean" }
+        },
+        "required": [
+          "id",
+          "name",
+          "transport",
+          "command_or_url",
+          "manifest_sha256",
+          "egress_allowlist",
+          "default_risk_tier",
+          "enabled"
+        ],
+        "additionalProperties": false
       }
     }
-  }
+  },
+  "required": ["schema_version", "servers"],
+  "additionalProperties": false
 }

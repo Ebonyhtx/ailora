@@ -27,7 +27,7 @@ import {
 } from './capabilities/index.js';
 import { ModelGateway, type TierCatalog } from './llm/index.js';
 import {
-  BrowserBroker,
+  BrowserSessionManager,
   RunWorker,
   SystemTimerScheduler,
   RoutineScheduler,
@@ -374,7 +374,7 @@ export function startAiloraServer(
     ...(sandboxClient ? { sandboxClient } : {}),
   });
 
-  const browserBroker = new BrowserBroker({
+  const browserSessionManager = new BrowserSessionManager({
     db,
     dataDir: config.dataDir,
     approvalGate,
@@ -396,13 +396,15 @@ export function startAiloraServer(
   );
   const watchObserver = new WatchObserver(db, {
     dataDir: config.dataDir,
-    browserBridge: browserBroker,
+    browserPort: browserSessionManager,
     linkChecker: watchLinkChecker,
   });
 
   const workerRegistry = new WorkerRegistry();
   workerRegistry.register(new BuiltinGeneralWorkerAdapter());
-  for (const extAdapter of createDefaultExternalAdapters()) {
+  for (const extAdapter of createDefaultExternalAdapters({
+    sandboxBrokerAvailable: Boolean(sandboxClient),
+  })) {
     workerRegistry.register(extAdapter);
   }
 
@@ -449,7 +451,7 @@ export function startAiloraServer(
       sandboxClient,
       sandboxImage: config.sandboxImage,
       mcpManager,
-      browserBroker,
+      browserSessionManager,
       deskBridge: workerDeskBridge,
       watchObserver,
       workerRegistry,
@@ -861,7 +863,7 @@ export function startAiloraServer(
     dataDir: config.dataDir,
     staticDir: resolvedStaticDir,
     scheduler,
-    browserBroker,
+    browserSessionManager,
     connectorPolicy,
     preapprovalStore,
     sandboxReady: Boolean(sandboxClient),
@@ -1151,10 +1153,12 @@ export function startAiloraServer(
       if (memoryExportTimer) clearTimeout(memoryExportTimer);
       unsubscribeClaims();
       await Promise.all(
-        browserBroker
+        browserSessionManager
           .listSessions(true)
           .map((session) =>
-            browserBroker.closeSession(session.id, 'shutdown', 'system').catch(() => undefined),
+            browserSessionManager
+              .closeSession(session.id, 'shutdown', 'system')
+              .catch(() => undefined),
           ),
       );
       await new Promise<void>((resolve) => server.close(() => resolve()));

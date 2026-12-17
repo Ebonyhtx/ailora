@@ -143,9 +143,9 @@ export interface BrowserHtmlVerificationInput {
 
 /**
  * Structural bridge injected into the Worker runtime; implemented by the orchestrator's
- * `BrowserBroker` so the worker layer never imports orchestrator internals.
+ * `BrowserSessionManager` so the worker layer never imports orchestrator internals.
  */
-export interface BrowserToolBridge {
+export interface BrowserSessionPort {
   openSession(input: BrowserSessionOpenInput): Promise<BrowserSessionRecord>;
   performAction(
     input: BrowserActionRequest & { readonly actor?: 'agent' | 'user' | undefined },

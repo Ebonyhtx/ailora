@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { APICallError, type ToolSet } from 'ai';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
-import type { BrowserToolBridge } from '@ailora/protocol';
+import type { BrowserSessionPort } from '@ailora/protocol';
 import { describe, expect, it } from 'vitest';
 import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
@@ -335,10 +335,10 @@ function setupLiveHarness(options: { unlockVaultInitially?: boolean } = {}) {
       smoke_tested_in_browser: true,
       interactive_count: 1,
     }),
-  } as unknown as BrowserToolBridge;
+  } as unknown as BrowserSessionPort;
   const worker = new RunWorker(db, runStore, gateway, () => wsHub.flushPendingEvents(), {
     dataDir: dir,
-    browserBroker: fakeBrowserBridge,
+    browserSessionManager: fakeBrowserBridge,
   });
   const router = new MainTurnRouter(db, runStore, steward, gateway, wsHub);
 
