@@ -24,9 +24,9 @@ Ailora 是一个**本地优先、单用户、有长期记忆与审美人格的�
 
 | 顺序 | 文档 | 你要带走的东西 |
 | :--- | :--- | :--- |
-| 1 | [`../AGENTS.md`](../AGENTS.md) | 硬不变量、五层边界、安全红线、门禁命令。违反即阻断合并。 |
+| 1 | [`../AGENTS.md`](../AGENTS.md) | 硬不变量、角色/元素边界、安全红线、门禁命令。违反即阻断合并。 |
 | 2 | 本页 + [`16-product-glossary.md`](16-product-glossary.md) | 产品概念与禁用标签。先能正确复述“约定 / 关注 / 足迹 / 收藏 / 请示”。 |
-| 3 | [`02-architecture.md`](02-architecture.md) | 五层运行时 + 横切底座；一次对话如何变成 direct reply 或 durable Run。 |
+| 3 | [`02-architecture.md`](02-architecture.md) | 两层角色 + 后台维护 + 11 个 server elements；一次对话如何变成 direct reply 或 durable Run。 |
 | 4 | [`17-implementation-status.md`](17-implementation-status.md) | 哪些已上线、哪些只是模块、哪些是路线图。**以这里为准，不要相信旧文档的完成时态。** |
 | 5 | [`09-mvp-roadmap-and-testing.md`](09-mvp-roadmap-and-testing.md) | 当前施工顺序 P2-1…P2-10、已发货状态与验收标准。 |
 | 6 | 按任务读 | UI 改 [`06-ui-ux-spec.md`](06-ui-ux-spec.md) + [`../DESIGN.md`](../DESIGN.md)；数据改 [`04-data-and-memory.md`](04-data-and-memory.md)；安全改 [`07-security-and-self-mod.md`](07-security-and-self-mod.md)。 |

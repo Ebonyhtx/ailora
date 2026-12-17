@@ -3,7 +3,7 @@
 - **Status**: Accepted (routing superseded by ADR-0021 Wave 1)
 - **Date**: 2026-12-14
 - **Amendment (2026-12-14)**: The `HybridRouter` wiring decision in this ADR was replaced by ADR-0021 Wave 1: conversational turns now run through the one Agent Core and hand off only through `delegate_worker`, with a post-turn validator guarding completion claims. Trash retention, text hygiene, composer blocks, skills, and MCP pieces remain as recorded.
-- **Scope**: Database Schema (`0004_trash_and_runtime_evolution.sql`), LLM Text Hygiene (`apps/server/src/llm/`), Collection Trash (`apps/server/src/interaction/`, `apps/server/src/steward/housekeeping.ts`), Orchestrator Handoff & Routing (`apps/server/src/orchestrator/`, `apps/server/src/interaction/router.ts`), Skill Catalog & MCP Bridge (`apps/server/src/worker/`, `apps/server/src/capabilities/`), Web Composer & Message Rendering (`apps/web/src/`)
+- **Scope**: Database Schema (`0004_trash_and_runtime_evolution.sql`), LLM Text Hygiene (`apps/server/src/llm/`), Collection Trash (`apps/server/src/interaction/`, `apps/server/src/steward/housekeeping.ts`), Orchestrator Handoff & Routing (`apps/server/src/orchestrator/`, `apps/server/src/interaction/main-turn-router.ts`), Skill Catalog & MCP Bridge (`apps/server/src/worker/`, `apps/server/src/capabilities/`), Web Composer & Message Rendering (`apps/web/src/`)
 
 ## Context
 

@@ -68,7 +68,7 @@ Your app icon, dark/light brand marks, and top-center companion share one unifie
 
 ## Run, Verify & Engineering Specs
 
-This repository is at **v0.2.0 · Working Kernel**: the five-layer `apps/server` runtime and `apps/web` companion desk run today, including the 30-day recycle bin; `apps/mobile` and `apps/desktop` are planned for v1.1.
+This repository is at **v0.2.0 · Working Kernel**: the two-layer-role, 11-server-element durable `apps/server` runtime and `apps/web` companion desk run today, including the 30-day recycle bin; `apps/mobile` and `apps/desktop` are planned for v1.1.
 
 ```bash
 pnpm install

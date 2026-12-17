@@ -2,11 +2,16 @@ import js from '@eslint/js';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
 import boundaries from 'eslint-plugin-boundaries';
-import { BOUNDARY_RULES, ELEMENT_BOUNDARIES } from './scripts/boundary-matrix.mjs';
+import {
+  BOUNDARY_IGNORE_PATTERNS,
+  BOUNDARY_RULES,
+  ELEMENT_BOUNDARIES,
+  PURE_PACKAGE_FORBIDDEN_IMPORTS,
+} from './scripts/boundary-matrix.mjs';
 
 /**
  * Ailora Architectural Boundary Enforcement (AGENTS.md Section 2 & 4)
- * Enforces unidirectional plane isolation in apps/server and zero-UI purity in shared packages.
+ * Enforces role/element import boundaries in apps/server and zero-UI purity in shared packages.
  */
 export default tseslint.config(
   {
@@ -92,7 +97,7 @@ export default tseslint.config(
         },
       },
       'boundaries/elements': ELEMENT_BOUNDARIES.map(({ type, pattern }) => ({ type, pattern })),
-      'boundaries/ignore': ['**/*.test.ts', '**/*.spec.ts'],
+      'boundaries/ignore': BOUNDARY_IGNORE_PATTERNS,
     },
     rules: {
       '@typescript-eslint/no-explicit-any': 'error',
@@ -111,8 +116,8 @@ export default tseslint.config(
       'no-restricted-imports': [
         'error',
         {
-          paths: ['react', 'react-dom', 'react-native', 'react-native-web'],
-          patterns: ['react/*', 'react-native/*'],
+          paths: PURE_PACKAGE_FORBIDDEN_IMPORTS,
+          patterns: PURE_PACKAGE_FORBIDDEN_IMPORTS.map((pkg) => `${pkg}/*`),
         },
       ],
     },

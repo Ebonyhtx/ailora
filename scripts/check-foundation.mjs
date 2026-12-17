@@ -9,6 +9,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, normalize, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 const ROOT = process.cwd();
 
@@ -173,6 +174,58 @@ function verifySqliteDdl() {
   );
 }
 
+function runArchitectureOverviewSmoke(scripts) {
+  const nodes = new Map();
+  const makeNode = (tagName = 'div') => ({
+    tagName,
+    innerHTML: '',
+    style: {},
+    dataset: {},
+    children: [],
+    classList: { toggle() {} },
+    appendChild(child) {
+      this.children.push(child);
+    },
+    addEventListener() {},
+    getAttribute() {
+      return null;
+    },
+    setAttribute() {},
+  });
+  const getNode = (id) => {
+    if (!nodes.has(id)) nodes.set(id, makeNode());
+    return nodes.get(id);
+  };
+  const document = {
+    documentElement: { dataset: {}, setAttribute() {} },
+    getElementById: (id) => getNode(id),
+    createElement: (tag) => makeNode(tag),
+    querySelectorAll: () => [],
+    startViewTransition: (fn) => fn(),
+  };
+  const window = { matchMedia: () => ({ matches: true }) };
+  try {
+    for (const script of scripts) {
+      if (!script.trim()) continue;
+      runInNewContext(script, { document, window, console });
+    }
+  } catch (err) {
+    throw new Error(
+      `Runtime error in docs/ailora-architecture-overview.html script: ${err.message}`,
+    );
+  }
+  const cards = getNode('planeCards');
+  const detail = getNode('planeDetail');
+  const adrBody = getNode('adrBody');
+  if (
+    cards.children.length === 0 ||
+    !String(detail.innerHTML).includes('关键边界约定') ||
+    !String(adrBody.innerHTML).includes('ADR-0001')
+  ) {
+    throw new Error('Architecture overview script did not render element cards and ADR rows');
+  }
+}
+
 function verifyHtmlPages() {
   const pages = [
     'docs/prototype/ailora-ui-v4-preview.html',
@@ -195,6 +248,9 @@ function verifyHtmlPages() {
         throw new Error(`JS syntax error in ${rel} script#${idx}: ${err.message}`);
       }
     });
+    if (rel === 'docs/ailora-architecture-overview.html') {
+      runArchitectureOverviewSmoke(scripts.map((match) => match[1] ?? ''));
+    }
   }
   execFileSync(process.execPath, ['--check', join(ROOT, 'website/app.js')], { stdio: 'pipe' });
 

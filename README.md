@@ -68,7 +68,7 @@
 
 ## 运行、验证与架构入口
 
-当前仓库已进入 **v0.2.0 · Working Kernel**：`apps/server` 五层运行时、`apps/web` 对话桌面与 30 天回收站均已可运行，`apps/mobile` / `apps/desktop` 为 v1.1 规划。
+当前仓库已进入 **v0.2.0 · Working Kernel**：`apps/server` 两层角色 + 11 个 server elements 的持久化运行时、`apps/web` 对话桌面与 30 天回收站均已可运行，`apps/mobile` / `apps/desktop` 为 v1.1 规划。
 
 ```bash
 pnpm install

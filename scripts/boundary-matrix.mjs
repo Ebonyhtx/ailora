@@ -137,6 +137,26 @@ export const BOUNDARY_RULES = ELEMENT_BOUNDARIES.map(({ type, allow }) => ({
 
 export const PURE_PACKAGE_ELEMENTS = ['protocol', 'design-tokens', 'model-option-map'];
 
+/** External/client packages that pure shared packages must never import (no JSX/DOM/RN). */
+export const PURE_PACKAGE_FORBIDDEN_IMPORTS = [
+  'react',
+  'react-dom',
+  'react-native',
+  'react-native-web',
+  'expo',
+  '@ailora/web',
+  '@ailora/mobile',
+  '@ailora/desktop',
+];
+
+/** Files ignored by both ESLint boundaries rules and the fast gate. */
+export const BOUNDARY_IGNORE_PATTERNS = [
+  '**/*.test.ts',
+  '**/*.spec.ts',
+  '**/*.test.tsx',
+  '**/*.spec.tsx',
+];
+
 const ELEMENT_BY_DIR = ELEMENT_BOUNDARIES.map((element) => ({
   type: element.type,
   dir: element.pattern.replace(/\/\*\*$/, ''),

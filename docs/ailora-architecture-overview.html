@@ -275,7 +275,7 @@
       });
       box.appendChild(card);
     });
-    var cur = PLANES.find(function (x) { return x.id === activePlane; }) || ELEMENTS[0];
+    var cur = ELEMENTS.find(function (x) { return x.id === activePlane; }) || ELEMENTS[0];
     detail.innerHTML = '<h4>' + cur.title + ' · 关键边界约定</h4><ul>' + cur.bullets.map(function (b) { return '<li>' + b + '</li>'; }).join('') + '</ul>';
   }
 
