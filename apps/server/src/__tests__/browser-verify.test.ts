@@ -412,7 +412,7 @@ describe('verifyInteractiveAppHtml', () => {
     }
   });
 
-  it('fails closed when the verifyHtml bridge itself throws after a browser attempt', async () => {
+  it('fails closed when the browser port verifyHtml throws after a browser attempt', async () => {
     const res = await verifyInteractiveAppHtml(VALID_APP_HTML, {
       runBrowserSmoke: true,
       browserPort: {
