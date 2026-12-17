@@ -18,6 +18,7 @@ import { WatchWorkspace } from '../components/WatchWorkspace.js';
 import { CommitmentDetailDialog } from '../components/CommitmentDetailDialog.js';
 import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
 import { getCopy } from '../lib/i18n.js';
+import { filterSettingsTabs } from '../components/settings/search-index.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { FootprintDetailDialog } from '../components/FootprintDetailDialog.js';
 import { OnboardingHero } from '../components/OnboardingHero.js';
@@ -919,6 +920,15 @@ describe('Ailora v9.0 Web App', () => {
       expect(document.querySelector('dialog.ailora-dialog-settings[open]')).toBeTruthy();
     });
   }, 20_000);
+
+  it('maps settings search terms for heartbeat, model pricing, authorizations, and backup accurately', () => {
+    expect(filterSettingsTabs('心跳', 'zh-CN').matchedTabs.has('memory')).toBe(true);
+    expect(filterSettingsTabs('巡检', 'zh-CN').matchedTabs.has('memory')).toBe(true);
+    expect(filterSettingsTabs('计费', 'zh-CN').matchedTabs.has('models')).toBe(true);
+    expect(filterSettingsTabs('能力', 'zh-CN').matchedTabs.has('security')).toBe(true);
+    expect(filterSettingsTabs('保留模型', 'zh-CN').matchedTabs.has('devices')).toBe(true);
+    expect(filterSettingsTabs('capability', 'en-US').matchedTabs.has('security')).toBe(true);
+  });
 
   it('guides Day-0 unpaired visitors through companion naming into quick model setup', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
