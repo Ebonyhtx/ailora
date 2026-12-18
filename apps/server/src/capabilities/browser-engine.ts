@@ -1,5 +1,11 @@
 import { readFileSync, statSync } from 'node:fs';
-import { AiloraError, type BrowserDownload, type BrowserSnapshot } from '@ailora/protocol';
+import {
+  AiloraError,
+  originFromUrl,
+  redactBrowserSnapshotSecret,
+  type BrowserDownload,
+  type BrowserSnapshot,
+} from '@ailora/protocol';
 import { guessMimeType } from '../config/workspace-fs.js';
 import { extractSemanticDom, saveQuarantinedDownload } from './quarantine.js';
 
@@ -16,12 +22,7 @@ type PlaywrightPage = {
   title(): Promise<string>;
   content(): Promise<string>;
   innerText(selector?: string): Promise<string>;
-  locator(selector: string): {
-    count(): Promise<number>;
-    click(options?: { readonly timeout?: number }): Promise<void>;
-    fill(value: string): Promise<void>;
-    type(value: string): Promise<void>;
-  };
+  locator(selector: string): PlaywrightLocator;
   keyboard: { press(key: string): Promise<void>; insertText(text: string): Promise<void> };
   mouse: { wheel(deltaX: number, deltaY: number): Promise<void> };
   evaluate<R>(fn: () => R): Promise<R>;
@@ -32,6 +33,14 @@ type PlaywrightPage = {
   setDefaultTimeout(timeout: number): void;
   close(): Promise<void>;
 };
+
+interface PlaywrightLocator {
+  count(): Promise<number>;
+  first(): PlaywrightLocator;
+  click(options?: { readonly timeout?: number }): Promise<void>;
+  fill(value: string): Promise<void>;
+  type(value: string): Promise<void>;
+}
 
 type PlaywrightDownload = {
   suggestedFilename(): string;
@@ -81,6 +90,11 @@ export interface ManagedBrowserEngine {
   snapshot(sessionId: string): Promise<BrowserSnapshot>;
   click(sessionId: string, selector: string): Promise<BrowserSnapshot>;
   type(sessionId: string, text: string, selector?: string): Promise<BrowserSnapshot>;
+  preflightFillCredential?(sessionId: string, origin: string): Promise<void>;
+  fillCredential?(
+    sessionId: string,
+    input: { readonly origin: string; readonly username: string; readonly secret: string },
+  ): Promise<BrowserSnapshot>;
   scroll(sessionId: string, direction: 'up' | 'down' | 'top' | 'bottom'): Promise<BrowserSnapshot>;
   screenshot(sessionId: string): Promise<{ readonly data: Buffer; readonly mimeType: string }>;
   handback(sessionId: string): Promise<BrowserSnapshot>;
@@ -300,6 +314,61 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       await active.page.keyboard.insertText(text);
     }
     return this.snapshot(sessionId);
+  }
+
+  private assertFillPageOrigin(page: PlaywrightPage, origin: string): void {
+    const currentOrigin = originFromUrl(page.url());
+    if (!currentOrigin || currentOrigin !== origin) {
+      throw new AiloraError(
+        'ERR_SSRF_BLOCKED',
+        'Credential autofill refused: the page origin changed or does not match',
+      );
+    }
+  }
+
+  async preflightFillCredential(sessionId: string, origin: string): Promise<void> {
+    const active = this.requireSession(sessionId);
+    this.assertFillPageOrigin(active.page, origin);
+    const passwordInputs = active.page.locator('input[type="password"]');
+    if ((await passwordInputs.count()) < 1) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'No password field was found on the current page for credential autofill',
+      );
+    }
+  }
+
+  async fillCredential(
+    sessionId: string,
+    input: { readonly origin: string; readonly username: string; readonly secret: string },
+  ): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    const page = active.page;
+    const assertExactOrigin = (): void => this.assertFillPageOrigin(page, input.origin);
+    await this.preflightFillCredential(sessionId, input.origin);
+    const passwordInputs = page.locator('input[type="password"]');
+    if (input.username.trim()) {
+      const usernameInputs = page.locator(
+        [
+          'input[autocomplete="username"]',
+          'input[type="email"]',
+          'input[name*="user" i]',
+          'input[name*="email" i]',
+          'input[id*="user" i]',
+          'input[id*="email" i]',
+          'input[name*="login" i]',
+          'input[name*="account" i]',
+        ].join(', '),
+      );
+      if ((await usernameInputs.count()) > 0) {
+        await usernameInputs.first().fill(input.username);
+        assertExactOrigin();
+      }
+    }
+    await passwordInputs.first().fill(input.secret);
+    assertExactOrigin();
+    const snapshot = await this.snapshot(sessionId);
+    return redactBrowserSnapshotSecret(snapshot, input.secret);
   }
 
   async scroll(

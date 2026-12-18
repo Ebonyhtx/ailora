@@ -52,6 +52,14 @@ export function projectApprovalActionSummary(input: ApprovalActionSummaryInput):
         risk_reason: '删除后可能无法恢复，需要你本次确认。',
       };
     }
+    if (useCase === 'browser_fill_credential') {
+      const summary = input.impact_summary.trim();
+      return {
+        action_summary: summary || `在 ${label} 填充已保存的个人凭据`,
+        risk_reason:
+          '凭据只会填入当前完全同源的页面；每次都需要你确认，卡片与记录不会显示密钥内容。',
+      };
+    }
     return {
       action_summary: `在 ${label} 操作网页（${useCase === 'browser_type' ? '输入内容' : '点击元素'}）`,
       risk_reason: '网页上的操作可能会改变页面状态或提交内容。',
@@ -127,6 +135,7 @@ export interface ApprovalCardInput {
   readonly routineId?: string | undefined;
   readonly allowRemember?: boolean | undefined;
   readonly allowScopeGrant?: boolean | undefined;
+  readonly allowReversibleWriteGrant?: boolean | undefined;
   readonly allowBrowserSession?: boolean | undefined;
   readonly useCase?: string | undefined;
   readonly scriptPreview?: string | null | undefined;
@@ -194,6 +203,7 @@ export function buildApprovalCardPayload(
   if (input.routineId) payload['routine_id'] = input.routineId;
   if (input.allowRemember) payload['allow_remember'] = true;
   if (input.allowScopeGrant) payload['allow_scope_grant'] = true;
+  if (input.allowReversibleWriteGrant) payload['allow_reversible_write_grant'] = true;
   if (input.allowBrowserSession) payload['allow_browser_session'] = true;
   if (input.scriptPreview) payload['script_preview'] = input.scriptPreview;
   if (input.checkpointId) {

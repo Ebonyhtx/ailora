@@ -127,6 +127,8 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
       '能力',
       '默认权限',
       '个人凭据',
+      '可逆写',
+      '工作区',
       'mcp',
       'security',
       'permission',
@@ -137,6 +139,8 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
       'password',
       'authorization',
       'capability',
+      'reversible',
+      'workspace',
     ],
   },
   {

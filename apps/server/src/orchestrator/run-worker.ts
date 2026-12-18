@@ -544,6 +544,7 @@ export function createSqliteFallbackDeskBridge(
         ...(input.routineId ? { routineId: input.routineId } : {}),
         ...(input.allowRemember ? { allowRemember: true } : {}),
         ...(input.allowScopeGrant ? { allowScopeGrant: true } : {}),
+        ...(input.allowReversibleWriteGrant ? { allowReversibleWriteGrant: true } : {}),
         ...(input.allowBrowserSession ? { allowBrowserSession: true } : {}),
         ...(input.useCase ? { useCase: input.useCase } : {}),
       });
@@ -1372,6 +1373,25 @@ export class RunWorker {
           typeof taskMeta['routine_id'] === 'string' ? taskMeta['routine_id'] : undefined;
         const routineBoundApproval = Boolean(routineId);
         const cardDestination = formatApprovalCardDestination(req.use_case, req.destination);
+        const capabilityGrantRequest = {
+          connector: req.connector,
+          destination: req.destination,
+          use_case: req.use_case,
+        };
+        const canGrantCapability =
+          req.risk_tier !== 'high' &&
+          (this.options?.preapprovalStore
+            ? this.options.preapprovalStore.isGrantableCapabilityAction(capabilityGrantRequest)
+            : PreapprovalStore.isGrantableCapabilityUseCase(req.use_case));
+        const reversibleWriteGrant =
+          canGrantCapability && PreapprovalStore.isReversibleWriteGrantCandidate(req.use_case);
+        const ownWorkspaceAction = isOwnWorkspaceReversibleSandboxAction({
+          connector: req.connector,
+          destination: req.destination,
+          use_case: req.use_case,
+          run_id: run.id,
+          risk_tier: req.risk_tier,
+        });
         const approvalCardInput: Parameters<WorkerDeskBridge['emitApprovalCard']>[0] = {
           threadId: run.thread_id,
           runId: run.id,
@@ -1390,15 +1410,11 @@ export class RunWorker {
             PreapprovalStore.isRoutineGrantableUseCase(req.use_case),
           allowScopeGrant:
             !routineBoundApproval &&
-            req.risk_tier !== 'high' &&
-            PreapprovalStore.isGrantableCapabilityUseCase(req.use_case) &&
-            !isOwnWorkspaceReversibleSandboxAction({
-              connector: req.connector,
-              destination: req.destination,
-              use_case: req.use_case,
-              run_id: run.id,
-              risk_tier: req.risk_tier,
-            }),
+            canGrantCapability &&
+            !reversibleWriteGrant &&
+            !ownWorkspaceAction,
+          allowReversibleWriteGrant:
+            !routineBoundApproval && reversibleWriteGrant && !ownWorkspaceAction,
           allowBrowserSession:
             !routineBoundApproval &&
             req.connector.trim().toLowerCase() === 'browser' &&

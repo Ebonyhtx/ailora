@@ -159,6 +159,7 @@ export interface EphemeralSlipPayload {
   readonly routine_id?: string | null | undefined;
   readonly allow_remember?: boolean | undefined;
   readonly allow_scope_grant?: boolean | undefined;
+  readonly allow_reversible_write_grant?: boolean | undefined;
   readonly allow_browser_session?: boolean | undefined;
   readonly use_case?: string | undefined;
   readonly cron_expr?: string | undefined;
@@ -1484,7 +1485,9 @@ export interface PersonalVaultItem {
   readonly id: string;
   readonly name: string;
   readonly site_url: string;
+  readonly origin?: string | null | undefined;
   readonly username: string;
+  readonly masked_username?: string | undefined;
   readonly credential_handle: string;
   readonly notes: string | null;
   readonly created_at: string;

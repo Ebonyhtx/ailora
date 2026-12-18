@@ -11,6 +11,9 @@ Microsoft Edge (`edge://extensions` → Load unpacked). Both browsers use the sa
 3. Click **让 Ailora 使用此标签页** to grant only the active tab/site; Ailora shows a visible
    indicator on that tab while operating it.
 4. Revoke the tab from the Side Panel at any time, or click 停止 on the live session card in Ailora.
+5. Click **撤销配对令牌** in the Side Panel to revoke the pairing token on the server and clear it
+   from the browser; the server API (`GET /api/browser/bridge/status`,
+   `POST /api/browser/bridge/tokens/:id/revoke`) also lists and revokes active bridge tokens.
 
 ## Permissions & privacy
 

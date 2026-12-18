@@ -118,7 +118,7 @@ export function listActiveAuthorizations(
     );
   }
 
-  const sessionGrants = new BrowserSessionGrantStore(db).listActive();
+  const sessionGrants = new BrowserSessionGrantStore(db).listActive(nowMs);
   for (const grant of sessionGrants) {
     const useCase = grant.action_class === 'click' ? 'browser_click' : 'browser_type';
     entries.push(
@@ -129,7 +129,7 @@ export function listActiveAuthorizations(
         destination: grant.site,
         ...destinationLabels(useCase, grant.site),
         use_case: useCase,
-        expires_at: null,
+        expires_at: grant.expires_at ?? null,
         max_actions: null,
         used_count: null,
         remaining_actions: null,

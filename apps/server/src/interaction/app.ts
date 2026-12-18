@@ -403,9 +403,13 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
               return;
             }
             tokenId = verified;
-            deps.browserSessionManager.bridge.attachConnection(tokenId, (frame) => {
-              ws.send(JSON.stringify(frame));
-            });
+            deps.browserSessionManager.bridge.attachConnection(
+              tokenId,
+              (frame) => {
+                ws.send(JSON.stringify(frame));
+              },
+              () => ws.close(1000, 'Pairing token revoked'),
+            );
             return;
           }
           deps.browserSessionManager.bridge.handleClientFrame(tokenId, raw);

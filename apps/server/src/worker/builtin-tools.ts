@@ -9,6 +9,7 @@ import {
   VERIFIER_MAX_TOOL_CALLS,
   HumanCheckpointRequestSchema,
   assertToolAllowedForRole,
+  normalizeOrigin,
   getToolDefinition,
   toolsForProfileNames,
   wrapUntrustedArtifact,
@@ -2992,7 +2993,7 @@ export function createBuiltinWorkerTools(
 
     browser: tool({
       description:
-        'Browse public web pages through the managed BrowserSessionManager (navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close), open the live session card, or verify a local HTML deliverable.',
+        'Browse public web pages through the managed BrowserSessionManager (navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close), list non-secret saved personal credential metadata (list_credentials returns id/name/origin only), fill a saved personal credential into the exact-origin managed page (fill_credential with session_id, credential_item_id and origin — never pass or expect a secret; requires a fresh confirmation and is unavailable for extension tabs), open the live session card, or verify a local HTML deliverable.',
       inputSchema: z.object({
         action: z.enum([
           'inspect_url',
@@ -3001,6 +3002,8 @@ export function createBuiltinWorkerTools(
           'snapshot',
           'click',
           'type',
+          'list_credentials',
+          'fill_credential',
           'scroll',
           'screenshot',
           'takeover',
@@ -3010,6 +3013,8 @@ export function createBuiltinWorkerTools(
         url: z.string().url().optional(),
         html_path: z.string().optional(),
         session_id: z.string().optional(),
+        credential_item_id: z.string().max(128).optional(),
+        origin: z.string().max(256).optional(),
         selector: z.string().max(500).optional(),
         text: z.string().max(4000).optional(),
         direction: z.enum(['up', 'down', 'top', 'bottom']).optional(),
@@ -3021,6 +3026,8 @@ export function createBuiltinWorkerTools(
         url,
         html_path,
         session_id,
+        credential_item_id,
+        origin,
         selector,
         text,
         direction,
@@ -3082,6 +3089,30 @@ export function createBuiltinWorkerTools(
         if (!ctx.browserSessionManager) {
           return { ok: false, error: 'Browser runtime is not attached in this worker.' };
         }
+        if (action === 'list_credentials') {
+          const rows = ctx.db
+            .prepare(
+              `SELECT id, name, site_url, origin FROM personal_vault_items
+               ORDER BY updated_at DESC, created_at DESC`,
+            )
+            .all() as Array<{
+            id: string;
+            name: string;
+            site_url: string;
+            origin: string | null;
+          }>;
+          const items = rows.flatMap((row) => {
+            const origin = row.origin
+              ? normalizeOrigin(row.origin)
+              : normalizeOrigin(row.site_url, { assumeHttps: true });
+            return origin ? [{ id: row.id, name: row.name, origin }] : [];
+          });
+          return {
+            ok: true,
+            items,
+            note: 'Metadata only. Use fill_credential with an exact origin; never pass secrets.',
+          };
+        }
         if (url) {
           let host = '';
           try {
@@ -3090,6 +3121,23 @@ export function createBuiltinWorkerTools(
             host = '';
           }
           const skillDenied = checkActiveSkill('browser', host || undefined);
+          if (skillDenied) return { ok: false, skill_scope_denied: true, error: skillDenied };
+        }
+        const isFillCredential = action === 'fill_credential';
+        if (isFillCredential) {
+          if (!session_id || !credential_item_id || !origin) {
+            return {
+              ok: false,
+              error: 'fill_credential requires session_id, credential_item_id and origin.',
+            };
+          }
+          let originHost = '';
+          try {
+            originHost = new URL(origin).hostname.toLowerCase();
+          } catch {
+            originHost = '';
+          }
+          const skillDenied = checkActiveSkill('browser', originHost || undefined);
           if (skillDenied) return { ok: false, skill_scope_denied: true, error: skillDenied };
         }
         const isInspect = action === 'inspect_url';
@@ -3105,7 +3153,7 @@ export function createBuiltinWorkerTools(
           'handback',
           'close',
         ];
-        if (!brokerActions.includes(brokerActionRaw as BrowserActionName)) {
+        if (!isFillCredential && !brokerActions.includes(brokerActionRaw as BrowserActionName)) {
           return { ok: false, error: `Unsupported browser action "${action}".` };
         }
         const brokerAction = brokerActionRaw as BrowserActionName;
@@ -3121,6 +3169,62 @@ export function createBuiltinWorkerTools(
           url ? `打开：${url}` : `动作：${action}`,
         );
         try {
+          if (isFillCredential) {
+            if (typeof ctx.browserSessionManager.fillCredential !== 'function') {
+              const message =
+                'Credential autofill is not supported by the attached browser runtime.';
+              endStep(
+                sid,
+                `填充个人凭据：${session_id!}`,
+                'worker.browser',
+                false,
+                message,
+                {
+                  session_id: session_id!,
+                  credential_item_id,
+                  origin,
+                },
+                { session_id: session_id!, action },
+              );
+              return { ok: false, error: message };
+            }
+            const res = await ctx.browserSessionManager.fillCredential({
+              session_id: session_id!,
+              credential_item_id: credential_item_id!,
+              origin: origin!,
+              ...(approval_id ? { approval_id } : {}),
+              ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
+              ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
+            });
+            const ok = res.ok;
+            endStep(
+              sid,
+              `填充个人凭据：${res.session.site || session_id}`,
+              'worker.browser',
+              ok,
+              res.ok
+                ? res.needs_takeover
+                  ? `个人凭据已填入同源页面，当前页面等待你接管完成登录（${res.reason ?? res.session.state}）。`
+                  : `个人凭据已填入当前同源页面（状态 \`${res.session.state}\`）。`
+                : `凭据填充未完成：${res.error ?? res.reason ?? res.session.state}`,
+              {
+                session_id: session_id!,
+                ...(res.session.site ? { site: res.session.site } : {}),
+                state: res.session.state,
+                credential_item_id,
+                origin,
+              },
+              { session_id: session_id!, action },
+            );
+            return {
+              ok: res.ok,
+              session_id: session_id!,
+              state: res.session.state,
+              url: res.url,
+              ...(res.needs_takeover ? { needs_takeover: true, reason: res.reason } : {}),
+              ...(res.error ? { error: res.error } : {}),
+            };
+          }
           let targetSessionId = session_id;
           if (!targetSessionId) {
             const opened = await ctx.browserSessionManager.openSession({

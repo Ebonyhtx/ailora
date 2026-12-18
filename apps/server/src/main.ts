@@ -396,6 +396,8 @@ export function startAiloraServer(
     connectorPolicy,
     ...(sandboxClient ? { sandboxClient } : {}),
     ...(config.browserCdpUrl ? { cdpUrl: config.browserCdpUrl } : {}),
+    resolveCredentialSecret: (handle) => vault.getSecret(handle),
+    registerSecret: (secret) => redactor.registerSecret(secret),
     liveCards: createBrowserCardCallbacks(db, () => wsHub.flushPendingEvents()),
   });
   const watchLinkChecker = createPolicyGatedLinkChecker(db, (url, abortSignal) =>

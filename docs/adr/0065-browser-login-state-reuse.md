@@ -1,6 +1,6 @@
 # ADR-0065 · Browser Login-State Reuse (Second Wave)
 
-- **Status**: Accepted (2026-12-18) as second-wave boundary; **not implemented in this round**
+- **Status**: Accepted (2026-12-18) as second-wave boundary; prerequisite hardening **implemented 2026-12-18** with ADR-0064; persistent login-state storage/export **not implemented**
 - **Scope**: Capabilities / Orchestrator (browser) / Vault / Approval / Interaction / Web UI / Docs / Testing
 - **Related**: ADR-0023, ADR-0046, ADR-0053, ADR-0064, ADR-0066
 
@@ -18,7 +18,7 @@ Managed browser contexts are ephemeral with no storage state; `profile_key` is a
 
 ### 2.2 Prerequisites fixed earlier
 
-- Normalize browser session sites/grants to scheme+host+port origin; blank `allowed_domains` defaults deny; extension revoke removes Chrome host permissions (`chrome.permissions.remove`); bridge token management exposes visible revoke; session grants get TTL/end-of-run cleanup and unified authorization-list revoke.
+- **Implemented 2026-12-18 (migration `0035`):** browser session sites/grants normalize to scheme+host+port origin; blank `allowed_domains` defaults deny; extension revoke calls `chrome.permissions.remove` for the current origin; bridge token management exposes extension Side Panel self-revoke (`revoke_token`/`token_revoked` frames) plus authenticated `GET /api/browser/bridge/status` (active tokens/grants without hashes) and `POST /api/browser/bridge/tokens/:id/revoke`, and revoked sockets are closed/ignored; browser session grants carry a 24-hour `expires_at` (legacy rows backfilled from `created_at`, NULL rows treated inactive), exclude terminal runs (`completed`/`failed`/`escalated`/`cancelled`) from active lists, and are listed/revoked through `/api/authorizations`. Extension pairing tokens remain in `chrome.storage.local` plaintext; managed CDP contexts remain ephemeral and no cookie/storageState persistence or export was added.
 
 ### 2.3 Second-wave design constraints
 

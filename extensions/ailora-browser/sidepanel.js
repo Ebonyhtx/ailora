@@ -76,6 +76,18 @@ document.getElementById('disconnect').addEventListener('click', async () => {
   setStatus('已断开连接');
 });
 
+document.getElementById('revokeToken').addEventListener('click', async () => {
+  if (!window.confirm('确定撤销当前配对令牌？撤销后需在 Ailora 重新生成并粘贴。')) return;
+  const response = await chrome.runtime.sendMessage({ type: 'revoke_token' });
+  if (response && response.ok) {
+    pairingTokenInput.value = '';
+    await refreshStatus();
+    setStatus(response.warning || '已撤销配对令牌');
+  } else {
+    setStatus((response && response.error) || '撤销失败');
+  }
+});
+
 document.getElementById('grant').addEventListener('click', async () => {
   const response = await chrome.runtime.sendMessage({ type: 'grant_tab' });
   if (response && response.ok) {

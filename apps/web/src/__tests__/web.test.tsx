@@ -1609,6 +1609,13 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(dlg).queryByText('cred://custom')).toBeNull();
     fireEvent.click(within(dlg).getByRole('button', { name: '添加' }));
     expect(within(dlg).getByText('返回安全存储')).toBeTruthy();
+    const siteInput = within(dlg).getByLabelText('网站地址');
+    fireEvent.change(siteInput, { target: { value: 'https://*.example.com' } });
+    expect(siteInput.getAttribute('aria-invalid')).toBe('true');
+    expect(within(dlg).getByRole('alert').textContent).toContain('不支持通配符');
+    fireEvent.change(siteInput, { target: { value: 'https://Example.com/login' } });
+    expect(siteInput.getAttribute('aria-invalid')).toBeNull();
+    expect(within(dlg).getByText('仅匹配完全相同的 https://example.com')).toBeTruthy();
     fireEvent.click(within(dlg).getByRole('button', { name: '返回安全存储' }));
 
     // Usage SVG trend chart + 5-layer bars
@@ -1769,7 +1776,7 @@ describe('Ailora v9.0 Web App', () => {
             destination_label_zh: 'shop.example.com',
             destination_label_en: 'shop.example.com',
             use_case: 'browser_click',
-            expires_at: null,
+            expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
             max_actions: null,
             used_count: null,
             remaining_actions: null,
@@ -1777,6 +1784,24 @@ describe('Ailora v9.0 Web App', () => {
             run_id: 'run_1',
             site: 'shop.example.com',
             action_class: 'click',
+            created_at: new Date().toISOString(),
+          },
+          {
+            id: 'cap_reversible',
+            kind: 'capability_grant',
+            connector: 'sandbox',
+            destination: 'goal:gol_1:docs',
+            destination_label_zh: '关注目标工作区 gol_1 · docs',
+            destination_label_en: 'Goal workspace gol_1 · docs',
+            use_case: 'worker_test_run',
+            expires_at: null,
+            max_actions: null,
+            used_count: 0,
+            remaining_actions: null,
+            routine_id: null,
+            run_id: null,
+            site: null,
+            action_class: null,
             created_at: new Date().toISOString(),
           },
         ]}
@@ -1793,14 +1818,16 @@ describe('Ailora v9.0 Web App', () => {
       screen.getByText(/定时任务授权 · 已用 1\/200 次 · 剩余 199 次 · 到期 \d+\/\d+ \d{2}:\d{2}/),
     ).toBeTruthy();
     expect(screen.getByText(/范围预授权 · 不限次数/)).toBeTruthy();
-    expect(screen.getByText(/浏览器会话授权 · 点击/)).toBeTruthy();
+    expect(screen.getByText(/浏览器会话授权 · 点击 · 到期/)).toBeTruthy();
+    expect(screen.getByText(/可逆写授权/)).toBeTruthy();
+    expect(screen.getByText(/运行项目测试 · 关注目标工作区 gol_1 · docs/)).toBeTruthy();
     expect(screen.queryByText(/运行任务命令/)).toBeNull();
     expect(screen.queryByText(/网页支付/)).toBeNull();
     expect(screen.queryByText(/^tester$/)).toBeNull();
     expect(screen.getByText(/安装项目依赖 · left-pad · pnpm（依赖集 01234567）/)).toBeTruthy();
     expect(screen.queryByText(/package:pnpm/)).toBeNull();
     const revokeButtons = screen.getAllByRole('button', { name: '收回' });
-    expect(revokeButtons).toHaveLength(5);
+    expect(revokeButtons).toHaveLength(6);
     fireEvent.click(revokeButtons[0]!);
     await waitFor(() => expect(onRevokeAuthorization).toHaveBeenCalledTimes(1));
     const resetBtn = screen.getByRole('button', { name: '恢复默认权限' });
@@ -4993,6 +5020,51 @@ describe('ADR-0037 UI guardrails — scope-grant slip, watch acceptance label, a
     expect(onApproveSlip).toHaveBeenCalledWith(
       'msg_package_scope',
       'apr_package_scope',
+      'approved',
+      'once',
+      { rememberScope: true },
+    );
+
+    cleanup();
+    onApproveSlip.mockClear();
+    const reversibleMessage = {
+      ...message,
+      id: 'msg_reversible_scope',
+      content_json: JSON.stringify({
+        id: 'msg_reversible_scope',
+        card_id: 'crd_reversible_scope',
+        kind: 'approval',
+        card_kind: 'approval',
+        approval_id: 'apr_reversible_scope',
+        title: '在关注目标工作区 gol_1 · src 运行任务命令',
+        prompt: '在关注目标工作区 gol_1 · src 运行任务命令',
+        connector: 'sandbox',
+        destination: 'goal:gol_1:src',
+        destination_label: '关注目标工作区 gol_1 · src',
+        use_case: 'worker_shell_exec',
+        allow_reversible_write_grant: true,
+        status: 'pending',
+      }),
+    };
+    render(
+      <ChatStream
+        threadId="thread_main"
+        messages={[reversibleMessage]}
+        streamingText={null}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        chapterDate="十二月十六日"
+        onResolveChoice={() => undefined}
+        onApproveSlip={onApproveSlip}
+        onSelectThemeFromSlip={() => undefined}
+        onReplyToMessage={() => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '以后同范围都准许' }));
+    expect(onApproveSlip).toHaveBeenCalledWith(
+      'msg_reversible_scope',
+      'apr_reversible_scope',
       'approved',
       'once',
       { rememberScope: true },

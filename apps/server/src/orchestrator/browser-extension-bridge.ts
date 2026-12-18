@@ -41,6 +41,7 @@ interface PendingRequest {
 interface BridgeConnection {
   tokenId: string;
   send(frame: BrowserBridgeServerFrame): void;
+  close?: (() => void) | undefined;
   pending: Map<string, PendingRequest>;
 }
 
@@ -131,7 +132,9 @@ export class BrowserExtensionBridge {
         timestamp: nowIso,
       });
     });
+    const connection = this.connections.get(tokenId);
     this.detachConnection(tokenId);
+    connection?.close?.();
   }
 
   grantTab(
@@ -215,10 +218,45 @@ export class BrowserExtensionBridge {
       .all(nowIso) as unknown as TabGrantRow[];
   }
 
-  attachConnection(tokenId: string, send: (frame: BrowserBridgeServerFrame) => void): void {
+  listActiveTokens(nowMs = Date.now()): readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly expires_at: string;
+    readonly last_used_at: string | null;
+    readonly created_at: string;
+    readonly connected: boolean;
+  }[] {
+    const nowIso = new Date(nowMs).toISOString();
+    const rows = this.db
+      .prepare(
+        `SELECT id, label, expires_at, last_used_at, created_at
+         FROM browser_bridge_tokens
+         WHERE revoked_at IS NULL AND expires_at > ?
+         ORDER BY created_at DESC`,
+      )
+      .all(nowIso) as unknown as Array<{
+      id: string;
+      label: string;
+      expires_at: string;
+      last_used_at: string | null;
+      created_at: string;
+    }>;
+    return rows.map((row) => ({ ...row, connected: this.connections.has(row.id) }));
+  }
+
+  attachConnection(
+    tokenId: string,
+    send: (frame: BrowserBridgeServerFrame) => void,
+    close?: () => void,
+  ): void {
     const previous = this.connections.get(tokenId);
     if (previous) this.rejectAll(previous, 'Extension reconnected');
-    const connection: BridgeConnection = { tokenId, send, pending: new Map() };
+    const connection: BridgeConnection = {
+      tokenId,
+      send,
+      ...(close ? { close } : {}),
+      pending: new Map(),
+    };
     this.connections.set(tokenId, connection);
     send({ type: 'hello_ack', token_id: tokenId, ws_path: '/browser-bridge' });
   }
@@ -235,6 +273,7 @@ export class BrowserExtensionBridge {
   }
 
   handleClientFrame(tokenId: string, rawFrame: unknown): void {
+    if (!this.connections.has(tokenId)) return;
     const parsed = BrowserBridgeClientFrameSchema.safeParse(rawFrame);
     if (!parsed.success) return;
     const frame = parsed.data;
@@ -269,6 +308,12 @@ export class BrowserExtensionBridge {
     }
     if (frame.type === 'revoke_tab') {
       this.revokeTab(tokenId, frame.tab_id);
+      return;
+    }
+    if (frame.type === 'revoke_token') {
+      const connection = this.connections.get(tokenId);
+      connection?.send({ type: 'token_revoked' });
+      this.revokeToken(tokenId, `extension:${tokenId}`);
       return;
     }
     if (frame.type === 'heartbeat') {

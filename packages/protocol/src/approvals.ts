@@ -60,6 +60,71 @@ export const ApprovalDecisionInputSchema = z
 export type ApprovalDecisionInput = z.infer<typeof ApprovalDecisionInputSchema>;
 
 /**
+ * Candidate sandbox use cases whose grant model is reserved for exact goal-workspace
+ * targets (ADR-0067 E2-1 option A). Production still denies all of them until a goal
+ * workspace target resolver is wired; own-workspace `tasks/<run-id>` work stays
+ * default-allowed and never uses these grants.
+ */
+export const REVERSIBLE_WRITE_GRANT_USE_CASES = [
+  'worker_shell_exec',
+  'worker_shell_job',
+  'worker_test_run',
+  'worker_build_run',
+  'worker_acceptance_check',
+] as const;
+
+const REVERSIBLE_WRITE_GRANT_USE_CASE_SET: ReadonlySet<string> = new Set(
+  REVERSIBLE_WRITE_GRANT_USE_CASES,
+);
+
+export function isReversibleWriteGrantUseCase(useCase: string): boolean {
+  return REVERSIBLE_WRITE_GRANT_USE_CASE_SET.has(useCase.trim());
+}
+
+export interface ReversibleWriteGrantDestination {
+  readonly goal_id: string;
+  readonly relative_path: string;
+}
+
+/**
+ * Parses an exact goal-workspace destination binding (`goal:<goal-id>:<relative-path>`).
+ * Wildcards, prefixes, absolute paths, traversal segments, control characters and
+ * alternate separators are rejected; the target resolver must additionally confirm the
+ * exact target exists before any grant is created or consumed.
+ */
+export function parseReversibleWriteGrantDestination(
+  destination: string,
+): ReversibleWriteGrantDestination | null {
+  const raw = destination.trim();
+  if (
+    !raw.startsWith('goal:') ||
+    raw.includes('*') ||
+    raw.includes('?') ||
+    raw.includes('#') ||
+    raw.includes('\\')
+  ) {
+    return null;
+  }
+  const rest = raw.slice('goal:'.length);
+  const splitAt = rest.indexOf(':');
+  if (splitAt <= 0 || splitAt === rest.length - 1) return null;
+  const goalId = rest.slice(0, splitAt);
+  const relativePath = rest.slice(splitAt + 1);
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(goalId)) return null;
+  if (relativePath.length > 200 || relativePath.startsWith('/') || relativePath.endsWith('/')) {
+    return null;
+  }
+  if (relativePath.includes(':') || relativePath.includes('%')) return null;
+  for (const ch of relativePath) {
+    const code = ch.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f) return null;
+  }
+  const segments = relativePath.split('/');
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..')) return null;
+  return { goal_id: goalId, relative_path: relativePath };
+}
+
+/**
  * Keeps `package:<manager>:<name>@<digest>` identities on stored approval/grant rows while
  * rendering a readable dependency-set label for approval cards, requests, and settings.
  */
@@ -68,6 +133,13 @@ export function formatApprovalDestinationLabel(
   destination: string,
   locale: 'zh' | 'en' = 'zh',
 ): string {
+  if (isReversibleWriteGrantUseCase(useCase)) {
+    const parsed = parseReversibleWriteGrantDestination(destination);
+    if (!parsed) return destination;
+    return locale === 'en'
+      ? `Goal workspace ${parsed.goal_id} · ${parsed.relative_path}`
+      : `关注目标工作区 ${parsed.goal_id} · ${parsed.relative_path}`;
+  }
   if (useCase !== 'worker_package_install' || !destination.startsWith('package:')) {
     return destination;
   }
@@ -92,6 +164,7 @@ export const BrowserSessionGrantSchema = z
     granted_by_device_id: z.string().min(1).max(128).nullable(),
     created_at: z.string(),
     revoked_at: z.string().nullable(),
+    expires_at: z.string().nullable().optional(),
   })
   .strict();
 export type BrowserSessionGrant = z.infer<typeof BrowserSessionGrantSchema>;

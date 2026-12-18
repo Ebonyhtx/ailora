@@ -830,16 +830,19 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
           'High-risk actions always require a fresh once confirmation',
         );
       }
-      if (!PreapprovalStore.isGrantableCapabilityUseCase(before.use_case)) {
+      const capabilityGrantRequest = {
+        connector: before.connector,
+        destination: before.destination,
+        use_case: before.use_case,
+      };
+      if (!preapprovalStore.isGrantableCapabilityAction(capabilityGrantRequest)) {
         throw new AiloraError(
           'ERR_APPROVAL_HIGH_RISK_SCOPE',
           'Payments, permanent deletes, and external sends cannot be remembered as a long-lived grant',
         );
       }
-      PreapprovalStore.validateCapabilityGrantTarget({
-        connector: before.connector,
-        destination: before.destination,
-        use_case: before.use_case,
+      PreapprovalStore.validateCapabilityGrantTarget(capabilityGrantRequest, {
+        reversibleWriteTargets: preapprovalStore.reversibleWriteTargets,
       });
     }
 

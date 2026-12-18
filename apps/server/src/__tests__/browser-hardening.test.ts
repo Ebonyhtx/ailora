@@ -304,7 +304,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         allowedDomains: ['example.com'],
       });
       expect(session.state).toBe('agent_control');
-      expect(session.site).toBe('example.com');
+      expect(session.site).toBe('https://example.com');
       expect(session.card_id).toBeTruthy();
       expect(session.card_message_id).toBeTruthy();
       expect(h.engine.opened).toContain(session.id);
@@ -586,7 +586,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         runId: 'run_web_1',
         cardMessageId: 'msg_click_unused',
         connector: 'browser',
-        destination: 'example.com',
+        destination: 'https://example.com',
         useCase: 'browser_click',
         impactSummary: 'Click button on example.com',
         scope: 'once',
@@ -674,7 +674,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         h.preapprovalStore.create(
           {
             connector: 'browser',
-            destination: 'shop.example.com',
+            destination: 'https://shop.example.com',
             use_case: 'browser_purchase',
             merchant: 'Bookshop',
             max_amount_usd: 20,
@@ -690,7 +690,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       const pre = h.preapprovalStore.create(
         {
           connector: 'browser',
-          destination: 'shop.example.com',
+          destination: 'https://shop.example.com',
           use_case: 'browser_purchase',
           merchant: 'Bookshop',
           max_amount_usd: 15,
@@ -760,7 +760,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         runId: 'run_web_1',
         cardMessageId: 'msg_pay_unused',
         connector: 'browser',
-        destination: 'shop.example.com',
+        destination: 'https://shop.example.com',
         useCase: 'browser_purchase',
         impactSummary: 'Pay $12.50 to Bookshop',
         scope: 'once',
@@ -919,7 +919,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         runId: 'run_web_1',
         cardMessageId: 'msg_click_session',
         connector: 'browser',
-        destination: 'example.com',
+        destination: 'https://example.com',
         useCase: 'browser_click',
         impactSummary: '在 example.com 点击按钮',
         scope: 'once',
@@ -943,7 +943,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         | undefined;
       expect(grantRow).toMatchObject({
         run_id: 'run_web_1',
-        site: 'example.com',
+        site: 'https://example.com',
         action_class: 'click',
         revoked_at: null,
       });
@@ -977,7 +977,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         runId: 'run_web_1',
         cardMessageId: 'msg_send_high',
         connector: 'browser',
-        destination: 'example.com',
+        destination: 'https://example.com',
         useCase: 'browser_send',
         impactSummary: '在 example.com 发送内容',
         scope: 'once',
@@ -1005,7 +1005,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         runId: 'run_web_1',
         cardMessageId: 'msg_routine_session',
         connector: 'browser',
-        destination: 'example.com',
+        destination: 'https://example.com',
         useCase: 'browser_click',
         impactSummary: '在 example.com 点击按钮',
         scope: 'once',
@@ -1051,7 +1051,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         runId: 'run_web_1',
         cardMessageId: 'msg_click_reset',
         connector: 'browser',
-        destination: 'example.com',
+        destination: 'https://example.com',
         useCase: 'browser_click',
         impactSummary: '在 example.com 点击按钮',
         scope: 'once',
@@ -1170,7 +1170,7 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
       });
       expect(session.state).toBe('agent_control');
       expect(session.provider).toBe('extension-tab');
-      expect(session.allowed_domains).toContain('docs.example.com');
+      expect(session.allowed_domains).toContain('https://docs.example.com');
 
       const nav = await h.sessionManager.performAction({
         session_id: session.id,
@@ -1213,6 +1213,56 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
       const inFlight = bridge.dispatchAction({ tabId: 'tab_2', action: 'snapshot' });
       bridge.attachConnection(p2.id, () => undefined);
       await expect(inFlight).rejects.toMatchObject({ code: 'ERR_BROWSER_BRIDGE_UNAVAILABLE' });
+
+      // Extension can visibly revoke its own pairing token; server acknowledges, closes and clears grants
+      const p3 = bridge.createPairingToken('Chrome Self Revoke', h.deviceId, T0);
+      bridge.grantTab(p3.id, { tabId: 'tab_3', origin: 'https://docs.example.com' });
+      const p3Frames: Array<Record<string, unknown>> = [];
+      let p3Closed = false;
+      bridge.attachConnection(
+        p3.id,
+        (frame) => p3Frames.push(frame as Record<string, unknown>),
+        () => {
+          p3Closed = true;
+        },
+      );
+      expect(bridge.listActiveTokens().map((token) => token.id)).toContain(p3.id);
+      bridge.handleClientFrame(p3.id, { type: 'revoke_token' });
+      expect(p3Frames.at(-1)?.['type']).toBe('token_revoked');
+      expect(p3Closed).toBe(true);
+      expect(bridge.isConnected(p3.id)).toBe(false);
+      expect(bridge.listActiveGrants(p3.id)).toHaveLength(0);
+      expect(bridge.verifyToken(p3.token, T0 + 1000)).toBeNull();
+      expect(bridge.listActiveTokens().map((token) => token.id)).not.toContain(p3.id);
+      // Frames from a revoked/detached socket never write grants or audits.
+      bridge.handleClientFrame(p3.id, {
+        type: 'grant_tab',
+        tab_id: 'tab_after_revoke',
+        origin: 'https://docs.example.com',
+      });
+      expect(bridge.listActiveGrants(p3.id)).toHaveLength(0);
+
+      // Bridge status API lists active token metadata without hashes; auth is required.
+      const statusRes = await h.app.request('/api/browser/bridge/status', { headers: h.headers });
+      expect(statusRes.status).toBe(200);
+      const statusText = await statusRes.text();
+      expect(statusText).not.toContain('token_hash');
+      expect(statusText).not.toContain(p2.token);
+      const statusJson = JSON.parse(statusText) as {
+        tokens: Array<{ id: string; label: string; connected: boolean }>;
+      };
+      expect(statusJson.tokens.find((token) => token.id === p2.id)).toMatchObject({
+        label: 'Edge',
+        connected: true,
+      });
+      const unauthStatus = await h.app.request('/api/browser/bridge/status');
+      expect(unauthStatus.status).toBe(401);
+      const revokeRes = await h.app.request(`/api/browser/bridge/tokens/${p2.id}/revoke`, {
+        method: 'POST',
+        headers: h.headers,
+      });
+      expect(revokeRes.status).toBe(200);
+      expect(bridge.isConnected(p2.id)).toBe(false);
     } finally {
       h.cleanup();
     }
@@ -1279,7 +1329,7 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
         headers: h.headers,
         body: JSON.stringify({
           connector: 'browser',
-          destination: 'shop.example.com',
+          destination: 'https://shop.example.com',
           use_case: 'browser_purchase',
           merchant: 'Bookshop',
           max_amount_usd: 20,

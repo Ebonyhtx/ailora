@@ -1003,7 +1003,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   browser: workerTool({
     name: 'browser',
     description:
-      'Browse public web pages through the managed BrowserSessionManager (navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close), open the live session card, or verify a local HTML deliverable.',
+      'Browse public web pages through the managed BrowserSessionManager (navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close), list non-secret saved personal credential metadata (list_credentials returns id/name/origin only), fill a saved personal credential into the exact-origin managed page (fill_credential with session_id, credential_item_id and origin — never pass or expect a secret; requires a fresh confirmation and is unavailable for extension tabs), open the live session card, or verify a local HTML deliverable.',
     inputSchema: z.object({
       action: z.enum([
         'inspect_url',
@@ -1012,6 +1012,8 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
         'snapshot',
         'click',
         'type',
+        'list_credentials',
+        'fill_credential',
         'scroll',
         'screenshot',
         'takeover',
@@ -1021,6 +1023,8 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
       url: z.string().url().optional(),
       html_path: z.string().optional(),
       session_id: z.string().optional(),
+      credential_item_id: z.string().max(128).optional(),
+      origin: z.string().max(256).optional(),
       selector: z.string().max(500).optional(),
       text: z.string().max(4000).optional(),
       direction: z.enum(['up', 'down', 'top', 'bottom']).optional(),

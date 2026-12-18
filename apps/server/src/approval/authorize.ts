@@ -11,6 +11,7 @@ import { withImmediateTx } from '../db/index.js';
 import { CheckpointStore, isSpendLikeUseCase, type SpendActionFacts } from './checkpoints.js';
 import type { ApprovalGate } from './gate.js';
 import { PreapprovalStore, isOwnWorkspaceReversibleSandboxAction } from './preapproval.js';
+import type { BoundReversibleWriteGrantTarget } from './reversible-write-grants.js';
 import {
   normalizeSpendFacts,
   spendCheckpointRequiredError,
@@ -42,7 +43,12 @@ export type AuthorizedActionSource =
       readonly spend_checkpoint_id?: string | undefined;
     }
   | { readonly mode: 'preapproval'; readonly preapproval: ApprovalPreapproval }
-  | { readonly mode: 'capability_grant'; readonly grant: CapabilityGrant }
+  | {
+      readonly mode: 'capability_grant';
+      readonly grant: CapabilityGrant;
+      /** Exact goal-workspace binding for reversible-write grants (ADR-0067 E2-1 option A). */
+      readonly reversible_write_target?: BoundReversibleWriteGrantTarget | undefined;
+    }
   | { readonly mode: 'own_workspace'; readonly action_key: string };
 
 export interface ActionAuthorizerOptions {
@@ -209,7 +215,17 @@ export class ActionAuthorizer {
         ...(request.nowMs !== undefined ? { nowMs: request.nowMs } : {}),
       });
       if (grant) {
-        return { mode: 'capability_grant', grant };
+        const reversibleWriteTarget =
+          this.options.preapprovalStore.resolveReversibleWriteGrantTarget({
+            connector: request.connector,
+            destination: request.destination,
+            use_case: request.use_case,
+          });
+        return {
+          mode: 'capability_grant',
+          grant,
+          ...(reversibleWriteTarget ? { reversible_write_target: reversibleWriteTarget } : {}),
+        };
       }
     }
 

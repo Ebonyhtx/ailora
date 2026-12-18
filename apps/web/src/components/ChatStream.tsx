@@ -2775,7 +2775,8 @@ export function ChatStream({
                     {isEn ? 'Change something' : '改一下'}
                   </button>
                 ) : slip.allow_browser_session ||
-                  (slip.allow_scope_grant && !slip.allow_remember) ? (
+                  ((slip.allow_scope_grant || slip.allow_reversible_write_grant) &&
+                    !slip.allow_remember) ? (
                   <button
                     type="button"
                     className="slip-btn slip-btn-secondary"

@@ -824,9 +824,29 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       });
       expect(pvCreateRes.status).toBe(201);
       const pvCreated = (await pvCreateRes.json()) as {
-        item: { id: string; credential_handle: string; name: string };
+        item: {
+          id: string;
+          credential_handle: string;
+          name: string;
+          origin: string | null;
+          masked_username: string;
+        };
       };
       expect(pvCreated.item.credential_handle).toMatch(/^cred:\/\/pvault_/);
+      expect(pvCreated.item.origin).toBe('https://github.com');
+      expect(pvCreated.item.masked_username).toBe('e***y');
+
+      const pvInvalidRes = await ctx.app.request('/api/personal-vault', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: 'Bad Site',
+          site_url: 'javascript:alert(1)',
+          secret: 'ailora-invalid-site-secret',
+        }),
+      });
+      expect(pvInvalidRes.status).toBe(400);
+      expect(await pvInvalidRes.text()).not.toContain('ailora-invalid-site-secret');
 
       const pvListRes = await ctx.app.request('/api/personal-vault', {
         headers: { authorization: `Bearer ${creds.deviceToken}` },
@@ -839,9 +859,30 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       const pvPatchRes = await ctx.app.request(`/api/personal-vault/${pvCreated.item.id}`, {
         method: 'PATCH',
         headers,
-        body: JSON.stringify({ notes: 'Rotated notes' }),
+        body: JSON.stringify({
+          notes: 'Rotated notes',
+          site_url: 'https://GitHub.com/login?ref=1',
+        }),
       });
       expect(pvPatchRes.status).toBe(200);
+      const pvPatched = (await pvPatchRes.json()) as {
+        item: { origin: string | null; site_url: string };
+      };
+      expect(pvPatched.item.origin).toBe('https://github.com');
+      expect(pvPatched.item.site_url).toBe('https://GitHub.com/login?ref=1');
+
+      const originalVaultSecret = ctx.vault.getSecret(pvCreated.item.credential_handle);
+      const pvBadPatchRes = await ctx.app.request(`/api/personal-vault/${pvCreated.item.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          site_url: 'javascript:alert(1)',
+          secret: 'should-not-replace-before-validation',
+        }),
+      });
+      expect(pvBadPatchRes.status).toBe(400);
+      expect(await pvBadPatchRes.text()).not.toContain('should-not-replace-before-validation');
+      expect(ctx.vault.getSecret(pvCreated.item.credential_handle)).toBe(originalVaultSecret);
 
       // 4. Upload a collection doc + spark, preview & export selective .zip, dry-run & restore
       await ctx.app.request('/api/threads/thread_main/messages', {
@@ -5267,6 +5308,20 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         remember_scope: true,
       });
       expect(sendDecide.status).toBeGreaterThanOrEqual(400);
+      insertApproval('apr_cap_reversible', spawnAwaitingRun(), {
+        connector: 'sandbox',
+        destination: 'goal:gol_1:docs',
+        useCase: 'worker_shell_exec',
+        riskTier: 'low',
+      });
+      const reversibleDecide = await decide('apr_cap_reversible', {
+        decision: 'approved',
+        scope: 'once',
+        remember_scope: true,
+      });
+      expect(reversibleDecide.status).toBeGreaterThanOrEqual(400);
+      const reversibleBody = (await reversibleDecide.json()) as { error?: { code?: string } };
+      expect(reversibleBody.error?.code).toBe('ERR_APPROVAL_HIGH_RISK_SCOPE');
       expect(() =>
         store.createCapabilityGrant({
           connector: 'email',

@@ -478,8 +478,23 @@ describe('@ailora/protocol manifests & focus mode', () => {
         id: 'pv_1',
         name: 'GitHub',
         site_url: 'https://github.com',
+        origin: 'https://github.com',
         username: 'reader@example.com',
         masked_username: 're***@example.com',
+        credential_handle: 'cred://pvault_1',
+        created_at: '2026-12-13T10:00:00Z',
+        updated_at: '2026-12-13T10:00:00Z',
+      }).success,
+    ).toBe(true);
+    expect(
+      PersonalVaultItemSchema.safeParse({
+        id: 'pv_2',
+        name: 'Legacy without origin',
+        site_url: '',
+        origin: null,
+        username: '',
+        masked_username: '',
+        credential_handle: 'cred://pvault_2',
         created_at: '2026-12-13T10:00:00Z',
         updated_at: '2026-12-13T10:00:00Z',
       }).success,

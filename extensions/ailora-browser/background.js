@@ -6,6 +6,7 @@
 
 let socket = null;
 let connectedToken = null;
+let tokenRevokeResolver = null;
 
 async function loadConfig() {
   const stored = await chrome.storage.local.get(['bridgeUrl', 'pairingToken']);
@@ -247,6 +248,12 @@ function connect() {
           } catch {
             return;
           }
+          if (frame.type === 'token_revoked') {
+            const resolveRevoke = tokenRevokeResolver;
+            tokenRevokeResolver = null;
+            if (resolveRevoke) resolveRevoke(true);
+            return;
+          }
           if (frame.type === 'action') {
             try {
               const result = await executeAction(frame.tab_id, frame);
@@ -284,6 +291,27 @@ async function disconnect() {
   return { ok: true };
 }
 
+async function revokeToken() {
+  if (!socket || socket.readyState !== WebSocket.OPEN) {
+    return { ok: false, error: '请先连接到本机 Ailora 后再撤销配对令牌' };
+  }
+  const acked = await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (tokenRevokeResolver === resolveAck) tokenRevokeResolver = null;
+      resolve(false);
+    }, 3000);
+    function resolveAck(value) {
+      clearTimeout(timer);
+      resolve(value);
+    }
+    tokenRevokeResolver = resolveAck;
+    safeSend({ type: 'revoke_token' });
+  });
+  await disconnect();
+  await chrome.storage.local.remove('pairingToken');
+  return acked ? { ok: true } : { ok: true, warning: '服务器未确认撤销，本机配对令牌已清除' };
+}
+
 async function grantCurrentTab() {
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
   const tab = tabs[0];
@@ -311,6 +339,16 @@ async function revokeCurrentTab() {
   const tab = tabs[0];
   if (!tab || typeof tab.id !== 'number') return { ok: false, error: '未找到当前标签页' };
   safeSend({ type: 'revoke_tab', tab_id: String(tab.id) });
+  if (typeof tab.url === 'string') {
+    try {
+      const origin = new URL(tab.url).origin;
+      if (/^https?:/.test(origin)) {
+        await chrome.permissions.remove({ origins: [`${origin}/*`] });
+      }
+    } catch {
+      // Permission removal is best-effort; the server-side grant is still revoked.
+    }
+  }
   await showIndicator(tab.id, false);
   return { ok: true };
 }
@@ -320,6 +358,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   const handlers = {
     connect,
     disconnect,
+    revoke_token: revokeToken,
     grant_tab: grantCurrentTab,
     revoke_tab: revokeCurrentTab,
     status: async () => ({

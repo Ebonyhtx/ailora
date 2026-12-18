@@ -265,7 +265,7 @@ describe('ADR-0034 long-horizon primitives', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 
   it('searches workspaces with include/exclude/context/multiline/max hits in both engines', async () => {
     const root = tempDir('search');

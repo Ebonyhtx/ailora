@@ -5,10 +5,15 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
   BrowserActionRequestSchema,
+  BrowserFillCredentialRequestSchema,
   BrowserHtmlVerificationResultSchema,
   BrowserSessionRecordSchema,
+  normalizeOrigin,
+  originFromUrl,
+  redactBrowserSnapshotSecret,
   type BrowserActionRequest,
   type BrowserActionResult,
+  type BrowserFillCredentialRequest,
   type BrowserHtmlVerificationInput,
   type BrowserHtmlVerificationResult,
   type BrowserProvider,
@@ -88,6 +93,10 @@ export interface BrowserSessionManagerOptions {
   readonly liveCards?: BrowserLiveCardCallbacks | undefined;
   readonly defaultProvider?: BrowserProvider | undefined;
   readonly now?: (() => number) | undefined;
+  /** Host-side vault resolver used only by managed-CDP credential autofill (ADR-0064). */
+  readonly resolveCredentialSecret?: ((handle: string) => string) | undefined;
+  /** Defense-in-depth registration of a filled secret with the logger redactor. */
+  readonly registerSecret?: ((secret: string) => void) | undefined;
 }
 
 const PRIVATE_HOST_RE =
@@ -154,11 +163,7 @@ function rowToSession(row: BrowserSessionRow): BrowserSessionRecord {
 }
 
 function siteFromUrl(rawUrl: string): string {
-  try {
-    return new URL(rawUrl).hostname.toLowerCase();
-  } catch {
-    return '';
-  }
+  return originFromUrl(rawUrl) ?? '';
 }
 
 export function isPrivateOrLocalUrl(rawUrl: string): boolean {
@@ -172,17 +177,15 @@ export function isPrivateOrLocalUrl(rawUrl: string): boolean {
   }
 }
 
-function hostMatchesAllowedDomains(host: string, allowed: readonly string[]): boolean {
-  if (allowed.length === 0) return true;
-  const cleanHost = host.toLowerCase();
-  return allowed.some((raw) => {
-    const domain = raw.toLowerCase().trim();
-    return cleanDomainMatches(cleanHost, domain);
-  });
+function normalizeAllowedOrigin(raw: string): string | null {
+  return normalizeOrigin(raw, { assumeHttps: true });
 }
 
-function cleanDomainMatches(host: string, domain: string): boolean {
-  return host === domain || host.endsWith(`.${domain}`);
+function originMatchesAllowedDomains(rawUrl: string, allowed: readonly string[]): boolean {
+  if (allowed.length === 0) return false;
+  const origin = originFromUrl(rawUrl);
+  if (!origin) return false;
+  return allowed.some((raw) => normalizeAllowedOrigin(raw) === origin);
 }
 
 const MAX_SNAPSHOT_TEXT_CHARS = 12_000;
@@ -517,10 +520,18 @@ export class BrowserSessionManager implements BrowserSessionPort {
       }
       origin = grant.origin;
     }
-    const allowedDomains = [...(input.allowedDomains ?? [])];
+    const allowedDomains = (input.allowedDomains ?? [])
+      .map((entry) => normalizeAllowedOrigin(entry))
+      .filter((entry): entry is string => entry !== null);
+    if (provider !== 'extension-tab' && allowedDomains.length === 0 && input.url) {
+      const initialOrigin = originFromUrl(input.url);
+      if (initialOrigin) allowedDomains.push(initialOrigin);
+    }
     if (provider === 'extension-tab' && origin) {
-      const host = siteFromUrl(origin);
-      if (host && !allowedDomains.includes(host)) allowedDomains.push(host);
+      const normalizedOrigin = normalizeAllowedOrigin(origin);
+      if (normalizedOrigin && !allowedDomains.includes(normalizedOrigin)) {
+        allowedDomains.push(normalizedOrigin);
+      }
     }
     const sessionId = `brs_${randomUUID().slice(0, 12)}`;
     const leaseOwner = `browser:${sessionId}`;
@@ -638,13 +649,13 @@ export class BrowserSessionManager implements BrowserSessionPort {
       );
     }
     const url = new URL(rawUrl);
-    const host = url.hostname.toLowerCase();
+    const origin = originFromUrl(url.toString());
     const allowed = parseStringArray(session.allowed_domains_json);
-    if (!hostMatchesAllowedDomains(host, allowed)) {
+    if (!origin || !originMatchesAllowedDomains(url.toString(), allowed)) {
       throw new AiloraError(
         'ERR_SSRF_BLOCKED',
-        `Browser navigation to "${host}" is outside allowed_domains`,
-        { details: { allowed_domains: allowed } },
+        `Browser navigation to "${origin ?? url.hostname.toLowerCase()}" is outside allowed_domains`,
+        { details: { origin, allowed_domains: allowed } },
       );
     }
     return url.toString();
@@ -654,6 +665,10 @@ export class BrowserSessionManager implements BrowserSessionPort {
     sessionId: string,
     snapshot: BrowserSnapshot,
     nowIso: string,
+    options?: {
+      readonly pauseOnLogin?: boolean | undefined;
+      readonly clearLoginPause?: boolean | undefined;
+    },
   ): { row: BrowserSessionRow; pausedReason: string | null } {
     if (snapshot.url && snapshot.url !== 'about:blank' && isPrivateOrLocalUrl(snapshot.url)) {
       throw new AiloraError(
@@ -669,9 +684,12 @@ export class BrowserSessionManager implements BrowserSessionPort {
     if (safeSnapshot.has_captcha) {
       state = 'paused';
       pauseReason = 'captcha';
-    } else if (safeSnapshot.is_login_page) {
+    } else if (safeSnapshot.is_login_page && options?.pauseOnLogin !== false) {
       state = 'paused';
       pauseReason = 'login';
+    } else if (options?.clearLoginPause && row.state === 'paused' && row.pause_reason === 'login') {
+      state = 'agent_control';
+      pauseReason = null;
     }
     const updated = this.updateSessionRow(
       sessionId,
@@ -707,7 +725,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       snapshot,
     });
     const runId = session.run_id ?? 'browser';
-    const destination = session.site || siteFromUrl(session.url) || 'browser';
+    const destination = siteFromUrl(session.url) || session.site || 'browser';
     const approvalPolicy = loadApprovalPolicy(this.options.db);
     const authorizer = new ActionAuthorizer({
       approvalGate: this.options.approvalGate,
@@ -1226,6 +1244,263 @@ export class BrowserSessionManager implements BrowserSessionPort {
     });
     const session = this.emitUpdate(closed, 'close', { reason }, nowIso);
     return session;
+  }
+
+  /**
+   * Managed-CDP-only personal vault autofill (ADR-0064). Requires an exact origin match
+   * between the request, the stored vault item, and the current top-level page origin;
+   * resolves the secret host-side, requires a fresh high-risk once approval, fills through
+   * the managed engine and returns no secret material. Extension tabs are rejected here.
+   */
+  async fillCredential(rawInput: BrowserFillCredentialRequest): Promise<BrowserActionResult> {
+    const parsed = BrowserFillCredentialRequestSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new AiloraError('ERR_VALIDATION', 'Invalid credential fill request', {
+        details: { issues: parsed.error.issues },
+      });
+    }
+    const input = parsed.data;
+    const row = this.requireRow(input.session_id);
+    if (row.provider === 'extension-tab') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Credential autofill is only available in managed browser sessions',
+      );
+    }
+    if (row.state === 'closed') {
+      throw new AiloraError('ERR_CONFLICT', `Browser session "${row.id}" is already closed`);
+    }
+    if (row.pause_reason === 'rate_limited') {
+      throw new AiloraError(
+        'ERR_CONNECTOR_RATE_LIMITED',
+        'Browser session is hard-stopped after rate limiting; close it instead',
+        { retryable: false, httpStatus: 429 },
+      );
+    }
+    this.options.connectorPolicy.assertNotDenied('browser');
+    if (row.state === 'user_takeover') {
+      throw new AiloraError(
+        'ERR_BROWSER_TAKEOVER_REQUIRED',
+        'The user currently controls this browser session; wait for handback',
+      );
+    }
+    const loginPaused = row.state === 'paused' && row.pause_reason === 'login';
+    if (row.state === 'paused' && !loginPaused) {
+      throw new AiloraError(
+        'ERR_BROWSER_TAKEOVER_REQUIRED',
+        `Browser session is waiting for user takeover (${row.pause_reason ?? 'intervention'})`,
+      );
+    }
+
+    const requestedOrigin = originFromUrl(input.origin);
+    if (!requestedOrigin) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Credential autofill origin must be an absolute http(s) origin',
+      );
+    }
+    const item = this.options.db
+      .prepare(
+        `SELECT id, name, site_url, origin, username, credential_handle
+         FROM personal_vault_items WHERE id = ?`,
+      )
+      .get(input.credential_item_id) as
+      | {
+          id: string;
+          name: string;
+          site_url: string;
+          origin: string | null;
+          username: string;
+          credential_handle: string;
+        }
+      | undefined;
+    if (!item) {
+      throw new AiloraError(
+        'ERR_NOT_FOUND',
+        `Personal vault item "${input.credential_item_id}" not found`,
+      );
+    }
+    const itemOrigin = item.origin
+      ? normalizeOrigin(item.origin)
+      : normalizeOrigin(item.site_url, { assumeHttps: true });
+    if (!itemOrigin) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'This personal vault item has no valid site origin to match',
+      );
+    }
+    if (requestedOrigin !== itemOrigin) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Requested credential origin does not match the saved vault item origin',
+      );
+    }
+    const currentOrigin = originFromUrl(row.url);
+    if (!currentOrigin || currentOrigin !== itemOrigin) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Current browser page origin does not exactly match the saved credential origin',
+      );
+    }
+    this.assertUrlAllowed(row, row.url);
+    if (!this.options.resolveCredentialSecret) {
+      throw new AiloraError(
+        'ERR_VAULT_LOCKED',
+        'Credential autofill requires an unlocked vault credential resolver',
+      );
+    }
+    if (typeof this.engine.fillCredential !== 'function') {
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        'Managed browser engine does not support credential autofill',
+      );
+    }
+
+    const nowMs = this.nowMs();
+    const nowIso = new Date(nowMs).toISOString();
+    const markOriginBlocked = (eventUrl: string | null): BrowserActionResult => {
+      const failed = this.updateSessionRow(
+        row.id,
+        { state: 'paused', pause_reason: 'navigation_blocked' },
+        nowIso,
+      );
+      this.recordEvent(
+        row.id,
+        'agent',
+        'fill_credential',
+        eventUrl || row.url,
+        false,
+        { blocked: true, origin_mismatch: true, credential_id: item.id },
+        nowIso,
+      );
+      const session = this.emitUpdate(
+        failed,
+        'credential_origin_mismatch',
+        { pause_reason: 'navigation_blocked', credential_id: item.id, origin: itemOrigin },
+        nowIso,
+      );
+      return {
+        ok: false,
+        session,
+        needs_takeover: true,
+        reason: 'navigation_blocked',
+        error: 'Credential autofill stopped because the page origin changed',
+      };
+    };
+
+    // Preflight (engine session, exact current origin, password field) and host-side vault
+    // resolution happen BEFORE consuming the single-use approval so a missing field, locked
+    // vault or unavailable engine never burns the user's confirmation.
+    if (typeof this.engine.preflightFillCredential === 'function') {
+      try {
+        await this.engine.preflightFillCredential(row.id, itemOrigin);
+      } catch (err) {
+        if (err instanceof AiloraError && err.code === 'ERR_SSRF_BLOCKED') {
+          return markOriginBlocked(null);
+        }
+        if (err instanceof AiloraError) throw err;
+        throw new AiloraError(
+          'ERR_SANDBOX_BROKER_UNAVAILABLE',
+          'Managed browser credential autofill failed',
+        );
+      }
+    }
+    let secret: string;
+    try {
+      secret = this.options.resolveCredentialSecret(item.credential_handle);
+    } catch (err) {
+      if (err instanceof AiloraError) throw err;
+      throw new AiloraError(
+        'ERR_VAULT_LOCKED',
+        'The personal vault is locked or the credential is unavailable',
+      );
+    }
+    if (!secret) {
+      throw new AiloraError('ERR_VAULT_HANDLE_MISSING', 'Stored credential value is empty');
+    }
+    this.options.registerSecret?.(secret);
+
+    const authorizer = new ActionAuthorizer({
+      approvalGate: this.options.approvalGate,
+      preapprovalStore: this.preapprovalStore,
+    });
+    authorizer.authorize({
+      connector: 'browser',
+      destination: itemOrigin,
+      use_case: 'browser_fill_credential',
+      run_id: row.run_id ?? 'browser',
+      ...(input.approval_id ? { approval_id: input.approval_id } : {}),
+      ...(input.routine_id ? { routine_id: input.routine_id } : {}),
+      ...(input.permission_mode ? { permission_mode: input.permission_mode } : {}),
+      risk_tier: 'high',
+      impact_summary: `在 ${item.name}（${itemOrigin}）填充个人凭据，需要你本次确认`,
+      actor: 'orchestrator:browser-session-manager',
+      nowMs,
+    });
+
+    let snapshot: BrowserSnapshot;
+    try {
+      snapshot = await this.engine.fillCredential(row.id, {
+        origin: itemOrigin,
+        username: item.username,
+        secret,
+      });
+    } catch (err) {
+      if (err instanceof AiloraError && err.code === 'ERR_SSRF_BLOCKED') {
+        return markOriginBlocked(null);
+      }
+      if (err instanceof AiloraError) throw err;
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        'Managed browser credential autofill failed',
+      );
+    }
+    const finalOrigin = originFromUrl(snapshot.url);
+    snapshot = redactBrowserSnapshotSecret(snapshot, secret);
+    if (!finalOrigin || finalOrigin !== itemOrigin) {
+      return markOriginBlocked(snapshot.url || null);
+    }
+    const applied = this.applySnapshot(row.id, snapshot, nowIso, { clearLoginPause: true });
+    const updated = this.emitUpdate(
+      applied.row,
+      'fill_credential',
+      {
+        credential_id: item.id,
+        origin: itemOrigin,
+        ...(applied.pausedReason ? { pause_reason: applied.pausedReason } : {}),
+      },
+      nowIso,
+    );
+    this.recordEvent(
+      row.id,
+      'agent',
+      'fill_credential',
+      snapshot.url || row.url,
+      true,
+      { credential_id: item.id, origin: itemOrigin },
+      nowIso,
+    );
+    appendAuditLog(this.options.db, {
+      actor: 'browser:agent',
+      plane: 'vault',
+      action: 'personal_vault.used',
+      targetRef: item.id,
+      metadata: {
+        name: item.name,
+        origin: itemOrigin,
+        session_id: row.id,
+        run_id: row.run_id,
+      },
+      timestamp: nowIso,
+    });
+    const safe = parseSnapshot(applied.row.last_snapshot_json) ?? snapshot;
+    return {
+      ok: true,
+      session: updated,
+      url: safe.url,
+      title: safe.title,
+      ...(applied.pausedReason ? { needs_takeover: true, reason: applied.pausedReason } : {}),
+    };
   }
 
   async performAction(

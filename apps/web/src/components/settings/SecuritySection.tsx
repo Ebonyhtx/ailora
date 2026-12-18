@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { isReversibleWriteGrantUseCase, normalizeOrigin } from '@ailora/protocol';
 import {
   ArrowLeft,
   CaretRight as ChevronRight,
@@ -83,7 +84,7 @@ function describeCapability(
   if (!dest || dest === row.connector || /^tasks\//.test(dest)) return label;
   const isEn = locale === 'en-US';
   const readable =
-    row.use_case === 'worker_package_install'
+    row.use_case === 'worker_package_install' || isReversibleWriteGrantUseCase(row.use_case)
       ? ((isEn ? row.destination_label_en : row.destination_label_zh) ?? dest)
       : dest;
   return `${label} · ${readable}`;
@@ -95,9 +96,13 @@ function describeAuthorizationMeta(
 ): { readonly typeLabel: string; readonly details: string } {
   const scopeLabel =
     row.kind === 'capability_grant'
-      ? isEn
-        ? 'Capability grant'
-        : '能力授权'
+      ? isReversibleWriteGrantUseCase(row.use_case)
+        ? isEn
+          ? 'Reversible-write grant'
+          : '可逆写授权'
+        : isEn
+          ? 'Capability grant'
+          : '能力授权'
       : row.kind === 'browser_session_grant'
         ? isEn
           ? 'Browser session grant'
@@ -110,6 +115,18 @@ function describeAuthorizationMeta(
             ? 'Scoped pre-approval'
             : '范围预授权';
   const details: string[] = [scopeLabel];
+  const expiryText = (() => {
+    if (!row.expires_at) return null;
+    const expiresMs = Date.parse(row.expires_at);
+    if (!Number.isFinite(expiresMs)) return null;
+    const formatted = new Intl.DateTimeFormat(isEn ? 'en-US' : 'zh-CN', {
+      month: 'numeric',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(expiresMs));
+    return isEn ? `expires ${formatted}` : `到期 ${formatted}`;
+  })();
   if (row.kind === 'preapproval') {
     if (row.max_actions !== null) {
       const used = row.used_count ?? 0;
@@ -126,20 +143,10 @@ function describeAuthorizationMeta(
     } else {
       details.push(isEn ? 'Unlimited' : '不限次数');
     }
-    if (row.expires_at) {
-      const expiresMs = Date.parse(row.expires_at);
-      if (Number.isFinite(expiresMs)) {
-        const formatted = new Intl.DateTimeFormat(isEn ? 'en-US' : 'zh-CN', {
-          month: 'numeric',
-          day: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-        }).format(new Date(expiresMs));
-        details.push(isEn ? `expires ${formatted}` : `到期 ${formatted}`);
-      }
-    }
+    if (expiryText) details.push(expiryText);
   } else if (row.kind === 'browser_session_grant') {
     details.push(row.action_class === 'click' ? (isEn ? 'click' : '点击') : isEn ? 'type' : '输入');
+    if (expiryText) details.push(expiryText);
   }
   return { typeLabel: scopeLabel, details: details.join(' · ') };
 }
@@ -180,6 +187,10 @@ export function SecuritySection({
   const webEnabled = approvalPolicy?.web_fetch !== 'ask';
   const authorizationRows = authorizations;
   const vaultItems = personalVault?.items ?? [];
+  const normalizedSitePreview = siteUrlInput.trim()
+    ? normalizeOrigin(siteUrlInput, { assumeHttps: true })
+    : null;
+  const siteUrlInvalid = Boolean(siteUrlInput.trim() && !normalizedSitePreview);
 
   const openCreateView = () => {
     setSiteUrlInput('');
@@ -221,6 +232,20 @@ export function SecuritySection({
       onNotify(isEn ? 'Please enter the password or token.' : '请填写密码或令牌。', 'error');
       return;
     }
+    const cleanSiteUrl = siteUrlInput.trim();
+    const normalizedSiteOrigin = cleanSiteUrl
+      ? normalizeOrigin(cleanSiteUrl, { assumeHttps: true })
+      : null;
+    if (cleanSiteUrl && !normalizedSiteOrigin) {
+      setVaultInvalid(true);
+      onNotify(
+        isEn
+          ? 'Website must be a valid http(s) URL or hostname.'
+          : '网站站点需为有效的 http(s) 网址或域名。',
+        'error',
+      );
+      return;
+    }
     setVaultInvalid(false);
 
     setSaving(true);
@@ -229,7 +254,7 @@ export function SecuritySection({
         if (!onCreatePersonalVaultItem) return;
         await onCreatePersonalVaultItem({
           name: cleanName,
-          ...(siteUrlInput.trim() ? { site_url: siteUrlInput.trim() } : {}),
+          ...(normalizedSiteOrigin ? { site_url: normalizedSiteOrigin } : {}),
           ...(usernameInput.trim() ? { username: usernameInput.trim() } : {}),
           secret: cleanSecret,
           ...(notesInput.trim() ? { notes: notesInput.trim() } : {}),
@@ -238,7 +263,7 @@ export function SecuritySection({
       } else if (typeof vaultView === 'object' && onUpdatePersonalVaultItem) {
         await onUpdatePersonalVaultItem(vaultView.editId, {
           name: cleanName,
-          site_url: siteUrlInput.trim(),
+          site_url: normalizedSiteOrigin ?? '',
           username: usernameInput.trim(),
           ...(cleanSecret ? { secret: cleanSecret } : {}),
           notes: notesInput.trim() ? notesInput.trim() : null,
@@ -414,7 +439,10 @@ export function SecuritySection({
                         <span className="settings-vault-copy">
                           <span className="settings-row-title">{item.name}</span>
                           <span className="settings-row-desc">
-                            {[item.site_url, maskAccount(item.username || '') || '••••••']
+                            {[
+                              item.origin || item.site_url,
+                              item.masked_username || maskAccount(item.username || '') || '••••••',
+                            ]
                               .filter(Boolean)
                               .join(' · ')}
                           </span>
@@ -467,15 +495,34 @@ export function SecuritySection({
 
             <div className="settings-form-grid">
               <label className="settings-field">
-                <span>{isEn ? 'Website (optional)' : '网址（可选）'}</span>
+                <span>{isEn ? 'Website origin (optional)' : '网站站点（可选，用于同源匹配）'}</span>
                 <input
                   type="text"
                   value={siteUrlInput}
                   onChange={(e) => setSiteUrlInput(e.target.value)}
                   placeholder="https://example.com"
                   aria-label={isEn ? 'Website URL' : '网站地址'}
+                  aria-invalid={siteUrlInvalid || undefined}
                   className="ailora-field"
                 />
+                {siteUrlInput.trim() && normalizedSitePreview ? (
+                  <span className="settings-row-desc">
+                    {isEn
+                      ? `Matches exactly ${normalizedSitePreview}`
+                      : `仅匹配完全相同的 ${normalizedSitePreview}`}
+                  </span>
+                ) : null}
+                {siteUrlInvalid ? (
+                  <span
+                    className="settings-row-desc"
+                    role="alert"
+                    style={{ color: 'var(--ailora-accent-seal)' }}
+                  >
+                    {isEn
+                      ? 'Enter an http(s) URL or hostname; wildcards are not allowed.'
+                      : '请填写有效的 http(s) 网址或域名，不支持通配符。'}
+                  </span>
+                ) : null}
               </label>
 
               <label className="settings-field">

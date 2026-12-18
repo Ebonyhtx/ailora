@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   WarningCircle as AlertCircle,
   CalendarDot as CalendarClock,
@@ -69,6 +69,7 @@ export function CommitmentDetailDialog({
   const [busy, setBusy] = useState<string | null>(null);
   const [sourceExpanded, setSourceExpanded] = useState(false);
   const [sourceCopied, setSourceCopied] = useState(false);
+  const copyResetTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setConfirmDelete(false);
@@ -76,6 +77,16 @@ export function CommitmentDetailDialog({
     setSourceExpanded(false);
     setSourceCopied(false);
   }, [detail?.routine.id]);
+
+  useEffect(
+    () => () => {
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   const routine = detail?.routine ?? null;
   const config = detail?.config ?? null;
@@ -224,7 +235,13 @@ export function CommitmentDetailDialog({
                       onClick={() => {
                         void navigator.clipboard?.writeText(sourceText).then(() => {
                           setSourceCopied(true);
-                          window.setTimeout(() => setSourceCopied(false), 1300);
+                          if (copyResetTimerRef.current !== null) {
+                            window.clearTimeout(copyResetTimerRef.current);
+                          }
+                          copyResetTimerRef.current = window.setTimeout(() => {
+                            copyResetTimerRef.current = null;
+                            setSourceCopied(false);
+                          }, 1300);
                         });
                       }}
                       className="text-[11px] border-0 bg-transparent p-0 cursor-pointer underline underline-offset-2"

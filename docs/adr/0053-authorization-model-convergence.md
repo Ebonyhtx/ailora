@@ -66,11 +66,28 @@ a switch that did nothing. There was no single read/revoke contract for authoriz
 
 Reversible sandbox writes/builds/checks inside the run's own `tasks/<run-id>/` workspace remain
 default-allowed through `ActionAuthorizer` (`own_workspace`) and never create approval rows or
-capability switches. Non-own-workspace writes have no distinct destination-bound rememberable
-scope, and adding one would either duplicate the default-allowed path or broaden egress beyond
-the readable allowlist. The grantable allowlist therefore stays unchanged (read-only scopes +
-`worker_package_install` per ADR-0046); payments, permanent deletes and external sends remain
-non-delegable and always require explicit per-action approval.
+capability switches. Per ADR-0067 E2-1 option A, the reversible-write grant **framework** is
+implemented ahead of goal-level workspaces while production remains **deny-all / ungrantable**:
+
+- The candidate sandbox use cases (`worker_shell_exec`, `worker_shell_job`, `worker_test_run`,
+  `worker_build_run`, `worker_acceptance_check`) are recognized as a separate candidate set, not
+  added to the live `CAPABILITY_GRANT_USE_CASES` allowlist and never routine-grantable.
+- Reversible-write grants require an exact `goal:<goal-id>:<relative-path>` destination binding;
+  wildcards, prefixes, absolute paths, traversal and alternate separators are rejected. A target
+  resolver must confirm the exact target on both creation and consumption; the production
+  resolver is deny-all because goal workspace roots/isolation are not designed yet.
+- Approval cards carry an optional `allow_reversible_write_grant` flag emitted only when the
+  tuple resolves to a configured target; `ActionAuthorizer` attaches the bound target to the
+  authorized source, `capability_grant.created/merged/used` audits include the target binding,
+  and the unified `/api/authorizations` projection/Settings row/revoke path render
+  `可逆写授权` rows once real targets exist.
+- No broker path or mount rule is loosened, and no migration is required: the existing
+  `capability_grants` tuple/unique index remains the source of truth. Payments, permanent
+  deletes and external sends remain non-delegable and always require explicit per-action
+  approval; the read-only + `worker_package_install` allowlist stays unchanged.
+
+The goal-workspace integration batch must define its target root/isolation and inject a real
+resolver before any production target becomes grantable.
 
 ## 3. Red lines preserved
 

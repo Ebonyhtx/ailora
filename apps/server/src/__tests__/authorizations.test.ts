@@ -212,9 +212,9 @@ describe('ADR-0053 connector policy honesty and unified authorization view', () 
       expect(sessionEntry).toMatchObject({
         kind: 'browser_session_grant',
         connector: 'browser',
-        destination: 'shop.example.com',
+        destination: 'https://shop.example.com',
         use_case: 'browser_click',
-        site: 'shop.example.com',
+        site: 'https://shop.example.com',
         action_class: 'click',
         run_id: run.id,
       });

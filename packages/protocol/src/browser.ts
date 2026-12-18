@@ -47,6 +47,24 @@ export const BrowserActionRequestSchema = z
   .strict();
 export type BrowserActionRequest = z.infer<typeof BrowserActionRequestSchema>;
 
+/**
+ * Managed-CDP-only credential autofill request (ADR-0064). The caller supplies only the
+ * target origin and personal-vault item id; the host resolves the secret and fills forms
+ * directly. This action is intentionally separate from BrowserActionNameSchema so the
+ * extension bridge can never dispatch it or receive secrets.
+ */
+export const BrowserFillCredentialRequestSchema = z
+  .object({
+    session_id: z.string().min(1).max(128),
+    credential_item_id: z.string().min(1).max(128),
+    origin: z.string().min(1).max(256),
+    approval_id: z.string().min(1).max(128).optional(),
+    routine_id: z.string().min(1).max(128).optional(),
+    permission_mode: z.enum(['auto', 'ask']).optional(),
+  })
+  .strict();
+export type BrowserFillCredentialRequest = z.infer<typeof BrowserFillCredentialRequestSchema>;
+
 export const BrowserSnapshotSchema = z
   .object({
     url: z.string(),
@@ -60,6 +78,41 @@ export const BrowserSnapshotSchema = z
   })
   .strict();
 export type BrowserSnapshot = z.infer<typeof BrowserSnapshotSchema>;
+
+/**
+ * Removes a credential value from every user/model-visible snapshot field before storage,
+ * event emission, card projection or tool return (ADR-0064). Handles raw and URL-encoded
+ * variants because a page script may reflect input into its title or URL query.
+ */
+export function redactBrowserSnapshotSecret(
+  snapshot: BrowserSnapshot,
+  secret: string,
+): BrowserSnapshot {
+  if (!secret) return snapshot;
+  const variants = new Set<string>([secret]);
+  try {
+    const encoded = encodeURIComponent(secret);
+    if (encoded && encoded !== secret) variants.add(encoded);
+  } catch {
+    // Ignore encoding errors; raw variant still redacts.
+  }
+  const scrub = (value: string): string => {
+    let next = value;
+    for (const variant of variants) {
+      if (variant) next = next.split(variant).join('[redacted]');
+    }
+    return next;
+  };
+  return {
+    ...snapshot,
+    url: scrub(snapshot.url),
+    title: scrub(snapshot.title),
+    text: scrub(snapshot.text),
+    ...(snapshot.payment_merchant !== undefined
+      ? { payment_merchant: scrub(snapshot.payment_merchant) }
+      : {}),
+  };
+}
 
 export const BrowserDownloadSchema = z
   .object({
@@ -152,6 +205,7 @@ export interface BrowserSessionPort {
   ): Promise<BrowserActionResult>;
   closeSession(sessionId: string, reason?: string): Promise<BrowserSessionRecord>;
   verifyHtml?(input: BrowserHtmlVerificationInput): Promise<BrowserHtmlVerificationResult>;
+  fillCredential?(input: BrowserFillCredentialRequest): Promise<BrowserActionResult>;
 }
 
 export const BrowserBridgePairResponseSchema = z
@@ -189,10 +243,17 @@ export const BrowserBridgeRevokeTabSchema = z
   })
   .strict();
 
+export const BrowserBridgeRevokeTokenSchema = z
+  .object({
+    type: z.literal('revoke_token'),
+  })
+  .strict();
+
 export const BrowserBridgeClientFrameSchema = z.discriminatedUnion('type', [
   BrowserBridgeHelloSchema,
   BrowserBridgeGrantTabSchema,
   BrowserBridgeRevokeTabSchema,
+  BrowserBridgeRevokeTokenSchema,
   z
     .object({
       type: z.literal('action_result'),
@@ -217,6 +278,11 @@ export const BrowserBridgeServerFrameSchema = z.discriminatedUnion('type', [
       type: z.literal('hello_ack'),
       token_id: z.string().min(1),
       ws_path: z.literal('/browser-bridge'),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('token_revoked'),
     })
     .strict(),
   z

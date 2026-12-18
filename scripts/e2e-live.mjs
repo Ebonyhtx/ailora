@@ -1265,6 +1265,10 @@ async function main() {
         await settingsDialog
           .locator('input[aria-label="密码或令牌"]')
           .fill('synthetic-e2e-token-42');
+        if (!(await settingsDialog.innerText()).includes('仅匹配完全相同的 https://example.com')) {
+          throw new Error('Vault form missing normalized exact-origin preview');
+        }
+        await page.screenshot({ path: join(screenshotsDir, 'S10-04a-vault-form.png') });
         await settingsDialog.getByRole('button', { name: /^保存$|^Save$/ }).click();
         await settingsDialog.getByText('Demo Service', { exact: true }).waitFor({
           state: 'visible',
@@ -1620,6 +1624,26 @@ async function main() {
         }
         await page.waitForTimeout(180);
         await page.screenshot({ path: join(screenshotsDir, 'S10-07b-security-mobile.png') });
+        await mobileSettingsDialog.getByRole('button', { name: /^添加$|^Add$/ }).click();
+        await mobileSettingsDialog
+          .locator('input[aria-label="网站地址"]')
+          .fill('https://example.com/account?from=mobile');
+        await page.waitForTimeout(180);
+        if (
+          !(await mobileSettingsDialog.innerText()).includes('仅匹配完全相同的 https://example.com')
+        ) {
+          throw new Error('Mobile vault form missing normalized exact-origin preview');
+        }
+        const mobileVaultOverflow = await mobileSettingsDialog.evaluate((el) => ({
+          contentOverflow: Math.max(0, el.scrollWidth - el.clientWidth),
+        }));
+        if (mobileVaultOverflow.contentOverflow > 4) {
+          throw new Error(
+            `Mobile vault form overflow detected: ${JSON.stringify(mobileVaultOverflow)}`,
+          );
+        }
+        await page.screenshot({ path: join(screenshotsDir, 'S10-07c-vault-form-mobile.png') });
+        await mobileSettingsDialog.getByRole('button', { name: /返回安全存储|Back/ }).click();
         await mobileSettingsDialog.locator('button[aria-label="收合"]').click();
         await page.waitForTimeout(260);
 

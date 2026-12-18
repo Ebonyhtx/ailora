@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { AiloraError, CredentialHandleSchema, safeJsonParse } from '@ailora/protocol';
+import {
+  AiloraError,
+  CredentialHandleSchema,
+  normalizeOrigin,
+  safeJsonParse,
+} from '@ailora/protocol';
 import { appendAuditLog, withImmediateTx } from '../../db/index.js';
 import {
   ApiProtocolSchema,
@@ -72,6 +77,73 @@ const PersonalVaultUpdateSchema = z
     notes: z.string().max(500).nullable().optional(),
   })
   .strict();
+
+interface PersonalVaultRow {
+  id: string;
+  name: string;
+  site_url: string;
+  origin: string | null;
+  username: string;
+  credential_handle: string;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function maskVaultUsername(username: string): string {
+  const clean = username.trim();
+  if (!clean) return '';
+  const at = clean.indexOf('@');
+  if (at > 0) {
+    const local = clean.slice(0, at);
+    return `${local.slice(0, 1)}***@${clean.slice(at + 1)}`;
+  }
+  if (clean.length <= 2) return '•••';
+  return `${clean.slice(0, 1)}***${clean.slice(-1)}`;
+}
+
+function normalizeVaultSiteUrl(siteUrl: string): { siteUrl: string; origin: string | null } {
+  const trimmed = siteUrl.trim();
+  if (!trimmed) return { siteUrl: '', origin: null };
+  const origin = normalizeOrigin(trimmed, { assumeHttps: true });
+  if (!origin) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'Website must be a valid http(s) URL or hostname so it can be bound to an exact origin',
+    );
+  }
+  return { siteUrl: trimmed, origin };
+}
+
+function resolveVaultRowOrigin(row: {
+  readonly site_url: string;
+  readonly origin: string | null;
+}): string | null {
+  // A non-null stored origin is authoritative and must normalize cleanly; invalid legacy
+  // values are treated as unmatched rather than falling back to another string.
+  return row.origin
+    ? normalizeOrigin(row.origin)
+    : normalizeOrigin(row.site_url, { assumeHttps: true });
+}
+
+function personalVaultRowToItem(row: PersonalVaultRow): Record<string, unknown> {
+  const origin = resolveVaultRowOrigin(row);
+  return {
+    id: row.id,
+    name: row.name,
+    site_url: row.site_url,
+    origin,
+    username: row.username,
+    masked_username: maskVaultUsername(row.username),
+    credential_handle: row.credential_handle,
+    notes: row.notes,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+const PERSONAL_VAULT_SELECT =
+  'SELECT id, name, site_url, origin, username, credential_handle, notes, created_at, updated_at FROM personal_vault_items';
 
 export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
   const ensureVaultUnlocked = () => {
@@ -306,22 +378,19 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
   });
 
   app.get('/api/personal-vault', (c) => {
-    const items = deps.db
-      .prepare(
-        `SELECT id, name, site_url, username, credential_handle, notes, created_at, updated_at
-       FROM personal_vault_items
-       ORDER BY updated_at DESC`,
-      )
-      .all();
+    const rows = deps.db
+      .prepare(`${PERSONAL_VAULT_SELECT} ORDER BY updated_at DESC`)
+      .all() as unknown as PersonalVaultRow[];
     return c.json({
       vault_unlocked: deps.gateway.getVaultStatus().vault_unlocked,
-      items,
+      items: rows.map(personalVaultRowToItem),
     });
   });
 
   app.post('/api/personal-vault', async (c) => {
     const body = await parseJsonRequest(c, PersonalVaultCreateSchema);
     ensureVaultUnlocked();
+    const { siteUrl, origin } = normalizeVaultSiteUrl(body.site_url ?? '');
     const id = `pvi_${randomUUID().slice(0, 12)}`;
     const handle = `cred://pvault_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     const nowIso = new Date().toISOString();
@@ -331,13 +400,14 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       deps.db
         .prepare(
           `INSERT INTO personal_vault_items (
-           id, name, site_url, username, credential_handle, notes, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           id, name, site_url, origin, username, credential_handle, notes, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
           body.name.trim(),
-          (body.site_url ?? '').trim(),
+          siteUrl,
+          origin,
           (body.username ?? '').trim(),
           handle,
           body.notes ? body.notes.trim() : null,
@@ -349,52 +419,49 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         plane: 'vault',
         action: 'personal_vault.created',
         targetRef: id,
-        metadata: { name: body.name.trim(), site_url: (body.site_url ?? '').trim() },
+        metadata: { name: body.name.trim(), site_url: siteUrl, origin },
         timestamp: nowIso,
       });
     });
 
     const created = deps.db
-      .prepare(
-        'SELECT id, name, site_url, username, credential_handle, notes, created_at, updated_at FROM personal_vault_items WHERE id = ?',
-      )
-      .get(id);
-    return c.json({ item: created }, 201);
+      .prepare(`${PERSONAL_VAULT_SELECT} WHERE id = ?`)
+      .get(id) as unknown as PersonalVaultRow;
+    return c.json({ item: personalVaultRowToItem(created) }, 201);
   });
 
   app.patch('/api/personal-vault/:id', async (c) => {
     const id = c.req.param('id');
     const body = await parseJsonRequest(c, PersonalVaultUpdateSchema);
-    const existing = deps.db.prepare('SELECT * FROM personal_vault_items WHERE id = ?').get(id) as
-      | {
-          id: string;
-          name: string;
-          site_url: string;
-          username: string;
-          credential_handle: string;
-          notes: string | null;
-        }
-      | undefined;
+    const existing = deps.db.prepare(`${PERSONAL_VAULT_SELECT} WHERE id = ?`).get(id) as unknown as
+      PersonalVaultRow | undefined;
     if (!existing) {
       throw new AiloraError('ERR_NOT_FOUND', `Personal vault entry "${id}" not found`);
     }
 
+    const normalizedSite =
+      body.site_url !== undefined
+        ? normalizeVaultSiteUrl(body.site_url)
+        : {
+            siteUrl: existing.site_url,
+            origin: resolveVaultRowOrigin(existing),
+          };
     ensureVaultUnlocked();
     if (body.secret !== undefined) {
       deps.gateway.setCredential(existing.credential_handle, body.secret);
     }
-
     const nowIso = new Date().toISOString();
     withImmediateTx(deps.db, () => {
       deps.db
         .prepare(
           `UPDATE personal_vault_items
-         SET name = ?, site_url = ?, username = ?, notes = ?, updated_at = ?
+         SET name = ?, site_url = ?, origin = ?, username = ?, notes = ?, updated_at = ?
          WHERE id = ?`,
         )
         .run(
           body.name !== undefined ? body.name.trim() : existing.name,
-          body.site_url !== undefined ? body.site_url.trim() : existing.site_url,
+          normalizedSite.siteUrl,
+          normalizedSite.origin,
           body.username !== undefined ? body.username.trim() : existing.username,
           body.notes !== undefined
             ? body.notes === null
@@ -409,17 +476,18 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         plane: 'vault',
         action: 'personal_vault.updated',
         targetRef: id,
-        metadata: { rotated_secret: body.secret !== undefined },
+        metadata: {
+          rotated_secret: body.secret !== undefined,
+          origin: normalizedSite.origin,
+        },
         timestamp: nowIso,
       });
     });
 
     const updated = deps.db
-      .prepare(
-        'SELECT id, name, site_url, username, credential_handle, notes, created_at, updated_at FROM personal_vault_items WHERE id = ?',
-      )
-      .get(id);
-    return c.json({ item: updated });
+      .prepare(`${PERSONAL_VAULT_SELECT} WHERE id = ?`)
+      .get(id) as unknown as PersonalVaultRow;
+    return c.json({ item: personalVaultRowToItem(updated) });
   });
 
   app.delete('/api/personal-vault/:id', (c) => {

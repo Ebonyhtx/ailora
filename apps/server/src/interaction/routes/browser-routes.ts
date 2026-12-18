@@ -154,8 +154,11 @@ export function registerBrowserRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
   });
 
   app.get('/api/browser/bridge/status', (c) => {
-    if (!deps.browserSessionManager) return c.json({ grants: [] });
-    return c.json({ grants: deps.browserSessionManager.bridge.listActiveGrants() });
+    if (!deps.browserSessionManager) return c.json({ grants: [], tokens: [] });
+    return c.json({
+      grants: deps.browserSessionManager.bridge.listActiveGrants(),
+      tokens: deps.browserSessionManager.bridge.listActiveTokens(),
+    });
   });
 
   app.post('/api/browser/bridge/tokens/:id/revoke', (c) => {

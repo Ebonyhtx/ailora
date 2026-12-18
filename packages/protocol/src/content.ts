@@ -230,9 +230,12 @@ export const PersonalVaultItemSchema = z
   .object({
     id: z.string().min(1).max(128),
     name: z.string().min(1).max(120),
-    site_url: z.string().min(1).max(500),
-    username: z.string().min(1).max(200),
-    masked_username: z.string().min(1).max(200),
+    site_url: z.string().max(500),
+    /** Canonical scheme + host + port used for exact-origin managed autofill matching. */
+    origin: z.string().min(1).max(256).nullable(),
+    username: z.string().max(200),
+    masked_username: z.string().max(200),
+    credential_handle: z.string().min(1).max(200),
     notes: z.string().max(500).nullable().optional(),
     created_at: z.string().datetime({ offset: true }),
     updated_at: z.string().datetime({ offset: true }),

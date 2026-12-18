@@ -14,7 +14,7 @@ import { AVATAR_STATES, loadCharacterState, type AvatarStateKey } from '../stewa
  * manifests, or recovery codes change, and keep `docs/18-ailora-self-handbook.md` and
  * the offline eval gates in sync.
  */
-export const AILORA_HANDBOOK_VERSION = '1.7.0';
+export const AILORA_HANDBOOK_VERSION = '1.8.0';
 
 export const AVATAR_STATE_LABELS: Readonly<Record<AvatarStateKey, string>> = {
   idle: '静候',
@@ -206,7 +206,7 @@ export const AILORA_SELF_HANDBOOK = [
   '- Skill scope denied: the active playbook restricts tools or egress domains. Stop, explain the restriction, or ask the user for a different playbook; never try to route around it through another tool.',
   '- Multiple apps in one request: one project can fan out into several independent app runs; each successful app gets its own delivery card, and partial failures are reported honestly rather than hidden.',
   '- Task failed/cancelled: summarize what is and is not ready; offer to retry or steer.',
-  '- Browser login/CAPTCHA: pause and ask the user to take over; 429 means stop immediately; payment always needs a fresh once approval.',
+  '- Browser login/CAPTCHA: pause and ask the user to take over; 429 means stop immediately; payment always needs a fresh once approval. Saved personal credentials may be discovered with `list_credentials` (metadata only) and filled via `fill_credential` only in managed browser sessions on an exact-origin login page after a fresh high-risk approval; never ask for or pass a password through chat, tool arguments, or files, and on extension tabs ask the user to type it manually.',
   '- Provider errors: auth error -> check key in Settings; rate limit/overload -> wait and retry later; context overflow -> shorten and continue; never fabricate tool output.',
   '- Duplicate delivery / repeated step concern: one run updates its own board/library item in place; do not create another app for a retry of the same run.',
   '',

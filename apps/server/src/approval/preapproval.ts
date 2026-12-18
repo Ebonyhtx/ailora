@@ -6,6 +6,9 @@ import {
   ApprovalPreapprovalSchema,
   BrowserSessionGrantSchema,
   CapabilityGrantSchema,
+  isReversibleWriteGrantUseCase,
+  normalizeOrigin,
+  REVERSIBLE_WRITE_GRANT_USE_CASES,
   type ApprovalPreapproval,
   type ApprovalPreapprovalCreate,
   type BrowserSessionActionClass,
@@ -13,6 +16,13 @@ import {
   type CapabilityGrant,
 } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import {
+  bindReversibleWriteGrantTarget,
+  tryBindReversibleWriteGrantTarget,
+  type BoundReversibleWriteGrantTarget,
+  type ReversibleWriteTargetResolver,
+  DENY_ALL_REVERSIBLE_WRITE_TARGETS,
+} from './reversible-write-grants.js';
 
 const MAX_GENERAL_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_PAYMENT_PREAPPROVAL_TTL_MS = 15 * 60 * 1000;
@@ -51,13 +61,9 @@ export const CAPABILITY_GRANT_USE_CASES: ReadonlySet<string> = new Set([
  * approval cards or capability switches. Package installation was removed from this set by
  * ADR-0046 and requires explicit approval or a package-scoped remembered grant.
  */
-export const OWN_WORKSPACE_REVERSIBLE_SANDBOX_USE_CASES: ReadonlySet<string> = new Set([
-  'worker_shell_exec',
-  'worker_shell_job',
-  'worker_test_run',
-  'worker_build_run',
-  'worker_acceptance_check',
-]);
+export const OWN_WORKSPACE_REVERSIBLE_SANDBOX_USE_CASES: ReadonlySet<string> = new Set(
+  REVERSIBLE_WRITE_GRANT_USE_CASES,
+);
 
 export function isOwnWorkspaceReversibleSandboxAction(input: {
   readonly connector: string;
@@ -180,7 +186,10 @@ export interface ConsumePreapprovalRequest {
  * `once` approval at execution time; pre-approvals never become long-lived payment permits.
  */
 export class PreapprovalStore {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(
+    private readonly db: DatabaseSync,
+    readonly reversibleWriteTargets: ReversibleWriteTargetResolver = DENY_ALL_REVERSIBLE_WRITE_TARGETS,
+  ) {}
 
   static isPaymentUseCase(useCase: string): boolean {
     return PAYMENT_USE_CASE_RE.test(useCase);
@@ -189,6 +198,33 @@ export class PreapprovalStore {
   /** Capability grants are limited to the explicit allowlist (read-only + package install). */
   static isGrantableCapabilityUseCase(useCase: string): boolean {
     return CAPABILITY_GRANT_USE_CASES.has(useCase.trim());
+  }
+
+  /**
+   * Reversible-write use cases share the own-workspace sandbox set, but ADR-0067 E2-1
+   * option A keeps them officially ungrantable until goal-workspace targets exist.
+   */
+  static isReversibleWriteGrantCandidate(useCase: string): boolean {
+    return isReversibleWriteGrantUseCase(useCase);
+  }
+
+  /** Whether the exact action tuple can be remembered (allowlist or a bound reversible-write target). */
+  isGrantableCapabilityAction(input: {
+    readonly connector: string;
+    readonly destination: string;
+    readonly use_case: string;
+  }): boolean {
+    if (PreapprovalStore.isGrantableCapabilityUseCase(input.use_case)) return true;
+    return tryBindReversibleWriteGrantTarget(input, this.reversibleWriteTargets) !== null;
+  }
+
+  /** Returns the exact goal-workspace binding for a reversible-write action, or null (deny-all). */
+  resolveReversibleWriteGrantTarget(input: {
+    readonly connector: string;
+    readonly destination: string;
+    readonly use_case: string;
+  }): BoundReversibleWriteGrantTarget | null {
+    return tryBindReversibleWriteGrantTarget(input, this.reversibleWriteTargets);
   }
 
   /** Routine-bound / standing pre-approvals remain limited to read-only allowlisted scopes. */
@@ -481,11 +517,19 @@ export class PreapprovalStore {
    * connector/destination/use_case tuple. Safety red lines (payments, permanent deletes,
    * external sends) are rejected here and never stored as long-lived grants.
    */
-  static validateCapabilityGrantTarget(input: {
+  static validateCapabilityGrantTarget(
+    input: {
+      readonly connector: string;
+      readonly destination: string;
+      readonly use_case: string;
+    },
+    options?: { readonly reversibleWriteTargets?: ReversibleWriteTargetResolver | undefined },
+  ): {
     readonly connector: string;
     readonly destination: string;
-    readonly use_case: string;
-  }): { readonly connector: string; readonly destination: string; readonly useCase: string } {
+    readonly useCase: string;
+    readonly reversibleWriteTarget?: BoundReversibleWriteGrantTarget | undefined;
+  } {
     const connector = input.connector.trim().toLowerCase();
     const destination = input.destination.trim();
     const useCase = input.use_case.trim();
@@ -500,6 +544,13 @@ export class PreapprovalStore {
         'ERR_VALIDATION',
         'Capability grant destinations cannot contain wildcards',
       );
+    }
+    if (PreapprovalStore.isReversibleWriteGrantCandidate(useCase)) {
+      const reversibleWriteTarget = bindReversibleWriteGrantTarget(
+        { connector, destination, use_case: useCase },
+        options?.reversibleWriteTargets ?? DENY_ALL_REVERSIBLE_WRITE_TARGETS,
+      );
+      return { connector, destination, useCase, reversibleWriteTarget };
     }
     if (!PreapprovalStore.isGrantableCapabilityUseCase(useCase)) {
       throw new AiloraError(
@@ -531,12 +582,28 @@ export class PreapprovalStore {
     readonly source_approval_id?: string | null | undefined;
     readonly actorDeviceId?: string | null | undefined;
     readonly nowMs?: number | undefined;
-  }): { readonly grant: CapabilityGrant; readonly merged: boolean } {
-    const { connector, destination, useCase } = PreapprovalStore.validateCapabilityGrantTarget({
-      connector: input.connector,
-      destination: input.destination,
-      use_case: input.use_case,
-    });
+  }): {
+    readonly grant: CapabilityGrant;
+    readonly merged: boolean;
+    readonly reversibleWriteTarget?: BoundReversibleWriteGrantTarget | undefined;
+  } {
+    const { connector, destination, useCase, reversibleWriteTarget } =
+      PreapprovalStore.validateCapabilityGrantTarget(
+        {
+          connector: input.connector,
+          destination: input.destination,
+          use_case: input.use_case,
+        },
+        { reversibleWriteTargets: this.reversibleWriteTargets },
+      );
+    const targetMetadata = reversibleWriteTarget
+      ? {
+          target_binding: {
+            goal_id: reversibleWriteTarget.goal_id,
+            relative_path: reversibleWriteTarget.relative_path,
+          },
+        }
+      : {};
     const nowMs = input.nowMs ?? Date.now();
     const nowIso = new Date(nowMs).toISOString();
     return withImmediateTx(this.db, () => {
@@ -562,13 +629,17 @@ export class PreapprovalStore {
           plane: 'approval',
           action: 'capability_grant.merged',
           targetRef: existing.id,
-          metadata: { connector, destination, use_case: useCase },
+          metadata: { connector, destination, use_case: useCase, ...targetMetadata },
           timestamp: nowIso,
         });
         const merged = this.db
           .prepare('SELECT * FROM capability_grants WHERE id = ?')
           .get(existing.id) as unknown as CapabilityGrantRow;
-        return { grant: capabilityGrantRowToRecord(merged), merged: true };
+        return {
+          grant: capabilityGrantRowToRecord(merged),
+          merged: true,
+          ...(reversibleWriteTarget ? { reversibleWriteTarget } : {}),
+        };
       }
       const id = `cap_${randomUUID()}`;
       this.db
@@ -598,6 +669,7 @@ export class PreapprovalStore {
           destination,
           use_case: useCase,
           source_approval_id: input.source_approval_id ?? null,
+          ...targetMetadata,
         },
         timestamp: nowIso,
       });
@@ -611,7 +683,11 @@ export class PreapprovalStore {
       const created = this.db
         .prepare('SELECT * FROM capability_grants WHERE id = ?')
         .get(id) as unknown as CapabilityGrantRow;
-      return { grant: capabilityGrantRowToRecord(created), merged: false };
+      return {
+        grant: capabilityGrantRowToRecord(created),
+        merged: false,
+        ...(reversibleWriteTarget ? { reversibleWriteTarget } : {}),
+      };
     });
   }
 
@@ -684,7 +760,23 @@ export class PreapprovalStore {
     const connector = request.connector.trim().toLowerCase();
     const destination = request.destination.trim();
     const useCase = request.use_case.trim();
-    if (!PreapprovalStore.isGrantableCapabilityUseCase(useCase)) return null;
+    let reversibleWriteTarget: BoundReversibleWriteGrantTarget | null = null;
+    if (!PreapprovalStore.isGrantableCapabilityUseCase(useCase)) {
+      if (!PreapprovalStore.isReversibleWriteGrantCandidate(useCase)) return null;
+      reversibleWriteTarget = tryBindReversibleWriteGrantTarget(
+        { connector, destination, use_case: useCase },
+        this.reversibleWriteTargets,
+      );
+      if (!reversibleWriteTarget) return null;
+    }
+    const targetMetadata = reversibleWriteTarget
+      ? {
+          target_binding: {
+            goal_id: reversibleWriteTarget.goal_id,
+            relative_path: reversibleWriteTarget.relative_path,
+          },
+        }
+      : {};
     const nowIso = new Date(request.nowMs ?? Date.now()).toISOString();
     return withImmediateTx(this.db, () => {
       const row = this.db
@@ -714,6 +806,7 @@ export class PreapprovalStore {
           destination,
           use_case: useCase,
           use_count: row.use_count + 1,
+          ...targetMetadata,
         },
         timestamp: nowIso,
       });
@@ -785,18 +878,28 @@ interface BrowserSessionGrantRow {
   granted_by_device_id: string | null;
   created_at: string;
   revoked_at: string | null;
+  expires_at?: string | null;
+}
+
+const BROWSER_SESSION_GRANT_TTL_MS = 24 * 60 * 60 * 1000;
+
+function normalizeBrowserSessionSite(site: string): string | null {
+  const trimmed = site.trim();
+  if (!trimmed || trimmed.includes('*') || /\s/.test(trimmed)) return null;
+  return normalizeOrigin(trimmed, { assumeHttps: true });
 }
 
 function browserSessionGrantRowToRecord(row: BrowserSessionGrantRow): BrowserSessionGrant {
   return BrowserSessionGrantSchema.parse({
     id: row.id,
     run_id: row.run_id,
-    site: row.site,
+    site: normalizeBrowserSessionSite(row.site) ?? row.site,
     action_class: row.action_class,
     source_approval_id: row.source_approval_id,
     granted_by_device_id: row.granted_by_device_id,
     created_at: row.created_at,
     revoked_at: row.revoked_at,
+    expires_at: row.expires_at ?? null,
   });
 }
 
@@ -819,7 +922,7 @@ export class BrowserSessionGrantStore {
 
   create(input: BrowserSessionGrantInput): BrowserSessionGrant {
     const runId = input.runId.trim();
-    const site = input.site.trim().toLowerCase();
+    const site = normalizeBrowserSessionSite(input.site);
     const useCase = input.useCase.trim();
     if (!runId || !site) {
       throw new AiloraError('ERR_VALIDATION', 'Browser session grant requires run_id and site');
@@ -830,15 +933,16 @@ export class BrowserSessionGrantStore {
         'Only benign browser click/type actions can be remembered for a session',
       );
     }
-    if (site.includes('*') || /\s/.test(site)) {
+    if (input.site.includes('*') || /\s/.test(input.site.trim())) {
       throw new AiloraError(
         'ERR_VALIDATION',
-        'Browser session grant site must be an exact hostname without wildcards',
+        'Browser session grant site must be an exact origin without wildcards',
       );
     }
     const actionClass: BrowserSessionActionClass = useCase === 'browser_click' ? 'click' : 'type';
     const nowMs = input.nowMs ?? Date.now();
     const nowIso = new Date(nowMs).toISOString();
+    const expiresIso = new Date(nowMs + BROWSER_SESSION_GRANT_TTL_MS).toISOString();
     return withImmediateTx(this.db, () => {
       const existing = this.db
         .prepare(
@@ -852,10 +956,16 @@ export class BrowserSessionGrantStore {
           .prepare(
             `UPDATE browser_session_grants
              SET source_approval_id = COALESCE(source_approval_id, ?),
-                 granted_by_device_id = COALESCE(granted_by_device_id, ?)
+                 granted_by_device_id = COALESCE(granted_by_device_id, ?),
+                 expires_at = COALESCE(expires_at, ?)
              WHERE id = ?`,
           )
-          .run(input.sourceApprovalId ?? null, input.actorDeviceId ?? null, existing.id);
+          .run(
+            input.sourceApprovalId ?? null,
+            input.actorDeviceId ?? null,
+            expiresIso,
+            existing.id,
+          );
         return browserSessionGrantRowToRecord(
           this.db
             .prepare('SELECT * FROM browser_session_grants WHERE id = ?')
@@ -867,8 +977,8 @@ export class BrowserSessionGrantStore {
         .prepare(
           `INSERT INTO browser_session_grants (
              id, run_id, site, action_class, source_approval_id, granted_by_device_id,
-             created_at, revoked_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+             created_at, revoked_at, expires_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
         )
         .run(
           id,
@@ -878,6 +988,7 @@ export class BrowserSessionGrantStore {
           input.sourceApprovalId ?? null,
           input.actorDeviceId ?? null,
           nowIso,
+          expiresIso,
         );
       appendAuditLog(this.db, {
         actor: input.actorDeviceId ?? 'system:approval-gate',
@@ -900,14 +1011,18 @@ export class BrowserSessionGrantStore {
     });
   }
 
-  listActive(): readonly BrowserSessionGrant[] {
+  listActive(nowMs = Date.now()): readonly BrowserSessionGrant[] {
+    const nowIso = new Date(nowMs).toISOString();
     const rows = this.db
       .prepare(
-        `SELECT * FROM browser_session_grants
-         WHERE revoked_at IS NULL
-         ORDER BY created_at DESC LIMIT 200`,
+        `SELECT g.* FROM browser_session_grants g
+         LEFT JOIN runs r ON r.id = g.run_id
+         WHERE g.revoked_at IS NULL
+           AND g.expires_at IS NOT NULL AND g.expires_at > ?
+           AND (r.status IS NULL OR r.status NOT IN ('completed', 'failed', 'escalated', 'cancelled'))
+         ORDER BY g.created_at DESC LIMIT 200`,
       )
-      .all() as unknown as BrowserSessionGrantRow[];
+      .all(nowIso) as unknown as BrowserSessionGrantRow[];
     return rows.map(browserSessionGrantRowToRecord);
   }
 
@@ -917,14 +1032,19 @@ export class BrowserSessionGrantStore {
     readonly actionClass: BrowserSessionActionClass;
     readonly nowMs?: number | undefined;
   }): BrowserSessionGrant | null {
-    void input.nowMs;
+    const site = normalizeBrowserSessionSite(input.site);
+    if (!site) return null;
+    const nowIso = new Date(input.nowMs ?? Date.now()).toISOString();
     const row = this.db
       .prepare(
-        `SELECT * FROM browser_session_grants
-         WHERE run_id = ? AND site = ? AND action_class = ? AND revoked_at IS NULL
-         ORDER BY created_at DESC LIMIT 1`,
+        `SELECT g.* FROM browser_session_grants g
+         LEFT JOIN runs r ON r.id = g.run_id
+         WHERE g.run_id = ? AND g.site = ? AND g.action_class = ? AND g.revoked_at IS NULL
+           AND g.expires_at IS NOT NULL AND g.expires_at > ?
+           AND (r.status IS NULL OR r.status NOT IN ('completed', 'failed', 'escalated', 'cancelled'))
+         ORDER BY g.created_at DESC LIMIT 1`,
       )
-      .get(input.runId.trim(), input.site.trim().toLowerCase(), input.actionClass) as
+      .get(input.runId.trim(), site, input.actionClass, nowIso) as
       BrowserSessionGrantRow | undefined;
     return row ? browserSessionGrantRowToRecord(row) : null;
   }

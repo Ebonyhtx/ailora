@@ -86,6 +86,11 @@ button.primary {
   color: #fff8f0;
 }
 
+button.danger {
+  border-color: #b54a32;
+  color: #8a2f1c;
+}
+
 .status {
   min-height: 18px;
   margin: 0;
