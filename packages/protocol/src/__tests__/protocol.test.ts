@@ -17,6 +17,7 @@ import {
   McpServerRegistrySchema,
   PersonalVaultItemSchema,
   PresenceStateSchema,
+  redactBrowserSnapshotSecret,
   ProgressStateSchema,
   RunRecoveryStateSchema,
   RECOVERABLE_RUN_STATUSES,
@@ -1883,6 +1884,67 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
         summary_ref: 'x',
       }).success,
     ).toBe(false);
+  });
+
+  it('redacts reflected secrets across raw, form, encoded, double-encoded and percent-case forms', () => {
+    const secret = 'p@ss word!%42/é';
+    const component = encodeURIComponent(secret);
+    const formEncoded = new URLSearchParams({ v: secret }).toString().slice(2);
+    const doubleEncoded = encodeURIComponent(component);
+    const lowerPercent = component.replace(/%[0-9A-F]{2}/g, (match) => match.toLowerCase());
+    expect(formEncoded).not.toBe(component);
+    expect(lowerPercent).not.toBe(component);
+
+    const formSnapshot = redactBrowserSnapshotSecret(
+      {
+        url: `https://example.com/login?token=${formEncoded}`,
+        title: `Welcome ${secret}`,
+        text: `raw=${secret} component=${component} double=${doubleEncoded} lower=${lowerPercent}`,
+        is_login_page: false,
+        has_captcha: false,
+        looks_like_payment: true,
+        payment_merchant: `Shop ${formEncoded}`,
+      },
+      secret,
+    );
+    expect(formSnapshot.url).toBe('https://example.com/[redacted]');
+    for (const leaked of [secret, component, formEncoded, doubleEncoded, lowerPercent]) {
+      expect(JSON.stringify(formSnapshot)).not.toContain(leaked);
+    }
+    expect(formSnapshot.title).toBe('Welcome [redacted]');
+    expect(formSnapshot.payment_merchant).toBe('Shop [redacted]');
+    expect(formSnapshot.text).toContain('[redacted]');
+
+    // Arbitrary percent encoding (e.g. %70 for p) is caught through decoded URL component scrub.
+    const arbitrarySnapshot = redactBrowserSnapshotSecret(
+      {
+        url: 'https://example.com/login?q=%70%40ss%20word%21%2542%2F%C3%A9',
+        title: 'Sign in',
+        text: 'Clean page',
+        is_login_page: true,
+        has_captcha: false,
+        looks_like_payment: false,
+      },
+      secret,
+    );
+    expect(arbitrarySnapshot.url).toBe('https://example.com/[redacted]');
+    expect(arbitrarySnapshot.title).toBe('Sign in');
+    expect(arbitrarySnapshot.text).toBe('Clean page');
+
+    const cleanSnapshot = redactBrowserSnapshotSecret(
+      {
+        url: 'https://example.com/login',
+        title: 'Sign in',
+        text: 'Clean page',
+        is_login_page: true,
+        has_captcha: false,
+        looks_like_payment: false,
+      },
+      secret,
+    );
+    expect(cleanSnapshot.url).toBe('https://example.com/login');
+    expect(cleanSnapshot.title).toBe('Sign in');
+    expect(cleanSnapshot.text).toBe('Clean page');
   });
 
   it('infers media/pdf/image canonical kinds from mime and extension metadata', () => {

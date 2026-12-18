@@ -34,6 +34,8 @@ describe('0035 vault origin and browser hardening migration', () => {
           ['p_userinfo', 'https://user:pass@example.com/path'],
           ['p_wildcard', 'https://*.example.com/'],
           ['p_empty_host', 'https://'],
+          ['p_space', 'https://exa mple.com/'],
+          ['p_tab', 'https://exa\tmple.com/'],
           ['p_bare', 'github.com'],
         ];
         for (const [id, siteUrl] of rows) {
@@ -70,6 +72,8 @@ describe('0035 vault origin and browser hardening migration', () => {
         expect(origins.get('p_userinfo')).toBeNull();
         expect(origins.get('p_wildcard')).toBeNull();
         expect(origins.get('p_empty_host')).toBeNull();
+        expect(origins.get('p_space')).toBeNull();
+        expect(origins.get('p_tab')).toBeNull();
         expect(origins.get('p_bare')).toBeNull();
         expect(
           (

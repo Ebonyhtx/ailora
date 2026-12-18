@@ -21,7 +21,7 @@ import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import { BrowserSessionManager } from '../orchestrator/index.js';
 
 const T0 = Date.parse('2026-12-18T10:00:00.000Z');
-const SECRET = 'super-secret-password-123456';
+const SECRET = 'p@ss word!%42/é';
 
 function snapshotForUrl(url: string, overrides: Partial<BrowserSnapshot> = {}): BrowserSnapshot {
   return {
@@ -93,7 +93,7 @@ class FillBrowserEngine implements ManagedBrowserEngine {
     const baseUrl = this.nextFillUrl ?? current.url;
     const next = snapshotForUrl(
       this.echoSecretInMetadata
-        ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}token=${encodeURIComponent(input.secret)}`
+        ? `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}${new URLSearchParams({ token: input.secret }).toString()}`
         : baseUrl,
       {
         title: this.echoSecretInMetadata ? `Welcome ${input.secret}` : current.title,
@@ -428,6 +428,68 @@ describe('ADR-0064 personal vault origin model and managed-CDP credential fill',
     }
   });
 
+  it('marks navigation_blocked on preflight origin refusal and requires preflight support without consuming approval', async () => {
+    const h = setup();
+    try {
+      const session = await h.manager.openSession({
+        runId: 'run_auto_1',
+        provider: 'server-headless',
+        allowedDomains: ['https://github.com'],
+        url: 'https://github.com/login',
+      });
+      const request = {
+        session_id: session.id,
+        credential_item_id: 'pvi_test',
+        origin: 'https://github.com',
+      };
+
+      const missingPreflightApproval = approveFill(h.approvalGate, T0);
+      const originalPreflight = h.engine.preflightFillCredential.bind(h.engine);
+      Object.defineProperty(h.engine, 'preflightFillCredential', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      await expect(
+        h.manager.fillCredential({ ...request, approval_id: missingPreflightApproval }),
+      ).rejects.toMatchObject({ code: 'ERR_SANDBOX_BROKER_UNAVAILABLE' });
+      expect(h.engine.fillCalls).toHaveLength(0);
+      expect(h.approvalGate.getById(missingPreflightApproval)?.consumed_at).toBeNull();
+      Object.defineProperty(h.engine, 'preflightFillCredential', {
+        value: originalPreflight,
+        configurable: true,
+        writable: true,
+      });
+
+      h.engine.preflightError = new AiloraError(
+        'ERR_SSRF_BLOCKED',
+        'Credential autofill refused: the page origin changed',
+      );
+      const blockedApproval = approveFill(h.approvalGate, T0 + 1);
+      const blocked = await h.manager.fillCredential({
+        ...request,
+        approval_id: blockedApproval,
+      });
+      expect(blocked.ok).toBe(false);
+      expect(blocked.reason).toBe('navigation_blocked');
+      expect(blocked.session.state).toBe('paused');
+      expect(blocked.session.pause_reason).toBe('navigation_blocked');
+      expect(h.engine.preflightCalls).toBe(1);
+      expect(h.engine.fillCalls).toHaveLength(0);
+      expect(h.approvalGate.getById(blockedApproval)?.consumed_at).toBeNull();
+      expect(
+        (
+          h.db
+            .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'personal_vault.used'")
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+      expect(JSON.stringify(blocked)).not.toContain(SECRET);
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('redacts the reflected secret from title, URL, text, stored snapshot and events', async () => {
     const h = setup();
     try {
@@ -447,8 +509,13 @@ describe('ADR-0064 personal vault origin model and managed-CDP credential fill',
       });
       expect(result.ok).toBe(true);
       const serialized = JSON.stringify(result);
+      const formEncoded = new URLSearchParams({ token: SECRET }).toString().slice(6);
       expect(serialized).not.toContain(SECRET);
       expect(serialized).not.toContain(encodeURIComponent(SECRET));
+      expect(serialized).not.toContain(formEncoded);
+      expect(serialized).not.toContain(
+        encodeURIComponent(SECRET).replace(/%[0-9A-F]{2}/g, (match) => match.toLowerCase()),
+      );
       expect(serialized).toContain('[redacted]');
       const stored = h.db
         .prepare('SELECT last_snapshot_json FROM browser_sessions WHERE id = ?')
@@ -678,6 +745,24 @@ describe('ADR-0064 personal vault origin model and managed-CDP credential fill',
         }),
       ).toBeNull();
       expect(store.listActive(T0 + 25 * 60 * 60 * 1000)).toHaveLength(0);
+
+      const renewed = store.create({
+        runId: 'run_sg_1',
+        site: 'https://example.com',
+        useCase: 'browser_click',
+        nowMs: T0 + 25 * 60 * 60 * 1000,
+      });
+      expect(renewed.id).toBe(grant.id);
+      expect(renewed.expires_at).toBe(new Date(T0 + 49 * 60 * 60 * 1000).toISOString());
+      expect(
+        store.findActive({
+          runId: 'run_sg_1',
+          site: 'https://example.com',
+          actionClass: 'click',
+          nowMs: T0 + 26 * 60 * 60 * 1000,
+        }),
+      ).not.toBeNull();
+      expect(store.listActive(T0 + 26 * 60 * 60 * 1000).map((row) => row.id)).toContain(grant.id);
 
       const runIso = new Date(T0).toISOString();
       const terminalRuns: ReadonlyArray<readonly [string, string]> = [

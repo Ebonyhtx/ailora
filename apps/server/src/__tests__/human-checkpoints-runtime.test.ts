@@ -270,6 +270,56 @@ describe('ADR-0050 runtime checkpoint suspension and resume', () => {
     }
   });
 
+  it('tells resumed workers to finish directly after an approved delivery checkpoint without re-reading files', async () => {
+    const calls: Array<{ raw: string }> = [];
+    let phase: 'first' | 'resume' = 'first';
+    let resumedStep = 0;
+    const h = setupRuntime((options) => {
+      const raw = JSON.stringify(options);
+      calls.push({ raw });
+      if (phase === 'first') {
+        if (calls.length === 1) {
+          return toolResponse('request_human_checkpoint', {
+            checkpoint_key: 'delivery-v1',
+            kind: 'delivery',
+            title: '确认交付',
+            prompt: '请确认是否按当前版本交付。',
+            evidence: [{ kind: 'text', title: '交付说明', text: '夜读应用已经完成。' }],
+          });
+        }
+        return textResponse('等待确认。');
+      }
+      resumedStep += 1;
+      if (resumedStep === 1) {
+        return toolResponse('finish', { summary: '交付已确认。' });
+      }
+      return textResponse('交付已确认。');
+    });
+    try {
+      const worker = makeWorker(h);
+      const runId = spawnRun(h.runStore, 'ck:runtime-delivery-approve');
+      await worker.drainQueuedRuns(1);
+      const cp = h.db.prepare('SELECT id FROM human_checkpoints WHERE run_id = ?').get(runId) as {
+        id: string;
+      };
+      phase = 'resume';
+      decideHumanCheckpoint(checkpointDeps(h), {
+        checkpointId: cp.id,
+        decision: { decision: 'approved' },
+        actorDeviceId: 'dev_test',
+      });
+      await worker.drainQueuedRuns(1);
+      expect(h.runStore.requireRun(runId).status).toBe('completed');
+      const resumedCall = calls.find((call) => call.raw.includes('human_checkpoint_decision'));
+      expect(resumedCall).toBeTruthy();
+      expect(resumedCall!.raw).toContain('用户已确认按当前版本交付，未提出修改');
+      expect(resumedCall!.raw).toContain('不要重新读取、检查或修改已有文件');
+      expect(resumedCall!.raw).toContain('直接调用 finish');
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('injects changes_requested as a durable steer note and cancels without model calls on rejection', async () => {
     let phase: 'first' | 'resume' = 'first';
     let resumedStep = 0;

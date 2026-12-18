@@ -128,10 +128,13 @@ function resolveVaultRowOrigin(row: {
 
 function personalVaultRowToItem(row: PersonalVaultRow): Record<string, unknown> {
   const origin = resolveVaultRowOrigin(row);
+  // Invalid legacy site strings (userinfo/wildcard/non-http) must not echo raw values that
+  // could contain embedded credentials; only a clean origin-backed row exposes its input text.
+  const safeSiteUrl = origin ? row.site_url : '';
   return {
     id: row.id,
     name: row.name,
-    site_url: row.site_url,
+    site_url: safeSiteUrl,
     origin,
     username: row.username,
     masked_username: maskVaultUsername(row.username),

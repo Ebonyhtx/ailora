@@ -400,6 +400,102 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
+  it('lists only normalized credential metadata and filters invalid legacy origins', async () => {
+    const h = setupWorkerHarness();
+    try {
+      type Exec = (input: unknown) => Promise<unknown>;
+      const { tools } = createBuiltinWorkerTools(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_worker',
+          title: 'Credential metadata test',
+          intent: 'List vault metadata safely',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 6,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          browserSessionManager: createFakeBrowserSessionPort(),
+        },
+      );
+      const nowIso = '2026-12-18T09:00:00.000Z';
+      const insert = h.db.prepare(
+        `INSERT INTO personal_vault_items (
+           id, name, site_url, origin, username, credential_handle, notes, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, 'user', ?, NULL, ?, ?)`,
+      );
+      insert.run(
+        'pv_good',
+        'GitHub',
+        'https://github.com/login',
+        'HTTPS://GitHub.com:443',
+        'cred://pv_good',
+        nowIso,
+        nowIso,
+      );
+      insert.run('pv_bare', 'Bare', 'example.com/signin', null, 'cred://pv_bare', nowIso, nowIso);
+      insert.run(
+        'pv_userinfo',
+        'Leaky Userinfo',
+        'https://user:legacy-vault-url-secret-123@example.com/',
+        null,
+        'cred://pv_userinfo',
+        nowIso,
+        nowIso,
+      );
+      insert.run(
+        'pv_wildcard',
+        'Leaky Wildcard',
+        'https://*.example.com/',
+        null,
+        'cred://pv_wildcard',
+        nowIso,
+        nowIso,
+      );
+      insert.run(
+        'pv_bad_stored_origin',
+        'Bad stored origin',
+        'https://safe.example.com/',
+        'https://user:pass@example.com',
+        'cred://pv_bad_stored',
+        nowIso,
+        nowIso,
+      );
+      const result = (await (tools.browser!.execute as Exec)({
+        action: 'list_credentials',
+      })) as {
+        ok: boolean;
+        items: Array<{ id: string; name: string; origin: string }>;
+      };
+      expect(result.ok).toBe(true);
+      const byId = new Map(result.items.map((item) => [item.id, item]));
+      expect(byId.get('pv_good')?.origin).toBe('https://github.com');
+      expect(byId.get('pv_bare')?.origin).toBe('https://example.com');
+      expect(byId.has('pv_userinfo')).toBe(false);
+      expect(byId.has('pv_wildcard')).toBe(false);
+      expect(byId.has('pv_bad_stored_origin')).toBe(false);
+      expect(Object.keys(byId.get('pv_good') ?? {}).sort()).toEqual(['id', 'name', 'origin']);
+      const serialized = JSON.stringify(result);
+      expect(serialized).not.toContain('legacy-vault-url-secret-123');
+      expect(serialized).not.toContain('user:pass');
+      expect(serialized).not.toContain('*.example.com');
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('enforces ADR-0040/0047 two-layer role tool profiles and rejects the retired coordinator profile', async () => {
     const h = setupWorkerHarness();
     try {
@@ -1209,6 +1305,111 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           .map((call) => JSON.stringify(call))
           .some((text) => text.includes('<existing_app_html')),
       ).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('skips copying its own board into apps/existing when resuming after an approved delivery checkpoint', async () => {
+    const appHtml = validAppHtml('静心清单');
+    const capture: unknown[] = [];
+    const h = setupWorkerHarness(
+      [
+        toolResponse('write', { path: 'apps/app/index.html', content: appHtml }),
+        toolResponse('finish', {
+          summary: '清单已经做好。',
+          publish_boards: [
+            {
+              deliverable_key: 'app',
+              html_path: 'apps/app/index.html',
+              title: '静心清单',
+              summary: '可交互应用，点击卡片即可打开使用。',
+              app_mode: 'interactive',
+            },
+          ],
+        }),
+        textResponse('清单已经做好。'),
+        toolResponse('finish', {
+          summary: '交付确认收到。',
+          publish_boards: [
+            {
+              deliverable_key: 'app',
+              html_path: 'apps/app/index.html',
+              title: '静心清单',
+              summary: '可交互应用，点击卡片即可打开使用。',
+              app_mode: 'interactive',
+            },
+          ],
+        }),
+        textResponse('交付已确认。'),
+      ],
+      capture,
+    );
+    try {
+      const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const spec = {
+        runId: h.runId,
+        threadId: 'thread_main',
+        traceId: 'tr_resume_own_board',
+        title: '静心清单',
+        intent: '做一个可交互的静心清单应用',
+        mode: 'react' as const,
+        adapter: 'builtin' as const,
+        acceptanceCriteria: [],
+        workspaceSubdir: `tasks/${h.runId}`,
+        maxRounds: 4,
+        maxCostUsd: 1.0,
+        timeoutMs: 60_000,
+        inputRefs: [],
+        metadata: { task_kind: 'interactive_app' },
+      };
+      const ctx = {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: h.gateway,
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+        browserSessionManager: createFakeBrowserSessionPort(),
+        deskBridge: bridge,
+      };
+      const first = await adapter.execute(spec, ctx);
+      expect(first.status).toBe('completed');
+      const boardsAfterFirst = h.db
+        .prepare('SELECT id FROM boards WHERE deleted_at IS NULL')
+        .all() as Array<{ id: string }>;
+      expect(boardsAfterFirst).toHaveLength(1);
+
+      const captureBeforeResume = capture.length;
+      const resumed = await adapter.execute(spec, {
+        ...ctx,
+        resumedCheckpoints: [
+          {
+            id: 'cp_resume',
+            title: '确认交付',
+            kind: 'delivery',
+            status: 'approved',
+            decision_comment: null,
+            decided_at: '2026-12-18T12:58:00.000Z',
+          },
+        ],
+      });
+      expect(resumed.status).toBe('completed');
+      expect(existsSync(join(h.dir, `tasks/${h.runId}/apps/existing/index.html`))).toBe(false);
+      const resumeCalls = capture.slice(captureBeforeResume).map((call) => JSON.stringify(call));
+      expect(resumeCalls.some((call) => call.includes('<existing_app_html'))).toBe(false);
+      expect(
+        resumeCalls.some((call) => call.includes('This is an update to an existing app')),
+      ).toBe(false);
+      expect(
+        resumeCalls.some((call) => call.includes('用户已确认按当前版本交付，未提出修改')),
+      ).toBe(true);
+      const boardsAfterResume = h.db
+        .prepare('SELECT id FROM boards WHERE deleted_at IS NULL')
+        .all() as Array<{ id: string }>;
+      expect(boardsAfterResume).toHaveLength(1);
+      expect(boardsAfterResume[0]!.id).toBe(boardsAfterFirst[0]!.id);
     } finally {
       h.cleanup();
     }

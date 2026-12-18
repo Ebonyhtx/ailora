@@ -81,31 +81,86 @@ export type BrowserSnapshot = z.infer<typeof BrowserSnapshotSchema>;
 
 /**
  * Removes a credential value from every user/model-visible snapshot field before storage,
- * event emission, card projection or tool return (ADR-0064). Handles raw and URL-encoded
- * variants because a page script may reflect input into its title or URL query.
+ * event emission, card projection or tool return (ADR-0064). Handles raw, component-encoded,
+ * form-encoded (`+` for space), double-encoded, and percent-hex-case variants because a page
+ * script may reflect input into its title or URL query; URLs whose decoded components still
+ * contain the secret are collapsed to their origin plus a redacted marker.
  */
 export function redactBrowserSnapshotSecret(
   snapshot: BrowserSnapshot,
   secret: string,
 ): BrowserSnapshot {
   if (!secret) return snapshot;
-  const variants = new Set<string>([secret]);
+  const variants = new Set<string>();
+  const addVariant = (raw: string | undefined): void => {
+    if (!raw) return;
+    const lowerHex = raw.replace(/%[0-9a-fA-F]{2}/g, (match) => match.toLowerCase());
+    const upperHex = raw.replace(/%[0-9a-fA-F]{2}/g, (match) => match.toUpperCase());
+    for (const variant of [raw, lowerHex, upperHex]) {
+      if (variant) variants.add(variant);
+    }
+  };
+  addVariant(secret);
   try {
     const encoded = encodeURIComponent(secret);
-    if (encoded && encoded !== secret) variants.add(encoded);
+    addVariant(encoded);
+    addVariant(encodeURIComponent(encoded));
   } catch {
     // Ignore encoding errors; raw variant still redacts.
   }
+  try {
+    addVariant(encodeURI(secret));
+  } catch {
+    // Ignore encoding errors; raw variant still redacts.
+  }
+  try {
+    const form = new URLSearchParams({ v: secret }).toString().slice(2);
+    addVariant(form);
+    const doubleForm = new URLSearchParams({ v: encodeURIComponent(secret) }).toString().slice(2);
+    addVariant(doubleForm);
+  } catch {
+    // Ignore encoding errors; raw variant still redacts.
+  }
+  const orderedVariants = [...variants].sort((left, right) => right.length - left.length);
   const scrub = (value: string): string => {
     let next = value;
-    for (const variant of variants) {
-      if (variant) next = next.split(variant).join('[redacted]');
+    for (const variant of orderedVariants) {
+      next = next.split(variant).join('[redacted]');
     }
     return next;
   };
+  const scrubUrl = (value: string): string => {
+    const redacted = scrub(value);
+    try {
+      const parsed = new URL(value);
+      const decodedCandidates: string[] = [];
+      try {
+        decodedCandidates.push(decodeURIComponent(value));
+        decodedCandidates.push(decodeURIComponent(value.replace(/\+/g, ' ')));
+      } catch {
+        // Malformed percent sequence: the raw string scrub above still applied.
+      }
+      for (const segment of parsed.pathname.split('/')) {
+        try {
+          decodedCandidates.push(decodeURIComponent(segment.replace(/\+/g, ' ')));
+        } catch {
+          // Ignore malformed segment.
+        }
+      }
+      for (const [key, paramValue] of parsed.searchParams.entries()) {
+        decodedCandidates.push(key, paramValue);
+      }
+      if (decodedCandidates.some((candidate) => scrub(candidate) !== candidate)) {
+        return `${parsed.origin}/[redacted]`;
+      }
+    } catch {
+      // Relative/malformed URL: fall back to the scrubbed string.
+    }
+    return redacted;
+  };
   return {
     ...snapshot,
-    url: scrub(snapshot.url),
+    url: scrubUrl(snapshot.url),
     title: scrub(snapshot.title),
     text: scrub(snapshot.text),
     ...(snapshot.payment_merchant !== undefined

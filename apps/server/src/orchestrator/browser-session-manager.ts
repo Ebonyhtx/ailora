@@ -1349,10 +1349,13 @@ export class BrowserSessionManager implements BrowserSessionPort {
         'Credential autofill requires an unlocked vault credential resolver',
       );
     }
-    if (typeof this.engine.fillCredential !== 'function') {
+    if (
+      typeof this.engine.fillCredential !== 'function' ||
+      typeof this.engine.preflightFillCredential !== 'function'
+    ) {
       throw new AiloraError(
         'ERR_SANDBOX_BROKER_UNAVAILABLE',
-        'Managed browser engine does not support credential autofill',
+        'Managed browser engine does not support credential autofill preflight',
       );
     }
 
@@ -1391,19 +1394,17 @@ export class BrowserSessionManager implements BrowserSessionPort {
     // Preflight (engine session, exact current origin, password field) and host-side vault
     // resolution happen BEFORE consuming the single-use approval so a missing field, locked
     // vault or unavailable engine never burns the user's confirmation.
-    if (typeof this.engine.preflightFillCredential === 'function') {
-      try {
-        await this.engine.preflightFillCredential(row.id, itemOrigin);
-      } catch (err) {
-        if (err instanceof AiloraError && err.code === 'ERR_SSRF_BLOCKED') {
-          return markOriginBlocked(null);
-        }
-        if (err instanceof AiloraError) throw err;
-        throw new AiloraError(
-          'ERR_SANDBOX_BROKER_UNAVAILABLE',
-          'Managed browser credential autofill failed',
-        );
+    try {
+      await this.engine.preflightFillCredential(row.id, itemOrigin);
+    } catch (err) {
+      if (err instanceof AiloraError && err.code === 'ERR_SSRF_BLOCKED') {
+        return markOriginBlocked(null);
       }
+      if (err instanceof AiloraError) throw err;
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        'Managed browser credential autofill failed',
+      );
     }
     let secret: string;
     try {

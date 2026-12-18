@@ -957,12 +957,16 @@ export class BrowserSessionGrantStore {
             `UPDATE browser_session_grants
              SET source_approval_id = COALESCE(source_approval_id, ?),
                  granted_by_device_id = COALESCE(granted_by_device_id, ?),
-                 expires_at = COALESCE(expires_at, ?)
+                 expires_at = CASE
+                   WHEN expires_at IS NULL OR expires_at < ? THEN ?
+                   ELSE expires_at
+                 END
              WHERE id = ?`,
           )
           .run(
             input.sourceApprovalId ?? null,
             input.actorDeviceId ?? null,
+            nowIso,
             expiresIso,
             existing.id,
           );

@@ -10,10 +10,12 @@ Microsoft Edge (`edge://extensions` → Load unpacked). Both browsers use the sa
    default for WSL/local) and the pairing token, then click 连接.
 3. Click **让 Ailora 使用此标签页** to grant only the active tab/site; Ailora shows a visible
    indicator on that tab while operating it.
-4. Revoke the tab from the Side Panel at any time, or click 停止 on the live session card in Ailora.
-5. Click **撤销配对令牌** in the Side Panel to revoke the pairing token on the server and clear it
-   from the browser; the server API (`GET /api/browser/bridge/status`,
-   `POST /api/browser/bridge/tokens/:id/revoke`) also lists and revokes active bridge tokens.
+4. Revoke the tab from the Side Panel at any time (this also removes the Chrome host permission
+   granted for that tab), or click 停止 on the live session card in Ailora.
+5. Click **撤销配对令牌** in the Side Panel to revoke the pairing token on the server, clear it
+   from the browser and remove every host permission granted to bridge tabs; the server API
+   (`GET /api/browser/bridge/status`, `POST /api/browser/bridge/tokens/:id/revoke`) also lists
+   and revokes active bridge tokens. Closing a granted tab removes its tracked host permission.
 
 ## Permissions & privacy
 

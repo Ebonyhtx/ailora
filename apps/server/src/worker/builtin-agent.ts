@@ -205,6 +205,7 @@ interface ExistingBoardRow {
   readonly id: string;
   readonly title: string;
   readonly config_json: string;
+  readonly source_run_id: string | null;
 }
 
 const BOARD_DOMAIN_NOUNS = [
@@ -229,7 +230,7 @@ function findExistingBoardForTask(
   // A reopened acceptance attempt for the same run must update the same board in place.
   const ownRunBoard = db
     .prepare(
-      `SELECT id, title, config_json FROM boards
+      `SELECT id, title, config_json, source_run_id FROM boards
        WHERE deleted_at IS NULL AND source_run_id = ?
        ORDER BY updated_at DESC LIMIT 1`,
     )
@@ -251,7 +252,9 @@ function findExistingBoardForTask(
   }
   for (const cand of candidates) {
     const row = db
-      .prepare('SELECT id, title, config_json FROM boards WHERE id = ? AND deleted_at IS NULL')
+      .prepare(
+        'SELECT id, title, config_json, source_run_id FROM boards WHERE id = ? AND deleted_at IS NULL',
+      )
       .get(cand) as unknown as ExistingBoardRow | undefined;
     if (row) return row;
   }
@@ -265,7 +268,7 @@ function findExistingBoardForTask(
 
   const rows = db
     .prepare(
-      'SELECT id, title, config_json FROM boards WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 20',
+      'SELECT id, title, config_json, source_run_id FROM boards WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 20',
     )
     .all() as unknown as ExistingBoardRow[];
   if (rows.length === 0) return undefined;
@@ -951,7 +954,22 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     let effectiveSpec = spec;
     let existingHtmlPath: string | undefined;
     if (existingBoard) {
-      const existingHtml = extractBoardHtmlFromConfig(existingBoard.config_json);
+      // A checkpoint/acceptance resume continues the run's own persisted conversation. The
+      // board this same run just published is not a separate "existing" app to copy into
+      // apps/existing; doing so confuses the resumed model into re-reading two large files.
+      const resumedConversation =
+        (ctx.resumedCheckpoints?.length ?? 0) > 0 ||
+        Boolean(
+          ctx.db
+            .prepare(
+              "SELECT 1 AS present FROM run_context WHERE run_id = ? AND key = 'acceptance_feedback'",
+            )
+            .get(spec.runId),
+        );
+      const ownRunResume = existingBoard.source_run_id === spec.runId && resumedConversation;
+      const existingHtml = ownRunResume
+        ? undefined
+        : extractBoardHtmlFromConfig(existingBoard.config_json);
       if (existingHtml) {
         const htmlAbs = resolveSafeDataPath(
           ctx.dataDir,
@@ -1440,14 +1458,32 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       checkpointDecisionIds.length > 0
         ? [
             '<human_checkpoint_decision trust="user-decision">',
-            ...(ctx.resumedCheckpoints ?? []).flatMap((item) => [
-              `${item.status === 'approved' ? '用户已同意' : '用户要求修改'}检查点「${escapeDecisionText(item.title)}」（${item.kind}）。`,
-              item.status === 'approved'
-                ? '该项已经确认；请继续后续步骤，或重试刚才被检查点拦下的动作。'
-                : `请先按用户意见调整后继续：${escapeDecisionText(
-                    item.decision_comment?.trim() || '请按更高质量调整',
-                  )}`,
-            ]),
+            ...(ctx.resumedCheckpoints ?? []).flatMap((item) => {
+              const comment = item.decision_comment?.trim() ?? '';
+              const lines = [
+                `${item.status === 'approved' ? '用户已同意' : '用户要求修改'}检查点「${escapeDecisionText(item.title)}」（${item.kind}）。`,
+              ];
+              if (item.status === 'approved') {
+                if (comment) {
+                  lines.push(
+                    `用户备注：${escapeDecisionText(comment)}。请结合备注继续完成后续步骤，不要重复已通过的检查。`,
+                  );
+                } else if (item.kind === 'delivery') {
+                  lines.push(
+                    '用户已确认按当前版本交付，未提出修改。不要重新读取、检查或修改已有文件；直接调用 finish 交付已确认的成果即可（若上一轮 finish 已成功，不需重复工作）。',
+                  );
+                } else {
+                  lines.push(
+                    '该项已经确认；请继续原计划的后续步骤，不要重读已确认内容或重复已通过的检查。',
+                  );
+                }
+              } else {
+                lines.push(
+                  `请先按用户意见调整后继续：${escapeDecisionText(comment || '请按更高质量调整')}`,
+                );
+              }
+              return lines;
+            }),
             '</human_checkpoint_decision>',
           ]
         : [];

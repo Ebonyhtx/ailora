@@ -848,13 +848,60 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(pvInvalidRes.status).toBe(400);
       expect(await pvInvalidRes.text()).not.toContain('ailora-invalid-site-secret');
 
+      const legacyIso = '2026-12-18T09:00:00.000Z';
+      const insertLegacyVault = ctx.db.prepare(
+        `INSERT INTO personal_vault_items (
+           id, name, site_url, origin, username, credential_handle, notes, created_at, updated_at
+         ) VALUES (?, ?, ?, NULL, ?, ?, NULL, ?, ?)`,
+      );
+      insertLegacyVault.run(
+        'pvi_legacy_userinfo',
+        'Legacy Userinfo',
+        'https://legacyuser:legacy-vault-url-secret-123@example.com/path',
+        'legacy',
+        'cred://pvault_legacy_userinfo',
+        legacyIso,
+        legacyIso,
+      );
+      insertLegacyVault.run(
+        'pvi_legacy_wildcard',
+        'Legacy Wildcard',
+        'https://*.example.com/path',
+        'legacy',
+        'cred://pvault_legacy_wildcard',
+        legacyIso,
+        legacyIso,
+      );
+      insertLegacyVault.run(
+        'pvi_legacy_bare',
+        'Legacy Bare',
+        'github.com',
+        'legacy',
+        'cred://pvault_legacy_bare',
+        legacyIso,
+        legacyIso,
+      );
+
       const pvListRes = await ctx.app.request('/api/personal-vault', {
         headers: { authorization: `Bearer ${creds.deviceToken}` },
       });
       const pvListText = await pvListRes.text();
       expect(pvListText).not.toContain('ailora-synthetic-demo-credential-9876');
       expect(pvListText).not.toContain('cred://openai');
+      expect(pvListText).not.toContain('legacy-vault-url-secret-123');
+      expect(pvListText).not.toContain('legacyuser');
+      expect(pvListText).not.toContain('*.example.com');
       expect(pvListText).toContain('GitHub Token');
+      const pvListJson = JSON.parse(pvListText) as {
+        items: Array<{ id: string; site_url: string; origin: string | null }>;
+      };
+      const vaultItemsById = new Map(pvListJson.items.map((item) => [item.id, item]));
+      expect(vaultItemsById.get('pvi_legacy_userinfo')?.origin).toBeNull();
+      expect(vaultItemsById.get('pvi_legacy_userinfo')?.site_url).toBe('');
+      expect(vaultItemsById.get('pvi_legacy_wildcard')?.origin).toBeNull();
+      expect(vaultItemsById.get('pvi_legacy_wildcard')?.site_url).toBe('');
+      expect(vaultItemsById.get('pvi_legacy_bare')?.origin).toBe('https://github.com');
+      expect(vaultItemsById.get('pvi_legacy_bare')?.site_url).toBe('github.com');
 
       const pvPatchRes = await ctx.app.request(`/api/personal-vault/${pvCreated.item.id}`, {
         method: 'PATCH',

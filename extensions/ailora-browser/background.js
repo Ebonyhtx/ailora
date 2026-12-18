@@ -19,6 +19,32 @@ async function loadConfig() {
   };
 }
 
+async function loadGrantedOrigins() {
+  const stored = await chrome.storage.local.get(['grantedOrigins']);
+  const raw = stored.grantedOrigins;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const map = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === 'string' && /^https?:\/\//.test(value)) map[key] = value;
+  }
+  return map;
+}
+
+async function saveGrantedOrigins(map) {
+  await chrome.storage.local.set({ grantedOrigins: map });
+}
+
+async function removeOriginPermissions(origins) {
+  for (const origin of new Set(origins)) {
+    if (!/^https?:\/\//.test(origin)) continue;
+    try {
+      await chrome.permissions.remove({ origins: [`${origin}/*`] });
+    } catch {
+      // Permission removal is best-effort; the server-side grant is still revoked.
+    }
+  }
+}
+
 function safeSend(frame) {
   if (socket && socket.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify(frame));
@@ -308,7 +334,9 @@ async function revokeToken() {
     safeSend({ type: 'revoke_token' });
   });
   await disconnect();
-  await chrome.storage.local.remove('pairingToken');
+  const grantedOrigins = await loadGrantedOrigins();
+  await removeOriginPermissions(Object.values(grantedOrigins));
+  await chrome.storage.local.remove(['pairingToken', 'grantedOrigins']);
   return acked ? { ok: true } : { ok: true, warning: '服务器未确认撤销，本机配对令牌已清除' };
 }
 
@@ -324,34 +352,67 @@ async function grantCurrentTab() {
   }
   const granted = await chrome.permissions.request({ origins: [`${origin}/*`] });
   if (!granted) return { ok: false, error: '未授予站点权限' };
+  const grantedOrigins = await loadGrantedOrigins();
+  const tabKey = String(tab.id);
+  const previousOrigin = grantedOrigins[tabKey];
+  grantedOrigins[tabKey] = origin;
+  await saveGrantedOrigins(grantedOrigins);
+  if (
+    previousOrigin &&
+    previousOrigin !== origin &&
+    !Object.values(grantedOrigins).includes(previousOrigin)
+  ) {
+    await removeOriginPermissions([previousOrigin]);
+  }
   safeSend({
     type: 'grant_tab',
-    tab_id: String(tab.id),
+    tab_id: tabKey,
     origin,
     title: tab.title || origin,
   });
   await showIndicator(tab.id, true);
-  return { ok: true, tabId: String(tab.id), origin, title: tab.title || origin };
+  return { ok: true, tabId: tabKey, origin, title: tab.title || origin };
 }
 
 async function revokeCurrentTab() {
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
   const tab = tabs[0];
   if (!tab || typeof tab.id !== 'number') return { ok: false, error: '未找到当前标签页' };
-  safeSend({ type: 'revoke_tab', tab_id: String(tab.id) });
+  const tabKey = String(tab.id);
+  safeSend({ type: 'revoke_tab', tab_id: tabKey });
+  const grantedOrigins = await loadGrantedOrigins();
+  const candidates = new Set();
+  if (grantedOrigins[tabKey]) candidates.add(grantedOrigins[tabKey]);
+  delete grantedOrigins[tabKey];
   if (typeof tab.url === 'string') {
     try {
       const origin = new URL(tab.url).origin;
-      if (/^https?:/.test(origin)) {
-        await chrome.permissions.remove({ origins: [`${origin}/*`] });
-      }
+      if (/^https?:/.test(origin)) candidates.add(origin);
     } catch {
-      // Permission removal is best-effort; the server-side grant is still revoked.
+      // Ignore non-http tabs.
     }
   }
+  await saveGrantedOrigins(grantedOrigins);
+  const remaining = new Set(Object.values(grantedOrigins));
+  await removeOriginPermissions([...candidates].filter((origin) => !remaining.has(origin)));
   await showIndicator(tab.id, false);
   return { ok: true };
 }
+
+async function cleanupClosedTab(tabKey) {
+  const grantedOrigins = await loadGrantedOrigins();
+  const origin = grantedOrigins[tabKey];
+  if (!origin) return;
+  delete grantedOrigins[tabKey];
+  await saveGrantedOrigins(grantedOrigins);
+  if (!Object.values(grantedOrigins).includes(origin)) {
+    await removeOriginPermissions([origin]);
+  }
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void cleanupClosedTab(String(tabId));
+});
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message.type !== 'string') return false;
