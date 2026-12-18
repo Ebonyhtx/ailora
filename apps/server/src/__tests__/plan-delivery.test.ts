@@ -308,6 +308,14 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       });
       expect(patched.steps[1]?.status).toBe('done');
 
+      // Stale model ids work through persisted aliases for incremental plan commands too.
+      const advancedByAlias = applyWorkerPlanUpdate(h.db, {
+        runId: runB.id,
+        input: { advance_to: 's2' },
+      });
+      expect(advancedByAlias.steps[1]?.id).toBe(idsB[1]);
+      expect(advancedByAlias.steps[1]?.status).toBe('running');
+
       // A model that reuses its old id in a full steps rewrite still matches by stable title.
       const staleRewrite = applyWorkerPlanUpdate(h.db, {
         runId: runB.id,

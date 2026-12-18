@@ -113,6 +113,7 @@ export function getRunningPlanStep(db: DatabaseSync, runId: string): RunPlanStep
 function resolvePlanTarget(
   steps: readonly RunPlanStepRow[],
   reference: string,
+  aliases?: Readonly<Record<string, string>>,
 ): RunPlanStepRow | null {
   const trimmed = reference.trim();
   if (!trimmed) return null;
@@ -122,6 +123,11 @@ function resolvePlanTarget(
   }
   const byId = steps.find((s) => s.id === trimmed);
   if (byId) return byId;
+  const aliasId = aliases?.[trimmed];
+  if (aliasId) {
+    const byAlias = steps.find((s) => s.id === aliasId);
+    if (byAlias) return byAlias;
+  }
   const exactTitle = steps.find((s) => s.title === trimmed);
   if (exactTitle) return exactTitle;
   const lower = trimmed.toLowerCase();
@@ -252,6 +258,47 @@ export function applyWorkerPlanUpdate(
     let version = runRow.plan_version;
     const workerId = params.workerId ?? runRow.worker_id ?? params.runId;
     const existingBefore = listRunPlanSteps(db, params.runId);
+    const ALIAS_CONTEXT_KEY = 'plan_step_aliases_v1';
+    let aliases: Record<string, string> = {};
+    try {
+      const aliasRow = db
+        .prepare('SELECT value_json FROM run_context WHERE run_id = ? AND key = ?')
+        .get(params.runId, ALIAS_CONTEXT_KEY) as { value_json: string } | undefined;
+      if (aliasRow) {
+        const parsed = JSON.parse(aliasRow.value_json) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+            if (typeof value === 'string' && key.trim() && value.trim()) aliases[key] = value;
+          }
+        }
+      }
+    } catch {
+      aliases = {};
+    }
+    const aliasMap = aliases;
+    const rememberAlias = (requested: string | undefined, actual: string): void => {
+      const clean = requested?.trim();
+      if (clean && clean !== actual) aliasMap[clean] = actual;
+    };
+    const persistAliases = (): void => {
+      const liveIds = new Set(listRunPlanSteps(db, params.runId).map((step) => step.id));
+      for (const [key, target] of Object.entries(aliasMap)) {
+        if (!liveIds.has(target)) delete aliasMap[key];
+      }
+      if (Object.keys(aliasMap).length === 0) {
+        db.prepare('DELETE FROM run_context WHERE run_id = ? AND key = ?').run(
+          params.runId,
+          ALIAS_CONTEXT_KEY,
+        );
+        return;
+      }
+      db.prepare(
+        `INSERT INTO run_context (run_id, key, value_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(run_id, key) DO UPDATE SET
+           value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      ).run(params.runId, ALIAS_CONTEXT_KEY, JSON.stringify(aliasMap), nowIso);
+    };
 
     const insertStep = (
       id: string,
@@ -376,11 +423,17 @@ export function applyWorkerPlanUpdate(
           // Row ids are globally unique across runs: a model reusing "s1"/"step-1" in a new
           // run must not collide with an older run's plan or waste repair rounds.
           const id = allocateStepId(proposal.id);
+          rememberAlias(proposal.id, id);
           if (usedTitles.has(proposal.title)) {
             throw new Error(`Duplicate plan step title "${proposal.title}"`);
           }
           usedTitles.add(proposal.title);
-          insertStep(id, index, proposal);
+          insertStep(id, index, {
+            ...proposal,
+            ...(proposal.depends_on
+              ? { depends_on: proposal.depends_on.map((ref) => aliasMap[ref] ?? ref) }
+              : {}),
+          });
         });
         version += 1;
         // A fresh plan starts on its first step unless an explicit running step was supplied.
@@ -412,6 +465,9 @@ export function applyWorkerPlanUpdate(
             }
             seenRequestedIds.add(proposal.id);
             existing = existingById.get(proposal.id);
+            if (!existing && aliasMap[proposal.id]) {
+              existing = existingById.get(aliasMap[proposal.id]!);
+            }
             if (!existing) {
               // A fresh plan may have remapped colliding model ids (s1 -> ps_*); match the
               // caller's stale id by its unchanged title instead of burning another round.
@@ -432,6 +488,7 @@ export function applyWorkerPlanUpdate(
               throw new Error(`Plan step id "${proposal.id}" is listed more than once`);
             }
             matchedIds.add(existing.id);
+            rememberAlias(proposal.id, existing.id);
           } else {
             const sameTitle = existingBefore.filter(
               (step) => !matchedIds.has(step.id) && step.title === proposal.title,
@@ -506,7 +563,12 @@ export function applyWorkerPlanUpdate(
               setStepStatus(id, proposal.status);
             }
           } else {
-            insertStep(id, orderedIds.length, proposal);
+            insertStep(id, orderedIds.length, {
+              ...proposal,
+              ...(proposal.depends_on
+                ? { depends_on: proposal.depends_on.map((ref) => aliasMap[ref] ?? ref) }
+                : {}),
+            });
           }
           orderedIds.push(id);
         }
@@ -564,7 +626,7 @@ export function applyWorkerPlanUpdate(
           let insertAt = orderedIds.length;
           if (addition.after !== undefined) {
             current = listRunPlanSteps(db, params.runId);
-            const target = resolvePlanTarget(current, addition.after);
+            const target = resolvePlanTarget(current, addition.after, aliasMap);
             if (!target) {
               throw new Error(`Plan step "${addition.after}" was not found or is ambiguous`);
             }
@@ -586,7 +648,7 @@ export function applyWorkerPlanUpdate(
       }
       for (const patch of params.input.update_steps) {
         const current = listRunPlanSteps(db, params.runId);
-        const target = resolvePlanTarget(current, patch.step);
+        const target = resolvePlanTarget(current, patch.step, aliasMap);
         if (!target) {
           throw new Error(`Plan step "${patch.step}" was not found or is ambiguous`);
         }
@@ -636,7 +698,7 @@ export function applyWorkerPlanUpdate(
       const removed = new Set<string>();
       for (const ref of params.input.remove_steps) {
         const current = listRunPlanSteps(db, params.runId).filter((s) => !removed.has(s.id));
-        const target = resolvePlanTarget(current, ref);
+        const target = resolvePlanTarget(current, ref, aliasMap);
         if (!target) {
           throw new Error(`Plan step "${ref}" was not found or is ambiguous`);
         }
@@ -663,7 +725,7 @@ export function applyWorkerPlanUpdate(
     }
 
     if (params.input.advance_to !== undefined) {
-      const target = resolvePlanTarget(steps, params.input.advance_to);
+      const target = resolvePlanTarget(steps, params.input.advance_to, aliasMap);
       if (!target) {
         throw new Error(`Plan step "${params.input.advance_to}" was not found or is ambiguous`);
       }
@@ -692,6 +754,7 @@ export function applyWorkerPlanUpdate(
       }
     }
 
+    persistAliases();
     db.prepare(
       `UPDATE runs
        SET plan_version = ?,
