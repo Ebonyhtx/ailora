@@ -86,7 +86,7 @@ export function prepareLookCandidates(input: {
     .all() as Array<{ id: string; title: string; updated_at: string }>;
   const latestRunStmt = input.db.prepare(
     `SELECT id, status, updated_at FROM runs
-     WHERE goal_id = ? ORDER BY created_at DESC LIMIT 1`,
+     WHERE goal_id = ? AND routine_id IS NOT NULL ORDER BY created_at DESC LIMIT 1`,
   );
   const candidates: LookCandidate[] = [];
   for (const goal of goals) {

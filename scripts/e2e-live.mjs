@@ -1222,11 +1222,19 @@ async function main() {
 
         // 3. Memory & Rhythm
         await settingsDialog.getByRole('tab', { name: /分寸|Memory/ }).click();
-        await settingsDialog.getByText('夜间静谧时段').waitFor({ state: 'visible' });
+        await settingsDialog
+          .getByRole('switch', { name: /主动联系|Proactive check-ins/ })
+          .waitFor({ state: 'visible' });
         await assertSameSettingsSize('memory');
-        const proactiveInput = settingsDialog.locator('input[aria-label="每日最多主动提醒次数"]');
-        await proactiveInput.fill('25');
-        await proactiveInput.blur();
+        if (
+          (await settingsDialog.getByText(/夜间静谧时段|每日主动提醒/).count()) > 0 ||
+          (await settingsDialog.locator('input[aria-label="每日最多主动提醒次数"]').count()) > 0 ||
+          (await settingsDialog.locator('input[aria-label="每日低频巡视次数"]').count()) > 0
+        ) {
+          throw new Error(
+            'Retired quiet-hours/daily-limit/heartbeat-count controls must not render',
+          );
+        }
         if (
           (await settingsDialog.getByRole('button', { name: /现在轻整理|Tidy now/ }).count()) > 0
         ) {

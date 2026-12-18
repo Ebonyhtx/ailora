@@ -682,30 +682,39 @@ export const gates = {
     };
   },
 
-  async attention_quiet_hours() {
-    const { parseMinutes, isIsoInQuietHours } = await importServer('steward/attention-gate.js');
-    return {
-      parse_late: parseMinutes('23:30'),
-      parse_morning: parseMinutes('07:30'),
-      late_in_quiet: isIsoInQuietHours(
-        '2026-12-15T15:30:00.000Z',
-        '23:00',
-        '07:30',
-        'Asia/Shanghai',
-      ),
-      morning_in_quiet: isIsoInQuietHours(
-        '2026-12-14T22:30:00.000Z',
-        '23:00',
-        '07:30',
-        'Asia/Shanghai',
-      ),
-      noon_outside: !isIsoInQuietHours(
-        '2026-12-15T04:00:00.000Z',
-        '23:00',
-        '07:30',
-        'Asia/Shanghai',
-      ),
-    };
+  async proactive_approval_exemption() {
+    const { AttentionGate } = await importServer('steward/attention-gate.js');
+    return withMemoryDb(async (db) => {
+      db.prepare(
+        `INSERT INTO system_meta (key, value, updated_at) VALUES ('ui_prefs_v1', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      ).run(JSON.stringify({ proactive_reminders_enabled: false }), '2026-12-18T10:00:00.000Z');
+      const gate = new AttentionGate(db);
+      const ordinary = gate.evaluateAndEnqueue({
+        kind: 'digest',
+        refId: 'eval_ordinary',
+        title: 'Ordinary update',
+        urgency: 0.5,
+        actionability: 0.5,
+        nowIso: '2026-12-18T10:00:00.000Z',
+      });
+      const approval = gate.evaluateAndEnqueue({
+        kind: 'approval',
+        refId: 'eval_approval',
+        title: 'Approval waiting',
+        urgency: 0.5,
+        actionability: 0.5,
+        requiresExplicitApproval: true,
+        preferredSurface: 'digest',
+        nowIso: '2026-12-18T10:01:00.000Z',
+      });
+      return {
+        ordinary_archived:
+          ordinary.surface_target === 'archive' &&
+          ordinary.suppressed_reason === 'proactive_preferences',
+        approval_capsule: approval.surface_target === 'capsule',
+      };
+    });
   },
 
   async approval_gate_high_risk() {

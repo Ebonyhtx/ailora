@@ -3778,7 +3778,12 @@ async function main() {
       await page.waitForTimeout(250);
 
       await settings.getByRole('tab', { name: /分寸|Memory/ }).click();
-      await settings.getByText('夜间静谧时段').waitFor({ state: 'visible', timeout: 5000 });
+      await settings
+        .getByRole('switch', { name: /主动联系|Proactive check-ins/ })
+        .waitFor({ state: 'visible', timeout: 5000 });
+      if (/夜间静谧时段|每日最多主动提醒次数|每日低频巡视次数/.test(await settings.innerText())) {
+        throw new Error('Retired quiet-hours/daily-limit controls leaked into Settings');
+      }
       await shot('A14-05-settings-rhythm.png');
 
       await settings.getByRole('tab', { name: /凭据|Security/ }).click();

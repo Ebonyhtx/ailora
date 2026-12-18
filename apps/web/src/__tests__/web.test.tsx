@@ -858,7 +858,9 @@ describe('Ailora v9.0 Web App', () => {
     expect(settingsDlg.textContent).not.toMatch(/Vault|cred:\/\/|前缀缓存|换装和定妆/i);
 
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '分寸' }));
-    expect(within(settingsDlg).getByText('夜间静谧时段')).toBeTruthy();
+    expect(within(settingsDlg).queryByText('夜间静谧时段')).toBeNull();
+    expect(within(settingsDlg).getByRole('switch', { name: '主动提醒' })).toBeTruthy();
+    expect(within(settingsDlg).getByRole('switch', { name: '主动联系' })).toBeTruthy();
 
     fireEvent.click(within(settingsDlg).getByRole('tab', { name: '设备与备份' }));
     await waitFor(() => {
@@ -1563,44 +1565,27 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(dlg).getByText('官方直连')).toBeTruthy();
     fireEvent.click(within(dlg).getByRole('button', { name: '关闭' }));
 
-    // Memory & Rhythm: Ailora time field + free 0..999 proactive limit + single pause copy
+    // Memory & Rhythm: only the two coarse proactive/heartbeat switches remain (ADR-0060).
     fireEvent.click(within(dlg).getByRole('tab', { name: '分寸' }));
-    expect(within(dlg).getByText('夜间静谧时段')).toBeTruthy();
+    expect(within(dlg).queryByText('夜间静谧时段')).toBeNull();
+    expect(within(dlg).queryByText('每日主动提醒')).toBeNull();
+    expect(within(dlg).queryByText('低频巡视')).toBeNull();
     expect(dlg.querySelectorAll('input[type="time"]')).toHaveLength(0);
-    const quietStart = within(dlg).getByRole('button', { name: '夜间静谧开始时间' });
-    const quietEnd = within(dlg).getByRole('button', { name: '夜间静谧结束时间' });
-    expect(quietStart.textContent).toContain('00:00');
-    expect(quietEnd.textContent).toContain('00:00');
-    fireEvent.click(quietStart);
-    const hourList = await waitFor(() =>
-      within(document.body).getByRole('listbox', { name: '时' }),
-    );
-    fireEvent.click(within(hourList).getByRole('option', { name: '23' }));
-    const minuteList = within(document.body).getByRole('listbox', { name: '分' });
-    fireEvent.click(within(minuteList).getByRole('option', { name: '30' }));
-    await waitFor(() => {
-      expect(settingsPatchBodies.some((p) => p.quiet_hours_start === '23:30')).toBe(true);
-    });
-    const proactiveInput = within(dlg).getByLabelText('每日最多主动提醒次数') as HTMLInputElement;
-    fireEvent.change(proactiveInput, { target: { value: '25' } });
-    expect(proactiveInput.value).toBe('25');
-    const increaseBtn = within(dlg).getByRole('button', { name: '增加' });
-    for (let i = 0; i < 5; i += 1) fireEvent.click(increaseBtn);
-    await waitFor(() => {
-      expect(proactiveInput.value).toBe('30');
-      expect(settingsPatchBodies.at(-1)?.max_proactive_per_day).toBe(30);
-    });
+    expect(within(dlg).queryByLabelText('每日最多主动提醒次数')).toBeNull();
+    expect(within(dlg).queryByLabelText('每日低频巡视次数')).toBeNull();
     expect(within(dlg).queryByText('现在轻整理')).toBeNull();
     expect(within(dlg).queryByText('轻整理记忆与文稿')).toBeNull();
-    expect(within(dlg).getByText('低频巡视')).toBeTruthy();
-    const heartbeatInput = within(dlg).getByLabelText('每日低频巡视次数') as HTMLInputElement;
-    expect(heartbeatInput.value).toBe('3');
-    expect(within(dlg).getByRole('button', { name: '增加巡视次数' })).toBeTruthy();
-    const heartbeatSwitch = within(dlg).getByRole('switch', { name: '低频巡视' });
+    const proactiveSwitch = within(dlg).getByRole('switch', { name: '主动提醒' });
+    expect(proactiveSwitch.getAttribute('aria-checked')).toBe('true');
+    const heartbeatSwitch = within(dlg).getByRole('switch', { name: '主动联系' });
+    expect(heartbeatSwitch.getAttribute('aria-checked')).toBe('true');
     fireEvent.click(heartbeatSwitch);
     await waitFor(() => {
       expect(settingsPatchBodies.some((p) => p.heartbeat_enabled === false)).toBe(true);
     });
+    expect(
+      settingsPatchBodies.some((p) => 'quiet_hours_start' in p || 'max_proactive_per_day' in p),
+    ).toBe(false);
 
     // Security & isolated Safe Storage list + sub-view (never shows cred://custom model key)
     fireEvent.click(within(dlg).getByRole('tab', { name: '权限与凭据' }));

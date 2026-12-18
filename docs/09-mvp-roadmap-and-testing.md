@@ -35,7 +35,7 @@
 | Composer reference blocks (links / snippets / files / media) | shipped | `web/src/components/ComposerDock.tsx` |
 | On-demand `SKILL.md` catalog | shipped | `worker/skill-catalog.ts` |
 | MCP StreamableHTTP manager | shipped (HTTP only) | `capabilities/mcp-manager.ts` |
-| Attention Gate, quiet hours, daily budget, dedupe/feedback, `[NO_REPLY]` | shipped | `steward/attention-gate.ts`, `steward/handoff.ts`, `main.ts` (legacy `steward/triage.ts` shell deleted in ADR-0059) |
+| Attention Gate (ADR-0060 lightweight delivery, approval exemption, model-led capsule/digest), dedupe/cooldown, `[NO_REPLY]` | shipped | `steward/attention-gate.ts`, `steward/handoff.ts`, `steward/heartbeat.ts`, `main.ts` (legacy `steward/triage.ts` shell deleted in ADR-0059) |
 | Four-file memory v2, daily notes/people/groups, alignment, claim explain (inbox retired 2026-12-17) | shipped | `steward/projector.ts`, `steward/claims.ts`, `steward/dreaming.ts`, `apps/web` |
 | Skill lifecycle, evolution proposals, anti-entropy dry-run/leases, recycle-bin reminders | shipped | `steward/skill-steward.ts`, `steward/housekeeping.ts`, `steward/retention.ts`, `steward/jobs.ts` (`steward/evolution.ts` removed 2026-12-17; `evolution_proposals` table retained) |
 | Nightly dreaming + markdown projections | shipped | `steward/dreaming.ts`, `steward/projector.ts`, `steward/housekeeping.ts` |

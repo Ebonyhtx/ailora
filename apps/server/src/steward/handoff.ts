@@ -5,7 +5,7 @@ import {
   type HandoffArtifact,
   type SubagentHandoff,
 } from '@ailora/protocol';
-import { appendEventLog, withImmediateTx } from '../db/index.js';
+import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import { projectModelText } from '../llm/index.js';
 import type { AttentionGate, AttentionQueueRow } from './attention-gate.js';
 
@@ -529,9 +529,18 @@ export class HandoffStore {
     return this.updateDecision(handoffId, 'send', 'delivered', nowIso, true);
   }
 
-  /** Main-agent preference gate decided this proactive result is not worth surfacing now. */
+  /** Main-agent presentation model judged this low-value routine result not worth surfacing. */
   suppressByPreference(handoffId: string, nowIso = new Date().toISOString()): HandoffEnvelope {
-    return this.updateDecision(handoffId, 'skip', 'suppressed', nowIso, false);
+    const updated = this.updateDecision(handoffId, 'skip', 'suppressed', nowIso, false);
+    appendAuditLog(this.db, {
+      actor: 'system:main',
+      plane: 'interaction',
+      action: 'handoff.suppressed_by_preference',
+      targetRef: updated.id,
+      metadata: { run_id: updated.run_id, reason: 'model_preference' },
+      timestamp: nowIso,
+    });
+    return updated;
   }
 
   /**

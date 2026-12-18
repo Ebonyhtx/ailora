@@ -49,15 +49,13 @@ import {
   applyCustomAvatarPack,
   loadCharacterState,
   createTrashExpiryReminders,
-  evaluateMainPreferenceGate,
   isLocalNightWindow,
   localDreamDateKey,
-  lookSlotForHour,
   pruneStewardJobs,
-  prepareLookCandidates,
   restoreDefaultCompanionAvatar,
   runMemoryDreaming,
-  nextHeartbeatDueMs,
+  nextHeartbeatSchedulerDueMs,
+  readProactivePreferences,
   requestHeartbeatEvent,
   resolveUserTimeZone,
   runHeartbeatWake,
@@ -476,6 +474,7 @@ export function startAiloraServer(
           includeDeliverables: request.includeDeliverables,
           isRoutine: request.isRoutine,
           isReminder: explicitReminder,
+          preferenceList: readProactivePreferences(config.dataDir, 3000),
           ...(request.reminderDetail ? { reminderDetail: request.reminderDetail } : {}),
           readArtifact: async ({ runId, artifactId, pathRef, offset, maxChars }) => {
             try {
@@ -547,38 +546,21 @@ export function startAiloraServer(
               request.run.title ||
               presented.presentationText.slice(0, 80),
             status: handoffStatus,
-            summaryMd: presented.presentationText,
+            summaryMd: presented.suppressDelivery
+              ? request.handoff.presentation_context.title
+              : presented.presentationText,
             acceptance,
             structuredHandoff: structuredHandoffForRow,
           });
-          if (
-            request.isRoutine &&
-            !explicitReminder &&
-            handoffStatus === 'completed' &&
-            !needsAttention
-          ) {
-            const preference = await evaluateMainPreferenceGate({
-              gateway,
-              db,
-              dataDir: config.dataDir,
-              runId: request.run.id,
-              traceId: request.run.trace_id,
-              goal: envelope.title,
-              summaryMd: presented.presentationText,
-              status: handoffStatus,
-              isRoutine: request.isRoutine,
-              userRequested: false,
-            });
-            if (!preference.deliver) {
-              handoffStore.suppressByPreference(envelope.id);
-              return {
-                deliverToChat: false,
-                action: presented.action,
-                safeSummaryKey: presented.safeSummaryKey,
-                presentationText: presented.presentationText,
-                includeDeliverables: presented.includeDeliverables,
-              };
-            }
+          if (presented.suppressDelivery) {
+            handoffStore.suppressByPreference(envelope.id);
+            return {
+              deliverToChat: false,
+              action: presented.action,
+              safeSummaryKey: presented.safeSummaryKey,
+              presentationText: '',
+              includeDeliverables: false,
+            };
           }
           const decision = handoffStore.decideDelivery(envelope, {
             isRoutine: request.isRoutine,
@@ -1038,29 +1020,6 @@ export function startAiloraServer(
     }
 
     try {
-      const lookSlot = lookSlotForHour(nowIso, userTz);
-      if (lookSlot) {
-        await withStewardJob(
-          db,
-          {
-            jobType: 'look_candidates',
-            idempotencyKey: `look:${lookSlot.dateKey}:${lookSlot.slot}`,
-            leaseMs: 5 * 60 * 1000,
-            nowMs: Date.parse(nowIso),
-          },
-          () =>
-            prepareLookCandidates({
-              db,
-              nowIso,
-              timeZone: userTz,
-            }),
-        );
-      }
-    } catch (err) {
-      logger.warn({ err }, 'steward.look_candidates.stage_failed');
-    }
-
-    try {
       // Always project Markdown after steward maintenance so export never lags SQLite.
       projector.syncIdentityDocs({
         displayName: loadCharacterState(db).character.display_name,
@@ -1124,7 +1083,7 @@ export function startAiloraServer(
   systemTimer.register({
     name: 'steward.heartbeat',
     intervalMs: 60 * 60 * 1000,
-    schedule: (nowMs) => nextHeartbeatDueMs(db, nowMs),
+    schedule: (nowMs) => nextHeartbeatSchedulerDueMs(db, nowMs),
     run: async (nowMs) => {
       const result = await runHeartbeatWake({
         db,

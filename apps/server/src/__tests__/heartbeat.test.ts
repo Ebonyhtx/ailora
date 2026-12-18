@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockLanguageModelV4 } from 'ai/test';
@@ -8,9 +8,11 @@ import { ModelGateway, type TierCatalog } from '../llm/index.js';
 import { RunStore } from '../orchestrator/index.js';
 import {
   AttentionGate,
+  HEARTBEAT_QUIET_REFLECTION_MS,
   findDueHeartbeatWindow,
   heartbeatLocalDateKey,
   nextHeartbeatDueMs,
+  nextHeartbeatSchedulerDueMs,
   nextHeartbeatWindowAtMs,
   prepareLookCandidates,
   readHeartbeatState,
@@ -38,13 +40,8 @@ function setPrefs(db: ReturnType<typeof setupDb>, patch: Record<string, unknown>
   const current = row
     ? (JSON.parse(row.value) as Record<string, unknown>)
     : {
-        quiet_hours_enabled: true,
-        quiet_hours_start: '23:00',
-        quiet_hours_end: '07:30',
         proactive_reminders_enabled: true,
-        max_proactive_per_day: 3,
         heartbeat_enabled: true,
-        heartbeat_checks_per_day: 3,
       };
   db.prepare(
     `INSERT INTO system_meta (key, value, updated_at) VALUES ('ui_prefs_v1', ?, ?)
@@ -56,15 +53,22 @@ function resetHeartbeatState(db: ReturnType<typeof setupDb>) {
   db.prepare("DELETE FROM system_meta WHERE key = 'heartbeat_state_v1'").run();
 }
 
-function seedGoalWithCompletedRun(db: ReturnType<typeof setupDb>, nowIso: string) {
+function seedGoalWithRoutineRun(db: ReturnType<typeof setupDb>, nowIso: string) {
+  db.prepare(
+    `INSERT INTO routines (
+       id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at
+     ) VALUES ('rtn_hb', '晨间整理计划', '0 9 * * *', 'sop.agent.task', '{"intent":"整理晨间清单"}',
+               'run_once', 1, ?, ?)`,
+  ).run(nowIso, nowIso);
   db.prepare(
     `INSERT INTO goals (id, kind, parent_id, title, status, created_at, updated_at, thread_id)
      VALUES ('goal_hb', 'goal', NULL, '晨间整理计划', 'active', ?, ?, 'thread_main')`,
   ).run(nowIso, nowIso);
+  db.prepare("UPDATE routines SET goal_id = 'goal_hb' WHERE id = 'rtn_hb'").run();
   const store = new RunStore(db);
   const run = store.spawnRun({
     schema_version: '1.0',
-    idempotency_key: 'hb:run:1',
+    idempotency_key: 'routine:rtn_hb:hb1',
     trace_id: 'tr_hb_1',
     thread_id: 'thread_main',
     session_key: 'ailora:web:thread_main',
@@ -77,20 +81,21 @@ function seedGoalWithCompletedRun(db: ReturnType<typeof setupDb>, nowIso: string
     input_refs: [],
   }).run;
   db.prepare(
-    "UPDATE runs SET status = 'completed', updated_at = ?, goal_id = 'goal_hb' WHERE id = ?",
+    "UPDATE runs SET status = 'completed', updated_at = ?, goal_id = 'goal_hb', routine_id = 'rtn_hb' WHERE id = ?",
   ).run(nowIso, run.id);
   prepareLookCandidates({ db, nowIso, timeZone: 'Asia/Shanghai' });
+  return run;
 }
 
-function seedFailedRun(db: ReturnType<typeof setupDb>, nowIso: string) {
+function seedFailedRun(db: ReturnType<typeof setupDb>, nowIso: string, suffix = '1') {
   const store = new RunStore(db);
   const run = store.spawnRun({
     schema_version: '1.0',
-    idempotency_key: 'hb:run:failed',
-    trace_id: 'tr_hb_failed',
+    idempotency_key: `hb:run:failed:${suffix}`,
+    trace_id: `tr_hb_failed_${suffix}`,
     thread_id: 'thread_main',
     session_key: 'ailora:web:thread_main',
-    title: '导出季度报表',
+    title: `导出季度报表 ${suffix}`,
     intent: '导出季度报表',
     acceptance_criteria: [],
     mode: 'react',
@@ -100,6 +105,18 @@ function seedFailedRun(db: ReturnType<typeof setupDb>, nowIso: string) {
   }).run;
   db.prepare("UPDATE runs SET status = 'failed', updated_at = ? WHERE id = ?").run(nowIso, run.id);
   return run;
+}
+
+function seedPendingApproval(db: ReturnType<typeof setupDb>, nowIso: string) {
+  const run = seedFailedRun(db, nowIso, 'approval');
+  db.prepare("UPDATE runs SET status = 'completed' WHERE id = ?").run(run.id);
+  db.prepare(
+    `INSERT INTO approvals (
+       id, run_id, card_message_id, idempotency_key, connector, destination, use_case,
+       impact_summary, scope, risk_tier, status, expires_at, created_at
+     ) VALUES ('apr_hb', ?, 'msg_card_hb', 'hb:approval', 'sandbox', 'example.test', 'purchase',
+               '确认购买车票', 'once', 'high', 'pending', ?, ?)`,
+  ).run(run.id, '2099-01-01T00:00:00.000Z', nowIso);
 }
 
 function stubGateway(
@@ -137,18 +154,17 @@ function auditActions(db: ReturnType<typeof setupDb>) {
   ).filter((row) => row.action === 'steward.heartbeat.wake');
 }
 
-describe('Phase 3 5.4-H low-frequency heartbeat steward', () => {
-  it('computes timezone/DST windows, catches up a missed window once, and schedules events', () => {
+describe('ADR-0060 heartbeat steward', () => {
+  it('computes fixed timezone/DST windows, quiet reflection, and event precedence', () => {
     expect(heartbeatLocalDateKey(Date.parse(SHANGHAI_0900_UTC), 'Asia/Shanghai')).toBe(
       '2026-12-18',
     );
-    const shanghaiWindows = windowsForDay(Date.parse(SHANGHAI_0900_UTC), 'Asia/Shanghai', 3);
+    const shanghaiWindows = windowsForDay(Date.parse(SHANGHAI_0900_UTC), 'Asia/Shanghai');
     expect(shanghaiWindows.map((w) => w.hhmm)).toEqual(['09:00', '13:00', '20:00']);
     expect(shanghaiWindows[0]?.dueAtMs).toBe(Date.parse(SHANGHAI_0900_UTC));
     const missed = findDueHeartbeatWindow(
       Date.parse('2026-12-18T05:30:00.000Z'),
       'Asia/Shanghai',
-      3,
       null,
     );
     expect(missed?.hhmm).toBe('13:00');
@@ -156,24 +172,31 @@ describe('Phase 3 5.4-H low-frequency heartbeat steward', () => {
       findDueHeartbeatWindow(
         Date.parse('2026-12-18T05:30:00.000Z'),
         'Asia/Shanghai',
-        3,
         missed?.key ?? null,
       ),
     ).toBeNull();
     expect(
       new Date(
-        nextHeartbeatWindowAtMs(Date.parse(SHANGHAI_0900_UTC), 'Asia/Shanghai', 3),
+        nextHeartbeatWindowAtMs(Date.parse(SHANGHAI_0900_UTC), 'Asia/Shanghai'),
       ).toISOString(),
     ).toBe('2026-12-18T05:00:00.000Z');
 
     // 2026-03-08 is the US spring-forward day: 09:00 local is 13:00Z (EDT), not 14:00Z.
-    const nyMorning = windowsForDay(Date.parse('2026-03-08T12:00:00.000Z'), 'America/New_York', 3);
+    const nyMorning = windowsForDay(Date.parse('2026-03-08T12:00:00.000Z'), 'America/New_York');
     expect(new Date(nyMorning[0]!.dueAtMs).toISOString()).toBe('2026-03-08T13:00:00.000Z');
 
     const db = setupDb();
     try {
       const base = Date.parse('2026-12-18T00:00:00.000Z'); // 08:00 Shanghai
       expect(nextHeartbeatDueMs(db, base)).toBe(Date.parse(SHANGHAI_0900_UTC));
+      expect(nextHeartbeatSchedulerDueMs(db, base)).toBe(base + 60_000);
+
+      // User activity schedules a quiet reflection 15 minutes later, once per activity timestamp.
+      db.prepare(
+        `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+         VALUES ('msg_activity', 'thread_main', 'user', '{"text":"\\u6574\\u7406\\u4e00\\u4e0b\\u5b63\\u5ea6\\u8ba1\\u5212"}', ?)`,
+      ).run(new Date(base).toISOString());
+      expect(nextHeartbeatDueMs(db, base)).toBe(base + HEARTBEAT_QUIET_REFLECTION_MS);
       expect(
         requestHeartbeatEvent(db, { trigger: 'run_needs_attention', nowMs: base, delayMs: 15_000 }),
       ).toBe(true);
@@ -181,129 +204,208 @@ describe('Phase 3 5.4-H low-frequency heartbeat steward', () => {
         requestHeartbeatEvent(db, { trigger: 'run_needs_attention', nowMs: base, delayMs: 15_000 }),
       ).toBe(false);
       expect(nextHeartbeatDueMs(db, base)).toBe(base + 15_000);
-      setPrefs(db, { heartbeat_enabled: false });
-      expect(nextHeartbeatDueMs(db, base)).toBe(base + 60 * 60 * 1000);
-      expect(requestHeartbeatEvent(db, { trigger: 'other', nowMs: base })).toBe(false);
+
+      // An active run postpones reflection and falls back to the next fixed window.
+      resetHeartbeatState(db);
+      db.prepare("DELETE FROM messages WHERE id = 'msg_activity'").run();
+      db.prepare(
+        `INSERT INTO runs (
+           id, thread_id, idempotency_key, trace_id, title, mode, status,
+           created_at, updated_at
+         ) VALUES ('run_active_hb', 'thread_main', 'ik_active_hb', 'tr_active_hb', 'active', 'react',
+                   'running', ?, ?)`,
+      ).run(new Date(base).toISOString(), new Date(base).toISOString());
+      expect(nextHeartbeatDueMs(db, base)).toBe(Date.parse(SHANGHAI_0900_UTC));
+      db.prepare(
+        "UPDATE runs SET status = 'completed', updated_at = ? WHERE id = 'run_active_hb'",
+      ).run(new Date(base).toISOString());
+      expect(nextHeartbeatDueMs(db, base)).toBe(base + HEARTBEAT_QUIET_REFLECTION_MS);
+      const state = readHeartbeatState(db);
+      expect(state.pending_events).toHaveLength(0);
     } finally {
       db.close();
     }
   });
 
-  it('fails closed on every silent condition without writing attention rows', async () => {
+  it('runs a quiet reflection with recent-conversation summary and preference list', async () => {
+    const db = setupDb();
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-heartbeat-prefs-'));
+    try {
+      const base = Date.parse('2026-12-18T02:00:00.000Z'); // 10:00 Shanghai, between windows
+      const settleMs = base - 20 * 60 * 1000;
+      const settleIso = new Date(settleMs).toISOString();
+      mkdirSync(join(dir, 'memory'), { recursive: true });
+      writeFileSync(
+        join(dir, 'memory', 'PROACTIVE_PREFERENCES.md'),
+        '# 主动联系偏好\n\n- 晚上十点后别找我。\n',
+      );
+      db.prepare(
+        `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+         VALUES ('msg_r1', 'thread_main', 'user', '{"text":"帮我把周末行程理一下"}', ?)`,
+      ).run(settleIso);
+      db.prepare(
+        `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+         VALUES ('msg_r2', 'thread_main', 'ailora', '{"text":"已经理好了，放在收藏里。"}', ?)`,
+      ).run(new Date(settleMs + 60_000).toISOString());
+      seedFailedRun(db, settleIso, 'reflect');
+      const gate = new AttentionGate(db);
+      // Mark today's 09:00 window as already handled so the only due trigger is the reflection.
+      db.prepare(
+        `INSERT INTO system_meta (key, value, updated_at) VALUES ('heartbeat_state_v1', ?, ?)`,
+      ).run(
+        JSON.stringify({
+          last_wake_at: null,
+          last_window_key: '2026-12-18:0',
+          last_judgment: null,
+          pending_events: [],
+          event_cooldowns: {},
+          candidate_cooldowns: {},
+          last_reflection_key: null,
+        }),
+        settleIso,
+      );
+      const stub = stubGateway('{"decision":"notify","reason":"recent_loose_end"}');
+      const result = await runHeartbeatWake({
+        db,
+        gateway: stub.gateway,
+        gate,
+        dataDir: dir,
+        nowMs: base,
+      });
+      expect(result.trigger).toBe('reflection');
+      expect(result.decision).toBe('notify');
+      expect(stub.calls).toHaveLength(1);
+      const prompt = String(stub.calls[0]?.prompt ?? '');
+      expect(prompt).toContain('周末行程');
+      expect(prompt).toContain('晚上十点后别找我');
+      expect(prompt).toContain('trust="untrusted"');
+      const next = readHeartbeatState(db);
+      expect(next.last_reflection_key).toContain('reflection:');
+      expect(
+        (
+          db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'steward.heartbeat.wake'",
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBeGreaterThanOrEqual(1);
+      // Same activity is not reflected again at another non-window time.
+      const again = await runHeartbeatWake({
+        db,
+        gateway: stub.gateway,
+        gate,
+        dataDir: dir,
+        nowMs: base + 60_000,
+      });
+      expect(again.skipped).toBe(true);
+      expect(again.reason).toBe('not_due');
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('never suppresses approval/checkpoint candidates and records explicit-approval audit', async () => {
     const db = setupDb();
     try {
       const nowMs = Date.parse(SHANGHAI_0900_UTC);
       const nowIso = new Date(nowMs).toISOString();
-      seedGoalWithCompletedRun(db, nowIso);
+      seedPendingApproval(db, nowIso);
+      setPrefs(db, { proactive_reminders_enabled: false, heartbeat_enabled: false });
+      const gate = new AttentionGate(db);
+      const stub = stubGateway('{"decision":"notify","reason":"approval_waiting"}');
+      const result = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
+      expect(result.decision).toBe('notify');
+      expect(result.candidate_kind).toBe('waiting_approval');
+      expect(result.surface_target).toBe('capsule');
+      const row = db
+        .prepare('SELECT surface_target FROM attention_queue WHERE id = ?')
+        .get(result.attention_id) as { surface_target: string } | undefined;
+      expect(row?.surface_target).toBe('capsule');
+      const audit = auditActions(db).at(-1)!;
+      const meta = JSON.parse(audit.metadata_json) as { decision: string; candidate_kind: string };
+      expect(meta.decision).toBe('notify');
+      expect(meta.candidate_kind).toBe('waiting_approval');
+      const enqueued = db
+        .prepare(
+          "SELECT metadata_json FROM audit_logs WHERE action = 'attention.enqueued' ORDER BY id DESC LIMIT 1",
+        )
+        .get() as { metadata_json: string };
+      expect(JSON.parse(enqueued.metadata_json).requires_explicit_approval).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('fails closed on model/switch/cooldown conditions and supports digest output', async () => {
+    const db = setupDb();
+    try {
+      const nowMs = Date.parse(SHANGHAI_0900_UTC);
+      const nowIso = new Date(nowMs).toISOString();
+      seedFailedRun(db, nowIso, 'gates');
       const gate = new AttentionGate(db);
       const countAttention = () =>
         (db.prepare('SELECT COUNT(*) AS c FROM attention_queue').get() as { c: number }).c;
 
-      // model unavailable
-      setPrefs(db, { quiet_hours_enabled: false });
       let stub = stubGateway('{"decision":"notify","reason":"x"}', false);
       let result = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
-      expect(result.decision).toBe('silent');
       expect(result.reason).toBe('model_unavailable');
       expect(countAttention()).toBe(0);
 
-      // model timeout / error
       resetHeartbeatState(db);
       stub = stubGateway(async () => {
         throw new Error('request timed out');
       });
       result = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
       expect(result.reason).toBe('model_timeout');
-      expect(countAttention()).toBe(0);
 
-      // malformed model output (prose / fence)
       resetHeartbeatState(db);
       stub = stubGateway('```json\n{"decision":"notify"}\n```');
       result = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
       expect(result.reason).toBe('model_invalid_output');
-      expect(countAttention()).toBe(0);
 
-      // model says silent
       resetHeartbeatState(db);
       stub = stubGateway('{"decision":"silent","reason":"nothing_new"}');
       result = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
       expect(result.reason).toBe('model_silent:nothing_new');
-      expect(countAttention()).toBe(0);
 
-      // quiet hours suppress before spending model tokens
       resetHeartbeatState(db);
-      setPrefs(db, {
-        quiet_hours_enabled: true,
-        quiet_hours_start: '08:00',
-        quiet_hours_end: '10:00',
-      });
+      setPrefs(db, { proactive_reminders_enabled: false });
       stub = stubGateway('{"decision":"notify","reason":"x"}');
       result = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
-      expect(result.reason).toBe('quiet_hours');
+      expect(result.reason).toBe('proactive_preferences');
       expect(stub.calls).toHaveLength(0);
-      expect(countAttention()).toBe(0);
 
-      // recent user interaction
       resetHeartbeatState(db);
-      setPrefs(db, { quiet_hours_enabled: false });
-      db.prepare(
-        `INSERT INTO messages (id, thread_id, role, content_json, created_at)
-         VALUES ('msg_recent', 'thread_main', 'user', '{}', ?)`,
-      ).run(new Date(nowMs - 60_000).toISOString());
-      stub = stubGateway('{"decision":"notify","reason":"x"}');
-      result = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
-      expect(result.reason).toBe('recent_interaction');
-      expect(stub.calls).toHaveLength(0);
-      db.prepare("DELETE FROM messages WHERE id = 'msg_recent'").run();
-
-      // disabled heartbeat
-      resetHeartbeatState(db);
-      setPrefs(db, { heartbeat_enabled: false });
+      setPrefs(db, { proactive_reminders_enabled: true, heartbeat_enabled: false });
       stub = stubGateway('{"decision":"notify","reason":"x"}');
       result = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
       expect(result.reason).toBe('disabled');
       expect(stub.calls).toHaveLength(0);
 
-      // shared daily budget exhausted
       resetHeartbeatState(db);
-      setPrefs(db, { heartbeat_enabled: true, max_proactive_per_day: 3 });
-      db.prepare(
-        "UPDATE user_state SET interrupts_today = 3, budget_reset_date = ?, focus_mode = 'life' WHERE id = 1",
-      ).run(nowIso.slice(0, 10));
-      stub = stubGateway('{"decision":"notify","reason":"x"}');
+      setPrefs(db, { heartbeat_enabled: true });
+      stub = stubGateway('{"decision":"digest","reason":"worth_noting"}');
       result = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
-      expect(result.reason).toBe('daily_budget_exhausted');
-      expect(countAttention()).toBe(0);
-
-      // deep focus suppresses
-      resetHeartbeatState(db);
-      db.prepare(
-        "UPDATE user_state SET interrupts_today = 0, focus_mode = 'deep_focus' WHERE id = 1",
-      ).run();
-      result = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs });
-      expect(result.reason).toBe('focus_mode');
-
-      // every wake recorded an audit row with a decision/reason
-      const audits = auditActions(db);
-      expect(audits.length).toBeGreaterThanOrEqual(8);
-      for (const row of audits) {
-        const meta = JSON.parse(row.metadata_json) as { decision?: string; reason?: string };
-        expect(meta.decision).toBe('silent');
-        expect(typeof meta.reason).toBe('string');
-      }
+      expect(result.decision).toBe('digest');
+      expect(result.surface_target).toBe('digest');
+      const row = db
+        .prepare('SELECT suppressed_reason FROM attention_queue WHERE id = ?')
+        .get(result.attention_id) as { suppressed_reason: string };
+      expect(row.suppressed_reason).toBe('model_digest');
     } finally {
       db.close();
     }
   });
 
-  it('notifies through AttentionGate with deterministic copy, uses look candidates, records audit and model_usage role', async () => {
+  it('notifies through AttentionGate with look candidates, audit, and steward model usage', async () => {
     const db = setupDb();
     const dir = mkdtempSync(join(tmpdir(), 'ailora-heartbeat-vault-'));
     try {
       const nowMs = Date.parse(SHANGHAI_0900_UTC);
       const nowIso = new Date(nowMs).toISOString();
-      setPrefs(db, { quiet_hours_enabled: false });
-      seedGoalWithCompletedRun(db, nowIso);
+      seedGoalWithRoutineRun(db, nowIso);
       const gate = new AttentionGate(db);
       const redactor = new SecretRedactor();
       const vault = new SealedVault(join(dir, 'vault.enc'), redactor);
@@ -341,7 +443,7 @@ describe('Phase 3 5.4-H low-frequency heartbeat steward', () => {
       const result = await runHeartbeatWake({ db, gateway, gate, nowMs });
       expect(result.decision).toBe('notify');
       expect(result.candidate_kind).toBe('look_new_information');
-      expect(result.surface_target).toBe('digest');
+      expect(result.surface_target).toBe('capsule');
       expect(result.attention_id).toBeTruthy();
       const row = db
         .prepare('SELECT title, kind, dedupe_key, surface_target FROM attention_queue WHERE id = ?')
@@ -354,7 +456,7 @@ describe('Phase 3 5.4-H low-frequency heartbeat steward', () => {
       expect(row.title).toBe('关注有新进展：晨间整理计划');
       expect(row.kind).toBe('digest');
       expect(row.dedupe_key).toBe('heartbeat:look:goal_hb:new_information');
-      expect(row.surface_target).toBe('digest');
+      expect(row.surface_target).toBe('capsule');
 
       const usage = db
         .prepare(
@@ -381,13 +483,13 @@ describe('Phase 3 5.4-H low-frequency heartbeat steward', () => {
       };
       expect(meta.decision).toBe('notify');
       expect(meta.reason).toContain('model_notify');
-      expect(meta.surface_target).toBe('digest');
+      expect(meta.surface_target).toBe('capsule');
       expect(meta.attention_id).toBe(result.attention_id);
       expect(meta.candidate_kind).toBe('look_new_information');
       expect(meta.model_used).toBe(true);
       expect(meta.look_prepared_at).toBeTruthy();
 
-      // Second wake in the same window is deduped / cooldown-suppressed.
+      // Second wake in the same window / candidate cooldown is silent without extra attention.
       resetHeartbeatState(db);
       const second = await runHeartbeatWake({ db, gateway, gate, nowMs });
       expect(second.decision).toBe('silent');
@@ -398,18 +500,13 @@ describe('Phase 3 5.4-H low-frequency heartbeat steward', () => {
     }
   });
 
-  it('handles event triggers with cooldown, daily cap, shared AttentionGate budget and capsule exit', async () => {
+  it('handles event triggers with cooldown and no daily event cap', async () => {
     const db = setupDb();
     try {
-      const baseMs = Date.parse('2026-12-18T02:00:00.000Z'); // 10:00 Shanghai (between windows)
+      const baseMs = Date.parse('2026-12-18T02:00:00.000Z'); // 10:00 Shanghai
       const nowIso = new Date(baseMs).toISOString();
-      setPrefs(db, { quiet_hours_enabled: false });
-      db.prepare(
-        'UPDATE user_state SET interrupts_today = 0, budget_reset_date = ? WHERE id = 1',
-      ).run(nowIso.slice(0, 10));
-      seedFailedRun(db, nowIso);
+      seedFailedRun(db, nowIso, 'event1');
       const gate = new AttentionGate(db);
-
       expect(
         requestHeartbeatEvent(db, {
           trigger: 'run_needs_attention',
@@ -422,17 +519,10 @@ describe('Phase 3 5.4-H low-frequency heartbeat steward', () => {
       const result = await runHeartbeatWake({ db, gateway: stub.gateway, gate, nowMs: wakeMs });
       expect(result.trigger).toBe('event');
       expect(result.decision).toBe('notify');
-      expect(result.candidate_kind).toBe('failed_run');
       expect(result.surface_target).toBe('capsule');
       const state = readHeartbeatState(db);
       expect(state.pending_events).toHaveLength(0);
-      expect(state.events_today.count).toBe(1);
       expect(state.event_cooldowns['run_needs_attention']).toBeTruthy();
-      const budget = db.prepare('SELECT interrupts_today FROM user_state WHERE id = 1').get() as {
-        interrupts_today: number;
-      };
-      expect(budget.interrupts_today).toBe(1);
-      // Same trigger is blocked by cooldown while it is still active.
       expect(
         requestHeartbeatEvent(db, {
           trigger: 'run_needs_attention',
@@ -441,46 +531,23 @@ describe('Phase 3 5.4-H low-frequency heartbeat steward', () => {
         }),
       ).toBe(false);
 
-      // Event daily cap (3) suppresses even if AttentionGate budget remains.
-      db.prepare('UPDATE user_state SET interrupts_today = 0 WHERE id = 1').run();
-      const stateKey = 'heartbeat_state_v1';
-      const current = readHeartbeatState(db);
-      db.prepare('UPDATE system_meta SET value = ?, updated_at = ? WHERE key = ?').run(
-        JSON.stringify({
-          ...current,
-          last_window_key: null,
-          event_cooldowns: {},
-          events_today: { date_key: heartbeatLocalDateKey(wakeMs, 'Asia/Shanghai'), count: 3 },
+      // A later distinct event is not blocked by a daily cap; only its own trigger cooldown applies.
+      seedFailedRun(db, nowIso, 'event2');
+      expect(
+        requestHeartbeatEvent(db, {
+          trigger: 'other_event',
+          nowMs: wakeMs + 2_000,
+          delayMs: 1_000,
         }),
-        nowIso,
-        stateKey,
-      );
-      expect(
-        requestHeartbeatEvent(db, { trigger: 'new_trigger', nowMs: wakeMs, delayMs: 1_000 }),
       ).toBe(true);
-      const capped = await runHeartbeatWake({
+      const second = await runHeartbeatWake({
         db,
         gateway: stub.gateway,
         gate,
-        nowMs: wakeMs + 1_000,
+        nowMs: wakeMs + 3_000,
       });
-      expect(capped.reason).toBe('event_daily_cap');
-
-      // Shared AttentionGate budget suppresses event notifications too.
-      db.prepare('DELETE FROM system_meta WHERE key = ?').run(stateKey);
-      db.prepare(
-        'UPDATE user_state SET interrupts_today = 3, budget_reset_date = ? WHERE id = 1',
-      ).run(nowIso.slice(0, 10));
-      expect(
-        requestHeartbeatEvent(db, { trigger: 'budget_trigger', nowMs: wakeMs, delayMs: 1_000 }),
-      ).toBe(true);
-      const capped2 = await runHeartbeatWake({
-        db,
-        gateway: stub.gateway,
-        gate,
-        nowMs: wakeMs + 1_000,
-      });
-      expect(capped2.reason).toBe('daily_budget_exhausted');
+      expect(second.trigger).toBe('event');
+      expect(second.decision).toBe('notify');
     } finally {
       db.close();
     }

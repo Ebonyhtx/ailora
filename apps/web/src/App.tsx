@@ -203,28 +203,6 @@ function buildUploadTitle(file: File, locale: LocaleCode, used: Set<string>): st
   return title;
 }
 
-function isWithinQuietHours(startHHMM: string, endHHMM: string, timeZone: string): boolean {
-  try {
-    const parts = new Intl.DateTimeFormat('en-GB', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-      timeZone: timeZone || undefined,
-    }).formatToParts(new Date());
-    const hh = Number.parseInt(parts.find((p) => p.type === 'hour')?.value ?? '12', 10);
-    const mm = Number.parseInt(parts.find((p) => p.type === 'minute')?.value ?? '0', 10);
-    const cur = hh * 60 + mm;
-    const [sh = 23, sm = 0] = startHHMM.split(':').map((n) => Number.parseInt(n, 10));
-    const [eh = 7, em = 30] = endHHMM.split(':').map((n) => Number.parseInt(n, 10));
-    const start = sh * 60 + sm;
-    const end = eh * 60 + em;
-    if (start === end) return false;
-    return start < end ? cur >= start && cur < end : cur >= start || cur < end;
-  } catch {
-    return false;
-  }
-}
-
 const SPLIT_LEFT_STORAGE_KEY = 'ailora_split_left_pct';
 const PENDING_SENDS_STORAGE_KEY = 'ailora_pending_sends_v1';
 
@@ -2379,12 +2357,6 @@ export function App() {
     if (activeSends > 0 || presence === 'thinking') return 'thinking';
     if (presence === 'done') return 'done';
     if (recording || composerTyping || presence === 'listening') return 'listening';
-    if (
-      uiPrefs.quiet_hours_enabled &&
-      isWithinQuietHours(uiPrefs.quiet_hours_start, uiPrefs.quiet_hours_end, userState.timezone)
-    ) {
-      return 'quiet';
-    }
     return 'idle';
   }, [
     activeSends,
@@ -2394,10 +2366,6 @@ export function App() {
     presence,
     recording,
     streamingText,
-    uiPrefs.quiet_hours_enabled,
-    uiPrefs.quiet_hours_end,
-    uiPrefs.quiet_hours_start,
-    userState.timezone,
   ]);
 
   const effectiveProgress: ProgressState = useMemo(() => {

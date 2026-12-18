@@ -38,7 +38,6 @@ import {
   AttentionGate,
   IdentityAndMarkdownProjector,
   MemorySteward,
-  evaluateMainPreferenceGate,
   getLatestLookCandidates,
   isLocalNightWindow,
   localDreamDateKey,
@@ -4779,7 +4778,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
     }
   });
 
-  it('unifies attention budget defaults, digest/capsule exposure, duplicate signal reconciliation, look candidates and semantic preference gate', async () => {
+  it('unifies attention exposure without budget/quiet gating, duplicate signal reconciliation and look candidates', async () => {
     const ctx = createTestServer();
     try {
       const creds = ctx.auth.issueDeviceCredentials({ name: 'Attention Audit', platform: 'web' });
@@ -4799,8 +4798,8 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
           }).surface_target,
         );
       }
-      // UI default is 3 even though legacy SQLite user_state default was 12.
-      expect(surfaces).toEqual(['capsule', 'capsule', 'capsule', 'digest']);
+      // ADR-0060: no daily budget gate; all four stay capsules and budget is a compat projection.
+      expect(surfaces).toEqual(['capsule', 'capsule', 'capsule', 'capsule']);
 
       const capsule = (await (
         await ctx.app.request('/api/attention/capsule', { headers })
@@ -4809,13 +4808,13 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         digest_items?: Array<{ title: string }>;
       };
       expect(capsule.user_state?.interruption_budget_daily).toBe(3);
-      expect(capsule.digest_items?.some((d) => d.title === '进展 3')).toBe(true);
+      expect(capsule.digest_items).toEqual([]);
       const digest = (await (
         await ctx.app.request('/api/attention/digest', { headers })
       ).json()) as {
         items: Array<{ title: string }>;
       };
-      expect(digest.items.some((d) => d.title === '进展 3')).toBe(true);
+      expect(digest.items).toEqual([]);
 
       // A completion signal whose run already has Handoff attention must not duplicate a row.
       const run = ctx.runStore.spawnRun({
@@ -4988,126 +4987,6 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       expect(
         (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }).cnt,
       ).toBe(runsBefore);
-
-      // Main-agent semantic preference gate replies SKIP / SEND via the fast model.
-      const makeGateway = (verdict: string) =>
-        ({
-          isTierReady: () => true,
-          generateText: async () => ({ text: verdict }),
-        }) as unknown as ModelGateway;
-      const skip = await evaluateMainPreferenceGate({
-        gateway: makeGateway('SKIP'),
-        db: ctx.db,
-        runId: run.run.id,
-        traceId: 'tr_pref_skip',
-        goal: '每日巡检',
-        summaryMd: '没有特别变化',
-        status: 'completed',
-        isRoutine: true,
-      });
-      expect(skip.deliver).toBe(false);
-      const send = await evaluateMainPreferenceGate({
-        gateway: makeGateway('SEND'),
-        db: ctx.db,
-        runId: run.run.id,
-        traceId: 'tr_pref_send',
-        goal: '每日巡检',
-        summaryMd: '发现三件值得关注的事',
-        status: 'completed',
-        isRoutine: true,
-      });
-      expect(send.deliver).toBe(true);
-      const explicit = await evaluateMainPreferenceGate({
-        gateway: makeGateway('SKIP'),
-        db: ctx.db,
-        runId: run.run.id,
-        traceId: 'tr_pref_explicit',
-        goal: '七点喝水提醒',
-        summaryMd: '到点了',
-        status: 'completed',
-        isRoutine: true,
-        userRequested: true,
-      });
-      expect(explicit.deliver).toBe(true);
-      // Semantic gate failures/timeouts/parse errors fail closed instead of interrupting.
-      const errorGate = await evaluateMainPreferenceGate({
-        gateway: {
-          isTierReady: () => true,
-          generateText: async () => {
-            throw new Error('timeout');
-          },
-        } as unknown as ModelGateway,
-        db: ctx.db,
-        runId: run.run.id,
-        traceId: 'tr_pref_error',
-        goal: '每日巡检',
-        summaryMd: '结果',
-        status: 'completed',
-        isRoutine: true,
-      });
-      expect(errorGate.deliver).toBe(false);
-      expect(errorGate.reason).toBe('model_error');
-      const unparseableGate = await evaluateMainPreferenceGate({
-        gateway: makeGateway('MAYBE'),
-        db: ctx.db,
-        runId: run.run.id,
-        traceId: 'tr_pref_unparseable',
-        goal: '每日巡检',
-        summaryMd: '结果',
-        status: 'completed',
-        isRoutine: true,
-      });
-      expect(unparseableGate.deliver).toBe(false);
-      const noModelGate = await evaluateMainPreferenceGate({
-        gateway: { isTierReady: () => false } as unknown as ModelGateway,
-        db: ctx.db,
-        runId: run.run.id,
-        traceId: 'tr_pref_no_model',
-        goal: '每日巡检',
-        summaryMd: '结果',
-        status: 'completed',
-        isRoutine: true,
-      });
-      expect(noModelGate.deliver).toBe(false);
-      const timeoutGateway = {
-        isTierReady: () => true,
-        generateText: async (req: { abortSignal?: AbortSignal }) =>
-          await new Promise((_resolve, reject) => {
-            const signal = req.abortSignal;
-            if (!signal) {
-              reject(new Error('missing abort signal'));
-              return;
-            }
-            if (signal.aborted) {
-              reject(new Error('aborted'));
-              return;
-            }
-            signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
-          }),
-      } as unknown as ModelGateway;
-      const timeoutGate = await evaluateMainPreferenceGate({
-        gateway: timeoutGateway,
-        db: ctx.db,
-        runId: run.run.id,
-        traceId: 'tr_pref_timeout',
-        goal: '每日巡检',
-        summaryMd: '结果',
-        status: 'completed',
-        isRoutine: true,
-      });
-      expect(timeoutGate.deliver).toBe(false);
-      expect(timeoutGate.reason).toBe('model_error');
-      const failedRunGate = await evaluateMainPreferenceGate({
-        gateway: makeGateway('SKIP'),
-        db: ctx.db,
-        runId: run.run.id,
-        traceId: 'tr_pref_failed',
-        goal: '每日巡检',
-        summaryMd: '失败',
-        status: 'failed',
-        isRoutine: true,
-      });
-      expect(failedRunGate.deliver).toBe(true);
     } finally {
       ctx.cleanup();
     }
@@ -5904,6 +5783,86 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       });
       expect(reminder.presentationText).toContain('到点了');
       expect(reminder.presentationText).toContain('该喝水了');
+
+      // Model-led suppression of low-value routine results with no deliverables (ADR-0060).
+      let routinePrompt = '';
+      const suppressedRoutine = await presentMainAcceptance({
+        gateway: {
+          isTierReady: () => true,
+          generateText: async (req: { prompt?: string }) => {
+            routinePrompt = req.prompt ?? '';
+            return { text: '{"suppress":true}' };
+          },
+        } as unknown as ModelGateway,
+        traceId: 'tr_present_routine_1',
+        route: 'check_only',
+        handoff: makeHandoff({ title: '每日巡检', route: 'check_only' }),
+        runtimeAction: 'deliver',
+        runtimeSafeSummaryKey: 'delivered',
+        isRoutine: true,
+        preferenceList: '只在有明确变化时打扰我',
+      });
+      expect(suppressedRoutine.suppressDelivery).toBe(true);
+      expect(suppressedRoutine.presentationText).toBe('');
+      expect(routinePrompt).toContain('只在有明确变化时打扰我');
+
+      const keptRoutine = await presentMainAcceptance({
+        gateway: {
+          isTierReady: () => true,
+          generateText: async () => ({
+            text: '{"suppress":false,"reply_text":"例行检查完成，一切照常。"}',
+          }),
+        } as unknown as ModelGateway,
+        traceId: 'tr_present_routine_2',
+        route: 'check_only',
+        handoff: makeHandoff({ title: '每日巡检', route: 'check_only' }),
+        runtimeAction: 'deliver',
+        runtimeSafeSummaryKey: 'delivered',
+        isRoutine: true,
+        preferenceList: '只在有明确变化时打扰我',
+      });
+      expect(keptRoutine.suppressDelivery).toBeUndefined();
+      expect(keptRoutine.presentationText).toContain('例行检查完成');
+
+      const complexRoutineSuppressed = await presentMainAcceptance({
+        gateway: {
+          isTierReady: () => true,
+          generateText: async () => ({
+            text: '{"action":"deliver","safe_summary_key":"delivered","reply_text":"","suppress":true}',
+          }),
+        } as unknown as ModelGateway,
+        traceId: 'tr_present_routine_3',
+        route: 'check_plus_verifier',
+        handoff: makeHandoff({ title: '每日汇总', route: 'check_plus_verifier' }),
+        runtimeAction: 'deliver',
+        runtimeSafeSummaryKey: 'delivered',
+        isRoutine: true,
+        preferenceList: '没有变化就不要说',
+      });
+      expect(complexRoutineSuppressed.suppressDelivery).toBe(true);
+
+      // Suppression is not allowed for deliverables, reminders or non-completed runs.
+      const ineligibleSuppression = await presentMainAcceptance({
+        gateway: {
+          isTierReady: () => true,
+          generateText: async () => ({
+            text: '{"action":"deliver","safe_summary_key":"delivered_with_warning","reply_text":"","suppress":true}',
+          }),
+        } as unknown as ModelGateway,
+        traceId: 'tr_present_routine_4',
+        route: 'check_plus_verifier',
+        handoff: makeHandoff({
+          title: '交付物',
+          route: 'check_plus_verifier',
+          hasDeliverables: true,
+        }),
+        runtimeAction: 'deliver',
+        runtimeSafeSummaryKey: 'delivered_with_warning',
+        isRoutine: true,
+        preferenceList: '别打扰我',
+      });
+      expect(ineligibleSuppression.suppressDelivery).toBeUndefined();
+      expect(ineligibleSuppression.usedFallback).toBe(true);
     } finally {
       ctx.cleanup();
     }

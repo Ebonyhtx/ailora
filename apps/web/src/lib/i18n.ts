@@ -21,10 +21,6 @@ export interface CopyBundle {
   readonly memoryPauseTitle: string;
   readonly heartbeatTitle: string;
   readonly heartbeatDesc: string;
-  readonly heartbeatFrequencyPrefix: string;
-  readonly heartbeatFrequencyUnit: string;
-  readonly heartbeatDecreaseLabel: string;
-  readonly heartbeatIncreaseLabel: string;
   readonly devicesTitle: string;
   readonly navDockSplit: string;
   readonly navExpandFull: string;
@@ -277,12 +273,9 @@ const ZH: CopyBundle = {
   languageTitle: '语言',
   liveAvatarTitle: '动态桌面肖像',
   memoryPauseTitle: '暂缓记下新的日常细节',
-  heartbeatTitle: '低频巡视',
-  heartbeatDesc: '每天安静醒来几次，确认有没有值得说的事；没有就继续保持安静，不会另发消息。',
-  heartbeatFrequencyPrefix: '每天最多',
-  heartbeatFrequencyUnit: '次',
-  heartbeatDecreaseLabel: '减少巡视次数',
-  heartbeatIncreaseLabel: '增加巡视次数',
+  heartbeatTitle: '主动联系',
+  heartbeatDesc:
+    '每天在固定的早、中、晚三个时段安静看一眼，也会在聊完安静十五分钟后回望一次；没有值得说的事就保持安静，不会另发消息。',
   devicesTitle: '设备与配对',
   navDockSplit: '并排对照',
   navExpandFull: '展开全屏',
@@ -567,7 +560,7 @@ const ZH: CopyBundle = {
     thinking: '静心思索中',
     working: '正在静心处理',
     wait: '等你点个头',
-    quiet: '夜深轻声',
+    quiet: '安静',
     done: '刚办妥了',
   },
   progressLabels: {
@@ -599,13 +592,9 @@ const EN: CopyBundle = {
   languageTitle: 'Language',
   liveAvatarTitle: 'Living portrait',
   memoryPauseTitle: 'Pause recording new details',
-  heartbeatTitle: 'Quiet check-ins',
+  heartbeatTitle: 'Proactive check-ins',
   heartbeatDesc:
-    'Wake quietly a few times a day to see if anything is worth raising; stay silent otherwise, never sending a separate message.',
-  heartbeatFrequencyPrefix: 'Up to',
-  heartbeatFrequencyUnit: 'times a day',
-  heartbeatDecreaseLabel: 'Fewer check-ins',
-  heartbeatIncreaseLabel: 'More check-ins',
+    'Looks quietly three times a day and once fifteen minutes after a conversation settles; stays silent when nothing is worth raising.',
   devicesTitle: 'Devices & pairing',
   navDockSplit: 'Dock Side-by-Side',
   navExpandFull: 'Expand Fullscreen',
@@ -856,7 +845,7 @@ const EN: CopyBundle = {
     thinking: 'Thinking Quietly',
     working: 'Working Quietly',
     wait: 'Awaiting Your Nod',
-    quiet: 'Quiet Hours',
+    quiet: 'Quiet',
     done: 'Done',
   },
   progressLabels: {

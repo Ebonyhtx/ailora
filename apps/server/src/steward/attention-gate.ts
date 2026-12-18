@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { AiloraError, shouldSurfaceAttention, type FocusMode } from '@ailora/protocol';
+import { AiloraError, type FocusMode } from '@ailora/protocol';
 import { SYSTEM_META_KEYS, readSystemMeta } from '../config/system-meta.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 
@@ -36,48 +34,13 @@ export interface AttentionCandidateInput {
   readonly urgency: number;
   readonly actionability: number;
   readonly requiresExplicitApproval?: boolean | undefined;
+  readonly preferredSurface?: 'capsule' | 'digest' | undefined;
   readonly userRequested?: boolean | undefined;
   readonly isGoalTrackerUpdate?: boolean | undefined;
   readonly dedupeKey?: string | null | undefined;
   readonly expiresAt?: string | null | undefined;
   readonly cooldownHours?: number | undefined;
   readonly nowIso?: string | undefined;
-}
-
-export interface ProactivePolicy {
-  readonly quietStart: string | null;
-  readonly quietEnd: string | null;
-  readonly proactiveDisabled: boolean;
-}
-
-/**
- * Parses the human-edited `memory/PROACTIVE_PREFERENCES.md` for optional numeric/quiet-hour
- * directives. The file is always readable by the user and writable through chat only.
- */
-export function readProactivePolicy(dataDir: string | undefined): ProactivePolicy {
-  const empty: ProactivePolicy = {
-    quietStart: null,
-    quietEnd: null,
-    proactiveDisabled: false,
-  };
-  if (!dataDir) return empty;
-  const abs = join(dataDir, 'memory', 'PROACTIVE_PREFERENCES.md');
-  if (!existsSync(abs)) return empty;
-  let text = '';
-  try {
-    text = readFileSync(abs, 'utf8');
-  } catch {
-    return empty;
-  }
-  const quietMatch =
-    /静默(?:时段|时间)\s*[:：]?\s*(\d{1,2}:\d{2})\s*[-~至到–]\s*(\d{1,2}:\d{2})/.exec(text) ??
-    /quiet\s+hours\s*[:：]?\s*(\d{1,2}:\d{2})\s*[-~to]+\s*(\d{1,2}:\d{2})/i.exec(text);
-  const disabled = /(?:暂停|关闭|停止)主动(?:联系|提醒|打扰)/.test(text);
-  return {
-    quietStart: quietMatch?.[1] ?? null,
-    quietEnd: quietMatch?.[2] ?? null,
-    proactiveDisabled: disabled,
-  };
 }
 
 interface AttentionWeights {
@@ -110,9 +73,10 @@ function writeWeights(db: DatabaseSync, weights: AttentionWeights, nowIso: strin
 }
 
 /**
- * Standalone Attention Gate (ADR-0022): decides whether a candidate may interrupt the user.
- * It enforces focus mode, quiet hours, daily interruption budget, dedupe/cooldown, expiry and
- * feedback-learned debt. It never composes or rewrites user-facing prose.
+ * Standalone Attention Gate (ADR-0022, amended by ADR-0060): keeps only coarse user switches,
+ * expiry, dedupe/cooldown and the approval/checkpoint explicit-delivery exemption. Delivery
+ * choice is model-led; legacy focus/quiet/budget/score/feedback fields are retained for
+ * compatibility but no longer gate delivery. It never composes or rewrites user-facing prose.
  */
 export class AttentionGate {
   constructor(
@@ -123,8 +87,6 @@ export class AttentionGate {
   evaluateAndEnqueue(input: AttentionCandidateInput): AttentionQueueRow {
     const nowIso = input.nowIso ?? new Date().toISOString();
     const nowMs = Date.parse(nowIso) || Date.now();
-    const todayDate = nowIso.slice(0, 10);
-
     return withImmediateTx(this.db, () => {
       // Expire unresolved items whose shelf-life has passed before dedupe.
       this.db
@@ -176,55 +138,10 @@ export class AttentionGate {
         }
       }
 
-      const state = this.db
-        .prepare(
-          `SELECT focus_mode, timezone, interruption_budget_daily, interrupts_today, budget_reset_date
-           FROM user_state WHERE id = 1`,
-        )
-        .get() as
-        | {
-            focus_mode: FocusMode;
-            timezone: string;
-            interruption_budget_daily: number;
-            interrupts_today: number;
-            budget_reset_date: string;
-          }
-        | undefined;
-      if (!state) {
-        throw new AiloraError('ERR_TX_INVARIANT', 'Singleton user_state row missing');
-      }
-
       const prefs = loadUiPrefs(this.db);
-      const filePolicy = readProactivePolicy(this.options.dataDir);
-
-      let interruptsToday = state.interrupts_today;
-      if (state.budget_reset_date !== todayDate) {
-        interruptsToday = 0;
-        this.db
-          .prepare(
-            'UPDATE user_state SET interrupts_today = 0, budget_reset_date = ?, updated_at = ? WHERE id = 1',
-          )
-          .run(todayDate, nowIso);
-      }
-
-      const baseLimit = resolveEffectiveDailyLimit(this.db);
-      const proactiveAllowed = prefs.proactive_reminders_enabled && !filePolicy.proactiveDisabled;
-      const effectiveDailyLimit = proactiveAllowed ? Math.max(0, Math.min(999, baseLimit)) : 0;
-      const quietStart = filePolicy.quietStart ?? prefs.quiet_hours_start;
-      const quietEnd = filePolicy.quietEnd ?? prefs.quiet_hours_end;
-      const quietEnabled = Boolean(filePolicy.quietStart) || prefs.quiet_hours_enabled;
-      const inQuietHours =
-        quietEnabled && isIsoInQuietHours(nowIso, quietStart, quietEnd, state.timezone);
-
-      const weights = readWeights(this.db);
-      const rawScore =
-        Math.max(0, Math.min(1, input.urgency)) * Math.max(0, Math.min(1, input.actionability));
-      const score = Math.max(0, Math.min(1, rawScore - weights.debt * 0.035));
+      const proactiveAllowed = prefs.proactive_reminders_enabled;
       const requiresApproval = input.requiresExplicitApproval === true;
       const userRequested = input.userRequested === true;
-      const surfaceNow = shouldSurfaceAttention(state.focus_mode, input.urgency, requiresApproval);
-      const budgetRemaining = interruptsToday < effectiveDailyLimit;
-      const cooldownPenalty = weights.ignored >= 5 && weights.ignored > weights.accepted * 2;
 
       let surfaceTarget: SurfaceTarget = 'archive';
       let minFocusMode: FocusMode = 'life';
@@ -239,36 +156,25 @@ export class AttentionGate {
         surfaceTarget = 'archive';
         suppressedReason = 'cooldown';
       } else if (userRequested) {
-        // Explicit user-requested reminders are exempt from proactive preferences/quiet hours.
+        // Explicit user-requested reminders are exempt from proactive switches.
         surfaceTarget = 'capsule';
         minFocusMode = 'deep_focus';
-      } else if (requiresApproval && (surfaceNow || input.urgency >= 0.85)) {
+      } else if (requiresApproval) {
+        // Approval/checkpoint candidates are never suppressed by proactive switches.
         surfaceTarget = 'capsule';
         minFocusMode = 'deep_focus';
       } else if (input.isGoalTrackerUpdate) {
         surfaceTarget = 'goals';
         minFocusMode = 'work';
-      } else if (inQuietHours && input.urgency < 0.95) {
-        surfaceTarget = 'archive';
-        suppressedReason = 'quiet_hours';
       } else if (!proactiveAllowed) {
         surfaceTarget = 'archive';
         suppressedReason = 'proactive_preferences';
-      } else if (!budgetRemaining) {
+      } else if (input.preferredSurface === 'digest') {
         surfaceTarget = 'digest';
-        suppressedReason = 'daily_budget_exhausted';
-      } else if (!surfaceNow) {
-        surfaceTarget = 'digest';
-        suppressedReason = 'focus_mode';
-      } else if (cooldownPenalty && input.urgency < 0.9) {
-        surfaceTarget = 'digest';
-        suppressedReason = 'feedback_cooldown';
-      } else if (input.actionability >= 0.6 && score > 0.08) {
-        surfaceTarget = 'capsule';
-        minFocusMode = state.focus_mode;
+        suppressedReason = 'model_digest';
       } else {
-        surfaceTarget = 'digest';
-        suppressedReason = 'low_actionability';
+        surfaceTarget = 'capsule';
+        minFocusMode = 'life';
       }
 
       const id = `att_${randomUUID()}`;
@@ -293,17 +199,9 @@ export class AttentionGate {
           nowIso,
           input.dedupeKey ?? null,
           suppressedReason,
-          score,
+          0,
           suppressedReason === 'cooldown' ? nowIso : null,
         );
-
-      if (surfaceTarget === 'capsule') {
-        this.db
-          .prepare(
-            'UPDATE user_state SET interrupts_today = interrupts_today + 1, updated_at = ? WHERE id = 1',
-          )
-          .run(nowIso);
-      }
 
       appendEventLog(this.db, {
         eventType: 'capsule.updated',
@@ -330,6 +228,7 @@ export class AttentionGate {
           suppressed_reason: suppressedReason,
           user_requested: userRequested,
           requires_explicit_approval: requiresApproval,
+          preferred_surface: input.preferredSurface ?? null,
         },
         timestamp: nowIso,
       });
@@ -538,49 +437,15 @@ export function loadUiPrefs(db: DatabaseSync): UiPrefs {
   }
 }
 
-/** Single source of truth for the effective daily proactive interruption budget. */
+/**
+ * Compatibility projection for the legacy attention capsule response. Daily budgets no longer
+ * gate delivery (ADR-0060); the stored preference value is still returned so old clients can
+ * render without a schema break.
+ */
 export function resolveEffectiveDailyLimit(
   db: DatabaseSync,
   _options: { readonly dataDir?: string | undefined } = {},
 ): number {
   void _options;
-  // Single authoritative budget: ui_prefs_v1.max_proactive_per_day. Chat preference updates
-  // synchronize into the same field; PROACTIVE_PREFERENCES.md is never parsed for a budget.
   return Math.max(0, Math.min(999, loadUiPrefs(db).max_proactive_per_day));
-}
-
-export function parseMinutes(hhmm: string): number {
-  const [hStr, mStr] = hhmm.split(':');
-  const h = Number.parseInt(hStr ?? '0', 10);
-  const m = Number.parseInt(mStr ?? '0', 10);
-  if (!Number.isFinite(h) || !Number.isFinite(m)) return 0;
-  return ((h % 24) * 60 + (m % 60) + 1440) % 1440;
-}
-
-export function isIsoInQuietHours(
-  iso: string,
-  startHHMM: string,
-  endHHMM: string,
-  timeZone?: string,
-): boolean {
-  let curMinutes = 0;
-  try {
-    const parts = new Intl.DateTimeFormat('en-GB', {
-      timeZone: timeZone || 'Asia/Shanghai',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).formatToParts(new Date(iso));
-    const h = Number.parseInt(parts.find((p) => p.type === 'hour')?.value ?? '0', 10) % 24;
-    const m = Number.parseInt(parts.find((p) => p.type === 'minute')?.value ?? '0', 10) % 60;
-    curMinutes = h * 60 + m;
-  } catch {
-    const d = new Date(iso);
-    curMinutes = d.getUTCHours() * 60 + d.getUTCMinutes();
-  }
-  const start = parseMinutes(startHHMM);
-  const end = parseMinutes(endHHMM);
-  if (start === end) return false;
-  if (start < end) return curMinutes >= start && curMinutes < end;
-  return curMinutes >= start || curMinutes < end;
 }

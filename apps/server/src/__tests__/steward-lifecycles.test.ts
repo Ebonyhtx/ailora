@@ -145,12 +145,9 @@ function createHarness() {
 }
 
 describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolution & Day-0', () => {
-  it('suppresses the 4th proactive interruption, dedupes, applies feedback debt, quiet hours and preference overrides', () => {
+  it('keeps switches, expiry, dedupe, cooldown and approval exemption while dropping budget/quiet/focus/feedback gates', () => {
     const h = createHarness();
     try {
-      withImmediateTx(h.db, () => {
-        h.db.prepare('UPDATE user_state SET interruption_budget_daily = 3 WHERE id = 1').run();
-      });
       const gate = new AttentionGate(h.db, { dataDir: h.dir });
       const now = '2026-12-14T10:00:00.000Z';
       const surfaces: string[] = [];
@@ -166,15 +163,11 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         });
         surfaces.push(row.surface_target);
       }
-      expect(surfaces).toEqual(['capsule', 'capsule', 'capsule', 'digest']);
-      const fourth = h.db.prepare("SELECT * FROM attention_queue WHERE ref_id = 'run_3'").get() as {
-        suppressed_reason: string;
-      };
-      expect(fourth.suppressed_reason).toBe('daily_budget_exhausted');
+      expect(surfaces).toEqual(['capsule', 'capsule', 'capsule', 'capsule']);
       const state = h.db.prepare('SELECT interrupts_today FROM user_state WHERE id = 1').get() as {
         interrupts_today: number;
       };
-      expect(state.interrupts_today).toBe(3);
+      expect(state.interrupts_today).toBe(0);
 
       // Dedupe returns the same row without consuming extra budget.
       const dup = gate.evaluateAndEnqueue({
@@ -236,11 +229,11 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         ).cnt,
       ).toBeGreaterThanOrEqual(1);
 
-      // Explicit user-requested reminder bypasses budget/quiet/proactive preferences.
+      // Explicit user-requested reminders and legacy quiet-hour fields are no longer gates.
       withImmediateTx(h.db, () => {
         h.db
           .prepare(
-            'INSERT OR REPLACE INTO system_meta (key, value, updated_at) VALUES (\'ui_prefs_v1\', \'{"quiet_hours_enabled":true,"quiet_hours_start":"09:00","quiet_hours_end":"11:00"}\', ?)',
+            'INSERT OR REPLACE INTO system_meta (key, value, updated_at) VALUES (\'ui_prefs_v1\', \'{"quiet_hours_enabled":true,"quiet_hours_start":"09:00","quiet_hours_end":"11:00","proactive_reminders_enabled":true}\', ?)',
           )
           .run(now);
       });
@@ -254,11 +247,6 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         nowIso: now,
       });
       expect(explicit.surface_target).toBe('capsule');
-
-      // Quiet hours archive non-urgent non-explicit items.
-      withImmediateTx(h.db, () => {
-        h.db.prepare('UPDATE user_state SET interrupts_today = 0 WHERE id = 1').run();
-      });
       const quiet = gate.evaluateAndEnqueue({
         kind: 'digest',
         refId: 'quiet_1',
@@ -267,10 +255,9 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         actionability: 0.7,
         nowIso: now,
       });
-      expect(quiet.surface_target).toBe('archive');
-      expect(quiet.suppressed_reason).toBe('quiet_hours');
+      expect(quiet.surface_target).toBe('capsule');
 
-      // Feedback debt rises on ignored items.
+      // Feedback still records but no longer changes delivery targets.
       const before = gate.recordFeedback(explicit.id, 'ignored', now);
       expect(before.feedback).toBe('ignored');
       const weights = JSON.parse(
@@ -283,7 +270,7 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
       expect(weights.debt).toBe(2);
       expect(weights.ignored).toBe(1);
 
-      // Chat-editable preference file overrides daily budget (1 per day).
+      // Preference-file text and legacy budget directives no longer constrain delivery.
       withImmediateTx(h.db, () => {
         h.db
           .prepare(
@@ -320,15 +307,52 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         nowIso: '2026-12-14T11:02:00.000Z',
       });
       expect(p1.surface_target).toBe('capsule');
-      expect(p2.surface_target).toBe('digest');
+      expect(p2.surface_target).toBe('capsule');
       const syncedPrefs = JSON.parse(
         (
           h.db.prepare("SELECT value FROM system_meta WHERE key = 'ui_prefs_v1'").get() as {
             value: string;
           }
         ).value,
-      ) as { max_proactive_per_day: number };
-      expect(syncedPrefs.max_proactive_per_day).toBe(1);
+      ) as Record<string, unknown>;
+      expect(syncedPrefs['max_proactive_per_day']).toBeUndefined();
+
+      // Approval-required candidates stay capsules even with proactive reminders switched off.
+      withImmediateTx(h.db, () => {
+        h.db
+          .prepare(
+            "UPDATE system_meta SET value = '{\"proactive_reminders_enabled\":false}' WHERE key = 'ui_prefs_v1'",
+          )
+          .run();
+      });
+      const templateReview = gate.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: 'plain_off',
+        title: '普通提醒',
+        urgency: 0.8,
+        actionability: 0.8,
+        nowIso: '2026-12-14T11:04:00.000Z',
+      });
+      expect(templateReview.surface_target).toBe('archive');
+      expect(templateReview.suppressed_reason).toBe('proactive_preferences');
+      const approvalOff = gate.evaluateAndEnqueue({
+        kind: 'approval',
+        refId: 'approval_off',
+        title: '等你确认',
+        urgency: 0.6,
+        actionability: 0.6,
+        requiresExplicitApproval: true,
+        preferredSurface: 'digest',
+        nowIso: '2026-12-14T11:05:00.000Z',
+      });
+      expect(approvalOff.surface_target).toBe('capsule');
+      withImmediateTx(h.db, () => {
+        h.db
+          .prepare(
+            'UPDATE system_meta SET value = \'{"quiet_hours_enabled":false,"proactive_reminders_enabled":true}\' WHERE key = \'ui_prefs_v1\'',
+          )
+          .run();
+      });
 
       // Expired items are resolved and never surface late.
       const expired = gate.evaluateAndEnqueue({
@@ -391,6 +415,7 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         title: '即将过期摘要',
         urgency: 0.5,
         actionability: 0.5,
+        preferredSurface: 'digest',
         expiresAt: '2026-12-14T11:10:00.000Z',
         nowIso: '2026-12-14T11:03:00.000Z',
       });

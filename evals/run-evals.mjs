@@ -205,14 +205,9 @@ const cases = [
       r.stored_risk_tier === 'high',
   },
   {
-    name: '18 Quiet hours wrap across midnight and leave daytime unmuted',
-    gate: 'attention_quiet_hours',
-    check: (r) =>
-      r.parse_late === 1410 &&
-      r.parse_morning === 450 &&
-      r.late_in_quiet === true &&
-      r.morning_in_quiet === true &&
-      r.noon_outside === true,
+    name: '18 Proactive switch archives ordinary updates while approval candidates stay capsules',
+    gate: 'proactive_approval_exemption',
+    check: (r) => r.ordinary_archived === true && r.approval_capsule === true,
   },
 ];
 

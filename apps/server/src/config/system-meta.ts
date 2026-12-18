@@ -54,17 +54,3 @@ export function updateSystemMeta(
 ): void {
   writeSystemMeta(db, key, updater(readSystemMeta(db, key)), nowIso);
 }
-
-/**
- * Parses an explicit daily proactive budget directive from chat-maintained user text
- * (e.g. `每日最多 1 条` / `daily budget: 2`). Returns null when absent or invalid.
- */
-export function parseDailyBudgetDirective(text: string): number | null {
-  const match =
-    /(?:每日|每天)\s*(?:最多|上限)?\s*[:：]?\s*(\d{1,3})\s*条/.exec(text) ??
-    /daily\s+(?:budget|max|limit)\s*[:：]?\s*(\d{1,3})/i.exec(text);
-  if (!match?.[1]) return null;
-  const n = Number.parseInt(match[1], 10);
-  if (!Number.isFinite(n)) return null;
-  return Math.max(0, Math.min(999, n));
-}

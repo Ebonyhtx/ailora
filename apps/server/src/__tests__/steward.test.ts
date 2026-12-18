@@ -246,17 +246,17 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
     }
   });
 
-  it('routes AttentionGate items by Focus Mode and enforces daily interruption budget', () => {
+  it('keeps AttentionGate model-led and surfaces approval candidates regardless of focus mode', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
       const triage = new AttentionGate(db);
 
-      // Deep Focus suppresses medium-urgency digest updates out of capsule
+      // ADR-0060: focus_mode is retained as compatibility data but no longer gates delivery.
       withImmediateTx(db, () => {
         db.prepare("UPDATE user_state SET focus_mode = 'deep_focus' WHERE id = 1").run();
       });
-      const demoted = triage.evaluateAndEnqueue({
+      const ordinary = triage.evaluateAndEnqueue({
         kind: 'digest',
         refId: 'dig-1',
         title: 'Routine repo summary',
@@ -264,9 +264,8 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
         actionability: 0.7,
         nowIso: '2026-12-12T10:00:00Z',
       });
-      expect(demoted.surface_target).toBe('digest');
+      expect(ordinary.surface_target).toBe('capsule');
 
-      // Explicit high-urgency approval surfaces cleanly in capsule even under deep_focus
       const urgent = triage.evaluateAndEnqueue({
         kind: 'approval',
         refId: 'apr-1',
@@ -277,7 +276,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
         nowIso: '2026-12-12T10:05:00Z',
       });
       expect(urgent.surface_target).toBe('capsule');
-      expect(triage.getCapsuleItems().length).toBe(1);
+      expect(triage.getCapsuleItems().length).toBe(2);
     } finally {
       db.close();
     }
@@ -674,7 +673,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       }>;
       expect(dreamRows.some((r) => r.stage === 'rem' && r.status === 'completed')).toBe(true);
 
-      // 5. Quiet-hours NO_REPLY suppression
+      // 5. Legacy quiet-hour/budget fields no longer suppress delivery (ADR-0060)
       withImmediateTx(db, () => {
         db.prepare("UPDATE user_state SET timezone = 'Asia/Shanghai' WHERE id = 1").run();
         db.prepare(
@@ -701,8 +700,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       });
 
       const triage = new AttentionGate(db);
-      // 15:30 UTC == 23:30 Asia/Shanghai (inside 23:00-07:30 quiet hours) -> NO_REPLY archive
-      const quietSuppressed = triage.evaluateAndEnqueue({
+      const quietNoLongerGates = triage.evaluateAndEnqueue({
         kind: 'run_alert',
         refId: 'run_quiet',
         title: '夜间不紧急提醒',
@@ -710,7 +708,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
         actionability: 0.9,
         nowIso: '2026-12-12T15:30:00.000Z',
       });
-      expect(quietSuppressed.surface_target).toBe('archive');
+      expect(quietNoLongerGates.surface_target).toBe('capsule');
     } finally {
       db.close();
       rmSync(dataDir, { recursive: true, force: true });

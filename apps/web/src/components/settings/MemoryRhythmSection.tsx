@@ -1,7 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { NumberField } from '../ui/NumberField.js';
+import { useState } from 'react';
 import { Switch } from '../ui/Switch.js';
-import { TimeField } from '../ui/TimeField.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { CopyBundle } from '../../lib/i18n.js';
 import type { LocaleCode, UiPrefs } from '../../lib/types.js';
@@ -31,22 +29,8 @@ export function MemoryRhythmSection({
   onNotify,
 }: MemoryRhythmSectionProps) {
   const isEn = locale === 'en-US';
-  const [limitDraft, setLimitDraft] = useState(String(uiPrefs.max_proactive_per_day));
-  const [heartbeatDraft, setHeartbeatDraft] = useState(String(uiPrefs.heartbeat_checks_per_day));
   const [pendingToggle, setPendingToggle] = useState<PendingToggle | null>(null);
   const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const limitRef = useRef(uiPrefs.max_proactive_per_day);
-  const heartbeatRef = useRef(uiPrefs.heartbeat_checks_per_day);
-
-  useEffect(() => {
-    setLimitDraft(String(uiPrefs.max_proactive_per_day));
-    limitRef.current = uiPrefs.max_proactive_per_day;
-  }, [uiPrefs.max_proactive_per_day]);
-
-  useEffect(() => {
-    setHeartbeatDraft(String(uiPrefs.heartbeat_checks_per_day));
-    heartbeatRef.current = uiPrefs.heartbeat_checks_per_day;
-  }, [uiPrefs.heartbeat_checks_per_day]);
 
   const isPending = (key: string) => pendingKeys.has(key);
 
@@ -114,44 +98,6 @@ export function MemoryRhythmSection({
     void Promise.resolve(task).catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
   };
 
-  const commitHeartbeatFrequency = (raw: string) => {
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      setHeartbeatDraft(String(heartbeatRef.current));
-      return;
-    }
-    const parsed = Number.parseInt(trimmed, 10);
-    if (!Number.isFinite(parsed)) {
-      setHeartbeatDraft(String(heartbeatRef.current));
-      return;
-    }
-    const clamped = Math.max(1, Math.min(4, parsed));
-    setHeartbeatDraft(String(clamped));
-    if (clamped !== heartbeatRef.current) {
-      heartbeatRef.current = clamped;
-      void applyPrefs('heartbeat-freq', { heartbeat_checks_per_day: clamped });
-    }
-  };
-
-  const commitProactiveLimit = (raw: string) => {
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      setLimitDraft(String(limitRef.current));
-      return;
-    }
-    const parsed = Number.parseInt(trimmed, 10);
-    if (!Number.isFinite(parsed)) {
-      setLimitDraft(String(limitRef.current));
-      return;
-    }
-    const clamped = Math.max(0, Math.min(999, parsed));
-    setLimitDraft(String(clamped));
-    if (clamped !== limitRef.current) {
-      limitRef.current = clamped;
-      void applyPrefs('proactive', { max_proactive_per_day: clamped });
-    }
-  };
-
   return (
     <div className="settings-pane">
       <section className="settings-card">
@@ -202,72 +148,19 @@ export function MemoryRhythmSection({
       <section className="settings-card">
         <div className="settings-card-head">
           <div>
-            <div className="settings-eyebrow">{isEn ? 'Quiet' : '安静'}</div>
-            <h4 className="settings-card-title">
-              {isEn ? 'Quiet hours & check-ins' : '静谧时段与主动提醒'}
-            </h4>
+            <div className="settings-eyebrow">{isEn ? 'Reach out' : '主动联系'}</div>
+            <h4 className="settings-card-title">{isEn ? 'Proactive contact' : '主动提醒与巡视'}</h4>
           </div>
         </div>
 
         <div className="settings-row-list">
           <div className="settings-row">
             <div className="settings-row-copy">
-              <div className="settings-row-title">{isEn ? 'Quiet hours' : '夜间静谧时段'}</div>
+              <div className="settings-row-title">{isEn ? 'Proactive reminders' : '主动提醒'}</div>
               <div className="settings-row-desc">
                 {isEn
-                  ? 'Non-urgent nudges wait until morning.'
-                  : '这段时间里，不紧急的事先静静放着。'}
-              </div>
-            </div>
-            <Switch
-              checked={uiPrefs.quiet_hours_enabled}
-              onCheckedChange={(next) => void applyPrefs('quiet', { quiet_hours_enabled: next })}
-              ariaLabel={isEn ? 'Quiet hours' : '夜间静谧时段'}
-              disabled={isPending('quiet')}
-            />
-          </div>
-
-          {uiPrefs.quiet_hours_enabled ? (
-            <div className="settings-subrow">
-              <span className="settings-time-field">
-                <span>{isEn ? 'From' : '开始'}</span>
-                <TimeField
-                  value={uiPrefs.quiet_hours_start}
-                  onChange={(next) => {
-                    void applyPrefs('quiet-start', { quiet_hours_start: next });
-                  }}
-                  ariaLabel={isEn ? 'Quiet hours start' : '夜间静谧开始时间'}
-                  hourLabel={copy.timeHour}
-                  minuteLabel={copy.timeMinute}
-                  nowLabel={copy.timeNow}
-                />
-              </span>
-              <span className="settings-range-dash">—</span>
-              <span className="settings-time-field">
-                <span>{isEn ? 'To' : '结束'}</span>
-                <TimeField
-                  value={uiPrefs.quiet_hours_end}
-                  onChange={(next) => {
-                    void applyPrefs('quiet-end', { quiet_hours_end: next });
-                  }}
-                  ariaLabel={isEn ? 'Quiet hours end' : '夜间静谧结束时间'}
-                  hourLabel={copy.timeHour}
-                  minuteLabel={copy.timeMinute}
-                  nowLabel={copy.timeNow}
-                />
-              </span>
-            </div>
-          ) : null}
-
-          <div className="settings-row">
-            <div className="settings-row-copy">
-              <div className="settings-row-title">
-                {isEn ? 'Proactive check-ins' : '每日主动提醒'}
-              </div>
-              <div className="settings-row-desc">
-                {isEn
-                  ? 'Cap how often unfinished follow-ups can be raised.'
-                  : '约束一天最多主动提起几次关心与跟进；设为 0 就只等你先开口。'}
+                  ? 'Let her reach out first when something needs you; off means she only replies when you speak.'
+                  : '允许她在有事需要你时主动开口；关闭后，只在你先开口时回应。'}
               </div>
             </div>
             <Switch
@@ -275,33 +168,10 @@ export function MemoryRhythmSection({
               onCheckedChange={(next) =>
                 void applyPrefs('proactive-on', { proactive_reminders_enabled: next })
               }
-              ariaLabel={isEn ? 'Proactive check-ins' : '每日主动提醒'}
+              ariaLabel={isEn ? 'Proactive reminders' : '主动提醒'}
               disabled={isPending('proactive-on')}
             />
           </div>
-
-          {uiPrefs.proactive_reminders_enabled ? (
-            <div className="settings-subrow">
-              <span className="settings-limit-field">
-                <span>{isEn ? 'Up to' : '每天最多'}</span>
-                <NumberField
-                  value={limitDraft}
-                  onChange={setLimitDraft}
-                  onCommit={(next) => commitProactiveLimit(next)}
-                  onBlur={() => commitProactiveLimit(limitDraft)}
-                  min={0}
-                  max={999}
-                  ariaLabel={isEn ? 'Daily proactive limit' : '每日最多主动提醒次数'}
-                  decreaseLabel={copy.numberDecrease}
-                  increaseLabel={copy.numberIncrease}
-                  width="156px"
-                />
-                <span style={{ color: 'var(--ailora-text-muted)' }}>
-                  {isEn ? 'times a day' : '次 / 天'}
-                </span>
-              </span>
-            </div>
-          ) : null}
 
           <div className="settings-row">
             <div className="settings-row-copy">
@@ -317,29 +187,6 @@ export function MemoryRhythmSection({
               disabled={isPending('heartbeat-on')}
             />
           </div>
-
-          {uiPrefs.heartbeat_enabled ? (
-            <div className="settings-subrow">
-              <span className="settings-limit-field">
-                <span>{copy.heartbeatFrequencyPrefix}</span>
-                <NumberField
-                  value={heartbeatDraft}
-                  onChange={setHeartbeatDraft}
-                  onCommit={(next) => commitHeartbeatFrequency(next)}
-                  onBlur={() => commitHeartbeatFrequency(heartbeatDraft)}
-                  min={1}
-                  max={4}
-                  ariaLabel={isEn ? 'Heartbeat checks per day' : '每日低频巡视次数'}
-                  decreaseLabel={copy.heartbeatDecreaseLabel}
-                  increaseLabel={copy.heartbeatIncreaseLabel}
-                  width="156px"
-                />
-                <span style={{ color: 'var(--ailora-text-muted)' }}>
-                  {copy.heartbeatFrequencyUnit}
-                </span>
-              </span>
-            </div>
-          ) : null}
         </div>
       </section>
 
