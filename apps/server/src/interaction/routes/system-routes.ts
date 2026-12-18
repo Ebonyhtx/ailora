@@ -257,6 +257,18 @@ export function registerSystemRoutes(
     } catch {
       userPluginsRemoved = 0;
     }
+    let elicitationHandles: string[] = [];
+    try {
+      elicitationHandles = (
+        deps.db
+          .prepare(
+            'SELECT content_handle FROM approval_elicitation_context WHERE content_handle IS NOT NULL',
+          )
+          .all() as Array<{ content_handle: string }>
+      ).map((row) => row.content_handle);
+    } catch {
+      elicitationHandles = [];
+    }
 
     if (!body.keep_vault && deps.gateway.getVaultStatus().vault_unlocked) {
       const vaultItems = deps.db
@@ -381,6 +393,14 @@ export function registerSystemRoutes(
         timestamp: nowIso,
       });
     });
+
+    for (const handle of elicitationHandles) {
+      try {
+        deps.gateway.deleteEphemeralSecret(handle);
+      } catch {
+        // If deletion fails, vault maintenance sweeps orphaned elicitation handles later.
+      }
+    }
 
     for (const subdir of ['library', 'tasks', 'memory', 'workspace', 'cache', 'logs']) {
       const target = join(workspaceDataDir, subdir);

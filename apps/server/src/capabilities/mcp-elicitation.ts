@@ -137,17 +137,30 @@ export function createDurableMcpElicitationDecider(options: {
               approvalGate.expireApproval(row.approval_id, 'system:mcp-elicitation', nowMs);
               db.prepare(
                 `UPDATE approval_elicitation_context
-                 SET consumed_at = COALESCE(consumed_at, ?), content_handle = NULL, updated_at = ?
+                 SET consumed_at = COALESCE(consumed_at, ?), updated_at = ?
                  WHERE approval_id = ?`,
               ).run(nowIso, nowIso, row.approval_id);
               expired = true;
             }
           });
           if (expired) {
+            let wiped = false;
             try {
               vault.deleteSecret(handle);
+              wiped = true;
             } catch {
-              // best-effort one-time wipe
+              // Keep content_handle so maintenance can retry deleting the one-time secret.
+            }
+            if (wiped) {
+              try {
+                db.prepare(
+                  `UPDATE approval_elicitation_context
+                   SET content_handle = NULL, updated_at = ?
+                   WHERE approval_id = ? AND content_handle = ?`,
+                ).run(nowIso, row.approval_id, handle);
+              } catch {
+                // Best-effort pointer cleanup; consumed_at already blocks replay.
+              }
             }
             throw new AiloraError(
               'ERR_APPROVAL_EXPIRED',
@@ -217,7 +230,7 @@ export function createDurableMcpElicitationDecider(options: {
             approvalGate.expireApproval(row.approval_id, 'system:mcp-elicitation', nowMs);
             db.prepare(
               `UPDATE approval_elicitation_context
-               SET consumed_at = COALESCE(consumed_at, ?), content_handle = NULL, updated_at = ?
+               SET consumed_at = COALESCE(consumed_at, ?), updated_at = ?
                WHERE approval_id = ?`,
             ).run(nowIso, nowIso, row.approval_id);
             expiredDuringConsume = true;
@@ -226,7 +239,7 @@ export function createDurableMcpElicitationDecider(options: {
           const consumedRes = db
             .prepare(
               `UPDATE approval_elicitation_context
-               SET consumed_at = ?, content_handle = NULL, updated_at = ?
+               SET consumed_at = ?, updated_at = ?
                WHERE approval_id = ? AND consumed_at IS NULL`,
             )
             .run(nowIso, nowIso, row.approval_id);
@@ -236,10 +249,23 @@ export function createDurableMcpElicitationDecider(options: {
           ).run(nowIso, row.approval_id);
           consumed = true;
         });
+        let wiped = false;
         try {
           vault.deleteSecret(handle);
+          wiped = true;
         } catch {
-          // best-effort one-time wipe
+          // Keep the pointer for maintenance retry; consumed_at still blocks replay.
+        }
+        if (wiped) {
+          try {
+            db.prepare(
+              `UPDATE approval_elicitation_context
+               SET content_handle = NULL, updated_at = ?
+               WHERE approval_id = ? AND content_handle = ?`,
+            ).run(nowIso, row.approval_id, handle);
+          } catch {
+            // Best-effort pointer cleanup.
+          }
         }
         if (expiredDuringConsume) {
           throw new AiloraError(
@@ -400,34 +426,39 @@ export function createDurableMcpElicitationDecider(options: {
 
 /**
  * Deletes abandoned one-time elicitation vault handles whose approval is expired/denied/revoked,
- * whose run reached a terminal status, or whose approval row is gone. Consumed handles are null.
+ * whose run reached a terminal status, whose approval row is gone, or whose context was consumed.
+ * Content handles stay in the database until deletion succeeds so transient vault failures retry.
  */
 export function purgeOrphanedElicitationSecrets(options: {
   readonly db: DatabaseSync;
   readonly approvalGate: ApprovalGate;
   readonly deleteSecret: (handle: string) => boolean | void;
+  /** Optional vault handle inventory used to sweep orphans whose context rows are already gone. */
+  readonly listSecrets?: (() => readonly string[]) | undefined;
   readonly nowMs?: number | undefined;
 }): number {
   const { db, approvalGate } = options;
   const nowMs = options.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
+  const ELICITATION_HANDLE_PREFIX = 'cred://mcp-elicitation-';
   const rows = db
     .prepare(
-      `SELECT ec.approval_id, ec.content_handle, a.status AS approval_status,
+      `SELECT ec.approval_id, ec.content_handle, ec.consumed_at, a.status AS approval_status,
               a.expires_at AS approval_expires_at, r.status AS run_status
        FROM approval_elicitation_context ec
        LEFT JOIN approvals a ON a.id = ec.approval_id
        LEFT JOIN runs r ON r.id = a.run_id
-       WHERE ec.consumed_at IS NULL AND ec.content_handle IS NOT NULL`,
+       WHERE ec.content_handle IS NOT NULL`,
     )
     .all() as Array<{
     approval_id: string;
     content_handle: string;
+    consumed_at: string | null;
     approval_status: string | null;
     approval_expires_at: string | null;
     run_status: string | null;
   }>;
-  const handles: string[] = [];
+  const candidates = new Map<string, string>();
   approvalGate.transaction(() => {
     for (const row of rows) {
       const expired =
@@ -437,24 +468,79 @@ export function purgeOrphanedElicitationSecrets(options: {
       const deadApproval =
         row.approval_status === null ||
         ['expired', 'denied', 'revoked'].includes(row.approval_status);
-      if (!expired && !terminalRun && !deadApproval) continue;
-      const updated = db
-        .prepare(
+      const dead = row.consumed_at !== null || expired || terminalRun || deadApproval;
+      if (!dead) continue;
+      if (row.consumed_at === null) {
+        db.prepare(
           `UPDATE approval_elicitation_context
-           SET consumed_at = COALESCE(consumed_at, ?), content_handle = NULL, updated_at = ?
-           WHERE approval_id = ? AND consumed_at IS NULL`,
-        )
-        .run(nowIso, nowIso, row.approval_id);
-      if (Number(updated.changes) === 1) handles.push(row.content_handle);
+           SET consumed_at = COALESCE(consumed_at, ?), updated_at = ?
+           WHERE approval_id = ?`,
+        ).run(nowIso, nowIso, row.approval_id);
+      }
+      candidates.set(row.content_handle, row.approval_id);
     }
   });
+
+  if (options.listSecrets) {
+    let handles: readonly string[] = [];
+    try {
+      handles = options.listSecrets();
+    } catch {
+      handles = [];
+    }
+    const checkContext = db.prepare(
+      `SELECT ec.consumed_at, ec.content_handle, a.status AS approval_status,
+              a.expires_at AS approval_expires_at, r.status AS run_status
+       FROM approval_elicitation_context ec
+       LEFT JOIN approvals a ON a.id = ec.approval_id
+       LEFT JOIN runs r ON r.id = a.run_id
+       WHERE ec.approval_id = ?`,
+    );
+    for (const handle of handles) {
+      if (!handle.startsWith(ELICITATION_HANDLE_PREFIX)) continue;
+      if (candidates.has(handle)) continue;
+      const approvalId = handle.slice(ELICITATION_HANDLE_PREFIX.length);
+      const context = checkContext.get(approvalId) as
+        | {
+            consumed_at: string | null;
+            content_handle: string | null;
+            approval_status: string | null;
+            approval_expires_at: string | null;
+            run_status: string | null;
+          }
+        | undefined;
+      const expired =
+        context?.approval_expires_at != null && nowMs >= Date.parse(context.approval_expires_at);
+      const terminalRun =
+        context?.run_status != null &&
+        ['completed', 'failed', 'cancelled'].includes(context.run_status);
+      const live =
+        context !== undefined &&
+        context.consumed_at === null &&
+        (context.approval_status === 'approved' || context.approval_status === 'pending') &&
+        !expired &&
+        !terminalRun &&
+        (context.content_handle === null || context.content_handle === handle);
+      if (live) continue;
+      candidates.set(handle, approvalId);
+    }
+  }
+
   let purged = 0;
-  for (const handle of handles) {
+  const clearPointer = db.prepare(
+    'UPDATE approval_elicitation_context SET content_handle = NULL, updated_at = ? WHERE content_handle = ?',
+  );
+  for (const handle of candidates.keys()) {
     try {
       options.deleteSecret(handle);
+      try {
+        clearPointer.run(nowIso, handle);
+      } catch {
+        // Handle deletion succeeded even if clearing the pointer needs a later sweep.
+      }
       purged += 1;
     } catch {
-      // Best-effort cleanup; row handle is already cleared so it cannot be consumed later.
+      // Retain the content_handle pointer so the next maintenance pass retries deletion.
     }
   }
   return purged;

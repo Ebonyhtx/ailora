@@ -30,23 +30,24 @@ export interface ApprovalLifecycleDeps {
 
 /**
  * Clears a one-time MCP elicitation vault handle for an approval that can no longer be retried
- * (expired, dismissed, cancelled, revoked, or reissued). The secret is deleted after tx commit.
+ * (expired, dismissed, cancelled, revoked, or reissued). The secret is deleted after tx commit;
+ * the content_handle pointer is retained until deletion succeeds so maintenance can retry.
  */
 export function cleanupElicitationSecretForApproval(
   deps: Pick<ApprovalLifecycleDeps, 'db' | 'deleteSecret'>,
   approvalId: string,
   nowIso = new Date().toISOString(),
 ): void {
-  const row = deps.db
-    .prepare('SELECT content_handle FROM approval_elicitation_context WHERE approval_id = ?')
-    .get(approvalId) as { content_handle: string | null } | undefined;
-  if (!row) return;
-  const handle = row.content_handle;
   withImmediateTxIfNeeded(deps.db, () => {
+    const row = deps.db
+      .prepare('SELECT content_handle FROM approval_elicitation_context WHERE approval_id = ?')
+      .get(approvalId) as { content_handle: string | null } | undefined;
+    if (!row) return;
+    const handle = row.content_handle;
     deps.db
       .prepare(
         `UPDATE approval_elicitation_context
-         SET content_handle = NULL, consumed_at = COALESCE(consumed_at, ?), updated_at = ?
+         SET consumed_at = COALESCE(consumed_at, ?), updated_at = ?
          WHERE approval_id = ?`,
       )
       .run(nowIso, nowIso, approvalId);
@@ -55,8 +56,15 @@ export function cleanupElicitationSecretForApproval(
       onImmediateTxCommit(deps.db, () => {
         try {
           remove(handle);
+          deps.db
+            .prepare(
+              `UPDATE approval_elicitation_context
+               SET content_handle = NULL, updated_at = ?
+               WHERE approval_id = ? AND content_handle = ?`,
+            )
+            .run(nowIso, approvalId, handle);
         } catch {
-          // Secret cleanup is best-effort after the approval is no longer retryable.
+          // Retain the pointer so the next maintenance purge retries the vault deletion.
         }
       });
     }

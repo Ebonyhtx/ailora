@@ -158,6 +158,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         dryRunQuery,
         {
           validateModelConfig: (raw) => deps.gateway.validateModelConfigPayload(raw),
+          deleteSecret: (handle) => deps.gateway.deleteEphemeralSecret(handle),
         },
       );
       if (!dryRunQuery) {
@@ -212,6 +213,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         isDryRun,
         {
           validateModelConfig: (raw) => deps.gateway.validateModelConfigPayload(raw),
+          deleteSecret: (handle) => deps.gateway.deleteEphemeralSecret(handle),
         },
       );
       if (!isDryRun) {
@@ -235,6 +237,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         isDryRun,
         {
           validateModelConfig: (raw) => deps.gateway.validateModelConfigPayload(raw),
+          deleteSecret: (handle) => deps.gateway.deleteEphemeralSecret(handle),
         },
       );
       if (!isDryRun) {
@@ -258,6 +261,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       isDryRun,
       {
         validateModelConfig: (raw) => deps.gateway.validateModelConfigPayload(raw),
+        deleteSecret: (handle) => deps.gateway.deleteEphemeralSecret(handle),
       },
     );
     if (!isDryRun) {

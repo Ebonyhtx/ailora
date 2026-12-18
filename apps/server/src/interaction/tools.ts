@@ -944,7 +944,10 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
           return validationError(`Unsupported manage_plugin action "${String(action)}".`);
         } catch (error) {
-          const message = error instanceof Error ? error.message : 'Plugin operation failed';
+          const rawMessage = error instanceof Error ? error.message : 'Plugin operation failed';
+          const message = wrapUntrustedExternalContent('plugin://manage_plugin#error', rawMessage, {
+            maxContentChars: 2000,
+          });
           if (error instanceof AiloraError && error.code === 'ERR_APPROVAL_DENIED') {
             return denied(message);
           }

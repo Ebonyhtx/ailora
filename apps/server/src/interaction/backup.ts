@@ -13,7 +13,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isThemeId } from '@ailora/design-tokens';
 import { AiloraError, PluginNameSchema, safeJsonParse } from '@ailora/protocol';
 import { z } from 'zod';
-import { appendAuditLog, appendEventLog, PluginService, withImmediateTx } from '../db/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  onImmediateTxCommit,
+  PluginService,
+  withImmediateTx,
+} from '../db/index.js';
 import { parsePluginFiles } from '../config/plugin-format.js';
 import {
   CATALOG_META_KEY,
@@ -731,6 +737,8 @@ function parseLegacyJsonRestoreInput(
 export interface RestoreBackupOptions {
   /** Shared schema + outbound validator (from the ModelGateway) for restored settings. */
   readonly validateModelConfig?: ((raw: unknown) => Promise<ProvidersConfigV2>) | undefined;
+  /** Deletes one-time elicitation vault handles abandoned when a plugin is replaced. */
+  readonly deleteSecret?: ((handle: string) => boolean | void) | undefined;
 }
 
 export async function planAndRestoreBackup(
@@ -1319,15 +1327,37 @@ export async function planAndRestoreBackup(
           : 'legacy';
         const sourceRef = typeof row['source_ref'] === 'string' ? row['source_ref'] : null;
         // Validate the restored package before replacing an existing plugin so an invalid or
-        // tampered backup cannot delete the currently installed copy.
+        // tampered backup cannot delete the currently installed copy or overwrite another plugin
+        // by putting a mismatched manifest name inside the directory entry.
+        let parsedRestore;
         try {
-          parsePluginFiles(files);
+          parsedRestore = parsePluginFiles(files);
         } catch {
           continue;
         }
+        if (parsedRestore.manifest.name !== pluginName) continue;
         // Never restore runtime approvals: remove any prior row for this plugin first so the
         // package installs with MCP components pending approval and skills freshly re-vetted.
         // Any failure after this point aborts the restore transaction (filesystem swap rolls back).
+        const abandonedHandles = (
+          db
+            .prepare(
+              'SELECT content_handle FROM approval_elicitation_context WHERE plugin_name = ? AND content_handle IS NOT NULL',
+            )
+            .all(pluginName) as Array<{ content_handle: string }>
+        ).map((ctx) => ctx.content_handle);
+        if (abandonedHandles.length > 0 && options.deleteSecret) {
+          const removeSecret = options.deleteSecret;
+          onImmediateTxCommit(db, () => {
+            for (const handle of abandonedHandles) {
+              try {
+                removeSecret(handle);
+              } catch {
+                // Retained context does not exist after restore; maintenance sweeps vault handles.
+              }
+            }
+          });
+        }
         db.prepare('DELETE FROM approval_elicitation_context WHERE plugin_name = ?').run(
           pluginName,
         );

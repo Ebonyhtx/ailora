@@ -382,6 +382,7 @@ export function startAiloraServer(
       db,
       approvalGate,
       deleteSecret: (handle) => vault.deleteSecret(handle),
+      listSecrets: () => (vault.isUnlocked ? vault.listHandles() : []),
     });
   } catch (err) {
     logger.warn({ err }, 'mcp_elicitation.startup_purge_failed');
@@ -925,6 +926,7 @@ export function startAiloraServer(
         db,
         approvalGate,
         deleteSecret: (handle) => vault.deleteSecret(handle),
+        listSecrets: () => (vault.isUnlocked ? vault.listHandles() : []),
       });
     } catch (err) {
       logger.warn({ err }, 'mcp_elicitation.purge_failed');

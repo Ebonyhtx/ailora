@@ -1363,7 +1363,16 @@ export class PluginService {
           ? prev.approval_state
           : 'not_required';
         approvalState = comp.approvalState === 'not_required' ? 'not_required' : prevApproval;
-        if (comp.approvalState === 'not_required') {
+        if (comp.status === 'invalid' || comp.status === 'unsupported') {
+          // Reinstalling the same digest never launders invalid/unsupported components into
+          // disabled/ready; they must keep blocking until the package itself is fixed.
+          status = comp.status;
+          enabled = false;
+          approvalState = comp.approvalState;
+          approvalId = null;
+          approvedAt = null;
+          approvedDigest = null;
+        } else if (comp.approvalState === 'not_required') {
           enabled = prev.enabled === 1;
           status =
             comp.status === 'quarantined' ? 'quarantined' : enabled ? comp.status : 'disabled';
@@ -2019,7 +2028,20 @@ export class PluginService {
           }
         }
       }
-      this.db.prepare('DELETE FROM approval_elicitation_context WHERE plugin_name = ?').run(name);
+      // Keep rows with a vault handle as consumed tombstones until the secret deletion succeeds,
+      // so transient vault failures remain retryable by maintenance instead of becoming orphans.
+      this.db
+        .prepare(
+          `UPDATE approval_elicitation_context
+           SET consumed_at = COALESCE(consumed_at, ?), updated_at = ?
+           WHERE plugin_name = ? AND content_handle IS NOT NULL`,
+        )
+        .run(nowIso, nowIso, name);
+      this.db
+        .prepare(
+          'DELETE FROM approval_elicitation_context WHERE plugin_name = ? AND content_handle IS NULL',
+        )
+        .run(name);
 
       // 2. Dismiss stale plugin setup/component cards targeting this plugin.
       const pluginCards = this.db
@@ -2119,10 +2141,14 @@ export class PluginService {
       });
     });
     for (const handle of secretHandles) {
+      if (!this.options.deleteSecret) continue;
       try {
-        this.options.deleteSecret?.(handle);
+        this.options.deleteSecret(handle);
+        this.db
+          .prepare('DELETE FROM approval_elicitation_context WHERE content_handle = ?')
+          .run(handle);
       } catch {
-        // Secret cleanup is best-effort after the plugin rows are removed.
+        // Keep the consumed row + pointer so maintenance can retry the vault deletion.
       }
     }
     const root = this.pluginRoot(name);
@@ -2462,6 +2488,104 @@ export class PluginService {
           digest_changed: digestChanged,
         },
         timestamp: nowIso,
+      });
+    });
+    return this.requirePlugin(pluginName);
+  }
+
+  /** Legacy `/api/mcp-servers/:id` PATCH compatibility shim, validated and audited like plugins. */
+  updateLegacyMcpComponent(
+    pluginName: string,
+    key: string,
+    patch: {
+      readonly name?: string | undefined;
+      readonly allowlist?: readonly string[] | undefined;
+    },
+    actor: string,
+    nowIso = new Date().toISOString(),
+  ): PluginDetail {
+    this.ensureMigrated(nowIso);
+    const plugin = this.requirePlugin(pluginName);
+    if (plugin.built_in) {
+      throw new AiloraError('ERR_VALIDATION', 'Built-in plugin components are read-only');
+    }
+    const row = this.getComponentRow(pluginName, 'mcp', key);
+    if (
+      row.status === 'invalid' ||
+      row.status === 'unsupported' ||
+      row.status === 'quarantined' ||
+      row.status === 'unavailable' ||
+      row.vetting_status === 'untrusted_quarantined'
+    ) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Component "${key}" is ${row.status} and cannot be configured`,
+      );
+    }
+    const config = parseJson<Record<string, unknown>>(row.config_json, {});
+    const nextConfig: Record<string, unknown> = {
+      ...config,
+      ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+      ...(patch.allowlist !== undefined
+        ? { egress_allowlist: patch.allowlist.map((h) => h.toLowerCase()) }
+        : {}),
+    };
+    const serverKey = String(nextConfig['server_key'] ?? key);
+    const nextDigest = computeMcpComponentDigest(
+      plugin.version,
+      mcpDigestInputFromConfig(serverKey, nextConfig),
+    );
+    const nextDisplayName = patch.name?.trim() ?? row.display_name;
+    const nextEgressJson =
+      patch.allowlist !== undefined
+        ? JSON.stringify(patch.allowlist.map((h) => h.toLowerCase()))
+        : row.egress_domains_json;
+    withImmediateTxIfNeeded(this.db, () => {
+      this.db
+        .prepare(
+          `UPDATE plugin_components
+           SET display_name = ?, config_json = ?, egress_domains_json = ?, digest = ?,
+               approval_state = 'pending', approved_digest = NULL, approved_at = NULL,
+               status = CASE WHEN enabled = 1 THEN 'needs_approval' ELSE 'disabled' END,
+               updated_at = ?
+           WHERE plugin_name = ? AND component_type = 'mcp' AND component_key = ?`,
+        )
+        .run(
+          nextDisplayName,
+          JSON.stringify(nextConfig),
+          nextEgressJson,
+          nextDigest,
+          nowIso,
+          pluginName,
+          key,
+        );
+      this.refreshPluginStatus(pluginName, nowIso);
+      appendAuditLog(this.db, {
+        actor,
+        plane: 'capabilities',
+        action: 'plugin.component.updated',
+        targetRef: `${pluginName}/${key}`,
+        metadata: {
+          plugin_name: pluginName,
+          component_key: key,
+          via_route: '/api/mcp-servers',
+          changes: {
+            ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+            ...(patch.allowlist !== undefined
+              ? { allowlist: patch.allowlist.map((h) => h.toLowerCase()) }
+              : {}),
+          },
+          digest: nextDigest,
+          approval_reset: true,
+        },
+        timestamp: nowIso,
+      });
+      appendEventLog(this.db, {
+        eventType: 'settings.updated',
+        entityType: 'plugin_component',
+        entityId: `${pluginName}:${key}`,
+        payload: { plugin_name: pluginName, component_key: key, approval_state: 'pending' },
+        createdAt: nowIso,
       });
     });
     return this.requirePlugin(pluginName);

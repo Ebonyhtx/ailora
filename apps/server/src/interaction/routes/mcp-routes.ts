@@ -7,14 +7,9 @@ import {
   CredentialHandleSchema,
   McpOAuthStartSchema,
 } from '@ailora/protocol';
-import { appendAuditLog, withImmediateTx } from '../../db/index.js';
+import { appendAuditLog } from '../../db/index.js';
 import { PluginService, type PluginDetail } from '../../db/plugin-store.js';
-import {
-  computeMcpComponentDigest,
-  mcpDigestInputFromConfig,
-  sanitizePluginNameSeed,
-  sha256Hex,
-} from '../../config/plugin-format.js';
+import { sanitizePluginNameSeed, sha256Hex } from '../../config/plugin-format.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 interface LegacyMcpRowView {
@@ -281,38 +276,15 @@ export function registerMcpRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps
     const key = found.row.component_key;
     let detail: PluginDetail;
     if (body.name !== undefined || body.allowlist !== undefined) {
-      const nextConfig: Record<string, unknown> = {
-        ...found.config,
-        ...(body.name !== undefined ? { name: body.name.trim() } : {}),
-        ...(body.allowlist !== undefined
-          ? { egress_allowlist: body.allowlist.map((h) => h.toLowerCase()) }
-          : {}),
-      };
-      const serverKey = String(nextConfig['server_key'] ?? key);
-      const nextDigest = computeMcpComponentDigest(
-        found.plugin.version,
-        mcpDigestInputFromConfig(serverKey, nextConfig),
+      detail = svc.updateLegacyMcpComponent(
+        pluginName,
+        key,
+        {
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.allowlist !== undefined ? { allowlist: body.allowlist } : {}),
+        },
+        actorOf(c),
       );
-      withImmediateTx(deps.db, () => {
-        deps.db
-          .prepare(
-            `UPDATE plugin_components
-             SET display_name = ?, config_json = ?, digest = ?, approval_state = 'pending',
-                 approved_digest = NULL, approved_at = NULL,
-                 status = CASE WHEN enabled = 1 THEN 'needs_approval' ELSE 'disabled' END,
-                 updated_at = ?
-             WHERE plugin_name = ? AND component_type = 'mcp' AND component_key = ?`,
-          )
-          .run(
-            body.name?.trim() ?? found.row.display_name,
-            JSON.stringify(nextConfig),
-            nextDigest,
-            new Date().toISOString(),
-            pluginName,
-            key,
-          );
-      });
-      detail = svc.requirePlugin(pluginName);
       if (body.enabled !== undefined) {
         detail = svc.setComponentEnabled(pluginName, 'mcp', key, body.enabled, actorOf(c));
       }
