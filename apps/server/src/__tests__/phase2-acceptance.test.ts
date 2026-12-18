@@ -557,7 +557,8 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
 
       const verifierCall = calls.find((c) => c.kind === 'verifier');
       const mainCall = calls.find((c) => c.kind === 'main');
-      expect(verifierCall?.maxOutputTokens).toBe(1200);
+      // Effective provider cap keeps 96 of the 1200 cumulative verifier tokens for finalize.
+      expect(verifierCall?.maxOutputTokens).toBe(1104);
       expect(verifierCall?.raw).toContain('verification_packet');
       expect(mainCall?.maxOutputTokens).toBe(600);
       // Verifier reasoning is disabled so the 1200-token cap is reserved for the compact JSON
@@ -565,7 +566,8 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       const verifierRequest = gatewayRequests.find((r) => r.kind === 'verifier');
       const mainRequest = gatewayRequests.find((r) => r.kind === 'main');
       expect(verifierRequest?.maxOutputTokens).toBe(1200);
-      expect(verifierRequest?.maxTotalOutputTokens).toBe(1200);
+      // Exploratory output cap leaves 96 cumulative tokens for the tool-free finalize turn.
+      expect(verifierRequest?.maxTotalOutputTokens).toBe(1104);
       expect(verifierRequest?.disableReasoning).toBe(true);
       expect(mainRequest?.maxOutputTokens).toBe(600);
       expect(mainRequest?.maxTotalOutputTokens).toBe(600);
@@ -847,7 +849,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
 
       expect(adapterState.calls).toBe(1);
       expect(calls.filter((c) => c.kind === 'verifier')).toHaveLength(2);
-      expect(calls.find((c) => c.kind === 'verifier')?.maxOutputTokens).toBe(1200);
+      expect(calls.find((c) => c.kind === 'verifier')?.maxOutputTokens).toBe(1104);
       const verificationRow = h.db
         .prepare(
           'SELECT verdict, reasons_json, verifier_run_id FROM verification_decisions WHERE run_id = ?',
@@ -1531,7 +1533,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       );
       expect(modelCalls).toBe(1);
       expect(seenMaxOutputTokens).toBe(1200);
-      expect(seenMaxTotalOutputTokens).toBe(1200);
+      expect(seenMaxTotalOutputTokens).toBe(1104);
       expect(result.status).toBe('completed');
       expect(result.summary).toContain('verifier_output_budget_exhausted');
     } finally {
@@ -1540,7 +1542,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
     }
   });
 
-  it('reserves finalize output tokens so an exploratory verifier can still return a JSON verdict', async () => {
+  it('reserves finalize output tokens across multi-step exploratory calls so the verifier still returns a JSON verdict', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ailora-verifier-reserve-'));
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
@@ -1565,14 +1567,20 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       mkdirSync(join(dir, `tasks/${runId}`), { recursive: true });
       let modelCalls = 0;
       const seenMaxOutputTokens: Array<number | undefined> = [];
+      const seenMaxTotalOutputTokens: Array<number | undefined> = [];
       const seenToolChoices: Array<unknown> = [];
       const fakeGateway = {
         isTierReady: () => true,
-        generateText: async (req: { maxOutputTokens?: number; toolChoice?: unknown }) => {
+        generateText: async (req: {
+          maxOutputTokens?: number;
+          maxTotalOutputTokens?: number;
+          toolChoice?: unknown;
+        }) => {
           modelCalls += 1;
           seenMaxOutputTokens.push(req.maxOutputTokens);
+          seenMaxTotalOutputTokens.push(req.maxTotalOutputTokens);
           seenToolChoices.push(req.toolChoice);
-          const usedOutput = modelCalls === 1 ? 1104 : 40;
+          const usedOutput = modelCalls === 1 ? (req.maxTotalOutputTokens ?? 0) : 40;
           db.prepare(
             `INSERT INTO model_usage (
                id, run_id, plane, layer, provider, model,
@@ -1582,10 +1590,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
                        10, ?, 0, 0, 0, 'miss', 10, 0.01, ?)`,
           ).run(`mu_reserve_${modelCalls}`, runId, usedOutput, new Date().toISOString());
           if (modelCalls === 1) {
-            return {
-              text: 'The inspected files look consistent, but this is prose.',
-              responseMessages: [],
-            };
+            return { text: '', responseMessages: [] };
           }
           return {
             text: '{"verdict":"pass","reasons":["evidence matches"],"required_changes":[]}',
@@ -1623,6 +1628,8 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       );
       expect(modelCalls).toBe(2);
       expect(seenMaxOutputTokens).toEqual([1200, 96]);
+      expect(seenMaxTotalOutputTokens).toEqual([1104, 96]);
+      expect(seenToolChoices[0]).toBeUndefined();
       expect(seenToolChoices[1]).toBe('none');
       expect(result.status).toBe('completed');
       expect(result.summary).toContain('"verdict":"pass"');

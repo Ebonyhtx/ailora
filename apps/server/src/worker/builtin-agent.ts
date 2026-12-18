@@ -1983,6 +1983,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       const workspaceVersionBefore = getWorkspaceVersion(ctx.db, spec.runId);
       const deliverablesBefore = state.deliverables.length;
       let verifierCallOutputTokens: number | undefined;
+      let verifierCallTotalOutputTokens: number | undefined;
       if (role === 'verifier') {
         const usedRow = ctx.db
           .prepare(
@@ -2002,13 +2003,15 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             false,
           );
         }
-        // After the first exploratory call, reserve enough output tokens for one tool-free
-        // finalize turn so the cumulative budget is not exhausted on read/grep calls.
-        const researchBudget = used > 0 ? remaining - VERIFIER_FINALIZE_RESERVE_TOKENS : remaining;
-        if (used > 0 && researchBudget < VERIFIER_FINALIZE_RESERVE_TOKENS) {
+        // Every exploratory call (including the first multi-step generateText, whose internal
+        // steps share maxTotalOutputTokens) must leave enough budget for one tool-free finalize
+        // turn, so read/grep steps can never consume the entire cumulative output cap.
+        const exploratoryBudget = remaining - VERIFIER_FINALIZE_RESERVE_TOKENS;
+        if (exploratoryBudget < VERIFIER_FINALIZE_RESERVE_TOKENS) {
           return finishVerifierRun('', round);
         }
-        verifierCallOutputTokens = researchBudget;
+        verifierCallOutputTokens = remaining;
+        verifierCallTotalOutputTokens = exploratoryBudget;
       }
       persistConversation();
       const gen = await ctx.gateway.generateText({
@@ -2023,10 +2026,12 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         messages,
         tools,
         maxSteps: 6,
-        ...(role === 'verifier' && verifierCallOutputTokens !== undefined
+        ...(role === 'verifier' &&
+        verifierCallOutputTokens !== undefined &&
+        verifierCallTotalOutputTokens !== undefined
           ? {
               maxOutputTokens: verifierCallOutputTokens,
-              maxTotalOutputTokens: verifierCallOutputTokens,
+              maxTotalOutputTokens: verifierCallTotalOutputTokens,
               disableReasoning: true,
             }
           : {}),
