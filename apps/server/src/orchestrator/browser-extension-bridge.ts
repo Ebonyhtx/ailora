@@ -133,6 +133,13 @@ export class BrowserExtensionBridge {
       });
     });
     const connection = this.connections.get(tokenId);
+    if (connection) {
+      try {
+        connection.send({ type: 'token_revoked' });
+      } catch {
+        // The socket may already be closing; the token is still revoked and closed below.
+      }
+    }
     this.detachConnection(tokenId);
     connection?.close?.();
   }
@@ -311,8 +318,6 @@ export class BrowserExtensionBridge {
       return;
     }
     if (frame.type === 'revoke_token') {
-      const connection = this.connections.get(tokenId);
-      connection?.send({ type: 'token_revoked' });
       this.revokeToken(tokenId, `extension:${tokenId}`);
       return;
     }

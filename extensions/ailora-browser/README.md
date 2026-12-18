@@ -13,9 +13,12 @@ Microsoft Edge (`edge://extensions` → Load unpacked). Both browsers use the sa
 4. Revoke the tab from the Side Panel at any time (this also removes the Chrome host permission
    granted for that tab), or click 停止 on the live session card in Ailora.
 5. Click **撤销配对令牌** in the Side Panel to revoke the pairing token on the server, clear it
-   from the browser and remove every host permission granted to bridge tabs; the server API
+   from the browser and remove every host permission granted to bridge tabs (even when currently
+   offline, local token and tracked permissions are cleared); the server API
    (`GET /api/browser/bridge/status`, `POST /api/browser/bridge/tokens/:id/revoke`) also lists
-   and revokes active bridge tokens. Closing a granted tab removes its tracked host permission.
+   and revokes active bridge tokens, notifying a connected extension via `token_revoked` so it
+   clears its local token and tracked host permissions. Closing a granted tab removes its
+   tracked host permission.
 
 ## Permissions & privacy
 

@@ -259,6 +259,8 @@ export class BrowserSessionManager implements BrowserSessionPort {
   readonly bridge: BrowserExtensionBridge;
   private readonly preapprovalStore: PreapprovalStore;
   private readonly sessionGrantStore: BrowserSessionGrantStore;
+  /** Secrets filled into managed sessions, kept in memory only to redact every later snapshot. */
+  private readonly sessionSecrets = new Map<string, Set<string>>();
 
   constructor(private readonly options: BrowserSessionManagerOptions) {
     this.engine = options.managedEngine ?? new PlaywrightCdpBrowserEngine();
@@ -269,6 +271,16 @@ export class BrowserSessionManager implements BrowserSessionPort {
 
   private nowMs(): number {
     return this.options.now?.() ?? Date.now();
+  }
+
+  private redactSessionSnapshot(sessionId: string, snapshot: BrowserSnapshot): BrowserSnapshot {
+    const secrets = this.sessionSecrets.get(sessionId);
+    if (!secrets || secrets.size === 0) return snapshot;
+    let safe = snapshot;
+    for (const secret of [...secrets].sort((left, right) => right.length - left.length)) {
+      safe = redactBrowserSnapshotSecret(safe, secret);
+    }
+    return safe;
   }
 
   /**
@@ -670,14 +682,19 @@ export class BrowserSessionManager implements BrowserSessionPort {
       readonly clearLoginPause?: boolean | undefined;
     },
   ): { row: BrowserSessionRow; pausedReason: string | null } {
-    if (snapshot.url && snapshot.url !== 'about:blank' && isPrivateOrLocalUrl(snapshot.url)) {
+    const redactedSnapshot = this.redactSessionSnapshot(sessionId, snapshot);
+    if (
+      redactedSnapshot.url &&
+      redactedSnapshot.url !== 'about:blank' &&
+      isPrivateOrLocalUrl(redactedSnapshot.url)
+    ) {
       throw new AiloraError(
         'ERR_SSRF_BLOCKED',
         'Browser snapshot URL resolved to a private/local address',
-        { details: { url: snapshot.url } },
+        { details: { url: redactedSnapshot.url } },
       );
     }
-    const safeSnapshot = ensureUntrustedText(snapshot);
+    const safeSnapshot = ensureUntrustedText(redactedSnapshot);
     const row = this.requireRow(sessionId);
     let pauseReason: string | null = null;
     let state = row.state;
@@ -1124,16 +1141,18 @@ export class BrowserSessionManager implements BrowserSessionPort {
     }
 
     const applied = this.applySnapshot(sessionId, snapshot, nowIso);
+    const safeSnapshot =
+      parseSnapshot(applied.row.last_snapshot_json) ??
+      this.redactSessionSnapshot(sessionId, snapshot);
     const updated = this.emitUpdate(
       applied.row,
       input.action,
       {
-        ...(extra.url ? { url: extra.url } : {}),
+        ...(extra.url ? { url: safeSnapshot.url } : {}),
         ...(applied.pausedReason ? { pause_reason: applied.pausedReason } : {}),
       },
       nowIso,
     );
-    const safeSnapshot = parseSnapshot(applied.row.last_snapshot_json) ?? snapshot;
     return {
       result: {
         ok: true,
@@ -1206,7 +1225,10 @@ export class BrowserSessionManager implements BrowserSessionPort {
     actor: 'agent' | 'user' | 'system' = 'user',
   ): Promise<BrowserSessionRecord> {
     const row = this.requireRow(sessionId);
-    if (row.state === 'closed') return rowToSession(row);
+    if (row.state === 'closed') {
+      this.sessionSecrets.delete(sessionId);
+      return rowToSession(row);
+    }
     const nowIso = new Date(this.nowMs()).toISOString();
     try {
       if (row.provider !== 'extension-tab') {
@@ -1243,6 +1265,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       timestamp: nowIso,
     });
     const session = this.emitUpdate(closed, 'close', { reason }, nowIso);
+    this.sessionSecrets.delete(sessionId);
     return session;
   }
 
@@ -1439,6 +1462,10 @@ export class BrowserSessionManager implements BrowserSessionPort {
       nowMs,
     });
 
+    const activeSecrets = this.sessionSecrets.get(row.id) ?? new Set<string>();
+    activeSecrets.add(secret);
+    this.sessionSecrets.set(row.id, activeSecrets);
+
     let snapshot: BrowserSnapshot;
     try {
       snapshot = await this.engine.fillCredential(row.id, {
@@ -1558,12 +1585,15 @@ export class BrowserSessionManager implements BrowserSessionPort {
         });
         const snapshot = this.snapshotFromBridgeResult(row, result);
         const applied = this.applySnapshot(row.id, snapshot, nowIso);
+        const safeSnapshot =
+          parseSnapshot(applied.row.last_snapshot_json) ??
+          this.redactSessionSnapshot(row.id, snapshot);
         if (applied.pausedReason) {
           this.recordEvent(
             row.id,
             'user',
             'handback',
-            snapshot.url,
+            safeSnapshot.url,
             false,
             { reason: applied.pausedReason },
             nowIso,
@@ -1587,19 +1617,22 @@ export class BrowserSessionManager implements BrowserSessionPort {
           { state: 'agent_control', control_actor: 'agent', pause_reason: null },
           nowIso,
         );
-        this.recordEvent(row.id, 'user', 'handback', snapshot.url, true, {}, nowIso);
+        this.recordEvent(row.id, 'user', 'handback', safeSnapshot.url, true, {}, nowIso);
         const session = this.emitUpdate(ready, 'handback', {}, nowIso);
-        const safe = parseSnapshot(ready.last_snapshot_json) ?? snapshot;
+        const safe = parseSnapshot(ready.last_snapshot_json) ?? safeSnapshot;
         return { ok: true, session, url: safe.url, title: safe.title, text: safe.text };
       }
       const snapshot = await this.engine.handback(row.id);
       const applied = this.applySnapshot(row.id, snapshot, nowIso);
+      const safeSnapshot =
+        parseSnapshot(applied.row.last_snapshot_json) ??
+        this.redactSessionSnapshot(row.id, snapshot);
       if (applied.pausedReason) {
         this.recordEvent(
           row.id,
           'user',
           'handback',
-          snapshot.url,
+          safeSnapshot.url,
           false,
           { reason: applied.pausedReason },
           nowIso,
@@ -1623,9 +1656,9 @@ export class BrowserSessionManager implements BrowserSessionPort {
         { state: 'agent_control', control_actor: 'agent', pause_reason: null },
         nowIso,
       );
-      this.recordEvent(row.id, 'user', 'handback', snapshot.url, true, {}, nowIso);
+      this.recordEvent(row.id, 'user', 'handback', safeSnapshot.url, true, {}, nowIso);
       const session = this.emitUpdate(ready, 'handback', {}, nowIso);
-      const safe = parseSnapshot(ready.last_snapshot_json) ?? snapshot;
+      const safe = parseSnapshot(ready.last_snapshot_json) ?? safeSnapshot;
       return { ok: true, session, url: safe.url, title: safe.title, text: safe.text };
     }
 
@@ -1750,14 +1783,17 @@ export class BrowserSessionManager implements BrowserSessionPort {
     }
     const snapshot = this.snapshotFromBridgeResult(session, raw);
     const applied = this.applySnapshot(session.id, snapshot, nowIso);
+    const safeSnapshot =
+      parseSnapshot(applied.row.last_snapshot_json) ??
+      this.redactSessionSnapshot(session.id, snapshot);
     const updated = this.emitUpdate(
       applied.row,
       input.action,
       applied.pausedReason ? { pause_reason: applied.pausedReason } : {},
       nowIso,
     );
-    this.recordEvent(session.id, 'agent', input.action, snapshot.url, true, {}, nowIso);
-    const safe = parseSnapshot(applied.row.last_snapshot_json) ?? snapshot;
+    this.recordEvent(session.id, 'agent', input.action, safeSnapshot.url, true, {}, nowIso);
+    const safe = parseSnapshot(applied.row.last_snapshot_json) ?? safeSnapshot;
     return {
       ok: true,
       session: updated,

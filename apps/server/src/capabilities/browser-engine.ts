@@ -25,7 +25,7 @@ type PlaywrightPage = {
   locator(selector: string): PlaywrightLocator;
   keyboard: { press(key: string): Promise<void>; insertText(text: string): Promise<void> };
   mouse: { wheel(deltaX: number, deltaY: number): Promise<void> };
-  evaluate<R>(fn: () => R): Promise<R>;
+  evaluate<R, Arg = undefined>(fn: (arg: Arg) => R | Promise<R>, arg?: Arg): Promise<R>;
   screenshot(options?: { readonly type?: 'png' | 'jpeg' }): Promise<Buffer>;
   on(event: 'download', listener: (download: PlaywrightDownload) => void): void;
   on(event: 'pageerror', listener: (error: Error) => void): void;
@@ -329,6 +329,24 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
   async preflightFillCredential(sessionId: string, origin: string): Promise<void> {
     const active = this.requireSession(sessionId);
     this.assertFillPageOrigin(active.page, origin);
+    const captchaCount = await active.page
+      .locator(CAPTCHA_SELECTOR)
+      .count()
+      .catch(() => 0);
+    if (captchaCount > 0) {
+      throw new AiloraError(
+        'ERR_BROWSER_TAKEOVER_REQUIRED',
+        'CAPTCHA is present on the current page; credential autofill needs user takeover',
+      );
+    }
+    const title = await active.page.title().catch(() => '');
+    const bodyText = ((await active.page.innerText('body').catch(() => '')) || '').slice(0, 2000);
+    if (/captcha|verify you are human|验证码|安全验证|人机验证/i.test(`${title} ${bodyText}`)) {
+      throw new AiloraError(
+        'ERR_BROWSER_TAKEOVER_REQUIRED',
+        'CAPTCHA is present on the current page; credential autofill needs user takeover',
+      );
+    }
     const passwordInputs = active.page.locator('input[type="password"]');
     if ((await passwordInputs.count()) < 1) {
       throw new AiloraError(
@@ -346,7 +364,6 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     const page = active.page;
     const assertExactOrigin = (): void => this.assertFillPageOrigin(page, input.origin);
     await this.preflightFillCredential(sessionId, input.origin);
-    const passwordInputs = page.locator('input[type="password"]');
     if (input.username.trim()) {
       const usernameInputs = page.locator(
         [
@@ -361,11 +378,62 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
         ].join(', '),
       );
       if ((await usernameInputs.count()) > 0) {
+        assertExactOrigin();
         await usernameInputs.first().fill(input.username);
         assertExactOrigin();
       }
     }
-    await passwordInputs.first().fill(input.secret);
+    // The password assignment runs inside one main-frame page task with its own exact-origin
+    // check, so a navigation between preflight and fill cannot deliver the secret to another
+    // origin; the synchronous check immediately before and the post-check cover the rest.
+    assertExactOrigin();
+    const outcome = await page.evaluate(
+      ({ expectedOrigin, value }) => {
+        const globals = globalThis as unknown as {
+          readonly top: unknown;
+          readonly self: unknown;
+          readonly location: { readonly origin: string };
+          readonly document: { querySelector(selector: string): unknown };
+          readonly Event: new (type: string, init?: { readonly bubbles?: boolean }) => unknown;
+        };
+        if (globals.top !== globals.self) {
+          return { ok: false as const, reason: 'iframe' as const };
+        }
+        if (globals.location.origin !== expectedOrigin) {
+          return { ok: false as const, reason: 'origin' as const };
+        }
+        const password = globals.document.querySelector('input[type="password"]') as {
+          value?: unknown;
+          dispatchEvent?: (event: unknown) => void;
+        } | null;
+        if (!password) return { ok: false as const, reason: 'missing' as const };
+        const descriptor = Object.getOwnPropertyDescriptor(
+          Object.getPrototypeOf(password) ?? {},
+          'value',
+        );
+        if (descriptor && typeof descriptor.set === 'function') {
+          descriptor.set.call(password, value);
+        } else {
+          password.value = value;
+        }
+        password.dispatchEvent?.(new globals.Event('input', { bubbles: true }));
+        password.dispatchEvent?.(new globals.Event('change', { bubbles: true }));
+        return { ok: true as const };
+      },
+      { expectedOrigin: input.origin, value: input.secret },
+    );
+    if (!outcome.ok) {
+      if (outcome.reason === 'iframe' || outcome.reason === 'origin') {
+        throw new AiloraError(
+          'ERR_SSRF_BLOCKED',
+          'Credential autofill refused: the page origin changed or does not match',
+        );
+      }
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'No password field was found on the current page for credential autofill',
+      );
+    }
     assertExactOrigin();
     const snapshot = await this.snapshot(sessionId);
     return redactBrowserSnapshotSecret(snapshot, input.secret);

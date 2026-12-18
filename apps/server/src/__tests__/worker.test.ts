@@ -1342,6 +1342,19 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           ],
         }),
         textResponse('交付已确认。'),
+        toolResponse('finish', {
+          summary: '已按验收意见修复。',
+          publish_boards: [
+            {
+              deliverable_key: 'app',
+              html_path: 'apps/app/index.html',
+              title: '静心清单',
+              summary: '可交互应用，点击卡片即可打开使用。',
+              app_mode: 'interactive',
+            },
+          ],
+        }),
+        textResponse('已按验收意见修复。'),
       ],
       capture,
     );
@@ -1410,6 +1423,30 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         .all() as Array<{ id: string }>;
       expect(boardsAfterResume).toHaveLength(1);
       expect(boardsAfterResume[0]!.id).toBe(boardsAfterFirst[0]!.id);
+
+      // Acceptance feedback also resumes the same run; do not copy its own board as external.
+      h.db
+        .prepare(
+          `INSERT INTO run_context (run_id, key, value_json, updated_at)
+           VALUES (?, 'acceptance_feedback', ?, ?)`,
+        )
+        .run(
+          h.runId,
+          JSON.stringify({ note: 'Fix the visible issue.', failed_checks: ['web.syntax_parse'] }),
+          '2026-12-18T12:59:00.000Z',
+        );
+      const captureBeforeFeedback = capture.length;
+      const repaired = await adapter.execute(spec, ctx);
+      expect(repaired.status).toBe('completed');
+      expect(existsSync(join(h.dir, `tasks/${h.runId}/apps/existing/index.html`))).toBe(false);
+      const feedbackCalls = capture
+        .slice(captureBeforeFeedback)
+        .map((call) => JSON.stringify(call));
+      expect(feedbackCalls.some((call) => call.includes('<acceptance_feedback'))).toBe(true);
+      expect(feedbackCalls.some((call) => call.includes('<existing_app_html'))).toBe(false);
+      expect(
+        feedbackCalls.some((call) => call.includes('This is an update to an existing app')),
+      ).toBe(false);
     } finally {
       h.cleanup();
     }

@@ -1891,15 +1891,22 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
     const component = encodeURIComponent(secret);
     const formEncoded = new URLSearchParams({ v: secret }).toString().slice(2);
     const doubleEncoded = encodeURIComponent(component);
+    const doubleForm = new URLSearchParams({ v: formEncoded }).toString().slice(2);
     const lowerPercent = component.replace(/%[0-9A-F]{2}/g, (match) => match.toLowerCase());
+    const mixedPercent = component.replace(/%[0-9A-F]{2}/g, (match, offset: number) =>
+      offset % 2 === 0 ? match : match.toLowerCase(),
+    );
     expect(formEncoded).not.toBe(component);
     expect(lowerPercent).not.toBe(component);
+    expect(mixedPercent).not.toBe(component);
+    expect(mixedPercent).not.toBe(lowerPercent);
+    expect(doubleForm).not.toBe(doubleEncoded);
 
     const formSnapshot = redactBrowserSnapshotSecret(
       {
         url: `https://example.com/login?token=${formEncoded}`,
         title: `Welcome ${secret}`,
-        text: `raw=${secret} component=${component} double=${doubleEncoded} lower=${lowerPercent}`,
+        text: `raw=${secret} component=${component} double=${doubleEncoded} lower=${lowerPercent} mixed=${mixedPercent} doubleForm=${doubleForm}`,
         is_login_page: false,
         has_captcha: false,
         looks_like_payment: true,
@@ -1908,12 +1915,36 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       secret,
     );
     expect(formSnapshot.url).toBe('https://example.com/[redacted]');
-    for (const leaked of [secret, component, formEncoded, doubleEncoded, lowerPercent]) {
+    for (const leaked of [
+      secret,
+      component,
+      formEncoded,
+      doubleEncoded,
+      doubleForm,
+      lowerPercent,
+      mixedPercent,
+    ]) {
       expect(JSON.stringify(formSnapshot)).not.toContain(leaked);
     }
     expect(formSnapshot.title).toBe('Welcome [redacted]');
     expect(formSnapshot.payment_merchant).toBe('Shop [redacted]');
     expect(formSnapshot.text).toContain('[redacted]');
+
+    const mixedFieldSnapshot = redactBrowserSnapshotSecret(
+      {
+        url: 'https://example.com/login',
+        title: `Mixed ${mixedPercent}`,
+        text: `Double form ${doubleForm}`,
+        is_login_page: false,
+        has_captcha: false,
+        looks_like_payment: true,
+        payment_merchant: `Shop ${doubleForm}`,
+      },
+      secret,
+    );
+    expect(mixedFieldSnapshot.title).toBe('Mixed [redacted]');
+    expect(mixedFieldSnapshot.text).toBe('Double form [redacted]');
+    expect(mixedFieldSnapshot.payment_merchant).toBe('Shop [redacted]');
 
     // Arbitrary percent encoding (e.g. %70 for p) is caught through decoded URL component scrub.
     const arbitrarySnapshot = redactBrowserSnapshotSecret(

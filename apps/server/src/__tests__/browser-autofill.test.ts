@@ -532,6 +532,79 @@ describe('ADR-0064 personal vault origin model and managed-CDP credential fill',
     }
   });
 
+  it('redacts later snapshots, handback, events and event logs after a reflected secret fill', async () => {
+    const h = setup();
+    try {
+      const session = await h.manager.openSession({
+        runId: 'run_auto_1',
+        provider: 'server-headless',
+        allowedDomains: ['https://github.com'],
+        url: 'https://github.com/login',
+      });
+      h.engine.echoSecretInMetadata = true;
+      const approvalId = approveFill(h.approvalGate, T0);
+      const fill = await h.manager.fillCredential({
+        session_id: session.id,
+        credential_item_id: 'pvi_test',
+        origin: 'https://github.com',
+        approval_id: approvalId,
+      });
+      expect(fill.ok).toBe(true);
+
+      // Let takeover/handback complete while the page still reflects the filled secret.
+      const reflectedState = h.engine.state.get(session.id);
+      expect(reflectedState).toBeDefined();
+      h.engine.state.set(session.id, { ...reflectedState!, is_login_page: false });
+      const takeover = await h.manager.performAction({
+        session_id: session.id,
+        action: 'takeover',
+      });
+      expect(takeover.ok).toBe(true);
+      const handback = await h.manager.performAction({
+        session_id: session.id,
+        action: 'handback',
+      });
+      expect(handback.ok).toBe(true);
+      const snapshot = await h.manager.performAction({
+        session_id: session.id,
+        action: 'snapshot',
+      });
+      expect(snapshot.ok).toBe(true);
+
+      const formEncoded = new URLSearchParams({ token: SECRET }).toString().slice(6);
+      const mixedPercent = encodeURIComponent(SECRET).replace(
+        /%[0-9A-F]{2}/g,
+        (match, offset: number) => (offset % 2 === 0 ? match : match.toLowerCase()),
+      );
+      for (const payload of [fill, handback, snapshot]) {
+        const serialized = JSON.stringify(payload);
+        expect(serialized).not.toContain(SECRET);
+        expect(serialized).not.toContain(encodeURIComponent(SECRET));
+        expect(serialized).not.toContain(formEncoded);
+        expect(serialized).not.toContain(mixedPercent);
+        expect(serialized).toContain('[redacted]');
+      }
+
+      const stored = h.db
+        .prepare('SELECT url, title, last_snapshot_json FROM browser_sessions WHERE id = ?')
+        .get(session.id);
+      const events = h.db
+        .prepare('SELECT url, detail_json FROM browser_session_events WHERE session_id = ?')
+        .all(session.id);
+      const logs = h.db
+        .prepare('SELECT payload_json FROM event_log WHERE payload_json LIKE ?')
+        .all(`%${session.id}%`);
+      const persisted = JSON.stringify({ stored, events, logs });
+      expect(persisted).not.toContain(SECRET);
+      expect(persisted).not.toContain(encodeURIComponent(SECRET));
+      expect(persisted).not.toContain(formEncoded);
+      expect(persisted).not.toContain(mixedPercent);
+      expect(persisted).toContain('[redacted]');
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('marks the session navigation_blocked when the managed engine detects an origin change', async () => {
     const h = setup();
     try {
@@ -728,6 +801,14 @@ describe('ADR-0064 personal vault origin model and managed-CDP credential fill',
       });
       expect(grant.site).toBe('https://example.com');
       expect(grant.expires_at).toBe(new Date(T0 + 24 * 60 * 60 * 1000).toISOString());
+      const preserved = store.create({
+        runId: 'run_sg_1',
+        site: 'https://example.com',
+        useCase: 'browser_click',
+        nowMs: T0 + 60 * 60 * 1000,
+      });
+      expect(preserved.id).toBe(grant.id);
+      expect(preserved.expires_at).toBe(grant.expires_at);
       expect(
         store.findActive({
           runId: 'run_sg_1',
@@ -763,6 +844,29 @@ describe('ADR-0064 personal vault origin model and managed-CDP credential fill',
         }),
       ).not.toBeNull();
       expect(store.listActive(T0 + 26 * 60 * 60 * 1000).map((row) => row.id)).toContain(grant.id);
+
+      const boundary = store.create({
+        runId: 'run_sg_1',
+        site: 'https://boundary.example.com',
+        useCase: 'browser_click',
+        nowMs: T0,
+      });
+      expect(
+        store.findActive({
+          runId: 'run_sg_1',
+          site: 'https://boundary.example.com',
+          actionClass: 'click',
+          nowMs: T0 + 24 * 60 * 60 * 1000,
+        }),
+      ).toBeNull();
+      const boundaryRenewed = store.create({
+        runId: 'run_sg_1',
+        site: 'https://boundary.example.com',
+        useCase: 'browser_click',
+        nowMs: T0 + 24 * 60 * 60 * 1000,
+      });
+      expect(boundaryRenewed.id).toBe(boundary.id);
+      expect(boundaryRenewed.expires_at).toBe(new Date(T0 + 48 * 60 * 60 * 1000).toISOString());
 
       const runIso = new Date(T0).toISOString();
       const terminalRuns: ReadonlyArray<readonly [string, string]> = [
@@ -834,8 +938,11 @@ describe('ADR-0064 personal vault origin model and managed-CDP credential fill',
     const engine = new PlaywrightCdpBrowserEngine();
     const fills: Array<{ selector: string; value: string }> = [];
     let passwordCount = 1;
+    let captchaCount = 0;
+    let pageUrl = 'https://github.com/login';
+    let simulateNavigationInEvaluate = false;
     const page = {
-      url: () => 'https://github.com/login',
+      url: () => pageUrl,
       title: async () => `Sign in ${SECRET}`,
       content: async () => `<body>Sign in ${SECRET}</body>`,
       innerText: async () => `Sign in ${SECRET}`,
@@ -843,15 +950,36 @@ describe('ADR-0064 personal vault origin model and managed-CDP credential fill',
         count: async () =>
           selector === 'input[type="password"]'
             ? passwordCount
-            : selector.includes('autocomplete="username"')
-              ? 1
-              : 0,
+            : selector.includes('captcha')
+              ? captchaCount
+              : selector.includes('autocomplete="username"')
+                ? 1
+                : 0,
         first: () => ({
           fill: async (value: string) => {
             fills.push({ selector, value });
           },
         }),
       }),
+      evaluate: async (_fn: unknown, arg: unknown) => {
+        if (simulateNavigationInEvaluate) {
+          pageUrl = 'https://evil.example.com/login';
+          return { ok: false, reason: 'origin' };
+        }
+        const input = arg as { readonly expectedOrigin?: unknown; readonly value?: unknown };
+        let currentOrigin = '';
+        try {
+          currentOrigin = new URL(pageUrl).origin;
+        } catch {
+          currentOrigin = '';
+        }
+        if (input.expectedOrigin !== currentOrigin) {
+          return { ok: false, reason: 'origin' };
+        }
+        if (passwordCount < 1) return { ok: false, reason: 'missing' };
+        fills.push({ selector: 'input[type="password"]', value: String(input.value ?? '') });
+        return { ok: true };
+      },
     };
     (engine as unknown as { sessions: Map<string, unknown> }).sessions.set('brs_engine_test', {
       browser: {},
@@ -883,6 +1011,38 @@ describe('ADR-0064 personal vault origin model and managed-CDP credential fill',
     expect(filled.text).toContain('[redacted]');
     expect(filled.title).not.toContain(SECRET);
     expect(filled.title).toContain('[redacted]');
+
+    // A navigation between preflight and the password assignment is caught atomically in the
+    // main-frame evaluate without ever writing the secret into the password field.
+    fills.length = 0;
+    simulateNavigationInEvaluate = true;
+    await expect(
+      engine.fillCredential('brs_engine_test', {
+        origin: 'https://github.com',
+        username: 'reader@example.com',
+        secret: SECRET,
+      }),
+    ).rejects.toMatchObject({ code: 'ERR_SSRF_BLOCKED' });
+    expect(fills.some((entry) => entry.selector === 'input[type="password"]')).toBe(false);
+    expect(pageUrl).toBe('https://evil.example.com/login');
+    simulateNavigationInEvaluate = false;
+    pageUrl = 'https://github.com/login';
+
+    // CAPTCHA appearing after the last snapshot fails closed in preflight before fill/approval.
+    fills.length = 0;
+    captchaCount = 1;
+    await expect(
+      engine.preflightFillCredential('brs_engine_test', 'https://github.com'),
+    ).rejects.toMatchObject({ code: 'ERR_BROWSER_TAKEOVER_REQUIRED' });
+    await expect(
+      engine.fillCredential('brs_engine_test', {
+        origin: 'https://github.com',
+        username: 'reader@example.com',
+        secret: SECRET,
+      }),
+    ).rejects.toMatchObject({ code: 'ERR_BROWSER_TAKEOVER_REQUIRED' });
+    expect(fills).toHaveLength(0);
+    captchaCount = 0;
 
     passwordCount = 0;
     await expect(

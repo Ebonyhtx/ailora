@@ -45,6 +45,22 @@ async function removeOriginPermissions(origins) {
   }
 }
 
+async function clearLocalPairingState() {
+  const grantedOrigins = await loadGrantedOrigins();
+  await removeOriginPermissions(Object.values(grantedOrigins));
+  await chrome.storage.local.remove(['pairingToken', 'grantedOrigins']);
+  connectedToken = null;
+  if (socket) {
+    const activeSocket = socket;
+    socket = null;
+    try {
+      activeSocket.close();
+    } catch {
+      // Ignore close errors during local cleanup.
+    }
+  }
+}
+
 function safeSend(frame) {
   if (socket && socket.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify(frame));
@@ -277,6 +293,7 @@ function connect() {
           if (frame.type === 'token_revoked') {
             const resolveRevoke = tokenRevokeResolver;
             tokenRevokeResolver = null;
+            await clearLocalPairingState();
             if (resolveRevoke) resolveRevoke(true);
             return;
           }
@@ -318,26 +335,32 @@ async function disconnect() {
 }
 
 async function revokeToken() {
-  if (!socket || socket.readyState !== WebSocket.OPEN) {
-    return { ok: false, error: '请先连接到本机 Ailora 后再撤销配对令牌' };
+  const hadOpenSocket = Boolean(socket && socket.readyState === WebSocket.OPEN);
+  let acked = false;
+  if (hadOpenSocket) {
+    acked = await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (tokenRevokeResolver === resolveAck) tokenRevokeResolver = null;
+        resolve(false);
+      }, 3000);
+      function resolveAck(value) {
+        clearTimeout(timer);
+        resolve(value);
+      }
+      tokenRevokeResolver = resolveAck;
+      safeSend({ type: 'revoke_token' });
+    });
   }
-  const acked = await new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      if (tokenRevokeResolver === resolveAck) tokenRevokeResolver = null;
-      resolve(false);
-    }, 3000);
-    function resolveAck(value) {
-      clearTimeout(timer);
-      resolve(value);
-    }
-    tokenRevokeResolver = resolveAck;
-    safeSend({ type: 'revoke_token' });
-  });
   await disconnect();
   const grantedOrigins = await loadGrantedOrigins();
   await removeOriginPermissions(Object.values(grantedOrigins));
   await chrome.storage.local.remove(['pairingToken', 'grantedOrigins']);
-  return acked ? { ok: true } : { ok: true, warning: '服务器未确认撤销，本机配对令牌已清除' };
+  if (!hadOpenSocket) {
+    return { ok: true, warning: '当前离线，已清除本机配对令牌与站点权限' };
+  }
+  return acked
+    ? { ok: true }
+    : { ok: true, warning: '服务器未确认撤销，本机配对令牌与站点权限已清除' };
 }
 
 async function grantCurrentTab() {

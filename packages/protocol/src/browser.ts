@@ -91,43 +91,74 @@ export function redactBrowserSnapshotSecret(
   secret: string,
 ): BrowserSnapshot {
   if (!secret) return snapshot;
-  const variants = new Set<string>();
-  const addVariant = (raw: string | undefined): void => {
-    if (!raw) return;
-    const lowerHex = raw.replace(/%[0-9a-fA-F]{2}/g, (match) => match.toLowerCase());
-    const upperHex = raw.replace(/%[0-9a-fA-F]{2}/g, (match) => match.toUpperCase());
-    for (const variant of [raw, lowerHex, upperHex]) {
-      if (variant) variants.add(variant);
+  const formEncode = (value: string): string =>
+    new URLSearchParams({ v: value }).toString().slice(2);
+  const encoders: readonly ((value: string) => string)[] = [
+    (value) => encodeURIComponent(value),
+    formEncode,
+    (value) => encodeURI(value),
+  ];
+  const variants = new Set<string>([secret]);
+  let frontier = new Set<string>([secret]);
+  // Close over component/URLSearchParams/URI encoders up to depth two so double-encoded
+  // reflections (including form(component(secret)) and form(form(secret))) are covered.
+  for (let depth = 0; depth < 2; depth += 1) {
+    const next = new Set<string>();
+    for (const value of frontier) {
+      for (const encode of encoders) {
+        try {
+          const encoded = encode(value);
+          if (encoded && encoded !== value) {
+            variants.add(encoded);
+            next.add(encoded);
+          }
+        } catch {
+          // Ignore encoding errors for unusual inputs.
+        }
+      }
     }
+    frontier = next;
+  }
+  const escapeRegex = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const variantToRegexSource = (value: string): string => {
+    let source = '';
+    let index = 0;
+    while (index < value.length) {
+      const triplet = value.slice(index, index + 3);
+      if (/^%[0-9a-fA-F]{2}$/.test(triplet)) {
+        source += '%[0-9a-fA-F]{2}';
+        index += 3;
+      } else {
+        source += escapeRegex(value.charAt(index));
+        index += 1;
+      }
+    }
+    return source;
   };
-  addVariant(secret);
-  try {
-    const encoded = encodeURIComponent(secret);
-    addVariant(encoded);
-    addVariant(encodeURIComponent(encoded));
-  } catch {
-    // Ignore encoding errors; raw variant still redacts.
-  }
-  try {
-    addVariant(encodeURI(secret));
-  } catch {
-    // Ignore encoding errors; raw variant still redacts.
-  }
-  try {
-    const form = new URLSearchParams({ v: secret }).toString().slice(2);
-    addVariant(form);
-    const doubleForm = new URLSearchParams({ v: encodeURIComponent(secret) }).toString().slice(2);
-    addVariant(doubleForm);
-  } catch {
-    // Ignore encoding errors; raw variant still redacts.
-  }
-  const orderedVariants = [...variants].sort((left, right) => right.length - left.length);
+  const patterns = [...variants]
+    .filter(Boolean)
+    .sort((left, right) => right.length - left.length)
+    .map((variant) => new RegExp(variantToRegexSource(variant), 'g'));
   const scrub = (value: string): string => {
     let next = value;
-    for (const variant of orderedVariants) {
-      next = next.split(variant).join('[redacted]');
+    for (const pattern of patterns) {
+      pattern.lastIndex = 0;
+      next = next.replace(pattern, '[redacted]');
     }
     return next;
+  };
+  const scrubText = (value: string): string => {
+    const redacted = scrub(value);
+    if (redacted !== value) return redacted;
+    try {
+      const decoded = decodeURIComponent(value.replace(/\+/g, ' '));
+      if (decoded !== value && scrub(decoded) !== decoded) {
+        return '[redacted]';
+      }
+    } catch {
+      // Malformed percent sequence: the variant scrub above still applied.
+    }
+    return redacted;
   };
   const scrubUrl = (value: string): string => {
     const redacted = scrub(value);
@@ -161,10 +192,10 @@ export function redactBrowserSnapshotSecret(
   return {
     ...snapshot,
     url: scrubUrl(snapshot.url),
-    title: scrub(snapshot.title),
-    text: scrub(snapshot.text),
+    title: scrubText(snapshot.title),
+    text: scrubText(snapshot.text),
     ...(snapshot.payment_merchant !== undefined
-      ? { payment_merchant: scrub(snapshot.payment_merchant) }
+      ? { payment_merchant: scrubText(snapshot.payment_merchant) }
       : {}),
   };
 }

@@ -958,7 +958,7 @@ export class BrowserSessionGrantStore {
              SET source_approval_id = COALESCE(source_approval_id, ?),
                  granted_by_device_id = COALESCE(granted_by_device_id, ?),
                  expires_at = CASE
-                   WHEN expires_at IS NULL OR expires_at < ? THEN ?
+                   WHEN expires_at IS NULL OR expires_at <= ? THEN ?
                    ELSE expires_at
                  END
              WHERE id = ?`,

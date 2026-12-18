@@ -320,6 +320,75 @@ describe('ADR-0050 runtime checkpoint suspension and resume', () => {
     }
   });
 
+  it('includes approved comments and non-delivery guidance in resumed checkpoint context', async () => {
+    const cases = [
+      {
+        key: 'ck:approved-comment',
+        kind: 'delivery' as const,
+        comment: '请保持暖色并调大字号',
+        expected: '用户备注：请保持暖色并调大字号',
+        forbidden: '用户已确认按当前版本交付，未提出修改',
+      },
+      {
+        key: 'ck:approved-direction',
+        kind: 'direction' as const,
+        comment: null,
+        expected: '该项已经确认；请继续原计划的后续步骤',
+        forbidden: '用户已确认按当前版本交付，未提出修改',
+      },
+    ];
+    for (const testCase of cases) {
+      const calls: Array<{ raw: string }> = [];
+      let phase: 'first' | 'resume' = 'first';
+      let resumedStep = 0;
+      const h = setupRuntime((options) => {
+        const raw = JSON.stringify(options);
+        calls.push({ raw });
+        if (phase === 'first') {
+          if (calls.length === 1) {
+            return toolResponse('request_human_checkpoint', {
+              checkpoint_key: `${testCase.key}-v1`,
+              kind: testCase.kind,
+              title: '确认方向',
+              prompt: '请确认后继续。',
+              evidence: [{ kind: 'text', title: '说明', text: '等待确认。' }],
+            });
+          }
+          return textResponse('等待确认。');
+        }
+        resumedStep += 1;
+        if (resumedStep === 1) {
+          return toolResponse('finish', { summary: '已继续完成。' });
+        }
+        return textResponse('已继续完成。');
+      });
+      try {
+        const worker = makeWorker(h);
+        const runId = spawnRun(h.runStore, testCase.key);
+        await worker.drainQueuedRuns(1);
+        const cp = h.db.prepare('SELECT id FROM human_checkpoints WHERE run_id = ?').get(runId) as {
+          id: string;
+        };
+        phase = 'resume';
+        decideHumanCheckpoint(checkpointDeps(h), {
+          checkpointId: cp.id,
+          decision: testCase.comment
+            ? { decision: 'approved', comment: testCase.comment }
+            : { decision: 'approved' },
+          actorDeviceId: 'dev_test',
+        });
+        await worker.drainQueuedRuns(1);
+        expect(h.runStore.requireRun(runId).status).toBe('completed');
+        const resumedCall = calls.find((call) => call.raw.includes('human_checkpoint_decision'));
+        expect(resumedCall).toBeTruthy();
+        expect(resumedCall!.raw).toContain(testCase.expected);
+        expect(resumedCall!.raw).not.toContain(testCase.forbidden);
+      } finally {
+        h.cleanup();
+      }
+    }
+  });
+
   it('injects changes_requested as a durable steer note and cancels without model calls on rejection', async () => {
     let phase: 'first' | 'resume' = 'first';
     let resumedStep = 0;

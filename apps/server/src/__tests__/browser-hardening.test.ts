@@ -1242,6 +1242,26 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
       });
       expect(bridge.listActiveGrants(p3.id)).toHaveLength(0);
 
+      // Server-side revoke also notifies and closes a connected extension so it clears local state.
+      const p4 = bridge.createPairingToken('Chrome Server Revoke', h.deviceId, T0);
+      const p4Frames: Array<Record<string, unknown>> = [];
+      let p4Closed = false;
+      bridge.attachConnection(
+        p4.id,
+        (frame) => p4Frames.push(frame as Record<string, unknown>),
+        () => {
+          p4Closed = true;
+        },
+      );
+      const revokeP4 = await h.app.request(`/api/browser/bridge/tokens/${p4.id}/revoke`, {
+        method: 'POST',
+        headers: h.headers,
+      });
+      expect(revokeP4.status).toBe(200);
+      expect(p4Frames.at(-1)?.['type']).toBe('token_revoked');
+      expect(p4Closed).toBe(true);
+      expect(bridge.isConnected(p4.id)).toBe(false);
+
       // Bridge status API lists active token metadata without hashes; auth is required.
       const statusRes = await h.app.request('/api/browser/bridge/status', { headers: h.headers });
       expect(statusRes.status).toBe(200);
