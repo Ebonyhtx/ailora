@@ -16,11 +16,17 @@ import {
   projectionFromStoredContext,
   validateElicitationContent,
 } from '../../config/mcp-elicitation.js';
-import { appendAuditLog, appendEventLog, withImmediateTx } from '../../db/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  onImmediateTxRollback,
+  withImmediateTx,
+} from '../../db/index.js';
 import { parseRunRecoveryState } from '../../orchestrator/index.js';
 import { applyTrashReminderDecision } from '../../steward/index.js';
 import {
   cancelPendingElicitationApproval,
+  cleanupElicitationSecretForApproval,
   dismissExpiredApproval,
   reissueExpiredApproval,
 } from '../approval-lifecycle.js';
@@ -921,6 +927,7 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
     }
 
     let pendingElicitationHandle: string | null = null;
+    let pendingElicitationContent: Record<string, unknown> | null = null;
     if (before.use_case === 'mcp_elicitation') {
       const contextRow = deps.db
         .prepare('SELECT * FROM approval_elicitation_context WHERE approval_id = ?')
@@ -940,9 +947,11 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
       }
       if (normalizedDecision === 'approve') {
         const projection = projectionFromStoredContext(contextRow);
-        const content = validateElicitationContent(projection, body.elicitation_content ?? {});
         pendingElicitationHandle = elicitationContentHandle(approvalId);
-        deps.gateway.storeEphemeralSecret(pendingElicitationHandle, JSON.stringify(content));
+        pendingElicitationContent = validateElicitationContent(
+          projection,
+          body.elicitation_content ?? {},
+        );
       }
     } else if (body.elicitation_content !== undefined) {
       throw new AiloraError(
@@ -951,59 +960,54 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
       );
     }
 
-    let updated: ReturnType<typeof deps.approvalGate.decideApproval>;
-    try {
-      updated = deps.approvalGate.decideApproval(approvalId, {
+    const updated = deps.approvalGate.decideApproval(
+      approvalId,
+      {
         decision: normalizedDecision,
         ...(body.scope ? { scope: body.scope } : {}),
         decided_by_device_id: actorDeviceId,
         ...(body.biometric_verified !== undefined
           ? { biometric_verified: body.biometric_verified }
           : {}),
-      });
-    } catch (err) {
-      if (pendingElicitationHandle) {
-        try {
-          const currentStatus = (
-            deps.db.prepare('SELECT status FROM approvals WHERE id = ?').get(approvalId) as
-              { status: string } | undefined
-          )?.status;
-          if (currentStatus !== 'approved') {
-            deps.gateway.deleteEphemeralSecret(pendingElicitationHandle);
+      },
+      {
+        afterDecisionInTx: (record) => {
+          if (
+            record.status !== 'approved' ||
+            !pendingElicitationHandle ||
+            !pendingElicitationContent
+          ) {
+            return;
           }
-        } catch {
-          // preserve original error
-        }
-      }
-      throw err;
-    }
-    if (updated.status !== 'approved' && pendingElicitationHandle) {
-      try {
-        deps.gateway.deleteEphemeralSecret(pendingElicitationHandle);
-      } catch {
-        // best-effort cleanup when an expired/pending decision stores nothing
-      }
-    }
-    if (updated.status === 'approved' && pendingElicitationHandle) {
-      withImmediateTx(deps.db, () => {
-        deps.db
-          .prepare(
-            'UPDATE approval_elicitation_context SET content_handle = ?, updated_at = ? WHERE approval_id = ?',
-          )
-          .run(pendingElicitationHandle, new Date().toISOString(), approvalId);
-        appendAuditLog(deps.db, {
-          actor: actorDeviceId,
-          plane: 'approval',
-          action: 'approval.elicitation_content_stored',
-          targetRef: approvalId,
-          metadata: {
-            contentType: 'mcp_elicitation',
-            value_logged: false,
-          },
-          timestamp: new Date().toISOString(),
-        });
-      });
-    }
+          const handle = pendingElicitationHandle;
+          const decisionNowIso = new Date().toISOString();
+          onImmediateTxRollback(deps.db, () => {
+            try {
+              deps.gateway.deleteEphemeralSecret(handle);
+            } catch {
+              // best-effort rollback cleanup
+            }
+          });
+          deps.gateway.storeEphemeralSecret(handle, JSON.stringify(pendingElicitationContent));
+          deps.db
+            .prepare(
+              'UPDATE approval_elicitation_context SET content_handle = ?, updated_at = ? WHERE approval_id = ?',
+            )
+            .run(handle, decisionNowIso, approvalId);
+          appendAuditLog(deps.db, {
+            actor: actorDeviceId,
+            plane: 'approval',
+            action: 'approval.elicitation_content_stored',
+            targetRef: approvalId,
+            metadata: {
+              contentType: 'mcp_elicitation',
+              value_logged: false,
+            },
+            timestamp: decisionNowIso,
+          });
+        },
+      },
+    );
     if (
       updated.status === 'approved' &&
       updated.checkpoint_id &&
@@ -1134,6 +1138,13 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
       c.req.param('id'),
       session?.deviceId ?? 'user',
     );
+    cleanupElicitationSecretForApproval(
+      {
+        db: deps.db,
+        deleteSecret: (handle) => deps.gateway.deleteEphemeralSecret(handle),
+      },
+      updated.id,
+    );
     deps.wsHub.flushPendingEvents();
     return c.json(updated);
   });
@@ -1142,6 +1153,7 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
     const session = c.get('session');
     const approvalId = c.req.param('id');
     const existing = deps.approvalGate.getById(approvalId);
+    const deleteSecret = (handle: string) => deps.gateway.deleteEphemeralSecret(handle);
     if (
       existing &&
       existing.use_case === 'mcp_elicitation' &&
@@ -1149,25 +1161,26 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
       (!existing.expires_at || Date.parse(existing.expires_at) > Date.now())
     ) {
       const cancelled = cancelPendingElicitationApproval(
-        { db: deps.db, runStore: deps.runStore, approvalGate: deps.approvalGate },
+        { db: deps.db, runStore: deps.runStore, approvalGate: deps.approvalGate, deleteSecret },
         {
           approvalId,
           actorDeviceId: session?.deviceId ?? 'user',
         },
       );
+      const linkedRun = existing.run_id ? deps.runStore.getRunById(existing.run_id) : null;
       deps.progress?.note({
-        threadId: 'thread_main',
-        runId: existing.run_id ?? existing.id,
+        threadId: linkedRun?.thread_id ?? 'thread_main',
+        runId: linkedRun?.id ?? existing.run_id ?? existing.id,
         state: 'idle',
         reason: 'approval_cancelled',
         terminal: true,
-        isRoot: true,
+        isRoot: linkedRun ? !linkedRun.parent_run_id : true,
       });
       deps.wsHub.flushPendingEvents();
       return c.json(cancelled);
     }
     const updated = dismissExpiredApproval(
-      { db: deps.db, runStore: deps.runStore, approvalGate: deps.approvalGate },
+      { db: deps.db, runStore: deps.runStore, approvalGate: deps.approvalGate, deleteSecret },
       {
         approvalId,
         actorDeviceId: session?.deviceId ?? 'user',
@@ -1180,7 +1193,12 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
   app.post('/api/approvals/:id/reissue', (c) => {
     const session = c.get('session');
     const result = reissueExpiredApproval(
-      { db: deps.db, runStore: deps.runStore, approvalGate: deps.approvalGate },
+      {
+        db: deps.db,
+        runStore: deps.runStore,
+        approvalGate: deps.approvalGate,
+        deleteSecret: (handle) => deps.gateway.deleteEphemeralSecret(handle),
+      },
       {
         approvalId: c.req.param('id'),
         actorDeviceId: session?.deviceId ?? 'user',

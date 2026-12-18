@@ -25,6 +25,7 @@ import {
   GitHubConnector,
   HostHttpConnector,
   McpRuntimeManager,
+  purgeOrphanedElicitationSecrets,
   SandboxBrokerClient,
 } from './capabilities/index.js';
 import { ModelGateway, type TierCatalog } from './llm/index.js';
@@ -376,6 +377,15 @@ export function startAiloraServer(
     elicitationDecision: createDurableMcpElicitationDecider({ db, vault, approvalGate }),
     ...(sandboxClient ? { sandboxClient } : {}),
   });
+  try {
+    purgeOrphanedElicitationSecrets({
+      db,
+      approvalGate,
+      deleteSecret: (handle) => vault.deleteSecret(handle),
+    });
+  } catch (err) {
+    logger.warn({ err }, 'mcp_elicitation.startup_purge_failed');
+  }
 
   const browserSessionManager = new BrowserSessionManager({
     db,
@@ -909,6 +919,15 @@ export function startAiloraServer(
       expiredAttention = attentionMaintenance.expiredAttention;
     } catch (err) {
       logger.warn({ err }, 'attention.maintenance_failed');
+    }
+    try {
+      purgeOrphanedElicitationSecrets({
+        db,
+        approvalGate,
+        deleteSecret: (handle) => vault.deleteSecret(handle),
+      });
+    } catch (err) {
+      logger.warn({ err }, 'mcp_elicitation.purge_failed');
     }
     try {
       const findings = inspectActiveRunsReadOnly(db);

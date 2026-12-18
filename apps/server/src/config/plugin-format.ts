@@ -203,6 +203,7 @@ function computeSkillDigest(
   prefix: string,
   pluginVersion: string,
 ): string {
+  // ADR-0062 §2.3: approval binds content digest + plugin version, so a version-only bump resets approval.
   const hash = createHash('sha256');
   hash.update(`ader-plugin-skill:v1:${pluginVersion}\0`);
   const paths = [...files.keys()].filter((p) => p === prefix || p.startsWith(`${prefix}/`)).sort();
@@ -221,6 +222,7 @@ export function computeMcpComponentDigest(
   pluginVersion: string,
   metadata: Record<string, unknown>,
 ): string {
+  // ADR-0062 §2.3: approval binds content digest + plugin version, so a version-only bump resets approval.
   return sha256Hex(`ader-plugin-mcp:v1:${pluginVersion}:${canonicalJson(metadata)}`);
 }
 

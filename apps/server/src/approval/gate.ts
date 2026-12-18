@@ -98,6 +98,13 @@ export interface VerifyGrantRequest {
 export interface DecideApprovalOptions {
   readonly requireBiometricForHighRisk?: boolean | undefined;
   readonly nowMs?: number | undefined;
+  /** Runs inside the decision's BEGIN IMMEDIATE transaction after status/audit/events update. */
+  readonly afterDecisionInTx?:
+    | ((
+        record: ApprovalRecord,
+        context: { readonly nowIso: string; readonly previousStatus: ApprovalStatus },
+      ) => void)
+    | undefined;
 }
 
 /**
@@ -109,6 +116,11 @@ export class ApprovalGate {
   /** Shared database handle for transaction-composed approval/checkpoint gateways. */
   getDatabase(): DatabaseSync {
     return this.db;
+  }
+
+  /** Runs a multi-table approval mutation atomically inside one BEGIN IMMEDIATE transaction. */
+  transaction<T>(fn: () => T): T {
+    return withImmediateTxIfNeeded(this.db, fn);
   }
 
   getById(id: string): ApprovalRecord | null {
@@ -442,7 +454,12 @@ export class ApprovalGate {
           createdAt: nowIso,
         });
 
-        return { expired: false, record: rowToRecord(this.requireRowById(approvalId)) };
+        const record = rowToRecord(this.requireRowById(approvalId));
+        options.afterDecisionInTx?.(record, {
+          nowIso,
+          previousStatus: existing.status,
+        });
+        return { expired: false, record };
       },
     );
 
@@ -638,6 +655,44 @@ export class ApprovalGate {
         count += 1;
       }
       return count;
+    });
+  }
+
+  /**
+   * Expires one pending/approved approval if its TTL elapsed. Returns true when it transitioned.
+   */
+  expireApproval(approvalId: string, actor = 'system:approval', nowMs = Date.now()): boolean {
+    const nowIso = new Date(nowMs).toISOString();
+    return withImmediateTxIfNeeded(this.db, () => {
+      const existing = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(approvalId) as
+        ApprovalRow | undefined;
+      if (!existing) return false;
+      if (existing.status !== 'pending' && existing.status !== 'approved') return false;
+      if (!existing.expires_at || nowMs < Date.parse(existing.expires_at)) return false;
+      const updated = this.db
+        .prepare(
+          `UPDATE approvals SET status = 'expired', decided_at = COALESCE(decided_at, ?)
+           WHERE id = ? AND status IN ('pending', 'approved')`,
+        )
+        .run(nowIso, approvalId);
+      if (Number(updated.changes) !== 1) return false;
+      this.syncApprovalCardMessage(existing.card_message_id, 'expired', nowIso);
+      appendAuditLog(this.db, {
+        actor,
+        plane: 'approval',
+        action: 'approval.expired',
+        targetRef: approvalId,
+        metadata: { expires_at: existing.expires_at },
+        timestamp: nowIso,
+      });
+      appendEventLog(this.db, {
+        eventType: 'card.updated',
+        entityType: 'message',
+        entityId: existing.card_message_id,
+        payload: { state: 'resolved', approval_status: 'expired', approval_id: approvalId },
+        createdAt: nowIso,
+      });
+      return true;
     });
   }
 

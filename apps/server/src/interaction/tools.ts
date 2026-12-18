@@ -244,6 +244,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
       readonly quarantine_reason?: string | null | undefined;
       readonly error?: Record<string, unknown> | null | undefined;
       readonly config?: Record<string, unknown> | undefined;
+      readonly usage_count?: number | undefined;
+      readonly success_count?: number | undefined;
+      readonly failure_count?: number | undefined;
+      readonly score?: number | undefined;
+      readonly last_used_at?: string | null | undefined;
     },
     rawConfig?: Record<string, unknown>,
   ): Record<string, unknown> => {
@@ -261,6 +266,15 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
       ...(comp.approved_at ? { approved_at: comp.approved_at } : {}),
       allowed_tools: [...(comp.allowed_tools ?? [])],
       egress_domains: [...(comp.egress_domains ?? [])],
+      ...(typeof comp.usage_count === 'number'
+        ? {
+            usage_count: comp.usage_count,
+            success_count: comp.success_count ?? 0,
+            failure_count: comp.failure_count ?? 0,
+            score: comp.score ?? 0,
+            last_used_at: comp.last_used_at ?? null,
+          }
+        : {}),
       ...(comp.vetting_status !== undefined ? { vetting_status: comp.vetting_status } : {}),
       ...(comp.quarantine_reason ? { quarantine_reason: comp.quarantine_reason } : {}),
       ...(comp.error && Object.keys(comp.error).length > 0 ? { error: comp.error } : {}),
@@ -299,8 +313,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
   ): Record<string, unknown> => {
     const key = String(summary['component_key'] ?? 'component');
     const sourceBase = `${pluginName}/${key}`;
+    const wrapStringList = (value: unknown, field: string, max: number): unknown[] =>
+      Array.isArray(value)
+        ? value.map((entry) => wrapPluginMeta(`${sourceBase}#${field}`, String(entry), max))
+        : [];
     const wrapped: Record<string, unknown> = {
       ...summary,
+      allowed_tools: wrapStringList(summary['allowed_tools'], 'allowed_tool', 120),
+      egress_domains: wrapStringList(summary['egress_domains'], 'egress_domain', 300),
       ...(typeof summary['display_name'] === 'string'
         ? {
             display_name: wrapPluginMeta(
@@ -320,6 +340,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               summary['quarantine_reason'],
               300,
             ),
+          }
+        : {}),
+      ...(summary['error'] && typeof summary['error'] === 'object'
+        ? {
+            error: wrapPluginMeta(`${sourceBase}#error`, JSON.stringify(summary['error']), 1000),
           }
         : {}),
     };
@@ -356,11 +381,13 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
     readonly name: string;
     readonly display_name: string;
     readonly description: string;
+    readonly version: string;
     readonly source_ref?: string | null | undefined;
   }): Record<string, unknown> => ({
     name: plugin.name,
     display_name: wrapPluginMeta(`${plugin.name}#display_name`, plugin.display_name, 200),
     description: wrapPluginMeta(`${plugin.name}#description`, plugin.description, 1000),
+    version: wrapPluginMeta(`${plugin.name}#version`, plugin.version, 64),
     ...(plugin.source_ref
       ? { source_ref: wrapPluginMeta(`${plugin.name}#source_ref`, plugin.source_ref, 1000) }
       : {}),
@@ -494,7 +521,6 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           if (action === 'list') {
             const plugins = svc.listPlugins().map((plugin) => ({
               ...wrapPluginForModel(plugin),
-              version: plugin.version,
               source_type: plugin.source_type,
               ...(plugin.source_ref ? {} : { source_ref: null }),
               archive_sha256: plugin.archive_sha256,
@@ -529,7 +555,6 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               plugin_name: plugin.name,
               plugin: {
                 ...wrapPluginForModel(plugin),
-                version: plugin.version,
                 source_type: plugin.source_type,
                 ...(plugin.source_ref ? {} : { source_ref: null }),
                 archive_sha256: plugin.archive_sha256,

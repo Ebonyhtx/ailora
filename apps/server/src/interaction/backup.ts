@@ -14,6 +14,7 @@ import { isThemeId } from '@ailora/design-tokens';
 import { AiloraError, PluginNameSchema, safeJsonParse } from '@ailora/protocol';
 import { z } from 'zod';
 import { appendAuditLog, appendEventLog, PluginService, withImmediateTx } from '../db/index.js';
+import { parsePluginFiles } from '../config/plugin-format.js';
 import {
   CATALOG_META_KEY,
   MODEL_PROFILES_META_KEY,
@@ -1317,27 +1318,31 @@ export async function planAndRestoreBackup(
               | 'legacy')
           : 'legacy';
         const sourceRef = typeof row['source_ref'] === 'string' ? row['source_ref'] : null;
+        // Validate the restored package before replacing an existing plugin so an invalid or
+        // tampered backup cannot delete the currently installed copy.
+        try {
+          parsePluginFiles(files);
+        } catch {
+          continue;
+        }
         // Never restore runtime approvals: remove any prior row for this plugin first so the
         // package installs with MCP components pending approval and skills freshly re-vetted.
+        // Any failure after this point aborts the restore transaction (filesystem swap rolls back).
         db.prepare('DELETE FROM approval_elicitation_context WHERE plugin_name = ?').run(
           pluginName,
         );
         db.prepare("DELETE FROM plugins WHERE name = ? AND source_type <> 'builtin'").run(
           pluginName,
         );
-        try {
-          const restored = pluginService.installFiles(
-            files,
-            { sourceType, sourceRef },
-            'backup_restore',
-            nowIso,
-          );
-          pluginService.applyRestoredComponentState(restored.name, backupPluginComponents, nowIso);
-          if (Number(row['enabled']) !== 1) {
-            pluginService.setPluginEnabled(restored.name, false, 'backup_restore', nowIso);
-          }
-        } catch {
-          // Invalid/tampered restore packages are skipped fail-closed.
+        const restored = pluginService.installFiles(
+          files,
+          { sourceType, sourceRef },
+          'backup_restore',
+          nowIso,
+        );
+        pluginService.applyRestoredComponentState(restored.name, backupPluginComponents, nowIso);
+        if (Number(row['enabled']) !== 1) {
+          pluginService.setPluginEnabled(restored.name, false, 'backup_restore', nowIso);
         }
       }
       pluginService.ensureBuiltins(nowIso);

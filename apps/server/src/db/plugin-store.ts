@@ -1882,6 +1882,7 @@ export class PluginService {
           nextApprovalState = 'pending';
           nextStatus = desiredEnabled === 1 ? 'needs_approval' : 'disabled';
         } else if (type === 'skill') {
+          if (current.status === 'invalid' || current.status === 'unsupported') continue;
           const broader = Boolean(currentConfig['broader_scope']);
           if (
             current.status === 'quarantined' ||
@@ -2151,6 +2152,8 @@ export class PluginService {
     pluginVersion: string,
     config: Record<string, unknown>,
   ): PluginComponentStatus {
+    if (row.status === 'invalid') return 'invalid';
+    if (row.status === 'unsupported') return 'unsupported';
     if (row.vetting_status === 'untrusted_quarantined') return 'quarantined';
     if (row.component_type === 'skill') {
       const broader = Boolean(config['broader_scope']);
@@ -2250,7 +2253,10 @@ export class PluginService {
     nowIso = new Date().toISOString(),
   ): PluginDetail {
     this.ensureMigrated(nowIso);
-    this.requirePlugin(pluginName);
+    const plugin = this.requirePlugin(pluginName);
+    if (plugin.built_in) {
+      throw new AiloraError('ERR_VALIDATION', 'Built-in plugin components are read-only');
+    }
     const row = this.getComponentRow(pluginName, componentType, key);
     if (row.approval_state === 'not_required') {
       throw new AiloraError('ERR_VALIDATION', 'Component does not have an approval to revoke');
@@ -2304,23 +2310,26 @@ export class PluginService {
     nowIso = new Date().toISOString(),
   ): PluginDetail {
     this.ensureMigrated(nowIso);
-    this.requirePlugin(pluginName);
+    const plugin = this.requirePlugin(pluginName);
+    if (plugin.built_in) {
+      throw new AiloraError('ERR_VALIDATION', 'Built-in plugin components are read-only');
+    }
     const row = this.getComponentRow(pluginName, componentType, key);
     if (row.vetting_status === 'untrusted_quarantined' || row.status === 'quarantined') {
       if (enabled) {
         throw new AiloraError('ERR_APPROVAL_DENIED', 'Quarantined components cannot be enabled');
       }
     }
-    if ((row.status === 'invalid' || row.status === 'unsupported') && enabled) {
+    if (row.status === 'invalid' || row.status === 'unsupported') {
       throw new AiloraError(
         'ERR_VALIDATION',
-        `Component "${key}" is ${row.status} and cannot be enabled`,
+        `Component "${key}" is ${row.status} and cannot be toggled`,
       );
     }
     const config = parseJson<Record<string, unknown>>(row.config_json, {});
     withImmediateTxIfNeeded(this.db, () => {
       const status = enabled
-        ? this.baseComponentStatus({ ...row, enabled: 1 }, '1.0.0', config)
+        ? this.baseComponentStatus({ ...row, enabled: 1 }, plugin.version, config)
         : 'disabled';
       this.db
         .prepare(
@@ -2378,7 +2387,28 @@ export class PluginService {
     if (row.component_type !== 'mcp') {
       throw new AiloraError('ERR_VALIDATION', 'Only MCP component policy can be edited here');
     }
+    if (
+      row.status === 'invalid' ||
+      row.status === 'unsupported' ||
+      row.status === 'quarantined' ||
+      row.vetting_status === 'untrusted_quarantined'
+    ) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Component "${key}" is ${row.status} and cannot be configured`,
+      );
+    }
     const config = parseJson<Record<string, unknown>>(row.config_json, {});
+    const transport = String(config['transport'] ?? config['type'] ?? '');
+    if (
+      (transport === 'stdio_sandbox' || transport === 'stdio') &&
+      parsedPatch.data.elicitation_policy !== undefined
+    ) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'stdio MCP components do not support elicitation policy (always declined)',
+      );
+    }
     const nextConfig: Record<string, unknown> = {
       ...config,
       ...(parsedPatch.data.elicitation_policy

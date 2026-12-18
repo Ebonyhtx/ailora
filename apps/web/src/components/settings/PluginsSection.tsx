@@ -360,23 +360,25 @@ export function PluginsSection({
                 {isEn ? 'Revoke' : '撤销'}
               </button>
             ) : null}
-            <button
-              type="button"
-              className="settings-btn settings-btn-quiet settings-btn-small"
-              disabled={busy || comp.status === 'quarantined'}
-              onClick={() =>
-                setPendingComponentAction({
-                  name: plugin.name,
-                  displayName: plugin.display_name,
-                  type: comp.component_type,
-                  key: comp.component_key,
-                  componentDisplay: comp.display_name,
-                  action: comp.enabled ? 'disable' : 'enable',
-                })
-              }
-            >
-              {comp.enabled ? (isEn ? 'Disable' : '禁用') : isEn ? 'Enable' : '启用'}
-            </button>
+            {comp.status !== 'invalid' && comp.status !== 'unsupported' ? (
+              <button
+                type="button"
+                className="settings-btn settings-btn-quiet settings-btn-small"
+                disabled={busy || comp.status === 'quarantined'}
+                onClick={() =>
+                  setPendingComponentAction({
+                    name: plugin.name,
+                    displayName: plugin.display_name,
+                    type: comp.component_type,
+                    key: comp.component_key,
+                    componentDisplay: comp.display_name,
+                    action: comp.enabled ? 'disable' : 'enable',
+                  })
+                }
+              >
+                {comp.enabled ? (isEn ? 'Disable' : '禁用') : isEn ? 'Enable' : '启用'}
+              </button>
+            ) : null}
           </>
         ) : null}
       </div>
@@ -386,6 +388,7 @@ export function PluginsSection({
   const renderComponentCard = (plugin: PluginRecord, comp: PluginComponentRecord) => {
     const config = comp.config;
     const transport = readString(config, 'transport');
+    const isStdio = transport === 'stdio_sandbox' || transport === 'stdio';
     const url = readString(config, 'command_or_url') || readString(config, 'url');
     const command = readString(config, 'command');
     const policy = readString(config, 'elicitation_policy') || 'approval_gated';
@@ -425,32 +428,60 @@ export function PluginsSection({
                 {isEn ? 'Allowed sites' : '允许站点'}：{comp.egress_domains.join(', ')}
               </div>
             ) : null}
+            <div className="settings-row-desc" data-testid="plugin-component-usage">
+              {isEn
+                ? `Used ${comp.usage_count} times (${comp.success_count} ok · ${comp.failure_count} failed)`
+                : `使用 ${comp.usage_count} 次（成功 ${comp.success_count} · 失败 ${comp.failure_count}）`}
+              {comp.last_used_at
+                ? ` · ${
+                    isEn ? 'Last used ' : '最近使用 '
+                  }${new Date(comp.last_used_at).toLocaleDateString(isEn ? 'en-US' : 'zh-CN')}`
+                : ''}
+            </div>
             {comp.quarantine_reason ? (
               <div className="settings-row-desc settings-plugin-error">
                 {isEn ? 'Quarantine' : '隔离原因'}：{comp.quarantine_reason}
               </div>
             ) : null}
-            {comp.component_type === 'mcp' && plugin.built_in !== true && onPatchPluginComponent ? (
+            {comp.component_type === 'mcp' &&
+            plugin.built_in !== true &&
+            onPatchPluginComponent &&
+            comp.status !== 'invalid' &&
+            comp.status !== 'unsupported' &&
+            comp.status !== 'quarantined' ? (
               <div className="settings-plugin-policy">
                 <span>{isEn ? 'Additional info requests' : '补充信息请求'}</span>
-                <Select
-                  value={policy}
-                  disabled={busy}
-                  ariaLabel={isEn ? 'Elicitation policy' : '补充信息策略'}
-                  onChange={(next) =>
-                    setPendingPatch({
-                      name: plugin.name,
-                      componentKey: comp.component_key,
-                      componentDisplay: comp.display_name,
-                      patch: { elicitation_policy: next === 'deny' ? 'deny' : 'approval_gated' },
-                      label: isEn ? 'Additional info policy' : '补充信息策略',
-                    })
-                  }
-                  options={[
-                    { value: 'approval_gated', label: isEn ? 'Ask me first' : '需要审批' },
-                    { value: 'deny', label: isEn ? 'Decline' : '拒绝' },
-                  ]}
-                />
+                {isStdio ? (
+                  <>
+                    <span className="settings-plugin-tag">{isEn ? 'Unsupported' : '不支持'}</span>
+                    <span className="settings-row-desc">
+                      {isEn
+                        ? 'stdio transport cannot request additional info; always declined.'
+                        : '本地 stdio 传输不支持补充信息请求，始终按拒绝处理。'}
+                    </span>
+                  </>
+                ) : (
+                  <Select
+                    value={policy}
+                    disabled={busy}
+                    ariaLabel={isEn ? 'Elicitation policy' : '补充信息策略'}
+                    onChange={(next) =>
+                      setPendingPatch({
+                        name: plugin.name,
+                        componentKey: comp.component_key,
+                        componentDisplay: comp.display_name,
+                        patch: {
+                          elicitation_policy: next === 'deny' ? 'deny' : 'approval_gated',
+                        },
+                        label: isEn ? 'Additional info policy' : '补充信息策略',
+                      })
+                    }
+                    options={[
+                      { value: 'approval_gated', label: isEn ? 'Ask me first' : '需要审批' },
+                      { value: 'deny', label: isEn ? 'Decline' : '拒绝' },
+                    ]}
+                  />
+                )}
                 <span>{isEn ? 'Risk' : '风险'}</span>
                 <Select
                   value={risk}

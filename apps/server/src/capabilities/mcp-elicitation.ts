@@ -81,7 +81,8 @@ export function createDurableMcpElicitationDecider(options: {
       );
     }
 
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const approvedRows = db
       .prepare(
         `SELECT ec.*, a.status AS approval_status, a.run_id AS approval_run_id,
@@ -110,18 +111,52 @@ export function createDurableMcpElicitationDecider(options: {
 
     for (const row of approvedRows) {
       if (row.approval_status === 'approved' && row.approval_run_id === input.runId) {
-        const consumed = db
-          .prepare(
-            `UPDATE approval_elicitation_context SET consumed_at = ?, updated_at = ?
-             WHERE approval_id = ? AND consumed_at IS NULL`,
-          )
-          .run(nowIso, nowIso, row.approval_id);
-        if (Number(consumed.changes) !== 1) continue;
-        db.prepare('UPDATE approvals SET consumed_at = COALESCE(consumed_at, ?) WHERE id = ?').run(
-          nowIso,
-          row.approval_id,
-        );
         const handle = row.content_handle ?? elicitationContentHandle(row.approval_id);
+        if (row.approval_expires_at && nowMs >= Date.parse(row.approval_expires_at)) {
+          let expired = false;
+          approvalGate.transaction(() => {
+            const fresh = db
+              .prepare(
+                `SELECT ec.consumed_at, a.status AS approval_status,
+                        a.expires_at AS approval_expires_at
+                 FROM approval_elicitation_context ec
+                 JOIN approvals a ON a.id = ec.approval_id
+                 WHERE ec.approval_id = ?`,
+              )
+              .get(row.approval_id) as
+              | {
+                  consumed_at: string | null;
+                  approval_status: string;
+                  approval_expires_at: string | null;
+                }
+              | undefined;
+            if (!fresh || fresh.consumed_at !== null || fresh.approval_status !== 'approved') {
+              return;
+            }
+            if (fresh.approval_expires_at && nowMs >= Date.parse(fresh.approval_expires_at)) {
+              approvalGate.expireApproval(row.approval_id, 'system:mcp-elicitation', nowMs);
+              db.prepare(
+                `UPDATE approval_elicitation_context
+                 SET consumed_at = COALESCE(consumed_at, ?), content_handle = NULL, updated_at = ?
+                 WHERE approval_id = ?`,
+              ).run(nowIso, nowIso, row.approval_id);
+              expired = true;
+            }
+          });
+          if (expired) {
+            try {
+              vault.deleteSecret(handle);
+            } catch {
+              // best-effort one-time wipe
+            }
+            throw new AiloraError(
+              'ERR_APPROVAL_EXPIRED',
+              `Approval "${row.approval_id}" has expired`,
+            );
+          }
+          continue;
+        }
+
         let secret = '';
         try {
           secret = vault.getSecret(handle);
@@ -131,34 +166,101 @@ export function createDurableMcpElicitationDecider(options: {
             'Approved elicitation content is unavailable (vault locked or consumed)',
             { cause: err },
           );
-        } finally {
-          try {
-            vault.deleteSecret(handle);
-          } catch {
-            // best-effort one-time wipe
-          }
         }
         let parsedContent: unknown;
+        let validationError: AiloraError | null = null;
         try {
           parsedContent = JSON.parse(secret) as unknown;
         } catch {
-          throw new AiloraError(
+          validationError = new AiloraError(
             'ERR_APPROVAL_MISMATCH',
             'Approved elicitation content is malformed',
           );
         }
-        const content = validateElicitationContent(input.projection, parsedContent);
-        return { action: 'accept', content };
+        let content: Record<string, unknown> | null = null;
+        if (!validationError) {
+          try {
+            content = validateElicitationContent(input.projection, parsedContent);
+          } catch (err) {
+            validationError =
+              err instanceof AiloraError
+                ? err
+                : new AiloraError(
+                    'ERR_APPROVAL_MISMATCH',
+                    'Approved elicitation content is invalid',
+                  );
+          }
+        }
+
+        let consumed = false;
+        let expiredDuringConsume = false;
+        approvalGate.transaction(() => {
+          const fresh = db
+            .prepare(
+              `SELECT ec.consumed_at, a.status AS approval_status,
+                      a.expires_at AS approval_expires_at
+               FROM approval_elicitation_context ec
+               JOIN approvals a ON a.id = ec.approval_id
+               WHERE ec.approval_id = ?`,
+            )
+            .get(row.approval_id) as
+            | {
+                consumed_at: string | null;
+                approval_status: string;
+                approval_expires_at: string | null;
+              }
+            | undefined;
+          if (!fresh || fresh.consumed_at !== null || fresh.approval_status !== 'approved') {
+            return;
+          }
+          if (fresh.approval_expires_at && nowMs >= Date.parse(fresh.approval_expires_at)) {
+            approvalGate.expireApproval(row.approval_id, 'system:mcp-elicitation', nowMs);
+            db.prepare(
+              `UPDATE approval_elicitation_context
+               SET consumed_at = COALESCE(consumed_at, ?), content_handle = NULL, updated_at = ?
+               WHERE approval_id = ?`,
+            ).run(nowIso, nowIso, row.approval_id);
+            expiredDuringConsume = true;
+            return;
+          }
+          const consumedRes = db
+            .prepare(
+              `UPDATE approval_elicitation_context
+               SET consumed_at = ?, content_handle = NULL, updated_at = ?
+               WHERE approval_id = ? AND consumed_at IS NULL`,
+            )
+            .run(nowIso, nowIso, row.approval_id);
+          if (Number(consumedRes.changes) !== 1) return;
+          db.prepare(
+            'UPDATE approvals SET consumed_at = COALESCE(consumed_at, ?) WHERE id = ?',
+          ).run(nowIso, row.approval_id);
+          consumed = true;
+        });
+        try {
+          vault.deleteSecret(handle);
+        } catch {
+          // best-effort one-time wipe
+        }
+        if (expiredDuringConsume) {
+          throw new AiloraError(
+            'ERR_APPROVAL_EXPIRED',
+            `Approval "${row.approval_id}" has expired`,
+          );
+        }
+        if (!consumed) continue;
+        if (validationError) throw validationError;
+        return { action: 'accept', content: content ?? {} };
       }
       if (row.approval_status === 'denied' && row.approval_run_id === input.runId) {
         return { action: 'decline' };
       }
-      if (
-        row.approval_status === 'pending' &&
-        row.approval_run_id === input.runId &&
-        row.approval_expires_at &&
-        Date.parse(row.approval_expires_at) > Date.now()
-      ) {
+      if (row.approval_status === 'pending' && row.approval_run_id === input.runId) {
+        if (row.approval_expires_at && Date.parse(row.approval_expires_at) <= nowMs) {
+          approvalGate.transaction(() => {
+            approvalGate.expireApproval(row.approval_id, 'system:mcp-elicitation', nowMs);
+          });
+          continue;
+        }
         const approvalRow = db
           .prepare('SELECT card_message_id, expires_at FROM approvals WHERE id = ?')
           .get(row.approval_id) as
@@ -203,7 +305,7 @@ export function createDurableMcpElicitationDecider(options: {
       }
     }
 
-    // No prior approval context -> create a durable pending approval + card.
+    // No prior approval context -> create a durable pending approval + card + context atomically.
     let threadId = input.threadId;
     if (!threadId) {
       const run = db.prepare('SELECT thread_id FROM runs WHERE id = ?').get(input.runId) as
@@ -215,65 +317,68 @@ export function createDurableMcpElicitationDecider(options: {
     if (!request) {
       throw new AiloraError('ERR_VALIDATION', 'Elicitation approval request is missing');
     }
-    const created = approvalGate.createPendingApproval({
-      runId: input.runId,
-      cardMessageId,
-      connector: request.connector,
-      destination: request.destination,
-      useCase: 'mcp_elicitation',
-      impactSummary: input.message.slice(0, 500),
-      riskTier: 'high',
-      scope: 'once',
+    const { created, elicitationPayload } = approvalGate.transaction(() => {
+      const created = approvalGate.createPendingApproval({
+        runId: input.runId,
+        cardMessageId,
+        connector: request.connector,
+        destination: request.destination,
+        useCase: 'mcp_elicitation',
+        impactSummary: input.message.slice(0, 500),
+        riskTier: 'high',
+        scope: 'once',
+      });
+      const payload: Record<string, unknown> = {
+        server_id: input.serverId,
+        server_name: input.serverName,
+        plugin_name: input.pluginName,
+        component_key: input.componentKey,
+        tool_name: input.toolName,
+        message: input.message,
+        mode: input.mode,
+        url: input.url ?? null,
+        requested_schema: input.requestedSchema,
+        fingerprint: input.fingerprint,
+        approval_id: created.id,
+        expires_at: created.expires_at,
+      };
+      writeApprovalCardInTx(db, {
+        threadId,
+        runId: input.runId,
+        cardMessageId,
+        approvalId: created.id,
+        title: '外部工具请求补充信息',
+        prompt: input.message.slice(0, 500),
+        connector: request.connector,
+        destination: request.destination,
+        riskTier: 'high',
+        scope: 'once',
+        expiresAt: created.expires_at,
+        useCase: 'mcp_elicitation',
+        elicitation: payload,
+      });
+      db.prepare(
+        `INSERT INTO approval_elicitation_context (
+           approval_id, plugin_name, component_key, server_id, tool_name,
+           elicitation_fingerprint, mode, url, requested_schema_json, message,
+           content_handle, consumed_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+      ).run(
+        created.id,
+        input.pluginName,
+        input.componentKey,
+        input.serverId,
+        input.toolName,
+        input.fingerprint,
+        input.mode,
+        input.url ?? null,
+        JSON.stringify(input.requestedSchema),
+        input.message.slice(0, 2000),
+        nowIso,
+        nowIso,
+      );
+      return { created, elicitationPayload: payload };
     });
-    const elicitationPayload: Record<string, unknown> = {
-      server_id: input.serverId,
-      server_name: input.serverName,
-      plugin_name: input.pluginName,
-      component_key: input.componentKey,
-      tool_name: input.toolName,
-      message: input.message,
-      mode: input.mode,
-      url: input.url ?? null,
-      requested_schema: input.requestedSchema,
-      fingerprint: input.fingerprint,
-      approval_id: created.id,
-      expires_at: created.expires_at,
-    };
-    writeApprovalCardInTx(db, {
-      threadId,
-      runId: input.runId,
-      cardMessageId,
-      approvalId: created.id,
-      title: '外部工具请求补充信息',
-      prompt: input.message.slice(0, 500),
-      connector: request.connector,
-      destination: request.destination,
-      riskTier: 'high',
-      scope: 'once',
-      expiresAt: created.expires_at,
-      useCase: 'mcp_elicitation',
-      elicitation: elicitationPayload,
-    });
-    db.prepare(
-      `INSERT INTO approval_elicitation_context (
-         approval_id, plugin_name, component_key, server_id, tool_name,
-         elicitation_fingerprint, mode, url, requested_schema_json, message,
-         content_handle, consumed_at, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
-    ).run(
-      created.id,
-      input.pluginName,
-      input.componentKey,
-      input.serverId,
-      input.toolName,
-      input.fingerprint,
-      input.mode,
-      input.url ?? null,
-      JSON.stringify(input.requestedSchema),
-      input.message.slice(0, 2000),
-      nowIso,
-      nowIso,
-    );
     throw new AiloraError(
       'ERR_APPROVAL_REQUIRED',
       `MCP server "${input.serverName}" requested your input`,
@@ -291,4 +396,66 @@ export function createDurableMcpElicitationDecider(options: {
       },
     );
   };
+}
+
+/**
+ * Deletes abandoned one-time elicitation vault handles whose approval is expired/denied/revoked,
+ * whose run reached a terminal status, or whose approval row is gone. Consumed handles are null.
+ */
+export function purgeOrphanedElicitationSecrets(options: {
+  readonly db: DatabaseSync;
+  readonly approvalGate: ApprovalGate;
+  readonly deleteSecret: (handle: string) => boolean | void;
+  readonly nowMs?: number | undefined;
+}): number {
+  const { db, approvalGate } = options;
+  const nowMs = options.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const rows = db
+    .prepare(
+      `SELECT ec.approval_id, ec.content_handle, a.status AS approval_status,
+              a.expires_at AS approval_expires_at, r.status AS run_status
+       FROM approval_elicitation_context ec
+       LEFT JOIN approvals a ON a.id = ec.approval_id
+       LEFT JOIN runs r ON r.id = a.run_id
+       WHERE ec.consumed_at IS NULL AND ec.content_handle IS NOT NULL`,
+    )
+    .all() as Array<{
+    approval_id: string;
+    content_handle: string;
+    approval_status: string | null;
+    approval_expires_at: string | null;
+    run_status: string | null;
+  }>;
+  const handles: string[] = [];
+  approvalGate.transaction(() => {
+    for (const row of rows) {
+      const expired =
+        row.approval_expires_at !== null && nowMs >= Date.parse(row.approval_expires_at);
+      const terminalRun =
+        row.run_status !== null && ['completed', 'failed', 'cancelled'].includes(row.run_status);
+      const deadApproval =
+        row.approval_status === null ||
+        ['expired', 'denied', 'revoked'].includes(row.approval_status);
+      if (!expired && !terminalRun && !deadApproval) continue;
+      const updated = db
+        .prepare(
+          `UPDATE approval_elicitation_context
+           SET consumed_at = COALESCE(consumed_at, ?), content_handle = NULL, updated_at = ?
+           WHERE approval_id = ? AND consumed_at IS NULL`,
+        )
+        .run(nowIso, nowIso, row.approval_id);
+      if (Number(updated.changes) === 1) handles.push(row.content_handle);
+    }
+  });
+  let purged = 0;
+  for (const handle of handles) {
+    try {
+      options.deleteSecret(handle);
+      purged += 1;
+    } catch {
+      // Best-effort cleanup; row handle is already cleared so it cannot be consumed later.
+    }
+  }
+  return purged;
 }

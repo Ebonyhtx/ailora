@@ -5129,6 +5129,10 @@ describe('ADR-0037 UI guardrails — scope-grant slip, watch acceptance label, a
 });
 
 describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitation forms', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
   const nowIso = '2026-12-18T08:00:00.000Z';
   const mcpComponent: PluginComponentRecord = {
     plugin_name: 'demo-plugin',
@@ -5295,6 +5299,67 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
     await waitFor(() => {
       expect(onTogglePlugin).toHaveBeenCalledWith('demo-plugin', false);
     });
+  });
+
+  it('shows component usage stats and marks stdio elicitation policy as unsupported read-only', async () => {
+    const stdioComponent: PluginComponentRecord = {
+      ...mcpComponent,
+      component_key: 'local',
+      display_name: 'Local MCP',
+      status: 'ready',
+      approval_state: 'approved',
+      approved_digest: 'b'.repeat(64),
+      approved_at: nowIso,
+      config: {
+        transport: 'stdio_sandbox',
+        command_or_url: 'node',
+        elicitation_policy: 'deny',
+        default_risk_tier: 'medium',
+      },
+      usage_count: 3,
+      success_count: 2,
+      failure_count: 1,
+      score: 0.67,
+      last_used_at: nowIso,
+    };
+    const plugin: PluginRecord = {
+      ...demoPlugin,
+      status: 'ready',
+      components: [stdioComponent],
+    };
+    const noop = vi.fn(async () => undefined);
+    render(
+      <PluginsSection
+        locale="zh-CN"
+        plugins={[plugin]}
+        onImportPlugin={async () => {
+          throw new Error('unused');
+        }}
+        onConfirmPluginImport={async () => ({ ok: true as const, cancelled: false as const })}
+        onTogglePlugin={noop}
+        onDeletePlugin={noop}
+        onPluginComponentAction={noop}
+        onPatchPluginComponent={noop}
+        onAuditPlugins={async () => ({
+          ok: true,
+          plugins: 1,
+          components: 1,
+          quarantined: [],
+          invalid: [],
+          unavailable: [],
+        })}
+        onNotify={() => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Demo 插件/ }));
+    await waitFor(() => {
+      expect(screen.getByText('插件详情')).toBeTruthy();
+    });
+    expect(screen.getByTestId('plugin-component-usage').textContent).toContain('使用 3 次');
+    expect(screen.getByTestId('plugin-component-usage').textContent).toContain('成功 2');
+    expect(screen.queryByLabelText('补充信息策略')).toBeNull();
+    expect(screen.getByText('不支持')).toBeTruthy();
+    expect(screen.getByText(/本地 stdio 传输不支持补充信息请求/)).toBeTruthy();
   });
 
   it('asks for confirmation before submitting an elicitation answer in slips and request detail', async () => {

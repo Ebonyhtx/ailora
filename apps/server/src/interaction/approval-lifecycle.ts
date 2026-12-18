@@ -12,13 +12,55 @@ import {
   writeApprovalCardInTx,
   type ApprovalGate,
 } from '../approval/index.js';
-import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  onImmediateTxCommit,
+  withImmediateTx,
+  withImmediateTxIfNeeded,
+} from '../db/index.js';
 import { parseRunRecoveryState, type RunStore } from '../orchestrator/index.js';
 
 export interface ApprovalLifecycleDeps {
   readonly db: DatabaseSync;
   readonly runStore: RunStore;
   readonly approvalGate: ApprovalGate;
+  readonly deleteSecret?: ((handle: string) => boolean | void) | undefined;
+}
+
+/**
+ * Clears a one-time MCP elicitation vault handle for an approval that can no longer be retried
+ * (expired, dismissed, cancelled, revoked, or reissued). The secret is deleted after tx commit.
+ */
+export function cleanupElicitationSecretForApproval(
+  deps: Pick<ApprovalLifecycleDeps, 'db' | 'deleteSecret'>,
+  approvalId: string,
+  nowIso = new Date().toISOString(),
+): void {
+  const row = deps.db
+    .prepare('SELECT content_handle FROM approval_elicitation_context WHERE approval_id = ?')
+    .get(approvalId) as { content_handle: string | null } | undefined;
+  if (!row) return;
+  const handle = row.content_handle;
+  withImmediateTxIfNeeded(deps.db, () => {
+    deps.db
+      .prepare(
+        `UPDATE approval_elicitation_context
+         SET content_handle = NULL, consumed_at = COALESCE(consumed_at, ?), updated_at = ?
+         WHERE approval_id = ?`,
+      )
+      .run(nowIso, nowIso, approvalId);
+    if (handle && deps.deleteSecret) {
+      const remove = deps.deleteSecret;
+      onImmediateTxCommit(deps.db, () => {
+        try {
+          remove(handle);
+        } catch {
+          // Secret cleanup is best-effort after the approval is no longer retryable.
+        }
+      });
+    }
+  });
 }
 
 function latestRunCheckpointState(db: DatabaseSync, runId: string): Record<string, unknown> | null {
@@ -153,6 +195,7 @@ export function dismissExpiredApproval(
     });
     const updated = deps.approvalGate.getById(approval.id);
     if (!updated) throw new AiloraError('ERR_TX_INVARIANT', 'Failed to reload dismissed approval');
+    cleanupElicitationSecretForApproval(deps, approval.id, nowIso);
     return updated;
   });
 }
@@ -219,6 +262,7 @@ export function cancelPendingElicitationApproval(
     const refreshed = deps.approvalGate.getById(approval.id);
     if (!refreshed)
       throw new AiloraError('ERR_TX_INVARIANT', 'Failed to reload cancelled approval');
+    cleanupElicitationSecretForApproval(deps, approval.id, nowIso);
     return refreshed;
   });
 }
@@ -553,6 +597,7 @@ export function reissueExpiredApproval(
       },
       timestamp: nowIso,
     });
+    cleanupElicitationSecretForApproval(deps, old.id, nowIso);
     return { approval: newApproval, original_approval_id: old.id };
   });
 }
