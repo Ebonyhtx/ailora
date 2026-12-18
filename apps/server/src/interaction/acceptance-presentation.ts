@@ -157,6 +157,14 @@ function sanitizeSafeNote(raw: string): string | null {
   return cleaned.slice(0, 200);
 }
 
+function sanitizeReminderDetail(raw: string): string | null {
+  // ADR-0067: reminder details carry the full verbatim source prompt (within the request-level
+  // 32k bound) instead of the 200-char safe-note cap.
+  const cleaned = projectModelText(raw).trim();
+  if (!cleaned) return null;
+  return cleaned.slice(0, 32_000);
+}
+
 const INTERNAL_CHECK_TOKEN_RE = /\b(?:web|doc|data|image|pdf|media|human)\.[a-z0-9_]+\b/gi;
 const INTERNAL_WARNING_TOKEN_RE = /\bWARN_[A-Z0-9_]+\b/g;
 
@@ -471,7 +479,7 @@ export async function presentMainAcceptance(
         }
       : null,
     ...(input.isReminder && input.reminderDetail
-      ? { reminder_detail: sanitizeSafeNote(input.reminderDetail) }
+      ? { reminder_detail: sanitizeReminderDetail(input.reminderDetail) }
       : {}),
     ...(input.preferenceList !== undefined
       ? { user_preference_list: input.preferenceList.slice(0, 3000) }

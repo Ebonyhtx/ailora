@@ -1337,7 +1337,32 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         (db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt: number }).cnt,
       ).toBe(0);
 
-      // 3. Recurring agent commitments create/reuse a Watch goal by default and persist both links.
+      // 3. ADR-0067 C3: recurring agent commitments do NOT create a Watch goal unless
+      // the user explicitly asks for tracking (track_in_watch: true).
+      const recurringDefault = (await (tools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_recurring',
+          kind: 'agent',
+          permission_mode: 'ask',
+          title: '每日巡检主线进展',
+          cron_expr: '0 8 * * *',
+          reminder_text: '每天早上八点巡检项目仓库动态并汇总',
+        },
+        {},
+      )) as {
+        ok: boolean;
+        routine_id: string;
+        goal_id: string | null;
+        goal_created: boolean;
+        kind: string;
+      };
+      expect(recurringDefault.ok).toBe(true);
+      expect(recurringDefault.kind).toBe('agent');
+      expect(recurringDefault.goal_id).toBeNull();
+      expect(recurringDefault.goal_created).toBe(false);
+      expect((db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt).toBe(
+        1,
+      );
       const recurringOut = (await (tools.manage_commitment as ExecTool).execute!(
         {
           action: 'create_recurring',
@@ -1346,6 +1371,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
           title: '每日巡检主线进展',
           cron_expr: '0 8 * * *',
           reminder_text: '每天早上八点巡检项目仓库动态并汇总',
+          track_in_watch: true,
         },
         {},
       )) as {
@@ -1386,6 +1412,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
           permission_mode: 'ask',
           title: '每日巡检主线进展',
           cron_expr: '30 8 * * *',
+          track_in_watch: true,
         },
         {},
       )) as { ok: boolean; routine_id: string; goal_id: string | null; goal_created: boolean };
@@ -2141,6 +2168,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
           title: '每日晨间简报',
           cron_expr: '0 8 * * *',
           reminder_text: '每天早上整理公开新闻要览',
+          track_in_watch: true,
         },
         {},
       )) as {
@@ -2314,6 +2342,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
           title: '每周整理',
           cron_expr: '0 9 * * 1',
           reminder_text: '每周一整理资料',
+          track_in_watch: true,
         },
         {},
       )) as { card_id: string };
@@ -5921,6 +5950,179 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         .run(leaseIso, nowIso);
       const blockedRes = await ctx.app.request('/api/skills/audit', { method: 'POST', headers });
       expect(blockedRes.status).toBe(409);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+});
+
+describe('ADR-0067 routine source prompt', () => {
+  it('stores verbatim source text without 400/4000 truncation, keeps it on message delete, and enforces the request-level cap', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Routine Source QA', platform: 'web' });
+      const headers = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      const nowIso = new Date().toISOString();
+      const longSource = '原话'.repeat(2500) + ' END_MARKER';
+      const notes = '补充说明'.repeat(1200) + ' NOTES_MARKER';
+      ctx.db
+        .prepare(
+          "INSERT INTO messages (id, thread_id, role, content_json, created_at) VALUES ('msg_src_1', 'thread_main', 'user', ?, ?)",
+        )
+        .run(JSON.stringify({ text: longSource }), nowIso);
+      type ExecTool = {
+        execute?: (args: Record<string, unknown>, opts: unknown) => Promise<unknown>;
+      };
+      const tools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: ctx.runStore,
+        threadId: 'thread_main',
+        traceId: 'tr_source_prompt',
+        sourceText: longSource,
+        sourceMessageId: 'msg_src_1',
+        flushEvents: () => undefined,
+      });
+      const toolOut = (await (tools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_once',
+          title: '长提醒',
+          delay_minutes: 5,
+          reminder_text: notes,
+        },
+        {},
+      )) as { ok: boolean; routine_id: string };
+      expect(toolOut.ok).toBe(true);
+      const toolRow = ctx.db
+        .prepare('SELECT source_text, source_message_id, config_json FROM routines WHERE id = ?')
+        .get(toolOut.routine_id) as {
+        source_text: string | null;
+        source_message_id: string | null;
+        config_json: string;
+      };
+      expect(toolRow.source_text).toBe(longSource);
+      expect(toolRow.source_message_id).toBe('msg_src_1');
+      expect(toolRow.source_text?.length).toBeGreaterThan(4000);
+      expect(JSON.parse(toolRow.config_json).intent).toBe(notes);
+
+      const apiRes = await ctx.app.request('/api/routines', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          title: '接口约定',
+          cron_expr: '0 9 * * *',
+          kind: 'agent',
+          intent: notes,
+          source_text: longSource,
+          source_message_id: 'msg_src_1',
+        }),
+      });
+      expect(apiRes.status).toBe(201);
+      const apiJson = (await apiRes.json()) as {
+        id: string;
+        source_text: string;
+        source_message_id: string;
+        intent: string;
+      };
+      expect(apiJson.source_text).toBe(longSource);
+      expect(apiJson.source_message_id).toBe('msg_src_1');
+      expect(apiJson.intent).toBe(notes);
+
+      const trigRes = await ctx.app.request(`/api/routines/${apiJson.id}/trigger`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(trigRes.status).toBe(201);
+      const trigJson = (await trigRes.json()) as { run: { id: string } };
+      const taskMetaRow = ctx.db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(trigJson.run.id) as { value_json: string };
+      const taskMeta = JSON.parse(taskMetaRow.value_json) as {
+        intent: string;
+        source_text: string;
+        model_notes: string;
+      };
+      expect(taskMeta.intent).toBe(longSource);
+      expect(taskMeta.source_text).toBe(longSource);
+      expect(taskMeta.model_notes).toBe(notes);
+      const triggeredCheckpoint = ctx.db
+        .prepare(
+          'SELECT state_json FROM run_checkpoints WHERE run_id = ? ORDER BY step_index ASC LIMIT 1',
+        )
+        .get(trigJson.run.id) as { state_json: string };
+      expect(JSON.parse(triggeredCheckpoint.state_json).intent).toBe(longSource);
+
+      const patchIntentRes = await ctx.app.request(`/api/routines/${apiJson.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ intent: '更新后的模型补充说明' }),
+      });
+      expect(patchIntentRes.status).toBe(200);
+      const patchedDetailRes = await ctx.app.request(`/api/routines/${apiJson.id}/detail`, {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      const patchedDetail = (await patchedDetailRes.json()) as {
+        routine: { source_text: string };
+        config: { intent: string };
+      };
+      expect(patchedDetail.config.intent).toBe('更新后的模型补充说明');
+      expect(patchedDetail.routine.source_text).toBe(longSource);
+      const patchSourceRes = await ctx.app.request(`/api/routines/${apiJson.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ source_text: '不允许改写原话' }),
+      });
+      expect(patchSourceRes.status).toBe(400);
+
+      const spawn = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'routine_source_long_intent',
+        trace_id: 'tr_long_intent',
+        thread_id: 'thread_main',
+        session_key: 'ailora:test:long-intent',
+        title: '长原话任务',
+        intent: longSource,
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: {
+          max_rounds: 4,
+          max_cost_usd: 0.5,
+          timeout_ms: 60_000,
+          durability: 'async',
+        },
+        input_refs: [],
+      });
+      const checkpoint = ctx.db
+        .prepare(
+          'SELECT state_json FROM run_checkpoints WHERE run_id = ? ORDER BY step_index ASC LIMIT 1',
+        )
+        .get(spawn.run.id) as { state_json: string };
+      expect(JSON.parse(checkpoint.state_json).intent).toBe(longSource);
+
+      ctx.db.prepare("DELETE FROM messages WHERE id = 'msg_src_1'").run();
+      for (const routineId of [toolOut.routine_id, apiJson.id]) {
+        const afterDelete = ctx.db
+          .prepare('SELECT source_text, source_message_id FROM routines WHERE id = ?')
+          .get(routineId) as { source_text: string | null; source_message_id: string | null };
+        expect(afterDelete.source_text).toBe(longSource);
+        expect(afterDelete.source_message_id).toBeNull();
+      }
+
+      const tooLong = await ctx.app.request('/api/routines', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          title: '超限约定',
+          cron_expr: '0 9 * * *',
+          kind: 'agent',
+          intent: 'notes',
+          source_text: 'x'.repeat(32_001),
+        }),
+      });
+      expect(tooLong.status).toBe(400);
     } finally {
       ctx.cleanup();
     }

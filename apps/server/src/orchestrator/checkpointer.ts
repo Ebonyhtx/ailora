@@ -144,7 +144,9 @@ export class RunStore {
       projectModelText(value, { stripXmlTags: true }).replace(/\r\n/g, '\n').trim();
     const safeTitle =
       cleanRunText(cmd.title).replace(/\s+/g, ' ').slice(0, 120).trim() || '未命名任务';
-    const safeIntent = cleanRunText(cmd.intent).slice(0, 4000).trim() || safeTitle;
+    // ADR-0067: never silently truncate the task/reminder intent at persistence.
+    // Request-level length limits are enforced at the API/tool boundary instead.
+    const safeIntent = cleanRunText(cmd.intent).trim() || safeTitle;
     const safeWorkerLabel = cmd.worker_label
       ? cleanRunText(cmd.worker_label).slice(0, 120).trim() || null
       : null;

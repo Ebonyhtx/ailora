@@ -932,6 +932,8 @@ export class MainTurnRouter {
         runStore: this.runStore,
         threadId: input.threadId,
         traceId,
+        sourceText: cleanText || displayFallbackText,
+        sourceMessageId: userMsg.id,
         dataDir: this.runtimeDataDir,
         flushEvents: () => this.wsHub?.flushPendingEvents(),
         capabilityBridge: this.capabilityBridge,

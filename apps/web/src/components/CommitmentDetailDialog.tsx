@@ -67,16 +67,28 @@ export function CommitmentDetailDialog({
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [sourceExpanded, setSourceExpanded] = useState(false);
+  const [sourceCopied, setSourceCopied] = useState(false);
 
   useEffect(() => {
     setConfirmDelete(false);
     setShowAllHistory(false);
+    setSourceExpanded(false);
+    setSourceCopied(false);
   }, [detail?.routine.id]);
 
   const routine = detail?.routine ?? null;
   const config = detail?.config ?? null;
   const history = detail?.history ?? [];
   const isEn = locale === 'en-US';
+  const sourceText =
+    routine?.source_text && routine.source_text.trim()
+      ? routine.source_text
+      : (config?.intent ?? '');
+  const modelNotes =
+    routine?.source_text && config?.intent && config.intent.trim() !== sourceText.trim()
+      ? config.intent
+      : '';
 
   const visibleHistory = showAllHistory ? history : history.slice(0, 5);
   const isEnabled = routine ? routine.enabled === 1 : false;
@@ -179,16 +191,65 @@ export function CommitmentDetailDialog({
 
           {/* Body */}
           <div className="flex-1 min-h-0 overflow-y-auto px-6 py-2 ailora-panel-scroll space-y-4">
-            {config?.intent && config.intent !== routine.title ? (
-              <p
-                className="text-xs leading-relaxed m-0 px-3.5 py-2.5 rounded-2xl"
+            {sourceText && sourceText !== routine.title ? (
+              <div
+                className="text-xs leading-relaxed px-3.5 py-2.5 rounded-2xl space-y-1.5"
+                data-testid="commitment-source-text"
                 style={{
                   background: 'var(--ailora-surface-paper)',
                   color: 'var(--ailora-text-secondary)',
                 }}
               >
-                {config.intent}
-              </p>
+                <div className="font-medium" style={{ color: 'var(--ailora-text-muted)' }}>
+                  {copy.commitmentSourceText}
+                </div>
+                <p
+                  className="m-0 whitespace-pre-wrap break-words"
+                  style={sourceExpanded ? undefined : { maxHeight: '4.5em', overflow: 'hidden' }}
+                >
+                  {sourceText}
+                </p>
+                {sourceText.length > 120 ? (
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setSourceExpanded((v) => !v)}
+                      className="text-[11px] border-0 bg-transparent p-0 cursor-pointer underline underline-offset-2"
+                      style={{ color: 'var(--ailora-text-secondary)' }}
+                    >
+                      {sourceExpanded ? copy.commitmentShowLess : copy.commitmentShowFull}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(sourceText).then(() => {
+                          setSourceCopied(true);
+                          window.setTimeout(() => setSourceCopied(false), 1300);
+                        });
+                      }}
+                      className="text-[11px] border-0 bg-transparent p-0 cursor-pointer underline underline-offset-2"
+                      style={{ color: 'var(--ailora-text-secondary)' }}
+                    >
+                      {sourceCopied ? copy.commitmentCopied : copy.commitmentCopyText}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            {modelNotes ? (
+              <div
+                className="text-xs leading-relaxed px-3.5 py-2.5 rounded-2xl space-y-1"
+                data-testid="commitment-model-notes"
+                style={{
+                  background: 'var(--ailora-surface-paper)',
+                  color: 'var(--ailora-text-secondary)',
+                }}
+              >
+                <div className="font-medium" style={{ color: 'var(--ailora-text-muted)' }}>
+                  {copy.commitmentModelNotes}
+                </div>
+                <p className="m-0 whitespace-pre-wrap break-words">{modelNotes}</p>
+              </div>
             ) : null}
 
             {!isOneShot ? (
@@ -377,9 +438,14 @@ export function CommitmentDetailDialog({
                 onClose();
                 // Seed the composer with the current shape of the commitment so the user
                 // edits what is actually scheduled instead of retyping it from scratch.
+                const original =
+                  routine.source_text?.trim() ||
+                  (config?.intent && config.intent.trim() !== routine.title
+                    ? config.intent.trim()
+                    : '');
                 const seed = isEn
-                  ? `Adjust my commitment "${routine.title}" (${cadenceLabel}, next: ${nextRunLabel}): `
-                  : `帮我调整约定「${routine.title}」（${cadenceLabel}，下次：${nextRunLabel}）：`;
+                  ? `Adjust my commitment "${routine.title}" (${cadenceLabel}, next: ${nextRunLabel})${original ? ` — original request: ${original}` : ''}: `
+                  : `帮我调整约定「${routine.title}」（${cadenceLabel}，下次：${nextRunLabel}）${original ? `，原话：${original}` : ''}：`;
                 onEditInChat(seed);
               }}
               className="w-full min-h-[44px] rounded-full text-sm font-medium inline-flex items-center justify-center gap-2 border-0 cursor-pointer"

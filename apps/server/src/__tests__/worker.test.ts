@@ -2092,6 +2092,55 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(messages).toHaveLength(2);
     });
 
+    it('passes verbatim routine source_text and model_notes separately in the worker brief', async () => {
+      const capture: unknown[] = [];
+      const h = setupWorkerHarness([toolResponse('finish', { summary: '已记录。' })], capture);
+      try {
+        const longSource = '原话'.repeat(2200) + ' SRC_END_MARKER';
+        const notes = '模型补充说明 NOTES_END_MARKER';
+        const adapter = new BuiltinGeneralWorkerAdapter();
+        const res = await adapter.execute(
+          {
+            runId: h.runId,
+            threadId: 'thread_main',
+            traceId: 'tr_routine_source',
+            title: '每日原话约定',
+            intent: longSource,
+            mode: 'react',
+            adapter: 'builtin',
+            acceptanceCriteria: [],
+            workspaceSubdir: `tasks/${h.runId}`,
+            maxRounds: 2,
+            maxCostUsd: 1.0,
+            timeoutMs: 60_000,
+            inputRefs: [],
+            metadata: { source_text: longSource, model_notes: notes },
+          },
+          {
+            db: h.db,
+            dataDir: h.dir,
+            gateway: h.gateway,
+            approvalGate: h.approvalGate,
+            abortSignal: new AbortController().signal,
+            drainSteers: () => [],
+            browserSessionManager: createFakeBrowserSessionPort(),
+            deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
+          },
+        );
+        expect(res.status).toBe('completed');
+        const firstCall = JSON.stringify(capture[0]);
+        expect(firstCall).toContain(
+          `User Request (verbatim original message; source of truth): ${longSource}`,
+        );
+        expect(firstCall).toContain(
+          `Model Notes (supplemental instructions; never overrides User Request): ${notes}`,
+        );
+        expect(firstCall).not.toContain('Goal / Intent:');
+      } finally {
+        h.cleanup();
+      }
+    });
+
     it('sanitizes leaked DSML fragments from worker finish summaries', () => {
       const cleaned = sanitizeWorkerSummary(
         '「三篇短文」已经做好，打开就能读。</summary>\n<｜｜DSML｜｜ parameter name="deliverable_paths" string="false">["apps/app/index.html"]',

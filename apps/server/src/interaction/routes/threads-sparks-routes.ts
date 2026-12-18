@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { AiloraError, CursorPageQuerySchema, DeliveryIntentSchema } from '@ailora/protocol';
+import {
+  AiloraError,
+  CursorPageQuerySchema,
+  DeliveryIntentSchema,
+  MAX_USER_REQUEST_CHARS,
+} from '@ailora/protocol';
 import { appendEventLog, withImmediateTx } from '../../db/index.js';
 import { reassignThreadOwnedGoalsAndRoutines } from '../../orchestrator/index.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
@@ -20,7 +25,7 @@ const ComposerContextRefSchema = z
     kind: z.enum(['library', 'board', 'goal', 'commitment', 'file', 'snippet', 'link']),
     title: z.string().min(1).max(200),
     subtitle: z.string().max(240).optional(),
-    content: z.string().max(32_000).optional(),
+    content: z.string().max(MAX_USER_REQUEST_CHARS).optional(),
     url: z.string().max(2048).optional(),
     library_item_id: z.string().max(128).optional(),
     board_id: z.string().max(128).optional(),
@@ -30,7 +35,7 @@ const ComposerContextRefSchema = z
 
 const PostMessageSchema = z
   .object({
-    text: z.string().max(32_000).default(''),
+    text: z.string().max(MAX_USER_REQUEST_CHARS).default(''),
     attachments: z
       .array(z.object({ library_item_id: z.string().min(1).max(128) }).strict())
       .max(8)

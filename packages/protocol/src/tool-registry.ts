@@ -9,6 +9,7 @@ import {
 import { CheckpointKindSchema } from './checkpoints.js';
 import { SteerBriefFieldsSchema } from './verification.js';
 import { AiloraError } from './errors.js';
+import { MAX_USER_REQUEST_CHARS } from './runs.js';
 import { ContentBlockSchema, InteractionQuestionSchema } from './content.js';
 
 /**
@@ -356,13 +357,13 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   manage_commitment: conversationTool({
     name: 'manage_commitment',
     description:
-      'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible under Footprints -> Commitments (约定). Creating a `kind="agent"` task with `permission_mode="auto"` returns `pending_authorization: true` plus a confirmation slip for the user to choose automatic runs or ask-first; never claim it is scheduled or that its Watch goal exists until that slip is confirmed. `permission_mode="ask"` creates immediately as an ask-each-time task. Plain reminders and one-shot commitments never auto-create Watch (关注) goals; pass goal_id only to attach an existing goal. Recurring `kind="agent"` commitments/tracking tasks create or reuse one Watch goal by default (track_in_watch defaults to true; pass false to opt out), with optional goal_title/goal_subtitle, reusing an existing same-title active goal instead of duplicating it. Pending slips must not create the routine or goal until out-of-band confirmation. NEVER create HTML files for reminders.',
+      'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible under Footprints -> Commitments (约定). The runtime stores the user\'s verbatim original request as source_text automatically; put only concise supplemental instructions in reminder_text. Creating a `kind="agent"` task with `permission_mode="auto"` returns `pending_authorization: true` plus a confirmation slip for the user to choose automatic runs or ask-first; never claim it is scheduled or that its Watch goal exists until that slip is confirmed. `permission_mode="ask"` creates immediately as an ask-each-time task. Plain reminders and one-shot commitments never auto-create Watch (关注) goals; pass goal_id only to attach an existing goal. Recurring `kind="agent"` commitments do NOT auto-create a Watch goal unless the user explicitly asks to track/link one (`track_in_watch` defaults to false; pass true only when explicitly requested), with optional goal_title/goal_subtitle, reusing an existing same-title active goal instead of duplicating it. Pending slips must not create the routine or goal until out-of-band confirmation. NEVER create HTML files for reminders.',
     inputSchema: z.object({
       action: z.enum(['create_once', 'create_recurring', 'pause', 'resume']).default('create_once'),
       kind: z.enum(['reminder', 'agent']).default('reminder'),
       permission_mode: z.enum(['auto', 'ask']).default('auto'),
       title: z.string().min(1).max(100).optional(),
-      reminder_text: z.string().max(400).optional(),
+      reminder_text: z.string().max(MAX_USER_REQUEST_CHARS).optional(),
       delay_minutes: z.number().min(0.25).max(10_080).optional(),
       run_at_iso: z.string().datetime({ offset: true }).optional(),
       cron_expr: z.string().min(3).max(64).optional(),

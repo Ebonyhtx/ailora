@@ -299,6 +299,12 @@ export class RoutineScheduler {
       ? getOwnedGoal(this.db, resolvedGoalId, runThreadId)
       : undefined;
     const goalId = existingGoal?.id ?? null;
+    const sourceText =
+      typeof routine.source_text === 'string' && routine.source_text.trim().length > 0
+        ? routine.source_text
+        : null;
+    const modelNotes = cfg.intent ?? 'Scheduled routine execution';
+    const runIntent = sourceText ?? modelNotes ?? routine.title;
     const spawned = this.store.spawnRun(
       {
         schema_version: '1.0',
@@ -307,7 +313,7 @@ export class RoutineScheduler {
         thread_id: runThreadId,
         session_key: `ailora:scheduler:${routine.id}`,
         title: routine.title,
-        intent: cfg.intent ?? 'Scheduled routine execution',
+        intent: runIntent,
         acceptance_criteria: [],
         mode: flowId ? 'sop' : 'react',
         ...(flowId ? { sop_id: flowId } : {}),
@@ -347,7 +353,10 @@ export class RoutineScheduler {
             .prepare('UPDATE runs SET worker_adapter = ? WHERE id = ?')
             .run(cfg.worker_adapter ?? 'builtin', spawned.run.id);
           const taskMeta = {
-            intent: cfg.intent ?? routine.title,
+            intent: runIntent,
+            source_text: sourceText ?? modelNotes,
+            model_notes: modelNotes,
+            ...(routine.source_message_id ? { source_message_id: routine.source_message_id } : {}),
             routine_id: routine.id,
             permission_mode: cfg.permission_mode ?? 'auto',
             worker_adapter: cfg.worker_adapter ?? 'builtin',

@@ -48,6 +48,8 @@ export interface RoutineRow {
   readonly goal_id: string | null;
   readonly paused_by: string | null;
   readonly resume_enabled: number | null;
+  readonly source_text: string | null;
+  readonly source_message_id: string | null;
   readonly created_at: string;
 }
 
@@ -216,6 +218,8 @@ export interface RegisterRoutineInput {
   readonly nextRunAtIso?: string | undefined;
   readonly nowMs?: number | undefined;
   readonly goalId?: string | null | undefined;
+  readonly sourceText?: string | null | undefined;
+  readonly sourceMessageId?: string | null | undefined;
 }
 
 export function getOwnedGoal(
@@ -341,12 +345,27 @@ export function insertRoutineRecord(db: DatabaseSync, input: RegisterRoutineInpu
       ...config,
       one_shot: isOneShot,
     };
+    let resolvedSourceMessageId = input.sourceMessageId ?? null;
+    if (resolvedSourceMessageId) {
+      const messageRow = db
+        .prepare('SELECT thread_id FROM messages WHERE id = ?')
+        .get(resolvedSourceMessageId) as { thread_id: string } | undefined;
+      if (!messageRow || messageRow.thread_id !== resolvedThreadId) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'Source message was not found in this conversation.',
+        );
+      }
+    } else {
+      resolvedSourceMessageId = null;
+    }
+    const resolvedSourceText = typeof input.sourceText === 'string' ? input.sourceText : null;
 
     db.prepare(
       `INSERT INTO routines (
          id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
-         next_run_at, thread_id, goal_id, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+         next_run_at, thread_id, goal_id, source_text, source_message_id, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       input.title,
@@ -357,6 +376,8 @@ export function insertRoutineRecord(db: DatabaseSync, input: RegisterRoutineInpu
       resolvedNextRunAt,
       resolvedThreadId,
       resolvedGoalId,
+      resolvedSourceText,
+      resolvedSourceMessageId,
       nowIso,
     );
     appendEventLog(db, {
@@ -448,6 +469,8 @@ export function createRoutineWithWatchGoal(
       ...(input.nextRunAtIso ? { nextRunAtIso: input.nextRunAtIso } : {}),
       nowMs,
       goalId: resolvedGoalId,
+      ...(input.sourceText !== undefined ? { sourceText: input.sourceText } : {}),
+      ...(input.sourceMessageId !== undefined ? { sourceMessageId: input.sourceMessageId } : {}),
     });
 
     if (resolvedGoalId) {

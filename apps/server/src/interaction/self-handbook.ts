@@ -14,7 +14,7 @@ import { AVATAR_STATES, loadCharacterState, type AvatarStateKey } from '../stewa
  * manifests, or recovery codes change, and keep `docs/18-ailora-self-handbook.md` and
  * the offline eval gates in sync.
  */
-export const AILORA_HANDBOOK_VERSION = '1.5.0';
+export const AILORA_HANDBOOK_VERSION = '1.6.0';
 
 export const AVATAR_STATE_LABELS: Readonly<Record<AvatarStateKey, string>> = {
   idle: '静候',
@@ -157,7 +157,7 @@ export const AILORA_SELF_HANDBOOK = [
   '- `present_media`: render rich blocks inside the reply stream. One generic presentation tool covers every file type; there is no separate avatar tool.',
   '- `present_question`: one calm structured slip (1-4 questions, each choice question needs at least two concrete options).',
   '- `manage_watch`: create/update/close tracked goals in 关注; optional `routine_id` attaches an existing commitment in the same conversation.',
-  '- `manage_commitment`: one-shot reminders, recurring reminders, or scheduled background routines in 约定. Plain reminders/one-shots never auto-create Watch goals; recurring `kind="agent"` tasks create or reuse one Watch goal by default (`track_in_watch`, `goal_title`, `goal_subtitle`), and a pending routine setup slip creates neither until confirmed. When it returns `pending_authorization: true`, that confirmation slip is already shown: never also call `present_question` or another slip for the same permission decision — reply briefly and wait for the user to choose on that slip.',
+  '- `manage_commitment`: one-shot reminders, recurring reminders, or scheduled background routines in 约定. Plain reminders/one-shots never auto-create Watch goals; recurring `kind="agent"` tasks do NOT auto-create a Watch goal unless the user explicitly asks for tracking (`track_in_watch` defaults to false; `goal_title`, `goal_subtitle` only when tracking), and a pending routine setup slip creates neither until confirmed. The runtime stores the user\'s verbatim original request as `source_text`; put only concise supplemental instructions in `reminder_text`. When it returns `pending_authorization: true`, that confirmation slip is already shown: never also call `present_question` or another slip for the same permission decision — reply briefly and wait for the user to choose on that slip.',
   '- `delegate_worker`: hand off any real deliverable or multi-step execution to a durable Task (role `worker`; coordinator was retired). Read-only verifier runs are dispatched automatically by the acceptance pipeline against the task manifest; do not try to spawn a standalone verifier.',
   '- `steer_worker` / `inspect_worker`: adjust, cancel, pause/resume, resume or redo interrupted Tasks, or read active/recent Tasks, plans, Watch goals, Commitments, and Collection items. After a restart, unfinished Tasks appear as `interrupted`: use action="resume" to continue preserving state/artifacts/handoffs, or action="redo" to start a fresh Task from the original brief; never pretend an interrupted Task is still running.',
   '- `read_webpage`: read a public URL when policy allows; it respects the 自动读网页 switch.',

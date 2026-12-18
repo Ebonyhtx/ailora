@@ -1390,6 +1390,8 @@ export interface RoutineRecord {
   readonly kind?: RoutineKind | undefined;
   readonly permission_mode?: 'auto' | 'ask' | undefined;
   readonly intent?: string | undefined;
+  readonly source_text?: string | null | undefined;
+  readonly source_message_id?: string | null | undefined;
   readonly goal_id?: string | null | undefined;
   readonly paused_by?: string | null | undefined;
   readonly resume_enabled?: number | null | undefined;

@@ -94,6 +94,9 @@ export function isValidRunTransition(from: RunStatus, to: RunStatus): boolean {
  */
 export const MAX_INCIDENT_REOPENS = 3;
 
+/** Single request-level safety limit (characters) for user-authored request/source text. */
+export const MAX_USER_REQUEST_CHARS = 32_000;
+
 export function shouldEscalateIncident(reopenCount: number): boolean {
   return reopenCount >= MAX_INCIDENT_REOPENS;
 }
@@ -114,7 +117,7 @@ export const SpawnRunCommandSchema = z
     thread_id: z.string().min(1).max(128),
     session_key: z.string().min(3).max(200),
     title: z.string().min(1).max(120),
-    intent: z.string().min(1).max(4000),
+    intent: z.string().min(1).max(MAX_USER_REQUEST_CHARS),
     acceptance_criteria: z.array(z.string().min(1).max(500)).max(24),
     mode: z.enum(['sop', 'react']),
     sop_id: z.string().min(1).optional(),

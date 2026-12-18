@@ -1056,12 +1056,24 @@ export async function planAndRestoreBackup(
               ? null
               : 'sop.digest.daily'
             : rawSopId;
+      const restoredSourceText = typeof r['source_text'] === 'string' ? r['source_text'] : null;
+      let restoredSourceMessageId =
+        typeof r['source_message_id'] === 'string' ? r['source_message_id'] : null;
+      if (restoredSourceMessageId) {
+        const sourceMessage = db
+          .prepare('SELECT thread_id FROM messages WHERE id = ?')
+          .get(restoredSourceMessageId) as { thread_id: string } | undefined;
+        if (!sourceMessage || sourceMessage.thread_id !== resolvedThreadId) {
+          restoredSourceMessageId = null;
+        }
+      }
       db.prepare(
         `INSERT INTO routines (
            id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
-           next_run_at, thread_id, goal_id, paused_by, resume_enabled, created_at
+           next_run_at, thread_id, goal_id, paused_by, resume_enabled,
+           source_text, source_message_id, created_at
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
       ).run(
         routineId,
@@ -1076,6 +1088,8 @@ export async function planAndRestoreBackup(
         goalId,
         pausedBy,
         resumeEnabled,
+        restoredSourceText,
+        restoredSourceMessageId,
         String(r['created_at'] ?? nowIso),
       );
     }

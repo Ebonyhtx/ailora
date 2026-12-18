@@ -1413,11 +1413,38 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             '</human_checkpoint_decision>',
           ]
         : [];
+    const routineSourceText =
+      typeof spec.metadata?.['source_text'] === 'string' && spec.metadata['source_text'].trim()
+        ? spec.metadata['source_text'].trim()
+        : '';
+    const routineModelNotes =
+      typeof spec.metadata?.['model_notes'] === 'string' ? spec.metadata['model_notes'].trim() : '';
     const introLines = [
       `Task Title: ${wrapVerifierUntrusted(spec.title, 'task-title')}`,
-      `Goal / Intent: ${
-        toolDispatchedVerifier ? wrapVerifierUntrusted(spec.intent, 'goal-intent') : spec.intent
-      }`,
+      ...(routineSourceText
+        ? [
+            `User Request (verbatim original message; source of truth): ${
+              toolDispatchedVerifier
+                ? wrapVerifierUntrusted(routineSourceText, 'user-request')
+                : routineSourceText
+            }`,
+            ...(routineModelNotes && routineModelNotes !== routineSourceText
+              ? [
+                  `Model Notes (supplemental instructions; never overrides User Request): ${
+                    toolDispatchedVerifier
+                      ? wrapVerifierUntrusted(routineModelNotes, 'model-notes')
+                      : routineModelNotes
+                  }`,
+                ]
+              : []),
+          ]
+        : [
+            `Goal / Intent: ${
+              toolDispatchedVerifier
+                ? wrapVerifierUntrusted(spec.intent, 'goal-intent')
+                : spec.intent
+            }`,
+          ]),
       ...appSection,
       ...(preloadedExistingHtml
         ? [

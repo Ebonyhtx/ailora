@@ -3303,6 +3303,93 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(detailDialog).queryByPlaceholderText('添一个每日约定…')).toBeNull();
   });
 
+  it('shows collapsed verbatim commitment source with expand/copy and separates model notes', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const longSource = '请每天早上帮我整理读书笔记'.repeat(20) + ' 原文末尾';
+    const detail = {
+      routine: {
+        id: 'rtn_source_detail',
+        title: '晨读提醒',
+        cron_expr: '0 9 * * *',
+        sop_id: null,
+        enabled: 1,
+        next_run_at: '2099-01-01T09:00:00.000Z',
+        kind: 'reminder' as const,
+        permission_mode: 'auto' as const,
+        source_text: longSource,
+        source_message_id: 'msg_src_ui',
+      },
+      config: {
+        intent: '模型补充：只整理与工作相关的部分',
+        kind: 'reminder' as const,
+        permission_mode: 'auto' as const,
+        one_shot: false,
+      },
+      history: [],
+    };
+    const view = render(
+      <CommitmentDetailDialog
+        open
+        detail={detail}
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        onClose={() => undefined}
+        onToggleEnabled={async () => undefined}
+        onChangePermission={async () => undefined}
+        onEditInChat={() => undefined}
+        onTriggerNow={async () => undefined}
+        onDelete={async () => undefined}
+        onInspectRun={() => undefined}
+      />,
+    );
+    const dialog = view.container.querySelector('dialog') as HTMLElement;
+    const sourceBox = within(dialog).getByTestId('commitment-source-text');
+    expect(within(sourceBox).getByText(longSource)).toBeTruthy();
+    const notesBox = within(dialog).getByTestId('commitment-model-notes');
+    expect(within(notesBox).getByText('模型补充：只整理与工作相关的部分')).toBeTruthy();
+    fireEvent.click(within(sourceBox).getByRole('button', { name: '展开全文' }));
+    expect(within(sourceBox).getByRole('button', { name: '收起原文' })).toBeTruthy();
+    fireEvent.click(within(sourceBox).getByRole('button', { name: '复制原文' }));
+    expect(writeText).toHaveBeenCalledWith(longSource);
+    await waitFor(() => {
+      expect(within(sourceBox).getByRole('button', { name: '已复制' })).toBeTruthy();
+    });
+    view.unmount();
+
+    const legacyDetail = {
+      ...detail,
+      routine: { ...detail.routine, id: 'rtn_legacy_detail', source_text: undefined },
+    };
+    const legacyView = render(
+      <CommitmentDetailDialog
+        open
+        detail={legacyDetail}
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        onClose={() => undefined}
+        onToggleEnabled={async () => undefined}
+        onChangePermission={async () => undefined}
+        onEditInChat={() => undefined}
+        onTriggerNow={async () => undefined}
+        onDelete={async () => undefined}
+        onInspectRun={() => undefined}
+      />,
+    );
+    const legacyDialog = legacyView.container.querySelector('dialog') as HTMLElement;
+    expect(
+      within(within(legacyDialog).getByTestId('commitment-source-text')).getByText(
+        '模型补充：只整理与工作相关的部分',
+      ),
+    ).toBeTruthy();
+    expect(within(legacyDialog).queryByTestId('commitment-model-notes')).toBeNull();
+  });
+
   it('disables enable and run controls for a routine closed with its Watch item', () => {
     const detail = {
       routine: {

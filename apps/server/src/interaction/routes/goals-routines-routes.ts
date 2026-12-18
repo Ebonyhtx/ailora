@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { AiloraError } from '@ailora/protocol';
+import { AiloraError, MAX_USER_REQUEST_CHARS } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../../db/index.js';
 import {
   BUILT_IN_SOPS,
@@ -46,6 +46,8 @@ interface RoutineRouteRow {
   readonly goal_id: string | null;
   readonly paused_by: string | null;
   readonly resume_enabled: number | null;
+  readonly source_text: string | null;
+  readonly source_message_id: string | null;
   readonly created_at: string;
 }
 
@@ -120,6 +122,8 @@ function decorateRoutineRow(raw: RoutineRouteRow): Record<string, unknown> {
     kind: cfg.kind,
     permission_mode: cfg.permission_mode,
     intent: cfg.intent,
+    source_text: raw.source_text ?? null,
+    source_message_id: raw.source_message_id ?? null,
     goal_id: raw.goal_id ?? null,
     paused_by: raw.paused_by ?? null,
     resume_enabled: raw.resume_enabled ?? null,
@@ -704,7 +708,9 @@ const RoutineSetupParamsSchema = z
     title: z.string().min(1).max(120),
     cron_expr: z.string().min(1).max(64),
     sop_id: z.string().min(1).max(120).nullable(),
-    intent: z.string().min(1).max(4000),
+    intent: z.string().min(1).max(MAX_USER_REQUEST_CHARS),
+    source_text: z.string().max(MAX_USER_REQUEST_CHARS).nullable().optional(),
+    source_message_id: z.string().min(1).max(128).nullable().optional(),
     goal_id: z.string().min(1).max(128).nullable(),
     time_zone: z.string().min(1).max(80),
     one_shot: z.boolean(),
@@ -730,7 +736,7 @@ const GoalPatchSchema = z
   .object({
     title: z.string().min(1).max(160).optional(),
     subtitle: z.string().max(400).nullable().optional(),
-    notes_md: z.string().max(32_000).nullable().optional(),
+    notes_md: z.string().max(MAX_USER_REQUEST_CHARS).nullable().optional(),
     kind: z.enum(['tracker', 'goal']).optional(),
     status: z.enum(['active', 'done', 'archived']).optional(),
   })
@@ -1047,6 +1053,8 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
           nowMs,
           goalId: params.goal_id ?? null,
           trackInWatch: params.track_in_watch === true,
+          sourceText: params.source_text ?? params.intent,
+          sourceMessageId: params.source_message_id ?? null,
           goalTitle: params.goal_title ?? params.title,
           goalSubtitle: params.goal_subtitle ?? null,
           config: {
@@ -1192,7 +1200,9 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
             .regex(/^sop\.[a-z0-9_]+(\.[a-z0-9_]+)+$/)
             .optional(),
           kind: z.enum(['sop', 'reminder', 'agent']).optional(),
-          intent: z.string().min(1).max(4000).optional(),
+          intent: z.string().min(1).max(MAX_USER_REQUEST_CHARS).optional(),
+          source_text: z.string().max(MAX_USER_REQUEST_CHARS).optional(),
+          source_message_id: z.string().min(1).max(128).optional(),
           permission_mode: z.enum(['auto', 'ask']).optional(),
           misfire_policy: z.enum(['skip', 'run_once']).optional(),
           delay_minutes: z.number().min(0.25).max(10080).optional(),
@@ -1235,6 +1245,8 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
       ...(nextRunAtIso ? { nextRunAtIso } : {}),
       goalId: body.goal_id ?? null,
       trackInWatch: false,
+      ...(body.source_text !== undefined ? { sourceText: body.source_text } : {}),
+      ...(body.source_message_id !== undefined ? { sourceMessageId: body.source_message_id } : {}),
       config: {
         kind: resolvedKind,
         permission_mode: body.permission_mode ?? 'auto',
@@ -1259,6 +1271,7 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
           enabled: z.boolean().optional(),
           permission_mode: z.enum(['auto', 'ask']).optional(),
           title: z.string().min(1).max(100).optional(),
+          intent: z.string().min(1).max(MAX_USER_REQUEST_CHARS).optional(),
           goal_id: z.string().min(1).max(128).nullable().optional(),
         })
         .strict()
@@ -1267,6 +1280,7 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
             val.enabled !== undefined ||
             val.permission_mode !== undefined ||
             val.title !== undefined ||
+            val.intent !== undefined ||
             val.goal_id !== undefined,
           { message: 'At least one updatable field is required' },
         ),
@@ -1311,6 +1325,7 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
       const nextCfg = {
         ...parsedConfig,
         ...(body.permission_mode !== undefined ? { permission_mode: body.permission_mode } : {}),
+        ...(body.intent !== undefined ? { intent: body.intent } : {}),
       };
       const nextResumeEnabled =
         body.enabled === false && existing.paused_by === 'goal_lifecycle'
@@ -1350,6 +1365,7 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
           routine_id: id,
           ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
           ...(body.permission_mode !== undefined ? { permission_mode: body.permission_mode } : {}),
+          ...(body.intent !== undefined ? { intent_updated: true } : {}),
           ...(body.goal_id !== undefined ? { goal_id: body.goal_id } : {}),
           ...(body.enabled === false && existing.paused_by === 'goal_lifecycle'
             ? { resume_enabled: 0 }

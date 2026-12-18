@@ -2284,6 +2284,12 @@ async function main() {
           `One-shot reminder was not registered: ${JSON.stringify(routinesAfterOne.map((r) => [r.title, r.cron_expr]))}`,
         );
       }
+      if (!String(oneShot.source_text ?? '').includes('起身活动一下')) {
+        throw new Error(
+          'One-shot reminder did not preserve verbatim source_text: ' +
+            JSON.stringify(oneShot.source_text),
+        );
+      }
       contextState.oneShotRoutine = oneShot;
 
       // Trigger the one-shot immediately to verify the reminder delivery pipeline end-to-end.
@@ -2466,6 +2472,18 @@ async function main() {
       }
       if (agentRoutine.permission_mode !== 'ask') {
         throw new Error(`Expected permission_mode=ask, got ${agentRoutine.permission_mode}`);
+      }
+      if (agentRoutine.goal_id) {
+        throw new Error(
+          'Recurring agent routine auto-created a Watch goal without explicit request: ' +
+            JSON.stringify(agentRoutine.goal_id),
+        );
+      }
+      if (!String(agentRoutine.source_text ?? '').includes('整理收藏')) {
+        throw new Error(
+          'Agent routine did not preserve verbatim source_text: ' +
+            JSON.stringify(agentRoutine.source_text),
+        );
       }
       contextState.agentRoutine = agentRoutine;
       const cardAfter = dbQuery(dbPath, 'SELECT status FROM interaction_cards WHERE id = ?', [
@@ -2927,7 +2945,10 @@ async function main() {
       const routineIdsBefore = new Set(routinesBefore.map((r) => r.id));
       const goalIdsBefore = new Set(goalsBefore.map((g) => g.id));
 
-      await sendChat(page, '每天早上 8:00 发一份收集全网今日 AI 头条的简报给我。');
+      await sendChat(
+        page,
+        '每天早上 8:00 发一份收集全网今日 AI 头条的简报给我，同时帮我在关注里建一个追踪目标，持续跟进每天的 AI 头条。',
+      );
       await waitForSettled(page, budget, {
         minAilora: beforeStats.ailoraCount + 1,
         timeoutMs: opts.timeoutMs,
@@ -2960,6 +2981,12 @@ async function main() {
       if (setupParams.track_in_watch !== true) {
         throw new Error(
           `Daily AI briefing routine did not request Watch goal tracking: ${JSON.stringify(setupParams)}`,
+        );
+      }
+      if (!String(setupParams.source_text ?? '').includes('每天')) {
+        throw new Error(
+          'Routine setup card did not retain verbatim source_text: ' +
+            JSON.stringify(setupParams.source_text),
         );
       }
       if (String(setupParams.cron_expr) !== '0 8 * * *') {

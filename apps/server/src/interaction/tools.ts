@@ -9,6 +9,7 @@ import {
   DelegateWorkerInputSchema,
   InteractionQuestionSchema,
   SteerBriefFieldsSchema,
+  MAX_USER_REQUEST_CHARS,
   WORKER_ADAPTER_LABELS,
   buildVerificationBrief,
   wrapUntrustedExternalContent,
@@ -80,6 +81,10 @@ export interface InteractionToolsContext {
   readonly runStore: RunStore;
   readonly threadId: string;
   readonly traceId: string;
+  /** Verbatim user message text for the current direct turn (ADR-0067 routine source prompt). */
+  readonly sourceText?: string | undefined;
+  /** Current turn's persisted user message id, used for routine source provenance. */
+  readonly sourceMessageId?: string | undefined;
   readonly dataDir?: string | undefined;
   readonly flushEvents: () => void;
   readonly capabilityBridge?: CapabilityBridge | undefined;
@@ -1962,7 +1967,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     manage_commitment: tool({
       description:
-        'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible under Footprints -> Commitments (约定). Creating a `kind="agent"` task with `permission_mode="auto"` (or omitted) returns `pending_authorization: true` plus a confirmation slip for the user to choose automatic runs or ask-first; never claim it is scheduled or that its Watch goal exists until that slip is confirmed. When the user asks to confirm permission at creation time (for example "创建时先让我确认权限" or "创建前先问我"), use `permission_mode="auto"` so this slip is shown instead of creating silently. `permission_mode="ask"` creates immediately as an ask-each-time task and is only for a user who explicitly wants every run to ask later without a creation-time choice. Plain reminders and one-shot commitments never auto-create Watch (关注) goals; pass goal_id only when attaching to an existing goal. Recurring `kind="agent"` commitments/tracking tasks create or reuse one Watch goal by default (`track_in_watch` defaults to true; pass false to opt out), with optional `goal_title`/`goal_subtitle`; reuse an existing same-title active goal instead of duplicating it. Pending slips must not create the routine or goal until out-of-band confirmation. NEVER create HTML files for reminders.',
+        'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible under Footprints -> Commitments (约定). The runtime automatically stores the user\'s verbatim original request as source_text; put only your concise supplemental instructions in reminder_text (never paraphrase over the original request, and never paste HTML/logs). Creating a `kind="agent"` task with `permission_mode="auto"` (or omitted) returns `pending_authorization: true` plus a confirmation slip for the user to choose automatic runs or ask-first; never claim it is scheduled or that its Watch goal exists until that slip is confirmed. When the user asks to confirm permission at creation time (for example "创建时先让我确认权限" or "创建前先问我"), use `permission_mode="auto"` so this slip is shown instead of creating silently. `permission_mode="ask"` creates immediately as an ask-each-time task and is only for a user who explicitly wants every run to ask later without a creation-time choice. Plain reminders and one-shot commitments never auto-create Watch (关注) goals; pass goal_id only when attaching to an existing goal. Recurring `kind="agent"` commitments do NOT auto-create a Watch goal unless the user explicitly asks to track/link one (`track_in_watch` defaults to false; pass true only when the user clearly wants a Watch goal), using optional `goal_title`/`goal_subtitle`; reuse an existing same-title active goal instead of duplicating it. Pending slips must not create the routine or goal until out-of-band confirmation. NEVER create HTML files for reminders.',
       inputSchema: z.object({
         action: z
           .enum(['create_once', 'create_recurring', 'pause', 'resume'])
@@ -1970,7 +1975,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         kind: z.enum(['reminder', 'agent']).default('reminder'),
         permission_mode: z.enum(['auto', 'ask']).default('auto'),
         title: z.string().min(1).max(100).optional(),
-        reminder_text: z.string().max(400).optional(),
+        reminder_text: z.string().max(MAX_USER_REQUEST_CHARS).optional(),
         delay_minutes: z.number().min(0.25).max(10_080).optional(),
         run_at_iso: z.string().datetime({ offset: true }).optional(),
         cron_expr: z.string().min(3).max(64).optional(),
@@ -2069,6 +2074,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         const cleanTitle =
           cleanModelText(title) || cleanModelText(reminder_text).slice(0, 48) || '轻声提醒';
         const intentText = cleanModelText(reminder_text) || cleanTitle;
+        const sourceText =
+          (ctx.sourceText ?? '').trim() ||
+          latestUserMessageText(ctx.db, ctx.threadId).trim() ||
+          intentText;
+        const sourceMessageId = ctx.sourceMessageId ?? null;
         const resolvedKind = kind === 'agent' ? 'agent' : 'reminder';
         const resolvedSopId = resolvedKind === 'agent' ? null : 'sop.reminder.deliver';
         if (goal_id) {
@@ -2094,9 +2104,10 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               ? trimmedReminder.slice(0, 300)
               : null;
         // Plain reminders and one-shot commitments never auto-create a goal.
-        // Recurring agent commitments create/reuse a Watch goal by default.
+        // ADR-0067 C3: recurring agent commitments only link/create a Watch goal when
+        // the user explicitly asked for tracking (`track_in_watch: true`).
         const autoTrackGoal =
-          resolvedKind === 'agent' && action === 'create_recurring' && track_in_watch !== false;
+          resolvedKind === 'agent' && action === 'create_recurring' && track_in_watch === true;
         const willCreatePendingGoal = Boolean(autoTrackGoal && !goal_id);
 
         const emitRoutineSetupCard = (input: {
@@ -2137,6 +2148,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             cron_expr: input.cron_expr,
             sop_id: resolvedSopId,
             intent: intentText,
+            source_text: sourceText,
+            source_message_id: sourceMessageId,
             goal_id: goal_id ?? null,
             time_zone: tz,
             one_shot: input.one_shot,
@@ -2249,6 +2262,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             nowMs,
             goalId: goal_id ?? null,
             trackInWatch: false,
+            sourceText,
+            sourceMessageId,
             config: {
               kind: resolvedKind,
               permission_mode,
@@ -2311,6 +2326,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           trackInWatch: autoTrackGoal,
           goalTitle: resolvedGoalTitle,
           goalSubtitle: resolvedGoalSubtitle,
+          sourceText,
+          sourceMessageId,
           config: {
             kind: resolvedKind,
             permission_mode,

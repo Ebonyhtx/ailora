@@ -30,6 +30,12 @@ export interface CopyBundle {
   readonly turnErrorRetryHint: string;
   readonly systemNoticeCopy: Readonly<Record<SystemNoticeCode, string>>;
   readonly needRunChoiceHint: string;
+  readonly commitmentSourceText: string;
+  readonly commitmentModelNotes: string;
+  readonly commitmentShowFull: string;
+  readonly commitmentShowLess: string;
+  readonly commitmentCopyText: string;
+  readonly commitmentCopied: string;
   readonly devicesTitle: string;
   readonly navDockSplit: string;
   readonly navExpandFull: string;
@@ -304,6 +310,12 @@ const ZH: CopyBundle = {
     spark_captured: '已先把这句话记在手边。',
   },
   needRunChoiceHint: '请告诉我要停哪一件。',
+  commitmentSourceText: '你当时说的原话',
+  commitmentModelNotes: '模型补充说明',
+  commitmentShowFull: '展开全文',
+  commitmentShowLess: '收起原文',
+  commitmentCopyText: '复制原文',
+  commitmentCopied: '已复制',
   devicesTitle: '设备与配对',
   navDockSplit: '并排对照',
   navExpandFull: '展开全屏',
@@ -644,6 +656,12 @@ const EN: CopyBundle = {
     spark_captured: 'Kept this note aside for now.',
   },
   needRunChoiceHint: 'Tell me which one to stop.',
+  commitmentSourceText: 'What you originally said',
+  commitmentModelNotes: 'Model notes',
+  commitmentShowFull: 'Show full text',
+  commitmentShowLess: 'Collapse original',
+  commitmentCopyText: 'Copy original',
+  commitmentCopied: 'Copied',
   devicesTitle: 'Devices & pairing',
   navDockSplit: 'Dock Side-by-Side',
   navExpandFull: 'Expand Fullscreen',
