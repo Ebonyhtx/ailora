@@ -1989,6 +1989,38 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       expect(JSON.stringify(combinedSnapshot)).not.toContain(leaked);
     }
 
+    const invalidUtf8Arbitrary = '%70%40ss%20word%21%2542%2F%C3%A9%FF';
+    const invalidUtf8Snapshot = redactBrowserSnapshotSecret(
+      {
+        url: `https://example.com/login?q=${invalidUtf8Arbitrary}`,
+        title: `Sign in ${invalidUtf8Arbitrary}`,
+        text: `Encoded ${invalidUtf8Arbitrary}`,
+        is_login_page: true,
+        has_captcha: false,
+        looks_like_payment: false,
+        payment_merchant: `Shop ${invalidUtf8Arbitrary}`,
+      },
+      secret,
+    );
+    expect(invalidUtf8Snapshot.url).toBe('https://example.com/[redacted]');
+    expect(invalidUtf8Snapshot.title).toBe('[redacted]');
+    expect(invalidUtf8Snapshot.text).toBe('[redacted]');
+    expect(invalidUtf8Snapshot.payment_merchant).toBe('[redacted]');
+    expect(JSON.stringify(invalidUtf8Snapshot)).not.toContain(invalidUtf8Arbitrary);
+
+    const hostSecretSnapshot = redactBrowserSnapshotSecret(
+      {
+        url: 'https://hunter2.evil.example/login',
+        title: 'Sign in',
+        text: 'Clean page',
+        is_login_page: true,
+        has_captcha: false,
+        looks_like_payment: false,
+      },
+      'hunter2',
+    );
+    expect(hostSecretSnapshot.url).toBe('[redacted]');
+
     const cleanSnapshot = redactBrowserSnapshotSecret(
       {
         url: 'https://example.com/login',

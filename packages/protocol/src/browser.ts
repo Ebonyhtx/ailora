@@ -152,18 +152,63 @@ export function redactBrowserSnapshotSecret(
       pattern.lastIndex = 0;
       return pattern.test(value);
     });
-  const tolerantPercentDecode = (value: string): string => {
-    const escaped = value.replace(/%(?![0-9a-fA-F]{2})/g, '%25');
-    return escaped.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
-      try {
-        return decodeURIComponent(run);
-      } catch {
-        return run.replace(/%([0-9a-fA-F]{2})/g, (_match, hex: string) =>
-          String.fromCharCode(Number.parseInt(hex, 16)),
-        );
+  const decodeUtf8Bytes = (bytes: readonly number[]): string => {
+    let decoded = '';
+    let index = 0;
+    while (index < bytes.length) {
+      const first = bytes[index] ?? 0;
+      if (first <= 0x7f) {
+        decoded += String.fromCharCode(first);
+        index += 1;
+        continue;
       }
-    });
+      let needed = 0;
+      let codePoint = 0;
+      if (first >= 0xc2 && first <= 0xdf) {
+        needed = 1;
+        codePoint = first & 0x1f;
+      } else if (first >= 0xe0 && first <= 0xef) {
+        needed = 2;
+        codePoint = first & 0x0f;
+      } else if (first >= 0xf0 && first <= 0xf4) {
+        needed = 3;
+        codePoint = first & 0x07;
+      } else {
+        decoded += '\uFFFD';
+        index += 1;
+        continue;
+      }
+      let valid = true;
+      for (let offset = 1; offset <= needed; offset += 1) {
+        const next = bytes[index + offset];
+        if (next === undefined || (next & 0xc0) !== 0x80) {
+          valid = false;
+          break;
+        }
+        codePoint = (codePoint << 6) | (next & 0x3f);
+      }
+      const invalidScalar =
+        (needed === 1 && codePoint < 0x80) ||
+        (needed === 2 && (codePoint < 0x800 || (codePoint >= 0xd800 && codePoint <= 0xdfff))) ||
+        (needed === 3 && (codePoint < 0x10000 || codePoint > 0x10ffff));
+      if (!valid || invalidScalar) {
+        decoded += '\uFFFD';
+        index += 1;
+        continue;
+      }
+      decoded += String.fromCodePoint(codePoint);
+      index += needed + 1;
+    }
+    return decoded;
   };
+  const tolerantPercentDecode = (value: string): string =>
+    value.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
+      const bytes: number[] = [];
+      for (let index = 1; index < run.length; index += 3) {
+        bytes.push(Number.parseInt(run.slice(index, index + 2), 16));
+      }
+      return decodeUtf8Bytes(bytes);
+    });
   // Tolerant multi-layer decoding catches arbitrary percent forms (e.g. %70 for p), nested
   // percent encodings, form-style '+' spaces, and mixed encoded/direct leakage in one field
   // without letting a stray literal '%' abort the rest of the field.
@@ -200,7 +245,9 @@ export function redactBrowserSnapshotSecret(
     const redacted = scrub(value);
     if (redacted !== value || containsSecretAfterDecoding(redacted)) {
       try {
-        return `${new URL(value).origin}/[redacted]`;
+        const origin = new URL(value).origin;
+        if (hasSecret(origin) || containsSecretAfterDecoding(origin)) return '[redacted]';
+        return `${origin}/[redacted]`;
       } catch {
         return '[redacted]';
       }
