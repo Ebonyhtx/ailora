@@ -2567,9 +2567,12 @@ async function main() {
           );
         }
 
-        // Foreground approval slip in chat + 请示 ledger detail.
+        // Foreground approval slip in chat + 请示 ledger detail. Target the slip that actually
+        // carries the pending approval body: a preceding conversational question slip may also
+        // mention the same page/request words when the main Agent asks before delegating.
         const approvalSlip = page
           .locator('.ephemeral-slip, .slip-card')
+          .filter({ has: page.locator('[data-approval-pending="true"]') })
           .filter({ hasText: /example\.com|网页|读取|http/i })
           .last();
         await approvalSlip.waitFor({ state: 'visible', timeout: 8000 });
