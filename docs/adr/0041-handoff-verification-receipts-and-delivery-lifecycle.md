@@ -1,6 +1,6 @@
 # ADR-0041: Structured Handoffs, Graded Verification, Action Receipts, Streaming & Delivery Lifecycle
 
-- **Status**: Accepted (2026-12-16); **amended by ADR-0047 (2026-12-17)** — coordinator acceptance ownership removed; single worker pipeline; pipeline verifier runs are root runs; **amended by ADR-0051 (2026-12-17)** — verifier boundary narrowed, `human_checkpoint` route/`R-HUMAN-01` + mapping version `2026-12-17.v1`, human evidence kind
+- **Status**: Accepted (2026-12-16); **amended by ADR-0047 (2026-12-17)** — coordinator acceptance ownership removed; single worker pipeline; pipeline verifier runs are root runs; **amended by ADR-0051 (2026-12-17)** — verifier boundary narrowed, `human_checkpoint` route/`R-HUMAN-01` + mapping version `2026-12-17.v1`, human evidence kind; **amended by ADR-0061 (2026-12-18)** — runtime-appended confirmation/fallback prose removed, model answers from real receipts, error states no assistant bubble
 - **Date**: 2026-12-16
 - **Domain**: Interaction / Orchestrator / Worker / Watch / LLM Gateway / Protocol / DB / Testing
 - **Amends**: ADR-0017 (runtime), ADR-0021 (one Agent Core), ADR-0027 (delivery), ADR-0028/0029 (runtime contract), ADR-0036 (model acceptance), ADR-0037/0038/0039 (presentation, permissions, hands-off delivery)
@@ -625,7 +625,7 @@ verification sections).
 | Text projection | DSML/raw token/XML injection at generate/stream/store/read; external prompt injection | All blocked at single projection boundary; verifier not led by artifact instructions; user bubbles free of internal words |
 | Reminders/proactive | Explicit reminder; recurring; background candidate; steeped state | No verifier; only main exit; audit/dedupe/budget policies correct |
 | Compat/retirement | Old `run_handoffs`/messages/boards read in release N; new Runs; N+1 deletion gate; upgraded unfinished legacy Runs | Version N read-only adapter reads old data with no behavior fallback; new Runs use new protocol; version N+1 code has zero adapter references; legacy unfinished Runs marked `interrupted`, artifacts retained, handled by main via new protocol |
-| Real-model E2E | A01–A17 updated/extended: graded verification, check repair, coordinator acceptance, verifier unavailable, receipt streaming, recovery, role overreach, progress states | 0 console/page errors; **0 subagent direct messages/bubbles**; **depth>2 rejected**; **verifier unavailable never auto-passes**; **failed check never overridden**; prompt-cache floors hold; screenshots visually inspected |
+| Real-model E2E | A01–A17 updated/extended: graded verification, check repair, coordinator acceptance, verifier unavailable, receipt streaming, recovery, role overreach, progress states | 0 console/page errors; **0 subagent direct messages/bubbles**; **nested dispatch/depth>1 rejected** (amended by ADR-0047); **verifier unavailable never auto-passes**; **failed check never overridden**; prompt-cache floors hold; screenshots visually inspected |
 
 ### 14. Consequences
 

@@ -28,12 +28,12 @@ Every step ships with sensible defaults and a clear skip/continue path—users n
 ## 2. Journey 2 · The Daily Attention Loop
 
 ### 2.1 Morning Digest (Pull, Not Push)
-- While the user slept, `orchestrator/` ran `sop.digest.daily` on schedule; `steward/` scored the result under active **Focus Mode** and filed it into `attention_queue`.
+- While the user slept, scheduled built-in routine/heartbeat work ran in the background; `steward/`'s heartbeat judge evaluated bounded recent context and returned `notify` / `digest` / `silent`, and the Attention Gate applied eligibility, dedupe, cooldown and expiry before anything was filed for `main` to deliver (Focus Mode scoring was removed by ADR-0060).
 - Opening any device reveals a calm morning note inside the conversation stream while Ailora's top-center companion stays understated (`安生在侧` / `等你点个头`).
 - Tapping any reference opens it inside **`收藏`** (documents / media / apps). Any item can be cited back into chat.
 
-### 2.2 Mid-Work Jump-Thought (`Deep Focus` + Sparks)
-- User switches Focus Mode to `专注 Deep Focus`: Steward raises the interruption bar so routine updates batch quietly into the evening Digest.
+### 2.2 Mid-Work Jump-Thought (Sparks)
+- Ailora does not interrupt with routine updates while work is in progress (Focus Mode was removed by ADR-0060); non-urgent updates wait for the next fixed digest window, while approval requests still surface immediately.
 - Mid-coding, a random thought strikes (*"记一下周末买猫砂"*). User taps `✦` (or types `/spark` / `"记一下..."`, or triggers `Alt/Opt+Space` on Desktop HUD).
 - Ailora absorbs it as a **1-line inline Spark chip** (`✦ 已收进灵感 · 不打断当前话题`), saving to `sparks` without shifting context or spawning a Run.
 
@@ -53,7 +53,7 @@ Every step ships with sensible defaults and a clear skip/continue path—users n
 
 1. **Optimistic Capture (`0ms`)**: Entering a message, Spark, or card choice offline commits immediately to client persistent Outbox (`IndexedDB` on Web/PWA, `expo-sqlite` on Mobile) with a UUID `client_mutation_id` and displays a subtle `待同步` indicator.
 2. **Reconnect Convergence**: When connectivity returns, Outbox flushes FIFO; server deduplicates via `client_mutation_id` unique constraint while WebSocket replays missed `event_log` rows from `?since_seq=N`.
-3. **Device Switch Continuity**: Starting a chat on phone and opening Web/Desktop seconds later loads identical `event_log` sequence, Capsule items, folded receipts, and Focus Mode.
+3. **Device Switch Continuity**: Starting a chat on phone and opening Web/Desktop seconds later loads identical `event_log` sequence, Capsule items, folded receipts, and identity/memory state (no Focus Mode; ADR-0060).
 
 ---
 
@@ -66,7 +66,7 @@ Every step ships with sensible defaults and a clear skip/continue path—users n
 | **Sandbox / Browser Sidecar Down** | Companion chat, Memory, Host Connectors (Email/RSS/GitHub), file tools, built-in routine flows not needing container/CDP | `shell` reports `{ok:false, unavailable:true}` immediately without a failed step or approval card (no host shell fallback); browser steps mark `retryable` or ask user if fallback to lightweight fetch is desired |
 
 - **Overnight Expired Approval**: An unapproved card past TTL expires cleanly out of the active main stream and archives inside **`请示`** (`已过期`); clicking that expired ledger entry triggers `card.expired_interaction` to wake Ailora and issue a fresh `approval_id` card—never silently executing stale grants.
-- **Full Disaster Recovery**: Restore from the selective `.zip` backup or an `ailora-enc-v1` encrypted envelope (`format:"encrypted"`, scrypt + AES-256-GCM; passphrase never stored), or from `litestream restore`, then run `PRAGMA integrity_check`; the orchestrator resumes active `running` Runs from the latest `run_checkpoints`. A 24-word recovery kit and `ailora-archive-v1.tar.zst.enc` remain planned (`docs/09` P2-8). Use `POST /internal/admin/drain` (or authenticated `/api/system/drain`) before snapshots when available.
+- **Full Disaster Recovery**: Restore from the selective `.zip` backup or an `ailora-enc-v1` encrypted envelope (`format:"encrypted"`, scrypt + AES-256-GCM; passphrase never stored), or from `litestream restore`, then run `PRAGMA integrity_check`; startup `runStartupRecovery` marks unfinished/legacy Runs `interrupted` with state/artifacts/handoff preserved (no LLM/no auto-resume), and `main`/API can explicitly `resume` (checkpoint continuation, cascade descendants) or `redo` (fresh new-protocol Run, source cancelled). A 24-word recovery kit and `ailora-archive-v1.tar.zst.enc` remain planned (`docs/09` P2-8). Use `POST /internal/admin/drain` (or authenticated `/api/system/drain`) before snapshots when available.
 
 ---
 

@@ -1,6 +1,6 @@
 # ADR-0061 · Direct-Turn and Acceptance Presentation Voice
 
-- **Status**: Accepted (2026-12-18); implementation tracked in Phase 3
+- **Status**: Accepted (2026-12-18); implemented 2026-12-18 (Phase 3.1)
 - **Scope**: Interaction / Orchestrator / Protocol / Web UI / Docs / Testing
 - **Related**: ADR-0037 (no backend jargon/leaks), ADR-0039 (receipts/audience), ADR-0040/0041/0047 (main sole presentation exit), ADR-0042 (acceptance pipeline), ADR-0060
 

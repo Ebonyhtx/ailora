@@ -15,7 +15,7 @@
 | **Model Gateway** | **`ai` (Vercel AI SDK Core)** + `@ai-sdk/openai` / `@ai-sdk/anthropic` / `@ai-sdk/google` / `@ai-sdk/openai-compatible` | **LiteLLM** (CVE history & Python bloat), custom raw SSE parsers | Zero external proxy attack surface; battle-tested streaming/tools/prompt-caching + sole `model_usage` ledger |
 | **Tool Protocol** | **`@modelcontextprotocol/sdk`** (`StdioClientTransport` + `StreamableHTTPClientTransport`) | Proprietary plugin RPC from scratch | Instant compatibility with MCP ecosystem, strictly confined inside `sandbox-broker` + `approval/` |
 | **Monorepo** | **`pnpm` workspaces + Turborepo** | Nx, Lerna | Strict workspace isolation, fast deterministic caching |
-| **Web UI & PWA (MVP)** | **Vite + React + TypeScript + Tailwind CSS v4 + shadcn/ui + Motion + `streamdown` + `@tanstack/react-virtual` + `@tanstack/react-query` + `zustand` + PWA Manifest/SW** (`HttpOnly` cookie session + lazy Shiki/Mermaid Artifact chunks) | Next.js SSR, React Native Web shared JSX, `localStorage` bearer tokens | Small initial bundle (`<=200KB` gzip), jitter-free streaming markdown, XSS-resistant cookies, IndexedDB Outbox + installable mobile PWA |
+| **Web UI & PWA (MVP)** | **Vite + React 19 + TypeScript + Tailwind CSS v4 + Base UI (`@base-ui/react`) + Phosphor icons + Motion + `@tanstack/react-virtual` + self-hosted `@fontsource-variable/*` fonts + PWA Manifest/SW** (`HttpOnly` cookie session; DTCG theme CSS generated from `packages/design-tokens`; ADR-0044 W0–W4 visual system) | Next.js SSR, React Native Web shared JSX, `localStorage` bearer tokens | Small initial bundle (`<=300 KiB` / 307,200 B gzip budget enforced by `pnpm audit:ui --strict`; currently ~284 KB), XSS-resistant cookies, IndexedDB Outbox + installable mobile PWA |
 | **Mobile UI (v1.1)** | **Expo (CNG, SDK 56/57+) + Uniwind (Tailwind v4) + `react-native-reusables` + `@legendapp/list` + `react-native-reanimated` + `expo-sqlite` + `expo-secure-store` + `expo-local-authentication`** | React Native Web, NativeWind+Uniwind hybrid, `AsyncStorage`, `FlatList` | Native keyboard/gesture ergonomics, bottom-anchored `LegendList`, CSS-first Tailwind v4 via `Uniwind`, biometric step-up for high-risk approvals |
 | **Desktop Shell (v1.1)** | **Tauri 2** wrapping `apps/web` Vite bundle + OS Tray Indicator | Electron (250MB+ installer bloat) | Tiny native footprint, OS tray attention badge, mandatory signed updates |
 | **Browser Engine** | **`BrowserSessionManager` + `ailora-browser`** (Playwright Chromium CDP sidecar with **lazy startup + 5m idle reap**), unpacked Chrome/Edge MV3 extension bridge, and narrow-screen PWA viewer; four providers share one action contract | Bundling Chromium in core; keeping Chromium permanently warm | Keeps core distroless tiny, avoids burning 400–700MB RAM when idle on 2C/2G hosts, and lets a user-granted desktop tab work through the same session contract |
@@ -44,7 +44,7 @@ ailora/
 │   │                           #   src/worker/        Peer agent runtime, canonical worker toolset, skill catalog, external adapters
 │   │                           #   src/watch/         Read-only acceptance inspection + footprint/goal projection
 │   │                           #   src/capabilities/  Host connectors, MCP client, sandbox-broker RPC, lazy browser CDP
-│   │                           #   src/steward/       Post-turn claims/sparks, Dreaming, Attention Triage, nightly GC
+│   │                           #   src/steward/       Post-turn claims/sparks, Heartbeat/Attention Gate, Dreaming, nightly GC
 │   │                           #   src/approval/      4-tuple Policy Gate & out-of-band confirm
 │   │                           #   src/vault/         AES-256-GCM vault & Host Egress credential injector
 │   │                           #   src/llm/           ModelGateway (ai-sdk adapters + cache metrics + model_usage)
@@ -77,6 +77,6 @@ ailora/
 
 ## 4. Container Image & ABI Discipline
 
-- **`ailora-core`**: Build on `node:24-slim` / `node:26-slim` (**Debian glibc**, matching `sqlite-vec` native ABI) → runtime `gcr.io/distroless/nodejs24-debian12:nonroot` containing compiled JS, production deps, `sqlite-vec`, and static `apps/web` PWA build (**target ≤ 250 MB**).
+- **`ailora-core`**: Build on `node:24-slim` / `node:26-slim` (**Debian glibc**) → runtime `gcr.io/distroless/nodejs24-debian12:nonroot` containing compiled JS, production deps, and static `apps/web` PWA build (**target ≤ 250 MB**). `sqlite-vec` is not installed yet (`docs/09` P2-4), so it is not baked into the image.
 - **`ailora-browser`**: Pinned `mcr.microsoft.com/playwright` container, idle-reaped on internal bridge network.
 - **`ailora-sandbox`**: Minimal non-root runner image invoked exclusively by `sandbox-broker` under `--network=none`.

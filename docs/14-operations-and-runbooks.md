@@ -34,7 +34,7 @@
    ```sh
    curl -fsS -X POST http://127.0.0.1:8080/internal/admin/drain
    ```
-   Authenticated clients can use `POST /api/system/drain` (returns `draining`, `checkpointed`, `active_runs`), inspect `GET /api/system/drain`, and undo with `POST /api/system/resume`. While draining, non-GET/HEAD `/api/*` writes return `503 ERR_CONFLICT`, WAL is checkpointed with TRUNCATE, and `onDrain` triggers graceful shutdown; active browser sessions are closed with reason `shutdown`. If the endpoint is unavailable, fall back to `docker compose stop -t 60 ailora-core`. Runs resume from checkpoints with `idempotency_key` deduplication after restart.
+   Authenticated clients can use `POST /api/system/drain` (returns `draining`, `checkpointed`, `active_runs`), inspect `GET /api/system/drain`, and undo with `POST /api/system/resume`. While draining, non-GET/HEAD `/api/*` writes return `503 ERR_CONFLICT`, WAL is checkpointed with TRUNCATE, and `onDrain` triggers graceful shutdown; active browser sessions are closed with reason `shutdown`. If the endpoint is unavailable, fall back to `docker compose stop -t 60 ailora-core`. After restart, unfinished/legacy Runs are marked `interrupted` with state/artifacts preserved; `main` or the API can explicitly `resume` (checkpoint continuation) or `redo`, with `idempotency_key` deduplication preventing duplicate side effects.
 2. **Create Consistent Pre-Upgrade Snapshot & Flush WAL**:
    ```sh
    sqlite3 /var/lib/ailora-data/data/ailora.db "PRAGMA wal_checkpoint(TRUNCATE); VACUUM INTO '/tmp/ailora-pre-upgrade.db';"
@@ -50,7 +50,7 @@
    ```
 4. **Verify Post-Upgrade Integrity**:
    - Confirm `GET /healthz` returns `200 OK`.
-   - Confirm interrupted Runs resume cleanly using `idempotency_key` deduplication (zero duplicate side effects).
+   - Confirm unfinished Runs are marked `interrupted` with preserved state/artifacts and can be explicitly resumed (checkpoint continuation) or redone with `idempotency_key` deduplication (zero duplicate side effects).
    - Forward-only migrations apply on boot; ADR-0034 introduces `0012_toolchain_hardening.sql` (`boards.source_run_id`/`deliverable_key` 1:N boards, `goals.thread_id`/`routines.thread_id`, `sandbox_jobs`, `workspace_snapshots`, plan dependency columns). Take the pre-upgrade snapshot above before upgrading; persistent sandbox job metadata survives core restarts via the broker.
 
 ---

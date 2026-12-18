@@ -1,6 +1,6 @@
 # ADR-0060 · Proactive Delivery and Heartbeat Alignment
 
-- **Status**: Accepted (2026-12-18); implementation tracked in Phases 1–2
+- **Status**: Accepted (2026-12-18); Phase 1 behavior implemented 2026-12-18 (Phase 2 legacy cleanup pending per-item confirmation)
 - **Scope**: Steward / Orchestrator / Interaction / Protocol / DB / Web UI / Docs / Testing
 - **Related**: ADR-0022 (attention concepts), ADR-0038 (attention & WATCH), ADR-0040/0041/0047 (main presentation exit), ADR-0054/0055 (attention data convergence & heartbeat), ADR-0067 (legacy cleanup)
 

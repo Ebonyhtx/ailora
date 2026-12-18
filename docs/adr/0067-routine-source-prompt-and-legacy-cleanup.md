@@ -1,6 +1,6 @@
 # ADR-0067 · Routine Source Prompt, Legacy Concepts and Operations Readiness
 
-- **Status**: Accepted (2026-12-18); implementation tracked in Phases 2–5
+- **Status**: Accepted (2026-12-18); routine source prompt implemented 2026-12-18 (Phase 3.2–3.3); legacy cleanup and operations items remain pending in Phases 2/4/5
 - **Scope**: Interaction / Orchestrator / Worker / DB / Backup / Protocol / Steward / Operations / Web UI / i18n / Docs / CI / Testing
 - **Related**: ADR-0028/0029/0038/0054/0055/0056 (routines, steward, convergence), ADR-0060/0061/0062/0066
 

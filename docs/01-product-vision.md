@@ -34,7 +34,7 @@ Rather than imitating noisy multi-panel chat wrappers or heavy agent dashboards,
 1. **Zero-Config Defaults**: Model tiers, memory retention, reminders, security gates, and cost ceilings work out of the box.
 2. **Simple Surface ≠ Simple Power**: Deep power (durable workflows, MCP tools, interactive artifacts, granular capability approvals) stays invisible until summoned.
 3. **Designed for Fast-Jumping Minds**: Catch stray thoughts (`Sparks`) or inspect side-tangents without losing your place in the main flow—and never bury unresolved approvals deep inside chat scrollback.
-4. **Adaptive Focus Atmospheres**: Switch modes (`专注 / 工作 / 生活 / 休眠`) in one word; both Ailora's triage threshold and visual calmness adapt together.
+4. **Calm Attention Rhythm**: Proactive delivery follows fixed local morning/afternoon/evening windows with the two `分寸` switches (`主动提醒` / `主动联系`); Focus Mode and interruption-budget thresholds were removed by ADR-0060.
 5. **One-Sentence Reversibility**: Anything Ailora decides autonomously can be undone or corrected in plain language (*"以后别这样"* / *"恢复昨天的主题"*).
 
 ---

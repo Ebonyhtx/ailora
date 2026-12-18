@@ -1,6 +1,6 @@
 # ADR-0055 · Low-Frequency Heartbeat Steward & Role-Attributed Model Usage
 
-- **Status**: Accepted and implemented (2026-12-17)
+- **Status**: Accepted and implemented (2026-12-17); **amended by ADR-0060 (2026-12-18)** — delivery policy simplified to fixed windows + 15-minute quiet reflection + model `notify/digest/silent`; budget/quiet hours/focus/feedback debt/attention score removed
 - **Scope**: Steward / Orchestrator / LLM / DB / Interaction / Web UI / Testing
 - **Related**: ADR-0038 (attention gate), ADR-0040/0041/0047 (roles and sole presentation exit), ADR-0050 (human checkpoints), ADR-0054 (system-meta registry and timer model)
 

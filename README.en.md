@@ -75,8 +75,8 @@ pnpm install
 pnpm build          # Build all workspace targets
 pnpm typecheck      # Strict TypeScript
 pnpm lint           # ESLint + Prettier
-pnpm test           # Vitest (server 33 suites / 348 tests + web 9 suites / 63 tests + protocol 1 suite / 25 tests + packages/broker)
-pnpm eval           # Promptfoo 18-gate offline runtime-contract baseline
+pnpm test           # Vitest (server 49 suites / 449 tests + web 11 suites / 90 tests + protocol 1 suite / 34 tests + design-tokens/model-option-map/broker)
+pnpm eval           # 18-gate offline runtime-contract baseline (evals/run-evals.mjs)
 pnpm run verify     # Public-repo hygiene, boundary, schema, and UI checks
 pnpm e2e:smoke      # Playwright scenarios S01–S13 (incl. 390×844 mobile; live-only scenarios honestly reported as skipped)
 pnpm e2e:phase2     # ADR-0040/0041/0042 deterministic runtime invariant gates (run pnpm build first)
@@ -87,7 +87,7 @@ Design entry points:
 
 - **Product Landing Page**: [`docs/ailora-landing.html`](docs/ailora-landing.html) (light/dark mark switcher + editorial summary)
 - **Historical Prototype**: [`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html) (early 4-surface preview; labels superseded by [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md))
-- **Constitution & Design System**: [`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md) (full `01`–`19` specs, SQLite migrations through `0021`, JSON Schemas, and ADRs `0001`–`0044`)
+- **Constitution & Design System**: [`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md) (full `01`–`19` specs, SQLite migrations through `0035`, JSON Schemas, and ADRs `0001`–`0067`)
 
 ## Contributing & License
 

@@ -54,7 +54,7 @@ interaction/main-turn-router ── 纯聊天 ──► direct_reply（即时回
 应用             = 自定义 HTML 应用，sandbox iframe + BoardBridge
 ```
 
-**不要把“约定”写成“关注”：普通提醒与一次性约定不会自动创建关注；周期性 `kind="agent"` 任务默认会创建或复用一项关注（`track_in_watch` 可关闭），且待确认条子决定前不会创建约定或关注。** 详见术语表。
+**不要把“约定”写成“关注”：普通提醒与一次性约定不会自动创建关注；周期性 `kind="agent"` 任务的 `track_in_watch` 默认 `false`，只有显式传入 `true` 才创建或复用一个同主题关注，且待确认条子决定前不会创建约定或关注（ADR-0067）。** 详见术语表。
 
 ---
 
@@ -96,13 +96,13 @@ node scripts/check-public-repo.mjs
 node scripts/check-boundaries.mjs
 node scripts/check-foundation.mjs
 node scripts/e2e-live.mjs --mode=smoke   # S01–S13，live-only 场景诚实标 skipped，0 console/page errors
-pnpm e2e:phase2                         # ADR-0040/0041/0042 + 恢复/进度确定性运行时门禁（5 checks，先 build）
+pnpm e2e:phase2                         # ADR-0040/0041/0042 + 恢复/进度/human checkpoint/brief revision 确定性运行时门禁（10 checks，先 build）
 ```
 
 - Node 24 LTS（仓库锁定 `.nvmrc`），pnpm 10。
 - 数据库是 `node:sqlite` + FTS5；没有 Postgres/Redis/外部向量库。
 - `pnpm dev` 起开发服务；E2E 会自起隔离实例，不需要手工造数据。
-- 当前测试基线（Phase 5 + 前端 W0–W4 合并后，2026-12-17）：server 33 suites / 348 tests，web 9 suites / 63 tests，protocol 1 suite / 25 tests，core 1 suite / 4 tests / design-tokens 1 suite / 6 tests / model-option-map 2 suites / 11 tests，broker 2 files（11 passed + 1 个需本机 Docker daemon 的集成测试，缺环境时 skip），`pnpm eval` 18/18，`pnpm verify` 全绿（含 ADR-0043 `check-compat-release` stage N+1，含每条 retired pattern 正反样本自测），E2E smoke 7 passed / 6 skipped / 0 failed（live-only 场景诚实标 skipped，0 console/page errors），`pnpm e2e:phase2` 5/5 确定性运行时边界门禁，真实模型连续验收 A01–A17。
+- 当前测试基线（Phase 3.6–3.7 后，2026-12-18）：server 49 suites / 449 tests，web 11 suites / 90 tests（含并入的 core 4 tests），protocol 1 suite / 34 tests，design-tokens 1 suite / 6 tests，model-option-map 2 suites / 10 tests，broker 2 files（12 passed + 1 个需本机 Docker daemon 的集成测试，缺环境时 skip），`pnpm eval` 18/18，`pnpm verify` 全绿（588 文本文件、67 ADR、273 TS 边界文件/18 elements、49 表、311 链接、4 schemas，含 ADR-0043 `check-compat-release` stage N+1 与每条 retired pattern 正反样本自测），E2E smoke 7 passed / 6 skipped / 0 failed（live-only 场景诚实标 skipped，0 console/page errors），`pnpm e2e:phase2` 10/10 确定性运行时边界门禁，真实模型连续验收 A01–A17 17/17（2026-12-18 最终复跑，84 screenshots，缓存门禁 violations none）。
 
 ---
 
@@ -120,7 +120,7 @@ pnpm e2e:phase2                         # ADR-0040/0041/0042 + 恢复/进度确�
 
 | 误解 | 事实 |
 | :--- | :--- |
-| “关注就是所有提醒/定时任务的列表” | 关注是追踪中的事情与长期目标；约定是独立概念，可被某个关注引用。普通提醒与一次性约定不会自动创建关注；周期性 `kind="agent"` 任务默认创建或复用一项同主题关注（同名活跃关注不会重复创建），待确认前不创建。 |
+| “关注就是所有提醒/定时任务的列表” | 关注是追踪中的事情与长期目标；约定是独立概念，可被某个关注引用。普通提醒与一次性约定不会自动创建关注；周期性 `kind="agent"` 任务仅在显式 `track_in_watch: true` 时创建或复用一项同主题活跃关注，默认不自动创建（同名活跃关注不会重复创建），待确认前不创建。 |
 | “一次性提醒触发后还留在约定里” | 一次性约定触发即从约定消失，历史在足迹中可查。 |
 | “删掉对话就删掉记忆” | 删对话不抹掉蒸馏后的 claims；UI 必须如实说明。 |
 | “应用恢复后应该自动回到书签栏” | 恢复必须保持删除前的 PIN 状态：原来钉着就钉着，原来没钉就不钉。 |
