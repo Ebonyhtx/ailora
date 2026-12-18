@@ -71,7 +71,7 @@ export const gates = {
     const ordinary = resolveTurnControl('帮我写一篇随笔，题目是《灯亮着的时候》');
     return {
       spark_kind: spark.kind,
-      spark_text: spark.text,
+      spark_has_intent: 'intent' in spark,
       run_kind: run.kind,
       run_intent: run.intent,
       stop_kind: stop.kind,

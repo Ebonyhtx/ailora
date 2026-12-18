@@ -3136,12 +3136,14 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         'lib_20e3c4c1-2aa3-439a-9d19-e60eb833ac12 (收藏：《留一盏灯》全文)',
         'lib_01dbcbed-3748-4498-bf52-6bbd769221cc',
         'lib_20e3c4c1-2aa3-439a-9d19-e60eb833ac12 (收藏：《留一盏灯》全文)',
+        'Collection item lib_77a2d58b-1c26-4cd7-a5e4-2e0e4e8da001（markdown 文档《冬晨的物候》）',
         'not-a-library-ref',
         42,
       ]),
     ).toEqual([
       'lib_20e3c4c1-2aa3-439a-9d19-e60eb833ac12',
       'lib_01dbcbed-3748-4498-bf52-6bbd769221cc',
+      'lib_77a2d58b-1c26-4cd7-a5e4-2e0e4e8da001',
     ]);
     expect(extractContextLibraryItemIds(undefined)).toEqual([]);
   });

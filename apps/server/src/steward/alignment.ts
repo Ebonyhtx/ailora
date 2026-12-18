@@ -42,7 +42,7 @@ function parseAlignmentDocument(raw: string): { readonly body: string; readonly 
 /**
  * `memory/ALIGNMENT.md` is the single source of truth for inferred relational alignment
  * (content + version). Legacy `system_meta.alignment_synthesis_v1` / `alignment_version`
- * caches are no longer written or read.
+ * caches were removed by migration 0036 (ADR-0067 Phase 2 cleanup).
  */
 export function readAlignmentDocument(dataDir: string): AlignmentDocument {
   const abs = join(dataDir, ALIGNMENT_RELATIVE_PATH);

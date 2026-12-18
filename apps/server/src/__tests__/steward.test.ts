@@ -107,7 +107,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
         userText: '记一下买猫砂，另外 I prefer dark ink-slate theme after 21:00',
         nowIso: '2026-12-12T09:05:00Z',
       });
-      expect(postTurn.capturedSpark?.content).toContain('买猫砂');
+      expect(postTurn).not.toHaveProperty('capturedSpark');
       // Only verified quote enters claims; hallucinated claim is dropped
       expect(postTurn.extractedClaims).toHaveLength(1);
       const claim1 = postTurn.extractedClaims[0]!;
@@ -246,16 +246,12 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
     }
   });
 
-  it('keeps AttentionGate model-led and surfaces approval candidates regardless of focus mode', () => {
+  it('keeps AttentionGate model-led and surfaces approval candidates without legacy focus state', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
       const triage = new AttentionGate(db);
 
-      // ADR-0060: focus_mode is retained as compatibility data but no longer gates delivery.
-      withImmediateTx(db, () => {
-        db.prepare("UPDATE user_state SET focus_mode = 'deep_focus' WHERE id = 1").run();
-      });
       const ordinary = triage.evaluateAndEnqueue({
         kind: 'digest',
         refId: 'dig-1',

@@ -2,7 +2,6 @@ import {
   ApiErrorEnvelopeSchema,
   type DeliveryIntent,
   type EventLogEntry,
-  type FocusMode,
   type OutboxMutation,
   type SystemNotice,
   type TurnErrorState,
@@ -51,7 +50,6 @@ import type {
   RunDetailPayload,
   RunRecord,
   SearchResultPayload,
-  SparkRecord,
   SystemResetResult,
   ThreadRecord,
   UiPrefs,
@@ -173,13 +171,6 @@ export const ailoraApi = {
     return requestJson('/api/attention/digest');
   },
 
-  setFocusMode(focus_mode: FocusMode): Promise<{ focus_mode: FocusMode; updated_at: string }> {
-    return requestJson('/api/focus-mode', {
-      method: 'PATCH',
-      body: JSON.stringify({ focus_mode }),
-    });
-  },
-
   listThreads(includeArchived = false): Promise<{ items: ThreadRecord[] }> {
     return requestJson(includeArchived ? '/api/threads?include_archived=1' : '/api/threads');
   },
@@ -240,7 +231,7 @@ export const ailoraApi = {
     },
   ): Promise<{
     deduplicated: boolean;
-    kind: 'spark' | 'durable_run' | 'direct_reply' | 'system_notice' | 'turn_error';
+    kind: 'durable_run' | 'direct_reply' | 'system_notice' | 'turn_error';
     userMessage: MessageRecord;
     replyMessage?: MessageRecord | undefined;
     run?: RunRecord | undefined;
@@ -259,31 +250,6 @@ export const ailoraApi = {
     return requestJson(`/api/threads/${encodeURIComponent(threadId)}/stop`, {
       method: 'POST',
       body: '{}',
-    });
-  },
-
-  listSparks(): Promise<{ items: SparkRecord[] }> {
-    return requestJson('/api/sparks');
-  },
-
-  createSpark(input: {
-    content: string;
-    source_thread_id?: string | undefined;
-    source_message_id?: string | undefined;
-  }): Promise<SparkRecord> {
-    return requestJson('/api/sparks', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
-  },
-
-  patchSpark(
-    id: string,
-    input: { status: SparkRecord['status']; linked_goal_id?: string | null | undefined },
-  ): Promise<SparkRecord> {
-    return requestJson(`/api/sparks/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(input),
     });
   },
 
@@ -775,7 +741,6 @@ export const ailoraApi = {
   },
 
   patchSettings(input: {
-    focus_mode?: FocusMode | undefined;
     locale?: LocaleCode | undefined;
     timezone?: string | undefined;
     memory_paused?: boolean | undefined;
@@ -1276,20 +1241,6 @@ export const ailoraApi = {
         await ailoraApi.postMessage(threadId, {
           text,
           client_mutation_id: mutation.client_mutation_id,
-        });
-        return { ok: true };
-      }
-      if (mutation.entity_type === 'spark' && mutation.op === 'create') {
-        await ailoraApi.createSpark({
-          content: String(mutation.payload.content ?? ''),
-          source_thread_id:
-            typeof mutation.payload.source_thread_id === 'string'
-              ? mutation.payload.source_thread_id
-              : undefined,
-          source_message_id:
-            typeof mutation.payload.source_message_id === 'string'
-              ? mutation.payload.source_message_id
-              : undefined,
         });
         return { ok: true };
       }

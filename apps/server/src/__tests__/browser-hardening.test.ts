@@ -1581,10 +1581,10 @@ describe('Wave 5 — Encrypted backup, MCP hardening, skill load vetting & red-t
       withImmediateTx(h.db, () => {
         h.db
           .prepare(
-            `INSERT INTO sparks (id, content, source_thread_id, status, created_at, updated_at)
-             VALUES ('spk_wave5_1', '记住这枚灵感', 'thread_main', 'captured', ?, ?)`,
+            `INSERT INTO claims (id, topic, tier, text, salience, sensitivity, source_message_id, source_quote, version, status, valid_at, last_accessed_at, created_at, updated_at)
+             VALUES ('clm_wave5_1', 'fact', 'archival', '记住这枚灵感', 0.7, 'normal', NULL, '记住这枚灵感', 1, 'active', ?, ?, ?, ?)`,
           )
-          .run(nowIso, nowIso);
+          .run(nowIso, nowIso, nowIso, nowIso);
       });
 
       const passphrase = 'wave5-backup-passphrase';
@@ -1660,12 +1660,12 @@ describe('Wave 5 — Encrypted backup, MCP hardening, skill load vetting & red-t
         }),
       });
       expect(dryRes.status).toBe(200);
-      const dryJson = (await dryRes.json()) as { dry_run: boolean; counts: { sparks: number } };
+      const dryJson = (await dryRes.json()) as { dry_run: boolean; counts: { claims: number } };
       expect(dryJson.dry_run).toBe(true);
-      expect(dryJson.counts.sparks).toBeGreaterThanOrEqual(1);
+      expect(dryJson.counts.claims).toBeGreaterThanOrEqual(1);
 
       withImmediateTx(h.db, () => {
-        h.db.prepare("DELETE FROM sparks WHERE id = 'spk_wave5_1'").run();
+        h.db.prepare("DELETE FROM claims WHERE id = 'clm_wave5_1'").run();
       });
       const restoreRes = await h.app.request('/api/backup/restore', {
         method: 'POST',
@@ -1677,9 +1677,14 @@ describe('Wave 5 — Encrypted backup, MCP hardening, skill load vetting & red-t
         }),
       });
       expect(restoreRes.status).toBe(200);
-      const restored = h.db.prepare("SELECT content FROM sparks WHERE id = 'spk_wave5_1'").get() as
-        { content: string } | undefined;
-      expect(restored?.content).toBe('记住这枚灵感');
+      const restored = h.db.prepare("SELECT text FROM claims WHERE id = 'clm_wave5_1'").get() as
+        { text: string } | undefined;
+      expect(restored?.text).toBe('记住这枚灵感');
+      expect(
+        h.db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sparks'")
+          .get(),
+      ).toBeUndefined();
 
       // Direct helper rejects short passphrases + invalid envelope shapes
       expect(() => encryptBackupBuffer(Buffer.from('abc'), 'short')).toThrowError(AiloraError);

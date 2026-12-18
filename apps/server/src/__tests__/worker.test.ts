@@ -400,6 +400,83 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
+  it('reuses just-written interactive app HTML metadata instead of duplicating it on read', async () => {
+    const h = setupWorkerHarness();
+    try {
+      type Exec = (input: unknown) => Promise<unknown>;
+      const html = validAppHtml('窗外雨声');
+      const { tools } = createBuiltinWorkerTools(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_app_html_reuse',
+          title: '窗外雨声',
+          intent: '做一个可交互的雨声应用',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+          metadata: { task_kind: 'interactive_app' },
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          browserSessionManager: createFakeBrowserSessionPort(),
+        },
+      );
+      const writeRes = (await (tools.write!.execute as Exec)({
+        path: 'apps/app/index.html',
+        content: html,
+      })) as { ok: boolean; content_hash: string };
+      expect(writeRes.ok).toBe(true);
+
+      const targetedRead = (await (tools.read!.execute as Exec)({
+        path: 'apps/app/index.html',
+        start_line: 1,
+        end_line: 1,
+      })) as { ok: boolean; reused_after_write?: boolean; content?: string };
+      expect(targetedRead.ok).toBe(true);
+      expect(targetedRead.reused_after_write).toBeUndefined();
+      expect(targetedRead.content).toContain('窗外雨声');
+      const readRes = (await (tools.read!.execute as Exec)({
+        path: 'apps/app/index.html',
+      })) as {
+        ok: boolean;
+        reused_after_write?: boolean;
+        content?: string;
+        content_hash?: string;
+        stats?: { chars: number };
+      };
+      expect(readRes.ok).toBe(true);
+      expect(readRes.reused_after_write).toBe(true);
+      expect(readRes.content).toBeUndefined();
+      expect(readRes.content_hash).toBe(writeRes.content_hash);
+      expect(readRes.stats?.chars).toBe(html.length);
+
+      // Once another tool fails, allow a real read so repair/verification can inspect the file.
+      const failedRead = (await (tools.read!.execute as Exec)({
+        path: 'apps/missing.html',
+      })) as { ok: boolean };
+      expect(failedRead.ok).toBe(false);
+      const retryRead = (await (tools.read!.execute as Exec)({
+        path: 'apps/app/index.html',
+      })) as { ok: boolean; reused_after_write?: boolean; content?: string };
+      expect(retryRead.ok).toBe(true);
+      expect(retryRead.reused_after_write).toBeUndefined();
+      expect(retryRead.content).toContain('窗外雨声');
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('lists only normalized credential metadata and filters invalid legacy origins', async () => {
     const h = setupWorkerHarness();
     try {
@@ -611,25 +688,32 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
 
   it('executes interactive apps with mid-flight steers in BuiltinGeneralWorkerAdapter and registers peer external adapters', async () => {
     const appHtml = validAppHtml('四则计算器');
-    const h = setupWorkerHarness([
-      toolResponse('write', { path: 'apps/app/index.html', content: appHtml }, 'tc_write_app'),
-      toolResponse(
-        'finish',
-        {
-          summary: '计算器已经做好并验证通过。',
-          publish_boards: [
-            {
-              deliverable_key: 'app',
-              html_path: 'apps/app/index.html',
-              title: '四则计算器',
-              summary: '可交互应用，点击卡片即可打开使用。',
-              app_mode: 'interactive',
-            },
-          ],
-        },
-        'tc_finish_app',
-      ),
-    ]);
+    const capture: unknown[] = [];
+    const h = setupWorkerHarness(
+      [
+        toolResponse('write', { path: 'apps/app/index.html', content: appHtml }, 'tc_write_app'),
+        textResponse('初稿已写入，等待后续补充。'),
+        toolResponse('read', { path: 'apps/app/index.html' }, 'tc_read_app'),
+        toolResponse(
+          'finish',
+          {
+            summary: '计算器已经做好并验证通过。',
+            publish_boards: [
+              {
+                deliverable_key: 'app',
+                html_path: 'apps/app/index.html',
+                title: '四则计算器',
+                summary: '可交互应用，点击卡片即可打开使用。',
+                app_mode: 'interactive',
+              },
+            ],
+          },
+          'tc_finish_app',
+        ),
+      ],
+      capture,
+    );
+    let drainCalls = 0;
     let steerQueue = [
       {
         id: 's1',
@@ -667,6 +751,8 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           approvalGate: h.approvalGate,
           abortSignal: new AbortController().signal,
           drainSteers: () => {
+            drainCalls += 1;
+            if (drainCalls === 1) return [];
             const drained = steerQueue;
             steerQueue = [];
             return drained;
@@ -690,6 +776,19 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(result.acceptancePassed).toBe(true);
       expect(publishedHtml).toContain('四则计算器');
       expect(containsCspBlockedEval(publishedHtml)).toBe(false);
+      expect(JSON.stringify(capture[0])).toContain('no isolated sandbox is attached in this run');
+      const readSteps = h.db
+        .prepare(
+          "SELECT detail_md FROM run_steps WHERE run_id = ? AND capability = 'worker.read' ORDER BY step_index ASC",
+        )
+        .all(h.runId) as Array<{ detail_md: string | null }>;
+      expect(readSteps.length).toBeGreaterThanOrEqual(1);
+      expect(readSteps.some((step) => (step.detail_md ?? '').includes('已读取'))).toBe(true);
+      expect(
+        readSteps.some((step) =>
+          (step.detail_md ?? '').includes('reusing its authoritative stats'),
+        ),
+      ).toBe(false);
       // appMode persists its implicit skill slug and reports a terminal success outcome.
       expect(skillOutcomes).toEqual([{ slug: 'interactive-app', ok: true }]);
       const skillCtx = h.db
@@ -1568,6 +1667,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         '# 留一盏灯\n\n夜里留灯，是给自己的温柔。',
         'utf8',
       );
+      writeFileSync(join(libraryDir, 'winter.md'), '# 冬晨的物候\n\n窗上结了一层薄霜。', 'utf8');
       withImmediateTx(h.db, () => {
         h.db
           .prepare(
@@ -1576,6 +1676,13 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
              VALUES (?, NULL, ?, 'markdown', 'text/markdown', 'hash-lamp-preload', 'library/lamp.md', 80, '[]', NULL, ?)`,
           )
           .run('lib_preload_1', '留一盏灯', '2026-12-12T00:00:00.000Z');
+        h.db
+          .prepare(
+            `INSERT INTO library_items
+               (id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, deleted_at, created_at)
+             VALUES (?, NULL, ?, 'markdown', 'text/markdown', 'hash-winter-preload', 'library/winter.md', 80, '[]', NULL, ?)`,
+          )
+          .run('lib_preload_2', '冬晨的物候', '2026-12-12T00:00:00.000Z');
       });
       const adapter = new BuiltinGeneralWorkerAdapter();
       const res = await adapter.execute(
@@ -1592,7 +1699,10 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           maxRounds: 4,
           maxCostUsd: 1.0,
           timeoutMs: 60_000,
-          inputRefs: ['lib_preload_1'],
+          inputRefs: [
+            'lib_preload_1',
+            'Collection item lib_preload_2（markdown 文档《冬晨的物候》）',
+          ],
         },
         {
           db: h.db,
@@ -1609,6 +1719,8 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(firstCall).toContain('<library_cache');
       expect(firstCall).toContain('lib_preload_1');
       expect(firstCall).toContain('夜里留灯，是给自己的温柔');
+      expect(firstCall).toContain('lib_preload_2');
+      expect(firstCall).toContain('窗上结了一层薄霜');
       const steps = h.db
         .prepare('SELECT capability FROM run_steps WHERE run_id = ?')
         .all(h.runId) as Array<{ capability: string }>;
@@ -2629,9 +2741,12 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         expect(deniedWrite['ok']).toBe(false);
         expect(deniedWrite['skill_scope_denied']).toBe(true);
         const planRes = await exec('update_plan', {
-          steps: [{ title: 'Read playbook' }, { title: 'Finish task' }],
+          steps: [{ title: 'Read playbook', status: 'in_progress' }, { title: 'Finish task' }],
         });
         expect(planRes['ok']).toBe(true);
+        expect(((planRes['steps'] as Array<{ status: string }> | undefined) ?? [])[0]?.status).toBe(
+          'running',
+        );
         const finishRes = await exec('finish', { summary: 'Finished within skill scope.' });
         expect(finishRes['ok']).toBe(true);
       } finally {

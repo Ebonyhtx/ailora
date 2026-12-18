@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import type { FocusMode } from '@ailora/protocol';
 
 const MAX_PINNED_MEMORY_CHARS = 16_000;
 
@@ -10,7 +9,6 @@ export interface PromptContextInput {
   readonly pinnedCoreMemory: string;
   readonly threadSummary?: string | undefined;
   readonly localDate: string;
-  readonly focusMode: FocusMode;
   readonly activeRunDelta?: string | undefined;
   readonly archivalClaims?: readonly string[] | undefined;
   readonly recentTurnsText?: string | undefined;
@@ -23,7 +21,7 @@ export interface ComposedPromptState {
   readonly immutablePrefix: string;
   readonly prefixSha256: string;
   readonly semiStaticAnchor: string;
-  /** Per-turn volatile suffix (`date + focusMode + activeRun + archival recall + turns`). */
+  /** Per-turn volatile suffix (`date + activeRun + archival recall + turns`). */
   readonly dynamicSuffix: string;
 }
 
@@ -58,9 +56,7 @@ export function buildPrefixStablePrompt(input: PromptContextInput): ComposedProm
     ? `<thread_summary>\n${input.threadSummary.trim()}\n</thread_summary>`
     : '';
 
-  const dynamicParts: string[] = [
-    `<turn_context date="${input.localDate}" focus_mode="${input.focusMode}" />`,
-  ];
+  const dynamicParts: string[] = [`<turn_context date="${input.localDate}" />`];
 
   if (input.activeRunDelta?.trim()) {
     dynamicParts.push(`<active_run_delta>\n${input.activeRunDelta.trim()}\n</active_run_delta>`);

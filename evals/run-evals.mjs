@@ -11,11 +11,11 @@ import { gates } from './local-harness.mjs';
 
 const cases = [
   {
-    name: '01 Turn control: only explicit /spark, /run, /stop leave direct conversation',
+    name: '01 Turn control: only explicit /run and /stop leave direct conversation; retired /spark is ordinary text',
     gate: 'turn_control',
     check: (r) =>
-      r.spark_kind === 'spark' &&
-      r.spark_text === '记一下周末买猫砂' &&
+      r.spark_kind === 'direct' &&
+      r.spark_has_intent === false &&
       r.run_kind === 'run' &&
       r.run_intent === '整理三份仓库报告' &&
       r.stop_kind === 'stop' &&

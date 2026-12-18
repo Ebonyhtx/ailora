@@ -97,7 +97,7 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
           maxCostUsd: 0.25,
           timeoutMs: 180_000,
           steps: [
-            ['scan_items', 'collect', 'steward.sparks.read'],
+            ['scan_items', 'collect', 'steward.context.read'],
             ['apply_triage', 'synthesize', 'library.triage.apply'],
           ],
         },

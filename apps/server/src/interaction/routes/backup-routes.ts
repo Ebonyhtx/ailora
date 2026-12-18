@@ -114,7 +114,6 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     const snapshotData = {
       threads: deps.db.prepare('SELECT * FROM threads').all(),
       messages: deps.db.prepare('SELECT * FROM messages').all(),
-      sparks: deps.db.prepare('SELECT * FROM sparks').all(),
       goals: deps.db.prepare('SELECT * FROM goals').all(),
       boards: deps.db.prepare('SELECT * FROM boards WHERE deleted_at IS NULL').all(),
       library_items: libraryWithContent,

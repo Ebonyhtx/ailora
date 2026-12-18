@@ -550,7 +550,7 @@ const COMPACTED_HISTORICAL_TOOL_FIELD_CHARS = 1_200;
 function compactHistoricalToolInputValue(value: unknown): unknown {
   if (typeof value === 'string') {
     if (value.length <= COMPACTED_HISTORICAL_TOOL_FIELD_CHARS) return value;
-    return `[omitted ${value.length} chars from prior tool-call history; the persisted file and tool result stay authoritative — do not re-read or rewrite the file unless a later check failed or a targeted edit needs exact lines]`;
+    return `[omitted ${value.length} chars from prior tool-call history to keep the prompt cache small. If this call's tool result succeeded, its persisted result is authoritative — do NOT read files back to verify or redo the call. If the call failed, follow its error and repair normally.]`;
   }
   if (Array.isArray(value)) {
     return value.map((entry) => compactHistoricalToolInputValue(entry));

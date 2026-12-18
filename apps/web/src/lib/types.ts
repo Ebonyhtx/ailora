@@ -1,7 +1,6 @@
 import type {
   ContentBlock,
   DeliveryIntent,
-  FocusMode,
   InteractionQuestion,
   PresenceState,
   WorkerAdapterKind,
@@ -281,17 +280,6 @@ export interface ActiveStreamSnapshot {
   readonly stream_id: string;
   readonly text: string;
   readonly started_at: string;
-}
-
-export interface SparkRecord {
-  readonly id: string;
-  readonly content: string;
-  readonly source_thread_id: string | null;
-  readonly source_message_id: string | null;
-  readonly status: 'captured' | 'triaged' | 'promoted_goal' | 'archived';
-  readonly linked_goal_id: string | null;
-  readonly created_at: string;
-  readonly updated_at: string;
 }
 
 export type ComposerContextRefKind =
@@ -1123,12 +1111,9 @@ export interface DeviceRecord {
 }
 
 export interface UserStateRecord {
-  readonly focus_mode: FocusMode;
   readonly timezone: string;
   readonly locale: LocaleCode;
   readonly memory_paused: number;
-  readonly interruption_budget_daily: number;
-  readonly interrupts_today: number;
 }
 
 export interface CapsuleItemRecord {
@@ -1146,7 +1131,6 @@ export interface AttentionCapsulePayload {
   readonly capsule_items: readonly CapsuleItemRecord[];
   readonly digest_items?: readonly CapsuleItemRecord[] | undefined;
   readonly pending_approvals: readonly ApprovalItem[];
-  readonly unreviewed_sparks_count: number;
 }
 
 export interface SearchResultPayload {

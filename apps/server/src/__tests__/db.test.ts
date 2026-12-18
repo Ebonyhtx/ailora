@@ -51,6 +51,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0033',
         '0034',
         '0035',
+        '0036',
       ]);
 
       const second = runMigrations(db);
@@ -60,11 +61,18 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0035');
-      const seededState = db
-        .prepare('SELECT interruption_budget_daily FROM user_state WHERE id = 1')
-        .get() as { interruption_budget_daily: number };
-      expect(seededState.interruption_budget_daily).toBe(3);
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0036');
+      const userStateColumns = (
+        db.prepare('PRAGMA table_info(user_state)').all() as Array<{ name: string }>
+      ).map((c) => c.name);
+      expect(userStateColumns).toEqual(['id', 'timezone', 'locale', 'memory_paused', 'updated_at']);
+      expect(
+        db.prepare('SELECT timezone, locale, memory_paused FROM user_state WHERE id = 1').get(),
+      ).toEqual({
+        timezone: 'UTC',
+        locale: 'zh-CN',
+        memory_paused: 0,
+      });
       const runColumns = db.prepare('PRAGMA table_info(runs)').all() as Array<{
         name: string;
         dflt_value: string | null;
@@ -316,7 +324,8 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0021_') ||
           name.startsWith('0024_') ||
           name.startsWith('0025_') ||
-          name.startsWith('0028_')
+          name.startsWith('0028_') ||
+          name.startsWith('0036_')
         ) {
           continue;
         }
@@ -384,10 +393,10 @@ describe('apps/server SQLite DB & migrations', () => {
         expect(() =>
           withImmediateTx(db, () => {
             appendEventLog(db, {
-              eventType: 'focus.updated',
+              eventType: 'settings.updated',
               entityType: 'user_state',
               entityId: '1',
-              payload: { focus_mode: 'work' },
+              payload: { locale: 'zh-CN' },
             });
             throw new Error('simulated crash');
           }),
@@ -820,6 +829,142 @@ describe('apps/server SQLite DB & migrations', () => {
         status: 'pending',
         processed_at: null,
       });
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('drops retired Phase 2 concepts and remaps legacy event types in migration 0036', () => {
+    const sourceDir = join(process.cwd(), 'src/db/migrations');
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-mig-0036-'));
+    const partialDir = join(dir, 'migrations');
+    mkdirSync(partialDir, { recursive: true });
+    for (const name of readdirSync(sourceDir).filter((n) => /^\d{4}_.+\.sql$/.test(n))) {
+      if (name.startsWith('0036_')) continue;
+      writeFileSync(join(partialDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
+    }
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db, partialDir);
+      const now = '2026-12-19T00:00:00.000Z';
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO sparks (id, content, source_thread_id, status, created_at, updated_at)
+           VALUES ('spk_legacy', '旧灵感', 'thread_main', 'captured', ?, ?)`,
+        ).run(now, now);
+        db.prepare(
+          `INSERT INTO evolution_proposals (id, proposal_type, target, summary, proposal_json, created_at, updated_at)
+           VALUES ('evp_legacy', 'prompt_patch', 'memory', '旧提案', '{}', ?, ?)`,
+        ).run(now, now);
+        const insertAttention = db.prepare(
+          `INSERT INTO attention_queue (id, kind, ref_id, title, urgency, actionability, surface_target, min_focus_mode, created_at, feedback, feedback_at, score)
+           VALUES (?, ?, ?, ?, 0.5, 0.5, 'capsule', 'life', ?, ?, ?, ?)`,
+        );
+        insertAttention.run('att_approval', 'approval', 'apr_1', '审批', now, null, null, 0);
+        insertAttention.run(
+          'att_spark',
+          'spark_review',
+          'spk_legacy',
+          '旧灵感待整理',
+          now,
+          null,
+          null,
+          0,
+        );
+        insertAttention.run('att_digest', 'digest', 'dig_1', '摘要', now, 'ignored', now, 0.4);
+        db.prepare(
+          `INSERT OR REPLACE INTO system_meta (key, value, updated_at)
+           VALUES ('alignment_synthesis_v1', '{}', ?), ('alignment_version', '1', ?), ('attention_feedback_v1', '{}', ?), ('trash_reminder_muted', '1', ?)`,
+        ).run(now, now, now, now);
+        db.prepare(
+          `UPDATE user_state SET focus_mode = 'deep_focus', timezone = 'Asia/Shanghai', interruption_budget_daily = 12, interrupts_today = 4 WHERE id = 1`,
+        ).run();
+      });
+      db.prepare(
+        `INSERT INTO event_log (event_type, entity_type, entity_id, payload_json, created_at)
+           VALUES ('spark.updated', 'spark', 'spk_legacy', '{}', ?), ('focus.updated', 'user_state', '1', '{}', ?), ('evolution.updated', 'evolution', 'evp_legacy', '{}', ?), ('message.created', 'message', 'msg_1', '{}', ?)`,
+      ).run(now, now, now, now);
+      const seqBefore = db
+        .prepare('SELECT seq, event_type FROM event_log ORDER BY seq')
+        .all() as Array<{ seq: number; event_type: string }>;
+      expect(seqBefore.map((r) => r.event_type)).toEqual([
+        'spark.updated',
+        'focus.updated',
+        'evolution.updated',
+        'message.created',
+      ]);
+
+      const applied = runMigrations(db, sourceDir);
+      expect(applied.map((m) => m.version)).toEqual(['0036']);
+      expect(
+        db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('sparks', 'evolution_proposals')",
+          )
+          .all(),
+      ).toEqual([]);
+      const attentionColumns = (
+        db.prepare('PRAGMA table_info(attention_queue)').all() as Array<{ name: string }>
+      ).map((c) => c.name);
+      expect(attentionColumns).toEqual([
+        'id',
+        'kind',
+        'ref_id',
+        'title',
+        'urgency',
+        'actionability',
+        'surface_target',
+        'expires_at',
+        'resolved_at',
+        'created_at',
+        'dedupe_key',
+        'suppressed_reason',
+      ]);
+      expect(db.prepare('SELECT id, kind FROM attention_queue ORDER BY id').all()).toEqual([
+        { id: 'att_approval', kind: 'approval' },
+        { id: 'att_digest', kind: 'digest' },
+      ]);
+      const attentionIndexes = (
+        db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'attention_queue'",
+          )
+          .all() as Array<{ name: string }>
+      ).map((r) => r.name);
+      expect(attentionIndexes).toEqual(
+        expect.arrayContaining(['idx_attention_unresolved', 'idx_attention_dedupe']),
+      );
+      expect(
+        db.prepare('SELECT timezone, locale, memory_paused FROM user_state WHERE id = 1').get(),
+      ).toEqual({ timezone: 'Asia/Shanghai', locale: 'zh-CN', memory_paused: 0 });
+      const userColumns = (
+        db.prepare('PRAGMA table_info(user_state)').all() as Array<{ name: string }>
+      ).map((c) => c.name);
+      expect(userColumns).toEqual(['id', 'timezone', 'locale', 'memory_paused', 'updated_at']);
+      expect(
+        db
+          .prepare(
+            "SELECT key FROM system_meta WHERE key IN ('alignment_synthesis_v1', 'alignment_version', 'attention_feedback_v1')",
+          )
+          .all(),
+      ).toEqual([]);
+      expect(
+        (
+          db.prepare("SELECT value FROM system_meta WHERE key = 'trash_reminder_muted'").get() as {
+            value: string;
+          }
+        ).value,
+      ).toBe('1');
+      const seqAfter = db
+        .prepare('SELECT seq, event_type FROM event_log ORDER BY seq')
+        .all() as Array<{ seq: number; event_type: string }>;
+      expect(seqAfter).toEqual([
+        { seq: seqBefore[0]!.seq, event_type: 'settings.updated' },
+        { seq: seqBefore[1]!.seq, event_type: 'settings.updated' },
+        { seq: seqBefore[2]!.seq, event_type: 'settings.updated' },
+        { seq: seqBefore[3]!.seq, event_type: 'message.created' },
+      ]);
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });

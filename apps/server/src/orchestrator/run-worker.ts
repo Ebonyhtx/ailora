@@ -103,12 +103,12 @@ export const BUILT_IN_SOPS: readonly BuiltInSopCatalogItem[] = [
     id: 'sop.digest.daily',
     titleZh: '每日案头晨报',
     titleEn: 'Daily Desk Digest',
-    description: 'Gather recent notes, sparks, and memories into a calm desk digest.',
+    description: 'Gather recent notes and memories into a calm desk digest.',
     constraints: { maxCostUsd: 0.25, timeoutMs: 180_000 },
     steps: [
       {
         stepId: 'collect_context',
-        name: '汇总近况与惦记',
+        name: '汇总近况与记忆',
         capability: 'steward.context.read',
         kind: 'collect',
       },
@@ -155,20 +155,20 @@ export const BUILT_IN_SOPS: readonly BuiltInSopCatalogItem[] = [
   },
   {
     id: 'sop.library.triage',
-    titleZh: '整理惦记与留存文档',
-    titleEn: 'Sparks & Library Triage',
-    description: 'Organize pending sparks and summarize saved library items.',
+    titleZh: '整理案头纪要',
+    titleEn: 'Desk Triage',
+    description: 'Summarize active memories and goals into a saved desk note.',
     constraints: { maxCostUsd: 0.25, timeoutMs: 180_000 },
     steps: [
       {
         stepId: 'scan_items',
-        name: '清点尚未整理的惦记与文档',
-        capability: 'steward.sparks.read',
+        name: '清点记忆锚点与进行中的事项',
+        capability: 'steward.context.read',
         kind: 'collect',
       },
       {
         stepId: 'apply_triage',
-        name: '归纳主题并生成整理目录',
+        name: '归纳主题并生成整理纪要',
         capability: 'library.triage.apply',
         kind: 'synthesize',
       },
@@ -899,11 +899,6 @@ export class RunWorker {
       };
 
       if (step.kind === 'collect') {
-        const sparks = this.db
-          .prepare(
-            "SELECT id, content, created_at FROM sparks WHERE status = 'captured' ORDER BY created_at DESC LIMIT 12",
-          )
-          .all() as Array<{ id: string; content: string; created_at: string }>;
         const claims = this.db
           .prepare(
             "SELECT topic, text FROM claims WHERE status = 'active' ORDER BY salience DESC LIMIT 12",
@@ -918,17 +913,15 @@ export class RunWorker {
           step_id: step.stepId,
           attempt: 1,
           status: 'succeeded',
-          summary: `Collected ${sparks.length} sparks, ${claims.length} claims, ${goals.length} goals`,
-          outputs: { sparks, claims, goals },
+          summary: `Collected ${claims.length} claims, ${goals.length} goals`,
+          outputs: { claims, goals },
           artifacts: [],
         };
       } else if (step.kind === 'synthesize') {
         const collected = (collectStep ? contextByStep[collectStep.stepId] : {}) as {
-          sparks?: Array<{ content: string }>;
           claims?: Array<{ topic: string; text: string }>;
           goals?: Array<{ title: string }>;
         };
-        const sparkLines = (collected.sparks ?? []).map((s) => `- ${s.content}`).join('\n');
         const claimLines = (collected.claims ?? [])
           .map((c) => `- [${c.topic}] ${c.text}`)
           .join('\n');
@@ -945,7 +938,7 @@ export class RunWorker {
             runId: currentRun.id,
             system:
               'You are Ailora compiling a calm, concise personal desk note in warm prose Markdown. Stick strictly to the supplied data.',
-            prompt: `Task: ${flow.titleZh}\nGoals:\n${goalLines || '(none)'}\nSparks:\n${sparkLines || '(none)'}\nMemories:\n${claimLines || '(none)'}`,
+            prompt: `Task: ${flow.titleZh}\nGoals:\n${goalLines || '(none)'}\nMemories:\n${claimLines || '(none)'}`,
             ...(signal ? { abortSignal: signal } : {}),
           });
           if (signal?.aborted) {
@@ -956,9 +949,6 @@ export class RunWorker {
         } else {
           bodyMd = [
             `# ${flow.titleZh}`,
-            '',
-            `### 眼下记挂的「惦记」(${(collected.sparks ?? []).length} 条)`,
-            sparkLines || '- 暂无未整理的惦记。',
             '',
             `### 进行中的「关注」(${(collected.goals ?? []).length} 项)`,
             goalLines || '- 案头暂未挂起固定事项。',

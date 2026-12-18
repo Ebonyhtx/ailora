@@ -32,10 +32,10 @@ Every step ships with sensible defaults and a clear skip/continue path—users n
 - Opening any device reveals a calm morning note inside the conversation stream while Ailora's top-center companion stays understated (`安生在侧` / `等你点个头`).
 - Tapping any reference opens it inside **`收藏`** (documents / media / apps). Any item can be cited back into chat.
 
-### 2.2 Mid-Work Jump-Thought (Sparks)
-- Ailora does not interrupt with routine updates while work is in progress (Focus Mode was removed by ADR-0060); non-urgent updates wait for the next fixed digest window, while approval requests still surface immediately.
-- Mid-coding, a random thought strikes (*"记一下周末买猫砂"*). User taps `✦` (or types `/spark` / `"记一下..."`, or triggers `Alt/Opt+Space` on Desktop HUD).
-- Ailora absorbs it as a **1-line inline Spark chip** (`✦ 已收进灵感 · 不打断当前话题`), saving to `sparks` without shifting context or spawning a Run.
+### 2.2 Mid-Work Jump-Thought (Ordinary Chat Message)
+- Ailora does not interrupt with routine updates while work is in progress; non-urgent updates wait for the next fixed digest window, while approval requests still surface immediately.
+- Mid-coding, a random thought strikes (*"记一下周末买猫砂"*). The user types it in the main conversation; it is handled as ordinary chat input—nothing is silently stored in a separate Spark table or returned as an inline capture chip (retired in the Phase 2 cleanup, migration `0036`).
+- The message stays in conversation history and can be recalled or turned into a task in a later turn.
 
 ### 2.3 Async Delegation & Cross-Device Approval
 - On desktop, user asks Ailora to book Saturday's train ticket (`G7031`). `interaction/` hands off a Durable Run (`orchestrator/`) and immediately confirms receipt while keeping chat non-blocking.
@@ -51,7 +51,7 @@ Every step ships with sensible defaults and a clear skip/continue path—users n
 
 ## 3. Journey 3 · Offline, Poor-Network & Multi-Device Handoff
 
-1. **Optimistic Capture (`0ms`)**: Entering a message, Spark, or card choice offline commits immediately to client persistent Outbox (`IndexedDB` on Web/PWA, `expo-sqlite` on Mobile) with a UUID `client_mutation_id` and displays a subtle `待同步` indicator.
+1. **Optimistic Capture (`0ms`)**: Entering a message or card choice offline commits immediately to client persistent Outbox (`IndexedDB` on Web/PWA, `expo-sqlite` on Mobile) with a UUID `client_mutation_id` and displays a subtle `待同步` indicator.
 2. **Reconnect Convergence**: When connectivity returns, Outbox flushes FIFO; server deduplicates via `client_mutation_id` unique constraint while WebSocket replays missed `event_log` rows from `?since_seq=N`.
 3. **Device Switch Continuity**: Starting a chat on phone and opening Web/Desktop seconds later loads identical `event_log` sequence, Capsule items, folded receipts, and identity/memory state (no Focus Mode; ADR-0060).
 
@@ -61,8 +61,8 @@ Every step ships with sensible defaults and a clear skip/continue path—users n
 
 | Failure Condition | What Keeps Working | What Suspends Safely & UX Shown |
 | :--- | :--- | :--- |
-| **Client Offline** | Reading cached history/Library, composing messages/Sparks, queuing card actions into Outbox | Remote runs wait on Brain; subtle header pill (`离线 · 已存入待发队列`), zero blocking modals |
-| **All LLM Providers Down / Quota Hit** | Fast search, Memory Topic browsing/editing, Spark capture, Library, deterministic Cron rules | LLM turns & agentic steps queue cleanly; Ailora reports which provider failed (`ERR_LLM_AUTH` vs transient `429/5xx`) with calm Settings shortcut |
+| **Client Offline** | Reading cached history/Library, composing messages, queuing card actions into Outbox | Remote runs wait on Brain; subtle header pill (`离线 · 已存入待发队列`), zero blocking modals |
+| **All LLM Providers Down / Quota Hit** | Fast search, Memory Topic browsing/editing, Library, deterministic Cron rules | LLM turns & agentic steps queue cleanly; Ailora reports which provider failed (`ERR_LLM_AUTH` vs transient `429/5xx`) with calm Settings shortcut |
 | **Sandbox / Browser Sidecar Down** | Companion chat, Memory, Host Connectors (Email/RSS/GitHub), file tools, built-in routine flows not needing container/CDP | `shell` reports `{ok:false, unavailable:true}` immediately without a failed step or approval card (no host shell fallback); browser steps mark `retryable` or ask user if fallback to lightweight fetch is desired |
 
 - **Overnight Expired Approval**: An unapproved card past TTL expires cleanly out of the active main stream and archives inside **`请示`** (`已过期`); clicking that expired ledger entry triggers `card.expired_interaction` to wake Ailora and issue a fresh `approval_id` card—never silently executing stale grants.

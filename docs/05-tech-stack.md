@@ -44,7 +44,7 @@ ailora/
 │   │                           #   src/worker/        Peer agent runtime, canonical worker toolset, skill catalog, external adapters
 │   │                           #   src/watch/         Read-only acceptance inspection + footprint/goal projection
 │   │                           #   src/capabilities/  Host connectors, MCP client, sandbox-broker RPC, lazy browser CDP
-│   │                           #   src/steward/       Post-turn claims/sparks, Heartbeat/Attention Gate, Dreaming, nightly GC
+│   │                           #   src/steward/       Post-turn claims, Heartbeat/Attention Gate, Dreaming, nightly GC
 │   │                           #   src/approval/      4-tuple Policy Gate & out-of-band confirm
 │   │                           #   src/vault/         AES-256-GCM vault & Host Egress credential injector
 │   │                           #   src/llm/           ModelGateway (ai-sdk adapters + cache metrics + model_usage)
@@ -70,7 +70,7 @@ ailora/
 1. **Single Billing Authority**: Wraps `ai` (`streamText`, `generateText`, `generateObject`, `embed`) and atomically logs `(run_id, plane, provider, model, input_tokens, output_tokens, cache_read_tokens, latency_ms, cost_usd)` into `model_usage`.
 2. **Prefix-Stable Caching**: `composeState` aligns static Persona + Tool Schemas + Pinned Core Memory first so Anthropic/OpenAI/Gemini prefix caches yield high `cache_read_tokens` hits (dramatically cutting latency & cost).
 3. **Logical Tiers & Classified Fallback**:
-   - Tiers: `fast_cheap` (sparks triage, compaction, summaries, milestone verification), `balanced` (companion chat, built-in routine flows), `deep` (complex coding/planning), `embedding` (compact `768d` memory vectors tracked in `system_meta`).
+   - Tiers: `fast_cheap` (compaction, summaries, heartbeat/digest generation, milestone verification), `balanced` (companion chat, built-in routine flows), `deep` (complex coding/planning), `embedding` (compact `768d` memory vectors tracked in `system_meta`).
    - `429` / `5xx` / timeout → exponential backoff + fallback chain; `401` / `403` / invalid config → immediate fail with actionable user notice.
 
 ---

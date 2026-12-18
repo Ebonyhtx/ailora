@@ -63,7 +63,6 @@ import {
   isValidRunTransition,
   safeJsonParse,
   shouldEscalateIncident,
-  shouldSurfaceAttention,
   chatToolMetadata,
   toolsForProfileNames,
   allToolDefinitions,
@@ -315,7 +314,7 @@ describe('@ailora/protocol approvals', () => {
   });
 });
 
-describe('@ailora/protocol manifests & focus mode', () => {
+describe('@ailora/protocol manifests & attention signals', () => {
   it('rejects bare wildcard tools in skills and enforces OAuth PKCE in MCP registry', () => {
     const badSkill = SkillManifestSchema.safeParse({
       schema_version: '1.0',
@@ -353,7 +352,7 @@ describe('@ailora/protocol manifests & focus mode', () => {
     expect(validMcp.success).toBe(true);
   });
 
-  it('validates character, board bridge, and attention focus thresholds', () => {
+  it('validates character and board bridge contracts', () => {
     expect(
       CharacterConfigSchema.safeParse({
         schema_version: '1.0',
@@ -417,10 +416,6 @@ describe('@ailora/protocol manifests & focus mode', () => {
         }).success,
       ).toBe(true);
     }
-
-    expect(shouldSurfaceAttention('deep_focus', 0.7, false)).toBe(false);
-    expect(shouldSurfaceAttention('deep_focus', 0.92, false)).toBe(true);
-    expect(shouldSurfaceAttention('work', 0.3, true)).toBe(true);
   });
 
   it('validates rich content blocks, multi-question cards, adapters, and safe vault items', () => {

@@ -56,7 +56,7 @@ These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), 
 
 | 术语 | 定义 |
 | :--- | :--- |
-| **Direct Turn** | 不需要 durable Run 的即时对话回合；纯问答、显式 `/spark` 捕获、直接记忆读取与白名单内的偏好/人格提议在 interaction 层内完成。 |
+| **Direct Turn** | 不需要 durable Run 的即时对话回合；纯问答、直接记忆读取与白名单内的偏好/人格提议在 interaction 层内完成。 |
 | **Durable Run / Task** | 有状态、可恢复、受预算与 watchdog 约束的执行单元；写入 `runs` / `run_steps` / `run_checkpoints`。 |
 | **One Agent Core** | Turn 与 Task 共用同一身份/记忆前缀与工具注册表；区别只在执行契约（`main` role profile vs durable Task；旧 `conversation` 标签已删除），不是两个人格。 |
 | **`main` role profile（对话回合工具集）** | 对话回合可用的工具集合（旧称 Turn profile，现统一为 `main` role profile）：只读、呈现/案头控制、`delegate_worker`/`steer_worker`/`inspect_worker`、`manage_plugin` 以及 `inline_memory` 白名单；不含 `write`/`edit`/`shell`/外发工具。 |
@@ -70,8 +70,9 @@ These names are reserved by [`ADR-0021`](adr/0021-one-agent-core-turn-task.md), 
 | **回合后校验** | 现行契约（ADR-0041 Phase 3 + ADR-0061）：主模型基于真实 `ActionReceipt`/工具结果自然表述，结构化 `action_claims` 只能引用同轮成功回执；ADR-0061 已移除 runtime 追加的固定确认/兜底散文，无效/失败回合重试一次后以 `chat.error`/错误状态结束且不写 assistant 气泡；旧“无证据改写作尚未执行”的句式校验已删除。 |
 | **Worker** | 真正执行文件、命令、检索、浏览器、MCP 的 peer agent 运行时（规范工具名以 `worker/builtin-tools.ts` 为准）；不得直接给用户发消息。 |
 | **Capability** | 受审批与 vault 约束的外部能力：连接器、MCP、sandbox、browser。 |
-| **Steward** | 后台异步管家：claims、压缩、dreaming、四份站立手稿、技能生命周期、受控进化、清洁与反熵；不是第二人格。 |
-| **Attention Gate** | 独立投递闸门：数据有效性/安全校验、去重/冷却、过期、显式审批豁免；ADR-0060 已移除专注模式、静默时段、每日打扰预算、反馈债务与评分闸门（旧字段仅兼容读写）；只决定是否/如何投递，不改写文案。 |
+| **Steward** | 后台异步管家：claims、压缩、dreaming、四份站立手稿、技能生命周期、清洁与反熵；不是第二人格。 |
+| **Attention Gate** | 独立投递闸门：数据有效性/安全校验、去重/冷却、过期、显式审批豁免；ADR-0060 已移除专注模式、静默时段、每日打扰预算、反馈债务与评分闸门，迁移 `0036` 清理旧列与旧键；只决定是否/如何投递，不改写文案。 |
+| **Sparks（已退役）** | 早期即时灵感捕获表与 `/spark`/“记一下”捕获路径；ADR-0067 Phase 2 清理后迁移 `0036` 已删除表/API/Outbox 分支，普通聊天消息继续由主回合处理。 |
 | **Handoff** | Task/Worker 完成后写入的耐久简报（规范表 `subagent_handoffs`；旧 `run_handoffs` 在 release N+1 已归档为只读 `legacy_run_handoffs_archive`）；主 Agent 复验新鲜度与是否重复，再交 Attention Gate 决定进对话/摘要/归档。 |
 | **四份站立手稿** | `IDENTITY.md` / `SOUL.md` / `USER.md` / `MEMORY.md`，分别对应自述、心性、关于你、记忆；旧版本可查、可撤销。 |
 | **Watch** | 只读观察层：验收、足迹投影、目标进度；不得修改 Run 或联系用户。 |

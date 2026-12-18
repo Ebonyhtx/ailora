@@ -10,7 +10,6 @@ export const SYSTEM_META_KEYS = {
   embeddingDim: 'embedding_dim',
   approvalPolicy: 'approval_policy_v1',
   uiPrefs: 'ui_prefs_v1',
-  attentionFeedback: 'attention_feedback_v1',
   characterConfig: 'character_config_v1',
   characterStyleNote: 'character_style_note_v1',
   themeId: 'theme_id',
@@ -21,8 +20,6 @@ export const SYSTEM_META_KEYS = {
   llmProfiles: 'llm_profiles_v1',
   llmProvidersV2: 'llm_providers_v2',
   migration0023Report: 'migration_0023_report',
-  legacyAlignmentSynthesis: 'alignment_synthesis_v1',
-  legacyAlignmentVersion: 'alignment_version',
 } as const;
 
 export type SystemMetaKey = (typeof SYSTEM_META_KEYS)[keyof typeof SYSTEM_META_KEYS];

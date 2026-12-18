@@ -1087,6 +1087,12 @@ function writeRunContextJsonValue(
   });
 }
 
+function clearRunContextValue(db: DatabaseSync, runId: string, key: string): void {
+  withImmediateTx(db, () => {
+    db.prepare('DELETE FROM run_context WHERE run_id = ? AND key = ?').run(runId, key);
+  });
+}
+
 function resolveHandoffId(db: DatabaseSync, runId: string): string {
   const existing = db
     .prepare('SELECT handoff_id FROM subagent_handoffs WHERE run_id = ?')
@@ -1747,9 +1753,9 @@ export function extractContextLibraryItemIds(inputRefs: unknown): string[] {
   const ids: string[] = [];
   for (const ref of inputRefs) {
     if (typeof ref !== 'string') continue;
-    const match = /^(lib_[A-Za-z0-9_-]+)/.exec(ref.trim());
-    if (!match || !match[1]) continue;
-    if (!ids.includes(match[1])) ids.push(match[1]);
+    const match = /(?<![a-z0-9_])lib_[A-Za-z0-9_-]{4,64}/i.exec(ref.trim());
+    if (!match || !match[0]) continue;
+    if (!ids.includes(match[0])) ids.push(match[0]);
     if (ids.length >= 24) break;
   }
   return ids;
@@ -1880,6 +1886,7 @@ async function runVerifierSubagent(params: {
         artifacts: params.artifacts,
         evidence: params.evidence,
         verificationRoute: params.verificationRoute,
+        contextLibraryItemIds,
       }),
       mode: 'react',
       adapter: 'builtin',
@@ -3652,6 +3659,10 @@ async function runWorkerAcceptancePipeline(
           workspaceSubdir: input.workspaceSubdir,
         });
         if (humanGate.kind === 'suspend' && humanGate.request) {
+          // A delivery checkpoint ends the current worker attempt: the next execution after
+          // approval is a fresh attempt, never a replay of an earlier repair attempt's
+          // idempotency cache (which would skip finish/edits and leave finish state unset).
+          clearRunContextValue(db, run.id, 'active_attempt_idempotency_key');
           const interruptionRes: WorkerRunResult = {
             status: 'interrupted',
             summary: res.summary,

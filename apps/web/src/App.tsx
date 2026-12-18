@@ -306,15 +306,12 @@ export function App() {
   const uiPrefsQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const uiPrefsSeqRef = useRef(0);
   const [userState, setUserState] = useState<UserStateRecord>({
-    focus_mode: 'life',
     timezone:
       typeof Intl !== 'undefined'
         ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
         : 'Asia/Shanghai',
     locale: inferLocaleFromBrowser(),
     memory_paused: 0,
-    interruption_budget_daily: 3,
-    interrupts_today: 0,
   });
 
   const locale = userState.locale;
@@ -1278,7 +1275,7 @@ export function App() {
             })
             .catch(() => undefined);
         });
-      } else if (t === 'settings.updated' || t === 'focus.updated') {
+      } else if (t === 'settings.updated') {
         if (evt.entity_type === 'thread') {
           scheduleCoalescedRefresh('threads', () => {
             void ailoraApi

@@ -127,6 +127,8 @@ export interface PendingPaymentReconfirmState {
 export interface WorkerToolsSessionState {
   readonly readHashes: Map<string, string>;
   readonly writtenPaths: Set<string>;
+  /** Interactive-app HTML written in this attempt; immediate reads reuse metadata instead of duplicating content. */
+  readonly appHtmlWriteHashes: Map<string, string>;
   readonly deliverables: WorkerDeliverable[];
   finishSummary: string | null;
   finishAccepted: boolean;
@@ -174,6 +176,7 @@ export function createBuiltinWorkerTools(
   const state: WorkerToolsSessionState = {
     readHashes: loadReadHashes(ctx.db, spec.runId),
     writtenPaths: new Set<string>(),
+    appHtmlWriteHashes: new Map<string, string>(),
     deliverables: [],
     finishSummary: null,
     finishAccepted: false,
@@ -536,6 +539,7 @@ export function createBuiltinWorkerTools(
     meta?: Record<string, unknown>,
     keyInput?: unknown,
   ) => {
+    if (!ok) state.appHtmlWriteHashes.clear();
     const toolHash =
       keyInput !== undefined
         ? sha256Hex(`${capability}:${JSON.stringify(keyInput)}`).slice(0, 16)
@@ -738,6 +742,34 @@ export function createBuiltinWorkerTools(
         persistReadHashes();
 
         const allLines = rawText.split(/\r?\n/);
+        // Any explicit line range is a targeted read (never collapse it to metadata-only reuse).
+        const targetedRange = typeof start_line === 'number' || typeof end_line === 'number';
+        const appHtmlReuseHash =
+          spec.metadata?.['task_kind'] === 'interactive_app' &&
+          resolved.relPosix.toLowerCase().endsWith('.html')
+            ? state.appHtmlWriteHashes.get(resolved.relPosix)
+            : undefined;
+        if (appHtmlReuseHash && appHtmlReuseHash === hash && !targetedRange) {
+          endStep(
+            sid,
+            `读取 ${path}`,
+            'worker.read',
+            true,
+            `\`${resolved.relPosix}\` is the interactive-app HTML just written in this run and is unchanged; reusing its authoritative stats instead of duplicating content.`,
+            { path, reused_after_write: true },
+            { path },
+          );
+          return {
+            ok: true,
+            path: resolved.relPosix,
+            total_lines: allLines.length,
+            stats: computeWorkspaceTextStats(rawText),
+            content_hash: hash,
+            reused_after_write: true,
+            content_omitted: true,
+            note: 'This HTML was authored and written by your own tool call in this run and is unchanged on disk. Its persisted content and hash are authoritative; it is not repeated to protect prompt cache. Proceed with browser(action="smoke_test_html") or finish instead of re-reading.',
+          };
+        }
         const s = Math.max(1, start_line ?? 1);
         const e = Math.min(allLines.length, end_line ?? Math.min(allLines.length, s + 400));
         const sliced = allLines
@@ -1151,6 +1183,12 @@ export function createBuiltinWorkerTools(
         atomicWriteUtf8(resolved.absPath, content, workspaceDir);
         state.readHashes.set(resolved.relPosix, newHash);
         state.writtenPaths.add(resolved.relPosix);
+        if (
+          spec.metadata?.['task_kind'] === 'interactive_app' &&
+          resolved.relPosix.toLowerCase().endsWith('.html')
+        ) {
+          state.appHtmlWriteHashes.set(resolved.relPosix, newHash);
+        }
         persistReadHashes();
         bumpWorkspaceVersion(ctx.db, spec.runId);
 
@@ -1214,7 +1252,7 @@ export function createBuiltinWorkerTools(
           content_hash: newHash,
           content_stats: computeWorkspaceTextStats(content),
           ...(publishedLibItemId ? { published_library_item_id: publishedLibItemId } : {}),
-          note: 'Exact content is already in context. Do not read this file back just to verify it; only read again if you need further edits or a check failed.',
+          note: 'Content is in context; do not re-read to verify.',
         };
         rememberIdempotentResult(idemKey, 'write', result);
         return result;
@@ -3086,8 +3124,8 @@ export function createBuiltinWorkerTools(
               : {}),
             next_action: verified.ok
               ? browserUnavailable
-                ? 'Offline static verification passed because the managed browser is unavailable. Treat verification as passed: call finish with publish_boards now. Do NOT retry smoke_test_html, do NOT probe shell/npm/jsdom/chromium, and do NOT re-read or re-grep this HTML.'
-                : 'Smoke test passed. Call finish with publish_boards now; do not re-read/re-grep this HTML or re-run this smoke test unless the file changed again.'
+                ? 'Offline static verification passed (browser unavailable). Call finish now; do not retry smoke_test_html or re-read the HTML.'
+                : 'Smoke test passed. Call finish with publish_boards now; do not re-read or re-run this check unless the file changed.'
               : 'Fix the reported errors, then re-run smoke_test_html.',
           };
         }
@@ -3592,7 +3630,7 @@ export function createBuiltinWorkerTools(
               artifact_refs: z.array(z.string().min(1).max(120)).max(30).optional(),
               parallel_group: z.string().max(80).nullable().optional(),
               status: z
-                .enum(['pending', 'running', 'done', 'failed', 'blocked', 'skipped'])
+                .enum(['pending', 'running', 'in_progress', 'done', 'failed', 'blocked', 'skipped'])
                 .optional(),
             }),
           )
@@ -3627,7 +3665,7 @@ export function createBuiltinWorkerTools(
               artifact_refs: z.array(z.string().min(1).max(120)).max(30).optional(),
               parallel_group: z.string().max(80).nullable().optional(),
               status: z
-                .enum(['pending', 'running', 'done', 'failed', 'blocked', 'skipped'])
+                .enum(['pending', 'running', 'in_progress', 'done', 'failed', 'blocked', 'skipped'])
                 .optional(),
             }),
           )
@@ -3676,7 +3714,9 @@ export function createBuiltinWorkerTools(
                       ...(step.parallel_group !== undefined
                         ? { parallel_group: step.parallel_group }
                         : {}),
-                      ...(step.status !== undefined ? { status: step.status } : {}),
+                      ...(step.status !== undefined
+                        ? { status: step.status === 'in_progress' ? 'running' : step.status }
+                        : {}),
                     })),
                   }
                 : {}),
@@ -3725,7 +3765,9 @@ export function createBuiltinWorkerTools(
                       ...(step.parallel_group !== undefined
                         ? { parallel_group: step.parallel_group }
                         : {}),
-                      ...(step.status !== undefined ? { status: step.status } : {}),
+                      ...(step.status !== undefined
+                        ? { status: step.status === 'in_progress' ? 'running' : step.status }
+                        : {}),
                     })),
                   }
                 : {}),
@@ -3744,12 +3786,15 @@ export function createBuiltinWorkerTools(
               id: s.id,
               seq: s.seq + 1,
               title: s.title,
-              summary: s.summary,
               status: s.status,
-              depends_on: s.depends_on_json ? JSON.parse(s.depends_on_json) : [],
-              owner_run_id: s.owner_run_id ?? null,
-              artifact_refs: s.artifact_refs_json ? JSON.parse(s.artifact_refs_json) : [],
-              parallel_group: s.parallel_group ?? null,
+              ...(s.depends_on_json && s.depends_on_json !== '[]'
+                ? { depends_on: JSON.parse(s.depends_on_json) }
+                : {}),
+              ...(s.owner_run_id ? { owner_run_id: s.owner_run_id } : {}),
+              ...(s.artifact_refs_json && s.artifact_refs_json !== '[]'
+                ? { artifact_refs: JSON.parse(s.artifact_refs_json) }
+                : {}),
+              ...(s.parallel_group ? { parallel_group: s.parallel_group } : {}),
             })),
           };
         } catch (err) {
@@ -4132,12 +4177,16 @@ export function createBuiltinWorkerTools(
           ok: true,
           accepted: true,
           published_boards: publishedBoards,
-          deliverables: state.deliverables.map((d) => ({
-            title: d.title,
-            path: d.path,
-            board_id: d.boardId,
-            library_item_id: d.libraryItemId,
-          })),
+          deliverables: state.deliverables
+            .filter((d) => !d.isBoard)
+            .map((d) => ({
+              title: d.title,
+              path: d.path.startsWith(`tasks/${spec.runId}/`)
+                ? d.path.slice(`tasks/${spec.runId}/`.length)
+                : d.path,
+              board_id: d.boardId,
+              library_item_id: d.libraryItemId,
+            })),
         };
       },
     }),

@@ -48,7 +48,7 @@ PRAGMA temp_store = MEMORY;
    - **Cache standard**: long multi-call task runs target **≥97% warm prompt-cache hit rate** (`cache_read_tokens / input_tokens`, excluding the cold first call per plane); every provider step is recorded as its own `model_usage` row so audits see real calls. The E2E floor is evaluated on each task run's **aggregate provider input across planes** (so plane splitting or an auxiliary scheduler/orchestrator row cannot hide worker misses), while each plane's first big call is excluded as that prefix's cold start. Short turn-by-turn chat has an unavoidable uncached tail (new user/assistant turn on a small prefix) and is audited with a ≥90% prefix-reuse floor to catch prefix-invalidating regressions. Cold first turns and rare explicit IDENTITY/SOUL baseline refreshes are expected misses.
    - **Real-model gate**: `pnpm e2e:agent` runs the continuous A01–A17 real-user flow with hard USD/total/per-scenario token caps, backend data-flow/log audits, footprint/request UI click-through, desktop/mobile screenshots, and a long-run warm-cache floor of 97% (configurable floor via `AILORA_AGENT_E2E_MIN_WARM_CACHE_HIT`).
 2. **Tiered Model Routing**:
-   - `fast_cheap`: Spark classification, thread compaction, milestone verification, Watchdog checks
+   - `fast_cheap`: thread compaction, heartbeat/digest summaries, milestone verification, Watchdog checks
    - `balanced`: Daily conversation & standard built-in routine flows
    - `deep`: Complex planning & debugging only
 3. **Coalesced Streaming**: Server batches token chunks every `30–50ms` over WebSocket (avoiding thousands of tiny WS frames); clients paint text inside `requestAnimationFrame` (`streamdown`) to eliminate layout thrashing.

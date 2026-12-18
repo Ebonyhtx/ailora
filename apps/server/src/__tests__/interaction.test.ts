@@ -222,42 +222,42 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       const sessionCookie = setCookieHeader.split(';')[0]!;
 
       // Cookie-authenticated POST without matching Origin fails CSRF check cleanly (403)
-      const badOrigin = await ctx.app.request('/api/focus-mode', {
+      const badOrigin = await ctx.app.request('/api/settings', {
         method: 'PATCH',
         headers: {
           cookie: sessionCookie,
           host: 'ailora.local',
           origin: 'https://evil.example.com',
         },
-        body: JSON.stringify({ focus_mode: 'deep_focus' }),
+        body: JSON.stringify({ locale: 'zh-CN' }),
       });
       expect(badOrigin.status).toBe(403);
 
       // Matching Origin passes cleanly
-      const goodOrigin = await ctx.app.request('/api/focus-mode', {
+      const goodOrigin = await ctx.app.request('/api/settings', {
         method: 'PATCH',
         headers: {
           cookie: sessionCookie,
           host: 'ailora.local',
           origin: 'https://ailora.local',
         },
-        body: JSON.stringify({ focus_mode: 'deep_focus' }),
+        body: JSON.stringify({ locale: 'zh-CN' }),
       });
       expect(goodOrigin.status).toBe(200);
 
-      // Native Bearer device tests Spark capture, Direct Turn, Durable Run & Outbox idempotency
+      // Native Bearer device tests control fast path, Direct Turn, Durable Run & Outbox idempotency
       const nativeCreds = ctx.auth.issueDeviceCredentials({ name: 'CLI', platform: 'cli' });
       const authHeaders = {
         authorization: `Bearer ${nativeCreds.deviceToken}`,
         'content-type': 'application/json',
       };
 
-      // 1. Spark capture creates 0 Runs
+      // 1. /stop is a deterministic system notice and creates 0 Runs
       const sparkTurn = await ctx.app.request('/api/threads/thread_main/messages', {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
-          text: '/spark 记一下买咖啡豆',
+          text: '/stop',
           client_mutation_id: 'mut_spark_0001',
         }),
       });
@@ -267,7 +267,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         notice?: { notice: string };
       };
       expect(sparkJson.kind).toBe('system_notice');
-      expect(sparkJson.notice?.notice).toBe('spark_captured');
+      expect(sparkJson.notice?.notice).toBe('no_active_turn');
       const runsRes = await ctx.app.request('/api/runs', { headers: authHeaders });
       expect(((await runsRes.json()) as { items: unknown[] }).items).toHaveLength(0);
 
@@ -276,7 +276,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({
-          text: '/spark 记一下买咖啡豆',
+          text: '/stop',
           client_mutation_id: 'mut_spark_0001',
         }),
       });
@@ -931,11 +931,15 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(await pvBadPatchRes.text()).not.toContain('should-not-replace-before-validation');
       expect(ctx.vault.getSecret(pvCreated.item.credential_handle)).toBe(originalVaultSecret);
 
-      // 4. Upload a collection doc + spark, preview & export selective .zip, dry-run & restore
-      await ctx.app.request('/api/threads/thread_main/messages', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ text: '记一下买咖啡滤纸', client_mutation_id: 'm3_spk_1' }),
+      // 4. Upload a collection doc + claim, preview & export selective .zip, dry-run & restore
+      withImmediateTx(ctx.db, () => {
+        const claimNow = '2026-12-13T00:00:00.000Z';
+        ctx.db
+          .prepare(
+            `INSERT INTO claims (id, topic, tier, text, salience, sensitivity, source_message_id, source_quote, version, status, valid_at, last_accessed_at, created_at, updated_at)
+             VALUES ('clm_backup_1', 'fact', 'archival', '备份前的记忆', 0.7, 'normal', NULL, '备份前的记忆', 1, 'active', ?, ?, ?, ?)`,
+          )
+          .run(claimNow, claimNow, claimNow, claimNow);
       });
 
       const prevRes = await ctx.app.request('/api/backup/preview', {
@@ -1195,7 +1199,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(ctx.runStore.getRunById(childRun.run.id)?.status).toBe('cancelled');
       expect(ctx.runStore.getRunById(grandchildRun.run.id)?.status).toBe('cancelled');
 
-      // Dry-run restore does NOT mutate sparks
+      // Dry-run restore does NOT mutate claims
       const dryRunRes = await ctx.app.request('/api/backup/restore?dry_run=true', {
         method: 'POST',
         headers: {
@@ -1207,15 +1211,20 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(dryRunRes.status).toBe(200);
       const dryJson = (await dryRunRes.json()) as {
         dry_run: boolean;
-        counts: { sparks: number };
+        counts: { claims: number; sparks?: number };
       };
       expect(dryJson.dry_run).toBe(true);
-      expect(dryJson.counts.sparks).toBeGreaterThanOrEqual(1);
+      expect(dryJson.counts.claims).toBeGreaterThanOrEqual(1);
+      expect(dryJson.counts.sparks).toBeUndefined();
       expect(
-        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM sparks').get() as { cnt: number }).cnt,
+        (
+          ctx.db.prepare("SELECT COUNT(*) AS cnt FROM claims WHERE id = 'clm_backup_1'").get() as {
+            cnt: number;
+          }
+        ).cnt,
       ).toBe(0);
 
-      // Actual ZIP restore brings back sparks cleanly
+      // Actual ZIP restore brings back claims cleanly and never re-creates retired sparks
       const restoreOkRes = await ctx.app.request('/api/backup/restore', {
         method: 'POST',
         headers: {
@@ -1226,8 +1235,17 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       });
       expect(restoreOkRes.status).toBe(200);
       expect(
-        (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM sparks').get() as { cnt: number }).cnt,
-      ).toBeGreaterThanOrEqual(1);
+        (
+          ctx.db.prepare("SELECT COUNT(*) AS cnt FROM claims WHERE id = 'clm_backup_1'").get() as {
+            cnt: number;
+          }
+        ).cnt,
+      ).toBe(1);
+      expect(
+        ctx.db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sparks'")
+          .get(),
+      ).toBeUndefined();
 
       // Usage breakdown includes by_layer and daily
       const usageRes = await ctx.app.request('/api/usage/summary?range=all', {
@@ -4937,10 +4955,12 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       const capsule = (await (
         await ctx.app.request('/api/attention/capsule', { headers })
       ).json()) as {
-        user_state?: { interruption_budget_daily: number };
+        user_state?: Record<string, unknown>;
         digest_items?: Array<{ title: string }>;
       };
-      expect(capsule.user_state?.interruption_budget_daily).toBe(3);
+      expect(capsule.user_state).toMatchObject({ locale: 'zh-CN', memory_paused: 0 });
+      expect(capsule.user_state?.['interruption_budget_daily']).toBeUndefined();
+      expect(capsule.user_state?.['focus_mode']).toBeUndefined();
       expect(capsule.digest_items).toEqual([]);
       const digest = (await (
         await ctx.app.request('/api/attention/digest', { headers })
@@ -6225,6 +6245,149 @@ describe('ADR-0067 routine source prompt', () => {
         }),
       });
       expect(tooLong.status).toBe(400);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+  it('rejects retired Phase 2 routes and ignores legacy backup sparks payloads', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Phase 2 Cleanup', platform: 'web' });
+      const headers = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      expect((await ctx.app.request('/api/sparks', { headers })).status).toBe(404);
+      expect(
+        (
+          await ctx.app.request('/api/focus-mode', {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify({ focus_mode: 'deep_focus' }),
+          })
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await ctx.app.request('/api/attention/att_legacy/feedback', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ feedback: 'ignored' }),
+          })
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await ctx.app.request('/api/settings', {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify({ focus_mode: 'deep_focus' }),
+          })
+        ).status,
+      ).toBe(400);
+
+      const now = '2026-12-19T00:00:00.000Z';
+      const restoreRes = await ctx.app.request('/api/backup/restore', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          format: 'json',
+          data: {
+            sparks: [{ id: 'spk_legacy_backup', content: '旧备份里的灵感' }],
+            claims: [
+              {
+                id: 'clm_legacy_backup',
+                topic: 'fact',
+                tier: 'archival',
+                text: '旧备份里的记忆',
+                salience: 0.6,
+                sensitivity: 'normal',
+                source_quote: '旧备份里的记忆',
+                version: 1,
+                status: 'active',
+                valid_at: now,
+                last_accessed_at: now,
+                created_at: now,
+                updated_at: now,
+              },
+            ],
+          },
+        }),
+      });
+      expect(restoreRes.status).toBe(200);
+      const restored = (await restoreRes.json()) as {
+        counts: { claims: number; sparks?: number };
+      };
+      expect(restored.counts.claims).toBeGreaterThanOrEqual(1);
+      expect(restored.counts.sparks).toBeUndefined();
+      expect(
+        (
+          ctx.db.prepare("SELECT text FROM claims WHERE id = 'clm_legacy_backup'").get() as {
+            text: string;
+          }
+        ).text,
+      ).toBe('旧备份里的记忆');
+      expect(
+        ctx.db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sparks'")
+          .get(),
+      ).toBeUndefined();
+
+      const legacyZip = createZipArchive([
+        {
+          path: 'snapshot.json',
+          data: JSON.stringify({
+            memories: {
+              goals: [],
+              claims: [
+                {
+                  id: 'clm_legacy_zip_backup',
+                  topic: 'fact',
+                  tier: 'archival',
+                  text: '旧 ZIP 备份里的记忆',
+                  salience: 0.6,
+                  sensitivity: 'normal',
+                  source_quote: '旧 ZIP 备份里的记忆',
+                  version: 1,
+                  status: 'active',
+                  valid_at: now,
+                  last_accessed_at: now,
+                  created_at: now,
+                  updated_at: now,
+                },
+              ],
+              identity_docs: [],
+              sparks: [{ id: 'spk_legacy_zip', content: '旧 ZIP 备份里的灵感' }],
+            },
+          }),
+        },
+      ]);
+      const zipRestoreRes = await ctx.app.request('/api/backup/restore', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${creds.deviceToken}`,
+          'content-type': 'application/zip',
+        },
+        body: new Uint8Array(legacyZip),
+      });
+      expect(zipRestoreRes.status).toBe(200);
+      const zipRestored = (await zipRestoreRes.json()) as {
+        counts: { claims: number; sparks?: number };
+      };
+      expect(zipRestored.counts.claims).toBeGreaterThanOrEqual(1);
+      expect(zipRestored.counts.sparks).toBeUndefined();
+      expect(
+        (
+          ctx.db.prepare("SELECT text FROM claims WHERE id = 'clm_legacy_zip_backup'").get() as {
+            text: string;
+          }
+        ).text,
+      ).toBe('旧 ZIP 备份里的记忆');
+      expect(
+        ctx.db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sparks'")
+          .get(),
+      ).toBeUndefined();
     } finally {
       ctx.cleanup();
     }

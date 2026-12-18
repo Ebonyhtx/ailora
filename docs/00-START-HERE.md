@@ -102,7 +102,7 @@ pnpm e2e:phase2                         # ADR-0040/0041/0042 + 恢复/进度/hum
 - Node 24 LTS（仓库锁定 `.nvmrc`），pnpm 10。
 - 数据库是 `node:sqlite` + FTS5；没有 Postgres/Redis/外部向量库。
 - `pnpm dev` 起开发服务；E2E 会自起隔离实例，不需要手工造数据。
-- 当前测试基线（Phase 3.6–3.7 后，2026-12-18）：server 49 suites / 449 tests，web 11 suites / 90 tests（含并入的 core 4 tests），protocol 1 suite / 34 tests，design-tokens 1 suite / 6 tests，model-option-map 2 suites / 10 tests，broker 2 files（12 passed + 1 个需本机 Docker daemon 的集成测试，缺环境时 skip），`pnpm eval` 18/18，`pnpm verify` 全绿（588 文本文件、67 ADR、273 TS 边界文件/18 elements、49 表、311 链接、4 schemas，含 ADR-0043 `check-compat-release` stage N+1 与每条 retired pattern 正反样本自测），E2E smoke 7 passed / 6 skipped / 0 failed（live-only 场景诚实标 skipped，0 console/page errors），`pnpm e2e:phase2` 10/10 确定性运行时边界门禁，真实模型连续验收 A01–A17 17/17（2026-12-18 最终复跑，84 screenshots，缓存门禁 violations none）。
+- 当前测试基线（Phase 3.6–3.7 + Phase 2 概念清理后，2026-12-19）：server 49 suites / 453 tests，web 11 suites / 90 tests（含并入的 core 4 tests），protocol 1 suite / 34 tests，design-tokens 1 suite / 6 tests，model-option-map 2 suites / 10 tests，broker 2 files（12 passed + 1 个需本机 Docker daemon 的集成测试，缺环境时 skip），`pnpm eval` 18/18，`pnpm verify` 全绿（589 文本文件、67 ADR、273 TS 边界文件/18 elements、49 表、312 链接、4 schemas，含 ADR-0043 `check-compat-release` stage N+1 与每条 retired pattern 正反样本自测），E2E smoke 7 passed / 6 skipped / 0 failed（live-only 场景诚实标 skipped，0 console/page errors），`pnpm e2e:phase2` 10/10 确定性运行时边界门禁，真实模型连续验收 A01–A17 17/17（2026-12-19 最终复跑，86 screenshots，缓存门禁 violations none；长程暖缓存 A04 97.5% / A05 98.6%，短对话前缀复用 91.8%）。
 
 ---
 

@@ -92,7 +92,6 @@ export interface ScopedSnapshotPayload {
     | undefined;
   readonly memories?:
     | {
-        readonly sparks: Array<Record<string, unknown>>;
         readonly goals: Array<Record<string, unknown>>;
         readonly claims: Array<Record<string, unknown>>;
         readonly identity_docs: Array<Record<string, unknown>>;
@@ -174,7 +173,6 @@ export function computeBackupPreview(db: DatabaseSync, dataDir: string): BackupP
       'SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(content_md)), 0) AS bytes FROM identity_docs',
     )
     .get() as { cnt: number; bytes: number };
-  const sparksCnt = (db.prepare('SELECT COUNT(*) AS cnt FROM sparks').get() as { cnt: number }).cnt;
   const goalsCnt = (db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt;
 
   const settingsAgg = db
@@ -230,9 +228,8 @@ export function computeBackupPreview(db: DatabaseSync, dataDir: string): BackupP
     },
     {
       scope: 'memories',
-      count: claimsAgg.cnt + docsAgg.cnt + sparksCnt + goalsCnt,
-      estimated_bytes:
-        claimsAgg.bytes + docsAgg.bytes + storageStats.memoryBytes + (sparksCnt + goalsCnt) * 256,
+      count: claimsAgg.cnt + docsAgg.cnt + goalsCnt,
+      estimated_bytes: claimsAgg.bytes + docsAgg.bytes + storageStats.memoryBytes + goalsCnt * 256,
     },
     {
       scope: 'settings',
@@ -296,7 +293,6 @@ export function buildScopedSnapshot(
 
   if (scopeSet.has('memories')) {
     snapshot.memories = {
-      sparks: db.prepare('SELECT * FROM sparks').all() as Array<Record<string, unknown>>,
       goals: db.prepare('SELECT * FROM goals').all() as Array<Record<string, unknown>>,
       claims: db.prepare('SELECT * FROM claims').all() as Array<Record<string, unknown>>,
       identity_docs: db.prepare('SELECT * FROM identity_docs').all() as Array<
@@ -483,7 +479,6 @@ export function exportBackupZip(
     counts: {
       threads: snapshot.conversations?.threads.length ?? 0,
       messages: snapshot.conversations?.messages.length ?? 0,
-      sparks: snapshot.memories?.sparks.length ?? 0,
       goals: snapshot.memories?.goals.length ?? 0,
       claims: snapshot.memories?.claims.length ?? 0,
       identity_docs: snapshot.memories?.identity_docs.length ?? 0,
@@ -702,7 +697,7 @@ function parseLegacyJsonRestoreInput(
       thread_summaries: arr('thread_summaries'),
     },
     memories: {
-      sparks: arr('sparks'),
+      // Legacy backup JSON may still carry `sparks`; the retired table is ignored on restore.
       goals: arr('goals'),
       claims: arr('claims'),
       identity_docs: arr('identity_docs'),
@@ -801,7 +796,6 @@ export async function planAndRestoreBackup(
   const summaries = scopeSet.has('conversations')
     ? (bundle.snapshot.conversations?.thread_summaries ?? [])
     : [];
-  const sparks = scopeSet.has('memories') ? (bundle.snapshot.memories?.sparks ?? []) : [];
   const goals = scopeSet.has('memories') ? (bundle.snapshot.memories?.goals ?? []) : [];
   const claims = scopeSet.has('memories') ? (bundle.snapshot.memories?.claims ?? []) : [];
   const identityDocs = scopeSet.has('memories')
@@ -821,7 +815,6 @@ export async function planAndRestoreBackup(
     threads: threads.length,
     messages: messages.length,
     thread_summaries: summaries.length,
-    sparks: sparks.length,
     goals: goals.length,
     claims: claims.length,
     identity_docs: identityDocs.length,
@@ -983,23 +976,6 @@ export async function planAndRestoreBackup(
         (b['archived_to_home_at'] as string | null) ?? null,
         String(b['created_at'] ?? nowIso),
         String(b['updated_at'] ?? nowIso),
-      );
-    }
-
-    for (const s of sparks) {
-      db.prepare(
-        `INSERT INTO sparks (id, content, source_thread_id, source_message_id, status, linked_goal_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO NOTHING`,
-      ).run(
-        String(s['id']),
-        String(s['content']),
-        (s['source_thread_id'] as string | null) ?? null,
-        (s['source_message_id'] as string | null) ?? null,
-        String(s['status'] ?? 'captured'),
-        (s['linked_goal_id'] as string | null) ?? null,
-        String(s['created_at'] ?? nowIso),
-        String(s['updated_at'] ?? nowIso),
       );
     }
 

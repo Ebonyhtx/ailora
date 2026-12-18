@@ -50,7 +50,7 @@ Because it is generated, asset paths cannot drift from the files the web client 
 
 ## Prefix-cache placement
 
-The static handbook is embedded in `<system_contract>` inside the immutable prompt prefix. The live `<self_manifest>` is appended to the per-turn workspace snapshot (`active_run_delta`) in the dynamic suffix, so changing avatar assets, active runs, date, the legacy `focus_mode` context attribute (no longer gates delivery; ADR-0060), or recalled claims never invalidates the cached prefix while `AILORA_SELF_HANDBOOK` and the configured identity/memory/tool schemas remain unchanged.
+The static handbook is embedded in `<system_contract>` inside the immutable prompt prefix. The live `<self_manifest>` is appended to the per-turn workspace snapshot (`active_run_delta`) in the dynamic suffix, so changing avatar assets, active runs, date, or recalled claims never invalidates the cached prefix while `AILORA_SELF_HANDBOOK` and the configured identity/memory/tool schemas remain unchanged.
 
 ## Acceptance gates
 

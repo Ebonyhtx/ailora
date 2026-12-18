@@ -1,33 +1,5 @@
 import { z } from 'zod';
 
-export const FocusModeSchema = z.enum(['deep_focus', 'work', 'life', 'quiet']);
-export type FocusMode = z.infer<typeof FocusModeSchema>;
-
-/**
- * Minimum attention urgency score required before Ailora surfaces a Digest/Notification to clients.
- */
-export const FOCUS_MIN_URGENCY: Readonly<Record<FocusMode, number>> = {
-  deep_focus: 0.9,
-  work: 0.65,
-  life: 0.4,
-  quiet: 1.0,
-};
-
-export function shouldSurfaceAttention(
-  focusMode: FocusMode,
-  urgencyScore: number,
-  requiresExplicitApproval: boolean,
-): boolean {
-  // High-urgency safety/approval requests bypass passive quiet suppression unless completely invalid.
-  if (requiresExplicitApproval && focusMode !== 'deep_focus') {
-    return true;
-  }
-  if (requiresExplicitApproval && urgencyScore >= 0.8) {
-    return true;
-  }
-  return urgencyScore >= FOCUS_MIN_URGENCY[focusMode];
-}
-
 export const PresenceStateSchema = z.enum([
   'idle',
   'listening',
@@ -58,7 +30,6 @@ export const EventTypeSchema = z.enum([
   'message.created',
   'card.updated',
   'capsule.updated',
-  'spark.updated',
   'routine.updated',
   'run.updated',
   'run.step.updated',
@@ -68,12 +39,10 @@ export const EventTypeSchema = z.enum([
   'board.updated',
   'identity.updated',
   'claim.updated',
-  'focus.updated',
   'settings.updated',
   'device.revoked',
   'handoff.created',
   'skill.updated',
-  'evolution.updated',
   'browser.session.updated',
   'approval.dismissed',
   'checkpoint.decided',
@@ -99,7 +68,7 @@ export type EventLogEntry = z.infer<typeof EventLogEntrySchema>;
 export const OutboxMutationSchema = z
   .object({
     client_mutation_id: z.string().min(8).max(128),
-    entity_type: z.enum(['message', 'spark', 'card', 'goal', 'board', 'identity_doc']),
+    entity_type: z.enum(['message', 'card', 'goal', 'board', 'identity_doc']),
     op: z.enum(['create', 'update', 'delete', 'interact']),
     target_id: z.string().min(1).max(128).optional(),
     payload: z.record(z.unknown()),
@@ -160,7 +129,6 @@ export const SystemNoticeCodeSchema = z.enum([
   'run_pause_blocked',
   'need_run_choice',
   'run_started',
-  'spark_captured',
 ]);
 export type SystemNoticeCode = z.infer<typeof SystemNoticeCodeSchema>;
 

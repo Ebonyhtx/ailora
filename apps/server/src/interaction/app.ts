@@ -56,7 +56,7 @@ import { registerBoardsRoutes } from './routes/boards-routes.js';
 import { registerLibraryRoutes } from './routes/library-routes.js';
 import { registerIdentityMemoryRoutes } from './routes/identity-memory-routes.js';
 import { registerSearchRoutes } from './routes/search-routes.js';
-import { registerThreadsSparksRoutes } from './routes/threads-sparks-routes.js';
+import { registerThreadsRoutes } from './routes/threads-routes.js';
 import { registerApprovalsRoutes } from './routes/approvals-routes.js';
 import { registerSettingsCharRoutes } from './routes/settings-char-routes.js';
 import { registerModelsRoutes } from './routes/models-routes.js';
@@ -249,7 +249,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   registerIdentityMemoryRoutes(app, routeDeps);
   registerSearchRoutes(app, routeDeps);
 
-  registerThreadsSparksRoutes(app, routeDeps);
+  registerThreadsRoutes(app, routeDeps);
   registerApprovalsRoutes(app, routeDeps);
   registerSettingsCharRoutes(app, routeDeps);
   registerModelsRoutes(app, routeDeps);

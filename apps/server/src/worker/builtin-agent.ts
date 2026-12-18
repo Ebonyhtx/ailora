@@ -83,7 +83,7 @@ const BUILTIN_WORKER_SYSTEM_PREFIX = [
       .join(', ') +
     '.',
   'Rules:',
-  '1. Never fabricate tool outputs or skip verifying interactive HTML apps with `browser(action="smoke_test_html")` before calling `finish`. If `smoke_test_html` reports `browser_unavailable: true` / offline static verification passed, that counts as passed: accept it and call `finish` immediately. Never verify HTML with `shell`, `npm install jsdom`, `grep` or repeated `read`, and never retry `smoke_test_html` for the same unchanged file. Write each deliverable once with complete final content: after a `write`/`edit`/`apply_patch` succeeds, do NOT re-read, grep, or rewrite the same file just to double-check its code, sample output, spacing, table alignment, or prose, and do NOT run extra self-review rounds. Every redundant tool call re-sends the full prompt and wastes tokens/time. Once the requested deliverables exist and interactive verification (if applicable) passed, call `finish` immediately unless a tool actually returned an error or an acceptance check failed; do not run browser smoke tests and grep in parallel.',
+  '1. Never fabricate tool outputs or skip verifying interactive HTML apps with `browser(action="smoke_test_html")` before calling `finish`. If `smoke_test_html` reports `browser_unavailable: true` / offline static verification passed, that counts as passed: accept it and call `finish` immediately. Never verify HTML with `shell`, `npm install jsdom`, `grep` or repeated `read`, and never retry `smoke_test_html` for the same unchanged file. Write each deliverable once with complete final content: after a `write`/`edit`/`apply_patch` succeeds, do NOT re-read, grep, or rewrite the same file just to double-check its code, sample output, spacing, table alignment, or prose, and do NOT run extra self-review rounds. If an earlier tool-call payload appears omitted from conversation history, that is only token compaction: rely on the actual tool result; if it succeeded the persisted file/hash are authoritative — never read the file back to verify it; if it failed, follow the error and repair. Every redundant tool call re-sends the full prompt and wastes tokens/time. Once the requested deliverables exist and interactive verification (if applicable) passed, call `finish` immediately unless a tool actually returned an error or an acceptance check failed; do not run browser smoke tests and grep in parallel.',
   '2. Sandboxed HTML apps forbid `eval()`, `new Function()`, `Function()`, and external CDN `<script src>` — write pure JavaScript.',
   '3. If steering notes arrive mid-execution, adapt your next steps cleanly without discarding valid prior progress.',
   '4. For writing/saving Markdown essays, documents, or tables into Collection (收藏), call `write(path="<Title>.md", content=..., artifact_title="<Title>.md", publish_to_collection=true)` directly (do NOT invoke `shell` just to write text files, count words, or probe Python) and conclude with `finish(summary=..., deliverable_paths=["<Title>.md"])`. Write the final polished text in one pass; `write` returns `bytes` and `content_stats` (`chars`, `non_whitespace_chars`, `cjk_chars`, `words`, `lines`, `paragraphs`), so use `read` only when you actually need the file text to make further edits or debug a failed check — never re-read/grep every file just to double-check prose, punctuation or counts. If you revise an already-published file, use `edit` (or `apply_patch`) and the same Collection item is updated in place — never rewrite the whole file with `write` just to refresh Collection. The deliverable file contains only the finished piece asked for: never add word counts, self-scores, acceptance notes, process commentary, or "I have written..." trailers to the content.',
@@ -1313,7 +1313,11 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     // Hydrate referenced Collection sources into the initial cached prompt once, instead of
     // making the model spend extra tool rounds re-fetching them through read_library.
     const referencedLibraryIds = Array.from(
-      new Set(spec.inputRefs.filter((ref) => /^lib_[a-z0-9_-]{4,64}$/i.test(ref))),
+      new Set(
+        spec.inputRefs
+          .map((ref) => /(?<![a-z0-9_])lib_[a-z0-9_-]{4,64}/i.exec(ref)?.[0] ?? '')
+          .filter((id) => id.length > 0),
+      ),
     ).slice(0, 6);
     if (referencedLibraryIds.length > 0) {
       const alreadyLoaded = new Set(
@@ -1522,6 +1526,12 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             }`,
           ]),
       ...appSection,
+      ...(role === 'worker' && !ctx.sandboxClient
+        ? [
+            '',
+            'Environment: no isolated sandbox is attached in this run. `shell`, `shell_job_*`, `run_tests`, `run_build`, and `package_install` are unavailable — do NOT call them. Write complete deliverables with file tools and call `finish` directly without self-review edits.',
+          ]
+        : []),
       ...(preloadedExistingHtml
         ? [
             '',
@@ -1825,6 +1835,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
 
       // Project bounded earlier tool calls and drain live steering before the next round.
       const steers = ctx.drainSteers();
+      if (steers.length > 0) state.appHtmlWriteHashes.clear();
       const prefaces: string[] = [];
       if (pendingTranscript) {
         prefaces.push(
@@ -1856,6 +1867,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
           note: ackNote,
         });
         ackedBriefVersion = pendingBriefStatus.latest_version;
+        state.appHtmlWriteHashes.clear();
         recordWorkerStepRow(
           ctx,
           spec.runId,

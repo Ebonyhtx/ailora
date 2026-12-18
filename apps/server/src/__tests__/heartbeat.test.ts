@@ -29,7 +29,7 @@ function setupDb() {
   const db = openAiloraDatabase({ dbPath: ':memory:' });
   runMigrations(db);
   db.prepare(
-    "UPDATE user_state SET timezone = 'Asia/Shanghai', locale = 'zh-CN', focus_mode = 'life' WHERE id = 1",
+    "UPDATE user_state SET timezone = 'Asia/Shanghai', locale = 'zh-CN' WHERE id = 1",
   ).run();
   return db;
 }

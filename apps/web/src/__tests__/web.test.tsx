@@ -49,12 +49,9 @@ function makeDefaultApiFixtures() {
     session: { paired: true, can_bootstrap: false, device_id: 'dev_1', platform: 'web' },
     settings: {
       user_state: {
-        focus_mode: 'life',
         timezone: 'Asia/Shanghai',
         locale: 'zh-CN',
         memory_paused: 0,
-        interruption_budget_daily: 3,
-        interrupts_today: 0,
       },
       theme_id: 'cotton-paper',
       runtime: { sandbox_ready: false },
@@ -1045,12 +1042,9 @@ describe('Ailora v9.0 Web App', () => {
       if (url === '/api/settings') {
         return jsonResponse({
           user_state: {
-            focus_mode: 'life',
             timezone: 'Asia/Shanghai',
             locale: 'zh-CN',
             memory_paused: 0,
-            interruption_budget_daily: 3,
-            interrupts_today: 0,
           },
           theme_id: 'cotton-paper',
           runtime: {},

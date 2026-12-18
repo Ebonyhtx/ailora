@@ -317,7 +317,6 @@ export function registerSystemRoutes(
       DELETE FROM approval_elicitation_context;
       DELETE FROM connector_policies;
       DELETE FROM attention_queue;
-      DELETE FROM sparks;
       DELETE FROM goals;
       DELETE FROM boards;
       DELETE FROM library_items;
@@ -328,7 +327,6 @@ export function registerSystemRoutes(
       DELETE FROM claims;
       DELETE FROM personality_proposals;
       DELETE FROM config_snapshots;
-      DELETE FROM evolution_proposals;
       DELETE FROM plugin_components;
       DELETE FROM plugins;
       DELETE FROM mcp_oauth_sessions;
@@ -353,14 +351,14 @@ export function registerSystemRoutes(
       deps.db
         .prepare(
           `UPDATE user_state
-         SET focus_mode = 'life', memory_paused = 0, interrupts_today = 0, updated_at = ?
+         SET memory_paused = 0, updated_at = ?
          WHERE id = 1`,
         )
         .run(nowIso);
 
       deps.db
         .prepare(
-          "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1', 'ui_prefs_v1', 'theme_id', 'alignment_synthesis_v1', 'alignment_version', 'attention_feedback_v1', 'trash_reminder_muted', 'last_rem_dream_date', 'approval_policy_v1')",
+          "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1', 'ui_prefs_v1', 'theme_id', 'trash_reminder_muted', 'last_rem_dream_date', 'approval_policy_v1')",
         )
         .run();
       deps.db.prepare("DELETE FROM system_meta WHERE key IN ('plugins_legacy_migration_v1')").run();

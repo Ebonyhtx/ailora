@@ -49,12 +49,13 @@ export function resolveDelegatedContextRefs(
     const ref = rawRef.trim();
     if (!ref) continue;
     let canonical = ref;
-    if (/^lib_[a-z0-9_-]{4,64}$/i.test(ref)) {
-      const exact = exactStmt.get(ref) as { id: string } | undefined;
+    const libToken = /(?<![a-z0-9_])lib_[a-z0-9_-]{4,64}/i.exec(ref)?.[0];
+    if (libToken) {
+      const exact = exactStmt.get(libToken) as { id: string } | undefined;
       if (exact) {
         canonical = exact.id;
       } else {
-        const lowered = ref.toLowerCase();
+        const lowered = libToken.toLowerCase();
         const items = loadCandidates();
         const caseInsensitive = items.find((id) => id.toLowerCase() === lowered);
         if (caseInsensitive) {
@@ -76,7 +77,7 @@ export function resolveDelegatedContextRefs(
           if (best && !tied && bestDistance <= 1) {
             canonical = best;
           } else {
-            unresolved.push(ref);
+            unresolved.push(libToken);
             continue;
           }
         }

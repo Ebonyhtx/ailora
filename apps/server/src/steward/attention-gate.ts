@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { AiloraError, type FocusMode } from '@ailora/protocol';
+import { AiloraError } from '@ailora/protocol';
 import { SYSTEM_META_KEYS, readSystemMeta } from '../config/system-meta.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 
 export type AttentionKind = 'approval' | 'digest' | 'run_alert';
 export type SurfaceTarget = 'capsule' | 'digest' | 'goals' | 'archive';
-export type AttentionFeedback = 'accepted' | 'ignored' | 'snoozed';
 
 export interface AttentionQueueRow {
   readonly id: string;
@@ -16,15 +15,11 @@ export interface AttentionQueueRow {
   readonly urgency: number;
   readonly actionability: number;
   readonly surface_target: SurfaceTarget;
-  readonly min_focus_mode: FocusMode;
   readonly expires_at: string | null;
   readonly resolved_at: string | null;
   readonly created_at: string;
   readonly dedupe_key?: string | null;
   readonly suppressed_reason?: string | null;
-  readonly feedback?: AttentionFeedback | null;
-  readonly feedback_at?: string | null;
-  readonly score?: number;
 }
 
 export interface AttentionCandidateInput {
@@ -43,40 +38,11 @@ export interface AttentionCandidateInput {
   readonly nowIso?: string | undefined;
 }
 
-interface AttentionWeights {
-  readonly debt: number;
-  readonly accepted: number;
-  readonly ignored: number;
-}
-
-function readWeights(db: DatabaseSync): AttentionWeights {
-  const raw = readSystemMeta(db, SYSTEM_META_KEYS.attentionFeedback);
-  if (!raw) return { debt: 0, accepted: 0, ignored: 0 };
-  try {
-    const parsed = JSON.parse(raw) as Partial<AttentionWeights>;
-    return {
-      debt: Math.max(0, Math.min(20, Number(parsed.debt ?? 0) || 0)),
-      accepted: Math.max(0, Number(parsed.accepted ?? 0) || 0),
-      ignored: Math.max(0, Number(parsed.ignored ?? 0) || 0),
-    };
-  } catch {
-    return { debt: 0, accepted: 0, ignored: 0 };
-  }
-}
-
-function writeWeights(db: DatabaseSync, weights: AttentionWeights, nowIso: string): void {
-  db.prepare(
-    `INSERT INTO system_meta (key, value, updated_at)
-     VALUES (?, ?, ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-  ).run(SYSTEM_META_KEYS.attentionFeedback, JSON.stringify(weights), nowIso);
-}
-
 /**
  * Standalone Attention Gate (ADR-0022, amended by ADR-0060): keeps only coarse user switches,
  * expiry, dedupe/cooldown and the approval/checkpoint explicit-delivery exemption. Delivery
- * choice is model-led; legacy focus/quiet/budget/score/feedback fields are retained for
- * compatibility but no longer gate delivery. It never composes or rewrites user-facing prose.
+ * choice is model-led; the focus_mode/feedback/score columns were removed by migration 0036
+ * (ADR-0067 Phase 2 cleanup). It never composes or rewrites user-facing prose.
  */
 export class AttentionGate {
   constructor(
@@ -144,7 +110,6 @@ export class AttentionGate {
       const userRequested = input.userRequested === true;
 
       let surfaceTarget: SurfaceTarget = 'archive';
-      let minFocusMode: FocusMode = 'life';
       let suppressedReason: string | null = null;
 
       if (input.expiresAt && Date.parse(input.expiresAt) <= nowMs) {
@@ -158,14 +123,11 @@ export class AttentionGate {
       } else if (userRequested) {
         // Explicit user-requested reminders are exempt from proactive switches.
         surfaceTarget = 'capsule';
-        minFocusMode = 'deep_focus';
       } else if (requiresApproval) {
         // Approval/checkpoint candidates are never suppressed by proactive switches.
         surfaceTarget = 'capsule';
-        minFocusMode = 'deep_focus';
       } else if (input.isGoalTrackerUpdate) {
         surfaceTarget = 'goals';
-        minFocusMode = 'work';
       } else if (!proactiveAllowed) {
         surfaceTarget = 'archive';
         suppressedReason = 'proactive_preferences';
@@ -174,7 +136,6 @@ export class AttentionGate {
         suppressedReason = 'model_digest';
       } else {
         surfaceTarget = 'capsule';
-        minFocusMode = 'life';
       }
 
       const id = `att_${randomUUID()}`;
@@ -182,9 +143,9 @@ export class AttentionGate {
         .prepare(
           `INSERT INTO attention_queue (
              id, kind, ref_id, title, urgency, actionability,
-             surface_target, min_focus_mode, expires_at, created_at,
-             dedupe_key, suppressed_reason, score, resolved_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             surface_target, expires_at, created_at,
+             dedupe_key, suppressed_reason, resolved_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -194,12 +155,10 @@ export class AttentionGate {
           input.urgency,
           input.actionability,
           surfaceTarget,
-          minFocusMode,
           input.expiresAt ?? null,
           nowIso,
           input.dedupeKey ?? null,
           suppressedReason,
-          0,
           suppressedReason === 'cooldown' ? nowIso : null,
         );
 
@@ -282,45 +241,6 @@ export class AttentionGate {
          ORDER BY created_at DESC LIMIT ?`,
       )
       .all(nowIso, limit) as unknown as AttentionQueueRow[];
-  }
-
-  /** Records accept/ignore/snooze feedback and adjusts interruption debt (no UI nagging). */
-  recordFeedback(
-    attentionId: string,
-    feedback: AttentionFeedback,
-    nowIso = new Date().toISOString(),
-  ): AttentionQueueRow {
-    return withImmediateTx(this.db, () => {
-      const row = this.db.prepare('SELECT * FROM attention_queue WHERE id = ?').get(attentionId) as
-        AttentionQueueRow | undefined;
-      if (!row) {
-        throw new AiloraError('ERR_NOT_FOUND', `Attention item "${attentionId}" not found`);
-      }
-      const weights = readWeights(this.db);
-      const next: AttentionWeights =
-        feedback === 'accepted'
-          ? {
-              debt: Math.max(0, weights.debt - 1),
-              accepted: weights.accepted + 1,
-              ignored: weights.ignored,
-            }
-          : {
-              debt: Math.min(20, weights.debt + (feedback === 'ignored' ? 2 : 1)),
-              accepted: weights.accepted,
-              ignored: weights.ignored + (feedback === 'ignored' ? 1 : 0),
-            };
-      this.db
-        .prepare('UPDATE attention_queue SET feedback = ?, feedback_at = ? WHERE id = ?')
-        .run(feedback, nowIso, attentionId);
-      writeWeights(this.db, next, nowIso);
-      const updated = this.db
-        .prepare('SELECT * FROM attention_queue WHERE id = ?')
-        .get(attentionId) as AttentionQueueRow | undefined;
-      if (!updated) {
-        throw new AiloraError('ERR_TX_INVARIANT', 'Missing attention row after feedback');
-      }
-      return updated;
-    });
   }
 
   /**
@@ -435,17 +355,4 @@ export function loadUiPrefs(db: DatabaseSync): UiPrefs {
   } catch {
     return defaults;
   }
-}
-
-/**
- * Compatibility projection for the legacy attention capsule response. Daily budgets no longer
- * gate delivery (ADR-0060); the stored preference value is still returned so old clients can
- * render without a schema break.
- */
-export function resolveEffectiveDailyLimit(
-  db: DatabaseSync,
-  _options: { readonly dataDir?: string | undefined } = {},
-): number {
-  void _options;
-  return Math.max(0, Math.min(999, loadUiPrefs(db).max_proactive_per_day));
 }

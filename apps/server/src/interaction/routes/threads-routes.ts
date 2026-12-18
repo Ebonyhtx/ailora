@@ -55,22 +55,7 @@ const PostMessageSchema = z
   })
   .strict();
 
-const SparkCreateSchema = z
-  .object({
-    content: z.string().min(1).max(2000),
-    source_thread_id: z.string().optional(),
-    source_message_id: z.string().optional(),
-  })
-  .strict();
-
-const SparkPatchSchema = z
-  .object({
-    status: z.enum(['captured', 'triaged', 'promoted_goal', 'archived']),
-    linked_goal_id: z.string().nullable().optional(),
-  })
-  .strict();
-
-export function registerThreadsSparksRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
+export function registerThreadsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
   app.get('/api/threads', (c) => {
     const includeArchived = c.req.query('include_archived') === '1';
     const sql = includeArchived
@@ -336,42 +321,5 @@ export function registerThreadsSparksRoutes(app: Hono<HonoEnv>, deps: Interactio
 
   app.post('/api/threads/:id/stop', (c) => {
     return c.json(deps.router.stopThreadGeneration(c.req.param('id')));
-  });
-
-  app.get('/api/sparks', (c) => {
-    const rows = deps.db.prepare('SELECT * FROM sparks ORDER BY created_at DESC LIMIT 100').all();
-    return c.json({ items: rows });
-  });
-
-  app.post('/api/sparks', async (c) => {
-    const body = await parseJsonRequest(c, SparkCreateSchema);
-    const spark = deps.steward.captureSpark({
-      content: body.content,
-      sourceThreadId: body.source_thread_id,
-      sourceMessageId: body.source_message_id,
-    });
-    deps.wsHub.flushPendingEvents();
-    return c.json(spark, 201);
-  });
-
-  app.patch('/api/sparks/:id', async (c) => {
-    const id = c.req.param('id');
-    const body = await parseJsonRequest(c, SparkPatchSchema);
-    const nowIso = new Date().toISOString();
-    withImmediateTx(deps.db, () => {
-      const res = deps.db
-        .prepare('UPDATE sparks SET status = ?, linked_goal_id = ?, updated_at = ? WHERE id = ?')
-        .run(body.status, body.linked_goal_id ?? null, nowIso, id);
-      if (res.changes === 0) throw new AiloraError('ERR_NOT_FOUND', `Spark "${id}" not found`);
-      appendEventLog(deps.db, {
-        eventType: 'spark.updated',
-        entityType: 'spark',
-        entityId: id,
-        payload: { spark_id: id, status: body.status },
-        createdAt: nowIso,
-      });
-    });
-    deps.wsHub.flushPendingEvents();
-    return c.json(deps.db.prepare('SELECT * FROM sparks WHERE id = ?').get(id));
   });
 }

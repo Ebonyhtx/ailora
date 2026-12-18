@@ -51,7 +51,6 @@ describe('apps/server LLM prefix cache & OTel privacy adapter', () => {
       toolSchemasJson: '{"tools":["search"]}',
       pinnedCoreMemory: 'User prefers paper-like quiet UI.',
       localDate: '2026-12-12',
-      focusMode: 'work',
       archivalClaims: ['Claim A'],
       recentTurnsText: 'Hi Ailora',
     });
@@ -61,7 +60,6 @@ describe('apps/server LLM prefix cache & OTel privacy adapter', () => {
       toolSchemasJson: '{"tools":["search"]}',
       pinnedCoreMemory: 'User prefers paper-like quiet UI.',
       localDate: '2026-12-13',
-      focusMode: 'deep_focus',
       archivalClaims: ['Claim B', 'Claim C'],
       recentTurnsText: 'New message turn',
     });
@@ -80,14 +78,12 @@ describe('apps/server LLM prefix cache & OTel privacy adapter', () => {
     const turn1 = buildPrefixStablePrompt({
       ...base,
       localDate: '2026-12-15',
-      focusMode: 'life',
       activeRunDelta: '<self_manifest handbook_version="1.0.1">avatar_mode=preset</self_manifest>',
       archivalClaims: ['Claim A'],
     });
     const turn2 = buildPrefixStablePrompt({
       ...base,
       localDate: '2026-12-16',
-      focusMode: 'work',
       activeRunDelta:
         '<self_manifest handbook_version="1.0.1">avatar_mode=custom_file</self_manifest>\napps: [b_1] 静心清单',
       archivalClaims: ['Claim B', 'Claim C'],

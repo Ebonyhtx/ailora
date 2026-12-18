@@ -498,6 +498,147 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
     }
   });
 
+  it('does not replay a stale repair idempotency key after an approved delivery checkpoint', async () => {
+    let mode: 'initial' | 'repair' | 'resume' = 'initial';
+    let initialCalls = 0;
+    let repairCalls = 0;
+    let resumeCalls = 0;
+    const finishSummaries: string[] = [];
+    const h = setupRuntime((options) => {
+      const prompt = ((options as { prompt?: Array<{ role: string; content: unknown }> }).prompt ??
+        []) as Array<{ role: string; content: unknown }>;
+      const lastUser = [...prompt].reverse().find((m) => m.role === 'user');
+      const rawUser = JSON.stringify(lastUser?.content ?? '');
+      const currentMode: 'initial' | 'repair' | 'resume' = rawUser.includes(
+        'human_checkpoint_decision',
+      )
+        ? 'resume'
+        : rawUser.includes('acceptance_feedback')
+          ? 'repair'
+          : 'initial';
+      if (currentMode !== mode) {
+        mode = currentMode;
+        initialCalls = 0;
+        repairCalls = 0;
+        resumeCalls = 0;
+      }
+      if (mode === 'repair') {
+        repairCalls += 1;
+        if (repairCalls === 1) {
+          return toolResponse('read', { path: 'essay.md' }, 'tc_repair_read');
+        }
+        if (repairCalls === 2) {
+          return toolResponse(
+            'write',
+            {
+              path: 'essay.md',
+              content: `# 随笔
+
+文风克制，内容准确。
+`,
+            },
+            'tc_repair_write',
+          );
+        }
+        if (repairCalls === 3) {
+          finishSummaries.push('修复完成');
+          return toolResponse(
+            'finish',
+            { summary: '修复完成', deliverable_paths: ['essay.md'] },
+            'tc_repair_finish',
+          );
+        }
+        return textResponse('修复已完成。');
+      }
+      if (mode === 'resume') {
+        resumeCalls += 1;
+        if (resumeCalls === 1) {
+          finishSummaries.push('确认后交付');
+          return toolResponse(
+            'finish',
+            { summary: '确认后交付', deliverable_paths: ['essay.md'] },
+            'tc_resume_finish',
+          );
+        }
+        return textResponse('确认后交付。');
+      }
+      initialCalls += 1;
+      if (initialCalls === 1) {
+        finishSummaries.push('等待修复');
+        return toolResponse(
+          'finish',
+          { summary: '等待修复', deliverable_paths: ['essay.md'] },
+          'tc_initial_finish',
+        );
+      }
+      return textResponse('等待修复。');
+    });
+    try {
+      const runId = spawnRun(
+        h.runStore,
+        'human:text:repair-then-checkpoint',
+        {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+          human_judgment_criteria: ['文风克制'],
+        },
+        { title: '写一篇随笔' },
+      );
+      expect(h.runStore.requireRun(runId).verification_route).toBe('human_checkpoint');
+      // First pass delivers an empty file so the deterministic check triggers a reserved repair.
+      writeWorkspaceFile(h, runId, 'essay.md', '');
+      const worker = makeWorker(h, []);
+      await worker.drainQueuedRuns(1);
+      expect(repairCalls).toBe(4);
+      const waiting = h.runStore.requireRun(runId);
+      expect(waiting.status).toBe('awaiting_user');
+      const checkpoint = h.checkpointStore
+        .listRowsByRun(runId)
+        .find((row) => row.kind === 'delivery');
+      expect(checkpoint?.status).toBe('pending');
+      expect(
+        h.db
+          .prepare(
+            "SELECT value_json FROM run_context WHERE run_id = ? AND key = 'active_attempt_idempotency_key'",
+          )
+          .get(runId),
+      ).toBeUndefined();
+      const finishStepsBefore = (
+        h.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM run_steps WHERE run_id = ? AND capability = 'worker.finish'",
+          )
+          .get(runId) as { cnt: number }
+      ).cnt;
+      expect(finishStepsBefore).toBe(2);
+
+      decideHumanCheckpoint(checkpointDeps(h), {
+        checkpointId: checkpoint!.id,
+        decision: { decision: 'approved' },
+        actorDeviceId: 'dev_test',
+      });
+      await worker.drainQueuedRuns(1);
+      const done = h.runStore.requireRun(runId);
+      expect(done.status).toBe('completed');
+      expect(done.acceptance_status).toBe('passed');
+      expect(resumeCalls).toBeGreaterThanOrEqual(1);
+      expect(finishSummaries.at(-1)).toBe('确认后交付');
+      // A fresh post-checkpoint attempt must actually execute finish instead of replaying the
+      // repair attempt's cached finish result (which would leave finish state unset).
+      const finishStepsAfter = (
+        h.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM run_steps WHERE run_id = ? AND capability = 'worker.finish'",
+          )
+          .get(runId) as { cnt: number }
+      ).cnt;
+      expect(finishStepsAfter).toBe(finishStepsBefore + 1);
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('never reaches human checkpoint or verifier when deterministic checks keep failing and repair caps exhaust', async () => {
     let workerCalls = 0;
     let verifierCalls = 0;

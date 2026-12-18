@@ -1,6 +1,6 @@
 # ADR-0060 · Proactive Delivery and Heartbeat Alignment
 
-- **Status**: Accepted (2026-12-18); Phase 1 behavior implemented 2026-12-18 (Phase 2 legacy cleanup pending per-item confirmation)
+- **Status**: Accepted (2026-12-18); Phase 1 behavior implemented 2026-12-18; Phase 2 legacy cleanup implemented 2026-12-19 (migration `0036`, user-approved recommended deletions)
 - **Scope**: Steward / Orchestrator / Interaction / Protocol / DB / Web UI / Docs / Testing
 - **Related**: ADR-0022 (attention concepts), ADR-0038 (attention & WATCH), ADR-0040/0041/0047 (main presentation exit), ADR-0054/0055 (attention data convergence & heartbeat), ADR-0067 (legacy cleanup)
 
@@ -37,6 +37,7 @@ At the same time the heartbeat scheduler still limits windows and event wakes wi
 - Remove quiet-hours controls, the daily-limit numeric field and heartbeat-count field from the Settings rhythm section; keep the two switches. Remove the frontend's own quiet-hours presence override. Update copy, search index, i18n keys, docs/06 and screenshots.
 - Compatibility: `ui_prefs_v1` keeps parsing old fields (no behavior), and `interaction/backup.ts` `RestoredUiPrefsSchema` accepts `heartbeat_enabled` / `heartbeat_checks_per_day` (plus other known fields) so restoring an exported backup no longer silently skips `ui_prefs`.
 - Public docs avoid internal provenance terms and describe only the resulting behavior.
+- **Phase 2 cleanup note (2026-12-19)**: Migration `0036_phase2_concept_cleanup.sql` removed the retired `focus_mode`/budget columns from `user_state`, the `min_focus_mode`/`feedback`/`feedback_at`/`score` columns and dead `spark_review` kind from `attention_queue`, the legacy `attention_feedback_v1` key, and the retired focus/feedback APIs and protocol fields. The two proactive switches and coarse safety gates remain unchanged.
 
 ## 3. Consequences
 

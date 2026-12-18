@@ -278,9 +278,6 @@ export function startAiloraServer(
     memoryExportTimer.unref?.();
   };
   const unsubscribeClaims = steward.onClaimsChanged(scheduleMemoryExport);
-  // EvolutionSteward proposal scanning is intentionally not scheduled: proposals have no
-  // evaluator/canary consumer yet, so auto-scanning would only accumulate dead rows. The
-  // class remains available for explicit/manual use until a closed evaluation loop ships.
   void withStewardJob(
     db,
     {

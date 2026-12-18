@@ -9,7 +9,7 @@ import {
   isThemeId,
   type ThemeColorTokens,
 } from '@ailora/design-tokens';
-import { AiloraError, FocusModeSchema } from '@ailora/protocol';
+import { AiloraError } from '@ailora/protocol';
 import { appendEventLog, withImmediateTx } from '../../db/index.js';
 import {
   loadCharacterState,
@@ -21,7 +21,6 @@ import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './sha
 
 const SettingsPatchSchema = z
   .object({
-    focus_mode: FocusModeSchema.optional(),
     locale: z.enum(['zh-CN', 'en-US']).optional(),
     timezone: z.string().min(1).max(64).optional(),
     memory_paused: z.boolean().optional(),
@@ -70,7 +69,9 @@ const UiPrefsSchema = z
 export function registerSettingsCharRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
   const workspaceDataDir = deps.workspaceDataDir;
   app.get('/api/settings', (c) => {
-    const state = deps.db.prepare('SELECT * FROM user_state WHERE id = 1').get();
+    const state = deps.db
+      .prepare('SELECT timezone, locale, memory_paused FROM user_state WHERE id = 1')
+      .get();
     const themeMeta = deps.db
       .prepare("SELECT value FROM system_meta WHERE key = 'theme_id'")
       .get() as { value: string } | undefined;
@@ -163,11 +164,6 @@ export function registerSettingsCharRoutes(app: Hono<HonoEnv>, deps: Interaction
     });
 
     withImmediateTx(deps.db, () => {
-      if (body.focus_mode !== undefined) {
-        deps.db
-          .prepare('UPDATE user_state SET focus_mode = ?, updated_at = ? WHERE id = 1')
-          .run(body.focus_mode, nowIso);
-      }
       if (body.locale !== undefined) {
         deps.db
           .prepare('UPDATE user_state SET locale = ?, updated_at = ? WHERE id = 1')

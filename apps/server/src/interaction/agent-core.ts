@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ModelMessage, UserContent } from 'ai';
-import { AILORA_WORKING_CHARTER, safeJsonParse, type FocusMode } from '@ailora/protocol';
+import { AILORA_WORKING_CHARTER, safeJsonParse } from '@ailora/protocol';
 import { buildPrefixStablePrompt, type ModelCapabilities } from '../llm/index.js';
 import {
   loadCharacterState,
@@ -493,7 +493,6 @@ function formatLineDelta(label: string, before: string, after: string): LineDelt
 }
 
 export interface TurnAgentContext {
-  readonly focusMode: FocusMode;
   readonly promptParts: ReturnType<typeof buildPrefixStablePrompt>;
   readonly modelMessages: ModelMessage[];
   readonly historyTextLines: string[];
@@ -517,10 +516,8 @@ export function loadTurnAgentContext(
   capabilities?: Required<ModelCapabilities> | undefined,
   excludeMessageId?: string | undefined,
 ): TurnAgentContext {
-  const userState = db
-    .prepare('SELECT focus_mode, locale, timezone FROM user_state WHERE id = 1')
-    .get() as { focus_mode: FocusMode; locale: string; timezone: string } | undefined;
-  const focusMode: FocusMode = userState?.focus_mode ?? 'life';
+  const userState = db.prepare('SELECT locale, timezone FROM user_state WHERE id = 1').get() as
+    { locale: string; timezone: string } | undefined;
 
   const identityDocs = db
     .prepare('SELECT doc_key, content_md FROM identity_docs')
@@ -733,7 +730,6 @@ export function loadTurnAgentContext(
     pinnedCoreMemory,
     threadSummary: summaryRow?.summary_md ?? undefined,
     localDate: localDateStr,
-    focusMode,
     activeRunDelta: workspaceSnapshot,
     archivalClaims: recalled,
     recentTurnsText: '',
@@ -752,7 +748,6 @@ export function loadTurnAgentContext(
   modelMessages.push({ role: 'user', content: currentMessagePayload });
 
   return {
-    focusMode,
     promptParts,
     modelMessages,
     historyTextLines,

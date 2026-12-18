@@ -81,7 +81,7 @@ export interface HandleTurnInput {
 
 export interface HandleTurnOutcome {
   readonly deduplicated: boolean;
-  readonly kind: 'spark' | 'durable_run' | 'direct_reply' | 'system_notice' | 'turn_error';
+  readonly kind: 'durable_run' | 'direct_reply' | 'system_notice' | 'turn_error';
   readonly userMessage: MessageRow;
   readonly replyMessage?: MessageRow | undefined;
   readonly run?: RunRow | undefined;
@@ -738,23 +738,6 @@ export class MainTurnRouter {
       if (this.gateway.isTierReady('fast_cheap') || this.gateway.isTierReady('balanced')) {
         void this.refineBranchTitleAsync(input.threadId, displayFallbackText, traceId);
       }
-    }
-
-    if (control.kind === 'spark') {
-      const sparkText = control.text || displayFallbackText;
-      const replyIso = nextCausalIso(userCreatedAt);
-      this.steward.captureSpark({
-        content: sparkText,
-        sourceThreadId: input.threadId,
-        sourceMessageId: userMsg.id,
-        nowIso: replyIso,
-      });
-      return this.systemNoticeOutcome(
-        userMsg,
-        input.threadId,
-        { notice: 'spark_captured' },
-        replyIso,
-      );
     }
 
     if (control.kind === 'stop') {

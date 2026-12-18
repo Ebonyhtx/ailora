@@ -164,10 +164,10 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         surfaces.push(row.surface_target);
       }
       expect(surfaces).toEqual(['capsule', 'capsule', 'capsule', 'capsule']);
-      const state = h.db.prepare('SELECT interrupts_today FROM user_state WHERE id = 1').get() as {
-        interrupts_today: number;
-      };
-      expect(state.interrupts_today).toBe(0);
+      const userStateColumns = (
+        h.db.prepare('PRAGMA table_info(user_state)').all() as Array<{ name: string }>
+      ).map((c) => c.name);
+      expect(userStateColumns).toEqual(['id', 'timezone', 'locale', 'memory_paused', 'updated_at']);
 
       // Dedupe returns the same row without consuming extra budget.
       const dup = gate.evaluateAndEnqueue({
@@ -257,29 +257,17 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
       });
       expect(quiet.surface_target).toBe('capsule');
 
-      // Feedback still records but no longer changes delivery targets.
-      const before = gate.recordFeedback(explicit.id, 'ignored', now);
-      expect(before.feedback).toBe('ignored');
-      const weights = JSON.parse(
-        (
-          h.db
-            .prepare("SELECT value FROM system_meta WHERE key = 'attention_feedback_v1'")
-            .get() as { value: string }
-        ).value,
-      ) as { debt: number; ignored: number };
-      expect(weights.debt).toBe(2);
-      expect(weights.ignored).toBe(1);
+      // Phase 2 cleanup: feedback/score storage and API were removed.
+      expect((gate as unknown as Record<string, unknown>)['recordFeedback']).toBeUndefined();
+      expect(
+        h.db.prepare("SELECT value FROM system_meta WHERE key = 'attention_feedback_v1'").get(),
+      ).toBeUndefined();
 
       // Preference-file text and legacy budget directives no longer constrain delivery.
       withImmediateTx(h.db, () => {
         h.db
           .prepare(
             'UPDATE system_meta SET value = \'{"quiet_hours_enabled":false,"proactive_reminders_enabled":true}\' WHERE key = \'ui_prefs_v1\'',
-          )
-          .run();
-        h.db
-          .prepare(
-            'UPDATE user_state SET interruption_budget_daily = 12, interrupts_today = 0 WHERE id = 1',
           )
           .run();
       });

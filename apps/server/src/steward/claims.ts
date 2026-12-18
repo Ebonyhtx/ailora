@@ -28,17 +28,6 @@ export interface ClaimRow {
   readonly updated_at: string;
 }
 
-export interface SparkRow {
-  readonly id: string;
-  readonly content: string;
-  readonly source_thread_id: string | null;
-  readonly source_message_id: string | null;
-  readonly status: 'captured' | 'triaged' | 'promoted_goal' | 'archived';
-  readonly linked_goal_id: string | null;
-  readonly created_at: string;
-  readonly updated_at: string;
-}
-
 export interface UpsertClaimInput {
   readonly id?: string | undefined;
   readonly topic: ClaimTopic;
@@ -81,7 +70,7 @@ function isMemoryPaused(db: DatabaseSync): boolean {
 
 /**
  * Memory Steward managing bi-temporal claims, rollback versions, FTS5 recall,
- * Thought Spark capture, and async post-turn extraction (`docs/04` Section 2–4).
+ * Claim persistence and async post-turn extraction (`docs/04` Section 2–4).
  */
 export class MemorySteward {
   private readonly changeListeners = new Set<() => void>();
@@ -609,56 +598,8 @@ export class MemorySteward {
     };
   }
 
-  captureSpark(input: {
-    readonly content: string;
-    readonly sourceThreadId?: string | null | undefined;
-    readonly sourceMessageId?: string | null | undefined;
-    readonly nowIso?: string | undefined;
-  }): SparkRow {
-    const clean = input.content.trim();
-    if (!clean) {
-      throw new AiloraError('ERR_VALIDATION', 'Spark content cannot be empty');
-    }
-    const nowIso = input.nowIso ?? new Date().toISOString();
-    const id = `spk_${randomUUID()}`;
-
-    return withImmediateTx(this.db, () => {
-      this.db
-        .prepare(
-          `INSERT INTO sparks (
-             id, content, source_thread_id, source_message_id, status, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, 'captured', ?, ?)`,
-        )
-        .run(
-          id,
-          clean,
-          input.sourceThreadId ?? null,
-          input.sourceMessageId ?? null,
-          nowIso,
-          nowIso,
-        );
-
-      appendEventLog(this.db, {
-        eventType: 'spark.updated',
-        entityType: 'spark',
-        entityId: id,
-        payload: {
-          spark_id: id,
-          content: clean,
-          status: 'captured',
-        },
-        createdAt: nowIso,
-      });
-
-      const created = this.db.prepare('SELECT * FROM sparks WHERE id = ?').get(id) as
-        SparkRow | undefined;
-      if (!created) throw new AiloraError('ERR_TX_INVARIANT', 'Missing spark after insert');
-      return created;
-    });
-  }
-
   /**
-   * Post-turn async Spark detector + verified factual claim extraction using `steward` scenario.
+   * Post-turn async verified factual claim extraction using the `steward` scenario.
    */
   async processTurnAsync(input: {
     readonly traceId: string;
@@ -668,21 +609,10 @@ export class MemorySteward {
     readonly recentContextText?: string | undefined;
     readonly nowIso?: string | undefined;
   }): Promise<{
-    readonly capturedSpark: SparkRow | null;
     readonly extractedClaims: readonly ClaimRow[];
   }> {
     const nowIso = input.nowIso ?? new Date().toISOString();
     const trimmed = input.userText.trim();
-    const sparkMatch = /^(?:\/spark\s+|记一下[:：\s]*)(.+)$/i.exec(trimmed);
-    let capturedSpark: SparkRow | null = null;
-    if (sparkMatch?.[1]) {
-      capturedSpark = this.captureSpark({
-        content: sparkMatch[1],
-        sourceThreadId: input.threadId,
-        sourceMessageId: input.messageId,
-        nowIso,
-      });
-    }
 
     const isLowSignalTurn =
       trimmed.length < 8 ||
@@ -690,7 +620,7 @@ export class MemorySteward {
         trimmed,
       );
     if (!this.gateway || isMemoryPaused(this.db) || isLowSignalTurn) {
-      return { capturedSpark, extractedClaims: [] };
+      return { extractedClaims: [] };
     }
 
     const promptText = input.recentContextText?.trim()
@@ -727,10 +657,10 @@ export class MemorySteward {
     }>;
     try {
       const parsed = safeJsonParse<unknown>(cleanedJson);
-      if (!Array.isArray(parsed)) return { capturedSpark, extractedClaims: [] };
+      if (!Array.isArray(parsed)) return { extractedClaims: [] };
       candidates = parsed as typeof candidates;
     } catch {
-      return { capturedSpark, extractedClaims: [] };
+      return { extractedClaims: [] };
     }
 
     const SECRET_LEAK_RE =
@@ -799,6 +729,6 @@ export class MemorySteward {
       extractedClaims.push(created);
     }
 
-    return { capturedSpark, extractedClaims };
+    return { extractedClaims };
   }
 }

@@ -822,8 +822,9 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         ) => Promise<{ ok: boolean; run_id?: string; error_code?: string; error?: string }>;
       };
       const typo = 'lib_4907398e-2373-4d79-8044-de29cb1ad5dc';
+      const annotated = `Collection item ${realId}（markdown 文档《冬晨的物候》）`;
       const resolved = await delegate.execute(
-        { goal: '把原文收进应用', context_refs: [typo, realId] },
+        { goal: '把原文收进应用', context_refs: [typo, realId, annotated] },
         { toolCallId: 'tc_refs_ok', messages: [] },
       );
       expect(resolved.ok).toBe(true);
@@ -2584,16 +2585,10 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
-  it('keeps explicit control fast paths (/spark, /run, /stop) deterministic without the model', async () => {
+  it('keeps explicit control fast paths (/run, /stop) deterministic without the model', async () => {
     const ctx = createAgentTestCtx({ streams: [] });
     try {
-      const spark = await ctx.router.handleUserTurn({
-        threadId: 'thread_main',
-        text: '/spark 周四开会带样本',
-      });
-      expect(spark.kind).toBe('system_notice');
-      expect(spark.notice?.notice).toBe('spark_captured');
-
+      expect(resolveTurnControl('/spark 周四开会带样本')).toEqual({ kind: 'direct' });
       const run = await ctx.router.handleUserTurn({
         threadId: 'thread_main',
         text: '/run 帮我写一份项目说明',
@@ -2852,7 +2847,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
 
     expect(correction).toContain('state failures and waiting-for-confirmation outcomes honestly');
 
-    expect(resolveTurnControl('/spark hello')).toEqual({ kind: 'spark', text: 'hello' });
+    expect(resolveTurnControl('/spark hello')).toEqual({ kind: 'direct' });
     expect(resolveTurnControl('/run 做一件事')).toEqual({ kind: 'run', intent: '做一件事' });
     expect(resolveTurnControl('/stop')).toEqual({ kind: 'stop' });
     expect(resolveTurnControl('普通聊天')).toEqual({ kind: 'direct' });
