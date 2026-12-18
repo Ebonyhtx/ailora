@@ -208,11 +208,15 @@ function sanitizeSteps(steps: readonly PlanStepProposal[]): PlanStepProposal[] {
       ...(status !== undefined ? { status } : {}),
     };
   });
-  const runningCount = sanitized.filter((step) => step.status === 'running').length;
-  if (runningCount > 1) {
-    throw new Error('Plan may have at most one running step at a time');
-  }
-  return sanitized;
+  // Models sometimes mark parallel work items as simultaneously running; keep the first active
+  // step and normalize extras to pending instead of failing the whole update and wasting a round.
+  let hasRunning = false;
+  return sanitized.map((step) => {
+    if (step.status !== 'running') return step;
+    if (hasRunning) return { ...step, status: 'pending' as const };
+    hasRunning = true;
+    return step;
+  });
 }
 
 /**
@@ -394,6 +398,7 @@ export function applyWorkerPlanUpdate(
         const existingById = new Map(existingBefore.map((step) => [step.id, step]));
         const matchedIds = new Set<string>();
         const usedTitles = new Set<string>();
+        const seenRequestedIds = new Set<string>();
         const resolved: Array<{
           readonly id: string;
           readonly existing: RunPlanStepRow | undefined;
@@ -402,9 +407,26 @@ export function applyWorkerPlanUpdate(
         for (const proposal of proposals) {
           let existing: RunPlanStepRow | undefined;
           if (proposal.id) {
+            if (seenRequestedIds.has(proposal.id)) {
+              throw new Error(`Plan step id "${proposal.id}" is listed more than once`);
+            }
+            seenRequestedIds.add(proposal.id);
             existing = existingById.get(proposal.id);
             if (!existing) {
-              throw new Error(`Plan step id "${proposal.id}" does not exist in this run`);
+              // A fresh plan may have remapped colliding model ids (s1 -> ps_*); match the
+              // caller's stale id by its unchanged title instead of burning another round.
+              const sameTitle = existingBefore.filter(
+                (step) => !matchedIds.has(step.id) && step.title === proposal.title,
+              );
+              if (sameTitle.length === 1) {
+                existing = sameTitle[0]!;
+              } else if (sameTitle.length > 1) {
+                throw new Error(
+                  `Multiple existing steps are titled "${proposal.title}"; pass explicit step ids`,
+                );
+              } else {
+                throw new Error(`Plan step id "${proposal.id}" does not exist in this run`);
+              }
             }
             if (matchedIds.has(existing.id)) {
               throw new Error(`Plan step id "${proposal.id}" is listed more than once`);
@@ -415,8 +437,8 @@ export function applyWorkerPlanUpdate(
               (step) => !matchedIds.has(step.id) && step.title === proposal.title,
             );
             if (sameTitle.length === 1) {
-              existing = sameTitle[0];
-              matchedIds.add(existing!.id);
+              existing = sameTitle[0]!;
+              matchedIds.add(existing.id);
             } else if (sameTitle.length > 1) {
               throw new Error(
                 `Multiple existing steps are titled "${proposal.title}"; pass explicit step ids`,

@@ -307,6 +307,36 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
         input: { update_steps: [{ step: idsB[1]!, status: 'done' }] },
       });
       expect(patched.steps[1]?.status).toBe('done');
+
+      // A model that reuses its old id in a full steps rewrite still matches by stable title.
+      const staleRewrite = applyWorkerPlanUpdate(h.db, {
+        runId: runB.id,
+        input: {
+          steps: [
+            { id: 's1', title: '写一个小脚本', status: 'done' },
+            { id: 's2', title: '写一份说明', status: 'done' },
+          ],
+        },
+      });
+      expect(staleRewrite.steps.map((step) => step.id)).toEqual(idsB);
+
+      // Parallel "running" statuses are normalized to one active step instead of failing.
+      const runC = spawnBasicRun(runStore, { key: 'wave2:plan-ids-c', title: '并行计划' });
+      const normalized = applyWorkerPlanUpdate(h.db, {
+        runId: runC.id,
+        input: {
+          steps: [
+            { title: '写第一篇', status: 'running' },
+            { title: '写第二篇', status: 'running' },
+            { title: '一起交付', status: 'pending' },
+          ],
+        },
+      });
+      expect(normalized.steps.map((step) => step.status)).toEqual([
+        'running',
+        'pending',
+        'pending',
+      ]);
     } finally {
       h.cleanup();
     }
