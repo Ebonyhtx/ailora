@@ -164,14 +164,14 @@ export function redactBrowserSnapshotSecret(
       }
     });
   };
-  // Tolerant two-layer decoding catches arbitrary percent forms (e.g. %70 for p), double
-  // percent nesting, form-style '+' spaces, and mixed encoded/direct leakage in one field
+  // Tolerant multi-layer decoding catches arbitrary percent forms (e.g. %70 for p), nested
+  // percent encodings, form-style '+' spaces, and mixed encoded/direct leakage in one field
   // without letting a stray literal '%' abort the rest of the field.
   const containsSecretAfterDecoding = (value: string): boolean => {
     if (hasSecret(value)) return true;
     const seen = new Set<string>([value]);
     let frontier = new Set<string>([value]);
-    for (let depth = 0; depth < 2; depth += 1) {
+    for (let depth = 0; depth < 5; depth += 1) {
       const next = new Set<string>();
       for (const candidate of frontier) {
         for (const decoded of [

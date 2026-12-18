@@ -1966,12 +1966,14 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
     // field, and double arbitrary percent nesting must all fail closed.
     const arbitrary = '%70%40ss%20word%21%2542%2F%C3%A9';
     const doubleArbitrary = encodeURIComponent(arbitrary);
+    const tripleArbitrary = encodeURIComponent(doubleArbitrary);
     expect(doubleArbitrary).not.toBe(arbitrary);
+    expect(tripleArbitrary).not.toBe(doubleArbitrary);
     const combinedSnapshot = redactBrowserSnapshotSecret(
       {
         url: `https://e.com/100%#${arbitrary}`,
         title: `raw ${secret} ${arbitrary}`,
-        text: `50% off ${arbitrary} ${doubleArbitrary}`,
+        text: `50% off ${arbitrary} ${doubleArbitrary} ${tripleArbitrary}`,
         is_login_page: false,
         has_captcha: false,
         looks_like_payment: true,
@@ -1983,7 +1985,7 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
     expect(combinedSnapshot.text).toBe('[redacted]');
     expect(combinedSnapshot.url).toBe('https://e.com/[redacted]');
     expect(combinedSnapshot.payment_merchant).toBe('[redacted]');
-    for (const leaked of [secret, arbitrary, doubleArbitrary]) {
+    for (const leaked of [secret, arbitrary, doubleArbitrary, tripleArbitrary]) {
       expect(JSON.stringify(combinedSnapshot)).not.toContain(leaked);
     }
 
