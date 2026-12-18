@@ -23,7 +23,33 @@ export function normalizeOrigin(
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
   if (url.username || url.password) return null;
   const host = url.hostname.toLowerCase();
-  if (!host || host.includes('*') || host.startsWith('.') || host.endsWith('.')) return null;
+  if (
+    !host ||
+    host.includes('*') ||
+    host.includes('%') ||
+    host.startsWith('.') ||
+    host.endsWith('.') ||
+    [...host].some((ch) => {
+      const code = ch.codePointAt(0) ?? 0;
+      return code <= 0x20 || code === 0x7f || /\s/.test(ch);
+    })
+  ) {
+    return null;
+  }
+  if (host.startsWith('[')) {
+    if (!/^\[[0-9a-f:.]+\]$/.test(host)) return null;
+  } else {
+    if (!/^[a-z0-9._-]+$/.test(host)) return null;
+    const labels = host.split('.');
+    if (
+      labels.some(
+        (label) =>
+          label.length === 0 || label.length > 63 || label.startsWith('-') || label.endsWith('-'),
+      )
+    ) {
+      return null;
+    }
+  }
   return `${url.protocol}//${host}${url.port ? `:${url.port}` : ''}`;
 }
 

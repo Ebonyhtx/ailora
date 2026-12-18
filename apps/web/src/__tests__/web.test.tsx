@@ -1613,6 +1613,9 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.change(siteInput, { target: { value: 'https://*.example.com' } });
     expect(siteInput.getAttribute('aria-invalid')).toBe('true');
     expect(within(dlg).getByRole('alert').textContent).toContain('不支持通配符');
+    fireEvent.change(siteInput, { target: { value: 'https://Exa mple.com/login' } });
+    expect(siteInput.getAttribute('aria-invalid')).toBe('true');
+    expect(within(dlg).getByRole('alert').textContent).toContain('有效的 http(s) 网址');
     fireEvent.change(siteInput, { target: { value: 'https://Example.com/login' } });
     expect(siteInput.getAttribute('aria-invalid')).toBeNull();
     expect(within(dlg).getByText('仅匹配完全相同的 https://example.com')).toBeTruthy();

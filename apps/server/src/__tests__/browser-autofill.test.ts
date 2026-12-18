@@ -250,6 +250,15 @@ describe('ADR-0064 personal vault origin model and managed-CDP credential fill',
     expect(normalizeOrigin('javascript:alert(1)')).toBeNull();
     expect(normalizeOrigin('https://*.example.com')).toBeNull();
     expect(normalizeOrigin('https://user:pass@example.com/path')).toBeNull();
+    expect(normalizeOrigin('https://Exa mple.com/login?x=1')).toBeNull();
+    expect(normalizeOrigin('https://exa%20mple.com/login')).toBeNull();
+    expect(normalizeOrigin('https://internal_host.example.com')).toBe(
+      'https://internal_host.example.com',
+    );
+    expect(normalizeOrigin('https://-bad.example.com')).toBeNull();
+    expect(normalizeOrigin('https://bad..example.com')).toBeNull();
+    expect(normalizeOrigin('https://[::1]:8080/login')).toBe('https://[::1]:8080');
+    expect(normalizeOrigin('https://xn--exmple-cua.com/path')).toBe('https://xn--exmple-cua.com');
     expect(originFromUrl('https://Example.com/path')).toBe('https://example.com');
     expect(isExactOriginMatch('https://sub.example.com', 'https://example.com')).toBe(false);
 

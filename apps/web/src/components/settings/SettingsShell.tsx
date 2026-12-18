@@ -227,6 +227,7 @@ export function SettingsShell({
           <ScrollArea
             className="settings-body-scroll"
             viewportClassName="settings-body"
+            contentClassName="settings-body-content"
             aria-label={paneTitle || (isEn ? 'Settings content' : '设置内容')}
           >
             {children}

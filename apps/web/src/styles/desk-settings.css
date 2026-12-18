@@ -513,6 +513,10 @@
   .settings-body {
     padding: 2px 30px 36px;
   }
+  .settings-body-content {
+    min-width: 0 !important;
+    width: 100%;
+  }
   .settings-pane {
     display: flex;
     flex-direction: column;

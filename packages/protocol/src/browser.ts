@@ -147,45 +147,63 @@ export function redactBrowserSnapshotSecret(
     }
     return next;
   };
+  const hasSecret = (value: string): boolean =>
+    patterns.some((pattern) => {
+      pattern.lastIndex = 0;
+      return pattern.test(value);
+    });
+  const tolerantPercentDecode = (value: string): string => {
+    const escaped = value.replace(/%(?![0-9a-fA-F]{2})/g, '%25');
+    return escaped.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
+      try {
+        return decodeURIComponent(run);
+      } catch {
+        return run.replace(/%([0-9a-fA-F]{2})/g, (_match, hex: string) =>
+          String.fromCharCode(Number.parseInt(hex, 16)),
+        );
+      }
+    });
+  };
+  // Tolerant two-layer decoding catches arbitrary percent forms (e.g. %70 for p), double
+  // percent nesting, form-style '+' spaces, and mixed encoded/direct leakage in one field
+  // without letting a stray literal '%' abort the rest of the field.
+  const containsSecretAfterDecoding = (value: string): boolean => {
+    if (hasSecret(value)) return true;
+    const seen = new Set<string>([value]);
+    let frontier = new Set<string>([value]);
+    for (let depth = 0; depth < 2; depth += 1) {
+      const next = new Set<string>();
+      for (const candidate of frontier) {
+        for (const decoded of [
+          tolerantPercentDecode(candidate),
+          tolerantPercentDecode(candidate.replace(/\+/g, ' ')),
+        ]) {
+          if (decoded !== candidate && !seen.has(decoded)) {
+            seen.add(decoded);
+            next.add(decoded);
+          }
+        }
+      }
+      if (next.size === 0) break;
+      frontier = next;
+    }
+    return [...seen].some(hasSecret);
+  };
   const scrubText = (value: string): string => {
     const redacted = scrub(value);
-    if (redacted !== value) return redacted;
-    try {
-      const decoded = decodeURIComponent(value.replace(/\+/g, ' '));
-      if (decoded !== value && scrub(decoded) !== decoded) {
-        return '[redacted]';
-      }
-    } catch {
-      // Malformed percent sequence: the variant scrub above still applied.
-    }
+    // If direct scrubbing left another encoded reflection (or the field used arbitrary
+    // percent forms), collapse the whole field; never return a partially scrubbed string.
+    if (containsSecretAfterDecoding(redacted)) return '[redacted]';
     return redacted;
   };
   const scrubUrl = (value: string): string => {
     const redacted = scrub(value);
-    try {
-      const parsed = new URL(value);
-      const decodedCandidates: string[] = [];
+    if (redacted !== value || containsSecretAfterDecoding(redacted)) {
       try {
-        decodedCandidates.push(decodeURIComponent(value));
-        decodedCandidates.push(decodeURIComponent(value.replace(/\+/g, ' ')));
+        return `${new URL(value).origin}/[redacted]`;
       } catch {
-        // Malformed percent sequence: the raw string scrub above still applied.
+        return '[redacted]';
       }
-      for (const segment of parsed.pathname.split('/')) {
-        try {
-          decodedCandidates.push(decodeURIComponent(segment.replace(/\+/g, ' ')));
-        } catch {
-          // Ignore malformed segment.
-        }
-      }
-      for (const [key, paramValue] of parsed.searchParams.entries()) {
-        decodedCandidates.push(key, paramValue);
-      }
-      if (decodedCandidates.some((candidate) => scrub(candidate) !== candidate)) {
-        return `${parsed.origin}/[redacted]`;
-      }
-    } catch {
-      // Relative/malformed URL: fall back to the scrubbed string.
     }
     return redacted;
   };

@@ -1962,6 +1962,31 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
     expect(arbitrarySnapshot.title).toBe('Sign in');
     expect(arbitrarySnapshot.text).toBe('Clean page');
 
+    // Combined direct + arbitrary encodings, literal/malformed '%' elsewhere in the same
+    // field, and double arbitrary percent nesting must all fail closed.
+    const arbitrary = '%70%40ss%20word%21%2542%2F%C3%A9';
+    const doubleArbitrary = encodeURIComponent(arbitrary);
+    expect(doubleArbitrary).not.toBe(arbitrary);
+    const combinedSnapshot = redactBrowserSnapshotSecret(
+      {
+        url: `https://e.com/100%#${arbitrary}`,
+        title: `raw ${secret} ${arbitrary}`,
+        text: `50% off ${arbitrary} ${doubleArbitrary}`,
+        is_login_page: false,
+        has_captcha: false,
+        looks_like_payment: true,
+        payment_merchant: `Shop ${arbitrary} ${doubleArbitrary}`,
+      },
+      secret,
+    );
+    expect(combinedSnapshot.title).toBe('[redacted]');
+    expect(combinedSnapshot.text).toBe('[redacted]');
+    expect(combinedSnapshot.url).toBe('https://e.com/[redacted]');
+    expect(combinedSnapshot.payment_merchant).toBe('[redacted]');
+    for (const leaked of [secret, arbitrary, doubleArbitrary]) {
+      expect(JSON.stringify(combinedSnapshot)).not.toContain(leaked);
+    }
+
     const cleanSnapshot = redactBrowserSnapshotSecret(
       {
         url: 'https://example.com/login',
