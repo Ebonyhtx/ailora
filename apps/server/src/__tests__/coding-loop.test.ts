@@ -10,7 +10,7 @@ import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunWorker, RunStore, createSqliteFallbackDeskBridge } from '../orchestrator/index.js';
 import type { AcceptancePresentationCallback } from '../orchestrator/acceptance-pipeline.js';
-import { buildSafePresentationFallback } from '../interaction/index.js';
+import { testPresentationText } from './presentation-fixture.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import { WatchObserver } from '../watch/index.js';
 import {
@@ -208,7 +208,7 @@ const deliverWithFallback: AcceptancePresentationCallback = async (request) => (
   action: request.runtimeAction,
   safeSummaryKey: request.runtimeSafeSummaryKey,
   includeDeliverables: request.includeDeliverables,
-  presentationText: buildSafePresentationFallback({
+  presentationText: testPresentationText({
     safeSummaryKey: request.runtimeSafeSummaryKey,
     title: request.handoff.presentation_context.title,
     hasDeliverables: request.handoff.presentation_context.has_deliverables,

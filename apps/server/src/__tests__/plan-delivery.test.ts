@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
+import { testPresentationText } from './presentation-fixture.js';
 import { ApprovalGate } from '../approval/index.js';
 import {
   applyWorkerPlanUpdate,
@@ -16,7 +17,6 @@ import {
   AuthAndPairingService,
   MainTurnRouter,
   RealtimeWsHub,
-  buildSafePresentationFallback,
   createInteractionApp,
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
@@ -143,7 +143,7 @@ const deliverWithFallback: AcceptancePresentationCallback = async (request) => (
   action: request.runtimeAction,
   safeSummaryKey: request.runtimeSafeSummaryKey,
   includeDeliverables: request.includeDeliverables,
-  presentationText: buildSafePresentationFallback({
+  presentationText: testPresentationText({
     safeSummaryKey: request.runtimeSafeSummaryKey,
     title: request.handoff.presentation_context.title,
     hasDeliverables: request.handoff.presentation_context.has_deliverables,

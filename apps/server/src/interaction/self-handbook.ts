@@ -14,7 +14,7 @@ import { AVATAR_STATES, loadCharacterState, type AvatarStateKey } from '../stewa
  * manifests, or recovery codes change, and keep `docs/18-ailora-self-handbook.md` and
  * the offline eval gates in sync.
  */
-export const AILORA_HANDBOOK_VERSION = '1.4.0';
+export const AILORA_HANDBOOK_VERSION = '1.5.0';
 
 export const AVATAR_STATE_LABELS: Readonly<Record<AvatarStateKey, string>> = {
   idle: '静候',

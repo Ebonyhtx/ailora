@@ -4,6 +4,8 @@ import {
   type EventLogEntry,
   type FocusMode,
   type OutboxMutation,
+  type SystemNotice,
+  type TurnErrorState,
 } from '@ailora/protocol';
 import type { OutboxDispatchResult } from './core/index.js';
 import type {
@@ -238,10 +240,12 @@ export const ailoraApi = {
     },
   ): Promise<{
     deduplicated: boolean;
-    kind: 'spark' | 'durable_run' | 'direct_reply';
+    kind: 'spark' | 'durable_run' | 'direct_reply' | 'system_notice' | 'turn_error';
     userMessage: MessageRecord;
     replyMessage?: MessageRecord | undefined;
     run?: RunRecord | undefined;
+    notice?: SystemNotice | undefined;
+    error?: TurnErrorState | undefined;
   }> {
     const body = JSON.stringify(input);
     return requestJson(`/api/threads/${encodeURIComponent(threadId)}/messages`, {

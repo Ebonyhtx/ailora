@@ -274,7 +274,24 @@ export function wrapToolsWithActionReceipts(
             error,
           });
           if (receipt) hooks?.onSideEffectTool?.({ toolName, receipt });
-          throw error;
+          // ADR-0061: surface the structured failure to the model instead of rethrowing, so
+          // it can write an honest reply from real tool facts without runtime fallback prose.
+          return {
+            ok: false,
+            error_code: 'ERR_TOOL_EXECUTION',
+            error: 'tool_execution_failed',
+            retryable: true,
+            ...(receipt
+              ? {
+                  action_receipt: {
+                    receipt_id: receipt.receipt_id,
+                    status: receipt.status,
+                    effect_kind: receipt.effect_kind,
+                    safe_summary_key: receipt.safe_summary_key,
+                  },
+                }
+              : {}),
+          };
         }
         const receipt = ledger.recordToolExecution({
           toolName,

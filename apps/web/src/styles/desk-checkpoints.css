@@ -240,6 +240,27 @@ button.cp-evidence-card {
   border: 1px solid var(--ailora-border-subtle);
 }
 
+.chat-system-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 10px;
+  margin: 10px auto 4px;
+  padding: 8px 14px;
+  max-width: min(100%, 520px);
+  border-radius: 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ailora-text-secondary);
+  background: var(--ailora-surface-subtle);
+  border: 1px solid var(--ailora-border-subtle);
+}
+
+.chat-system-error-hint {
+  color: var(--ailora-text-muted);
+}
+
 .chat-queue-urgent {
   border: 0;
   background: transparent;

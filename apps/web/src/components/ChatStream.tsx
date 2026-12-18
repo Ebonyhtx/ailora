@@ -29,6 +29,7 @@ import { Tooltip } from './ui/Tooltip.js';
 import { useModalOverlay } from './ui/useAiloraDialog.js';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
+import type { TurnErrorState } from '@ailora/protocol';
 import { ailoraApi, ApiRequestError } from '../lib/api.js';
 import { formatLocalizedError } from '../lib/errors.js';
 import {
@@ -69,6 +70,7 @@ export interface ChatStreamProps {
   readonly threadId: string;
   readonly messages: readonly MessageRecord[];
   readonly streamingText: string | null;
+  readonly turnError?: TurnErrorState | null | undefined;
   readonly copy: CopyBundle;
   readonly locale: LocaleCode;
   readonly timezone: string;
@@ -720,6 +722,7 @@ export function ChatStream({
   threadId,
   messages,
   streamingText,
+  turnError,
   copy,
   locale,
   timezone,
@@ -2734,6 +2737,21 @@ export function ChatStream({
                   </span>
                 </div>
               )}
+            </div>
+          ) : null}
+
+          {turnError && streamingText === null ? (
+            <div
+              className="chat-system-error"
+              data-testid="turn-error-state"
+              data-error-code={turnError.code}
+              role="status"
+              aria-live="polite"
+            >
+              <span>{copy.turnErrorCopy[turnError.code]}</span>
+              {turnError.retryable ? (
+                <span className="chat-system-error-hint">{copy.turnErrorRetryHint}</span>
+              ) : null}
             </div>
           ) : null}
 

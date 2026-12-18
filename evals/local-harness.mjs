@@ -80,8 +80,8 @@ export const gates = {
   },
 
   async action_receipt_contract() {
-    const { validateMainTurnResponse, formatFinalTurnReply, buildSafeTurnFallback } =
-      await importServer('interaction/receipt-invariants.js');
+    const invariants = await importServer('interaction/receipt-invariants.js');
+    const { validateMainTurnResponse, buildStructuredTurnCorrectionPrompt } = invariants;
     const receipt = {
       receipt_id: 'rcpt_1',
       turn_id: 'turn_1',
@@ -128,8 +128,7 @@ export const gates = {
       context,
     );
     const malformed = validateMainTurnResponse('已经帮你写好了。', [receipt], context);
-    const formatted = formatFinalTurnReply('好的。', [receipt]);
-    const fallback = buildSafeTurnFallback([]);
+    const correction = buildStructuredTurnCorrectionPrompt(['malformed_json'], [receipt]);
     const issueStartsWith = (result, prefix) =>
       result.ok === false &&
       Array.isArray(result.issues) &&
@@ -148,8 +147,13 @@ export const gates = {
         malformed.ok === false &&
         Array.isArray(malformed.issues) &&
         malformed.issues.includes('malformed_json'),
-      runtime_confirmation: formatted.includes('已经记下你的偏好。'),
-      fallback_safe: fallback.includes('没能整理好回复'),
+      runtime_confirmation_removed:
+        !('formatFinalTurnReply' in invariants) &&
+        !('buildSafeTurnFallback' in invariants) &&
+        !('renderRuntimeConfirmationSegment' in invariants),
+      structured_failure_guidance: correction.includes(
+        'state failures and waiting-for-confirmation outcomes honestly',
+      ),
     };
   },
 

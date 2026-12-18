@@ -804,6 +804,9 @@ export class RunWorker {
           this.emitBuiltInFlowAborted(currentRun, flow);
           return;
         }
+        if (presented.errorState) {
+          this.emitRunProgress(currentRun, 'needs_attention', 'presentation_unavailable');
+        }
         if (presented.deliverToChat) {
           this.postRunReplyToThread(
             currentRun.thread_id,
@@ -1049,6 +1052,9 @@ export class RunWorker {
       ...(this.options?.onPresentation ? { onPresentation: this.options.onPresentation } : {}),
     });
     const nowIso = new Date().toISOString();
+    if (presented.errorState) {
+      this.emitRunProgress(currentRun, 'needs_attention', 'presentation_unavailable');
+    }
     if (presented.deliverToChat) {
       this.postRunReplyToThread(
         currentRun.thread_id,
@@ -1065,7 +1071,9 @@ export class RunWorker {
         .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
         .run(projectModelText(presented.presentationText).slice(0, 2000), nowIso, currentRun.id);
     });
-    this.emitRunProgress(currentRun, 'idle', 'delivery_complete', { terminal: true });
+    if (!presented.errorState) {
+      this.emitRunProgress(currentRun, 'idle', 'delivery_complete', { terminal: true });
+    }
     this.onEventsFlushed?.();
   }
 
@@ -1770,9 +1778,17 @@ export class RunWorker {
         return;
       }
       const nowIso = new Date().toISOString();
+      const presentationError = pipelineResult.errorState;
       const finalSummary = pipelineResult.presentationText || pipelineResult.res.summary;
-      if (finalSummary) persistSummary(finalSummary);
-      if (pipelineResult.runStatus === 'completed') {
+      if (finalSummary && !presentationError) persistSummary(finalSummary);
+      if (presentationError) {
+        this.store.transitionRun(run.id, 'failed', {
+          currentRound: Math.max(1, roundsSeen),
+          reason: 'presentation_unavailable',
+          acceptanceStatus: 'failed',
+        });
+        this.db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run('', run.id);
+      } else if (pipelineResult.runStatus === 'completed') {
         this.store.transitionRun(run.id, 'completed', {
           currentRound: Math.max(1, roundsSeen),
           reason: 'worker_completed',
@@ -1792,7 +1808,13 @@ export class RunWorker {
       }
       const isChildRun = Boolean(latestRun.parent_run_id);
       const rootWorkerRun = !latestRun.parent_run_id && role === 'worker';
-      if (pipelineResult.deliverToChat && finalSummary && !isReminderRun && rootWorkerRun) {
+      if (
+        !presentationError &&
+        pipelineResult.deliverToChat &&
+        finalSummary &&
+        !isReminderRun &&
+        rootWorkerRun
+      ) {
         this.postRunReplyToThread(run.thread_id, run.id, finalSummary, nowIso, {
           includeDeliverables: pipelineResult.includeDeliverables,
           messageRunId: rootWorkerRun ? run.id : null,
@@ -1818,7 +1840,9 @@ export class RunWorker {
         this.emitRunProgress(activeRun, 'idle', 'child_settled', { terminal: true });
       } else {
         const finalKey = pipelineResult.safeSummaryKey;
-        if (finalKey === 'billing_pause') {
+        if (presentationError) {
+          this.emitRunProgress(activeRun, 'needs_attention', 'presentation_unavailable');
+        } else if (finalKey === 'billing_pause') {
           this.emitRunProgress(activeRun, 'needs_attention', 'billing_pause');
         } else if (finalKey === 'verifier_unavailable') {
           this.emitRunProgress(activeRun, 'needs_attention', 'verifier_unavailable');

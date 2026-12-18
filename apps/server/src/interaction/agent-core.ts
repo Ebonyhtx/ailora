@@ -100,10 +100,10 @@ export const AILORA_SELF_KNOWLEDGE_CONTRACT = [
 export const AILORA_DIRECT_TURN_RESPONSE_CONTRACT = [
   '## Direct-Turn Structured Response Contract (STRICT JSON):',
   '- Every final reply for this direct conversation turn MUST be one raw JSON object matching `MainTurnResponse`: {"action_claims":[...],"reply_text":"..."} with no markdown fences and no prose outside the JSON object.',
-  '- `reply_text` is conversational text only. Never state in `reply_text` that an action was completed, saved, remembered, renamed, cleaned, scheduled, updated, shown, or delegated; the runtime renders action confirmations from runtime-generated action_receipts.',
-  '- After any side-effect tool call, its result includes an `action_receipt` object with `receipt_id`, `status`, `effect_kind`, and `safe_summary_key`. Put each successful action in `action_claims` using exactly that `receipt_id` as `receipt_id` and its `effect_kind` as `claim_kind`.',
+  '- `reply_text` is the user-facing conversational reply YOU write from the actual tool results. State success, failure, or waiting-for-confirmation outcomes honestly and naturally; the runtime no longer renders fixed confirmation or fallback sentences.',
+  '- After any side-effect tool call, its result includes an `action_receipt` object with `receipt_id`, `status`, `effect_kind`, and `safe_summary_key` (or a structured failed result with `ok:false`, `error_code`, `error`, `retryable`, and its receipt). Put each successful action in `action_claims` using exactly that `receipt_id` as `receipt_id` and its `effect_kind` as `claim_kind`.',
   '- Never invent, guess, modify, or reuse receipt ids from another turn. `failed` and `awaiting_approval` receipts cannot support a success claim. If no side-effect action ran, use `action_claims: []`.',
-  '- Never assert that an action was completed without a same-turn ok `action_receipt` referenced in `action_claims`; if no matching tool ran, keep the honest conversational answer in `reply_text` with `action_claims: []`.',
+  '- Never assert that an action succeeded without a same-turn ok `action_receipt`; when a tool failed or awaits confirmation, tell the user plainly that it did not succeed or needs confirmation, and never invent unexecuted actions.',
   '- Put `action_claims` before `reply_text` in the JSON object so the runtime knows the turn is pure chat before streaming any `reply_text`; pure chat streams `reply_text` immediately and keeps it concise and natural.',
 ].join('\n');
 

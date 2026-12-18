@@ -1,5 +1,11 @@
 import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { EventLogEntry, PresenceState, ProgressState } from '@ailora/protocol';
+import type {
+  EventLogEntry,
+  PresenceState,
+  ProgressState,
+  SystemNotice,
+  TurnErrorState,
+} from '@ailora/protocol';
 import type { ThemeId, ThemePreference } from '@ailora/design-tokens';
 import { ailoraApi, ApiRequestError } from './lib/api.js';
 import { formatLocalizedError } from './lib/errors.js';
@@ -355,7 +361,9 @@ export function App() {
   const [activeThreadId, setActiveThreadId] = useState<string>('thread_main');
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [streamingByThread, setStreamingByThread] = useState<Record<string, string>>({});
+  const [turnErrorByThread, setTurnErrorByThread] = useState<Record<string, TurnErrorState>>({});
   const streamingText = streamingByThread[activeThreadId] ?? null;
+  const turnError = turnErrorByThread[activeThreadId] ?? null;
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [scrollTarget, setScrollTarget] = useState<{
     readonly id: string;
@@ -1356,6 +1364,36 @@ export function App() {
         }
         setStreamingByThread((prev) => ({ ...prev, [stream.threadId]: stream.text }));
       },
+      onTurnError: ({ threadId, error }) => {
+        setStreamingByThread((prev) => {
+          if (!(threadId in prev)) return prev;
+          const next = { ...prev };
+          delete next[threadId];
+          return next;
+        });
+        setTurnErrorByThread((prev) => ({ ...prev, [threadId]: error }));
+        if (threadId === activeThreadIdRef.current) {
+          showTransientNote(
+            `${copy.turnErrorCopy[error.code]}${error.retryable ? ` ${copy.turnErrorRetryHint}` : ''}`,
+          );
+        }
+      },
+      onSystemNotice: ({
+        threadId: noticeThreadId,
+        notice,
+      }: {
+        threadId: string;
+        notice: SystemNotice;
+      }) => {
+        const base = copy.systemNoticeCopy[notice.notice];
+        const extra =
+          notice.notice === 'need_run_choice' && notice.run_titles?.length
+            ? ` ${notice.run_titles.map((title, idx) => `${idx + 1}. ${title}`).join(' · ')}`
+            : '';
+        if (noticeThreadId === activeThreadIdRef.current) {
+          showTransientNote(`${base}${extra}`);
+        }
+      },
       onCursorExpired: () => {
         void hydrateDeskData();
       },
@@ -1379,12 +1417,14 @@ export function App() {
     };
   }, [
     authStatus,
+    copy,
     deskHydrated,
     flushOutbox,
     handleSyncEvent,
     hydrateDeskData,
     loadMessagesForThread,
     scheduleCoalescedRefresh,
+    showTransientNote,
   ]);
 
   // 2s fallback poller whenever WS is not connected OR runs are currently active
@@ -1611,6 +1651,12 @@ export function App() {
         pending_sync: isOfflineNow,
       };
       setMessages((prev) => [...prev, optimistic]);
+      setTurnErrorByThread((prev) => {
+        if (!(targetThreadId in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetThreadId];
+        return next;
+      });
       if (!isOfflineNow) {
         setStreamingByThread((prev) => ({ ...prev, [targetThreadId]: prev[targetThreadId] ?? '' }));
       }
@@ -1655,13 +1701,24 @@ export function App() {
           await enqueueOffline();
           return;
         }
-        await ailoraApi.postMessage(targetThreadId, {
+        const outcome = await ailoraApi.postMessage(targetThreadId, {
           text,
           ...(attachmentRefs ? { attachments: attachmentRefs } : {}),
           ...(refsToSend.length > 0 ? { refs: refsToSend } : {}),
           ...(quoteToSend ? { quote: quoteToSend } : {}),
           client_mutation_id: mutationId,
         });
+        if (outcome?.error) {
+          setTurnErrorByThread((prev) => ({ ...prev, [targetThreadId]: outcome.error! }));
+        }
+        if (outcome?.notice && targetThreadId === activeThreadIdRef.current) {
+          const base = copy.systemNoticeCopy[outcome.notice.notice];
+          const extra =
+            outcome.notice.notice === 'need_run_choice' && outcome.notice.run_titles?.length
+              ? ` ${outcome.notice.run_titles.map((title, idx) => `${idx + 1}. ${title}`).join(' · ')}`
+              : '';
+          showTransientNote(`${base}${extra}`);
+        }
         removePendingSendMirror(mutationId);
         activeSendMutationsByThreadRef.current.get(targetThreadId)?.delete(mutationId);
         await Promise.all([
@@ -1722,6 +1779,7 @@ export function App() {
     [
       activeThreadId,
       composerText,
+      copy,
       loadMessagesForThread,
       locale,
       replyQuote,
@@ -2608,6 +2666,7 @@ export function App() {
                 threadId={activeThreadId}
                 messages={messages}
                 streamingText={streamingText}
+                turnError={turnError}
                 copy={copy}
                 locale={locale}
                 timezone={userState.timezone}

@@ -5,10 +5,9 @@ import {
 } from '@ailora/protocol';
 
 /**
- * ADR-0041 §7 — receipt-reference invariants and structured MainTurnResponse validation.
- *
- * This module contains no natural-language claim detection. It only checks the structured
- * response contract and runtime-generated receipt ownership/status invariants.
+ * ADR-0041 §7 / ADR-0061 — receipt-reference invariants and structured MainTurnResponse
+ * validation. Runtime never composes user-facing confirmation or fallback prose; the model
+ * writes the reply from structured tool facts. This module contains no sentence detection.
  */
 
 export interface ReceiptRefContext {
@@ -24,25 +23,6 @@ export class ReceiptInvariantError extends Error {
     this.issues = issues;
   }
 }
-
-const SAFE_SUMMARY_COPY: Readonly<Record<string, string>> = {
-  preference_saved: '已经记下你的偏好。',
-  companion_renamed: '已经改好称呼。',
-  memory_tidied: '记忆已经整理好了。',
-  personality_updated: '已经把这处想法写进手稿。',
-  personality_pending: '这处修改还在等你确认。',
-  commitment_set: '已经替你安排好了。',
-  commitment_pending: '这件事还在等你确认，确认之后才会开始。',
-  watch_updated: '已经更新到关注里了。',
-  task_delegated: '已经交办到台下了。',
-  task_updated: '已经按你的意思更新了这件事的安排。',
-  collection_updated: '收藏已经更新好了。',
-  action_done: '已经办好了。',
-  action_pending: '这件事还在等你确认。',
-  action_failed: '刚才这一步没能完成，请再试一次。',
-  media_presented: '',
-  question_asked: '',
-};
 
 export function assertReceiptRefs(
   response: MainTurnResponse,
@@ -133,7 +113,7 @@ export function buildStructuredTurnCorrectionPrompt(
 ): string {
   const receiptLines = receipts.map(
     (receipt) =>
-      `- receipt_id=${receipt.receipt_id} status=${receipt.status} effect_kind=${receipt.effect_kind} safe_summary_key=${receipt.safe_summary_key}`,
+      `- receipt_id=${receipt.receipt_id} status=${receipt.status} effect_kind=${receipt.effect_kind} safe_summary_key=${receipt.safe_summary_key} tool=${receipt.tool_name}`,
   );
   return [
     '<turn_response_correction>',
@@ -141,54 +121,10 @@ export function buildStructuredTurnCorrectionPrompt(
     ...issues.slice(0, 8).map((issue) => `- ${issue}`),
     'Return one raw JSON object only, with no markdown fences or prose outside it:',
     '{"action_claims":[{"receipt_id":"<same-turn action_receipt.receipt_id>","claim_kind":"<action_receipt.effect_kind>"}],"reply_text":"<conversational text only>"}',
-    'Only reference same-turn ok action_receipt ids returned by tools. Never claim an action without a matching receipt, and never put action completion assertions in reply_text.',
+    'Use action_claims only to reference same-turn receipts with status ok. Never claim a failed or awaiting action succeeded. Write reply_text yourself from the structured tool facts: state failures and waiting-for-confirmation outcomes honestly, and never invent unexecuted actions.',
     ...(receiptLines.length > 0
       ? ['Same-turn receipts available (runtime-generated, never invent others):', ...receiptLines]
       : []),
     '</turn_response_correction>',
   ].join('\n');
-}
-
-export function renderActionReceiptSegment(receipt: ActionReceipt): string {
-  if (Object.hasOwn(SAFE_SUMMARY_COPY, receipt.safe_summary_key)) {
-    return SAFE_SUMMARY_COPY[receipt.safe_summary_key] ?? '';
-  }
-  // Unknown safe_summary_key from an unexpected source must still fail safe by status.
-  if (receipt.status === 'failed') return SAFE_SUMMARY_COPY['action_failed'] ?? '';
-  if (receipt.status === 'awaiting_approval') return SAFE_SUMMARY_COPY['action_pending'] ?? '';
-  if (receipt.tool_name === 'present_media' || receipt.tool_name === 'present_question') return '';
-  return SAFE_SUMMARY_COPY['action_done'] ?? '';
-}
-
-export function renderRuntimeConfirmationSegment(receipts: readonly ActionReceipt[]): string {
-  const lines: string[] = [];
-  for (const receipt of receipts) {
-    const text = renderActionReceiptSegment(receipt);
-    if (text && !lines.includes(text)) lines.push(text);
-  }
-  return lines.join('\n');
-}
-
-export function formatFinalTurnReply(
-  replyText: string,
-  receipts: readonly ActionReceipt[],
-): string {
-  const cleanReply = replyText.trim();
-  const confirmation = renderRuntimeConfirmationSegment(receipts);
-  if (!confirmation) return cleanReply;
-  if (cleanReply.includes(confirmation)) return cleanReply;
-  return cleanReply ? `${cleanReply}\n\n${confirmation}` : confirmation;
-}
-
-export function buildSafeTurnFallback(receipts: readonly ActionReceipt[]): string {
-  const segment = renderRuntimeConfirmationSegment(receipts);
-  if (segment) return segment;
-  if (receipts.some((receipt) => receipt.tool_name === 'present_media')) {
-    return '已经呈现在对话里了。';
-  }
-  if (receipts.some((receipt) => receipt.tool_name === 'present_question')) {
-    return '卡片已经放在下面了。';
-  }
-  if (receipts.length > 0) return '已经照你的意思处理好了。';
-  return '抱歉，这次没能整理好回复，请再跟我说一次。';
 }

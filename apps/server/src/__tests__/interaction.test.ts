@@ -263,8 +263,12 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         }),
       });
       expect(sparkTurn.status).toBe(201);
-      const sparkJson = (await sparkTurn.json()) as { kind: string };
-      expect(sparkJson.kind).toBe('spark');
+      const sparkJson = (await sparkTurn.json()) as {
+        kind: string;
+        notice?: { notice: string };
+      };
+      expect(sparkJson.kind).toBe('system_notice');
+      expect(sparkJson.notice?.notice).toBe('spark_captured');
       const runsRes = await ctx.app.request('/api/runs', { headers: authHeaders });
       expect(((await runsRes.json()) as { items: unknown[] }).items).toHaveLength(0);
 
@@ -1092,9 +1096,13 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       });
       expect(stopTurnRes.status).toBe(201);
       const stopTurnJson = (await stopTurnRes.json()) as {
+        kind: string;
+        notice?: { notice: string };
         replyMessage?: { content_json: string };
       };
-      expect(stopTurnJson.replyMessage?.content_json).toContain('停下来了');
+      expect(stopTurnJson.kind).toBe('system_notice');
+      expect(stopTurnJson.notice?.notice).toBe('run_stopped');
+      expect(stopTurnJson.replyMessage).toBeUndefined();
       expect(ctx.runStore.getRunById(parentRun.run.id)?.status).toBe('cancelled');
       expect(ctx.runStore.getRunById(childRun.run.id)?.status).toBe('cancelled');
       expect(ctx.runStore.getRunById(grandchildRun.run.id)?.status).toBe('cancelled');
@@ -3997,8 +4005,12 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         threadId: 'thread_main',
         text: '先停一下',
       });
-      expect(multiPause.kind).toBe('direct_reply');
-      expect(JSON.parse(multiPause.replyMessage!.content_json).text).toContain('任务甲');
+      expect(multiPause.kind).toBe('system_notice');
+      expect(multiPause.notice?.notice).toBe('need_run_choice');
+      expect([...(multiPause.notice?.run_titles ?? [])].sort()).toEqual(
+        ['任务乙', '任务甲'].sort(),
+      );
+      expect(multiPause.replyMessage).toBeUndefined();
       expect(ctx.runStore.requireRun(first.run.id).status).toBe('queued');
       expect(ctx.runStore.requireRun(second.run.id).status).toBe('queued');
 
@@ -4006,8 +4018,10 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         threadId: 'thread_main',
         text: '停止',
       });
-      expect(multiStop.kind).toBe('direct_reply');
-      expect(JSON.parse(multiStop.replyMessage!.content_json).text).toContain('你想停哪一件');
+      expect(multiStop.kind).toBe('system_notice');
+      expect(multiStop.notice?.notice).toBe('need_run_choice');
+      expect([...(multiStop.notice?.run_titles ?? [])].sort()).toEqual(['任务乙', '任务甲'].sort());
+      expect(multiStop.replyMessage).toBeUndefined();
       expect(ctx.runStore.requireRun(first.run.id).status).toBe('queued');
 
       ctx.runStore.transitionRun(second.run.id, 'cancelled', { reason: 'cleanup' });
@@ -4015,7 +4029,9 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         threadId: 'thread_main',
         text: '先停一下',
       });
-      expect(JSON.parse(singlePause.replyMessage!.content_json).text).toContain('先停在这儿');
+      expect(singlePause.kind).toBe('system_notice');
+      expect(singlePause.notice?.notice).toBe('run_paused');
+      expect(singlePause.replyMessage).toBeUndefined();
       expect(ctx.runStore.requireRun(first.run.id).status).toBe('paused');
     } finally {
       ctx.cleanup();
@@ -5639,9 +5655,9 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         runtimeSafeSummaryKey: 'delivered',
       });
       expect(simpleFallback.action).toBe('deliver');
-      expect(simpleFallback.usedFallback).toBe(true);
-      expect(simpleFallback.presentationText).toBe('「周报整理」已经做好了。');
-      expect(containsInternalFailureLeak(simpleFallback.presentationText)).toBe(false);
+      expect(simpleFallback.errorState).toEqual({ code: 'turn_response_invalid', retryable: true });
+      expect(simpleFallback.presentationText).toBe('');
+      expect(captureCalls.length).toBe(2);
       expect(captureCalls[0]?.maxOutputTokens).toBe(300);
       expect(captureCalls[0]?.abortSignal).toBeTruthy();
 
@@ -5656,7 +5672,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         runtimeAction: 'deliver',
         runtimeSafeSummaryKey: 'delivered',
       });
-      expect(cleanSimple.usedFallback).toBe(false);
+      expect(cleanSimple.errorState).toBeUndefined();
       expect(cleanSimple.presentationText).toContain('可以翻开看看');
 
       const complexCalls: Array<{ maxOutputTokens?: number }> = [];
@@ -5682,7 +5698,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         runtimeSafeSummaryKey: 'delivered_interactive_app',
       });
       expect(complexCalls[0]?.maxOutputTokens).toBe(600);
-      expect(complexOk.usedFallback).toBe(false);
+      expect(complexOk.errorState).toBeUndefined();
       expect(complexOk.action).toBe('deliver');
       expect(complexOk.safeSummaryKey).toBe('delivered_interactive_app');
       expect(complexOk.presentationText).toContain('阅读应用');
@@ -5700,10 +5716,10 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         runtimeAction: 'deliver',
         runtimeSafeSummaryKey: 'delivered_with_warning',
       });
-      expect(wrongAction.usedFallback).toBe(true);
+      expect(wrongAction.errorState).toEqual({ code: 'turn_response_invalid', retryable: true });
       expect(wrongAction.action).toBe('deliver');
       expect(wrongAction.safeSummaryKey).toBe('delivered_with_warning');
-      expect(wrongAction.presentationText).toContain('已经做好了');
+      expect(wrongAction.presentationText).toBe('');
 
       const cardClaimWithoutDeliverables = await presentMainAcceptance({
         gateway: {
@@ -5716,60 +5732,49 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         runtimeAction: 'deliver',
         runtimeSafeSummaryKey: 'delivered',
       });
-      expect(cardClaimWithoutDeliverables.usedFallback).toBe(true);
-      expect(cardClaimWithoutDeliverables.presentationText).not.toContain('卡片');
-
-      const verifierUnavailable = await presentMainAcceptance({
-        gateway: { isTierReady: () => false } as unknown as ModelGateway,
-        traceId: 'tr_present_6',
-        route: 'check_plus_verifier',
-        handoff: makeHandoff({
-          route: 'check_plus_verifier',
-          hasDeliverables: true,
-          status: 'blocked_needs_user',
-        }),
-        runtimeAction: 'report_verifier_unavailable',
-        runtimeSafeSummaryKey: 'verifier_unavailable',
+      expect(cardClaimWithoutDeliverables.errorState).toEqual({
+        code: 'turn_response_invalid',
+        retryable: true,
       });
-      expect(verifierUnavailable.presentationText).toContain('核对');
-      expect(verifierUnavailable.presentationText).toContain('再试一次');
-      expect(containsInternalFailureLeak(verifierUnavailable.presentationText)).toBe(false);
+      expect(cardClaimWithoutDeliverables.presentationText).toBe('');
 
-      const billingPause = await presentMainAcceptance({
-        gateway: { isTierReady: () => false } as unknown as ModelGateway,
-        traceId: 'tr_present_7',
-        route: 'check_plus_verifier',
-        handoff: makeHandoff({ route: 'check_plus_verifier', status: 'blocked_needs_user' }),
-        runtimeAction: 'pause_billing',
-        runtimeSafeSummaryKey: 'billing_pause',
-      });
-      expect(billingPause.presentationText).toContain('额度不足');
-      expect(billingPause.presentationText).toContain('充值');
-
-      const deliveryFailed = await presentMainAcceptance({
-        gateway: { isTierReady: () => false } as unknown as ModelGateway,
-        traceId: 'tr_present_8',
-        route: 'check_plus_verifier',
-        handoff: makeHandoff({
-          route: 'check_plus_verifier',
-          status: 'failed',
-          title: '阅读应用',
-          isInteractiveApp: true,
-        }),
-        runtimeAction: 'degrade',
-        runtimeSafeSummaryKey: 'delivery_failed',
-      });
-      expect(deliveryFailed.presentationText).toMatch(/没能|没把/);
-
-      const safeTitleFallback = await presentMainAcceptance({
-        gateway: { isTierReady: () => false } as unknown as ModelGateway,
-        traceId: 'tr_present_9',
-        route: 'check_only',
-        handoff: makeHandoff({ title: '阅读 tasks/run_secret/app.html' }),
-        runtimeAction: 'deliver',
-        runtimeSafeSummaryKey: 'delivered',
-      });
-      expect(safeTitleFallback.presentationText).toBe('「这件事」已经做好了。');
+      for (const [index, input] of [
+        {
+          route: 'check_plus_verifier' as const,
+          handoff: makeHandoff({
+            route: 'check_plus_verifier',
+            hasDeliverables: true,
+            status: 'blocked_needs_user',
+          }),
+          runtimeAction: 'report_verifier_unavailable' as const,
+          runtimeSafeSummaryKey: 'verifier_unavailable' as const,
+        },
+        {
+          route: 'check_plus_verifier' as const,
+          handoff: makeHandoff({ route: 'check_plus_verifier', status: 'blocked_needs_user' }),
+          runtimeAction: 'pause_billing' as const,
+          runtimeSafeSummaryKey: 'billing_pause' as const,
+        },
+        {
+          route: 'check_plus_verifier' as const,
+          handoff: makeHandoff({
+            route: 'check_plus_verifier',
+            status: 'failed',
+            title: '阅读应用',
+            isInteractiveApp: true,
+          }),
+          runtimeAction: 'degrade' as const,
+          runtimeSafeSummaryKey: 'delivery_failed' as const,
+        },
+      ].entries()) {
+        const noTier = await presentMainAcceptance({
+          gateway: { isTierReady: () => false } as unknown as ModelGateway,
+          traceId: `tr_present_no_tier_${index}`,
+          ...input,
+        });
+        expect(noTier.presentationText).toBe('');
+        expect(noTier.errorState).toEqual({ code: 'presentation_unavailable', retryable: false });
+      }
 
       const reminder = await presentMainAcceptance({
         gateway: { isTierReady: () => false } as unknown as ModelGateway,
@@ -5781,8 +5786,8 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         isReminder: true,
         reminderDetail: '该喝水了',
       });
-      expect(reminder.presentationText).toContain('到点了');
-      expect(reminder.presentationText).toContain('该喝水了');
+      expect(reminder.presentationText).toBe('');
+      expect(reminder.errorState).toEqual({ code: 'presentation_unavailable', retryable: false });
 
       // Model-led suppression of low-value routine results with no deliverables (ADR-0060).
       let routinePrompt = '';
@@ -5862,7 +5867,11 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         preferenceList: '别打扰我',
       });
       expect(ineligibleSuppression.suppressDelivery).toBeUndefined();
-      expect(ineligibleSuppression.usedFallback).toBe(true);
+      expect(ineligibleSuppression.presentationText).toBe('');
+      expect(ineligibleSuppression.errorState).toEqual({
+        code: 'turn_response_invalid',
+        retryable: true,
+      });
     } finally {
       ctx.cleanup();
     }

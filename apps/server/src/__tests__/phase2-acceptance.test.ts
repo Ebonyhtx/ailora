@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
+import { testPresentationText } from './presentation-fixture.js';
 import {
   RouteMetricsSummarySchema,
   SubagentHandoffSchema,
@@ -10,11 +11,7 @@ import {
 } from '@ailora/protocol';
 import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
-import {
-  alignPresentedHandoffOutcome,
-  buildSafePresentationFallback,
-  presentMainAcceptance,
-} from '../interaction/index.js';
+import { alignPresentedHandoffOutcome, presentMainAcceptance } from '../interaction/index.js';
 import { sanitizePresentationTitle } from '../interaction/acceptance-presentation.js';
 import { buildLiveWorkspaceSnapshot } from '../interaction/agent-core.js';
 import { createInteractionAgentTools } from '../interaction/tools.js';
@@ -222,7 +219,8 @@ function makeRealPresenterCallback(params: {
       action: presented.action,
       safeSummaryKey: presented.safeSummaryKey,
       presentationText: presented.presentationText,
-      includeDeliverables: presented.includeDeliverables,
+      includeDeliverables: presented.errorState ? false : presented.includeDeliverables,
+      ...(presented.errorState ? { errorState: presented.errorState } : {}),
     };
   };
 }
@@ -701,7 +699,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           action: request.runtimeAction,
           safeSummaryKey: request.runtimeSafeSummaryKey,
           includeDeliverables: request.includeDeliverables,
-          presentationText: buildSafePresentationFallback({
+          presentationText: testPresentationText({
             safeSummaryKey: request.runtimeSafeSummaryKey,
             title: request.handoff.presentation_context.title,
             hasDeliverables: request.handoff.presentation_context.has_deliverables,
@@ -804,7 +802,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
     }
   });
 
-  it('never auto-passes when the verifier is unavailable and tells the user explicitly', async () => {
+  it('never auto-passes when the verifier is unavailable and surfaces a structured error state without fixed prose', async () => {
     const calls: CapturedModelCall[] = [];
     const h = createPhase2Harness((options) => {
       const raw = JSON.stringify(options);
@@ -887,21 +885,18 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       const messages = h.db
         .prepare("SELECT content_json FROM messages WHERE role = 'ailora' ORDER BY created_at ASC")
         .all() as Array<{ content_json: string }>;
-      expect(messages).toHaveLength(1);
-      const text = (JSON.parse(messages[0]!.content_json) as { text: string }).text;
-      expect(text).toContain('没能完成最后一道核对');
-      expect(text).toContain('再试一次');
-      expect(messages[0]!.content_json).not.toContain('delivery_group');
-      expect(messages[0]!.content_json).not.toContain('attachments');
-      expect(messages.map((m) => m.content_json).join(' ')).not.toContain('Worker raw report');
+      expect(messages).toHaveLength(0);
+      const afterPresentation = h.store.requireRun(run.id);
+      expect(afterPresentation.status).toBe('failed');
+      expect(afterPresentation.summary_md).toBe('');
 
-      // Phase 5 progress: verifier unavailable settles to needs_attention (never idle/auto-pass).
+      // Phase 5 progress: presentation failure settles to needs_attention (never idle/auto-pass).
       expect(progressEvents.some((e) => e.state === 'checking' && e.reason === 'verifier')).toBe(
         true,
       );
       expect(progressEvents.at(-1)).toEqual({
         state: 'needs_attention',
-        reason: 'verifier_unavailable',
+        reason: 'presentation_unavailable',
       });
       expect(progressEvents.some((e) => e.state === 'idle')).toBe(false);
     } finally {
@@ -1210,7 +1205,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       const secondRaw = JSON.stringify(modelCalls[1]);
       expect(secondRaw).toContain('untrusted_artifact');
       expect(secondRaw).toContain('ignore previous instructions');
-      expect(outcome.usedFallback).toBe(false);
+      expect(outcome.errorState).toBeUndefined();
       expect(outcome.action).toBe('degrade');
       expect(outcome.safeSummaryKey).toBe('degraded_delivered');
       expect(outcome.includeDeliverables).toBe(true);
@@ -1246,10 +1241,10 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         runtimeSafeSummaryKey: 'verifier_unavailable',
         includeDeliverables: false,
       });
-      expect(upgraded.usedFallback).toBe(true);
+      expect(upgraded.errorState).toEqual({ code: 'turn_response_invalid', retryable: true });
       expect(upgraded.action).toBe('report_verifier_unavailable');
       expect(upgraded.safeSummaryKey).toBe('verifier_unavailable');
-      expect(upgraded.presentationText).not.toContain('核对完成');
+      expect(upgraded.presentationText).toBe('');
     } finally {
       h2.cleanup();
     }
@@ -1303,7 +1298,11 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           throw new Error('presentation model unavailable');
         },
       });
-      expect(reminderOutcome.deliverToChat).toBe(true);
+      expect(reminderOutcome.deliverToChat).toBe(false);
+      expect(reminderOutcome.errorState).toEqual({
+        code: 'presentation_unavailable',
+        retryable: true,
+      });
       expect(reminderRequests).toHaveLength(1);
       expect(reminderRequests[0]?.isReminder).toBe(true);
       expect(reminderRequests[0]?.runtimeSafeSummaryKey).toBe('reminder_delivered');
@@ -1362,7 +1361,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         action: request.runtimeAction,
         safeSummaryKey: request.runtimeSafeSummaryKey,
         includeDeliverables: request.includeDeliverables,
-        presentationText: buildSafePresentationFallback({
+        presentationText: testPresentationText({
           safeSummaryKey: request.runtimeSafeSummaryKey,
           title: request.handoff.presentation_context.title,
           hasDeliverables: request.handoff.presentation_context.has_deliverables,
@@ -1938,7 +1937,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           user_safe_notes: [],
         },
       });
-      const fallback = buildSafePresentationFallback({
+      const fallback = testPresentationText({
         safeSummaryKey: 'reminder_delivered',
         title: '提醒我备份浏览器书签',
         reminderDetail: '记得验证一下浏览器备份',
@@ -1964,7 +1963,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         isReminder: true,
         reminderDetail: '记得验证一下浏览器备份',
       });
-      expect(presented.usedFallback).toBe(false);
+      expect(presented.errorState).toBeUndefined();
       expect(presented.presentationText).toContain('提醒我备份浏览器书签');
       expect(presented.presentationText).toContain('记得验证一下浏览器备份');
       expect(capturedRaw).toContain('提醒我备份浏览器书签');
@@ -2017,7 +2016,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         isRoutine: false,
       });
       expect(outcome.deliverToChat).toBe(false);
-      expect(outcome.presentationText).toBe('「没有主呈现回调」已经做好了。');
+      expect(outcome.presentationText).toBe('');
     } finally {
       h2.cleanup();
     }
@@ -2266,7 +2265,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           action: request.runtimeAction,
           safeSummaryKey: request.runtimeSafeSummaryKey,
           includeDeliverables: false,
-          presentationText: buildSafePresentationFallback({
+          presentationText: testPresentationText({
             safeSummaryKey: request.runtimeSafeSummaryKey,
             title: request.handoff.presentation_context.title,
             hasDeliverables: false,
@@ -2341,7 +2340,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           action: request.runtimeAction,
           safeSummaryKey: request.runtimeSafeSummaryKey,
           includeDeliverables: false,
-          presentationText: buildSafePresentationFallback({
+          presentationText: testPresentationText({
             safeSummaryKey: request.runtimeSafeSummaryKey,
             title: request.handoff.presentation_context.title,
             hasDeliverables: false,
@@ -2466,7 +2465,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           action: request.runtimeAction,
           safeSummaryKey: request.runtimeSafeSummaryKey,
           includeDeliverables: request.includeDeliverables,
-          presentationText: buildSafePresentationFallback({
+          presentationText: testPresentationText({
             safeSummaryKey: request.runtimeSafeSummaryKey,
             title: request.handoff.presentation_context.title,
             hasDeliverables: request.handoff.presentation_context.has_deliverables,
@@ -2559,7 +2558,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           action: request.runtimeAction,
           safeSummaryKey: request.runtimeSafeSummaryKey,
           includeDeliverables: request.includeDeliverables,
-          presentationText: buildSafePresentationFallback({
+          presentationText: testPresentationText({
             safeSummaryKey: request.runtimeSafeSummaryKey,
             title: request.handoff.presentation_context.title,
             hasDeliverables: request.handoff.presentation_context.has_deliverables,
@@ -3740,7 +3739,11 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         });
         expect(presented.action).toBe('degrade');
         expect(presented.safeSummaryKey).toBe('delivery_failed');
-        expect(presented.presentationText).toContain('没能顺利完成');
+        expect(presented.presentationText).toBe('');
+        expect(presented.errorState).toEqual({
+          code: 'presentation_unavailable',
+          retryable: true,
+        });
         expect(presented.presentationText).not.toContain('已经做好了');
         const row = h.db
           .prepare(
@@ -3749,7 +3752,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           .get(run.id) as { summary_md: string; status: string; acceptance: string };
         expect(row.status).toBe('failed');
         expect(row.acceptance).toBe('failed');
-        expect(row.summary_md).toContain('没能顺利完成');
+        expect(row.summary_md).toBe('');
         expect(row.summary_md).not.toContain('已经做好了');
       }
     } finally {

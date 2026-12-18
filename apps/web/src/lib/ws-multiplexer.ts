@@ -4,6 +4,8 @@ import {
   type EventLogEntry,
   type PresenceState,
   type ProgressState,
+  type SystemNotice,
+  type TurnErrorState,
   type WsServerFrame,
 } from '@ailora/protocol';
 
@@ -15,6 +17,12 @@ export interface WsMuxCallbacks {
   onPresence(state: PresenceState): void;
   onProgress?(state: ProgressState): void;
   onStreamUpdate(stream: StreamSnapshot): void;
+  onTurnError?(event: {
+    readonly threadId: string;
+    readonly streamId: string;
+    readonly error: TurnErrorState;
+  }): void;
+  onSystemNotice?(event: { readonly threadId: string; readonly notice: SystemNotice }): void;
   onCursorExpired(): void;
   onAuthRequired(): void;
 }
@@ -192,6 +200,29 @@ export class AiloraWsMultiplexer {
         done: frame.done,
       });
       this.callbacks.onStreamUpdate(assembled);
+      return;
+    }
+
+    if (frame.kind === 'chat.error') {
+      this.streams.markStopped(frame.stream_id);
+      this.callbacks.onTurnError?.({
+        threadId: frame.thread_id,
+        streamId: frame.stream_id,
+        error: frame.error,
+      });
+      return;
+    }
+
+    if (frame.kind === 'system.notice') {
+      this.callbacks.onSystemNotice?.({
+        threadId: frame.thread_id,
+        notice: {
+          notice: frame.notice,
+          ...(frame.run_titles ? { run_titles: frame.run_titles } : {}),
+          ...(frame.run_id ? { run_id: frame.run_id } : {}),
+          ...(frame.run_kind ? { run_kind: frame.run_kind } : {}),
+        },
+      });
     }
   }
 

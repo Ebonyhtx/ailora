@@ -12,6 +12,7 @@ import {
   type AcceptanceAction,
   type AcceptanceSafeSummaryKey,
   type SubagentHandoff,
+  type TurnErrorState,
   type VerificationDecision,
   type VerificationRoute,
 } from '@ailora/protocol';
@@ -20,6 +21,13 @@ import { AILORA_SELF_KNOWLEDGE_CONTRACT } from './agent-core.js';
 import { containsInternalFailureLeak } from './run-feedback.js';
 
 type PresentationTier = 'fast_cheap' | 'balanced' | 'deep';
+
+class PresentationInvalidError extends Error {
+  constructor() {
+    super('invalid presentation output');
+    this.name = 'PresentationInvalidError';
+  }
+}
 
 // Scoped UI-affordance guard: delivery cards/attachments come exclusively from the runtime
 // ledger, so model prose must not promise one when no deliverable will be attached. This is
@@ -124,7 +132,8 @@ export interface MainAcceptancePresentationResult {
   readonly safeSummaryKey: AcceptanceSafeSummaryKey;
   readonly presentationText: string;
   readonly includeDeliverables: boolean;
-  readonly usedFallback: boolean;
+  /** ADR-0061: structured error state when the main presentation turn cannot produce valid text. */
+  readonly errorState?: TurnErrorState | undefined;
   /** Model chose not to disturb the user for a low-value routine result without deliverable. */
   readonly suppressDelivery?: boolean | undefined;
 }
@@ -162,60 +171,6 @@ function sanitizeVerificationNote(raw: string): string | null {
     .replace(/\s+/g, ' ')
     .trim();
   return cleaned ? cleaned.slice(0, 240) : null;
-}
-
-export function buildSafePresentationFallback(input: {
-  readonly safeSummaryKey: AcceptanceSafeSummaryKey;
-  readonly title: string;
-  readonly hasDeliverables: boolean;
-  readonly isInteractiveApp: boolean;
-  readonly userSafeNotes?: readonly string[] | undefined;
-  readonly reminderDetail?: string | undefined;
-}): string {
-  const title = sanitizePresentationTitle(input.title);
-  const notes = (input.userSafeNotes ?? [])
-    .map(sanitizeSafeNote)
-    .filter((note): note is string => Boolean(note));
-  const warningNote = notes[0];
-  switch (input.safeSummaryKey) {
-    case 'delivered_interactive_app':
-      return input.hasDeliverables
-        ? `「${title}」已经做好了，成品放在下面的卡片里，点开就能用。`
-        : `「${title}」已经做好了。`;
-    case 'delivered_with_warning':
-      return input.hasDeliverables
-        ? `「${title}」已经做好了，成品放在下面的卡片里。${warningNote ? ` ${warningNote}` : ''}`
-        : `「${title}」已经做好了。${warningNote ? ` ${warningNote}` : ''}`;
-    case 'repaired_delivered':
-      return input.hasDeliverables
-        ? `「${title}」已经重新整理好，成品放在下面的卡片里。`
-        : `「${title}」已经重新整理好。`;
-    case 'degraded_delivered':
-      return input.hasDeliverables
-        ? `「${title}」已经做好了一部分，成品放在下面的卡片里；还有一处没能完全达到约定，我先如实停在这里。`
-        : `「${title}」这次没能完全达到约定，我先停在这里，等你说一声再接着处理。`;
-    case 'delivery_failed':
-      return input.isInteractiveApp
-        ? `这次「${title}」我还没能稳妥地做完，不想把没整理好的东西直接塞给你。我先停在这里；你说一声，我再重新整理一版。`
-        : `这次「${title}」没能顺利完成。我先停在这里，没把半成品当成结果交给你；你说一声，我再接着处理。`;
-    case 'verifier_unavailable':
-      return `这次「${title}」我没能完成最后一道核对，所以暂时不把它当作已经确认好的成品交给你；你愿意先收下，还是等我稍后再试一次？`;
-    case 'billing_pause':
-      return `这次「${title}」停在额度不足这里了，已经完成的部分我都留着；充值后跟我说一声，我就接着做。`;
-    case 'needs_user_decision':
-      return `「${title}」这里需要你先定一下方向，我先停在这里等你回话。`;
-    case 'approval_required':
-      return `「${title}」这里需要你先确认一下，确认之后我再继续。`;
-    case 'reminder_delivered': {
-      const detail = input.reminderDetail ? sanitizeSafeNote(input.reminderDetail) : null;
-      return detail ? `到点了，${title}：${detail}` : `到点了，${title}`;
-    }
-    case 'delivered':
-    default:
-      return input.hasDeliverables
-        ? `「${title}」已经做好了，成品放在下面的卡片里。`
-        : `「${title}」已经做好了。`;
-  }
 }
 
 export interface PresentedHandoffAlignment {
@@ -441,23 +396,18 @@ export async function presentMainAcceptance(
   const budget = mainAcceptanceBudget(input.route);
   const safeTitle = sanitizePresentationTitle(input.handoff.presentation_context.title);
   const includeDeliverables = input.includeDeliverables ?? true;
-  const fallbackText = buildSafePresentationFallback({
-    safeSummaryKey: input.runtimeSafeSummaryKey,
-    title: safeTitle,
-    hasDeliverables: input.handoff.presentation_context.has_deliverables,
-    isInteractiveApp: input.handoff.presentation_context.is_interactive_app,
-    userSafeNotes: input.handoff.presentation_context.user_safe_notes,
-    ...(input.reminderDetail ? { reminderDetail: input.reminderDetail } : {}),
-  });
-  const fallback = (): MainAcceptancePresentationResult => ({
+  const failure = (
+    code: 'presentation_unavailable' | 'turn_response_invalid',
+    retryable: boolean,
+  ): MainAcceptancePresentationResult => ({
     action: input.runtimeAction,
     safeSummaryKey: input.runtimeSafeSummaryKey,
-    presentationText: fallbackText,
-    includeDeliverables,
-    usedFallback: true,
+    presentationText: '',
+    includeDeliverables: false,
+    errorState: { code, retryable },
   });
   const tier = pickPresentationTier(input.gateway);
-  if (!tier) return fallback();
+  if (!tier) return failure('presentation_unavailable', false);
 
   const safeNotes = input.handoff.presentation_context.user_safe_notes
     .map(sanitizeSafeNote)
@@ -652,114 +602,119 @@ export async function presentMainAcceptance(
       }
     : undefined;
 
-  try {
-    const abortSignal = AbortSignal.timeout(budget.timeoutMs);
-    const response = await withTimeout(
-      input.gateway.generateText({
-        tier,
-        scenario: 'dialogue',
-        plane: 'interaction',
-        traceId: input.traceId,
-        ...(input.runId ? { runId: input.runId } : {}),
-        maxOutputTokens: budget.maxOutputTokens,
-        maxTotalOutputTokens: budget.maxOutputTokens,
-        disableReasoning: true,
-        abortSignal,
-        system,
-        prompt,
-        ...(acceptanceTools
-          ? {
-              tools: acceptanceTools,
-              maxSteps: 4,
-            }
-          : {}),
-      }),
-      budget.timeoutMs,
-    );
-    if (structuredTurn) {
-      const decision = parseModelDecisionPayload(response.text);
-      if (!decision) return fallback();
-      if (decision.suppress) {
-        if (!suppressionEligible) return fallback();
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const abortSignal = AbortSignal.timeout(budget.timeoutMs);
+      const response = await withTimeout(
+        input.gateway.generateText({
+          tier,
+          scenario: 'dialogue',
+          plane: 'interaction',
+          traceId: input.traceId,
+          ...(input.runId ? { runId: input.runId } : {}),
+          maxOutputTokens: budget.maxOutputTokens,
+          maxTotalOutputTokens: budget.maxOutputTokens,
+          disableReasoning: true,
+          abortSignal,
+          system,
+          prompt,
+          ...(acceptanceTools
+            ? {
+                tools: acceptanceTools,
+                maxSteps: 4,
+              }
+            : {}),
+        }),
+        budget.timeoutMs,
+      );
+      if (structuredTurn) {
+        const decision = parseModelDecisionPayload(response.text);
+        if (!decision) throw new PresentationInvalidError();
+        if (decision.suppress) {
+          if (!suppressionEligible) throw new PresentationInvalidError();
+          return {
+            action: input.runtimeAction,
+            safeSummaryKey: input.runtimeSafeSummaryKey,
+            presentationText: '',
+            includeDeliverables: false,
+            suppressDelivery: true,
+          };
+        }
+        const chosen = allowedDecisions.find(
+          (entry) =>
+            entry.action === decision.action && entry.safe_summary_key === decision.safeSummaryKey,
+        );
+        if (!chosen) throw new PresentationInvalidError();
+        const finalIncludeDeliverables =
+          chosen.action === 'deliver'
+            ? includeDeliverables
+            : chosen.action === 'ask_user'
+              ? false
+              : includeDeliverables;
+        const cleaned = cleanPresentationText(decision.replyText);
+        if (
+          !isPresentableReply(
+            cleaned,
+            finalIncludeDeliverables,
+            input.handoff.presentation_context.has_deliverables,
+          )
+        ) {
+          throw new PresentationInvalidError();
+        }
+        return {
+          action: chosen.action,
+          safeSummaryKey: chosen.safe_summary_key,
+          presentationText: cleaned,
+          includeDeliverables: finalIncludeDeliverables,
+        };
+      }
+      if (simpleSuppressionTurn) {
+        const decision = parseSimpleSuppressionPayload(response.text);
+        if (!decision) throw new PresentationInvalidError();
+        if (decision.suppress) {
+          return {
+            action: input.runtimeAction,
+            safeSummaryKey: input.runtimeSafeSummaryKey,
+            presentationText: '',
+            includeDeliverables: false,
+            suppressDelivery: true,
+          };
+        }
+        const cleaned = cleanPresentationText(decision.replyText);
+        if (!isPresentableReply(cleaned, includeDeliverables, false))
+          throw new PresentationInvalidError();
         return {
           action: input.runtimeAction,
           safeSummaryKey: input.runtimeSafeSummaryKey,
-          presentationText: '',
-          includeDeliverables: false,
-          usedFallback: false,
-          suppressDelivery: true,
+          presentationText: cleaned,
+          includeDeliverables,
         };
       }
-      const chosen = allowedDecisions.find(
-        (entry) =>
-          entry.action === decision.action && entry.safe_summary_key === decision.safeSummaryKey,
-      );
-      if (!chosen) return fallback();
-      const finalIncludeDeliverables =
-        chosen.action === 'deliver'
-          ? includeDeliverables
-          : chosen.action === 'ask_user'
-            ? false
-            : includeDeliverables;
-      const cleaned = cleanPresentationText(decision.replyText);
+      const cleaned = cleanPresentationText(response.text);
       if (
         !isPresentableReply(
           cleaned,
-          finalIncludeDeliverables,
+          includeDeliverables,
           input.handoff.presentation_context.has_deliverables,
         )
       ) {
-        return fallback();
+        throw new PresentationInvalidError();
       }
-      return {
-        action: chosen.action,
-        safeSummaryKey: chosen.safe_summary_key,
-        presentationText: cleaned,
-        includeDeliverables: finalIncludeDeliverables,
-        usedFallback: false,
-      };
-    }
-    if (simpleSuppressionTurn) {
-      const decision = parseSimpleSuppressionPayload(response.text);
-      if (!decision) return fallback();
-      if (decision.suppress) {
-        return {
-          action: input.runtimeAction,
-          safeSummaryKey: input.runtimeSafeSummaryKey,
-          presentationText: '',
-          includeDeliverables: false,
-          usedFallback: false,
-          suppressDelivery: true,
-        };
-      }
-      const cleaned = cleanPresentationText(decision.replyText);
-      if (!isPresentableReply(cleaned, includeDeliverables, false)) return fallback();
       return {
         action: input.runtimeAction,
         safeSummaryKey: input.runtimeSafeSummaryKey,
         presentationText: cleaned,
         includeDeliverables,
-        usedFallback: false,
       };
+    } catch (error) {
+      if (attempt === 0) continue;
+      return failure(
+        error instanceof PresentationInvalidError
+          ? 'turn_response_invalid'
+          : 'presentation_unavailable',
+        true,
+      );
     }
-    const cleaned = cleanPresentationText(response.text);
-    if (
-      !isPresentableReply(
-        cleaned,
-        includeDeliverables,
-        input.handoff.presentation_context.has_deliverables,
-      )
-    ) {
-      return fallback();
-    }
-    return {
-      action: input.runtimeAction,
-      safeSummaryKey: input.runtimeSafeSummaryKey,
-      presentationText: cleaned,
-      includeDeliverables,
-      usedFallback: false,
-    };
-  } catch {
-    return fallback();
   }
+  return failure('presentation_unavailable', true);
 }

@@ -30,9 +30,7 @@ import {
   resolveAvatarAssetManifest,
 } from '../interaction/self-handbook.js';
 import {
-  buildSafeTurnFallback,
   buildStructuredTurnCorrectionPrompt,
-  formatFinalTurnReply,
   validateMainTurnResponse,
 } from '../interaction/receipt-invariants.js';
 import { resolveTurnControl } from '../interaction/turn-control.js';
@@ -344,7 +342,8 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       expect(meta.intent).toContain('Deliverables:');
       expect(meta.intent).toContain('春.md');
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
-      expect(reply.text).toBe('好，我这就去写，写完放进收藏里。\n\n已经交办到台下了。');
+      expect(reply.text).toBe('好，我这就去写，写完放进收藏里。');
+      expect(reply.text).not.toContain('已经交办到台下了');
       const receipt = ctx.db
         .prepare(
           'SELECT tool_name, status, effect_kind, run_id, safe_summary_key, turn_id FROM action_receipts',
@@ -1178,7 +1177,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
-  it('falls back to a safe runtime reply when the structured retry is also malformed', async () => {
+  it('returns a structured turn error without an assistant bubble when the structured retry is also malformed', async () => {
     const ctx = createAgentTestCtx({
       streams: [rawTextStream('已经写好了，都放进收藏了。'), rawTextStream('还是不对。')],
     });
@@ -1187,8 +1186,16 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         threadId: 'thread_main',
         text: '写一份报告。',
       });
-      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
-      expect(reply.text).toBe('抱歉，这次没能整理好回复，请再跟我说一次。');
+      expect(outcome.kind).toBe('turn_error');
+      expect(outcome.error).toEqual({ code: 'turn_response_invalid', retryable: true });
+      expect(outcome.replyMessage).toBeUndefined();
+      expect(
+        (
+          ctx.db.prepare("SELECT COUNT(*) AS cnt FROM messages WHERE role = 'ailora'").get() as {
+            cnt: number;
+          }
+        ).cnt,
+      ).toBe(0);
       expect(
         (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }).cnt,
       ).toBe(0);
@@ -1516,7 +1523,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
 
       const outcome = await turnPromise;
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
-      expect(reply.text).toBe('好，以后早上 8 点前不打扰你。\n\n已经记下你的偏好。');
+      expect(reply.text).toBe('好，以后早上 8 点前不打扰你。');
       const deltas = frames.filter((frame) => frame['kind'] === 'chat.delta');
       expect(deltas.every((frame) => frame['replace'] !== true)).toBe(true);
       const receipt = ctx.db
@@ -1589,7 +1596,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       expect(JSON.stringify(ctx.streamRequests[2])).toContain('<turn_response_correction>');
       expect(JSON.stringify(ctx.streamRequests[2])).toContain('unknown_receipt:rcpt_forged');
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
-      expect(reply.text).toBe('好，我记下了。\n\n已经记下你的偏好。');
+      expect(reply.text).toBe('好，我记下了。');
       const receipts = ctx.db
         .prepare('SELECT receipt_id, status, effect_kind FROM action_receipts')
         .all() as Array<{ receipt_id: string; status: string; effect_kind: string }>;
@@ -1607,7 +1614,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     const failedCtx = createAgentTestCtx({
       streams: [
         toolCallStream('update_companion_name', { display_name: ' ' }),
-        textStream('好，我这就改。'),
+        textStream('没改成功，称呼不能是空的。'),
       ],
     });
     try {
@@ -1616,7 +1623,8 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         text: '以后叫你晚晴。',
       });
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
-      expect(reply.text).toBe('好，我这就改。\n\n刚才这一步没能完成，请再试一次。');
+      expect(reply.text).toBe('没改成功，称呼不能是空的。');
+      expect(reply.text).not.toContain('刚才这一步没能完成');
       expect(reply.text).not.toContain('已经改好称呼');
       const receipt = failedCtx.db
         .prepare('SELECT status, safe_summary_key FROM action_receipts')
@@ -1649,7 +1657,8 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         text: '把你的心性改得更安静一点。',
       });
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
-      expect(reply.text).toBe('我写了一份提案，等你确认后才会生效。\n\n这处修改还在等你确认。');
+      expect(reply.text).toBe('我写了一份提案，等你确认后才会生效。');
+      expect(reply.text).not.toContain('这处修改还在等你确认');
       expect(reply.text).not.toContain('已经把这处想法写进手稿');
       const receipt = pendingCtx.db
         .prepare('SELECT tool_name, status, effect_kind, safe_summary_key FROM action_receipts')
@@ -2192,7 +2201,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       ).toBe(0);
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
       expect(reply.text).toContain('归拢');
-      expect(reply.text).toContain('记忆已经整理好了。');
+      expect(reply.text).not.toContain('记忆已经整理好了');
       expect(ctx.llmCalls()).toBe(2);
       const receipt = ctx.db
         .prepare('SELECT tool_name, status, effect_kind, safe_summary_key FROM action_receipts')
@@ -2213,7 +2222,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
-  it('records commitment_set receipt and runtime confirmation for a one-shot reminder', async () => {
+  it('records a commitment_set receipt for a one-shot reminder without runtime prose', async () => {
     const ctx = createAgentTestCtx({
       streams: [
         toolCallStream('manage_commitment', {
@@ -2231,7 +2240,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         text: '五分钟后提醒我喝水。',
       });
       const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
-      expect(reply.text).toBe('好，五分钟后提醒你喝水。\n\n已经替你安排好了。');
+      expect(reply.text).toBe('好，五分钟后提醒你喝水。');
       const receipt = ctx.db
         .prepare(
           'SELECT tool_name, status, effect_kind, safe_summary_key, target_ref FROM action_receipts',
@@ -2581,7 +2590,8 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         threadId: 'thread_main',
         text: '/spark 周四开会带样本',
       });
-      expect(spark.kind).toBe('spark');
+      expect(spark.kind).toBe('system_notice');
+      expect(spark.notice?.notice).toBe('spark_captured');
 
       const run = await ctx.router.handleUserTurn({
         threadId: 'thread_main',
@@ -2594,7 +2604,8 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         threadId: 'thread_main',
         text: '/stop',
       });
-      expect(stop.kind).toBe('direct_reply');
+      expect(stop.kind).toBe('system_notice');
+      expect(stop.notice?.notice).toBe('run_stopped');
       const stopped = ctx.db.prepare('SELECT status FROM runs WHERE id = ?').get(run.run!.id) as
         { status: string } | undefined;
       expect(stopped?.status).toBe('cancelled');
@@ -2838,30 +2849,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       correctionExample!.indexOf('"reply_text"'),
     );
 
-    expect(formatFinalTurnReply('已经处理好了。', [baseReceipt])).toBe(
-      '已经处理好了。\n\n已经记下你的偏好。',
-    );
-    expect(formatFinalTurnReply('已经记下你的偏好。', [baseReceipt])).toBe('已经记下你的偏好。');
-    const failedReceipt: ActionReceipt = {
-      ...baseReceipt,
-      receipt_id: 'rcpt_failed',
-      status: 'failed',
-      safe_summary_key: 'action_failed',
-    };
-    expect(formatFinalTurnReply('', [failedReceipt])).toBe('刚才这一步没能完成，请再试一次。');
-    expect(buildSafeTurnFallback([failedReceipt])).toBe('刚才这一步没能完成，请再试一次。');
-    const pendingReceipt: ActionReceipt = {
-      ...baseReceipt,
-      receipt_id: 'rcpt_pending',
-      tool_name: 'manage_commitment',
-      effect_kind: 'commitment_set',
-      status: 'awaiting_approval',
-      safe_summary_key: 'commitment_pending',
-    };
-    expect(formatFinalTurnReply('好的。', [pendingReceipt])).toBe(
-      '好的。\n\n这件事还在等你确认，确认之后才会开始。',
-    );
-    expect(buildSafeTurnFallback([])).toBe('抱歉，这次没能整理好回复，请再跟我说一次。');
+    expect(correction).toContain('state failures and waiting-for-confirmation outcomes honestly');
 
     expect(resolveTurnControl('/spark hello')).toEqual({ kind: 'spark', text: 'hello' });
     expect(resolveTurnControl('/run 做一件事')).toEqual({ kind: 'run', intent: '做一件事' });
@@ -2869,7 +2857,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     expect(resolveTurnControl('普通聊天')).toEqual({ kind: 'direct' });
   });
 
-  it('records a failed ActionReceipt and rethrows when a wrapped main tool execution throws', async () => {
+  it('records a failed ActionReceipt and returns structured failure to the model when a wrapped main tool throws', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     runMigrations(db);
     try {
@@ -2891,7 +2879,17 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       const tool = wrapped['tidy_memory'] as unknown as {
         execute: (input: unknown, options: unknown) => Promise<unknown>;
       };
-      await expect(tool.execute({}, { toolCallId: 'tc_throw' })).rejects.toThrow('boom');
+      const toolResult = (await tool.execute({}, { toolCallId: 'tc_throw' })) as Record<
+        string,
+        unknown
+      >;
+      expect(toolResult).toMatchObject({
+        ok: false,
+        error_code: 'ERR_TOOL_EXECUTION',
+        error: 'tool_execution_failed',
+        retryable: true,
+      });
+      expect((toolResult['action_receipt'] as Record<string, unknown>)['status']).toBe('failed');
       const row = db
         .prepare(
           'SELECT receipt_id, turn_id, thread_id, tool_name, tool_call_id, status, effect_kind, safe_summary_key FROM action_receipts',

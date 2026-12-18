@@ -10,6 +10,8 @@ import {
   WORKER_ADAPTER_LABELS,
   type ContentBlock,
   type DeliveryIntent,
+  type SystemNotice,
+  type TurnErrorState,
   type WorkerAdapterKind,
 } from '@ailora/protocol';
 import { appendEventLog, withImmediateTx } from '../db/index.js';
@@ -37,9 +39,7 @@ import {
   wrapToolsWithActionReceipts,
 } from './action-receipts.js';
 import {
-  buildSafeTurnFallback,
   buildStructuredTurnCorrectionPrompt,
-  formatFinalTurnReply,
   validateMainTurnResponse,
 } from './receipt-invariants.js';
 import {
@@ -81,11 +81,15 @@ export interface HandleTurnInput {
 
 export interface HandleTurnOutcome {
   readonly deduplicated: boolean;
-  readonly kind: 'spark' | 'durable_run' | 'direct_reply';
+  readonly kind: 'spark' | 'durable_run' | 'direct_reply' | 'system_notice' | 'turn_error';
   readonly userMessage: MessageRow;
   readonly replyMessage?: MessageRow | undefined;
   readonly run?: RunRow | undefined;
   readonly streamId?: string | undefined;
+  /** ADR-0061 structured control-status notice (never an assistant prose bubble). */
+  readonly notice?: SystemNotice | undefined;
+  /** ADR-0061 structured turn failure state; no assistant message row is written. */
+  readonly error?: TurnErrorState | undefined;
 }
 
 type ClaimsFirstPrefixState = 'pending' | 'pure' | 'blocked';
@@ -343,20 +347,21 @@ function resolveAttachmentMetaList(
   return results;
 }
 
-function buildTurnFailureReply(errorCode: string): string {
-  if (errorCode === 'ERR_LLM_AUTH') {
-    return '刚才模型密钥没有验证通过，这句话我先收下了。请到右上角「设置 → 模型」更新密钥后，再发我一次好吗？';
+function turnErrorForCode(errorCode: string): TurnErrorState {
+  if (
+    errorCode === 'ERR_LLM_AUTH' ||
+    errorCode === 'ERR_LLM_RATE_LIMIT' ||
+    errorCode === 'ERR_LLM_TIMEOUT' ||
+    errorCode === 'ERR_LLM_INVALID' ||
+    errorCode === 'ERR_LLM_UNCONFIGURED' ||
+    errorCode.startsWith('ERR_LLM_')
+  ) {
+    return {
+      code: 'model_unavailable',
+      retryable: errorCode !== 'ERR_LLM_AUTH' && errorCode !== 'ERR_LLM_UNCONFIGURED',
+    };
   }
-  if (errorCode === 'ERR_LLM_RATE_LIMIT') {
-    return '模型那边这会儿有些忙，这句话我先收下了，稍等片刻再发我一次好吗？';
-  }
-  if (errorCode === 'ERR_LLM_TIMEOUT') {
-    return '刚才没能连上模型，回复没有生成出来。请检查一下网络或「设置 → 模型」里的配置，再试一次。';
-  }
-  if (errorCode === 'ERR_LLM_INVALID' || errorCode === 'ERR_LLM_UNCONFIGURED') {
-    return '模型配置好像有些不对，回复没能生成。请到「设置 → 模型」检查地址和模型名称后再试。';
-  }
-  return '刚才生成回复时出了点状况，这句话我已经收到了。稍后再试一次，或检查一下「设置 → 模型」里的配置。';
+  return { code: 'internal_error', retryable: true };
 }
 
 /**
@@ -456,6 +461,49 @@ export class MainTurnRouter {
     return { stopped: true, streamId: active.streamId };
   }
 
+  private systemNoticeOutcome(
+    userMessage: MessageRow,
+    threadId: string,
+    notice: SystemNotice,
+    nowIso: string,
+  ): HandleTurnOutcome {
+    this.wsHub?.broadcastFrame({
+      kind: 'system.notice',
+      thread_id: threadId,
+      ...notice,
+    });
+    this.wsHub?.flushPendingEvents();
+    void nowIso;
+    return {
+      deduplicated: false,
+      kind: 'system_notice',
+      userMessage,
+      notice,
+    };
+  }
+
+  private chatErrorOutcome(
+    userMessage: MessageRow,
+    threadId: string,
+    streamId: string,
+    error: TurnErrorState,
+  ): HandleTurnOutcome {
+    this.wsHub?.broadcastFrame({
+      kind: 'chat.error',
+      thread_id: threadId,
+      stream_id: streamId,
+      error,
+    });
+    this.wsHub?.flushPendingEvents();
+    return {
+      deduplicated: false,
+      kind: 'turn_error',
+      userMessage,
+      streamId,
+      error,
+    };
+  }
+
   async handleUserTurn(input: HandleTurnInput): Promise<HandleTurnOutcome> {
     const cleanText = input.text.trim();
     const resolvedAttachments = resolveAttachmentMetaList(this.db, input.attachments);
@@ -535,20 +583,8 @@ export class MainTurnRouter {
     ) {
       this.stopThreadGeneration(input.threadId, userCreatedAt);
       const stopIso = nextCausalIso(userCreatedAt);
-      const replyMsg = this.insertMessage(
-        input.threadId,
-        'ailora',
-        { text: '好，已经帮你停下来了。' },
-        { nowIso: stopIso },
-      );
       this.wsHub?.emitPresence('idle', stopIso);
-      this.wsHub?.flushPendingEvents();
-      return {
-        deduplicated: false,
-        kind: 'direct_reply',
-        userMessage: userMsg,
-        replyMessage: replyMsg,
-      };
+      return this.systemNoticeOutcome(userMsg, input.threadId, { notice: 'turn_stopped' }, stopIso);
     }
 
     const wantsPause = isConversationalPauseIntent(cleanText);
@@ -560,38 +596,26 @@ export class MainTurnRouter {
       if (wantsPause) {
         const pauseIso = nextCausalIso(userCreatedAt);
         if (activeRuns.length > 1) {
-          const list = activeRuns.map((r, idx) => `${idx + 1}. ${r.title}`).join('\n');
-          const replyMsg = this.insertMessage(
-            input.threadId,
-            'ailora',
-            { text: `现在有几件事同时在忙：\n${list}\n你想先停哪一件？` },
-            { nowIso: pauseIso },
-          );
           this.wsHub?.emitPresence('idle', pauseIso);
-          this.wsHub?.flushPendingEvents();
-          return {
-            deduplicated: false,
-            kind: 'direct_reply',
-            userMessage: userMsg,
-            replyMessage: replyMsg,
-          };
+          return this.systemNoticeOutcome(
+            userMsg,
+            input.threadId,
+            {
+              notice: 'need_run_choice',
+              run_titles: activeRuns.map((r) => r.title),
+            },
+            pauseIso,
+          );
         }
         const target = activeRuns[0]!;
         if (target.status === 'paused') {
-          const replyMsg = this.insertMessage(
-            input.threadId,
-            'ailora',
-            { text: '这件事已经先停着呢，想接着做时告诉我一声。' },
-            { nowIso: pauseIso },
-          );
           this.wsHub?.emitPresence('idle', pauseIso);
-          this.wsHub?.flushPendingEvents();
-          return {
-            deduplicated: false,
-            kind: 'direct_reply',
-            userMessage: userMsg,
-            replyMessage: replyMsg,
-          };
+          return this.systemNoticeOutcome(
+            userMsg,
+            input.threadId,
+            { notice: 'run_already_paused' },
+            pauseIso,
+          );
         }
         let pausedOk = false;
         if (this.runControl) {
@@ -610,26 +634,13 @@ export class MainTurnRouter {
             pausedOk = false;
           }
         }
-        const replyMsg = this.insertMessage(
-          input.threadId,
-          'ailora',
-          {
-            text: pausedOk
-              ? '好，先停在这儿；要接着做的时候说一声就行。'
-              : target.status === 'awaiting_approval' || target.status === 'awaiting_user'
-                ? '这件事正等你确认，暂时没法再暂停；要取消的话告诉我。'
-                : '这件事现在没法暂停，你可以说“取消”来停下它。',
-          },
-          { nowIso: pauseIso },
-        );
         this.wsHub?.emitPresence('idle', pauseIso);
-        this.wsHub?.flushPendingEvents();
-        return {
-          deduplicated: false,
-          kind: 'direct_reply',
-          userMessage: userMsg,
-          replyMessage: replyMsg,
-        };
+        return this.systemNoticeOutcome(
+          userMsg,
+          input.threadId,
+          { notice: pausedOk ? 'run_paused' : 'run_pause_blocked' },
+          pauseIso,
+        );
       }
 
       if (
@@ -642,21 +653,16 @@ export class MainTurnRouter {
       }
       if (!isExplicitSlashStop && activeRuns.length > 1) {
         const stopIso = nextCausalIso(userCreatedAt);
-        const list = activeRuns.map((r, idx) => `${idx + 1}. ${r.title}`).join('\n');
-        const replyMsg = this.insertMessage(
-          input.threadId,
-          'ailora',
-          { text: `现在有几件事同时在忙：\n${list}\n你想停哪一件？` },
-          { nowIso: stopIso },
-        );
         this.wsHub?.emitPresence('idle', stopIso);
-        this.wsHub?.flushPendingEvents();
-        return {
-          deduplicated: false,
-          kind: 'direct_reply',
-          userMessage: userMsg,
-          replyMessage: replyMsg,
-        };
+        return this.systemNoticeOutcome(
+          userMsg,
+          input.threadId,
+          {
+            notice: 'need_run_choice',
+            run_titles: activeRuns.map((r) => r.title),
+          },
+          stopIso,
+        );
       }
       if (this.activeThreadAbort.has(input.threadId)) {
         this.stopThreadGeneration(input.threadId, userCreatedAt);
@@ -686,20 +692,8 @@ export class MainTurnRouter {
         }
       }
       const stopIso = nextCausalIso(userCreatedAt);
-      const replyMsg = this.insertMessage(
-        input.threadId,
-        'ailora',
-        { text: '好，已经帮你停下来了。' },
-        { nowIso: stopIso },
-      );
       this.wsHub?.emitPresence('idle', stopIso);
-      this.wsHub?.flushPendingEvents();
-      return {
-        deduplicated: false,
-        kind: 'direct_reply',
-        userMessage: userMsg,
-        replyMessage: replyMsg,
-      };
+      return this.systemNoticeOutcome(userMsg, input.threadId, { notice: 'run_stopped' }, stopIso);
     }
 
     // Interrupt active in-flight stream immediately when the user sends a new message freely
@@ -750,37 +744,22 @@ export class MainTurnRouter {
         sourceMessageId: userMsg.id,
         nowIso: replyIso,
       });
-
-      const replyMsg = this.insertMessage(
+      return this.systemNoticeOutcome(
+        userMsg,
         input.threadId,
-        'ailora',
-        { text: '好，我把这句话记在手边了，回头慢慢收进记忆里，不打断现在的话题。' },
-        { nowIso: replyIso },
+        { notice: 'spark_captured' },
+        replyIso,
       );
-      this.wsHub?.flushPendingEvents();
-      return {
-        deduplicated: false,
-        kind: 'spark',
-        userMessage: userMsg,
-        replyMessage: replyMsg,
-      };
     }
 
     if (control.kind === 'stop') {
       const replyIso = nextCausalIso(userCreatedAt);
-      const replyMsg = this.insertMessage(
+      return this.systemNoticeOutcome(
+        userMsg,
         input.threadId,
-        'ailora',
-        { text: '现在没有在跑的事情，案头是安静的。' },
-        { nowIso: replyIso },
+        { notice: 'no_active_turn' },
+        replyIso,
       );
-      this.wsHub?.flushPendingEvents();
-      return {
-        deduplicated: false,
-        kind: 'direct_reply',
-        userMessage: userMsg,
-        replyMessage: replyMsg,
-      };
     }
 
     const durableIntent: {
@@ -863,46 +842,32 @@ export class MainTurnRouter {
           );
       });
 
-      const replyMsg = this.insertMessage(
-        input.threadId,
-        'ailora',
-        {
-          text: isBoardIntent
-            ? '好，我这就去台下把应用做好，稍候放上书签栏。'
-            : isDocumentRequest
-              ? '好，我这就去写，写完放进收藏里。'
-              : '好，这件事我已记下，安安静静在台下替你推进。',
-        },
-        { runId: spawned.run.id, nowIso: replyIso },
-      );
+      const notice: SystemNotice = {
+        notice: 'run_started',
+        run_id: spawned.run.id,
+        run_kind: isBoardIntent ? 'app' : isDocumentRequest ? 'document' : 'general',
+      };
+      this.wsHub?.broadcastFrame({
+        kind: 'system.notice',
+        thread_id: input.threadId,
+        ...notice,
+      });
       this.wsHub?.flushPendingEvents();
       this.onRunSpawned?.();
       return {
         deduplicated: false,
         kind: 'durable_run',
         userMessage: userMsg,
-        replyMessage: replyMsg,
         run: spawned.run,
+        notice,
       };
     }
 
     if (!this.gateway.isTierReady('balanced')) {
-      const replyIso = nextCausalIso(userCreatedAt);
-      const replyMsg = this.insertMessage(
-        input.threadId,
-        'ailora',
-        {
-          text: '我收到了。现在还没接上大模型，点开右上角设置里的「模型与能力」，挑一个常用服务并填上密钥，就能立刻开始聊天。',
-        },
-        { nowIso: replyIso },
-      );
-      this.wsHub?.flushPendingEvents();
-      return {
-        deduplicated: false,
-        kind: 'direct_reply',
-        userMessage: userMsg,
-        replyMessage: replyMsg,
-      };
+      return this.chatErrorOutcome(userMsg, input.threadId, `stream_${randomUUID()}`, {
+        code: 'model_unavailable',
+        retryable: false,
+      });
     }
 
     // Flush user message immediately before acquiring turn lock so reloads never lose messages
@@ -1043,6 +1008,7 @@ export class MainTurnRouter {
 
     let replyText = '';
     let chunkSeq = 0;
+    let turnError: TurnErrorState | undefined;
 
     try {
       const handle = await this.gateway.streamText({
@@ -1200,49 +1166,59 @@ export class MainTurnRouter {
 
         let validatedReply = '';
         if (validation.ok && validation.response) {
-          const sanitizedReply = formatFinalTurnReply(
-            projectReplyText(validation.response.reply_text, { allowReplacementChar }),
-            receiptLedger.list(),
-          );
-          // First-pass pure-chat streaming already emitted the canonical text to the user;
-          // persist that exact text only when it matches the validated/sanitized response.
-          validatedReply =
-            !actionTurn &&
-            !validationRetried &&
-            replyText.trim().length > 0 &&
-            normalizeReplyWhitespace(replyText).trim() === sanitizedReply
-              ? replyText
-              : sanitizedReply;
-        } else {
-          validatedReply = buildSafeTurnFallback(receiptLedger.list());
-        }
-        if (!validatedReply.trim()) {
-          validatedReply = buildSafeTurnFallback(receiptLedger.list());
-        }
-
-        const comparableEmitted = normalizeReplyWhitespace(replyText).trim();
-        if (comparableEmitted) {
-          const delta = reconcileStreamedReplyDelta(replyText, validatedReply);
-          if (delta) {
-            // Append only the reconciled suffix/correction so persisted text stays identical
-            // to what was streamed (no chat.delta.replace retraction).
-            emitVisibleDelta(delta);
-          } else if (validatedReply === comparableEmitted) {
-            replyText = validatedReply;
+          const sanitizedReply = projectReplyText(validation.response.reply_text, {
+            allowReplacementChar,
+          });
+          if (
+            !sanitizedReply.trim() &&
+            pendingTurnCards.length === 0 &&
+            emittedBlocks.length === 0
+          ) {
+            turnError = { code: 'turn_response_invalid', retryable: true };
+          } else {
+            // First-pass pure-chat streaming already emitted the canonical text to the user;
+            // persist that exact text only when it matches the validated/sanitized response.
+            validatedReply =
+              !actionTurn &&
+              !validationRetried &&
+              replyText.trim().length > 0 &&
+              normalizeReplyWhitespace(replyText).trim() === sanitizedReply
+                ? replyText
+                : sanitizedReply;
           }
         } else {
-          emitVisibleDelta(validatedReply);
+          turnError = { code: 'turn_response_invalid', retryable: true };
+        }
+
+        if (!turnError) {
+          const comparableEmitted = normalizeReplyWhitespace(replyText).trim();
+          if (comparableEmitted) {
+            const delta = reconcileStreamedReplyDelta(replyText, validatedReply);
+            if (delta) {
+              // Append only the reconciled suffix/correction so persisted text stays identical
+              // to what was streamed (no chat.delta.replace retraction).
+              emitVisibleDelta(delta);
+            } else if (validatedReply === comparableEmitted) {
+              replyText = validatedReply;
+            }
+          } else if (validatedReply) {
+            emitVisibleDelta(validatedReply);
+          }
         }
       }
 
-      this.wsHub?.broadcastFrame({
-        kind: 'chat.delta',
-        stream_id: streamId,
-        thread_id: input.threadId,
-        chunk_seq: chunkSeq,
-        text: '',
-        done: true,
-      });
+      if (turnError) {
+        this.chatErrorOutcome(userMsg, input.threadId, streamId, turnError);
+      } else {
+        this.wsHub?.broadcastFrame({
+          kind: 'chat.delta',
+          stream_id: streamId,
+          thread_id: input.threadId,
+          chunk_seq: chunkSeq,
+          text: '',
+          done: true,
+        });
+      }
 
       const doneIso = nextCausalIso(userCreatedAt);
       const wasAborted = abortController.signal.aborted;
@@ -1254,8 +1230,15 @@ export class MainTurnRouter {
       let recordedRunId: string | undefined;
       withImmediateTx(this.db, () => {
         this.db
-          .prepare('UPDATE active_streams SET status = ?, updated_at = ? WHERE stream_id = ?')
-          .run(wasAborted ? 'stopped' : 'completed', doneIso, streamId);
+          .prepare(
+            'UPDATE active_streams SET status = ?, error_code = ?, updated_at = ? WHERE stream_id = ?',
+          )
+          .run(
+            wasAborted ? 'stopped' : turnError ? 'failed' : 'completed',
+            turnError ? `ERR_${turnError.code.toUpperCase()}` : null,
+            doneIso,
+            streamId,
+          );
 
         if (!wasAborted && hasNonChatExecution) {
           const createdRunId = `run_${randomUUID()}`;
@@ -1320,20 +1303,36 @@ export class MainTurnRouter {
 
       const resolvedDirectRunId = recordedRunId ?? directRunId;
 
-      const replyMsg = this.insertMessage(
-        input.threadId,
-        'ailora',
-        {
-          text: replyText || (wasAborted ? '（已暂停回复）' : ''),
-          ...(emittedBlocks.length > 0 ? { blocks: emittedBlocks } : {}),
-        },
-        {
-          nowIso: doneIso,
-          runId: resolvedDirectRunId,
-          citedClaimIds: context.recalledClaimIds,
-          allowReplacementChar,
-        },
-      );
+      let replyMsg: MessageRow | undefined;
+      const hasVisibleReply = replyText.trim().length > 0 || emittedBlocks.length > 0;
+      if (!turnError && hasVisibleReply) {
+        replyMsg = this.insertMessage(
+          input.threadId,
+          'ailora',
+          {
+            text: replyText,
+            ...(emittedBlocks.length > 0 ? { blocks: emittedBlocks } : {}),
+          },
+          {
+            nowIso: doneIso,
+            runId: resolvedDirectRunId,
+            citedClaimIds: context.recalledClaimIds,
+            allowReplacementChar,
+          },
+        );
+      } else if (turnError && emittedBlocks.length > 0) {
+        replyMsg = this.insertMessage(
+          input.threadId,
+          'ailora',
+          { text: '', blocks: emittedBlocks },
+          {
+            nowIso: doneIso,
+            runId: resolvedDirectRunId,
+            citedClaimIds: context.recalledClaimIds,
+            allowReplacementChar,
+          },
+        );
+      }
       // Persist turn-emitted interactive cards strictly AFTER Ailora's prose reply
       // so question/approval slips appear chronologically below her reply instead of jumping above it.
       if (!wasAborted && pendingTurnCards.length > 0) {
@@ -1462,10 +1461,11 @@ export class MainTurnRouter {
 
       return {
         deduplicated: false,
-        kind: 'direct_reply',
+        kind: turnError ? 'turn_error' : 'direct_reply',
         userMessage: userMsg,
-        replyMessage: replyMsg,
+        ...(replyMsg ? { replyMessage: replyMsg } : {}),
         streamId,
+        ...(turnError ? { error: turnError } : {}),
       };
     } catch (error) {
       const failIso = new Date().toISOString();
@@ -1482,28 +1482,8 @@ export class MainTurnRouter {
       if (wasAborted) {
         throw error;
       }
-      this.wsHub?.broadcastFrame({
-        kind: 'chat.delta',
-        stream_id: streamId,
-        thread_id: input.threadId,
-        chunk_seq: chunkSeq,
-        text: '',
-        done: true,
-      });
-      const replyMsg = this.insertMessage(
-        input.threadId,
-        'ailora',
-        { text: buildTurnFailureReply(errorCode) },
-        { nowIso: nextCausalIso(failIso) },
-      );
-      this.wsHub?.flushPendingEvents();
-      return {
-        deduplicated: false,
-        kind: 'direct_reply',
-        userMessage: userMsg,
-        replyMessage: replyMsg,
-        streamId,
-      };
+      const turnError = turnErrorForCode(errorCode);
+      return this.chatErrorOutcome(userMsg, input.threadId, streamId, turnError);
     } finally {
       this.activeThreadAbort.delete(input.threadId);
       this.activeStreamBuffers.delete(input.threadId);

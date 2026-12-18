@@ -127,6 +127,53 @@ export function createCursorPageSchema<T extends z.ZodTypeAny>(itemSchema: T) {
     .strict();
 }
 
+/**
+ * Structured turn error state (ADR-0061). Runtime failures never become assistant prose
+ * bubbles; the client renders a localized system status notice from this fixed code.
+ */
+export const TurnErrorCodeSchema = z.enum([
+  'turn_response_invalid',
+  'model_unavailable',
+  'presentation_unavailable',
+  'internal_error',
+]);
+export type TurnErrorCode = z.infer<typeof TurnErrorCodeSchema>;
+
+export const TurnErrorStateSchema = z
+  .object({
+    code: TurnErrorCodeSchema,
+    retryable: z.boolean(),
+  })
+  .strict();
+export type TurnErrorState = z.infer<typeof TurnErrorStateSchema>;
+
+/**
+ * Deterministic control-state notices (ADR-0061 / ADR-0067). These are system chrome states,
+ * not Ailora chat bubbles and never persisted as assistant messages.
+ */
+export const SystemNoticeCodeSchema = z.enum([
+  'turn_stopped',
+  'run_stopped',
+  'no_active_turn',
+  'run_paused',
+  'run_already_paused',
+  'run_pause_blocked',
+  'need_run_choice',
+  'run_started',
+  'spark_captured',
+]);
+export type SystemNoticeCode = z.infer<typeof SystemNoticeCodeSchema>;
+
+export const SystemNoticeSchema = z
+  .object({
+    notice: SystemNoticeCodeSchema,
+    run_titles: z.array(z.string().min(1).max(120)).max(8).optional(),
+    run_id: z.string().min(1).max(128).optional(),
+    run_kind: z.enum(['app', 'document', 'general']).optional(),
+  })
+  .strict();
+export type SystemNotice = z.infer<typeof SystemNoticeSchema>;
+
 export const WsServerFrameSchema = z.discriminatedUnion('kind', [
   z
     .object({
@@ -151,6 +198,24 @@ export const WsServerFrameSchema = z.discriminatedUnion('kind', [
       chunk_seq: z.number().int().nonnegative(),
       text: z.string(),
       done: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('chat.error'),
+      thread_id: z.string().min(1),
+      stream_id: z.string().min(1),
+      error: TurnErrorStateSchema,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('system.notice'),
+      thread_id: z.string().min(1),
+      notice: SystemNoticeCodeSchema,
+      run_titles: z.array(z.string().min(1).max(120)).max(8).optional(),
+      run_id: z.string().min(1).max(128).optional(),
+      run_kind: z.enum(['app', 'document', 'general']).optional(),
     })
     .strict(),
   z

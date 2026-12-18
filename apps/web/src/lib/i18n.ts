@@ -1,4 +1,9 @@
-import type { PresenceState, ProgressState } from '@ailora/protocol';
+import type {
+  PresenceState,
+  ProgressState,
+  SystemNoticeCode,
+  TurnErrorCode,
+} from '@ailora/protocol';
 import type { ApiProtocol, LocaleCode, ProviderKind } from './types.js';
 
 export interface CopyBundle {
@@ -21,6 +26,10 @@ export interface CopyBundle {
   readonly memoryPauseTitle: string;
   readonly heartbeatTitle: string;
   readonly heartbeatDesc: string;
+  readonly turnErrorCopy: Readonly<Record<TurnErrorCode, string>>;
+  readonly turnErrorRetryHint: string;
+  readonly systemNoticeCopy: Readonly<Record<SystemNoticeCode, string>>;
+  readonly needRunChoiceHint: string;
   readonly devicesTitle: string;
   readonly navDockSplit: string;
   readonly navExpandFull: string;
@@ -276,6 +285,25 @@ const ZH: CopyBundle = {
   heartbeatTitle: '主动联系',
   heartbeatDesc:
     '每天在固定的早、中、晚三个时段安静看一眼，也会在聊完安静十五分钟后回望一次；没有值得说的事就保持安静，不会另发消息。',
+  turnErrorCopy: {
+    turn_response_invalid: '这次回复没能整理成可用的内容，暂时没有写入对话。',
+    model_unavailable: '模型暂时不可用，回复没有生成。',
+    presentation_unavailable: '这次结果没能整理成回复，暂时没有写入对话。',
+    internal_error: '刚才处理时遇到了意外状况，这句话已经收到了。',
+  },
+  turnErrorRetryHint: '可以稍后再发一次试试。',
+  systemNoticeCopy: {
+    turn_stopped: '已停下当前回复。',
+    run_stopped: '已停下正在进行的事情。',
+    no_active_turn: '现在没有正在进行的事情。',
+    run_paused: '已先暂停，需要继续时告诉我。',
+    run_already_paused: '这件事已经在暂停中。',
+    run_pause_blocked: '这件事现在没法暂停，可以让我取消它。',
+    need_run_choice: '现在有几件事同时在忙，请告诉我要停哪一件。',
+    run_started: '已经开始在台下推进。',
+    spark_captured: '已先把这句话记在手边。',
+  },
+  needRunChoiceHint: '请告诉我要停哪一件。',
   devicesTitle: '设备与配对',
   navDockSplit: '并排对照',
   navExpandFull: '展开全屏',
@@ -595,6 +623,27 @@ const EN: CopyBundle = {
   heartbeatTitle: 'Proactive check-ins',
   heartbeatDesc:
     'Looks quietly three times a day and once fifteen minutes after a conversation settles; stays silent when nothing is worth raising.',
+  turnErrorCopy: {
+    turn_response_invalid:
+      'This reply could not be put together cleanly, so nothing was added to the conversation.',
+    model_unavailable: 'The model is unavailable right now, so no reply was generated.',
+    presentation_unavailable:
+      'This result could not be turned into a reply, so nothing was added to the conversation.',
+    internal_error: 'Something unexpected happened while handling this. Your message was kept.',
+  },
+  turnErrorRetryHint: 'You can try sending it again in a moment.',
+  systemNoticeCopy: {
+    turn_stopped: 'Stopped the current reply.',
+    run_stopped: 'Stopped the running work.',
+    no_active_turn: 'Nothing is running right now.',
+    run_paused: 'Paused for now; tell me when to continue.',
+    run_already_paused: 'This work is already paused.',
+    run_pause_blocked: 'This work cannot be paused right now; I can cancel it instead.',
+    need_run_choice: 'Several things are running at once; tell me which one to stop.',
+    run_started: 'Started working on this quietly in the background.',
+    spark_captured: 'Kept this note aside for now.',
+  },
+  needRunChoiceHint: 'Tell me which one to stop.',
   devicesTitle: 'Devices & pairing',
   navDockSplit: 'Dock Side-by-Side',
   navExpandFull: 'Expand Fullscreen',

@@ -26,6 +26,7 @@ import {
   type RouteDecision,
   type RouteReasonCode,
   type SubagentHandoff,
+  type TurnErrorState,
   type VerificationDecision,
   type VerificationRoute,
   type VerificationVerdict,
@@ -82,6 +83,7 @@ export interface AcceptancePresentationResponse {
   readonly safeSummaryKey: AcceptanceSafeSummaryKey;
   readonly presentationText: string;
   readonly includeDeliverables: boolean;
+  readonly errorState?: TurnErrorState | undefined;
 }
 
 export type AcceptancePresentationCallback = (
@@ -149,6 +151,7 @@ export interface RunAcceptancePipelineResult {
   readonly presentationText: string;
   readonly deliverToChat: boolean;
   readonly includeDeliverables: boolean;
+  readonly errorState?: TurnErrorState | undefined;
   readonly repaired: boolean;
   readonly roundsDelta: number;
   readonly interruption?: WorkerRunResult | undefined;
@@ -1277,61 +1280,6 @@ function persistStructuredHandoffRow(
   });
 }
 
-function buildFallbackPresentationText(params: {
-  readonly safeSummaryKey: AcceptanceSafeSummaryKey;
-  readonly title: string;
-  readonly hasDeliverables: boolean;
-  readonly isInteractiveApp: boolean;
-  readonly reminderDetail?: string | undefined;
-}): string {
-  const rawTitle = safeText(params.title, 80, '这件事');
-  const title =
-    /(?:ERR_[A-Z_]+|\b(?:run|brd|lib|gol|rtn|msg|thread|card|dg|tr)_[A-Za-z0-9-]{4,}\b|\b(?:tasks|library|memory|notes|vault|workspace|logs)\/[^\s]+)/i.test(
-      rawTitle,
-    )
-      ? '这件事'
-      : rawTitle;
-  switch (params.safeSummaryKey) {
-    case 'delivered_interactive_app':
-      return params.hasDeliverables
-        ? `「${title}」已经做好了，成品放在下面的卡片里，点开就能用。`
-        : `「${title}」已经做好了。`;
-    case 'delivered_with_warning':
-      return params.hasDeliverables
-        ? `「${title}」已经做好了，成品放在下面的卡片里。这一版按离线方式核对过，没有做实时预览。`
-        : `「${title}」已经做好了。这一版按离线方式核对过，没有做实时预览。`;
-    case 'repaired_delivered':
-      return params.hasDeliverables
-        ? `「${title}」已经重新整理好，成品放在下面的卡片里。`
-        : `「${title}」已经重新整理好。`;
-    case 'degraded_delivered':
-      return params.hasDeliverables
-        ? `「${title}」已经做好了一部分，成品放在下面的卡片里；还有一处没能完全达到约定，我先如实停在这里。`
-        : `「${title}」这次没能完全达到约定，我先停在这里，等你说一声再接着处理。`;
-    case 'delivery_failed':
-      return params.isInteractiveApp
-        ? `这次「${title}」我还没能稳妥地做完，不想把没整理好的东西直接塞给你。我先停在这里；你说一声，我再重新整理一版。`
-        : `这次「${title}」没能顺利完成。我先停在这里，没把半成品当成结果交给你；你说一声，我再接着处理。`;
-    case 'verifier_unavailable':
-      return `这次「${title}」我没能完成最后一道核对，所以暂时不把它当作已经确认好的成品交给你；你愿意先收下，还是等我稍后再试一次？`;
-    case 'billing_pause':
-      return `这次「${title}」停在额度不足这里了，已经完成的部分我都留着；充值后跟我说一声，我就接着做。`;
-    case 'needs_user_decision':
-      return `「${title}」这里需要你先定一下方向，我先停在这里等你回话。`;
-    case 'approval_required':
-      return `「${title}」这里需要你先确认一下，确认之后我再继续。`;
-    case 'reminder_delivered':
-      return params.reminderDetail
-        ? `到点了，${title}：${safeText(params.reminderDetail, 160, '')}`
-        : `到点了，${title}`;
-    case 'delivered':
-    default:
-      return params.hasDeliverables
-        ? `「${title}」已经做好了，成品放在下面的卡片里。`
-        : `「${title}」已经做好了。`;
-  }
-}
-
 function buildResumeSteps(
   db: DatabaseSync,
   runId: string,
@@ -2124,32 +2072,23 @@ export interface PresentedOutcome {
   readonly action: AcceptanceAction;
   readonly safeSummaryKey: AcceptanceSafeSummaryKey;
   readonly includeDeliverables: boolean;
+  readonly errorState?: TurnErrorState | undefined;
 }
 
 export async function presentStructuredOutcome(
   input: PresentOutcomeInput,
 ): Promise<PresentedOutcome> {
   const silentNoReply = input.silentNoReply === true;
-  const computeFallbackText = (
-    safeKey: AcceptanceSafeSummaryKey,
-    withDeliverables: boolean,
-  ): string =>
-    silentNoReply
-      ? NO_REPLY_SILENT_SUMMARY
-      : buildFallbackPresentationText({
-          safeSummaryKey: safeKey,
-          title: input.fallbackTitle,
-          hasDeliverables: withDeliverables,
-          isInteractiveApp: input.isInteractiveApp,
-          ...(input.reminderDetail ? { reminderDetail: input.reminderDetail } : {}),
-        });
-  let fallbackText = computeFallbackText(input.safeSummaryKey, input.hasDeliverables);
+  const internalSummary = silentNoReply
+    ? NO_REPLY_SILENT_SUMMARY
+    : safeText(input.fallbackTitle, 80, '');
   // Sole presentation exit: without a main presentation callback nothing may be posted directly.
   let deliverToChat =
     !silentNoReply && input.canPresentViaMain && Boolean(input.onPresentation)
       ? input.canPostWithoutMain
       : false;
-  let presentationText = fallbackText;
+  let presentationText = silentNoReply ? NO_REPLY_SILENT_SUMMARY : '';
+  let errorState: TurnErrorState | undefined;
   let action = input.action;
   let safeSummaryKey = input.safeSummaryKey;
   let includeDeliverables = silentNoReply ? false : input.includeDeliverables;
@@ -2179,7 +2118,6 @@ export async function presentStructuredOutcome(
     includeDeliverables = false;
     effectiveEnvelopeStatus = 'failed';
     effectiveAcceptanceEnvelope = 'failed';
-    fallbackText = computeFallbackText(safeSummaryKey, false);
   }
 
   // Persist the structured handoff row first so the main callback / HandoffStore can update the
@@ -2191,7 +2129,7 @@ export async function presentStructuredOutcome(
     goal: safeText(input.handoff.presentation_context.title, 120, '这件事'),
     status: effectiveEnvelopeStatus,
     acceptance: effectiveAcceptanceEnvelope,
-    summaryMd: fallbackText,
+    summaryMd: internalSummary,
     ...(silentNoReply ? { suggestedDelivery: 'silent' as const } : {}),
     nowIso: input.nowIso,
   });
@@ -2225,30 +2163,44 @@ export async function presentStructuredOutcome(
       });
       action = presented.action;
       safeSummaryKey = presented.safeSummaryKey;
-      includeDeliverables = presented.includeDeliverables;
-      fallbackText = computeFallbackText(
-        safeSummaryKey,
-        input.hasDeliverables && includeDeliverables,
-      );
-      presentationText = presented.presentationText || fallbackText;
-      deliverToChat = presented.deliverToChat;
-      if (presentationText !== fallbackText) {
-        persistStructuredHandoffRow(input.db, input.handoff, {
-          runId: input.run.id,
-          parentRunId: input.run.parent_run_id,
-          threadId: input.run.thread_id,
-          goal: safeText(input.handoff.presentation_context.title, 120, '这件事'),
-          status: effectiveEnvelopeStatus,
-          acceptance: effectiveAcceptanceEnvelope,
-          summaryMd: presentationText,
-          nowIso: new Date().toISOString(),
-        });
+      if (presented.errorState) {
+        errorState = presented.errorState;
+        if (action === 'deliver') {
+          action = 'degrade';
+          safeSummaryKey = 'delivery_failed';
+        }
+        presentationText = '';
+        includeDeliverables = false;
+        deliverToChat = false;
+      } else if (presented.deliverToChat && !presented.presentationText.trim()) {
+        errorState = { code: 'presentation_unavailable', retryable: true };
+        if (action === 'deliver') {
+          action = 'degrade';
+          safeSummaryKey = 'delivery_failed';
+        }
+        presentationText = '';
+        includeDeliverables = false;
+        deliverToChat = false;
+      } else {
+        includeDeliverables = presented.includeDeliverables;
+        presentationText = presented.presentationText;
+        deliverToChat = presented.deliverToChat && presentationText.trim().length > 0;
       }
+      persistStructuredHandoffRow(input.db, input.handoff, {
+        runId: input.run.id,
+        parentRunId: input.run.parent_run_id,
+        threadId: input.run.thread_id,
+        goal: safeText(input.handoff.presentation_context.title, 120, '这件事'),
+        status: effectiveEnvelopeStatus,
+        acceptance: effectiveAcceptanceEnvelope,
+        summaryMd: errorState ? internalSummary : presentationText,
+        nowIso: new Date().toISOString(),
+      });
     } catch {
-      presentationText = fallbackText;
-      // A presentation failure must stay fail-closed for proactive routines: only explicit
-      // reminders and interactive tasks may deliver; routine results never bypass the gate.
-      deliverToChat = Boolean(input.onPresentation) && (input.isReminder || !input.isRoutine);
+      errorState = { code: 'presentation_unavailable', retryable: true };
+      presentationText = '';
+      includeDeliverables = false;
+      deliverToChat = false;
     }
   }
   if (silentNoReply) {
@@ -2319,6 +2271,7 @@ export async function presentStructuredOutcome(
     action,
     safeSummaryKey,
     includeDeliverables,
+    ...(errorState ? { errorState } : {}),
   };
 }
 
@@ -2343,6 +2296,7 @@ export async function presentSopOutcome(input: {
   readonly includeDeliverables: boolean;
   readonly action: AcceptanceAction;
   readonly safeSummaryKey: AcceptanceSafeSummaryKey;
+  readonly errorState?: TurnErrorState | undefined;
 }> {
   const { db, run } = input;
   const handoffId = resolveHandoffId(db, run.id);
@@ -2428,6 +2382,7 @@ export async function presentSopOutcome(input: {
     includeDeliverables: presented.includeDeliverables,
     action: presented.action,
     safeSummaryKey: presented.safeSummaryKey,
+    ...(presented.errorState ? { errorState: presented.errorState } : {}),
   };
 }
 
@@ -3086,12 +3041,7 @@ async function runWorkerAcceptancePipeline(
           res = {
             ...res,
             status: 'failed',
-            summary: buildFallbackPresentationText({
-              safeSummaryKey,
-              title: runtimeSafeTitle(run),
-              hasDeliverables: includeDeliverables && artifacts.length > 0,
-              isInteractiveApp: isInteractiveAppRun(db, run.id, artifacts),
-            }),
+            summary: runtimeSafeTitle(run),
             acceptancePassed: false,
             errorCode: 'ERR_ACCEPTANCE_FAILED',
             errorMessage: inspection.note,
@@ -3534,12 +3484,7 @@ async function runWorkerAcceptancePipeline(
             res = {
               ...res,
               status: 'failed',
-              summary: buildFallbackPresentationText({
-                safeSummaryKey,
-                title: runtimeSafeTitle(run),
-                hasDeliverables: includeDeliverables && artifacts.length > 0,
-                isInteractiveApp: isInteractiveAppRun(db, run.id, artifacts),
-              }),
+              summary: runtimeSafeTitle(run),
               acceptancePassed: false,
               errorCode: 'ERR_ACCEPTANCE_FAILED',
               errorMessage: inspection.note,
@@ -3898,6 +3843,7 @@ async function runWorkerAcceptancePipeline(
       includeDeliverables: presented.includeDeliverables,
       repaired,
       roundsDelta,
+      ...(presented.errorState ? { errorState: presented.errorState } : {}),
     };
   }
 
@@ -4129,6 +4075,7 @@ async function runWorkerAcceptancePipeline(
     includeDeliverables: false,
     repaired,
     roundsDelta,
+    ...(failedPresented.errorState ? { errorState: failedPresented.errorState } : {}),
   };
 }
 

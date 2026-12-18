@@ -544,12 +544,13 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       const turnJson = (await boardTurnRes.json()) as {
         kind: string;
         userMessage: { created_at: string };
+        notice?: { notice: string };
         replyMessage?: { created_at: string };
       };
       expect(turnJson.kind).toBe('durable_run');
-      expect(
-        Date.parse(turnJson.replyMessage!.created_at) > Date.parse(turnJson.userMessage.created_at),
-      ).toBe(true);
+      expect(turnJson.notice?.notice).toBe('run_started');
+      expect(turnJson.replyMessage).toBeUndefined();
+      expect(Date.parse(turnJson.userMessage.created_at)).toBeGreaterThan(0);
 
       const drained = await ctx.worker.drainQueuedRuns(5);
       expect(drained).toBeGreaterThanOrEqual(1);

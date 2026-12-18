@@ -22,7 +22,7 @@ const cases = [
       r.ordinary_kind === 'direct',
   },
   {
-    name: '02 Action receipt contract rejects forged/failed/awaiting/wrong-owner/mismatched claims and malformed output with runtime safe copy',
+    name: '02 Action receipt contract rejects forged/failed/awaiting/wrong-owner/mismatched claims and malformed output; runtime fallback copy stays removed',
     gate: 'action_receipt_contract',
     check: (r) =>
       r.valid_ok === true &&
@@ -32,8 +32,8 @@ const cases = [
       r.wrong_owner_rejected === true &&
       r.claim_kind_mismatch_rejected === true &&
       r.malformed_rejected === true &&
-      r.runtime_confirmation === true &&
-      r.fallback_safe === true,
+      r.runtime_confirmation_removed === true &&
+      r.structured_failure_guidance === true,
   },
   {
     name: '03 Turn tool profile stays read/present/delegate only (no write/edit/shell/external)',

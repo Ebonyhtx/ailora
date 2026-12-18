@@ -43,7 +43,6 @@ const {
   runStartupRecovery,
   updateRunBrief,
 } = await dist('orchestrator/index.js');
-const { buildSafePresentationFallback } = await dist('interaction/acceptance-presentation.js');
 const { SealedVault, SecretRedactor } = await dist('vault/index.js');
 const { BuiltinGeneralWorkerAdapter, WorkerRegistry } = await dist('worker/index.js');
 const {
@@ -198,6 +197,28 @@ const DOC_CHECK_CRITERIA = [
   { check_id: 'doc.links_reachable' },
 ];
 
+function testPresentationText(input) {
+  const title = input.title || '这件事';
+  if (input.safeSummaryKey === 'verifier_unavailable') {
+    return `这次「${title}」我没能完成最后一道核对，所以暂时不把它当作已经确认好的成品交给你；你愿意先收下，还是等我稍后再试一次？`;
+  }
+  if (input.safeSummaryKey === 'delivery_failed') {
+    return `这次「${title}」没能顺利完成。我先停在这里，没把半成品当成结果交给你；你说一声，我再接着处理。`;
+  }
+  if (input.safeSummaryKey === 'degraded_delivered') {
+    return input.hasDeliverables
+      ? `「${title}」已经做好了一部分，成品放在下面的卡片里；还有一处没能完全达到约定，我先如实停在这里。`
+      : `「${title}」这次没能完全达到约定，我先停在这里，等你说一声再接着处理。`;
+  }
+  if (input.safeSummaryKey === 'delivered_with_warning') {
+    return input.hasDeliverables
+      ? `「${title}」已经做好了，成品放在下面的卡片里。这一版按离线方式核对过，没有做实时预览。`
+      : `「${title}」已经做好了。这一版按离线方式核对过，没有做实时预览。`;
+  }
+  if (input.hasDeliverables) return `「${title}」已经做好了，成品放在下面的卡片里。`;
+  return `「${title}」已经做好了。`;
+}
+
 function fallbackPresenter(records) {
   return async (request) => {
     records.push(request);
@@ -206,12 +227,11 @@ function fallbackPresenter(records) {
       action: request.runtimeAction,
       safeSummaryKey: request.runtimeSafeSummaryKey,
       includeDeliverables: request.includeDeliverables,
-      presentationText: buildSafePresentationFallback({
+      presentationText: testPresentationText({
         safeSummaryKey: request.runtimeSafeSummaryKey,
         title: request.handoff.presentation_context.title,
         hasDeliverables: request.handoff.presentation_context.has_deliverables,
         isInteractiveApp: request.handoff.presentation_context.is_interactive_app,
-        userSafeNotes: request.handoff.presentation_context.user_safe_notes,
       }),
     };
   };

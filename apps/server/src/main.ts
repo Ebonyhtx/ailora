@@ -521,6 +521,22 @@ export function startAiloraServer(
             }
           },
         });
+        if (presented.errorState) {
+          progress.note({
+            threadId: request.run.thread_id,
+            runId: request.run.id,
+            state: 'needs_attention',
+            reason: 'presentation_unavailable',
+          });
+          return {
+            deliverToChat: false,
+            action: presented.action,
+            safeSummaryKey: presented.safeSummaryKey,
+            presentationText: '',
+            includeDeliverables: false,
+            errorState: presented.errorState,
+          };
+        }
         const needsAttention =
           presented.action === 'report_verifier_unavailable' ||
           presented.action === 'pause_billing' ||
