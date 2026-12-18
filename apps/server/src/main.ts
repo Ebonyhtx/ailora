@@ -11,7 +11,7 @@ import {
   resolveSafeDataPath,
   sandboxShellCommand,
 } from './config/workspace-fs.js';
-import { openAiloraDatabase, runMigrations, withImmediateTx } from './db/index.js';
+import { openAiloraDatabase, PluginService, runMigrations, withImmediateTx } from './db/index.js';
 import { SealedVault, SecretRedactor, resolveVaultMasterKey } from './vault/index.js';
 import {
   ApprovalGate,
@@ -20,6 +20,8 @@ import {
   createPolicyGatedLinkChecker,
 } from './approval/index.js';
 import {
+  createDurableMcpElicitationDecider,
+  fetchPluginArchiveFromUrl,
   GitHubConnector,
   HostHttpConnector,
   McpRuntimeManager,
@@ -121,6 +123,8 @@ export function startAiloraServer(
 
   const db = openAiloraDatabase({ dbPath: join(config.dataDir, 'data', 'ailora.db') });
   runMigrations(db);
+  const pluginService = new PluginService(db, config.dataDir);
+  pluginService.ensureMigrated();
 
   const redactor = new SecretRedactor();
   const logger = createAiloraLogger({
@@ -249,7 +253,7 @@ export function startAiloraServer(
   const projector = new IdentityAndMarkdownProjector(db, steward);
   const attentionGate = new AttentionGate(db, { dataDir: config.dataDir });
   const handoffStore = new HandoffStore(db);
-  const skillSteward = new SkillSteward(db);
+  const skillSteward = new SkillSteward(db, config.dataDir);
   // Claims/relationship writes trigger a debounced Markdown projection so files never lag
   // behind verified memory writes (startup + hourly export remain as a safety net).
   let memoryExportTimer: ReturnType<typeof setTimeout> | null = null;
@@ -369,6 +373,7 @@ export function startAiloraServer(
     preapprovalStore,
     connectorPolicy,
     allowPrivateHosts: config.allowPrivateEgressHosts,
+    elicitationDecision: createDurableMcpElicitationDecider({ db, vault, approvalGate }),
     ...(sandboxClient ? { sandboxClient } : {}),
   });
 
@@ -834,6 +839,8 @@ export function startAiloraServer(
     capabilityBridge,
     runControl,
     progress,
+    pluginFetchArchive: (input) =>
+      fetchPluginArchiveFromUrl(input, { allowPrivateHosts: config.allowPrivateEgressHosts }),
   });
 
   const moduleDir = dirname(fileURLToPath(import.meta.url));
@@ -868,6 +875,8 @@ export function startAiloraServer(
     mcpInspect: (serverId) => mcpManager.listServerTools(serverId),
     mcpOAuthStart: (serverId, redirectUri) => mcpManager.startOAuth(serverId, redirectUri),
     mcpOAuthComplete: (serverId, input) => mcpManager.completeOAuth(serverId, input),
+    pluginFetchArchive: (input) =>
+      fetchPluginArchiveFromUrl(input, { allowPrivateHosts: config.allowPrivateEgressHosts }),
     onRunSpawned: triggerRunDrain,
     runControl,
     ensureVaultMasterKey: () => resolvedVaultKey.key,

@@ -1742,6 +1742,19 @@ function buildVerifierPrompt(params: {
   return lines.join('\n');
 }
 
+export function extractContextLibraryItemIds(inputRefs: unknown): string[] {
+  if (!Array.isArray(inputRefs)) return [];
+  const ids: string[] = [];
+  for (const ref of inputRefs) {
+    if (typeof ref !== 'string') continue;
+    const match = /^(lib_[A-Za-z0-9_-]+)/.exec(ref.trim());
+    if (!match || !match[1]) continue;
+    if (!ids.includes(match[1])) ids.push(match[1]);
+    if (ids.length >= 24) break;
+  }
+  return ids;
+}
+
 async function runVerifierSubagent(params: {
   readonly db: DatabaseSync;
   readonly dataDir: string;
@@ -1776,10 +1789,7 @@ async function runVerifierSubagent(params: {
         .get(params.subjectRun.id) as { value_json: string } | undefined;
       if (!row) return [] as string[];
       const parsed = JSON.parse(row.value_json) as { input_refs?: unknown };
-      if (!Array.isArray(parsed.input_refs)) return [] as string[];
-      return parsed.input_refs
-        .filter((id): id is string => typeof id === 'string' && id.trim().startsWith('lib_'))
-        .slice(0, 24);
+      return extractContextLibraryItemIds(parsed.input_refs);
     } catch {
       return [] as string[];
     }

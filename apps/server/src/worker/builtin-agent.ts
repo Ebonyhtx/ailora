@@ -23,6 +23,7 @@ import {
   getLatestAcceptanceCriteria,
   getRunningPlanStep,
   withImmediateTx,
+  withImmediateTxIfNeeded,
 } from '../db/index.js';
 import type {
   WorkerAdapter,
@@ -1371,13 +1372,50 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       return wrapUntrustedArtifact(source, text);
     };
     const roleSystemPrefix = buildRoleSystemPrefix(role);
-    const effectiveSystemPrompt = [
+    const computedSystemPrompt = [
       roleSystemPrefix,
       role === 'worker' ? appSystemSection : '',
       role === 'verifier' ? '' : skillCatalogSection,
     ]
       .filter((section) => section.trim().length > 0)
       .join('\n\n');
+    // Persist the effective prompt per run so resume/repair re-invocations reuse the exact
+    // frozen prefix even if plugin skills changed while the run was suspended.
+    const frozenPromptKey = 'worker.frozen_system_prompt.v1';
+    const readFrozenPrompt = (): string | null => {
+      try {
+        const row = ctx.db
+          .prepare('SELECT value_json FROM run_context WHERE run_id = ? AND key = ?')
+          .get(spec.runId, frozenPromptKey) as { value_json: string } | undefined;
+        if (!row) return null;
+        const parsed = JSON.parse(row.value_json) as { prompt?: unknown };
+        return typeof parsed.prompt === 'string' && parsed.prompt.length > 0 ? parsed.prompt : null;
+      } catch {
+        return null;
+      }
+    };
+    let effectiveSystemPrompt = readFrozenPrompt() ?? computedSystemPrompt;
+    if (effectiveSystemPrompt === computedSystemPrompt) {
+      try {
+        withImmediateTxIfNeeded(ctx.db, () => {
+          ctx.db
+            .prepare(
+              `INSERT INTO run_context (run_id, key, value_json, updated_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(run_id, key) DO NOTHING`,
+            )
+            .run(
+              spec.runId,
+              frozenPromptKey,
+              JSON.stringify({ version: 1, prompt: computedSystemPrompt }),
+              new Date().toISOString(),
+            );
+        });
+        effectiveSystemPrompt = readFrozenPrompt() ?? computedSystemPrompt;
+      } catch {
+        effectiveSystemPrompt = computedSystemPrompt;
+      }
+    }
     const feedbackLines = (resumed: boolean): string[] =>
       feedback
         ? [

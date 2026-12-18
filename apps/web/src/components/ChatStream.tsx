@@ -50,6 +50,13 @@ import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { prefersReducedMotion, THEME_OPTIONS } from '../lib/theme.js';
 import { SoftScrollArea } from './SoftScroll.js';
+import {
+  ElicitationFields,
+  cleanElicitationValues,
+  initialElicitationValues,
+  validateElicitationValues,
+  type ElicitationValues,
+} from './ElicitationFields.js';
 import type {
   ComposerContextRef,
   ContentBlock,
@@ -93,6 +100,7 @@ export interface ChatStreamProps {
       readonly rememberForRoutine?: boolean | undefined;
       readonly rememberScope?: boolean | undefined;
       readonly rememberBrowserSession?: boolean | undefined;
+      readonly elicitationContent?: Readonly<Record<string, unknown>> | undefined;
     },
   ) => void | Promise<void>;
   readonly onDecideCheckpoint?:
@@ -118,6 +126,11 @@ export interface ChatStreamProps {
     cardId: string,
     decision: 'allow_auto' | 'ask_first' | 'cancel',
   ) => void | Promise<void>;
+  readonly onDecidePluginCard?: (
+    messageId: string,
+    cardId: string,
+    decision: 'confirm' | 'cancel',
+  ) => void | Promise<void> | undefined;
   readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
   readonly onOpenBoard?: ((boardId: string) => void) | undefined;
   readonly onReplyToMessage?: ((quote: MessageQuote) => void) | undefined;
@@ -738,6 +751,7 @@ export function ChatStream({
   onSelectThemeFromSlip,
   onDecideProposalSlip,
   onDecideRoutineSetup,
+  onDecidePluginCard,
   onOpenAttachment,
   onOpenBoard,
   onReplyToMessage,
@@ -760,6 +774,7 @@ export function ChatStream({
   const [slipBusyId, setSlipBusyId] = useState<string | null>(null);
   const [slipErrors, setSlipErrors] = useState<Record<string, string>>({});
   const [slipEndedIds, setSlipEndedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [elicitationDrafts, setElicitationDrafts] = useState<Record<string, ElicitationValues>>({});
   const [lightbox, setLightbox] = useState<LightboxGalleryState | null>(null);
   const [deliveryOverlay, setDeliveryOverlay] = useState<{
     readonly groupId: string;
@@ -960,6 +975,8 @@ export function ChatStream({
           slip.kind !== 'approval' &&
           slip.kind !== 'proposal' &&
           slip.kind !== 'routine_setup' &&
+          slip.kind !== 'plugin_setup' &&
+          slip.kind !== 'plugin_component_approval' &&
           normalizeSlipQuestions(slip, locale).length === 0
         ) {
           return false;
@@ -1802,6 +1819,7 @@ export function ChatStream({
       readonly rememberForRoutine?: boolean | undefined;
       readonly rememberScope?: boolean | undefined;
       readonly rememberBrowserSession?: boolean | undefined;
+      readonly elicitationContent?: Readonly<Record<string, unknown>> | undefined;
     },
   ) => {
     void runSlipAction(msgId, () => onApproveSlip(msgId, approvalId, decision, scope, options));
@@ -1834,6 +1852,20 @@ export function ChatStream({
   const handleReissueSlip = (msgId: string, approvalId: string) => {
     if (!onReissueApproval) return;
     void runSlipAction(msgId, () => onReissueApproval(msgId, approvalId));
+  };
+
+  const handlePluginCardSlip = (msgId: string, cardId: string, decision: 'confirm' | 'cancel') => {
+    if (!onDecidePluginCard) {
+      setSlipErrors((prev) => ({
+        ...prev,
+        [msgId]:
+          locale === 'en-US'
+            ? 'This decision is unavailable right now.'
+            : '现在暂时无法回应这张卡片。',
+      }));
+      return;
+    }
+    void runSlipAction(msgId, () => onDecidePluginCard(msgId, cardId, decision));
   };
 
   const renderRow = (msg: MessageRecord, index: number, absoluteTop?: number) => {
@@ -2080,6 +2112,294 @@ export function ChatStream({
         );
       }
 
+      if (slip.kind === 'plugin_setup' || slip.kind === 'plugin_component_approval') {
+        const raw = slip as unknown as Record<string, unknown>;
+        const cardId = slip.card_id ?? slip.id;
+        const operation = typeof raw['operation'] === 'string' ? raw['operation'] : '';
+        const pluginName = typeof raw['plugin_name'] === 'string' ? raw['plugin_name'] : '';
+        const displayName =
+          typeof raw['display_name'] === 'string'
+            ? raw['display_name']
+            : typeof raw['plugin_display_name'] === 'string'
+              ? raw['plugin_display_name']
+              : pluginName;
+        const components = Array.isArray(raw['components'])
+          ? (raw['components'] as Array<Record<string, unknown>>)
+          : [];
+        const scopes =
+          raw['scopes'] && typeof raw['scopes'] === 'object'
+            ? (raw['scopes'] as Record<string, unknown>)
+            : null;
+        const approvalAction =
+          typeof raw['approval_action'] === 'string' ? raw['approval_action'] : '';
+        const isComponentApproval = slip.kind === 'plugin_component_approval';
+        const sourceType = typeof raw['source_type'] === 'string' ? raw['source_type'] : '';
+        const sourceRef = typeof raw['source_ref'] === 'string' ? raw['source_ref'] : '';
+        const sha = typeof raw['archive_sha256'] === 'string' ? raw['archive_sha256'] : '';
+        const warnings = Array.isArray(raw['warnings'])
+          ? (raw['warnings'] as unknown[]).filter((w): w is string => typeof w === 'string')
+          : [];
+        const enabled = raw['enabled'] === true;
+        const componentType =
+          typeof raw['component_type'] === 'string' ? raw['component_type'] : '';
+        const componentKey = typeof raw['component_key'] === 'string' ? raw['component_key'] : '';
+        const componentDisplay =
+          typeof raw['component_display_name'] === 'string'
+            ? raw['component_display_name']
+            : componentKey;
+        const componentObj =
+          raw['component'] && typeof raw['component'] === 'object'
+            ? (raw['component'] as Record<string, unknown>)
+            : null;
+        const componentDigest =
+          typeof raw['digest'] === 'string'
+            ? raw['digest']
+            : componentObj && typeof componentObj['digest'] === 'string'
+              ? componentObj['digest']
+              : '';
+        const renderComponentSummary = (comp: Record<string, unknown>) => {
+          const mcp =
+            comp['mcp'] && typeof comp['mcp'] === 'object'
+              ? (comp['mcp'] as Record<string, unknown>)
+              : null;
+          const tools = Array.isArray(comp['allowed_tools'])
+            ? (comp['allowed_tools'] as unknown[]).filter((v): v is string => typeof v === 'string')
+            : [];
+          const egress = Array.isArray(comp['egress_domains'])
+            ? (comp['egress_domains'] as unknown[]).filter(
+                (v): v is string => typeof v === 'string',
+              )
+            : [];
+          const componentTypeText = (type: string): string => {
+            if (type === 'skill') return isEn ? 'Skill' : '技能';
+            if (type === 'mcp') return isEn ? 'External tool' : '外部工具';
+            if (type === 'unsupported') return isEn ? 'Unsupported' : '不支持的内容';
+            return type;
+          };
+          const componentStatusText = (status: string): string => {
+            const zh: Record<string, string> = {
+              ready: '可用',
+              needs_approval: '待审批',
+              disabled: '已禁用',
+              invalid: '无效',
+              unsupported: '不支持',
+              quarantined: '已隔离',
+              unavailable: '暂不可用',
+              error: '出错',
+              pending: '待审批',
+              approved: '已批准',
+              revoked: '已撤销',
+              not_required: '无需审批',
+            };
+            const en: Record<string, string> = {
+              ready: 'Ready',
+              needs_approval: 'Needs approval',
+              disabled: 'Disabled',
+              invalid: 'Invalid',
+              unsupported: 'Unsupported',
+              quarantined: 'Quarantined',
+              unavailable: 'Unavailable',
+              error: 'Error',
+              pending: 'Pending',
+              approved: 'Approved',
+              revoked: 'Revoked',
+              not_required: 'No approval needed',
+            };
+            return (isEn ? en[status] : zh[status]) ?? status;
+          };
+          return (
+            <li
+              key={`${String(comp['component_type'] ?? '')}:${String(comp['component_key'] ?? '')}`}
+              className="settings-list-row"
+            >
+              <span className="settings-list-label">
+                <span>
+                  {String(comp['display_name'] ?? comp['component_key'] ?? '')}
+                  {comp['component_key'] ? ` · ${String(comp['component_key'])}` : ''}
+                </span>
+                <span className="settings-row-desc" style={{ display: 'block' }}>
+                  {[
+                    componentTypeText(String(comp['component_type'] ?? '')),
+                    componentStatusText(String(comp['status'] ?? '')),
+                    comp['approval_state']
+                      ? componentStatusText(String(comp['approval_state']))
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+                {mcp ? (
+                  <span
+                    className="settings-row-desc settings-row-desc-mono"
+                    style={{ display: 'block' }}
+                  >
+                    {[
+                      typeof mcp['transport'] === 'string' ? mcp['transport'] : '',
+                      typeof mcp['url'] === 'string' ? mcp['url'] : '',
+                      typeof mcp['command'] === 'string' ? mcp['command'] : '',
+                      typeof mcp['elicitation_policy'] === 'string'
+                        ? isEn
+                          ? `elicitation: ${mcp['elicitation_policy']}`
+                          : `补充信息：${mcp['elicitation_policy'] === 'deny' ? '拒绝' : '需要审批'}`
+                        : '',
+                      typeof mcp['default_risk_tier'] === 'string'
+                        ? isEn
+                          ? `risk: ${mcp['default_risk_tier']}`
+                          : `风险：${mcp['default_risk_tier'] === 'high' ? '高' : mcp['default_risk_tier'] === 'low' ? '轻' : '适中'}`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                ) : null}
+                {tools.length > 0 || egress.length > 0 ? (
+                  <span className="settings-row-desc" style={{ display: 'block' }}>
+                    {isEn ? 'Tools' : '工具'}：{tools.join(', ') || '—'}
+                    {egress.length > 0 ? ` · ${isEn ? 'Sites' : '站点'}：${egress.join(', ')}` : ''}
+                  </span>
+                ) : null}
+              </span>
+            </li>
+          );
+        };
+        const confirmLabel = isComponentApproval
+          ? approvalAction === 'approve'
+            ? isEn
+              ? 'Approve component'
+              : '批准授权'
+            : isEn
+              ? 'Revoke approval'
+              : '撤销授权'
+          : operation === 'install'
+            ? isEn
+              ? 'Install'
+              : '确认安装'
+            : operation === 'remove'
+              ? isEn
+                ? 'Remove'
+                : '确认移除'
+              : operation === 'set_enabled' || operation === 'component_set_enabled'
+                ? enabled
+                  ? isEn
+                    ? 'Enable'
+                    : '确认启用'
+                  : isEn
+                    ? 'Disable'
+                    : '确认禁用'
+                : isEn
+                  ? 'Confirm'
+                  : '确认';
+        return wrapSlipRow(
+          renderSlip({
+            eyebrow: isEn ? 'Plugins' : '插件',
+            title: slip.title || (isEn ? 'Plugin action' : '插件操作'),
+            body: (
+              <div className="space-y-3">
+                {slip.prompt ? <p className="slip-lead-text">{slip.prompt}</p> : null}
+                <div className="slip-detail-list">
+                  <div className="slip-detail-row">
+                    <span className="slip-detail-label">{isEn ? 'Plugin' : '插件'}</span>
+                    <span className="slip-detail-value">{displayName || pluginName || '—'}</span>
+                  </div>
+                  {sourceType ? (
+                    <div className="slip-detail-row">
+                      <span className="slip-detail-label">{isEn ? 'Source' : '来源'}</span>
+                      <span className="slip-detail-value">
+                        {sourceType}
+                        {sourceRef ? ` · ${sourceRef}` : ''}
+                      </span>
+                    </div>
+                  ) : null}
+                  {sha ? (
+                    <div className="slip-detail-row">
+                      <span className="slip-detail-label">sha256</span>
+                      <span className="slip-detail-value settings-row-desc-mono" title={sha}>
+                        {sha.slice(0, 16)}…
+                      </span>
+                    </div>
+                  ) : null}
+                  {isComponentApproval ? (
+                    <>
+                      <div className="slip-detail-row">
+                        <span className="slip-detail-label">{isEn ? 'Component' : '组件'}</span>
+                        <span className="slip-detail-value">
+                          {componentDisplay} · {componentType}/{componentKey}
+                        </span>
+                      </div>
+                      {scopes ? (
+                        <div className="slip-detail-row">
+                          <span className="slip-detail-label">{isEn ? 'Scope' : '范围'}</span>
+                          <span className="slip-detail-value">
+                            {isEn ? 'Tools' : '工具'}：
+                            {Array.isArray(scopes['allowed_tools'])
+                              ? (scopes['allowed_tools'] as string[]).join(', ') || '—'
+                              : '—'}
+                            {Array.isArray(scopes['egress_domains']) &&
+                            (scopes['egress_domains'] as string[]).length > 0
+                              ? ` · ${isEn ? 'Sites' : '站点'}：${(scopes['egress_domains'] as string[]).join(', ')}`
+                              : ''}
+                          </span>
+                        </div>
+                      ) : null}
+                      {componentDigest ? (
+                        <div className="slip-detail-row">
+                          <span className="slip-detail-label">sha256</span>
+                          <span
+                            className="slip-detail-value settings-row-desc-mono"
+                            title={componentDigest}
+                          >
+                            {componentDigest.slice(0, 16)}…
+                          </span>
+                        </div>
+                      ) : null}
+                    </>
+                  ) : null}
+                </div>
+                {components.length > 0 && !isComponentApproval ? (
+                  <ul className="settings-list">{components.map(renderComponentSummary)}</ul>
+                ) : null}
+                {raw['component'] && typeof raw['component'] === 'object' ? (
+                  <ul className="settings-list">
+                    {renderComponentSummary(raw['component'] as Record<string, unknown>)}
+                  </ul>
+                ) : null}
+                {warnings.length > 0 ? (
+                  <p className="settings-row-desc">
+                    {isEn ? 'Warnings: ' : '提示：'}
+                    {warnings.join(' · ')}
+                  </p>
+                ) : null}
+                {slipErrors[msg.id] ? (
+                  <div className="cp-decision-error" role="alert">
+                    {slipErrors[msg.id]}
+                  </div>
+                ) : null}
+              </div>
+            ),
+            footer: (
+              <>
+                <button
+                  type="button"
+                  className="slip-btn slip-btn-primary"
+                  disabled={slipBusyId === msg.id}
+                  onClick={() => handlePluginCardSlip(msg.id, cardId, 'confirm')}
+                >
+                  {slipBusyId === msg.id ? (isEn ? 'Working…' : '正在处理…') : confirmLabel}
+                </button>
+                <button
+                  type="button"
+                  className="slip-btn slip-btn-quiet"
+                  disabled={slipBusyId === msg.id}
+                  onClick={() => handlePluginCardSlip(msg.id, cardId, 'cancel')}
+                >
+                  {isEn ? 'Cancel' : '取消'}
+                </button>
+              </>
+            ),
+          }),
+        );
+      }
+
       if (slip.kind === 'checkpoint' && slip.checkpoint_id) {
         return wrapSlipRow(
           <Suspense
@@ -2254,6 +2574,110 @@ export function ChatStream({
                   onClick={() => handleDismissSlip(msg.id, slip.approval_id!)}
                 >
                   {isEn ? 'Ignore' : '忽略'}
+                </button>
+              </>
+            ),
+          }),
+        );
+      }
+
+      if (isApproval && slip.elicitation) {
+        const elicitation = slip.elicitation;
+        const schema = elicitation.requested_schema;
+        const draft = elicitationDrafts[msg.id] ?? initialElicitationValues(schema);
+        const validationErrors = validateElicitationValues(schema, draft, locale);
+        const cleanContent = cleanElicitationValues(schema, draft);
+        const hasFields = Object.keys(schema.properties ?? {}).length > 0;
+        return wrapSlipRow(
+          renderSlip({
+            eyebrow: isEn ? 'External tool' : '外部工具',
+            title:
+              slip.title || (isEn ? 'Additional information requested' : '外部工具请求补充信息'),
+            body: (
+              <div className="space-y-3" data-elicitation-pending="true">
+                <p className="slip-lead-text">{elicitation.message || slip.prompt}</p>
+                <div className="slip-detail-list">
+                  <div className="slip-detail-row">
+                    <span className="slip-detail-label">{isEn ? 'Server' : '服务'}</span>
+                    <span className="slip-detail-value">
+                      {[elicitation.server_name || elicitation.server_id, elicitation.tool_name]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  </div>
+                  {elicitation.mode === 'url' && elicitation.url ? (
+                    <div className="slip-detail-row">
+                      <span className="slip-detail-label">{isEn ? 'Link' : '链接'}</span>
+                      <span className="slip-detail-value slip-detail-url">
+                        {/^https?:\/\//i.test(elicitation.url) ? (
+                          <a href={elicitation.url} target="_blank" rel="noopener noreferrer">
+                            {elicitation.url}
+                          </a>
+                        ) : (
+                          elicitation.url
+                        )}
+                      </span>
+                    </div>
+                  ) : null}
+                </div>
+                {hasFields ? (
+                  <ElicitationFields
+                    schema={schema}
+                    values={draft}
+                    onChange={(next) =>
+                      setElicitationDrafts((prev) => ({ ...prev, [msg.id]: next }))
+                    }
+                    disabled={approvalBusy}
+                    locale={locale}
+                  />
+                ) : null}
+                {validationErrors.length > 0 ? (
+                  <div className="cp-decision-error" role="status">
+                    {validationErrors.join(isEn ? '; ' : '；')}
+                  </div>
+                ) : null}
+                {approvalError ? (
+                  <div className="cp-decision-error" role="alert">
+                    {approvalError}
+                  </div>
+                ) : null}
+              </div>
+            ),
+            footer: (
+              <>
+                <button
+                  type="button"
+                  className="slip-btn slip-btn-primary"
+                  disabled={approvalBusy || validationErrors.length > 0}
+                  onClick={() =>
+                    handleApprovalSlip(msg.id, slip.approval_id!, 'approved', 'once', {
+                      elicitationContent: cleanContent,
+                    })
+                  }
+                >
+                  {approvalBusy
+                    ? isEn
+                      ? 'Sending…'
+                      : '正在回应…'
+                    : isEn
+                      ? 'Approve and continue'
+                      : '批准并继续'}
+                </button>
+                <button
+                  type="button"
+                  className="slip-btn slip-btn-secondary"
+                  disabled={approvalBusy}
+                  onClick={() => handleApprovalSlip(msg.id, slip.approval_id!, 'denied', 'once')}
+                >
+                  {isEn ? 'Decline' : '拒绝'}
+                </button>
+                <button
+                  type="button"
+                  className="slip-btn slip-btn-quiet"
+                  disabled={approvalBusy}
+                  onClick={() => handleDismissSlip(msg.id, slip.approval_id!)}
+                >
+                  {isEn ? 'Cancel' : '取消'}
                 </button>
               </>
             ),

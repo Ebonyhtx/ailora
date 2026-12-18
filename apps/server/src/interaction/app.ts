@@ -15,6 +15,7 @@ import {
   type McpOAuthStartResponse,
 } from '@ailora/protocol';
 import { ConnectorPolicyStore, PreapprovalStore, type ApprovalGate } from '../approval/index.js';
+import { PluginService } from '../db/index.js';
 
 import type { ThreadProgressCoordinator } from './progress.js';
 import { type ModelGateway } from '../llm/index.js';
@@ -60,6 +61,7 @@ import { registerApprovalsRoutes } from './routes/approvals-routes.js';
 import { registerSettingsCharRoutes } from './routes/settings-char-routes.js';
 import { registerModelsRoutes } from './routes/models-routes.js';
 import { registerMcpRoutes } from './routes/mcp-routes.js';
+import { registerPluginRoutes } from './routes/plugin-routes.js';
 import { registerStewardRoutes } from './routes/steward-routes.js';
 export { SESSION_COOKIE_NAME } from './routes/shared.js';
 export type { HonoEnv } from './routes/shared.js';
@@ -119,6 +121,8 @@ export interface CreateInteractionAppDeps {
   readonly onRunResumed?: (() => void) | undefined;
   readonly onHeartbeatSettingsChanged?: (() => void) | undefined;
   readonly progress?: ThreadProgressCoordinator | undefined;
+  readonly pluginFetchArchive?:
+    ((input: { readonly url: string; readonly sha256: string }) => Promise<Buffer>) | undefined;
 }
 
 export function createInteractionApp(deps: CreateInteractionAppDeps): {
@@ -130,6 +134,11 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     ? resolve(deps.dataDir)
     : mkdtempSync(join(tmpdir(), 'ailora-app-data-'));
   mkdirSync(workspaceDataDir, { recursive: true });
+  try {
+    new PluginService(deps.db, workspaceDataDir).ensureMigrated();
+  } catch {
+    // Older test harnesses might create tables lazily; routes still fail closed on missing tables.
+  }
   const connectorPolicy = deps.connectorPolicy ?? new ConnectorPolicyStore(deps.db);
   const preapprovalStore = deps.preapprovalStore ?? new PreapprovalStore(deps.db);
   const routeDeps: InteractionRouteDeps = {
@@ -244,6 +253,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   registerApprovalsRoutes(app, routeDeps);
   registerSettingsCharRoutes(app, routeDeps);
   registerModelsRoutes(app, routeDeps);
+  registerPluginRoutes(app, routeDeps);
   registerMcpRoutes(app, routeDeps);
   registerStewardRoutes(app, routeDeps);
 

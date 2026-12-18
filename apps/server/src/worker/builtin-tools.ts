@@ -33,6 +33,7 @@ import {
   getBriefRevisionStatus,
   withImmediateTx,
 } from '../db/index.js';
+import { PluginService } from '../db/plugin-store.js';
 import type {
   WorkerApprovalRequest,
   WorkerDeliverable,
@@ -154,6 +155,15 @@ export function shouldExposeWorkerSessionTool(
  * structured code tools (unified `git` / `apply_patch` / snapshots), sandbox shell,
  * web/MCP/browser tools, plan/steering coordination and `finish`.
  */
+// Framework completion/planning tools never perform capability work, so an active skill
+// allowlist must not trap a worker unable to finish or update its plan.
+const SKILL_SCOPE_EXEMPT_TOOLS = new Set([
+  'read_skill',
+  'finish',
+  'update_plan',
+  'request_human_checkpoint',
+]);
+
 export function createBuiltinWorkerTools(
   spec: WorkerTaskSpec,
   ctx: WorkerExecutionContext,
@@ -966,6 +976,17 @@ export function createBuiltinWorkerTools(
             // Best-effort outcome attribution; never block skill activation.
           }
         }
+        const isCustomSkill = res.entry.source === 'custom';
+        const safeName = isCustomSkill
+          ? wrapUntrustedExternalContent(`plugin-skill://${slug}#name`, res.entry.name, {
+              maxContentChars: 200,
+            })
+          : res.entry.name;
+        const safeContent = isCustomSkill
+          ? wrapUntrustedExternalContent(`plugin-skill://${slug}/SKILL.md`, res.content, {
+              maxContentChars: 100_000,
+            })
+          : res.content;
         const sid = startStep(
           `查阅方法：${res.entry.name}`,
           'worker.read_skill',
@@ -981,9 +1002,9 @@ export function createBuiltinWorkerTools(
         return {
           ok: true,
           slug,
-          name: res.entry.name,
+          name: safeName,
           source: res.entry.source,
-          content: res.content,
+          content: safeContent,
           activated: activate !== false && Boolean(res.scope),
           ...(res.scope
             ? {
@@ -1033,20 +1054,25 @@ export function createBuiltinWorkerTools(
         const sid = startStep(
           `沉淀工作手则：${saved.entry.slug}`,
           'worker.save_skill',
-          `保存至 \`custom-skills/${saved.entry.slug}/SKILL.md\``,
+          `保存至插件 \`${saved.pluginName ?? 'plugin'}\`（skills/${saved.entry.slug}/SKILL.md）`,
         );
         endStep(
           sid,
           `沉淀工作手则：${saved.entry.slug}`,
           'worker.save_skill',
           true,
-          `已存入自定工作手则 \`${saved.entry.slug}\`。`,
+          saved.pendingApproval
+            ? `已存入工作手则 \`${saved.entry.slug}\`，需在插件页批准作用域后生效。`
+            : `已存入工作手则 \`${saved.entry.slug}\`。`,
         );
         return {
           ok: true,
           slug: saved.entry.slug,
-          path: `custom-skills/${saved.entry.slug}/SKILL.md`,
+          path: `workspace/plugins/${saved.pluginName ?? 'plugin'}/skills/${saved.entry.slug}/SKILL.md`,
           manifest: saved.manifest,
+          ...(saved.pendingApproval !== undefined
+            ? { pending_approval: saved.pendingApproval }
+            : {}),
         };
       },
     }),
@@ -3232,12 +3258,30 @@ export function createBuiltinWorkerTools(
         idempotency_key: z.string().min(1).max(128).optional(),
       }),
       execute: async ({ server_name, tool_name, args, approval_id, idempotency_key }) => {
-        const srv = ctx.db
-          .prepare('SELECT id, name, enabled FROM mcp_servers WHERE name = ? AND enabled = 1')
-          .get(server_name) as { id: string; name: string; enabled: number } | undefined;
-        if (!srv) {
+        const pluginService = new PluginService(ctx.db, ctx.dataDir);
+        const resolvedSrv = pluginService.lookupMcpComponent({
+          serverName: server_name,
+        });
+        if (!resolvedSrv) {
           return { ok: false, error: `Enabled MCP server "${server_name}" not found.` };
         }
+        if (
+          !pluginService.isRunMcpComponentActive(
+            spec.runId,
+            resolvedSrv.ref,
+            resolvedSrv.row.digest,
+            `${resolvedSrv.row.updated_at}:${resolvedSrv.plugin.updated_at}`,
+          )
+        ) {
+          return {
+            ok: false,
+            error: `MCP server "${server_name}" is not enabled and approved for this run. Start a new run after enabling or approving plugin components.`,
+          };
+        }
+        const srv = {
+          id: resolvedSrv.entryId,
+          name: String(resolvedSrv.config['name'] ?? resolvedSrv.row.display_name ?? server_name),
+        };
         if (!ctx.mcpManager) {
           return { ok: false, error: 'MCP manager runtime is not attached in this worker.' };
         }
@@ -3255,10 +3299,11 @@ export function createBuiltinWorkerTools(
         );
         try {
           const out = await ctx.mcpManager.callTool({
-            serverId: srv.id,
+            serverId: resolvedSrv.ref,
             toolName: tool_name,
             arguments: args,
             runId: spec.runId,
+            threadId: spec.threadId,
             ...(approval_id ? { approvalId: approval_id } : {}),
             ...(ctx.routineId ? { routineId: ctx.routineId } : {}),
             ...(ctx.permissionMode ? { permissionMode: ctx.permissionMode } : {}),
@@ -3300,6 +3345,30 @@ export function createBuiltinWorkerTools(
           if (approvalRequest && typeof approvalRequest === 'object') {
             return suspendForApproval(approvalRequest as WorkerApprovalRequest);
           }
+          const reason =
+            err instanceof AiloraError && typeof err.details?.['reason'] === 'string'
+              ? err.details['reason']
+              : undefined;
+          if (reason === 'elicitation_retry_unsupported') {
+            return {
+              ok: false,
+              error: wrapUntrustedToolResult(`mcp://${srv.id}/${tool_name}#error`, msg, {
+                maxContentChars: 2000,
+              }),
+              elicitation_retry_unsupported: true,
+              reason: 'elicitation_retry_unsupported',
+            };
+          }
+          if (reason === 'elicitation_unsupported_transport') {
+            return {
+              ok: false,
+              error: wrapUntrustedToolResult(`mcp://${srv.id}/${tool_name}#error`, msg, {
+                maxContentChars: 2000,
+              }),
+              elicitation_unsupported_transport: true,
+              reason: 'elicitation_unsupported_transport',
+            };
+          }
           return {
             ok: false,
             error: wrapUntrustedToolResult(`mcp://${srv.id}/${tool_name}#error`, msg, {
@@ -3317,17 +3386,35 @@ export function createBuiltinWorkerTools(
         server_name: z.string().min(1),
       }),
       execute: async ({ server_name }) => {
-        const srv = ctx.db
-          .prepare('SELECT id, name, enabled FROM mcp_servers WHERE name = ? AND enabled = 1')
-          .get(server_name) as { id: string; name: string; enabled: number } | undefined;
-        if (!srv) {
+        const pluginService = new PluginService(ctx.db, ctx.dataDir);
+        const resolvedSrv = pluginService.lookupMcpComponent({
+          serverName: server_name,
+        });
+        if (!resolvedSrv) {
           return { ok: false, error: `Enabled MCP server "${server_name}" not found.` };
         }
+        if (
+          !pluginService.isRunMcpComponentActive(
+            spec.runId,
+            resolvedSrv.ref,
+            resolvedSrv.row.digest,
+            `${resolvedSrv.row.updated_at}:${resolvedSrv.plugin.updated_at}`,
+          )
+        ) {
+          return {
+            ok: false,
+            error: `MCP server "${server_name}" is not enabled and approved for this run. Start a new run after enabling or approving plugin components.`,
+          };
+        }
+        const srv = {
+          id: resolvedSrv.entryId,
+          name: String(resolvedSrv.config['name'] ?? resolvedSrv.row.display_name ?? server_name),
+        };
         if (!ctx.mcpManager?.listServerTools) {
           return { ok: false, error: 'MCP manager runtime is not attached in this worker.' };
         }
         try {
-          const listed = await ctx.mcpManager.listServerTools(srv.id);
+          const listed = await ctx.mcpManager.listServerTools(resolvedSrv.ref);
           return {
             ok: true,
             server_id: listed.server_id,
@@ -3948,6 +4035,11 @@ export function createBuiltinWorkerTools(
   };
 
   const role: AgentToolProfile = spec.agentRole ?? 'worker';
+  try {
+    new PluginService(ctx.db, ctx.dataDir).ensureRunMcpSnapshot(spec.runId);
+  } catch {
+    // Minimal harnesses without plugin tables fail closed on MCP calls instead.
+  }
   const allowedToolNames = new Set(toolsForProfileNames(role));
   // Side-effecting tools that do not own an explicit idempotency_key cache still bind to the
   // per-session repair ordinal slots so an approval resume/replay cannot repeat their effects.
@@ -4003,7 +4095,7 @@ export function createBuiltinWorkerTools(
             error: 'Waiting for the user before continuing.',
           };
         }
-        if (name !== 'read_skill') {
+        if (!SKILL_SCOPE_EXEMPT_TOOLS.has(name)) {
           const skillDenied = checkActiveSkill(name);
           if (skillDenied) {
             return {

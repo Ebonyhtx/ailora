@@ -1,6 +1,6 @@
 # ADR-0063 · MCP Elicitation Host UI and Policy
 
-- **Status**: Accepted (2026-12-18); implementation tracked in Phase 3
+- **Status**: Accepted and implemented (2026-12-18)
 - **Scope**: Capabilities / Approval / Interaction / Orchestrator / Protocol / Web UI / Testing
 - **Related**: ADR-0031 (approvals/resume), ADR-0046 (tiered approval), ADR-0062 (plugin MCP components)
 

@@ -65,6 +65,7 @@ const SCOPE_META: ReadonlyArray<{
   { scope: 'library_files', zh: '收藏文档与附件原件', en: 'Collection Files & Media' },
   { scope: 'boards_apps', zh: '自定义应用', en: 'Custom Apps' },
   { scope: 'routines', zh: '关注约定与计划', en: 'Routines & Schedules' },
+  { scope: 'plugins', zh: '插件与工作手则', en: 'Plugins & Skills' },
   { scope: 'settings', zh: '主题与使用分寸偏好', en: 'Themes & Preferences' },
 ];
 

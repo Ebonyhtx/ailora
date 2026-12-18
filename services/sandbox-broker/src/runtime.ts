@@ -23,6 +23,7 @@ import {
   PERSISTENT_JOB_EXPIRED_RETENTION_MS,
   buildHardenedDockerArgs,
   buildHardenedPersistentDockerArgs,
+  directoryBytes,
 } from './policy.js';
 
 export interface SandboxProcessRunner {
@@ -443,17 +444,20 @@ export class SandboxBrokerRuntime {
   }
 
   async execJob(rawRequest: BrokerExecRequest): Promise<BrokerExecResponse> {
-    const { request, containerName, dockerArgs } = buildHardenedDockerArgs(rawRequest, {
-      dataHostDir: this.options.dataHostDir,
-      allowedImages: this.allowedImages,
-      allowPackageNetwork: this.options.allowPackageNetwork === true,
-      ...(this.options.packageCacheHostDir
-        ? { packageCacheHostDir: this.options.packageCacheHostDir }
-        : {}),
-      ...(this.options.packageRegistryUrl
-        ? { packageRegistryUrl: this.options.packageRegistryUrl }
-        : {}),
-    });
+    const { request, containerName, dockerArgs, pluginDataGuard } = buildHardenedDockerArgs(
+      rawRequest,
+      {
+        dataHostDir: this.options.dataHostDir,
+        allowedImages: this.allowedImages,
+        allowPackageNetwork: this.options.allowPackageNetwork === true,
+        ...(this.options.packageCacheHostDir
+          ? { packageCacheHostDir: this.options.packageCacheHostDir }
+          : {}),
+        ...(this.options.packageRegistryUrl
+          ? { packageRegistryUrl: this.options.packageRegistryUrl }
+          : {}),
+      },
+    );
 
     if (this.activeJobs.has(request.job_id)) {
       throw new AiloraError('ERR_CONFLICT', `Sandbox job "${request.job_id}" is already executing`);
@@ -470,6 +474,21 @@ export class SandboxBrokerRuntime {
     const abortController = new AbortController();
     this.activeJobs.set(request.job_id, { containerName, abortController });
     const startedAt = Date.now();
+    let quotaExceeded = false;
+    let quotaTimer: ReturnType<typeof setInterval> | null = null;
+    if (pluginDataGuard) {
+      quotaTimer = setInterval(() => {
+        try {
+          if (directoryBytes(pluginDataGuard.hostDir) > pluginDataGuard.quotaBytes) {
+            quotaExceeded = true;
+            abortController.abort();
+          }
+        } catch {
+          // Directory may disappear during cleanup; keep running.
+        }
+      }, 100);
+      quotaTimer.unref?.();
+    }
 
     try {
       const res = await this.runner.runContainer({
@@ -480,6 +499,16 @@ export class SandboxBrokerRuntime {
         signal: abortController.signal,
         ...(request.stdin_text !== undefined ? { stdinText: request.stdin_text } : {}),
       });
+
+      if (
+        quotaExceeded ||
+        (pluginDataGuard && directoryBytes(pluginDataGuard.hostDir) > pluginDataGuard.quotaBytes)
+      ) {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `Plugin data directory exceeded its ${Math.round((pluginDataGuard?.quotaBytes ?? 0) / (1024 * 1024))} MB quota and the job was stopped`,
+        );
+      }
 
       return {
         job_id: request.job_id,
@@ -492,6 +521,7 @@ export class SandboxBrokerRuntime {
         duration_ms: Math.max(0, Date.now() - startedAt),
       };
     } finally {
+      if (quotaTimer) clearInterval(quotaTimer);
       this.activeJobs.delete(request.job_id);
     }
   }

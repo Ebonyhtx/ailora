@@ -87,6 +87,24 @@
               "additionalProperties": false
             }
           },
+          "plugin_name": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "component_key": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "plugin_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "server_key": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "plugin_stdio": { "type": "boolean" },
+          "cwd": { "type": "string", "minLength": 1, "maxLength": 1024 },
+          "env": {
+            "type": "object",
+            "additionalProperties": { "type": "string", "maxLength": 4096 },
+            "propertyNames": { "minLength": 1, "maxLength": 120 }
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": { "type": "string", "maxLength": 4096 },
+            "propertyNames": { "minLength": 1, "maxLength": 120 }
+          },
+          "legacy": { "type": "boolean" },
+          "legacy_server_id": { "type": "string", "minLength": 1, "maxLength": 120 },
           "enabled": { "type": "boolean" }
         },
         "required": [

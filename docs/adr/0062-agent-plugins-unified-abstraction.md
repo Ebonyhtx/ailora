@@ -1,6 +1,6 @@
 # ADR-0062 · Agent Plugins 1.0.0 — Unified Plugin Abstraction for Skills, MCP and Plugin Management
 
-- **Status**: Accepted (2026-12-18); implementation tracked in Phase 3
+- **Status**: Accepted and implemented (2026-12-18)
 - **Scope**: Capabilities / Worker / Interaction / Protocol / Steward / DB / Backup / Web UI / Docs / Testing
 - **Related**: ADR-0022/0034 (skills & MCP management), ADR-0036 (prefix cache), ADR-0040/0047 (role profiles & main-only presentation), ADR-0041 (action receipts), ADR-0063 (elicitation), ADR-0066 (sandbox-broker deployment)
 

@@ -185,6 +185,8 @@ export const InteractionCardKindSchema = z.enum([
   'browser_session',
   'proposal',
   'routine_setup',
+  'plugin_setup',
+  'plugin_component_approval',
 ]);
 export type InteractionCardKind = z.infer<typeof InteractionCardKindSchema>;
 

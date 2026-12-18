@@ -551,6 +551,7 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
         'update_companion_name',
         'tidy_memory',
         'propose_personality_edit',
+        'manage_plugin',
       ].sort(),
     );
     for (const routineTool of [

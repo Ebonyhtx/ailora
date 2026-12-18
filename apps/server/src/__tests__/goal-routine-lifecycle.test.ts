@@ -240,6 +240,7 @@ describe('0023 goal-routine lifecycle migration', () => {
           '0031',
           '0032',
           '0033',
+          '0034',
         ]);
         expect(runMigrations(db)).toEqual([]);
 
@@ -334,7 +335,7 @@ describe('0023 goal-routine lifecycle migration', () => {
               value: string;
             }
           ).value,
-        ).toBe('0033');
+        ).toBe('0034');
       } finally {
         db.close();
       }

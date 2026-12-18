@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { AiloraError, MessageReceiptSchema, safeJsonParse } from '@ailora/protocol';
-import { appendAuditLog, appendEventLog, withImmediateTx } from '../../db/index.js';
+import { appendAuditLog, appendEventLog, PluginService, withImmediateTx } from '../../db/index.js';
 import { resetCompatCutoverState } from '../compat-cutover-migration.js';
 import { restoreDefaultCompanionAvatar } from '../../steward/index.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
@@ -155,17 +155,32 @@ export function registerSystemRoutes(
       Number((deps.db.prepare(sql).get() as { cnt: number }).cnt);
     const vault = deps.gateway.getVaultStatus();
     const customSkillsRoot = join(workspaceDataDir, 'workspace', 'custom-skills');
-    let customSkills = 0;
+    let userPlugins = 0;
+    const knownSkillKeys = new Set<string>();
+    try {
+      userPlugins = count("SELECT COUNT(*) AS cnt FROM plugins WHERE source_type <> 'builtin'");
+      const rows = deps.db
+        .prepare(
+          `SELECT c.component_key FROM plugin_components c JOIN plugins p ON p.name = c.plugin_name
+           WHERE c.component_type = 'skill' AND p.source_type <> 'builtin'`,
+        )
+        .all() as Array<{ component_key: string }>;
+      for (const row of rows) knownSkillKeys.add(row.component_key);
+    } catch {
+      userPlugins = 0;
+    }
+    let legacySkillDirs = 0;
     if (existsSync(customSkillsRoot)) {
       try {
-        const entries = readdirSync(customSkillsRoot, { withFileTypes: true }).filter((e) =>
-          e.isDirectory(),
+        const entries = readdirSync(customSkillsRoot, { withFileTypes: true }).filter(
+          (e) => e.isDirectory() && !knownSkillKeys.has(e.name),
         );
-        customSkills = entries.length;
+        legacySkillDirs = entries.length;
       } catch {
-        customSkills = 0;
+        legacySkillDirs = 0;
       }
     }
+    const customSkills = userPlugins + legacySkillDirs;
     const items = [
       {
         kind: 'messages',
@@ -207,7 +222,7 @@ export function registerSystemRoutes(
         label: '私密凭据',
         count: count('SELECT COUNT(*) AS cnt FROM personal_vault_items'),
       },
-      { kind: 'skills', label: '自定义工作手则', count: customSkills },
+      { kind: 'skills', label: '自定义插件与工作手则', count: customSkills },
     ];
     return c.json({
       items,
@@ -230,6 +245,18 @@ export function registerSystemRoutes(
         .strict(),
     );
     const nowIso = new Date().toISOString();
+    let userPluginsRemoved = 0;
+    try {
+      userPluginsRemoved = Number(
+        (
+          deps.db
+            .prepare("SELECT COUNT(*) AS cnt FROM plugins WHERE source_type <> 'builtin'")
+            .get() as { cnt: number }
+        ).cnt,
+      );
+    } catch {
+      userPluginsRemoved = 0;
+    }
 
     if (!body.keep_vault && deps.gateway.getVaultStatus().vault_unlocked) {
       const vaultItems = deps.db
@@ -275,6 +302,7 @@ export function registerSystemRoutes(
       DELETE FROM approvals;
       DELETE FROM capability_grants;
       DELETE FROM approval_preapprovals;
+      DELETE FROM approval_elicitation_context;
       DELETE FROM connector_policies;
       DELETE FROM attention_queue;
       DELETE FROM sparks;
@@ -289,6 +317,10 @@ export function registerSystemRoutes(
       DELETE FROM personality_proposals;
       DELETE FROM config_snapshots;
       DELETE FROM evolution_proposals;
+      DELETE FROM plugin_components;
+      DELETE FROM plugins;
+      DELETE FROM mcp_oauth_sessions;
+      DELETE FROM mcp_servers;
       DELETE FROM skill_registry;
       DELETE FROM steward_jobs;
       DELETE FROM threads;
@@ -319,6 +351,7 @@ export function registerSystemRoutes(
           "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1', 'ui_prefs_v1', 'theme_id', 'alignment_synthesis_v1', 'alignment_version', 'attention_feedback_v1', 'trash_reminder_muted', 'last_rem_dream_date', 'approval_policy_v1')",
         )
         .run();
+      deps.db.prepare("DELETE FROM system_meta WHERE key IN ('plugins_legacy_migration_v1')").run();
       deps.db.prepare("DELETE FROM system_meta WHERE key LIKE 'turn_prompt_snapshot_v%'").run();
       if (!body.keep_models) {
         const emptyConfig = JSON.stringify({
@@ -357,6 +390,22 @@ export function registerSystemRoutes(
     }
 
     restoreDefaultCompanionAvatar(deps.db, nowIso);
+    PluginService.resetMigrationCacheForTests(deps.db);
+    withImmediateTx(deps.db, () => {
+      new PluginService(deps.db, workspaceDataDir).ensureMigrated(nowIso);
+      appendAuditLog(deps.db, {
+        actor: c.get('session')?.deviceId ?? 'user',
+        plane: 'capabilities',
+        action: 'plugin.reset',
+        targetRef: 'plugins',
+        metadata: {
+          user_plugins_removed: userPluginsRemoved,
+          restored_builtin: true,
+          builtin_plugin: 'ailora-builtin',
+        },
+        timestamp: nowIso,
+      });
+    });
 
     if (!body.keep_models) {
       deps.gateway.reloadModelConfig();

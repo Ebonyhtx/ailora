@@ -38,6 +38,10 @@ export interface WorkerApprovalRequest {
   readonly script_preview?: string | undefined;
   readonly risk_tier: RiskTier;
   readonly allowed_scopes: readonly ApprovalScope[];
+  /** ADR-0063: approval/card already created by the MCP elicitation handler. */
+  readonly precreated_approval_id?: string | undefined;
+  readonly precreated_card_message_id?: string | undefined;
+  readonly elicitation?: Record<string, unknown> | undefined;
 }
 
 export interface WorkerResumedCheckpoint {
@@ -140,6 +144,7 @@ export interface WorkerMcpBridge {
     readonly toolName: string;
     readonly arguments: Record<string, unknown>;
     readonly runId: string;
+    readonly threadId?: string | undefined;
     readonly approvalId?: string | undefined;
     readonly routineId?: string | undefined;
     readonly permissionMode?: 'auto' | 'ask' | undefined;

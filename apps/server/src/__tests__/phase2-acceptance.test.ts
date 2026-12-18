@@ -28,6 +28,7 @@ import {
   type WorkerDeliverable,
 } from '../worker/index.js';
 import {
+  extractContextLibraryItemIds,
   persistApprovalBlockedHandoff,
   presentSopOutcome,
   presentStructuredOutcome,
@@ -3028,6 +3029,22 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
     } finally {
       h.cleanup();
     }
+  });
+
+  it('extracts bare library item ids from annotated delegation context references', () => {
+    expect(
+      extractContextLibraryItemIds([
+        'lib_20e3c4c1-2aa3-439a-9d19-e60eb833ac12 (收藏：《留一盏灯》全文)',
+        'lib_01dbcbed-3748-4498-bf52-6bbd769221cc',
+        'lib_20e3c4c1-2aa3-439a-9d19-e60eb833ac12 (收藏：《留一盏灯》全文)',
+        'not-a-library-ref',
+        42,
+      ]),
+    ).toEqual([
+      'lib_20e3c4c1-2aa3-439a-9d19-e60eb833ac12',
+      'lib_01dbcbed-3748-4498-bf52-6bbd769221cc',
+    ]);
+    expect(extractContextLibraryItemIds(undefined)).toEqual([]);
   });
 
   it('wraps verifier-visible paths, labels, prompts, and mid-run context in untrusted delimiters', async () => {

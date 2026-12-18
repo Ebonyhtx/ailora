@@ -11,10 +11,19 @@ import {
   rowToCheckpointRecord,
   type ApprovalPolicyState,
 } from '../../approval/index.js';
+import {
+  elicitationContentHandle,
+  projectionFromStoredContext,
+  validateElicitationContent,
+} from '../../config/mcp-elicitation.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../../db/index.js';
 import { parseRunRecoveryState } from '../../orchestrator/index.js';
 import { applyTrashReminderDecision } from '../../steward/index.js';
-import { dismissExpiredApproval, reissueExpiredApproval } from '../approval-lifecycle.js';
+import {
+  cancelPendingElicitationApproval,
+  dismissExpiredApproval,
+  reissueExpiredApproval,
+} from '../approval-lifecycle.js';
 import {
   parseJsonRequest,
   friendlyConnectorLabel,
@@ -31,6 +40,7 @@ const ApprovalDecideRouteSchema = z
     remember_for_routine: z.boolean().optional(),
     remember_scope: z.boolean().optional(),
     remember_browser_session: z.boolean().optional(),
+    elicitation_content: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
 
@@ -409,6 +419,63 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
             : 'once',
         expires_at: expiresAt,
       });
+      const elicitationRow = deps.db
+        .prepare('SELECT * FROM approval_elicitation_context WHERE approval_id = ?')
+        .get(id) as
+        | {
+            approval_id: string;
+            plugin_name: string;
+            component_key: string;
+            server_id: string;
+            tool_name: string;
+            mode: string | null;
+            url: string | null;
+            requested_schema_json: string;
+            message: string;
+            consumed_at: string | null;
+          }
+        | undefined;
+      let elicitation: {
+        readonly server_id: string;
+        readonly plugin_name: string;
+        readonly component_key: string;
+        readonly tool_name: string;
+        readonly mode: 'form' | 'url';
+        readonly url: string | null;
+        readonly message: string;
+        readonly requested_schema: Record<string, unknown>;
+        readonly approval_id: string;
+        readonly expires_at: string | null;
+        readonly consumed: boolean;
+      } | null = null;
+      if (elicitationRow) {
+        let requestedSchema: Record<string, unknown> = {
+          type: 'object',
+          properties: {},
+          required: [],
+        };
+        try {
+          const parsed = JSON.parse(elicitationRow.requested_schema_json) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            requestedSchema = parsed as Record<string, unknown>;
+          }
+        } catch {
+          // keep empty projection
+        }
+        elicitation = {
+          server_id: elicitationRow.server_id,
+          plugin_name: elicitationRow.plugin_name,
+          component_key: elicitationRow.component_key,
+          tool_name: elicitationRow.tool_name,
+          mode: elicitationRow.mode === 'url' ? 'url' : 'form',
+          url: elicitationRow.url,
+          message: elicitationRow.message,
+          requested_schema: requestedSchema,
+          approval_id: elicitationRow.approval_id,
+          expires_at: expiresAt,
+          consumed: elicitationRow.consumed_at !== null,
+        };
+      }
       return c.json({
         id,
         source_kind: 'approval',
@@ -461,7 +528,9 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
           spend_fingerprint: (approval['spend_fingerprint'] as string | null) ?? null,
           reissued_from_approval_id:
             (approval['reissued_from_approval_id'] as string | null) ?? null,
+          elicitation,
         },
+        elicitation,
         proposal: null,
         run: approvalRun,
         thread: loadThread(threadId),
@@ -572,11 +641,65 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
       }
       const threadId = String(card['thread_id'] ?? card['message_thread_id'] ?? 'thread_main');
       const firstPrompt = questionPrompt(questions[0]);
+      const cardKind = String(card['card_kind'] ?? 'question');
+      let pluginCard: Record<string, unknown> | null = null;
+      if (cardKind === 'plugin_setup' || cardKind === 'plugin_component_approval') {
+        const params = parseJsonObject(card['questions_json']);
+        const str = (value: unknown): string => (typeof value === 'string' ? value : '');
+        const component =
+          msgContent['component'] && typeof msgContent['component'] === 'object'
+            ? (msgContent['component'] as Record<string, unknown>)
+            : null;
+        const scopes =
+          msgContent['scopes'] && typeof msgContent['scopes'] === 'object'
+            ? (msgContent['scopes'] as Record<string, unknown>)
+            : null;
+        pluginCard = {
+          card_kind: cardKind,
+          operation: str(params['operation']) || str(msgContent['operation']),
+          approval_action: str(msgContent['approval_action']),
+          plugin_name: str(msgContent['plugin_name']) || str(params['plugin_name']),
+          display_name:
+            str(msgContent['display_name']) ||
+            str(msgContent['plugin_display_name']) ||
+            str(msgContent['plugin_name']) ||
+            str(params['plugin_name']),
+          source_type: str(msgContent['source_type']),
+          source_ref: str(msgContent['source_ref']),
+          archive_sha256: str(msgContent['archive_sha256']),
+          enabled: typeof msgContent['enabled'] === 'boolean' ? msgContent['enabled'] : null,
+          component_type: str(msgContent['component_type']) || str(params['component_type']),
+          component_key: str(msgContent['component_key']) || str(params['component_key']),
+          component_display_name: str(msgContent['component_display_name']),
+          digest: str(msgContent['digest']) || (component ? str(component['digest']) : ''),
+          scopes: scopes
+            ? {
+                allowed_tools: Array.isArray(scopes['allowed_tools'])
+                  ? scopes['allowed_tools'].filter((v): v is string => typeof v === 'string')
+                  : [],
+                egress_domains: Array.isArray(scopes['egress_domains'])
+                  ? scopes['egress_domains'].filter((v): v is string => typeof v === 'string')
+                  : [],
+              }
+            : null,
+          component,
+          components: Array.isArray(msgContent['components'])
+            ? (msgContent['components'] as unknown[]).filter(
+                (v): v is Record<string, unknown> =>
+                  Boolean(v) && typeof v === 'object' && !Array.isArray(v),
+              )
+            : [],
+          warnings: Array.isArray(msgContent['warnings'])
+            ? msgContent['warnings'].filter((v): v is string => typeof v === 'string')
+            : [],
+        };
+      }
       return c.json({
         id: String(card['message_id'] ?? id),
         card_id: String(card['id']),
         source_kind: 'card',
-        card_kind: String(card['card_kind'] ?? 'question'),
+        card_kind: cardKind,
+        plugin_card: pluginCard,
         title: String(card['title'] ?? msgContent['title'] ?? (firstPrompt || '轻声确认')),
         subtitle:
           typeof msgContent['prompt'] === 'string'
@@ -675,6 +798,10 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
     const actorDeviceId = session?.deviceId ?? body.decided_by_device_id ?? 'user';
     const before = deps.approvalGate.getById(approvalId);
     if (!before) throw new AiloraError('ERR_NOT_FOUND', `Approval "${approvalId}" not found`);
+    if (before.use_case === 'mcp_elicitation' && before.status !== 'pending') {
+      // Never re-store or clean up one-time elicitation content after a decision exists.
+      throw new AiloraError('ERR_CONFLICT', `Approval "${approvalId}" is already ${before.status}`);
+    }
 
     if (
       [body.remember_scope, body.remember_for_routine, body.remember_browser_session].filter(
@@ -793,14 +920,90 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
       routineIdForRemember = routineId;
     }
 
-    const updated = deps.approvalGate.decideApproval(approvalId, {
-      decision: normalizedDecision,
-      ...(body.scope ? { scope: body.scope } : {}),
-      decided_by_device_id: actorDeviceId,
-      ...(body.biometric_verified !== undefined
-        ? { biometric_verified: body.biometric_verified }
-        : {}),
-    });
+    let pendingElicitationHandle: string | null = null;
+    if (before.use_case === 'mcp_elicitation') {
+      const contextRow = deps.db
+        .prepare('SELECT * FROM approval_elicitation_context WHERE approval_id = ?')
+        .get(approvalId) as
+        | {
+            mode: string | null;
+            url: string | null;
+            requested_schema_json: string;
+            message: string;
+          }
+        | undefined;
+      if (!contextRow) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'MCP elicitation approval context is missing; cannot decide safely',
+        );
+      }
+      if (normalizedDecision === 'approve') {
+        const projection = projectionFromStoredContext(contextRow);
+        const content = validateElicitationContent(projection, body.elicitation_content ?? {});
+        pendingElicitationHandle = elicitationContentHandle(approvalId);
+        deps.gateway.storeEphemeralSecret(pendingElicitationHandle, JSON.stringify(content));
+      }
+    } else if (body.elicitation_content !== undefined) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'elicitation_content is only valid for mcp_elicitation approvals',
+      );
+    }
+
+    let updated: ReturnType<typeof deps.approvalGate.decideApproval>;
+    try {
+      updated = deps.approvalGate.decideApproval(approvalId, {
+        decision: normalizedDecision,
+        ...(body.scope ? { scope: body.scope } : {}),
+        decided_by_device_id: actorDeviceId,
+        ...(body.biometric_verified !== undefined
+          ? { biometric_verified: body.biometric_verified }
+          : {}),
+      });
+    } catch (err) {
+      if (pendingElicitationHandle) {
+        try {
+          const currentStatus = (
+            deps.db.prepare('SELECT status FROM approvals WHERE id = ?').get(approvalId) as
+              { status: string } | undefined
+          )?.status;
+          if (currentStatus !== 'approved') {
+            deps.gateway.deleteEphemeralSecret(pendingElicitationHandle);
+          }
+        } catch {
+          // preserve original error
+        }
+      }
+      throw err;
+    }
+    if (updated.status !== 'approved' && pendingElicitationHandle) {
+      try {
+        deps.gateway.deleteEphemeralSecret(pendingElicitationHandle);
+      } catch {
+        // best-effort cleanup when an expired/pending decision stores nothing
+      }
+    }
+    if (updated.status === 'approved' && pendingElicitationHandle) {
+      withImmediateTx(deps.db, () => {
+        deps.db
+          .prepare(
+            'UPDATE approval_elicitation_context SET content_handle = ?, updated_at = ? WHERE approval_id = ?',
+          )
+          .run(pendingElicitationHandle, new Date().toISOString(), approvalId);
+        appendAuditLog(deps.db, {
+          actor: actorDeviceId,
+          plane: 'approval',
+          action: 'approval.elicitation_content_stored',
+          targetRef: approvalId,
+          metadata: {
+            contentType: 'mcp_elicitation',
+            value_logged: false,
+          },
+          timestamp: new Date().toISOString(),
+        });
+      });
+    }
     if (
       updated.status === 'approved' &&
       updated.checkpoint_id &&
@@ -937,10 +1140,36 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
 
   app.post('/api/approvals/:id/dismiss', (c) => {
     const session = c.get('session');
+    const approvalId = c.req.param('id');
+    const existing = deps.approvalGate.getById(approvalId);
+    if (
+      existing &&
+      existing.use_case === 'mcp_elicitation' &&
+      existing.status === 'pending' &&
+      (!existing.expires_at || Date.parse(existing.expires_at) > Date.now())
+    ) {
+      const cancelled = cancelPendingElicitationApproval(
+        { db: deps.db, runStore: deps.runStore, approvalGate: deps.approvalGate },
+        {
+          approvalId,
+          actorDeviceId: session?.deviceId ?? 'user',
+        },
+      );
+      deps.progress?.note({
+        threadId: 'thread_main',
+        runId: existing.run_id ?? existing.id,
+        state: 'idle',
+        reason: 'approval_cancelled',
+        terminal: true,
+        isRoot: true,
+      });
+      deps.wsHub.flushPendingEvents();
+      return c.json(cancelled);
+    }
     const updated = dismissExpiredApproval(
       { db: deps.db, runStore: deps.runStore, approvalGate: deps.approvalGate },
       {
-        approvalId: c.req.param('id'),
+        approvalId,
         actorDeviceId: session?.deviceId ?? 'user',
       },
     );
@@ -1056,6 +1285,15 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
           `Proposal cards must be decided through /api/identity/proposals/${linkedProposal.id}/decide`,
         );
       }
+    }
+    if (
+      cardRow?.card_kind === 'plugin_setup' ||
+      cardRow?.card_kind === 'plugin_component_approval'
+    ) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Plugin cards must be decided through /api/plugins/setup/${cardRow.id}/decide`,
+      );
     }
 
     const nowIso = new Date().toISOString();

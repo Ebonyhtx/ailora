@@ -794,15 +794,25 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         db: h.db,
       });
       expect(saved.ok).toBe(true);
-      const manifest = JSON.parse(
-        readFileSync(
-          join(h.dir, 'workspace', 'custom-skills', 'weekly-review', 'manifest.json'),
-          'utf8',
-        ),
-      ) as { sha256: string; allowed_tools: string[]; vetting_status: string };
-      expect(manifest.vetting_status).toBe('verified');
-      expect(manifest.allowed_tools).toEqual(['read']);
-      expect(manifest.sha256).toMatch(/^[a-f0-9]{64}$/);
+      const weeklyEntry = discoverSkillCatalog(h.dir, h.db).find(
+        (entry) => entry.slug === 'weekly-review',
+      )!;
+      expect(weeklyEntry).toBeTruthy();
+      expect(readFileSync(weeklyEntry.filePath, 'utf8')).toContain('每周复盘');
+      const weeklyComp = h.db
+        .prepare(
+          "SELECT status, allowed_tools_json, vetting_status, digest FROM plugin_components WHERE component_type = 'skill' AND component_key = 'weekly-review'",
+        )
+        .get() as {
+        status: string;
+        allowed_tools_json: string;
+        vetting_status: string;
+        digest: string;
+      };
+      expect(weeklyComp.status).toBe('ready');
+      expect(weeklyComp.vetting_status).toBe('verified');
+      expect(JSON.parse(weeklyComp.allowed_tools_json)).toEqual(['read']);
+      expect(weeklyComp.digest).toMatch(/^[a-f0-9]{64}$/);
 
       const skillSteward = new SkillSteward(h.db);
       const synced = skillSteward.syncRegistry(h.dir);
@@ -836,11 +846,7 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         instructionsMd: '# 每周复盘\n\n1. 回顾本周完成事项',
         db: h.db,
       });
-      writeFileSync(
-        join(h.dir, 'workspace', 'custom-skills', 'weekly-review', 'SKILL.md'),
-        '# tampered\n',
-        'utf8',
-      );
+      writeFileSync(weeklyEntry.filePath, '# tampered\n', 'utf8');
       const audit = skillSteward.audit(h.dir);
       expect(audit.quarantined).toContain('weekly-review');
       expect(discoverSkillCatalog(h.dir, h.db).some((s) => s.slug === 'weekly-review')).toBe(false);

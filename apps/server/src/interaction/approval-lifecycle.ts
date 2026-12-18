@@ -158,6 +158,72 @@ export function dismissExpiredApproval(
 }
 
 /**
+ * Cancels a pending MCP elicitation approval: records denial, resolves the card, and cancels the
+ * linked waiting run so the suspended tool call ends instead of remaining stuck.
+ */
+export function cancelPendingElicitationApproval(
+  deps: ApprovalLifecycleDeps,
+  input: {
+    readonly approvalId: string;
+    readonly actorDeviceId: string;
+  },
+): ApprovalRecord {
+  const nowIso = new Date().toISOString();
+  return withImmediateTx(deps.db, () => {
+    const approval = deps.approvalGate.getById(input.approvalId);
+    if (!approval) {
+      throw new AiloraError('ERR_NOT_FOUND', `Approval "${input.approvalId}" not found`);
+    }
+    if (approval.use_case !== 'mcp_elicitation') {
+      throw new AiloraError('ERR_VALIDATION', 'Only MCP elicitation approvals can be cancelled');
+    }
+    if (approval.status !== 'pending') {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        `Approval "${approval.id}" is ${approval.status} and cannot be cancelled`,
+      );
+    }
+    const updated = deps.approvalGate.decideApproval(approval.id, {
+      decision: 'deny',
+      decided_by_device_id: input.actorDeviceId,
+    });
+    if (updated.run_id) {
+      const run = deps.runStore.getRunById(updated.run_id);
+      if (run && (run.status === 'awaiting_approval' || run.status === 'interrupted')) {
+        deps.runStore.transitionRun(run.id, 'cancelled', {
+          reason: 'approval_cancelled',
+          acceptanceStatus: 'not_applicable',
+        });
+      }
+    }
+    appendAuditLog(deps.db, {
+      actor: input.actorDeviceId,
+      plane: 'approval',
+      action: 'approval.cancelled',
+      targetRef: approval.id,
+      metadata: { run_id: approval.run_id ?? null, use_case: approval.use_case },
+      timestamp: nowIso,
+    });
+    appendEventLog(deps.db, {
+      eventType: 'approval.dismissed',
+      entityType: 'approval',
+      entityId: approval.id,
+      payload: {
+        approval_id: approval.id,
+        run_id: approval.run_id ?? null,
+        cancelled_at: nowIso,
+        cancelled_by_device_id: input.actorDeviceId,
+      },
+      createdAt: nowIso,
+    });
+    const refreshed = deps.approvalGate.getById(approval.id);
+    if (!refreshed)
+      throw new AiloraError('ERR_TX_INVARIANT', 'Failed to reload cancelled approval');
+    return refreshed;
+  });
+}
+
+/**
  * D4/D11/D12: reissues an expired pending approval as a fresh 15-minute pending approval/card
  * when the linked run is still waiting. Old row stays expired; for merged spend approvals the
  * spend checkpoint remains approved and the new payment approval is bound to the same
@@ -291,6 +357,101 @@ export function reissueExpiredApproval(
       reissuedFromApprovalId: old.id,
       nowMs,
     });
+    const oldCardRowId = (
+      deps.db.prepare('SELECT card_message_id FROM approvals WHERE id = ?').get(old.id) as
+        { card_message_id: string } | undefined
+    )?.card_message_id;
+    const oldElicitationContext =
+      old.use_case === 'mcp_elicitation'
+        ? (deps.db
+            .prepare('SELECT * FROM approval_elicitation_context WHERE approval_id = ?')
+            .get(old.id) as
+            | {
+                plugin_name: string;
+                component_key: string;
+                server_id: string;
+                tool_name: string;
+                elicitation_fingerprint: string;
+                mode: string | null;
+                url: string | null;
+                requested_schema_json: string;
+                message: string;
+              }
+            | undefined)
+        : undefined;
+    let reissuedElicitation: Record<string, unknown> | undefined;
+    if (oldElicitationContext) {
+      const oldCardRow = oldCardRowId
+        ? (deps.db
+            .prepare("SELECT content_json FROM messages WHERE id = ? AND role = 'card'")
+            .get(oldCardRowId) as { content_json: string } | undefined)
+        : undefined;
+      let oldElicitationPayload: Record<string, unknown> = {};
+      if (oldCardRow) {
+        try {
+          const parsedCard = JSON.parse(oldCardRow.content_json) as Record<string, unknown>;
+          if (parsedCard['elicitation'] && typeof parsedCard['elicitation'] === 'object') {
+            oldElicitationPayload = parsedCard['elicitation'] as Record<string, unknown>;
+          }
+        } catch {
+          oldElicitationPayload = {};
+        }
+      }
+      let requestedSchema: Record<string, unknown> = {
+        type: 'object',
+        properties: {},
+        required: [],
+      };
+      try {
+        const parsed = JSON.parse(oldElicitationContext.requested_schema_json) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          requestedSchema = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Keep empty schema projection.
+      }
+      const message = oldElicitationContext.message || old.impact_summary;
+      reissuedElicitation = {
+        ...oldElicitationPayload,
+        server_id: oldElicitationContext.server_id,
+        server_name:
+          typeof oldElicitationPayload['server_name'] === 'string'
+            ? oldElicitationPayload['server_name']
+            : oldElicitationContext.server_id,
+        plugin_name: oldElicitationContext.plugin_name,
+        component_key: oldElicitationContext.component_key,
+        tool_name: oldElicitationContext.tool_name,
+        message,
+        mode: oldElicitationContext.mode === 'url' ? 'url' : 'form',
+        url: oldElicitationContext.url,
+        requested_schema: requestedSchema,
+        fingerprint: oldElicitationContext.elicitation_fingerprint,
+        approval_id: newApproval.id,
+        expires_at: newApproval.expires_at,
+      };
+      deps.db
+        .prepare(
+          `INSERT INTO approval_elicitation_context (
+             approval_id, plugin_name, component_key, server_id, tool_name,
+             elicitation_fingerprint, mode, url, requested_schema_json, message,
+             content_handle, consumed_at, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+        )
+        .run(
+          newApproval.id,
+          oldElicitationContext.plugin_name,
+          oldElicitationContext.component_key,
+          oldElicitationContext.server_id,
+          oldElicitationContext.tool_name,
+          oldElicitationContext.elicitation_fingerprint,
+          oldElicitationContext.mode,
+          oldElicitationContext.url,
+          oldElicitationContext.requested_schema_json,
+          oldElicitationContext.message,
+          nowIso,
+          nowIso,
+        );
+    }
     writeApprovalCardInTx(deps.db, {
       threadId: run.thread_id,
       runId: run.id,
@@ -307,6 +468,7 @@ export function reissueExpiredApproval(
       expiresAt: newApproval.expires_at,
       useCase: old.use_case,
       scriptPreview: old.script_preview ?? null,
+      ...(reissuedElicitation ? { elicitation: reissuedElicitation } : {}),
       ...(boundCheckpointId
         ? {
             checkpointId: boundCheckpointId,

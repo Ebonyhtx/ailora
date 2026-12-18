@@ -147,6 +147,17 @@ export const McpServerEntrySchema = z
           .strict(),
       )
       .optional(),
+    /** ADR-0062 plugin provenance and plugin-root-relative execution metadata. */
+    plugin_name: z.string().min(1).max(64).optional(),
+    component_key: z.string().min(1).max(120).optional(),
+    plugin_version: z.string().min(1).max(64).optional(),
+    server_key: z.string().min(1).max(120).optional(),
+    plugin_stdio: z.boolean().optional(),
+    cwd: z.string().min(1).max(1024).optional(),
+    env: z.record(z.string().min(1).max(120), z.string().max(4096)).optional(),
+    headers: z.record(z.string().min(1).max(120), z.string().max(4096)).optional(),
+    legacy: z.boolean().optional(),
+    legacy_server_id: z.string().min(1).max(120).optional(),
     enabled: z.boolean(),
   })
   .strict()

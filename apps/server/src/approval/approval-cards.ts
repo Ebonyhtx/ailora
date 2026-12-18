@@ -137,6 +137,7 @@ export interface ApprovalCardInput {
   readonly paymentReconfirm?: boolean | undefined;
   readonly previousApprovalId?: string | null | undefined;
   readonly spend?: CheckpointSpend | undefined;
+  readonly elicitation?: Record<string, unknown> | undefined;
 }
 
 export type BuiltApprovalCardPayload = Record<string, unknown> & {
@@ -205,6 +206,11 @@ export function buildApprovalCardPayload(
   if (input.paymentReconfirm) {
     payload['payment_reconfirm'] = true;
     payload['previous_approval_id'] = input.previousApprovalId ?? null;
+  }
+  if (input.elicitation) {
+    payload['card_kind'] = 'approval';
+    payload['kind'] = 'approval';
+    payload['elicitation'] = input.elicitation;
   }
   return payload as BuiltApprovalCardPayload;
 }

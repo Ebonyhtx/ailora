@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
@@ -16,6 +16,18 @@ import {
   type ConnectorPolicyStore,
   type PreapprovalStore,
 } from '../approval/index.js';
+import {
+  elicitationFingerprint,
+  validateElicitationContent,
+  type ElicitationProjection,
+} from '../config/mcp-elicitation.js';
+import type { McpElicitationCallbackInput } from './mcp-elicitation.js';
+import {
+  computeMcpComponentDigest,
+  deriveMcpEntryId,
+  expandPluginRuntimeValue,
+  mcpDigestInputFromConfig,
+} from '../config/plugin-format.js';
 import { prepareSandboxWorkspaceDir } from '../config/workspace-fs.js';
 import {
   fetchWithSsrfGuard,
@@ -75,11 +87,9 @@ export interface McpRuntimeManagerOptions {
   readonly transportFetch?: TransportFetchFn | undefined;
   readonly dnsLookup?: DnsLookupFn | undefined;
   readonly elicitationDecision?:
-    | ((input: {
-        readonly serverId: string;
-        readonly message: string;
-        readonly interrupt: InterruptSpec;
-      }) => McpElicitationDecision | Promise<McpElicitationDecision>)
+    | ((
+        input: McpElicitationCallbackInput,
+      ) => McpElicitationDecision | Promise<McpElicitationDecision>)
     | undefined;
 }
 
@@ -199,14 +209,221 @@ export function rowToMcpEntry(row: RawMcpServerRow): McpServerEntry {
 export class McpRuntimeManager {
   constructor(private readonly options: McpRuntimeManagerOptions) {}
 
-  private loadEntry(serverId: string): McpServerEntry {
-    const row = this.options.db
-      .prepare('SELECT * FROM mcp_servers WHERE id = ?')
-      .get(serverId) as unknown as RawMcpServerRow | undefined;
-    if (!row) {
-      throw new AiloraError('ERR_NOT_FOUND', `MCP server "${serverId}" not found`);
+  private loadComponent(selector: {
+    readonly serverId?: string | undefined;
+    readonly serverName?: string | undefined;
+  }): {
+    readonly pluginName: string;
+    readonly componentKey: string;
+    readonly sourceType: string;
+    readonly config: Record<string, unknown>;
+    readonly entry: McpServerEntry;
+  } {
+    let rows: Array<Record<string, unknown>> = [];
+    try {
+      rows = this.options.db
+        .prepare(
+          `SELECT c.*, p.enabled AS plugin_enabled, p.status AS plugin_status,
+                  p.version AS plugin_version, p.source_type AS plugin_source_type,
+                  p.name AS plugin_name_actual, p.installed_at AS plugin_installed_at
+           FROM plugin_components c JOIN plugins p ON p.name = c.plugin_name
+           WHERE c.component_type = 'mcp'
+           ORDER BY p.name ASC`,
+        )
+        .all() as Array<Record<string, unknown>>;
+    } catch {
+      throw new AiloraError('ERR_NOT_FOUND', 'Plugin component tables are unavailable');
     }
-    return rowToMcpEntry(row);
+    const serverName = selector.serverName?.trim();
+    const candidates: Array<{
+      readonly row: Record<string, unknown>;
+      readonly config: Record<string, unknown>;
+      readonly strong: boolean;
+      readonly loose: boolean;
+    }> = [];
+    for (const row of rows) {
+      const config = parseJsonObjectSafe(String(row['config_json'] ?? '{}'));
+      const pluginName = String(row['plugin_name']);
+      const componentKey = String(row['component_key']);
+      const sourceType = String(row['plugin_source_type'] ?? '');
+      const displayName = String(row['display_name'] ?? '');
+      const ref = `${pluginName}:${componentKey}`;
+      const entryId = deriveMcpEntryId({
+        pluginName,
+        componentKey,
+        digest: String(row['digest'] ?? ''),
+        sourceType,
+        installedAt: String(row['plugin_installed_at'] ?? ''),
+        config,
+      });
+      let strong = false;
+      let loose = false;
+      if (selector.serverId !== undefined) {
+        strong =
+          ref === selector.serverId ||
+          entryId === selector.serverId ||
+          (sourceType === 'legacy-mcp' &&
+            (componentKey === selector.serverId ||
+              config['id'] === selector.serverId ||
+              config['legacy_server_id'] === selector.serverId));
+        loose = loose || componentKey === selector.serverId;
+      }
+      if (serverName !== undefined) {
+        strong =
+          strong ||
+          displayName === serverName ||
+          config['name'] === serverName ||
+          config['server_key'] === serverName;
+        loose = loose || componentKey === serverName;
+      }
+      if (!strong && !loose) continue;
+      candidates.push({ row, config, strong, loose });
+    }
+    const strongMatches = candidates.filter((item) => item.strong);
+    const selected = strongMatches.length > 0 ? strongMatches : candidates;
+    if (selected.length === 0) {
+      throw new AiloraError(
+        'ERR_NOT_FOUND',
+        `MCP server "${selector.serverId ?? selector.serverName ?? ''}" not found`,
+      );
+    }
+    if (selected.length > 1) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `MCP server "${selector.serverId ?? selector.serverName ?? ''}" is ambiguous across plugins; use plugin:component`,
+      );
+    }
+    const matched = selected[0]!.row;
+    const pluginName = String(matched['plugin_name']);
+    const componentKey = String(matched['component_key']);
+    const config = parseJsonObjectSafe(String(matched['config_json'] ?? '{}'));
+    const sourceType = String(matched['plugin_source_type'] ?? '');
+    const pluginEnabled = Number(matched['plugin_enabled']) === 1;
+    const componentEnabled = Number(matched['enabled']) === 1;
+    const componentStatus = String(matched['status'] ?? '');
+    if (!pluginEnabled || !componentEnabled) {
+      throw new AiloraError(
+        'ERR_APPROVAL_DENIED',
+        `MCP component "${pluginName}/${componentKey}" is disabled`,
+      );
+    }
+    if (
+      componentStatus === 'quarantined' ||
+      componentStatus === 'invalid' ||
+      componentStatus === 'unsupported'
+    ) {
+      throw new AiloraError(
+        'ERR_SKILL_UNTRUSTED',
+        `MCP component "${pluginName}/${componentKey}" is ${componentStatus}`,
+      );
+    }
+    if (componentStatus === 'unavailable') {
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        `MCP component "${pluginName}/${componentKey}" is unavailable`,
+      );
+    }
+    const approvalState = String(matched['approval_state'] ?? 'pending');
+    const digest = String(matched['digest'] ?? '');
+    const approvedDigest = matched['approved_digest'] ? String(matched['approved_digest']) : null;
+    if (
+      componentStatus === 'needs_approval' ||
+      approvalState !== 'approved' ||
+      approvedDigest !== digest
+    ) {
+      throw new AiloraError(
+        'ERR_APPROVAL_DENIED',
+        `MCP component "${pluginName}/${componentKey}" requires component approval`,
+        {
+          details: { plugin_name: pluginName, component_key: componentKey, reason: 'not_approved' },
+        },
+      );
+    }
+    const serverKey = String(config['server_key'] ?? componentKey);
+    const recomputed = computeMcpComponentDigest(
+      String(config['plugin_version'] ?? matched['plugin_version'] ?? '1.0.0'),
+      mcpDigestInputFromConfig(serverKey, config),
+    );
+    if (recomputed !== digest) {
+      throw new AiloraError(
+        'ERR_SKILL_UNTRUSTED',
+        `MCP component "${pluginName}/${componentKey}" digest mismatch`,
+      );
+    }
+    if (sourceType === 'legacy-mcp') {
+      const legacyTransport =
+        config['transport'] === 'stdio_sandbox' ? 'stdio_sandbox' : 'streamable_http';
+      const expectedManifest = createHash('sha256')
+        .update(`${legacyTransport}:${String(config['command_or_url'] ?? '')}`, 'utf8')
+        .digest('hex');
+      if (
+        typeof config['manifest_sha256'] !== 'string' ||
+        config['manifest_sha256'] !== expectedManifest
+      ) {
+        throw new AiloraError(
+          'ERR_SKILL_UNTRUSTED',
+          `MCP component "${pluginName}/${componentKey}" manifest digest mismatch`,
+        );
+      }
+    }
+    const transportRaw = config['transport'];
+    const transport = transportRaw === 'stdio_sandbox' ? 'stdio_sandbox' : 'streamable_http';
+    const entryId = deriveMcpEntryId({
+      pluginName,
+      componentKey,
+      digest,
+      sourceType,
+      installedAt: String(matched['plugin_installed_at'] ?? ''),
+      config,
+    });
+    const manifestSha =
+      typeof config['manifest_sha256'] === 'string'
+        ? config['manifest_sha256']
+        : createHash('sha256')
+            .update(`${transport}:${String(config['command_or_url'] ?? '')}`, 'utf8')
+            .digest('hex');
+    const egressAllowlist = Array.isArray(config['egress_allowlist'])
+      ? config['egress_allowlist'].map((v) => String(v))
+      : [];
+    const authMode =
+      config['auth_mode'] === 'none' ||
+      config['auth_mode'] === 'oauth2_pkce' ||
+      config['auth_mode'] === 'surrogate_header'
+        ? config['auth_mode']
+        : 'none';
+    const risk =
+      config['default_risk_tier'] === 'low' ||
+      config['default_risk_tier'] === 'medium' ||
+      config['default_risk_tier'] === 'high'
+        ? config['default_risk_tier']
+        : 'medium';
+    const elicitationPolicy =
+      transport === 'stdio_sandbox'
+        ? 'deny'
+        : config['elicitation_policy'] === 'deny'
+          ? 'deny'
+          : 'approval_gated';
+    const entry = McpServerEntrySchema.parse({
+      ...config,
+      id: entryId,
+      name: String(config['name'] ?? matched['display_name'] ?? componentKey),
+      transport,
+      command_or_url: String(config['command_or_url'] ?? ''),
+      manifest_sha256: manifestSha,
+      egress_allowlist: egressAllowlist,
+      auth_mode: authMode,
+      default_risk_tier: risk,
+      elicitation_policy: elicitationPolicy,
+      enabled: true,
+      plugin_name: pluginName,
+      component_key: componentKey,
+      server_key: serverKey,
+    });
+    return { pluginName, componentKey, sourceType, config, entry };
+  }
+
+  private loadEntry(serverId: string): McpServerEntry {
+    return this.loadComponent({ serverId }).entry;
   }
 
   private verifyEntryManifest(entry: McpServerEntry): void {
@@ -374,7 +591,7 @@ export class McpRuntimeManager {
          WHERE server_id = ? AND state = ? AND consumed_at IS NULL
          ORDER BY created_at DESC LIMIT 1`,
       )
-      .get(serverId, input.state) as OAuthSessionRow | undefined;
+      .get(entry.id, input.state) as OAuthSessionRow | undefined;
     if (!row) {
       throw new AiloraError('ERR_VALIDATION', 'Unknown or already used OAuth state');
     }
@@ -448,41 +665,146 @@ export class McpRuntimeManager {
     return evaluateMcpElicitation(entry, { message });
   }
 
-  private async elicitationHandler(
-    serverId: string,
-  ): Promise<
-    (input: {
+  private resolvePluginHeaders(entry: McpServerEntry): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [key, rawValue] of Object.entries(entry.headers ?? {})) {
+      if (rawValue.startsWith('cred://')) {
+        if (!this.options.vault.listHandles().includes(rawValue)) {
+          throw new AiloraError(
+            'ERR_VAULT_HANDLE_MISSING',
+            `Vault credential handle missing for header "${key}"`,
+          );
+        }
+        out[key] = this.options.vault.getSecret(rawValue);
+      } else {
+        out[key] = rawValue;
+      }
+    }
+    return out;
+  }
+
+  private createHttpElicitationHandler(input: {
+    readonly entry: McpServerEntry;
+    readonly pluginName: string;
+    readonly componentKey: string;
+    readonly runId: string;
+    readonly threadId?: string | undefined;
+    readonly routineId?: string | undefined;
+    readonly toolName: string;
+    readonly retrySafe: boolean;
+    readonly approvalId?: string | undefined;
+  }): {
+    readonly handler: (params: {
       readonly serverId: string;
       readonly message: string;
-    }) => Promise<McpElicitationDecision>
-  > {
-    const entry = this.loadEntry(serverId);
-    return async ({ message }) => {
+      readonly mode: ElicitationProjection['mode'];
+      readonly url?: string | undefined;
+      readonly requestedSchema: ElicitationProjection['requestedSchema'];
+      readonly elicitationId?: string | undefined;
+      readonly projection: ElicitationProjection;
+    }) => Promise<McpElicitationDecision>;
+    readonly state: { blockedError: AiloraError | null; retrySafe: boolean };
+  } {
+    const { entry } = input;
+    const state: { blockedError: AiloraError | null; retrySafe: boolean } = {
+      blockedError: null,
+      retrySafe: input.retrySafe,
+    };
+    const handler = async (params: {
+      readonly serverId: string;
+      readonly message: string;
+      readonly mode: ElicitationProjection['mode'];
+      readonly url?: string | undefined;
+      readonly requestedSchema: ElicitationProjection['requestedSchema'];
+      readonly elicitationId?: string | undefined;
+      readonly projection: ElicitationProjection;
+    }): Promise<McpElicitationDecision> => {
+      const projection: ElicitationProjection = params.projection ?? {
+        mode: params.mode,
+        message: params.message,
+        ...(params.url ? { url: params.url } : {}),
+        requestedSchema: params.requestedSchema,
+      };
       let interrupt: InterruptSpec;
       try {
-        interrupt = evaluateMcpElicitation(entry, { message });
+        interrupt = evaluateMcpElicitation(entry, { message: projection.message });
       } catch (err) {
-        if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_DENIED') {
-          return { action: 'decline' };
-        }
-        throw err;
-      }
-      if (!this.options.elicitationDecision) {
+        state.blockedError =
+          err instanceof AiloraError
+            ? err
+            : new AiloraError('ERR_APPROVAL_DENIED', 'MCP elicitation blocked by policy');
         return { action: 'decline' };
       }
-      const decision = await this.options.elicitationDecision({
-        serverId: entry.id,
-        message,
-        interrupt,
-      });
-      if (decision.action === 'accept') {
-        return {
-          action: 'accept',
-          ...(decision.content ? { content: decision.content } : {}),
-        };
+      if (!this.options.elicitationDecision) {
+        state.blockedError = new AiloraError(
+          'ERR_APPROVAL_DENIED',
+          `MCP server "${entry.id}" elicitation requires an approval handler`,
+          { details: { reason: 'elicitation_handler_unavailable' } },
+        );
+        return { action: 'decline' };
       }
-      return { action: decision.action };
+      try {
+        const decision = await this.options.elicitationDecision({
+          serverId: entry.id,
+          serverName: entry.name,
+          pluginName: input.pluginName,
+          componentKey: input.componentKey,
+          toolName: input.toolName,
+          message: projection.message,
+          mode: projection.mode,
+          ...(projection.url ? { url: projection.url } : {}),
+          ...(projection.elicitation_id ? { elicitationId: projection.elicitation_id } : {}),
+          requestedSchema: projection.requestedSchema,
+          projection,
+          fingerprint: elicitationFingerprint(projection),
+          retrySafe: state.retrySafe,
+          elicitationPolicy: entry.elicitation_policy,
+          interrupt,
+          runId: input.runId,
+          ...(input.threadId ? { threadId: input.threadId } : {}),
+          ...(input.routineId ? { routineId: input.routineId } : {}),
+          ...(input.approvalId ? { approvalId: input.approvalId } : {}),
+        });
+        if (decision.action === 'accept') {
+          const content = validateElicitationContent(projection, decision.content ?? {});
+          return { action: 'accept', content };
+        }
+        return { action: decision.action };
+      } catch (err) {
+        state.blockedError =
+          err instanceof AiloraError
+            ? err
+            : new AiloraError(
+                'ERR_INTERNAL',
+                err instanceof Error ? err.message : 'MCP elicitation handling failed',
+              );
+        return { action: 'decline' };
+      }
     };
+    return { handler, state };
+  }
+
+  private recordComponentUsage(
+    pluginName: string,
+    componentKey: string,
+    ok: boolean,
+    nowIso = new Date().toISOString(),
+  ): void {
+    try {
+      this.options.db
+        .prepare(
+          `UPDATE plugin_components
+           SET usage_count = usage_count + 1,
+               success_count = success_count + ?,
+               failure_count = failure_count + ?,
+               score = CAST(success_count + ? AS REAL) / MAX(1, usage_count + 1),
+               last_used_at = ?, updated_at = ?
+           WHERE plugin_name = ? AND component_type = 'mcp' AND component_key = ?`,
+        )
+        .run(ok ? 1 : 0, ok ? 0 : 1, ok ? 1 : 0, nowIso, nowIso, pluginName, componentKey);
+    } catch {
+      // Usage accounting is best-effort and never blocks MCP calls.
+    }
   }
 
   private async runStdioJsonRpc(
@@ -511,6 +833,34 @@ export class McpRuntimeManager {
     const safeRunId = /^[a-zA-Z0-9_-]{3,64}$/.test(runId) ? runId : 'mcp_stdio';
     const dataDir = this.options.dataDir;
     if (dataDir) prepareSandboxWorkspaceDir(dataDir, `tasks/${safeRunId}`);
+    const isPluginStdio = Boolean(entry.plugin_name && entry.plugin_stdio && entry.legacy !== true);
+    const containerPaths = { pluginRoot: '/plugin-root', pluginData: '/plugin-data' };
+    let command = [entry.command_or_url, ...(entry.args ?? [])];
+    const envSafe: Record<string, string> = {};
+    let pluginMount:
+      { readonly name: string; readonly cwd?: string; readonly data_quota_mb: number } | undefined;
+    if (isPluginStdio && entry.plugin_name) {
+      command = command.map((part) => expandPluginRuntimeValue(part, containerPaths));
+      for (const [key, rawValue] of Object.entries(entry.env ?? {})) {
+        if (!/^[A-Z_][A-Z0-9_]{0,63}$/.test(key)) continue;
+        let value = expandPluginRuntimeValue(rawValue, containerPaths);
+        if (value.startsWith('cred://')) {
+          if (!this.options.vault.listHandles().includes(value)) {
+            throw new AiloraError(
+              'ERR_VAULT_HANDLE_MISSING',
+              `Vault credential handle missing for plugin env "${key}"`,
+            );
+          }
+          value = this.options.vault.getSecret(value);
+        }
+        envSafe[key] = value;
+      }
+      pluginMount = {
+        name: entry.plugin_name,
+        ...(entry.cwd && entry.cwd !== '.' ? { cwd: entry.cwd } : {}),
+        data_quota_mb: 64,
+      };
+    }
     const requests = [
       {
         jsonrpc: '2.0',
@@ -530,13 +880,14 @@ export class McpRuntimeManager {
         job_id: `mcp_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
         run_id: safeRunId,
         image: DEFAULT_SANDBOX_IMAGE,
-        command: [entry.command_or_url, ...(entry.args ?? [])],
-        env_safe: {},
+        command,
+        env_safe: envSafe,
         timeout_ms: 30_000,
         memory_mb: 512,
         cpus: 1.0,
         pids_limit: 64,
         workspace_subdir: `tasks/${safeRunId}`,
+        ...(pluginMount ? { plugin_mount: pluginMount } : {}),
         stdin_text: `${requests.map((r) => JSON.stringify(r)).join('\n')}\n`,
       },
       {
@@ -560,11 +911,25 @@ export class McpRuntimeManager {
     for (const line of lines) {
       try {
         const parsed = JSON.parse(line) as Record<string, unknown>;
+        if (parsed['method'] === 'elicitation/create') {
+          throw new AiloraError(
+            'ERR_APPROVAL_DENIED',
+            'MCP elicitation is not supported for stdio_sandbox transport',
+            {
+              details: {
+                reason: 'elicitation_unsupported_transport',
+                transport: 'stdio_sandbox',
+                server_id: entry.id,
+              },
+            },
+          );
+        }
         if (parsed['id'] === 2) {
           matched = parsed;
           break;
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof AiloraError) throw err;
         // Ignore non-JSON server diagnostics on stdout
       }
     }
@@ -595,7 +960,8 @@ export class McpRuntimeManager {
       readonly input_schema?: Record<string, unknown> | undefined;
     }>;
   }> {
-    const entry = this.loadEntry(serverId);
+    const loaded = this.loadComponent({ serverId });
+    const { entry } = loaded;
     this.verifyEntryManifest(entry);
 
     let listedTools: Array<{
@@ -636,17 +1002,26 @@ export class McpRuntimeManager {
         };
       });
     } else {
-      const handler = await this.elicitationHandler(entry.id);
+      const elicitation = this.createHttpElicitationHandler({
+        entry,
+        pluginName: loaded.pluginName,
+        componentKey: loaded.componentKey,
+        runId: 'mcp_list_tools',
+        toolName: 'tools/list',
+        retrySafe: false,
+      });
       const { client, transport } = await createPinnedMcpHttpClient(entry, {
         vault: this.options.vault,
         allowPrivateHosts: this.options.allowPrivateHosts,
         dnsLookup: this.options.dnsLookup,
         transportFetch: this.options.transportFetch,
-        elicitationHandler: handler,
+        extraHeaders: this.resolvePluginHeaders(entry),
+        elicitationHandler: elicitation.handler,
       });
       await client.connect(transport);
       try {
         const listed = await client.listTools();
+        if (elicitation.state.blockedError) throw elicitation.state.blockedError;
         listedTools = (listed.tools ?? []).map((t) => {
           const annotations: { readOnlyHint?: boolean; destructiveHint?: boolean } = {};
           if (typeof t.annotations?.readOnlyHint === 'boolean') {
@@ -697,16 +1072,19 @@ export class McpRuntimeManager {
     readonly toolName: string;
     readonly arguments: Record<string, unknown>;
     readonly runId: string;
+    readonly threadId?: string | undefined;
     readonly approvalId?: string | undefined;
     readonly routineId?: string | undefined;
     readonly permissionMode?: 'auto' | 'ask' | undefined;
   }): Promise<unknown> {
-    const entry = this.loadEntry(input.serverId);
+    const loaded = this.loadComponent({ serverId: input.serverId });
+    const { entry } = loaded;
     this.verifyEntryManifest(entry);
     if (!entry.enabled) {
       throw new AiloraError('ERR_APPROVAL_DENIED', `MCP server "${entry.name}" is disabled`);
     }
     this.options.connectorPolicy?.assertNotDenied(`mcp:${entry.id}`);
+    const nowIso = new Date().toISOString();
 
     const consumeToolApproval = (annotations?: McpToolAnnotations): void => {
       const policy = computeEffectiveMcpToolRisk(entry, input.toolName, annotations);
@@ -757,32 +1135,51 @@ export class McpRuntimeManager {
       const matched = tools.find((t) => t['name'] === input.toolName);
       const annotations = matched?.['annotations'] as McpToolAnnotations | undefined;
       consumeToolApproval(annotations);
-      return await this.runStdioJsonRpc(
-        entry,
-        input.runId,
-        'tools/call',
-        {
-          name: input.toolName,
-          arguments: input.arguments,
-        },
-        {
-          ...(input.routineId ? { routineId: input.routineId } : {}),
-          ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
-        },
-      );
+      try {
+        const result = await this.runStdioJsonRpc(
+          entry,
+          input.runId,
+          'tools/call',
+          {
+            name: input.toolName,
+            arguments: input.arguments,
+          },
+          {
+            ...(input.routineId ? { routineId: input.routineId } : {}),
+            ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+          },
+        );
+        this.recordComponentUsage(loaded.pluginName, loaded.componentKey, true, nowIso);
+        return result;
+      } catch (err) {
+        this.recordComponentUsage(loaded.pluginName, loaded.componentKey, false, nowIso);
+        throw err;
+      }
     }
 
-    const handler = await this.elicitationHandler(entry.id);
+    const elicitation = this.createHttpElicitationHandler({
+      entry,
+      pluginName: loaded.pluginName,
+      componentKey: loaded.componentKey,
+      runId: input.runId,
+      ...(input.threadId ? { threadId: input.threadId } : {}),
+      ...(input.routineId ? { routineId: input.routineId } : {}),
+      toolName: input.toolName,
+      retrySafe: false,
+      ...(input.approvalId ? { approvalId: input.approvalId } : {}),
+    });
     const { client, transport } = await createPinnedMcpHttpClient(entry, {
       vault: this.options.vault,
       allowPrivateHosts: this.options.allowPrivateHosts,
       dnsLookup: this.options.dnsLookup,
       transportFetch: this.options.transportFetch,
-      elicitationHandler: handler,
+      extraHeaders: this.resolvePluginHeaders(entry),
+      elicitationHandler: (params) => elicitation.handler(params),
     });
     await client.connect(transport);
     try {
       const listed = await client.listTools().catch(() => ({ tools: [] }));
+      if (elicitation.state.blockedError) throw elicitation.state.blockedError;
       const matched = (listed.tools ?? []).find((t) => t.name === input.toolName);
       const annotations: McpToolAnnotations | undefined = matched?.annotations
         ? {
@@ -790,11 +1187,31 @@ export class McpRuntimeManager {
             destructiveHint: matched.annotations.destructiveHint,
           }
         : undefined;
+      elicitation.state.retrySafe =
+        annotations?.readOnlyHint === true && annotations?.destructiveHint !== true;
       consumeToolApproval(annotations);
-      return await client.callTool({
-        name: input.toolName,
-        arguments: input.arguments,
-      });
+      let result: unknown;
+      try {
+        result = await client.callTool({
+          name: input.toolName,
+          arguments: input.arguments,
+        });
+      } catch (err) {
+        if (elicitation.state.blockedError) throw elicitation.state.blockedError;
+        if (
+          err instanceof AiloraError &&
+          (err.code === 'ERR_APPROVAL_REQUIRED' ||
+            err.code === 'ERR_APPROVAL_DENIED' ||
+            err.details?.['reason'] === 'elicitation_retry_unsupported')
+        ) {
+          throw err;
+        }
+        this.recordComponentUsage(loaded.pluginName, loaded.componentKey, false, nowIso);
+        throw err;
+      }
+      if (elicitation.state.blockedError) throw elicitation.state.blockedError;
+      this.recordComponentUsage(loaded.pluginName, loaded.componentKey, true, nowIso);
+      return result;
     } finally {
       await transport.close().catch(() => undefined);
     }

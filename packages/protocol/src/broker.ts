@@ -23,6 +23,35 @@ export const WorkspaceSubdirSchema = z
     message: 'workspace_subdir must stay cleanly under tasks/<run-id>',
   });
 
+/** ADR-0062: controlled plugin snapshot read-only mount + persistent plugin-data mount. */
+export const PluginMountSchema = z
+  .object({
+    name: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(
+        /^(?=.{1,64}$)(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/,
+        'Invalid plugin name',
+      ),
+    cwd: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine((value) => {
+        const clean = value.replace(/\\/g, '/');
+        return (
+          !clean.startsWith('/') &&
+          !clean.includes('\0') &&
+          !clean.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+        );
+      }, 'Plugin mount cwd must be a clean relative path inside the plugin root')
+      .optional(),
+    data_quota_mb: z.number().int().min(1).max(512).optional(),
+  })
+  .strict();
+export type PluginMount = z.infer<typeof PluginMountSchema>;
+
 export const SandboxUseCaseSchema = z.string().regex(/^[a-z][a-z0-9_]{2,63}$/);
 
 export const SafeSandboxEnvSchema = z.record(
@@ -65,6 +94,7 @@ export const BrokerExecRequestSchema = z
       .optional(),
     network_profile: z.enum(['none', 'package']).optional(),
     package_cache: z.boolean().optional(),
+    plugin_mount: PluginMountSchema.optional(),
     ...BrokerApprovalEnvelopeSchema.shape,
   })
   .strict();
@@ -107,6 +137,13 @@ export function buildBrokerExecApprovalPayload(
     stdin_text: req.stdin_text ?? null,
     network_profile: req.network_profile ?? 'none',
     package_cache: req.package_cache === true,
+    plugin_mount: req.plugin_mount
+      ? {
+          name: req.plugin_mount.name,
+          cwd: req.plugin_mount.cwd ?? null,
+          data_quota_mb: req.plugin_mount.data_quota_mb ?? null,
+        }
+      : null,
     use_case: req.use_case,
     approval_id: req.approval_id,
     approval_expires_at_ms: req.approval_expires_at_ms,

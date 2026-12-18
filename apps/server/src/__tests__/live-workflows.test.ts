@@ -7,6 +7,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import { createZipArchive } from '../config/zip.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { APICallError, type ToolSet } from 'ai';
@@ -22,7 +23,6 @@ import {
   createAiloraLogger,
   createInteractionApp,
   createWorkspaceTools,
-  createZipArchive,
 } from '../interaction/index.js';
 import { createInteractionAgentTools } from '../interaction/tools.js';
 import { ModelGateway } from '../llm/index.js';
@@ -1576,6 +1576,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         },
       });
       expect(Object.keys(tools)).toEqual([
+        'manage_plugin',
         'present_question',
         'present_media',
         'delegate_worker',

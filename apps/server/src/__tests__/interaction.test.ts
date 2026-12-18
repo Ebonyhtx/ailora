@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createZipArchive, readZipArchive } from '../config/zip.js';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,9 +15,7 @@ import {
   MainTurnRouter,
   RealtimeWsHub,
   createInteractionApp,
-  createZipArchive,
   presentMainAcceptance,
-  readZipArchive,
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
 import {
@@ -514,6 +513,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         onBlocksEmitted: (blks) => emittedBlocks.push(...blks),
       });
       expect(Object.keys(tools)).toEqual([
+        'manage_plugin',
         'present_question',
         'present_media',
         'delegate_worker',
@@ -857,7 +857,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       const prevJson = (await prevRes.json()) as {
         scopes: Array<{ scope: string; count: number }>;
       };
-      expect(prevJson.scopes).toHaveLength(6);
+      expect(prevJson.scopes).toHaveLength(7);
 
       const zipExpRes = await ctx.app.request('/api/backup/export', {
         method: 'POST',

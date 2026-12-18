@@ -10,7 +10,7 @@
  * one-shot + recurring reminders, routine setup slip, approval gate,
  * long-term continuity, Collection workbench, Watch×routine daily-briefing
  * tracking + goal detail/controls/activity/completion, branch lifecycle,
- * six Settings tabs with smart-matched official pricing, mobile touch menus,
+ * seven Settings tabs with smart-matched official pricing, mobile touch menus,
  * and full backend/UI audit), enforces hard USD/total/per-scenario token
  * budgets, audits the backend DB + logs (redacted), clicks through every
  * footprint plan step/evidence record and every request record in the
@@ -1838,7 +1838,10 @@ async function main() {
       // Inspect that the worker did not get stuck re-reading Collection items.
       const runsAfter = (await apiGet(page, '/api/runs')).body?.items ?? [];
       const newRuns = runsAfter.filter((r) => !beforeRunIds.has(r.id));
-      const appRun = newRuns[0];
+      const appRun =
+        newRuns.find((r) => r.id === board.source_run_id) ??
+        newRuns.find((r) => r.status !== 'cancelled') ??
+        newRuns[0];
       const runId = String(appRun?.id ?? '');
       if (!runId) throw new Error('No worker run recorded for app generation');
       const appRunApprovals = dbQuery(dbPath, 'SELECT id, status FROM approvals WHERE run_id = ?', [
@@ -3475,8 +3478,8 @@ async function main() {
       };
     });
 
-    // A14: Branch lifecycle + unified search + six Settings tabs inspection
-    await recordScenario('A14', '支线生命周期 · 统一翻找 · 设置六页巡检', async () => {
+    // A14: Branch lifecycle + unified search + seven Settings tabs inspection
+    await recordScenario('A14', '支线生命周期 · 统一翻找 · 设置七页巡检', async () => {
       await page.setViewportSize({ width: 1360, height: 860 });
       await ensureDialogueView(page);
       await ensureRibbonOpen(page);
@@ -3689,7 +3692,7 @@ async function main() {
       await searchDlg.getByRole('button', { name: '收合' }).click();
       await page.waitForTimeout(250);
 
-      // Settings six tabs: appearance theme/font persistence + model official price + usage ranges + security/device surfaces.
+      // Settings seven tabs: appearance theme/font persistence + model official price + usage ranges + plugins page + security/device surfaces.
       await page.locator('button[aria-label="设置"]').click();
       const settings = page.locator('dialog.ailora-dialog-settings[open]');
       await settings.waitFor({ state: 'visible', timeout: 8000 });
@@ -3844,6 +3847,67 @@ async function main() {
       }
       await shot('A14-07-settings-usage.png');
 
+      // Plugins tab: install from a local plugin package, approve its MCP component, disable, remove.
+      const pluginDir = mkdtempSync(join(tmpdir(), 'ailora-e2e-plugin-'));
+      try {
+        writeFileSync(
+          join(pluginDir, 'plugin.json'),
+          JSON.stringify({
+            $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+            name: 'e2e-plugin',
+            version: '1.0.0',
+            description: 'E2E plugin package',
+            displayName: 'E2E 插件',
+          }),
+        );
+        mkdirSync(join(pluginDir, 'skills', 'e2e-note'), { recursive: true });
+        writeFileSync(
+          join(pluginDir, 'skills', 'e2e-note', 'SKILL.md'),
+          '---\nname: E2E Note\ndescription: E2E minimal skill\n---\nRead notes carefully.\n',
+        );
+        writeFileSync(
+          join(pluginDir, 'mcp.json'),
+          JSON.stringify({
+            mcpServers: {
+              demo: {
+                type: 'streamable-http',
+                url: 'https://mcp.example.com/mcp',
+                default_risk_tier: 'low',
+              },
+            },
+          }),
+        );
+        await settings.getByRole('tab', { name: /插件|Plugins/ }).click();
+        await settings
+          .getByText('Ailora 内置工作手则')
+          .waitFor({ state: 'visible', timeout: 5000 });
+        await settings.getByRole('button', { name: '添加插件' }).click();
+        await settings.getByRole('combobox', { name: '安装来源' }).click();
+        await page.getByRole('option', { name: '本地目录', exact: true }).click();
+        await settings.getByLabel('插件目录路径').fill(pluginDir);
+        await settings.getByRole('button', { name: '校验并预览' }).click();
+        await settings.getByTestId('plugin-import-preview').waitFor({
+          state: 'visible',
+          timeout: 6000,
+        });
+        await settings.getByRole('button', { name: '确认安装' }).click();
+        await settings.getByText('插件详情').waitFor({ state: 'visible', timeout: 6000 });
+        await settings.getByRole('button', { name: '批准', exact: true }).click();
+        await settings.getByRole('button', { name: '确认批准' }).click();
+        await settings
+          .getByText('已批准', { exact: true })
+          .waitFor({ state: 'visible', timeout: 6000 });
+        await shot('A14-09-settings-plugins.png');
+        await settings.getByRole('switch', { name: 'E2E 插件' }).click();
+        await settings.getByRole('button', { name: '确认禁用' }).click();
+        await settings.getByText('已禁用').first().waitFor({ state: 'visible', timeout: 6000 });
+        await settings.getByRole('button', { name: '移除插件' }).click();
+        await settings.getByRole('button', { name: '确认移除' }).click();
+        await settings.getByText('还没有额外插件。').waitFor({ state: 'visible', timeout: 6000 });
+      } finally {
+        rmSync(pluginDir, { recursive: true, force: true });
+      }
+
       await settings.getByRole('tab', { name: /备份|Devices/ }).click();
       await settings.getByText('选择性备份与恢复').waitFor({ state: 'visible', timeout: 5000 });
       await shot('A14-08-settings-devices.png');
@@ -3855,7 +3919,7 @@ async function main() {
         searchVerified: true,
         themeSwitch: true,
         modelPriceMatched: true,
-        settingsTabs: ['外观', '模型', '分寸', '权限与凭据', '用量', '设备与备份'],
+        settingsTabs: ['外观', '模型', '分寸', '权限与凭据', '用量', '插件', '设备与备份'],
       };
     });
 

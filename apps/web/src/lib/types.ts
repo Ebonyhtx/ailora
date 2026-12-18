@@ -139,6 +139,8 @@ export interface EphemeralSlipPayload {
     | 'browser_session'
     | 'proposal'
     | 'routine_setup'
+    | 'plugin_setup'
+    | 'plugin_component_approval'
     | 'checkpoint';
   readonly id: string;
   readonly card_id?: string | undefined;
@@ -207,6 +209,7 @@ export interface EphemeralSlipPayload {
   readonly payment_reconfirm?: boolean | undefined;
   readonly previous_approval_id?: string | null | undefined;
   readonly created_at?: string | undefined;
+  readonly elicitation?: ElicitationPayload | null | undefined;
 }
 
 export type BrowserProviderKind =
@@ -731,6 +734,29 @@ export interface RequestEntry {
   readonly decided_at?: string | null | undefined;
 }
 
+export interface PluginCardDetail {
+  readonly card_kind: 'plugin_setup' | 'plugin_component_approval' | string;
+  readonly operation: string;
+  readonly approval_action?: string | undefined;
+  readonly plugin_name: string;
+  readonly display_name: string;
+  readonly source_type?: string | undefined;
+  readonly source_ref?: string | undefined;
+  readonly archive_sha256?: string | undefined;
+  readonly enabled?: boolean | null | undefined;
+  readonly component_type?: string | undefined;
+  readonly component_key?: string | undefined;
+  readonly component_display_name?: string | undefined;
+  readonly digest?: string | undefined;
+  readonly scopes?: {
+    readonly allowed_tools: readonly string[];
+    readonly egress_domains: readonly string[];
+  } | null;
+  readonly component?: Readonly<Record<string, unknown>> | null;
+  readonly components?: readonly Readonly<Record<string, unknown>>[];
+  readonly warnings?: readonly string[];
+}
+
 export interface RequestDetailPayload {
   readonly id: string;
   readonly card_id?: string | undefined;
@@ -779,6 +805,8 @@ export interface RequestDetailPayload {
   } | null;
   readonly checkpoint?: HumanCheckpointRecord | null | undefined;
   readonly evidence?: readonly CheckpointEvidenceRef[] | undefined;
+  readonly elicitation?: ElicitationPayload | null | undefined;
+  readonly plugin_card?: PluginCardDetail | null | undefined;
   readonly proposal: {
     readonly id: string;
     readonly doc_key: string;
@@ -895,6 +923,153 @@ export interface McpInspectPayload {
   readonly server_id: string;
   readonly name: string;
   readonly tools: readonly McpToolInfo[];
+}
+
+export type PluginSourceType =
+  | 'builtin'
+  | 'url'
+  | 'upload'
+  | 'directory'
+  | 'conversation'
+  | 'legacy-mcp'
+  | 'legacy-skill'
+  | 'legacy';
+
+export type PluginStatus =
+  | 'ready'
+  | 'needs_approval'
+  | 'disabled'
+  | 'invalid'
+  | 'unsupported'
+  | 'quarantined'
+  | 'unavailable'
+  | 'error';
+
+export type PluginComponentType = 'skill' | 'mcp' | 'unsupported';
+
+export type PluginComponentStatus =
+  | 'ready'
+  | 'needs_approval'
+  | 'disabled'
+  | 'invalid'
+  | 'unsupported'
+  | 'quarantined'
+  | 'unavailable';
+
+export type PluginApprovalState = 'not_required' | 'pending' | 'approved' | 'revoked';
+
+export interface PluginComponentRecord {
+  readonly plugin_name: string;
+  readonly component_type: PluginComponentType;
+  readonly component_key: string;
+  readonly source_path: string;
+  readonly display_name: string;
+  readonly digest: string;
+  readonly enabled: boolean;
+  readonly status: PluginComponentStatus;
+  readonly config: Readonly<Record<string, unknown>>;
+  readonly allowed_tools: readonly string[];
+  readonly egress_domains: readonly string[];
+  readonly vetting_status?: string | null | undefined;
+  readonly quarantine_reason?: string | null | undefined;
+  readonly approval_state: PluginApprovalState;
+  readonly approved_digest?: string | null | undefined;
+  readonly approval_id?: string | null | undefined;
+  readonly approved_at?: string | null | undefined;
+  readonly error?: Readonly<Record<string, unknown>> | null | undefined;
+  readonly usage_count: number;
+  readonly success_count: number;
+  readonly failure_count: number;
+  readonly score: number;
+  readonly last_used_at?: string | null | undefined;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+export interface PluginRecord {
+  readonly name: string;
+  readonly display_name: string;
+  readonly description: string;
+  readonly version: string;
+  readonly source_type: PluginSourceType;
+  readonly source_ref?: string | null | undefined;
+  readonly archive_sha256?: string | null | undefined;
+  readonly manifest_sha256: string;
+  readonly enabled: boolean;
+  readonly status: PluginStatus;
+  readonly error?: Readonly<Record<string, unknown>> | null | undefined;
+  readonly installed_at: string;
+  readonly updated_at: string;
+  readonly built_in?: boolean | undefined;
+  readonly components?: readonly PluginComponentRecord[] | undefined;
+}
+
+export interface PluginStagePreview {
+  readonly ticket_id: string;
+  readonly plugin_name: string;
+  readonly display_name: string;
+  readonly version: string;
+  readonly description: string;
+  readonly source_type: PluginSourceType;
+  readonly source_ref?: string | null | undefined;
+  readonly archive_sha256: string;
+  readonly manifest_sha256: string;
+  readonly warnings: readonly string[];
+  readonly components: readonly Readonly<Record<string, unknown>>[];
+  readonly requires_confirmation: true;
+}
+
+export interface PluginAuditResult {
+  readonly ok: boolean;
+  readonly plugins: number;
+  readonly components: number;
+  readonly quarantined: readonly string[];
+  readonly invalid: readonly string[];
+  readonly unavailable: readonly string[];
+}
+
+export interface ElicitationField {
+  readonly type: 'string' | 'number' | 'integer' | 'boolean' | 'array';
+  readonly title?: string | undefined;
+  readonly description?: string | undefined;
+  readonly enum?: readonly string[] | undefined;
+  readonly enumNames?: readonly string[] | undefined;
+  readonly default?: string | number | boolean | readonly string[] | undefined;
+  readonly minLength?: number | undefined;
+  readonly maxLength?: number | undefined;
+  readonly format?: 'date' | 'uri' | 'email' | 'date-time' | undefined;
+  readonly minimum?: number | undefined;
+  readonly maximum?: number | undefined;
+  readonly minItems?: number | undefined;
+  readonly maxItems?: number | undefined;
+  readonly items?:
+    | {
+        readonly type: 'string';
+        readonly enum?: readonly string[] | undefined;
+        readonly oneOf?: readonly { readonly const: string; readonly title: string }[] | undefined;
+      }
+    | undefined;
+}
+
+export interface ElicitationSchema {
+  readonly type: 'object';
+  readonly properties: Readonly<Record<string, ElicitationField>>;
+  readonly required: readonly string[];
+}
+
+export interface ElicitationPayload {
+  readonly server_id: string;
+  readonly server_name?: string | undefined;
+  readonly plugin_name?: string | undefined;
+  readonly component_key?: string | undefined;
+  readonly tool_name: string;
+  readonly mode: 'form' | 'url';
+  readonly url?: string | null | undefined;
+  readonly message: string;
+  readonly requested_schema: ElicitationSchema;
+  readonly approval_id?: string | undefined;
+  readonly expires_at?: string | null | undefined;
+  readonly consumed?: boolean | undefined;
 }
 
 export type OfficePreviewPayload =
@@ -1322,7 +1497,13 @@ export interface PersonalVaultPayload {
 }
 
 export type BackupScope =
-  'conversations' | 'memories' | 'settings' | 'library_files' | 'boards_apps' | 'routines';
+  | 'conversations'
+  | 'memories'
+  | 'settings'
+  | 'library_files'
+  | 'boards_apps'
+  | 'routines'
+  | 'plugins';
 
 export interface BackupPreviewScope {
   readonly scope: BackupScope;

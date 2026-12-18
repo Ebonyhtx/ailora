@@ -1,6 +1,6 @@
 # Ailora Self-Handbook Architecture
 
-> Public documentation for the versioned operating handbook and generated self-manifest loaded into Ailora's Agent Core prompt. Kernel source: `apps/server/src/interaction/self-handbook.ts` (`AILORA_HANDBOOK_VERSION`; current version `1.6.0`).
+> Public documentation for the versioned operating handbook and generated self-manifest loaded into Ailora's Agent Core prompt. Kernel source: `apps/server/src/interaction/self-handbook.ts` (`AILORA_HANDBOOK_VERSION`; current version `1.7.0`).
 
 ## Purpose
 
@@ -29,13 +29,13 @@ The handbook follows patterns proven across widely used open-source agent runtim
 
 ## Handbook chapters
 
-1. **Desk map** — 对话, 关注, 约定, 收藏, 应用, 桌前小像面板 (足迹/请示/性格), 设置 six tabs, user-visible terminology.
-2. **Turn capabilities** — `present_media`, `present_question`, `manage_watch`, `manage_commitment`, `delegate_worker`, `steer_worker`, `inspect_worker`, `read_webpage`, `recall_messages`, `update_preference`, `update_companion_name`, `propose_personality_edit`, `tidy_memory`, `manage_collection_trash`.
+1. **Desk map** — 对话, 关注, 约定, 收藏, 应用, 桌前小像面板 (足迹/请示/性格), 设置 seven tabs (`外观`/`模型`/`分寸`/`权限与凭据`/`用量`/`插件`/`设备与备份`), user-visible terminology.
+2. **Turn capabilities** — `present_media`, `present_question`, `manage_watch`, `manage_commitment`, `manage_plugin`, `delegate_worker`, `steer_worker`, `inspect_worker`, `read_webpage`, `recall_messages`, `update_preference`, `update_companion_name`, `propose_personality_edit`, `tidy_memory`, `manage_collection_trash`. `manage_plugin` lists/inspects/requests installs (HTTPS URL + pinned sha256 or a minimal-scope conversation skill draft)/requests enable-disable and removal/requests or revokes component approvals/runs audit; every write only stages an out-of-band card, built-in plugins are read-only, and credentials never enter chat (ADR-0062).
 3. **Presentation contract** — one generic `present_media` tool with `blocks[]`, `library_item_ids[]`, `asset_ids[]`, `asset_paths[]`; seven avatar states + preset `working` enter/loop/exit clips; no fabricated URLs; no separate avatar-only tool.
 4. **Task handoff contract** — self-contained briefs, acceptance criteria as worker checks, no invented numeric length gates, steer instead of duplicate runs, structured verification brief fields (`artifact_kind`/`artifact_kinds`/`check_criteria`/`external_commitment`/`route_flags`), `delegate_worker.project_apps[]` 1:N fan-out for multi-app projects (one durable Task, workspace, verification and delivery card per app; partial failures reported honestly), honest start-vs-finished language. Worker contract summary: strict workspace confinement + explicit `read_library`, runtime-authorized `read_skill`/`save_skill`, unified `git`/approval-gated GitHub connector (`create_branch`/`create_pull_request`/`push_files`)/workspace snapshots, own-workspace reversible sandbox work (file edits, `shell`/jobs/package/test/build/acceptance checks inside `tasks/<run-id>/`) allowed by default with no approval card (HMAC-signed sandbox tokens still verified by `sandbox-broker`), managed-browser HTML verification (`BrowserSessionManager.verifyHtml`; static floor with `smokeTestedInBrowser: false` when the browser sidecar is unavailable, real browser errors still fail), child-task lifecycle tools and `finish.publish_boards[]`.
 5. **Memory, preferences & identity** — conversation-native rename and tidying; `propose_personality_edit` for identity docs; deletion ≠ memory loss.
 6. **Recovery & escalation matrix** — unknown asset/tool, approval pending, web fetch disabled, no model configured, sandbox/shell unavailable, stale read hash, acceptance failure, browser-verification unavailable (static floor) / real-error fail-closed, skill scope denied, partial multi-app delivery, failed/cancelled tasks, interrupted tasks after restart/legacy upgrade (`resume` preserving state/artifacts/handoffs vs `redo` fresh Task), browser takeover/429/payment, provider errors, duplicate-delivery prevention.
-7. **Conduct & maintenance** — no backend jargon, no timestamps in replies, untrusted external data, versioning/eval gates.
+7. **Conduct & maintenance** — no backend jargon, no timestamps in replies, untrusted external data, versioning/eval gates. MCP elicitation requests arrive as approval cards with a bounded form/url schema; only approved-and-retried read-only tools proceed, while non-idempotent tools fail closed (ADR-0063).
 
 ## Generated self-manifest
 
@@ -58,4 +58,5 @@ The static handbook is embedded in `<system_contract>` inside the immutable prom
 - `apps/server/src/__tests__/capabilities.test.ts` and `skills-runtime-auth.test.ts` cover the unified tool registry, approval-token discipline and runtime skill scope enforcement (ADR-0034).
 - `apps/server/src/__tests__/live-workflows.test.ts` exercises the generic `present_media` asset and library contracts.
 - `apps/server/src/__tests__/llm.test.ts` asserts the static handbook stays in the immutable prefix while generated `<self_manifest>` / active-run state remains in the dynamic suffix.
+- `apps/server/src/__tests__/plugins.test.ts` covers Agent Plugins lifecycle/digest approvals, `manage_plugin` cards, backup/reset and durable MCP elicitation; `apps/web/src/__tests__/web.test.tsx` covers the seventh Plugins page and elicitation forms.
 - `pnpm eval` offline runtime-contract gates cover truthful completion/presentation behavior.

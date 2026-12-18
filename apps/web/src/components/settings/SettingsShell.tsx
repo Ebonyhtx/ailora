@@ -6,6 +6,7 @@ import {
   Laptop,
   MagnifyingGlass,
   Palette,
+  Plug,
   ShieldCheck,
   Sparkle,
   X,
@@ -85,6 +86,12 @@ export function SettingsShell({
       label: isEn ? 'Usage' : '用量',
       caption: isEn ? 'Tokens & estimated cost' : '用量与花费',
       icon: ChartBar,
+    },
+    {
+      id: 'plugins',
+      label: isEn ? 'Plugins' : '插件',
+      caption: isEn ? 'Skills & external tools' : '技能与外部工具',
+      icon: Plug,
     },
     {
       id: 'devices',

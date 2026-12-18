@@ -1,6 +1,7 @@
 import type { LocaleCode } from '../../lib/types.js';
 
-export type SettingsTabId = 'appearance' | 'models' | 'memory' | 'security' | 'usage' | 'devices';
+export type SettingsTabId =
+  'appearance' | 'models' | 'memory' | 'security' | 'usage' | 'plugins' | 'devices';
 
 export interface SettingsSearchEntry {
   readonly tab: SettingsTabId;
@@ -161,6 +162,29 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     ],
   },
   {
+    tab: 'plugins',
+    labelZh: '插件、工作手则与外部工具：安装、审批、启用与检查',
+    labelEn: 'Plugins, skills & external tools: install, approve, enable & audit',
+    keywords: [
+      '插件',
+      '技能',
+      '工作手则',
+      '外部工具',
+      'mcp',
+      '安装',
+      '审批',
+      '授权',
+      '插件页',
+      'plugin',
+      'plugins',
+      'skill',
+      'skills',
+      'install',
+      'approval',
+      'audit',
+    ],
+  },
+  {
     tab: 'devices',
     labelZh: '已连接设备管理、配对链接与二维码、选择性备份恢复与归零重置',
     labelEn: 'Connected devices, pairing link & QR, selective backup & reset',
@@ -207,6 +231,7 @@ export function filterSettingsTabs(
         'memory',
         'security',
         'usage',
+        'plugins',
         'devices',
       ]),
       matchedEntries: [],

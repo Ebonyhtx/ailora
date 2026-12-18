@@ -194,7 +194,9 @@ export function getEntropyMetrics(db: DatabaseSync, dataDir: string): EntropyMet
     staleSkills = (
       db
         .prepare(
-          "SELECT COUNT(*) AS cnt FROM skill_registry WHERE status IN ('quarantined', 'deprecated')",
+          `SELECT COUNT(*) AS cnt FROM plugin_components
+           WHERE component_type = 'skill'
+             AND (status = 'quarantined' OR (status = 'disabled' AND error_json LIKE '%deprecated%'))`,
         )
         .get() as { cnt: number }
     ).cnt;

@@ -26,8 +26,8 @@ directly dispatched and tracked by `main` as one or more worker runs.
    - `delegate_worker.agent_role` accepts only `worker`; any legacy `coordinator` (or
      standalone `verifier`) call fails with `ERR_VALIDATION` instead of silently degrading.
 2. **Tool profiles**:
-   - Profiles are `main` (14 conversation tools), `worker` (30 workspace/sandbox/browser/MCP
-     tools), `verifier` (4 read-only tools).
+   - Profiles are `main` (15 conversation tools, including ADR-0062 `manage_plugin`), `worker`
+     (31 workspace/sandbox/browser/MCP tools), `verifier` (4 read-only tools).
    - Delete the coordinator profile and all six coordinator tools from
      `packages/protocol/src/tool-registry.ts` and `worker/builtin-tools.ts`; remove
      `finish.wait_for_children` and `finish.publish_board` (singular; `publish_boards[]` stays).

@@ -3,6 +3,40 @@ import { randomUUID } from 'node:crypto';
 import { AiloraError, type EventType } from '@ailora/protocol';
 
 const activeImmediateTx = new WeakSet<DatabaseSync>();
+interface TxHookSet {
+  readonly commit: Array<() => void>;
+  readonly rollback: Array<() => void>;
+}
+const activeTxHooks = new WeakMap<DatabaseSync, TxHookSet>();
+
+function runHooks(hooks: readonly (() => void)[]): void {
+  for (const hook of hooks) {
+    try {
+      hook();
+    } catch {
+      // Post-commit / rollback hooks are best-effort; transaction outcome remains primary.
+    }
+  }
+}
+
+/** Registers a best-effort filesystem/cleanup action to run after the enclosing tx commits. */
+export function onImmediateTxCommit(db: DatabaseSync, fn: () => void): void {
+  const hooks = activeTxHooks.get(db);
+  if (!hooks)
+    throw new AiloraError('ERR_TX_INVARIANT', 'onImmediateTxCommit requires an active transaction');
+  hooks.commit.push(fn);
+}
+
+/** Registers a best-effort compensating action to run if the enclosing tx rolls back. */
+export function onImmediateTxRollback(db: DatabaseSync, fn: () => void): void {
+  const hooks = activeTxHooks.get(db);
+  if (!hooks)
+    throw new AiloraError(
+      'ERR_TX_INVARIANT',
+      'onImmediateTxRollback requires an active transaction',
+    );
+  hooks.rollback.push(fn);
+}
 
 /**
  * Executes a synchronous SQLite mutation inside `BEGIN IMMEDIATE ... COMMIT` (`docs/10` Section 3).
@@ -18,9 +52,16 @@ export function withImmediateTx<T>(db: DatabaseSync, fn: () => T): T {
 
   db.exec('BEGIN IMMEDIATE');
   activeImmediateTx.add(db);
+  const hooks: TxHookSet = { commit: [], rollback: [] };
+  activeTxHooks.set(db, hooks);
+  let committed = false;
   try {
     const result = fn();
     db.exec('COMMIT');
+    committed = true;
+    activeImmediateTx.delete(db);
+    activeTxHooks.delete(db);
+    runHooks(hooks.commit);
     return result;
   } catch (error) {
     try {
@@ -28,9 +69,15 @@ export function withImmediateTx<T>(db: DatabaseSync, fn: () => T): T {
     } catch {
       // Original error preserves root cause if SQLite already auto-aborted the transaction.
     }
+    activeImmediateTx.delete(db);
+    activeTxHooks.delete(db);
+    runHooks(hooks.rollback);
     throw error;
   } finally {
-    activeImmediateTx.delete(db);
+    if (!committed) {
+      activeImmediateTx.delete(db);
+      activeTxHooks.delete(db);
+    }
   }
 }
 

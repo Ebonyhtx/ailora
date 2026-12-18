@@ -9,6 +9,7 @@ import {
   type RiskTier,
 } from '@ailora/protocol';
 import { z } from 'zod';
+import { projectMcpElicitation, type ElicitationProjection } from '../config/mcp-elicitation.js';
 import {
   fetchWithSsrfGuard,
   validateOutboundUrl,
@@ -143,10 +144,16 @@ export interface CreateMcpTransportOptions {
   readonly allowPrivateHosts?: readonly string[] | undefined;
   readonly dnsLookup?: DnsLookupFn | undefined;
   readonly transportFetch?: TransportFetchFn | undefined;
+  readonly extraHeaders?: Readonly<Record<string, string>> | undefined;
   readonly elicitationHandler?:
     | ((input: {
         readonly serverId: string;
         readonly message: string;
+        readonly mode: ElicitationProjection['mode'];
+        readonly url?: string | undefined;
+        readonly requestedSchema: ElicitationProjection['requestedSchema'];
+        readonly elicitationId?: string | undefined;
+        readonly projection: ElicitationProjection;
       }) => McpElicitationDecision | Promise<McpElicitationDecision>)
     | undefined;
 }
@@ -198,6 +205,9 @@ export async function createPinnedMcpHttpClient(
     }
 
     const headers = new Headers(init?.headers);
+    for (const [key, value] of Object.entries(options.extraHeaders ?? {})) {
+      headers.set(key, value);
+    }
     if (entry.auth_mode === 'surrogate_header' && entry.credential_handles?.[0]) {
       if (!options.vault) {
         throw new AiloraError(
@@ -237,12 +247,16 @@ export async function createPinnedMcpHttpClient(
   if (options.elicitationHandler) {
     const handler = options.elicitationHandler;
     client.setRequestHandler(ElicitRequestSchema, async (request) => {
-      const params = request.params as { message?: unknown };
-      const message =
-        typeof params.message === 'string' && params.message.trim()
-          ? params.message.slice(0, 2000)
-          : 'MCP server requested additional input';
-      const decision = await handler({ serverId: entry.id, message });
+      const projection = projectMcpElicitation(request.params);
+      const decision = await handler({
+        serverId: entry.id,
+        message: projection.message,
+        mode: projection.mode,
+        ...(projection.url ? { url: projection.url } : {}),
+        requestedSchema: projection.requestedSchema,
+        ...(projection.elicitation_id ? { elicitationId: projection.elicitation_id } : {}),
+        projection,
+      });
       if (decision.action === 'accept') {
         return { action: 'accept' as const, content: decision.content ?? {} };
       }

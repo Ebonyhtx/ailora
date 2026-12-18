@@ -6,14 +6,14 @@ import {
   randomUUID,
   scryptSync,
 } from 'node:crypto';
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { isThemeId } from '@ailora/design-tokens';
-import { AiloraError, safeJsonParse } from '@ailora/protocol';
+import { AiloraError, PluginNameSchema, safeJsonParse } from '@ailora/protocol';
 import { z } from 'zod';
-import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import { appendAuditLog, appendEventLog, PluginService, withImmediateTx } from '../db/index.js';
 import {
   CATALOG_META_KEY,
   MODEL_PROFILES_META_KEY,
@@ -34,6 +34,7 @@ export const BACKUP_SCOPES = [
   'library_files',
   'boards_apps',
   'routines',
+  'plugins',
 ] as const;
 
 export type BackupScope = (typeof BACKUP_SCOPES)[number];
@@ -114,6 +115,12 @@ export interface ScopedSnapshotPayload {
         readonly routines: Array<Record<string, unknown>>;
       }
     | undefined;
+  readonly plugins?:
+    | {
+        readonly plugins: Array<Record<string, unknown>>;
+        readonly components: Array<Record<string, unknown>>;
+      }
+    | undefined;
 }
 
 export function parseBackupScopeList(raw?: readonly string[] | string | null): BackupScope[] {
@@ -186,6 +193,28 @@ export function computeBackupPreview(db: DatabaseSync, dataDir: string): BackupP
   const routinesCnt = (db.prepare('SELECT COUNT(*) AS cnt FROM routines').get() as { cnt: number })
     .cnt;
 
+  let pluginCnt = 0;
+  let pluginBytes = 0;
+  try {
+    const agg = db
+      .prepare(
+        "SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(manifest_sha256)), 0) AS bytes FROM plugins WHERE source_type <> 'builtin'",
+      )
+      .get() as { cnt: number; bytes: number };
+    pluginCnt = agg.cnt;
+    const compCnt = (
+      db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM plugin_components c JOIN plugins p ON p.name = c.plugin_name WHERE p.source_type <> 'builtin'",
+        )
+        .get() as { cnt: number }
+    ).cnt;
+    pluginBytes = agg.bytes + compCnt * 1024 + pluginCnt * 2048;
+  } catch {
+    pluginCnt = 0;
+    pluginBytes = 0;
+  }
+
   const scopes: BackupScopeEstimate[] = [
     {
       scope: 'conversations',
@@ -218,6 +247,11 @@ export function computeBackupPreview(db: DatabaseSync, dataDir: string): BackupP
       count: routinesCnt,
       estimated_bytes: routinesCnt * 512,
     },
+    {
+      scope: 'plugins',
+      count: pluginCnt,
+      estimated_bytes: pluginBytes,
+    },
   ];
 
   const total_estimated_bytes = scopes.reduce((acc, s) => acc + s.estimated_bytes, 0);
@@ -240,6 +274,7 @@ export function buildScopedSnapshot(
     library_files?: ScopedSnapshotPayload['library_files'];
     boards_apps?: ScopedSnapshotPayload['boards_apps'];
     routines?: ScopedSnapshotPayload['routines'];
+    plugins?: ScopedSnapshotPayload['plugins'];
   } = {};
 
   if (scopeSet.has('conversations')) {
@@ -314,6 +349,26 @@ export function buildScopedSnapshot(
     };
   }
 
+  if (scopeSet.has('plugins')) {
+    let pluginRows: Array<Record<string, unknown>> = [];
+    let componentRows: Array<Record<string, unknown>> = [];
+    try {
+      pluginRows = db
+        .prepare("SELECT * FROM plugins WHERE source_type <> 'builtin' ORDER BY name ASC")
+        .all() as Array<Record<string, unknown>>;
+      componentRows = db
+        .prepare(
+          `SELECT c.* FROM plugin_components c JOIN plugins p ON p.name = c.plugin_name
+           WHERE p.source_type <> 'builtin' ORDER BY c.plugin_name ASC, c.component_type ASC, c.component_key ASC`,
+        )
+        .all() as Array<Record<string, unknown>>;
+    } catch {
+      pluginRows = [];
+      componentRows = [];
+    }
+    snapshot.plugins = { plugins: pluginRows, components: componentRows };
+  }
+
   return snapshot;
 }
 
@@ -354,6 +409,44 @@ export function exportBackupZip(
     }
   }
 
+  let packagedPluginFilesCount = 0;
+  if (scopeSet.has('plugins') && snapshot.plugins) {
+    const pluginsRoot = resolve(dataDir, 'workspace', 'plugins');
+    const MAX_PLUGIN_FILE = 10 * 1024 * 1024;
+    const MAX_PLUGIN_TOTAL = 100 * 1024 * 1024;
+    let totalPluginBytes = 0;
+    for (const pluginRow of snapshot.plugins.plugins) {
+      const parsedName = PluginNameSchema.safeParse(pluginRow['name']);
+      if (!parsedName.success) continue;
+      const pluginName = parsedName.data;
+      const root = resolve(pluginsRoot, pluginName);
+      if (!root.startsWith(pluginsRoot + sep) || !existsSync(root)) continue;
+      const walk = (dir: string, relDir: string): void => {
+        for (const ent of readdirSync(dir, { withFileTypes: true })) {
+          const abs = join(dir, ent.name);
+          const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+          const st = lstatSync(abs);
+          if (st.isSymbolicLink()) continue;
+          if (st.isDirectory()) {
+            walk(abs, rel);
+            continue;
+          }
+          if (!st.isFile() || st.size > MAX_PLUGIN_FILE) continue;
+          if (totalPluginBytes + st.size > MAX_PLUGIN_TOTAL) continue;
+          try {
+            const safeRel = normalizeZipPath(`plugins/${pluginName}/${rel}`);
+            entries.push({ path: safeRel, data: readFileSync(abs) });
+            totalPluginBytes += st.size;
+            packagedPluginFilesCount += 1;
+          } catch {
+            // Ignore unsafe names cleanly
+          }
+        }
+      };
+      walk(root, '');
+    }
+  }
+
   // Optional file-backed SQLite consistent snapshot when DB resides on disk
   const diskDbPath = join(dataDir, 'ailora.db');
   if (existsSync(diskDbPath)) {
@@ -391,6 +484,9 @@ export function exportBackupZip(
       library_binary_files: packagedFilesCount,
       boards: snapshot.boards_apps?.boards.length ?? 0,
       routines: snapshot.routines?.routines.length ?? 0,
+      plugins: snapshot.plugins?.plugins.length ?? 0,
+      plugin_components: snapshot.plugins?.components.length ?? 0,
+      plugin_files: packagedPluginFilesCount,
     },
     note: 'Vault encryption keys and raw API secrets reside solely in vault/vault.enc and are excluded cleanly.',
   };
@@ -512,6 +608,7 @@ interface ParsedRestoreBundle {
   readonly scopes: BackupScope[];
   readonly snapshot: ScopedSnapshotPayload;
   readonly binaryFiles: ReadonlyMap<string, Buffer>;
+  readonly pluginFiles: ReadonlyMap<string, ReadonlyMap<string, Buffer>>;
 }
 
 function parseZipRestoreInput(
@@ -548,9 +645,21 @@ function parseZipRestoreInput(
       : availableScopes;
 
   const binaryFiles = new Map<string, Buffer>();
+  const pluginFiles = new Map<string, Map<string, Buffer>>();
   for (const entry of zipEntries) {
     if (entry.path.startsWith('files/') && entry.path.length > 6) {
       binaryFiles.set(entry.path.slice('files/'.length), entry.data);
+    }
+    if (entry.path.startsWith('plugins/')) {
+      const rest = entry.path.slice('plugins/'.length);
+      const slash = rest.indexOf('/');
+      if (slash <= 0 || slash === rest.length - 1) continue;
+      const pluginName = rest.slice(0, slash);
+      const rel = rest.slice(slash + 1);
+      if (!/^[a-z0-9][a-z0-9.-]*[a-z0-9]$/.test(pluginName) || pluginName.length > 64) continue;
+      const map = pluginFiles.get(pluginName) ?? new Map<string, Buffer>();
+      map.set(rel, entry.data);
+      pluginFiles.set(pluginName, map);
     }
   }
 
@@ -558,6 +667,7 @@ function parseZipRestoreInput(
     scopes: activeScopes,
     snapshot: parsedSnap,
     binaryFiles,
+    pluginFiles,
   };
 }
 
@@ -614,7 +724,7 @@ function parseLegacyJsonRestoreInput(
   };
 
   const scopes = filterScopes && filterScopes.length > 0 ? [...filterScopes] : [...BACKUP_SCOPES];
-  return { scopes, snapshot, binaryFiles };
+  return { scopes, snapshot, binaryFiles, pluginFiles: new Map() };
 }
 
 export interface RestoreBackupOptions {
@@ -693,6 +803,10 @@ export async function planAndRestoreBackup(
     : [];
   const boards = scopeSet.has('boards_apps') ? (bundle.snapshot.boards_apps?.boards ?? []) : [];
   const routines = scopeSet.has('routines') ? (bundle.snapshot.routines?.routines ?? []) : [];
+  const backupPlugins = scopeSet.has('plugins') ? (bundle.snapshot.plugins?.plugins ?? []) : [];
+  const backupPluginComponents = scopeSet.has('plugins')
+    ? (bundle.snapshot.plugins?.components ?? [])
+    : [];
 
   const counts: Record<string, number> = {
     threads: threads.length,
@@ -706,6 +820,10 @@ export async function planAndRestoreBackup(
     library_binary_files: scopeSet.has('library_files') ? bundle.binaryFiles.size : 0,
     boards: boards.length,
     routines: routines.length,
+    plugins: backupPlugins.length,
+    plugin_files: scopeSet.has('plugins')
+      ? [...bundle.pluginFiles.values()].reduce((acc, map) => acc + map.size, 0)
+      : 0,
   };
 
   if (dryRun) {
@@ -1168,6 +1286,61 @@ export async function planAndRestoreBackup(
            VALUES (?, ?, ?, ?, 'user', 'backup_restore', ?)`,
         ).run(`cfg_${randomUUID()}`, PROVIDERS_V2_META_KEY, sha256, serialized, nowIso);
       }
+    }
+
+    if (scopeSet.has('plugins')) {
+      const pluginService = new PluginService(db, workspaceDataDir);
+      const allowedSources = new Set([
+        'url',
+        'upload',
+        'directory',
+        'conversation',
+        'legacy-mcp',
+        'legacy-skill',
+        'legacy',
+      ]);
+      for (const row of backupPlugins) {
+        const nameParsed = PluginNameSchema.safeParse(row['name']);
+        if (!nameParsed.success || nameParsed.data === 'ailora-builtin') continue;
+        const pluginName = nameParsed.data;
+        const files = bundle.pluginFiles.get(pluginName);
+        if (!files || files.size === 0) continue;
+        const sourceRaw = typeof row['source_type'] === 'string' ? row['source_type'] : 'legacy';
+        const sourceType = allowedSources.has(sourceRaw)
+          ? (sourceRaw as
+              | 'url'
+              | 'upload'
+              | 'directory'
+              | 'conversation'
+              | 'legacy-mcp'
+              | 'legacy-skill'
+              | 'legacy')
+          : 'legacy';
+        const sourceRef = typeof row['source_ref'] === 'string' ? row['source_ref'] : null;
+        // Never restore runtime approvals: remove any prior row for this plugin first so the
+        // package installs with MCP components pending approval and skills freshly re-vetted.
+        db.prepare('DELETE FROM approval_elicitation_context WHERE plugin_name = ?').run(
+          pluginName,
+        );
+        db.prepare("DELETE FROM plugins WHERE name = ? AND source_type <> 'builtin'").run(
+          pluginName,
+        );
+        try {
+          const restored = pluginService.installFiles(
+            files,
+            { sourceType, sourceRef },
+            'backup_restore',
+            nowIso,
+          );
+          pluginService.applyRestoredComponentState(restored.name, backupPluginComponents, nowIso);
+          if (Number(row['enabled']) !== 1) {
+            pluginService.setPluginEnabled(restored.name, false, 'backup_restore', nowIso);
+          }
+        } catch {
+          // Invalid/tampered restore packages are skipped fail-closed.
+        }
+      }
+      pluginService.ensureBuiltins(nowIso);
     }
 
     appendAuditLog(db, {

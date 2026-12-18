@@ -11,6 +11,7 @@ import { SteerBriefFieldsSchema } from './verification.js';
 import { AiloraError } from './errors.js';
 import { MAX_USER_REQUEST_CHARS } from './runs.js';
 import { ContentBlockSchema, InteractionQuestionSchema } from './content.js';
+import { ManagePluginInputSchema } from './plugins.js';
 
 /**
  * Unified tool registry (`docs/adr/0034-toolchain-hardening-unified-registry-and-long-horizon-runtime.md`
@@ -357,7 +358,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   manage_commitment: conversationTool({
     name: 'manage_commitment',
     description:
-      'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible under Footprints -> Commitments (约定). The runtime stores the user\'s verbatim original request as source_text automatically; put only concise supplemental instructions in reminder_text. Creating a `kind="agent"` task with `permission_mode="auto"` returns `pending_authorization: true` plus a confirmation slip for the user to choose automatic runs or ask-first; never claim it is scheduled or that its Watch goal exists until that slip is confirmed. `permission_mode="ask"` creates immediately as an ask-each-time task. Plain reminders and one-shot commitments never auto-create Watch (关注) goals; pass goal_id only to attach an existing goal. Recurring `kind="agent"` commitments do NOT auto-create a Watch goal unless the user explicitly asks to track/link one (`track_in_watch` defaults to false; pass true only when explicitly requested), with optional goal_title/goal_subtitle, reusing an existing same-title active goal instead of duplicating it. Pending slips must not create the routine or goal until out-of-band confirmation. NEVER create HTML files for reminders.',
+      'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible under Footprints -> Commitments (约定). The runtime stores the user\'s verbatim original request as source_text automatically; put only concise supplemental instructions in reminder_text. Creating a `kind="agent"` task with `permission_mode="auto"` returns `pending_authorization: true` plus a confirmation slip for the user to choose automatic runs or ask-first; never claim it is scheduled or that its Watch goal exists until that slip is confirmed. `permission_mode="ask"` creates immediately as an ask-each-time task. Plain reminders and one-shot commitments never auto-create Watch (关注) goals; pass goal_id only to attach an existing goal. Recurring `kind="agent"` commitments do NOT auto-create a Watch goal unless the user explicitly asks to track/link one (`track_in_watch` defaults to false; pass true only when explicitly requested), with optional goal_title/goal_subtitle. When a recurring task and a Watch goal are requested together, pass `track_in_watch: true` directly instead of calling `manage_watch` first so both wait for one confirmation; only pass goal_id for an existing same-title active goal. Pending slips must not create the routine or goal until out-of-band confirmation. NEVER create HTML files for reminders.',
     inputSchema: z.object({
       action: z.enum(['create_once', 'create_recurring', 'pause', 'resume']).default('create_once'),
       kind: z.enum(['reminder', 'agent']).default('reminder'),
@@ -373,6 +374,21 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
       goal_title: z.string().min(1).max(160).optional(),
       goal_subtitle: z.string().max(300).nullable().optional(),
     }),
+    execution: 'inline',
+    read_only: false,
+    mutating: true,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'memory',
+    max_output_bytes: 16_000,
+    idempotency: 'optional',
+  }),
+
+  manage_plugin: conversationTool({
+    name: 'manage_plugin',
+    description:
+      'Manage Agent Plugins 1.0.0 (skills and MCP servers) with one tool. Actions: `list`, `inspect`, `request_install`, `set_enabled`, `remove`, `request_component_approval`, `revoke_component_approval`, `audit`. `request_install` accepts either `{ kind: "url", url, sha256 }` (HTTPS URL with a pinned sha256 digest) or `{ kind: "conversation", draft: { slug, name, description, instructions_md, allowed_tools?, egress_domains? } }` for a skill draft (minimal read-only scopes by default; never `*`; never put secrets in chat). Every install, enable/disable, removal, or component approval/revocation only prepares an out-of-band confirmation/approval card and returns `status: "pending_confirmation"` or `"pending_approval"` with a `card_id`; it never commits by itself and the model cannot approve. Built-in system plugins cannot be disabled or removed. Inspect/list/audit are read-only. After a pending result, tell the user briefly what is waiting on the card and never claim the plugin is installed, enabled, removed, or approved until the user decides out of band.',
+    inputSchema: ManagePluginInputSchema,
     execution: 'inline',
     read_only: false,
     mutating: true,

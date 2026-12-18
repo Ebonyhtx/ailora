@@ -32,6 +32,7 @@ const TOOL_EFFECT_KINDS: Readonly<Record<string, ActionReceiptEffectKind>> = {
   manage_commitment: 'commitment_set',
   manage_watch: 'watch_updated',
   delegate_worker: 'task_delegated',
+  manage_plugin: 'other',
 };
 
 const OK_SAFE_KEYS: Readonly<Record<string, string>> = {
@@ -46,6 +47,7 @@ const OK_SAFE_KEYS: Readonly<Record<string, string>> = {
   present_question: 'question_asked',
   manage_collection_trash: 'collection_updated',
   steer_worker: 'task_updated',
+  manage_plugin: 'plugin_pending',
 };
 
 const AWAITING_SAFE_KEYS: Readonly<Record<string, string>> = {
@@ -67,7 +69,9 @@ function classifyToolResult(result: unknown, error: unknown): ActionReceiptStatu
     obj['pending_authorization'] === true ||
     obj['requires_confirmation'] === true ||
     obj['awaiting_approval'] === true ||
-    obj['requires_approval'] === true
+    obj['requires_approval'] === true ||
+    obj['status'] === 'pending_confirmation' ||
+    obj['status'] === 'pending_approval'
   ) {
     return 'awaiting_approval';
   }
@@ -112,6 +116,8 @@ function deriveTargetRef(
       return stringField('routine_id') ?? stringField('title') ?? stringField('goal_id');
     case 'manage_watch':
       return stringField('goal_id') ?? stringField('routine_id') ?? stringField('title');
+    case 'manage_plugin':
+      return stringField('plugin_name') ?? stringField('card_id');
     case 'delegate_worker':
       return deriveRunId(result);
     case 'steer_worker':
@@ -151,6 +157,11 @@ export function isNoEffectToolCall(toolName: string, input: unknown): boolean {
   }
   if (toolName === 'tidy_memory') {
     return obj?.['dry_run'] === true;
+  }
+  if (toolName === 'manage_plugin') {
+    return (
+      obj?.['action'] === 'list' || obj?.['action'] === 'inspect' || obj?.['action'] === 'audit'
+    );
   }
   return false;
 }

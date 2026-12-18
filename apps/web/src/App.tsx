@@ -35,7 +35,7 @@ import type {
   IdentityDocRecord,
   LibraryItemRecord,
   LocaleCode,
-  McpServerRecord,
+  PluginRecord,
   MessageAttachmentRef,
   MessageQuote,
   MessageRecord,
@@ -381,7 +381,7 @@ export function App() {
   const [boards, setBoards] = useState<BoardRecord[]>([]);
   const [libraryItems, setLibraryItems] = useState<LibraryItemRecord[]>([]);
   const [libraryTrash, setLibraryTrash] = useState<TrashListPayload | null>(null);
-  const [mcpServers, setMcpServers] = useState<McpServerRecord[]>([]);
+  const [plugins, setPlugins] = useState<PluginRecord[]>([]);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [latestInvite, setLatestInvite] = useState<PairingInvitePayload | null>(null);
   const [modelConfig, setModelConfig] = useState<ModelConfigState | null>(null);
@@ -626,9 +626,9 @@ export function App() {
       .then((pv) => setPersonalVault(pv))
       .catch(() => undefined);
     void ailoraApi
-      .listMcpServers()
-      .then((ms) => {
-        if (Array.isArray(ms?.items)) setMcpServers(ms.items);
+      .listPlugins()
+      .then((pl) => {
+        if (Array.isArray(pl?.items)) setPlugins(pl.items);
       })
       .catch(() => undefined);
     void ailoraApi
@@ -2043,6 +2043,7 @@ export function App() {
         readonly rememberForRoutine?: boolean | undefined;
         readonly rememberScope?: boolean | undefined;
         readonly rememberBrowserSession?: boolean | undefined;
+        readonly elicitationContent?: Readonly<Record<string, unknown>> | undefined;
       },
     ) => {
       try {
@@ -2052,6 +2053,9 @@ export function App() {
           ...(options?.rememberForRoutine ? { remember_for_routine: true } : {}),
           ...(options?.rememberScope ? { remember_scope: true } : {}),
           ...(options?.rememberBrowserSession ? { remember_browser_session: true } : {}),
+          ...(options?.elicitationContent
+            ? { elicitation_content: { ...options.elicitationContent } }
+            : {}),
         });
         const [reqRes, runRes, authRes] = await Promise.all([
           ailoraApi.listRequests(),
@@ -2067,6 +2071,22 @@ export function App() {
         await loadMessagesForThread(activeThreadIdRef.current).catch(() => undefined);
         throw err;
       }
+    },
+    [loadMessagesForThread],
+  );
+
+  const handleDecidePluginCard = useCallback(
+    async (_messageId: string, cardId: string, decision: 'confirm' | 'cancel') => {
+      await ailoraApi.decidePluginCard(cardId, decision);
+      const [pluginRes, reqRes, runRes] = await Promise.all([
+        ailoraApi.listPlugins().catch(() => null),
+        ailoraApi.listRequests().catch(() => null),
+        ailoraApi.listRuns().catch(() => null),
+      ]);
+      if (pluginRes) setPlugins(pluginRes.items);
+      if (reqRes) setRequests(reqRes.items);
+      if (runRes) setRuns(runRes.items);
+      await loadMessagesForThread(activeThreadIdRef.current).catch(() => undefined);
     },
     [loadMessagesForThread],
   );
@@ -2684,6 +2704,7 @@ export function App() {
                 onDismissApproval={(_messageId, approvalId) => handleDismissApproval(approvalId)}
                 onReissueApproval={(_messageId, approvalId) => handleReissueApproval(approvalId)}
                 onDecideRoutineSetup={handleDecideRoutineSetup}
+                onDecidePluginCard={handleDecidePluginCard}
                 onSelectThemeFromSlip={handleSelectThemeFromSlip}
                 onDecideProposalSlip={handleDecideProposalSlip}
                 onOpenAttachment={(libraryItemId) => {
@@ -3197,7 +3218,7 @@ export function App() {
             catalog={bundledCatalog}
             vaultCredentials={vaultCredentials}
             personalVault={personalVault}
-            mcpServers={mcpServers}
+            plugins={plugins}
             backupPreview={backupPreview}
             approvalPolicy={approvalPolicy}
             authorizations={authorizations}
@@ -3320,21 +3341,38 @@ export function App() {
               const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
               if (nextPv) setPersonalVault(nextPv);
             }}
-            onCreateMcpServer={async (input) => {
-              const created = await ailoraApi.createMcpServer(input);
-              const list = await ailoraApi.listMcpServers().catch(() => null);
-              if (list) setMcpServers(list.items);
-              return created;
+            onImportPlugin={async (input) => {
+              const preview = await ailoraApi.importPlugin(input);
+              return preview;
             }}
-            onToggleMcpServer={async (id, enabled) => {
-              const updated = await ailoraApi.patchMcpServer(id, { enabled });
-              setMcpServers((prev) => prev.map((s) => (s.id === id ? updated : s)));
+            onConfirmPluginImport={async (ticketId, decision) => {
+              const res = await ailoraApi.confirmPluginImport(ticketId, decision);
+              const list = await ailoraApi.listPlugins().catch(() => null);
+              if (list) setPlugins(list.items);
+              return res;
             }}
-            onDeleteMcpServer={async (id) => {
-              await ailoraApi.deleteMcpServer(id);
-              setMcpServers((prev) => prev.filter((s) => s.id !== id));
+            onTogglePlugin={async (name, enabled) => {
+              const res = await ailoraApi.setPluginEnabled(name, enabled);
+              const list = await ailoraApi.listPlugins().catch(() => null);
+              if (list) setPlugins(list.items);
+              else setPlugins((prev) => prev.map((p) => (p.name === name ? res.plugin : p)));
             }}
-            onInspectMcpServer={(id) => ailoraApi.inspectMcpServer(id)}
+            onDeletePlugin={async (name) => {
+              await ailoraApi.deletePlugin(name);
+              const list = await ailoraApi.listPlugins().catch(() => null);
+              if (list) setPlugins(list.items);
+            }}
+            onPluginComponentAction={async (name, type, key, action) => {
+              await ailoraApi.pluginComponentAction(name, type, key, action);
+              const list = await ailoraApi.listPlugins().catch(() => null);
+              if (list) setPlugins(list.items);
+            }}
+            onPatchPluginComponent={async (name, key, patch) => {
+              await ailoraApi.patchPluginComponent(name, key, patch);
+              const list = await ailoraApi.listPlugins().catch(() => null);
+              if (list) setPlugins(list.items);
+            }}
+            onAuditPlugins={() => ailoraApi.auditPlugins()}
             onPatchApprovalPolicy={async (patch) => {
               const next = await ailoraApi.patchApprovalPolicy(patch);
               setApprovalPolicy(next);
@@ -3531,6 +3569,31 @@ export function App() {
             }
             onReissueApproval={(approvalId) => handleReissueApproval(approvalId)}
             onDismissApproval={(approvalId) => handleDismissApproval(approvalId)}
+            onDecidePluginCard={async (messageId, cardId, decision) => {
+              await handleDecidePluginCard(messageId, cardId, decision);
+              const detailRes = await ailoraApi.getRequestDetail(messageId).catch(() => null);
+              if (detailRes) setInspectRequestDetail(detailRes);
+            }}
+            onDecideApproval={async (approvalId, decision, options) => {
+              await ailoraApi.decideApproval(approvalId, {
+                decision,
+                scope: 'once',
+                ...(options?.elicitationContent
+                  ? { elicitation_content: { ...options.elicitationContent } }
+                  : {}),
+              });
+              const [detailRes, reqRes, runRes] = await Promise.all([
+                ailoraApi.getRequestDetail(approvalId).catch(() => null),
+                ailoraApi.listRequests().catch(() => null),
+                ailoraApi.listRuns().catch(() => null),
+              ]);
+              if (detailRes) setInspectRequestDetail(detailRes);
+              if (reqRes) setRequests(reqRes.items);
+              if (runRes) setRuns(runRes.items);
+              await loadMessagesForThread(activeThreadIdRef.current, {
+                clearStreamOnSettled: true,
+              }).catch(() => undefined);
+            }}
             onOpenAttachment={(libraryItemId) => {
               setInspectRequestDetail(null);
               setActiveBoardId(null);

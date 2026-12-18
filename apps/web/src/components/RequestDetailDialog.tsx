@@ -17,6 +17,13 @@ import type { LocaleCode, RequestDetailPayload, RequestEntry } from '../lib/type
 import { SoftScrollArea } from './SoftScroll.js';
 import { CheckpointDetailSection, type CheckpointDecision } from './CheckpointCard.js';
 import { formatLongPendingHint } from '../lib/request-queue.js';
+import {
+  ElicitationFields,
+  cleanElicitationValues,
+  initialElicitationValues,
+  validateElicitationValues,
+  type ElicitationValues,
+} from './ElicitationFields.js';
 
 export interface RequestDetailDialogProps {
   readonly open: boolean;
@@ -35,6 +42,18 @@ export interface RequestDetailDialogProps {
     | undefined;
   readonly onReissueApproval?: ((approvalId: string) => Promise<void>) | undefined;
   readonly onDismissApproval?: ((approvalId: string) => Promise<void>) | undefined;
+  readonly onDecideApproval?:
+    | ((
+        approvalId: string,
+        decision: 'approved' | 'denied',
+        options?: {
+          readonly elicitationContent?: Readonly<Record<string, unknown>> | undefined;
+        },
+      ) => Promise<void>)
+    | undefined;
+  readonly onDecidePluginCard?:
+    | ((messageId: string, cardId: string, decision: 'confirm' | 'cancel') => Promise<void>)
+    | undefined;
   readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
   readonly nowMs?: number | undefined;
 }
@@ -345,6 +364,8 @@ export function RequestDetailDialog({
   onDecideCheckpoint,
   onReissueApproval,
   onDismissApproval,
+  onDecideApproval,
+  onDecidePluginCard,
   onOpenAttachment,
   nowMs,
 }: RequestDetailDialogProps) {
@@ -357,6 +378,7 @@ export function RequestDetailDialog({
   const isEn = locale === 'en-US';
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [elicitationDrafts, setElicitationDrafts] = useState<Record<string, ElicitationValues>>({});
   const effectiveNowMs = nowMs ?? Date.now();
   const runCheckpointDecision = async (
     checkpointId: string,
@@ -531,6 +553,253 @@ export function RequestDetailDialog({
                       locale,
                     );
                     return waitHint ? <div className="cp-wait-hint">{waitHint}</div> : null;
+                  })()
+                : null}
+
+              {detail.plugin_card
+                ? (() => {
+                    const pc = detail.plugin_card;
+                    const isComponent = pc.card_kind === 'plugin_component_approval';
+                    const confirmLabel = isComponent
+                      ? pc.approval_action === 'approve'
+                        ? isEn
+                          ? 'Approve component'
+                          : '批准授权'
+                        : isEn
+                          ? 'Revoke approval'
+                          : '撤销授权'
+                      : pc.operation === 'install'
+                        ? isEn
+                          ? 'Install'
+                          : '确认安装'
+                        : pc.operation === 'remove'
+                          ? isEn
+                            ? 'Remove'
+                            : '确认移除'
+                          : pc.operation === 'set_enabled' ||
+                              pc.operation === 'component_set_enabled'
+                            ? pc.enabled
+                              ? isEn
+                                ? 'Enable'
+                                : '确认启用'
+                              : isEn
+                                ? 'Disable'
+                                : '确认禁用'
+                            : isEn
+                              ? 'Confirm'
+                              : '确认';
+                    const pending = detail.status === 'pending';
+                    const componentTypeText = (type: string): string => {
+                      if (type === 'skill') return isEn ? 'Skill' : '技能';
+                      if (type === 'mcp') return isEn ? 'External tool' : '外部工具';
+                      if (type === 'unsupported') return isEn ? 'Unsupported' : '不支持的内容';
+                      return type;
+                    };
+                    const componentStatusText = (status: string): string => {
+                      const zh: Record<string, string> = {
+                        ready: '可用',
+                        needs_approval: '待审批',
+                        disabled: '已禁用',
+                        invalid: '无效',
+                        unsupported: '不支持',
+                        quarantined: '已隔离',
+                        unavailable: '暂不可用',
+                        error: '出错',
+                        pending: '待审批',
+                        approved: '已批准',
+                        revoked: '已撤销',
+                        not_required: '无需审批',
+                      };
+                      const en: Record<string, string> = {
+                        ready: 'Ready',
+                        needs_approval: 'Needs approval',
+                        disabled: 'Disabled',
+                        invalid: 'Invalid',
+                        unsupported: 'Unsupported',
+                        quarantined: 'Quarantined',
+                        unavailable: 'Unavailable',
+                        error: 'Error',
+                        pending: 'Pending',
+                        approved: 'Approved',
+                        revoked: 'Revoked',
+                        not_required: 'No approval needed',
+                      };
+                      return (isEn ? en[status] : zh[status]) ?? status;
+                    };
+                    const decide = (decision: 'confirm' | 'cancel') => {
+                      if (!onDecidePluginCard || actionBusy) return;
+                      const cardId = detail.card_id ?? detail.id;
+                      setActionBusy(true);
+                      setActionError(null);
+                      void onDecidePluginCard(detail.message_id, cardId, decision)
+                        .catch((err) =>
+                          setActionError(
+                            err instanceof Error && err.message
+                              ? err.message
+                              : '操作没有完成，请稍后再试。',
+                          ),
+                        )
+                        .finally(() => setActionBusy(false));
+                    };
+                    return (
+                      <section
+                        className="request-sheet space-y-3"
+                        data-testid="plugin-card-detail-section"
+                      >
+                        <div className="request-section-label">
+                          {isEn ? 'Plugin request' : '插件确认'}
+                        </div>
+                        {detail.subtitle ? (
+                          <p className="request-body-text">{detail.subtitle}</p>
+                        ) : null}
+                        <div className="request-route">
+                          <span className="request-chip">
+                            {isComponent ? (isEn ? 'Component' : '组件') : isEn ? 'Plugin' : '插件'}
+                          </span>
+                          <span className="request-route-text">
+                            {pc.display_name || pc.plugin_name || '—'}
+                            {pc.source_type
+                              ? ` · ${pc.source_type}${pc.source_ref ? ` · ${pc.source_ref}` : ''}`
+                              : ''}
+                          </span>
+                        </div>
+                        {isComponent ? (
+                          <div className="slip-detail-list">
+                            <div className="slip-detail-row">
+                              <span className="slip-detail-label">
+                                {isEn ? 'Component' : '组件'}
+                              </span>
+                              <span className="slip-detail-value">
+                                {pc.component_display_name || pc.component_key} ·{' '}
+                                {pc.component_type}/{pc.component_key}
+                              </span>
+                            </div>
+                            {pc.scopes ? (
+                              <div className="slip-detail-row">
+                                <span className="slip-detail-label">{isEn ? 'Scope' : '范围'}</span>
+                                <span className="slip-detail-value">
+                                  {isEn ? 'Tools' : '工具'}：
+                                  {pc.scopes.allowed_tools.join(', ') || '—'}
+                                  {pc.scopes.egress_domains.length > 0
+                                    ? ` · ${isEn ? 'Sites' : '站点'}：${pc.scopes.egress_domains.join(', ')}`
+                                    : ''}
+                                </span>
+                              </div>
+                            ) : null}
+                            {pc.digest ? (
+                              <div className="slip-detail-row">
+                                <span className="slip-detail-label">sha256</span>
+                                <span
+                                  className="slip-detail-value settings-row-desc-mono"
+                                  title={pc.digest}
+                                >
+                                  {pc.digest.slice(0, 16)}…
+                                </span>
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
+                        {pc.component ? (
+                          <div className="settings-list-row">
+                            <span className="settings-list-label">
+                              <span>
+                                {String(
+                                  pc.component['display_name'] ??
+                                    pc.component['component_key'] ??
+                                    '',
+                                )}
+                              </span>
+                              <span className="settings-row-desc" style={{ display: 'block' }}>
+                                {[
+                                  componentTypeText(String(pc.component['component_type'] ?? '')),
+                                  componentStatusText(String(pc.component['status'] ?? '')),
+                                  pc.component['mcp'] &&
+                                  typeof pc.component['mcp'] === 'object' &&
+                                  typeof (pc.component['mcp'] as Record<string, unknown>)[
+                                    'default_risk_tier'
+                                  ] === 'string'
+                                    ? isEn
+                                      ? `risk: ${String((pc.component['mcp'] as Record<string, unknown>)['default_risk_tier'])}`
+                                      : `风险：${
+                                          (pc.component['mcp'] as Record<string, unknown>)[
+                                            'default_risk_tier'
+                                          ] === 'high'
+                                            ? '高'
+                                            : (pc.component['mcp'] as Record<string, unknown>)[
+                                                  'default_risk_tier'
+                                                ] === 'low'
+                                              ? '轻'
+                                              : '适中'
+                                        }`
+                                    : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </span>
+                            </span>
+                          </div>
+                        ) : null}
+                        {!isComponent && (pc.components?.length ?? 0) > 0 ? (
+                          <ul className="settings-list">
+                            {(pc.components ?? []).map((comp, index) => (
+                              <li
+                                key={`${String(comp['component_key'] ?? '')}:${index}`}
+                                className="settings-list-row"
+                              >
+                                <span className="settings-list-label">
+                                  <span>
+                                    {String(comp['display_name'] ?? comp['component_key'] ?? '')}
+                                  </span>
+                                  <span className="settings-row-desc" style={{ display: 'block' }}>
+                                    {[
+                                      componentTypeText(String(comp['component_type'] ?? '')),
+                                      componentStatusText(String(comp['status'] ?? '')),
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </span>
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+                        {(pc.warnings?.length ?? 0) > 0 ? (
+                          <p className="settings-row-desc">
+                            {isEn ? 'Warnings: ' : '提示：'}
+                            {(pc.warnings ?? []).join(' · ')}
+                          </p>
+                        ) : null}
+                        {actionError ? (
+                          <div className="cp-decision-error" role="alert">
+                            {actionError}
+                          </div>
+                        ) : null}
+                        {pending && onDecidePluginCard ? (
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              className="slip-btn slip-btn-primary"
+                              disabled={actionBusy}
+                              onClick={() => decide('confirm')}
+                            >
+                              {confirmLabel}
+                            </button>
+                            <button
+                              type="button"
+                              className="slip-btn slip-btn-quiet"
+                              disabled={actionBusy}
+                              onClick={() => decide('cancel')}
+                            >
+                              {isEn ? 'Cancel' : '取消'}
+                            </button>
+                          </div>
+                        ) : pending ? (
+                          <div className="request-empty-answer">
+                            {isEn ? 'Respond in the dialogue.' : '请回到对话里回应。'}
+                          </div>
+                        ) : null}
+                      </section>
+                    );
                   })()
                 : null}
 
@@ -793,6 +1062,152 @@ export function RequestDetailDialog({
                       </div>
                     </div>
                   ) : null}
+                </section>
+              ) : null}
+
+              {detail.elicitation ? (
+                <section
+                  className="request-sheet space-y-3"
+                  data-testid="elicitation-detail-section"
+                >
+                  <div className="request-section-label">
+                    {isEn ? 'External tool request' : '外部工具请求补充信息'}
+                  </div>
+                  <p className="request-body-text">{detail.elicitation.message}</p>
+                  <div className="request-route">
+                    <span className="request-chip">{detail.elicitation.mode}</span>
+                    <span className="request-route-text">
+                      {[
+                        detail.elicitation.server_name || detail.elicitation.server_id,
+                        detail.elicitation.tool_name,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  </div>
+                  {detail.elicitation.mode === 'url' && detail.elicitation.url ? (
+                    <p className="request-body-text">
+                      <span className="settings-row-desc-mono">{detail.elicitation.url}</span>
+                    </p>
+                  ) : null}
+                  {detail.status === 'pending' &&
+                  detail.approval?.status === 'pending' &&
+                  !detail.elicitation.consumed ? (
+                    (() => {
+                      const schema = detail.elicitation.requested_schema;
+                      const draft =
+                        elicitationDrafts[detail.id] ?? initialElicitationValues(schema);
+                      const errors = validateElicitationValues(schema, draft, locale);
+                      const cleanContent = cleanElicitationValues(schema, draft);
+                      const hasFields = Object.keys(schema.properties ?? {}).length > 0;
+                      const approvalId = detail.approval?.id;
+                      return (
+                        <>
+                          {hasFields ? (
+                            <ElicitationFields
+                              schema={schema}
+                              values={draft}
+                              onChange={(next) =>
+                                setElicitationDrafts((prev) => ({
+                                  ...prev,
+                                  [detail.id]: next,
+                                }))
+                              }
+                              disabled={actionBusy}
+                              locale={locale}
+                            />
+                          ) : null}
+                          {errors.length > 0 ? (
+                            <div className="cp-decision-error" role="status">
+                              {errors.join(isEn ? '; ' : '；')}
+                            </div>
+                          ) : null}
+                          {actionError ? (
+                            <div className="cp-decision-error" role="alert">
+                              {actionError}
+                            </div>
+                          ) : null}
+                          {onDecideApproval ? (
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <button
+                                type="button"
+                                className="slip-btn slip-btn-primary"
+                                disabled={actionBusy || errors.length > 0}
+                                onClick={() => {
+                                  if (!onDecideApproval || actionBusy || !approvalId) return;
+                                  const decider = onDecideApproval;
+                                  const targetId = approvalId;
+                                  setActionBusy(true);
+                                  setActionError(null);
+                                  void decider(targetId, 'approved', {
+                                    elicitationContent: cleanContent,
+                                  })
+                                    .catch((err) =>
+                                      setActionError(
+                                        err instanceof Error && err.message
+                                          ? err.message
+                                          : '操作没有完成，请稍后再试。',
+                                      ),
+                                    )
+                                    .finally(() => setActionBusy(false));
+                                }}
+                              >
+                                {actionBusy
+                                  ? isEn
+                                    ? 'Sending…'
+                                    : '正在回应…'
+                                  : isEn
+                                    ? 'Approve and continue'
+                                    : '批准并继续'}
+                              </button>
+                              <button
+                                type="button"
+                                className="slip-btn slip-btn-secondary"
+                                disabled={actionBusy}
+                                onClick={() => {
+                                  if (!onDecideApproval || actionBusy || !approvalId) return;
+                                  const decider = onDecideApproval;
+                                  const targetId = approvalId;
+                                  setActionBusy(true);
+                                  setActionError(null);
+                                  void decider(targetId, 'denied')
+                                    .catch((err) =>
+                                      setActionError(
+                                        err instanceof Error && err.message
+                                          ? err.message
+                                          : '操作没有完成，请稍后再试。',
+                                      ),
+                                    )
+                                    .finally(() => setActionBusy(false));
+                                }}
+                              >
+                                {isEn ? 'Decline' : '拒绝'}
+                              </button>
+                              {onDismissApproval ? (
+                                <button
+                                  type="button"
+                                  className="slip-btn slip-btn-quiet"
+                                  disabled={actionBusy}
+                                  onClick={() =>
+                                    void runApprovalLifecycle(() => {
+                                      if (approvalId) return onDismissApproval(approvalId);
+                                      return Promise.resolve();
+                                    })
+                                  }
+                                >
+                                  {isEn ? 'Cancel' : '取消'}
+                                </button>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </>
+                      );
+                    })()
+                  ) : (
+                    <div className="request-empty-answer">
+                      {isEn ? 'This request has been settled.' : '这条补充信息请求已有结果。'}
+                    </div>
+                  )}
                 </section>
               ) : null}
 

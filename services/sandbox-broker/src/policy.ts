@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { posix } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { join, posix, sep } from 'node:path';
 import {
   AiloraError,
   BrokerExecRequestSchema,
@@ -104,6 +105,35 @@ export function verifyApprovalEnvelope(
   }
 }
 
+export function directoryBytes(dir: string): number {
+  let total = 0;
+  const walk = (current: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const abs = join(current, entry.name);
+      let st;
+      try {
+        st = lstatSync(abs);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        walk(abs);
+      } else if (st.isFile()) {
+        total += st.size;
+      }
+    }
+  };
+  walk(dir);
+  return total;
+}
+
 /**
  * Validates and builds immutable, privilege-dropped Docker CLI flags for untrusted execution.
  */
@@ -120,6 +150,7 @@ export function buildHardenedDockerArgs(
   readonly request: BrokerExecRequest;
   readonly containerName: string;
   readonly dockerArgs: readonly string[];
+  readonly pluginDataGuard?: { readonly hostDir: string; readonly quotaBytes: number } | undefined;
 } {
   const parsed = BrokerExecRequestSchema.safeParse(rawRequest);
   if (!parsed.success) {
@@ -190,6 +221,70 @@ export function buildHardenedDockerArgs(
     }
   }
   const volumeFlags: string[] = ['-v', hostWorkspaceBind];
+  let containerWorkdir = '/workspace';
+  let pluginDataGuard: { readonly hostDir: string; readonly quotaBytes: number } | undefined;
+  if (req.plugin_mount) {
+    if (req.network_profile === 'package') {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        'Plugin stdio execution cannot use the package network profile',
+      );
+    }
+    const pluginName = req.plugin_mount.name;
+    const hostPluginsRoot = join(options.dataHostDir, 'workspace', 'plugins');
+    const hostPluginRoot = join(hostPluginsRoot, pluginName);
+    if (!existsSync(hostPluginRoot) || !statSync(hostPluginRoot).isDirectory()) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        `Plugin snapshot "${pluginName}" is not mounted on the broker host`,
+      );
+    }
+    const realPluginsRoot = realpathSync(hostPluginsRoot);
+    const realPluginRoot = realpathSync(hostPluginRoot);
+    if (!realPluginRoot.startsWith(realPluginsRoot + sep)) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        `Plugin snapshot "${pluginName}" escapes the plugin root`,
+      );
+    }
+    const hostPluginData = join(options.dataHostDir, 'workspace', 'plugin-data', pluginName);
+    mkdirSync(hostPluginData, { recursive: true });
+    const realDataRoot = realpathSync(hostPluginData);
+    const hostPluginDataBase = join(options.dataHostDir, 'workspace', 'plugin-data');
+    const realDataBase = existsSync(hostPluginDataBase)
+      ? realpathSync(hostPluginDataBase)
+      : realDataRoot;
+    if (realDataRoot !== realDataBase && !realDataRoot.startsWith(realDataBase + sep)) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        `Plugin data directory "${pluginName}" escapes the plugin-data root`,
+      );
+    }
+    const quotaMb = Math.min(512, Math.max(1, Math.trunc(req.plugin_mount.data_quota_mb ?? 64)));
+    const quotaBytes = quotaMb * 1024 * 1024;
+    if (directoryBytes(realDataRoot) > quotaBytes) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        `Plugin data directory "${pluginName}" already exceeds its ${quotaMb} MB quota`,
+      );
+    }
+    pluginDataGuard = { hostDir: realDataRoot, quotaBytes };
+    volumeFlags.push(
+      '-v',
+      `${realPluginRoot}:/plugin-root:ro`,
+      '-v',
+      `${realDataRoot}:/plugin-data:rw`,
+    );
+    envFlags.push(
+      '-e',
+      'AILORA_PLUGIN_ROOT=/plugin-root',
+      '-e',
+      'AILORA_PLUGIN_DATA=/plugin-data',
+      '-e',
+      `AILORA_PLUGIN_DATA_QUOTA_MB=${quotaMb}`,
+    );
+    containerWorkdir = `/plugin-root${req.plugin_mount.cwd ? `/${req.plugin_mount.cwd.replace(/\\/g, '/')}` : ''}`;
+  }
   if (req.package_cache === true && options.packageCacheHostDir) {
     volumeFlags.push('-v', `${options.packageCacheHostDir}:/cache:rw`);
     envFlags.push('-e', 'AILORA_PACKAGE_CACHE=/cache');
@@ -221,7 +316,7 @@ export function buildHardenedDockerArgs(
     String(req.pids_limit),
     ...volumeFlags,
     '-w',
-    '/workspace',
+    containerWorkdir,
     '--name',
     containerName,
     ...envFlags,
@@ -233,6 +328,7 @@ export function buildHardenedDockerArgs(
     request: req,
     containerName,
     dockerArgs,
+    ...(pluginDataGuard ? { pluginDataGuard } : {}),
   };
 }
 

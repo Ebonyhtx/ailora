@@ -23,9 +23,15 @@ import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { FootprintDetailDialog } from '../components/FootprintDetailDialog.js';
 import { OnboardingHero } from '../components/OnboardingHero.js';
 import { SecuritySection } from '../components/settings/SecuritySection.js';
+import { PluginsSection } from '../components/settings/PluginsSection.js';
 import { RequestDetailDialog } from '../components/RequestDetailDialog.js';
 import { ailoraApi } from '../lib/api.js';
-import type { ComposerContextRef, RunDetailPayload } from '../lib/types.js';
+import type {
+  ComposerContextRef,
+  PluginComponentRecord,
+  PluginRecord,
+  RunDetailPayload,
+} from '../lib/types.js';
 import { AiloraWsMultiplexer } from '../lib/ws-multiplexer.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -930,6 +936,8 @@ describe('Ailora v9.0 Web App', () => {
     expect(filterSettingsTabs('能力', 'zh-CN').matchedTabs.has('security')).toBe(true);
     expect(filterSettingsTabs('保留模型', 'zh-CN').matchedTabs.has('devices')).toBe(true);
     expect(filterSettingsTabs('capability', 'en-US').matchedTabs.has('security')).toBe(true);
+    expect(filterSettingsTabs('插件', 'zh-CN').matchedTabs.has('plugins')).toBe(true);
+    expect(filterSettingsTabs('mcp', 'en-US').matchedTabs.has('plugins')).toBe(true);
   });
 
   it('guides Day-0 unpaired visitors through companion naming into quick model setup', async () => {
@@ -1239,7 +1247,7 @@ describe('Ailora v9.0 Web App', () => {
     expect(reopenedIframe.getAttribute('srcdoc')).toContain('daily_check');
   });
 
-  it('renders 6-tab SettingsDialog without Timezone UI and shows Security, Usage, and Reset flows', async () => {
+  it('renders 7-tab SettingsDialog without Timezone UI and shows Security, Usage, Plugins, and Reset flows', async () => {
     const fixtures = makeDefaultApiFixtures();
     fixtures.messagesByThread.thread_main?.push({
       id: 'msg_routine_setup',
@@ -1629,6 +1637,16 @@ describe('Ailora v9.0 Web App', () => {
         'select,input[type="checkbox"]:not([aria-hidden="true"]),input[type="number"],input[type="time"]',
       ),
     ).toHaveLength(0);
+
+    // Plugins page (seventh page): empty state and add entry, with no legacy MCP form left behind.
+    fireEvent.click(within(dlg).getByRole('tab', { name: '插件' }));
+    await waitFor(() => {
+      expect(
+        within(dlg).getByText('还没有额外插件。可以通过网址、压缩包或本地目录添加。'),
+      ).toBeTruthy();
+      expect(within(dlg).getByRole('button', { name: '添加插件' })).toBeTruthy();
+    });
+    expect(within(dlg).queryByText('外部工具 MCP')).toBeNull();
 
     // Devices, selective .zip scopes & Day-0 reset
     fireEvent.click(within(dlg).getByRole('tab', { name: '设备与备份' }));
@@ -5107,5 +5125,557 @@ describe('ADR-0037 UI guardrails — scope-grant slip, watch acceptance label, a
     const pkgDialog = pkgRender.container.querySelector('dialog') as HTMLDialogElement;
     expect(within(pkgDialog).getByText(/left-pad · pnpm（依赖集 01234567）/)).toBeTruthy();
     expect(within(pkgDialog).queryByText(/package:pnpm/)).toBeNull();
+  });
+});
+
+describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitation forms', () => {
+  const nowIso = '2026-12-18T08:00:00.000Z';
+  const mcpComponent: PluginComponentRecord = {
+    plugin_name: 'demo-plugin',
+    component_type: 'mcp',
+    component_key: 'demo',
+    source_path: 'mcp.json#mcpServers.demo',
+    display_name: 'demo',
+    digest: 'b'.repeat(64),
+    enabled: true,
+    status: 'needs_approval',
+    config: {
+      transport: 'streamable_http',
+      command_or_url: 'https://mcp.example.com/mcp',
+      elicitation_policy: 'approval_gated',
+      default_risk_tier: 'medium',
+    },
+    allowed_tools: [],
+    egress_domains: ['mcp.example.com'],
+    vetting_status: null,
+    quarantine_reason: null,
+    approval_state: 'pending',
+    approved_digest: null,
+    usage_count: 0,
+    success_count: 0,
+    failure_count: 0,
+    score: 0,
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+  const demoPlugin: PluginRecord = {
+    name: 'demo-plugin',
+    display_name: 'Demo 插件',
+    description: '示范插件',
+    version: '1.0.0',
+    source_type: 'url',
+    source_ref: 'https://example.com/demo.zip',
+    archive_sha256: 'c'.repeat(64),
+    manifest_sha256: 'd'.repeat(64),
+    enabled: true,
+    status: 'needs_approval',
+    installed_at: nowIso,
+    updated_at: nowIso,
+    built_in: false,
+    components: [mcpComponent],
+  };
+  const builtinPlugin: PluginRecord = {
+    name: 'ailora-builtin',
+    display_name: 'Ailora 内置',
+    description: '内置工作手则',
+    version: '1.0.0',
+    source_type: 'builtin',
+    manifest_sha256: 'e'.repeat(64),
+    enabled: true,
+    status: 'ready',
+    installed_at: nowIso,
+    updated_at: nowIso,
+    built_in: true,
+    components: [],
+  };
+
+  it('renders the Plugins settings page with preview/install, audit, component approval and confirmed toggles', async () => {
+    const onNotify = vi.fn();
+    const onImportPlugin = vi.fn(async () => ({
+      ticket_id: 'ticket_1',
+      plugin_name: 'demo-plugin',
+      display_name: 'Demo 插件',
+      version: '1.0.0',
+      description: '示范插件',
+      source_type: 'url' as const,
+      source_ref: 'https://example.com/demo.zip',
+      archive_sha256: 'c'.repeat(64),
+      manifest_sha256: 'd'.repeat(64),
+      warnings: [],
+      components: [
+        {
+          component_type: 'mcp',
+          component_key: 'demo',
+          display_name: 'demo',
+          status: 'needs_approval',
+          egress_domains: ['mcp.example.com'],
+        },
+      ],
+      requires_confirmation: true as const,
+    }));
+    const onConfirmPluginImport = vi.fn(async () => ({
+      ok: true,
+      cancelled: false,
+      plugin: demoPlugin,
+    }));
+    const onTogglePlugin = vi.fn(async () => undefined);
+    const onDeletePlugin = vi.fn(async () => undefined);
+    const onPluginComponentAction = vi.fn(async () => undefined);
+    const onPatchPluginComponent = vi.fn(async () => undefined);
+    const onAuditPlugins = vi.fn(async () => ({
+      ok: true,
+      plugins: 2,
+      components: 3,
+      quarantined: [],
+      invalid: [],
+      unavailable: [],
+    }));
+
+    render(
+      <PluginsSection
+        locale="zh-CN"
+        plugins={[demoPlugin, builtinPlugin]}
+        onImportPlugin={onImportPlugin}
+        onConfirmPluginImport={onConfirmPluginImport}
+        onTogglePlugin={onTogglePlugin}
+        onDeletePlugin={onDeletePlugin}
+        onPluginComponentAction={onPluginComponentAction}
+        onPatchPluginComponent={onPatchPluginComponent}
+        onAuditPlugins={onAuditPlugins}
+        onNotify={onNotify}
+      />,
+    );
+
+    expect(screen.getByText('系统内置')).toBeTruthy();
+    expect(screen.getAllByText('Ailora 内置').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Demo 插件')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '检查' }));
+    await waitFor(() => {
+      expect(screen.getByRole('status').textContent).toContain('2 个插件、3 个组件');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '添加插件' }));
+    fireEvent.change(screen.getByLabelText('插件 sha256'), { target: { value: 'a'.repeat(64) } });
+    fireEvent.change(screen.getByLabelText('插件压缩包地址'), {
+      target: { value: 'https://example.com/demo.zip' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '校验并预览' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('plugin-import-preview')).toBeTruthy();
+    });
+    expect(onImportPlugin).toHaveBeenCalledWith({
+      source: 'url',
+      url: 'https://example.com/demo.zip',
+      sha256: 'a'.repeat(64),
+    });
+    fireEvent.click(screen.getByRole('button', { name: '确认安装' }));
+    await waitFor(() => {
+      expect(onConfirmPluginImport).toHaveBeenCalledWith('ticket_1', 'confirm');
+      expect(screen.getByText('插件详情')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '批准' }));
+    await waitFor(() => {
+      expect(screen.getByText('批准组件「demo」？')).toBeTruthy();
+    });
+    expect(onPluginComponentAction).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '确认批准' }));
+    await waitFor(() => {
+      expect(onPluginComponentAction).toHaveBeenCalledWith('demo-plugin', 'mcp', 'demo', 'approve');
+    });
+
+    // Plugin-level behavior change is a switch behind a second confirmation.
+    fireEvent.click(screen.getByRole('switch', { name: 'Demo 插件' }));
+    await waitFor(() => {
+      expect(screen.getByText('禁用「Demo 插件」？')).toBeTruthy();
+    });
+    expect(onTogglePlugin).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '确认禁用' }));
+    await waitFor(() => {
+      expect(onTogglePlugin).toHaveBeenCalledWith('demo-plugin', false);
+    });
+  });
+
+  it('asks for confirmation before submitting an elicitation answer in slips and request detail', async () => {
+    const copy = getCopy('zh-CN');
+    const onApproveSlip = vi.fn();
+    const message = {
+      id: 'msg_elic',
+      thread_id: 'thread_main',
+      role: 'card' as const,
+      content_json: JSON.stringify({
+        id: 'msg_elic',
+        card_id: 'crd_elic',
+        kind: 'approval',
+        card_kind: 'approval',
+        approval_id: 'apr_elic',
+        title: '外部工具请求补充信息',
+        prompt: 'Please provide your email',
+        connector: 'mcp:demo',
+        destination: 'mcp.example.com',
+        use_case: 'mcp_elicitation',
+        status: 'pending',
+        elicitation: {
+          server_id: 'demo',
+          server_name: 'Demo HTTP',
+          tool_name: 'read_doc',
+          mode: 'form',
+          message: 'Please provide your email',
+          requested_schema: {
+            type: 'object',
+            properties: { email: { type: 'string', title: 'Email', format: 'email' } },
+            required: ['email'],
+          },
+          approval_id: 'apr_elic',
+          consumed: false,
+        },
+      }),
+      client_mutation_id: null,
+      run_id: 'run_elic',
+      unread: 0,
+      created_at: nowIso,
+    };
+    const slipRender = render(
+      <ChatStream
+        threadId="thread_main"
+        messages={[message]}
+        streamingText={null}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        chapterDate="十二月十八日"
+        onResolveChoice={() => undefined}
+        onApproveSlip={onApproveSlip}
+        onSelectThemeFromSlip={() => undefined}
+        onReplyToMessage={() => undefined}
+      />,
+    );
+    const approveButton = screen.getByRole('button', { name: '批准并继续' }) as HTMLButtonElement;
+    expect(approveButton.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'cake@example.com' } });
+    await waitFor(() => {
+      expect(
+        (screen.getByRole('button', { name: '批准并继续' }) as HTMLButtonElement).disabled,
+      ).toBe(false);
+    });
+    fireEvent.click(screen.getByRole('button', { name: '批准并继续' }));
+    await waitFor(() => {
+      expect(onApproveSlip).toHaveBeenCalledWith('msg_elic', 'apr_elic', 'approved', 'once', {
+        elicitationContent: { email: 'cake@example.com' },
+      });
+    });
+    slipRender.unmount();
+
+    const onDecideApproval = vi.fn(async () => undefined);
+    const detailRender = render(
+      <RequestDetailDialog
+        open
+        detail={{
+          id: 'msg_elic',
+          source_kind: 'approval',
+          title: '外部工具请求补充信息',
+          subtitle: '审批',
+          status: 'pending',
+          thread_id: 'thread_main',
+          message_id: 'msg_elic',
+          expires_at: null,
+          created_at: nowIso,
+          decided_at: null,
+          questions: [],
+          answers: null,
+          approval: {
+            id: 'apr_elic',
+            connector: 'mcp:demo',
+            destination: 'mcp.example.com',
+            use_case: 'mcp_elicitation',
+            impact_summary: 'Please provide your email',
+            script_preview: null,
+            scope: 'once',
+            risk_tier: 'high',
+            status: 'pending',
+            expires_at: null,
+            decided_at: null,
+            consumed_at: null,
+            granted_by_device_id: null,
+          },
+          proposal: null,
+          elicitation: {
+            server_id: 'demo',
+            server_name: 'Demo HTTP',
+            tool_name: 'read_doc',
+            mode: 'form',
+            message: 'Please provide your email',
+            requested_schema: {
+              type: 'object',
+              properties: { email: { type: 'string', title: 'Email', format: 'email' } },
+              required: ['email'],
+            },
+            approval_id: 'apr_elic',
+            consumed: false,
+          },
+          run: null,
+          thread: { id: 'thread_main', title: 'Ailora', kind: 'main' },
+        }}
+        loading={false}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        copy={copy}
+        onClose={() => undefined}
+        onDecideApproval={onDecideApproval}
+      />,
+    );
+    const detailDialog = detailRender.container.querySelector('dialog') as HTMLDialogElement;
+    expect(within(detailDialog).getByTestId('elicitation-detail-section')).toBeTruthy();
+    const detailApprove = within(detailDialog).getByRole('button', {
+      name: '批准并继续',
+    }) as HTMLButtonElement;
+    expect(detailApprove.disabled).toBe(true);
+    fireEvent.change(within(detailDialog).getByLabelText('Email'), {
+      target: { value: 'cake@example.com' },
+    });
+    await waitFor(() => {
+      expect(
+        (within(detailDialog).getByRole('button', { name: '批准并继续' }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false);
+    });
+    fireEvent.click(within(detailDialog).getByRole('button', { name: '批准并继续' }));
+    await waitFor(() => {
+      expect(onDecideApproval).toHaveBeenCalledWith('apr_elic', 'approved', {
+        elicitationContent: { email: 'cake@example.com' },
+      });
+    });
+  });
+
+  it('confirms a plugin card from chat through the out-of-band decide callback', () => {
+    const copy = getCopy('zh-CN');
+    const onDecidePluginCard = vi.fn(async () => undefined);
+    const message = {
+      id: 'msg_plugin_card',
+      thread_id: 'thread_main',
+      role: 'card' as const,
+      content_json: JSON.stringify({
+        id: 'msg_plugin_card',
+        card_id: 'crd_plugin',
+        kind: 'plugin_setup',
+        card_kind: 'plugin_setup',
+        title: '安装插件 Demo 插件',
+        prompt: '确认安装这个插件吗？',
+        status: 'pending',
+        operation: 'install',
+        plugin_name: 'demo-plugin',
+        display_name: 'Demo 插件',
+        source_type: 'url',
+        source_ref: 'https://example.com/demo.zip',
+        archive_sha256: 'c'.repeat(64),
+        components: [
+          {
+            component_type: 'mcp',
+            component_key: 'demo',
+            display_name: 'demo',
+            status: 'needs_approval',
+            approval_state: 'pending',
+          },
+        ],
+      }),
+      client_mutation_id: null,
+      run_id: null,
+      unread: 0,
+      created_at: nowIso,
+    };
+    render(
+      <ChatStream
+        threadId="thread_main"
+        messages={[message]}
+        streamingText={null}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        chapterDate="十二月十八日"
+        onResolveChoice={() => undefined}
+        onApproveSlip={() => undefined}
+        onDecidePluginCard={onDecidePluginCard}
+        onSelectThemeFromSlip={() => undefined}
+        onReplyToMessage={() => undefined}
+      />,
+    );
+    expect(screen.getAllByText('Demo 插件').length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(screen.getByRole('button', { name: '确认安装' }));
+    expect(onDecidePluginCard).toHaveBeenCalledWith('msg_plugin_card', 'crd_plugin', 'confirm');
+  });
+
+  it('shows component summary, risk and digest on component approval cards and hides approval for ready minimal skills', async () => {
+    const copy = getCopy('zh-CN');
+    const onDecidePluginCard = vi.fn(async () => undefined);
+    const digest = 'b'.repeat(64);
+    const message = {
+      id: 'msg_component_card',
+      thread_id: 'thread_main',
+      role: 'card' as const,
+      content_json: JSON.stringify({
+        id: 'msg_component_card',
+        card_id: 'crd_component',
+        kind: 'plugin_component_approval',
+        card_kind: 'plugin_component_approval',
+        title: '确认授权组件「Demo 工具」',
+        prompt: '允许插件「Demo 插件」的组件「Demo 工具」按所列范围运行吗？',
+        status: 'pending',
+        operation: 'component_approval',
+        approval_action: 'approve',
+        plugin_name: 'demo-plugin',
+        plugin_display_name: 'Demo 插件',
+        component_type: 'mcp',
+        component_key: 'demo',
+        component_display_name: 'Demo 工具',
+        digest,
+        component: {
+          component_type: 'mcp',
+          component_key: 'demo',
+          display_name: 'Demo 工具',
+          status: 'needs_approval',
+          approval_state: 'pending',
+          digest,
+          mcp: {
+            transport: 'streamable_http',
+            url: 'https://mcp.example.com/mcp',
+            elicitation_policy: 'approval_gated',
+            default_risk_tier: 'high',
+          },
+        },
+        scopes: { allowed_tools: ['read'], egress_domains: ['mcp.example.com'] },
+      }),
+      client_mutation_id: null,
+      run_id: null,
+      unread: 0,
+      created_at: nowIso,
+    };
+    render(
+      <ChatStream
+        threadId="thread_main"
+        messages={[message]}
+        streamingText={null}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        chapterDate="十二月十八日"
+        onResolveChoice={() => undefined}
+        onApproveSlip={() => undefined}
+        onDecidePluginCard={onDecidePluginCard}
+        onSelectThemeFromSlip={() => undefined}
+        onReplyToMessage={() => undefined}
+      />,
+    );
+    expect(screen.getAllByText(/Demo 工具/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/https:\/\/mcp\.example\.com\/mcp/).length).toBeGreaterThanOrEqual(
+      1,
+    );
+    expect(screen.getAllByText(/风险：高/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/工具：read/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(`${digest.slice(0, 16)}…`).length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(screen.getByRole('button', { name: '批准授权' }));
+    await waitFor(() => {
+      expect(onDecidePluginCard).toHaveBeenCalledWith(
+        'msg_component_card',
+        'crd_component',
+        'confirm',
+      );
+    });
+    cleanup();
+
+    const readySkill = {
+      ...mcpComponent,
+      component_type: 'skill' as const,
+      component_key: 'minimal',
+      source_path: 'skills/minimal/SKILL.md',
+      display_name: 'Minimal',
+      status: 'ready' as const,
+      approval_state: 'not_required' as const,
+      config: { broader_scope: false },
+      egress_domains: [],
+    };
+    render(
+      <PluginsSection
+        locale="zh-CN"
+        plugins={[{ ...demoPlugin, status: 'ready', components: [readySkill] }]}
+        onPluginComponentAction={vi.fn(async () => undefined)}
+        onNotify={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Demo 插件/ }));
+    await waitFor(() => {
+      expect(screen.getByText('插件详情')).toBeTruthy();
+    });
+    expect(screen.queryByRole('button', { name: '批准' })).toBeNull();
+  });
+
+  it('renders plugin card details and decisions inside RequestDetailDialog', async () => {
+    const copy = getCopy('zh-CN');
+    const onDecidePluginCard = vi.fn(async () => undefined);
+    const detail = {
+      id: 'msg_plugin_detail',
+      card_id: 'crd_plugin_detail',
+      source_kind: 'card' as const,
+      card_kind: 'plugin_component_approval',
+      title: '确认授权组件「Demo 工具」',
+      subtitle: '允许插件「Demo 插件」的组件「Demo 工具」按所列范围运行吗？',
+      status: 'pending' as const,
+      thread_id: 'thread_main',
+      message_id: 'msg_plugin_detail',
+      expires_at: null,
+      created_at: nowIso,
+      decided_at: null,
+      questions: [],
+      answers: null,
+      approval: null,
+      proposal: null,
+      plugin_card: {
+        card_kind: 'plugin_component_approval',
+        operation: 'component_approval',
+        approval_action: 'approve',
+        plugin_name: 'demo-plugin',
+        display_name: 'Demo 插件',
+        component_type: 'mcp',
+        component_key: 'demo',
+        component_display_name: 'Demo 工具',
+        digest: 'b'.repeat(64),
+        scopes: { allowed_tools: ['read'], egress_domains: ['mcp.example.com'] },
+        component: {
+          component_type: 'mcp',
+          component_key: 'demo',
+          display_name: 'Demo 工具',
+          status: 'needs_approval',
+        },
+        components: [],
+        warnings: [],
+      },
+      run: null,
+      thread: null,
+    };
+    const rendered = render(
+      <RequestDetailDialog
+        open
+        detail={detail}
+        loading={false}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        copy={copy}
+        onClose={() => undefined}
+        onDecidePluginCard={onDecidePluginCard}
+      />,
+    );
+    const dialog = rendered.container.querySelector('dialog') as HTMLDialogElement;
+    expect(within(dialog).getByTestId('plugin-card-detail-section')).toBeTruthy();
+    expect(within(dialog).getAllByText(/Demo 工具/).length).toBeGreaterThanOrEqual(1);
+    expect(within(dialog).getByText(/工具：read/)).toBeTruthy();
+    expect(within(dialog).getByText(`${'b'.repeat(16)}…`)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: '批准授权' }));
+    await waitFor(() => {
+      expect(onDecidePluginCard).toHaveBeenCalledWith(
+        'msg_plugin_detail',
+        'crd_plugin_detail',
+        'confirm',
+      );
+    });
   });
 });

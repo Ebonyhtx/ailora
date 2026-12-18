@@ -381,6 +381,8 @@ export class MainTurnRouter {
   private runtimeDataDir: string;
   private runtimeProjector?: IdentityAndMarkdownProjector | undefined;
   private capabilityBridge?: CapabilityBridge | undefined;
+  private readonly pluginFetchArchive?:
+    ((input: { readonly url: string; readonly sha256: string }) => Promise<Buffer>) | undefined;
   private readonly runControl?: RunControlFn | undefined;
   private readonly progress?: ThreadProgressCoordinator | undefined;
   private readonly compactor: ThreadCompactor;
@@ -400,6 +402,8 @@ export class MainTurnRouter {
       readonly compactor?: ThreadCompactor | undefined;
       readonly runControl?: RunControlFn | undefined;
       readonly progress?: ThreadProgressCoordinator | undefined;
+      readonly pluginFetchArchive?:
+        ((input: { readonly url: string; readonly sha256: string }) => Promise<Buffer>) | undefined;
     },
   ) {
     this.runtimeDataDir = options?.dataDir ?? mkdtempSync(join(tmpdir(), 'ailora-router-data-'));
@@ -407,6 +411,7 @@ export class MainTurnRouter {
     this.capabilityBridge = options?.capabilityBridge;
     this.runControl = options?.runControl;
     this.progress = options?.progress;
+    this.pluginFetchArchive = options?.pluginFetchArchive;
     this.compactor = options?.compactor ?? new ThreadCompactor(db, gateway);
   }
 
@@ -937,6 +942,7 @@ export class MainTurnRouter {
         dataDir: this.runtimeDataDir,
         flushEvents: () => this.wsHub?.flushPendingEvents(),
         capabilityBridge: this.capabilityBridge,
+        pluginFetchArchive: this.pluginFetchArchive,
         projector: this.runtimeProjector,
         onRunSpawned: this.onRunSpawned,
         runControl: this.runControl,
@@ -1146,6 +1152,9 @@ export class MainTurnRouter {
               messages: correctionMessages,
               outputSchema: MainTurnResponseSchema,
               maxSteps: 1,
+              // The correction retry only fixes a strict JSON envelope; disabling reasoning
+              // avoids providers that emit blank content after reasoning in JSON mode.
+              disableReasoning: true,
               abortSignal: abortController.signal,
             });
             let retryRawText = '';

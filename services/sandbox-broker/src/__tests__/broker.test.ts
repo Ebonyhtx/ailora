@@ -1,4 +1,7 @@
 import { createHmac } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AiloraError,
@@ -225,6 +228,80 @@ class FakePersistentRunner implements PersistentSandboxProcessRunner {
 describe('@ailora/sandbox-broker policy & runtime', () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('enforces plugin data quota at precheck and aborts jobs that exceed it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-broker-plugin-'));
+    try {
+      mkdirSync(join(dir, 'workspace', 'plugins', 'demo'), { recursive: true });
+      writeFileSync(join(dir, 'workspace', 'plugins', 'demo', 'plugin.json'), '{}');
+      const dataDir = join(dir, 'workspace', 'plugin-data', 'demo');
+      mkdirSync(dataDir, { recursive: true });
+
+      const req = makeExecRequest({
+        overrides: {
+          plugin_mount: { name: 'demo', data_quota_mb: 1 },
+        },
+      });
+
+      const built = buildHardenedDockerArgs(req, {
+        dataHostDir: dir,
+        allowedImages: [DEFAULT_SANDBOX_IMAGE],
+      });
+      expect(built.dockerArgs.join(' ')).toContain('/plugin-root:ro');
+      expect(built.dockerArgs.join(' ')).toContain('/plugin-data:rw');
+      expect(built.dockerArgs.join(' ')).toContain('AILORA_PLUGIN_DATA_QUOTA_MB=1');
+      expect(built.pluginDataGuard?.quotaBytes).toBe(1024 * 1024);
+
+      // Already-oversized plugin data fails before any container starts.
+      writeFileSync(join(dataDir, 'huge.bin'), Buffer.alloc(1024 * 1024 + 16));
+      expect(() =>
+        buildHardenedDockerArgs(req, {
+          dataHostDir: dir,
+          allowedImages: [DEFAULT_SANDBOX_IMAGE],
+        }),
+      ).toThrowError(/quota/i);
+      rmSync(join(dataDir, 'huge.bin'));
+
+      // A job that grows plugin data past the quota is aborted mid-execution.
+      let aborted = false;
+      const runtime = new SandboxBrokerRuntime({
+        dataHostDir: dir,
+        runner: {
+          async runContainer(input) {
+            writeFileSync(join(dataDir, 'grow.bin'), Buffer.alloc(1024 * 1024 + 32));
+            await new Promise<void>((resolve) => {
+              if (input.signal.aborted) {
+                aborted = true;
+                resolve();
+                return;
+              }
+              input.signal.addEventListener(
+                'abort',
+                () => {
+                  aborted = true;
+                  resolve();
+                },
+                { once: true },
+              );
+            });
+            return {
+              exitCode: 0,
+              timedOut: false,
+              oomKilled: false,
+              stdout: '',
+              stderr: '',
+              truncated: false,
+            };
+          },
+          async killContainer() {},
+        },
+      });
+      await captureRejection(runtime.execJob(req), 'ERR_SANDBOX_PATH_VIOLATION');
+      expect(aborted).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('enforces immutable Docker security flags and rejects path traversal or secret env injection', () => {

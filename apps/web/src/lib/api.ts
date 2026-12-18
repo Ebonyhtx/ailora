@@ -399,6 +399,7 @@ export const ailoraApi = {
       remember_for_routine?: boolean;
       remember_scope?: boolean;
       remember_browser_session?: boolean;
+      elicitation_content?: Record<string, unknown>;
     },
   ): Promise<ApprovalItem> {
     return requestJson(`/api/approvals/${encodeURIComponent(id)}/decide`, {
@@ -940,6 +941,112 @@ export const ailoraApi = {
   deletePersonalVaultItem(id: string): Promise<{ ok: boolean; id: string }> {
     return requestJson(`/api/personal-vault/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    });
+  },
+
+  listPlugins(): Promise<{ items: import('./types.js').PluginRecord[] }> {
+    return requestJson('/api/plugins');
+  },
+
+  getPlugin(name: string): Promise<import('./types.js').PluginRecord> {
+    return requestJson(`/api/plugins/${encodeURIComponent(name)}`);
+  },
+
+  importPlugin(input: {
+    readonly source: 'url' | 'upload' | 'directory';
+    readonly url?: string | undefined;
+    readonly sha256?: string | undefined;
+    readonly filename?: string | undefined;
+    readonly archive_base64?: string | undefined;
+    readonly directory_path?: string | undefined;
+  }): Promise<import('./types.js').PluginStagePreview> {
+    return requestJson('/api/plugins/import', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  confirmPluginImport(
+    ticketId: string,
+    decision: 'confirm' | 'cancel',
+  ): Promise<{
+    readonly ok: boolean;
+    readonly cancelled: boolean;
+    readonly plugin?: import('./types.js').PluginRecord;
+    readonly ticket_id?: string;
+  }> {
+    return requestJson('/api/plugins/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ ticket_id: ticketId, decision }),
+    });
+  },
+
+  setPluginEnabled(
+    name: string,
+    enabled: boolean,
+  ): Promise<{ readonly ok: boolean; readonly plugin: import('./types.js').PluginRecord }> {
+    return requestJson(
+      `/api/plugins/${encodeURIComponent(name)}/${enabled ? 'enable' : 'disable'}`,
+      {
+        method: 'POST',
+        body: '{}',
+      },
+    );
+  },
+
+  deletePlugin(name: string): Promise<{ readonly ok: boolean; readonly name: string }> {
+    return requestJson(`/api/plugins/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  pluginComponentAction(
+    name: string,
+    type: import('./types.js').PluginComponentType,
+    key: string,
+    action: 'approve' | 'revoke' | 'enable' | 'disable',
+  ): Promise<{ readonly ok: boolean; readonly plugin: import('./types.js').PluginRecord }> {
+    return requestJson(
+      `/api/plugins/${encodeURIComponent(name)}/components/${encodeURIComponent(type)}/${encodeURIComponent(key)}/${action}`,
+      { method: 'POST', body: '{}' },
+    );
+  },
+
+  patchPluginComponent(
+    name: string,
+    key: string,
+    patch: {
+      readonly elicitation_policy?: 'deny' | 'approval_gated' | undefined;
+      readonly default_risk_tier?: 'low' | 'medium' | 'high' | undefined;
+    },
+  ): Promise<{ readonly ok: boolean; readonly plugin: import('./types.js').PluginRecord }> {
+    return requestJson(
+      `/api/plugins/${encodeURIComponent(name)}/components/${encodeURIComponent(key)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+  },
+
+  auditPlugins(): Promise<import('./types.js').PluginAuditResult> {
+    return requestJson('/api/plugins/audit', { method: 'POST', body: '{}' });
+  },
+
+  decidePluginCard(
+    cardId: string,
+    decision: 'confirm' | 'cancel',
+  ): Promise<{
+    readonly ok: boolean;
+    readonly decision: string;
+    readonly card_id: string;
+    readonly plugin_name?: string | null;
+    readonly applied?: boolean;
+    readonly cancelled?: boolean;
+  }> {
+    return requestJson(`/api/plugins/setup/${encodeURIComponent(cardId)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
     });
   },
 

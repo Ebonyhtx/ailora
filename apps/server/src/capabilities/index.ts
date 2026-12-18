@@ -6,3 +6,5 @@ export * from './skills.js';
 export * from './quarantine.js';
 export * from './browser-engine.js';
 export * from './github-connector.js';
+export * from './mcp-elicitation.js';
+export * from './plugin-fetch.js';

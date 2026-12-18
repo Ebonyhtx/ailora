@@ -1845,3 +1845,118 @@
     }
   }
 }
+
+/* ADR-0062 settings Plugins page */
+.settings-plugin-item,
+.settings-plugin-component {
+  padding: 4px 0;
+}
+.settings-plugin-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--ailora-text-xs, 11px);
+  font-weight: 500;
+  background: var(--ailora-surface-subtle);
+  color: var(--ailora-text-secondary);
+  vertical-align: middle;
+}
+.settings-plugin-status {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--ailora-text-xs, 11px);
+  font-weight: 600;
+  background: var(--ailora-surface-subtle);
+  color: var(--ailora-text-secondary);
+  vertical-align: middle;
+}
+.settings-plugin-status.is-ready,
+.settings-plugin-status.is-approved {
+  background: rgba(61, 116, 87, 0.14);
+  color: var(--ailora-accent-sage);
+}
+.settings-plugin-status.is-needs_approval,
+.settings-plugin-status.is-pending {
+  background: rgba(176, 116, 40, 0.15);
+  color: var(--ailora-accent-amber);
+}
+.settings-plugin-status.is-quarantined,
+.settings-plugin-status.is-invalid,
+.settings-plugin-status.is-error,
+.settings-plugin-status.is-revoked,
+.settings-plugin-status.is-unavailable {
+  background: rgba(179, 69, 59, 0.14);
+  color: var(--ailora-accent-danger);
+}
+.settings-plugin-policy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: var(--ailora-text-xs, 12px);
+  color: var(--ailora-text-secondary);
+}
+.settings-plugin-preview,
+.settings-plugin-audit {
+  margin: 12px 0;
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--ailora-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.settings-plugin-audit {
+  margin: 0 0 12px;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  font-size: var(--ailora-text-sm, 13px);
+}
+.settings-plugin-error {
+  color: var(--ailora-accent-danger);
+}
+.settings-plugin-components {
+  margin-top: 8px;
+}
+.settings-plugin-component {
+  padding: 10px 0;
+  border-top: 1px solid var(--ailora-border-subtle);
+}
+.settings-plugin-component:first-child {
+  border-top: 0;
+}
+.settings-plugin-component .settings-row {
+  align-items: flex-start;
+}
+
+@media (max-width: 760px) {
+  .settings-plugin-component .settings-list-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .settings-plugin-component .settings-row-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    width: 100%;
+  }
+  .settings-plugin-component .settings-row-title {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .settings-plugin-tag,
+  .settings-plugin-status {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .settings-plugin-policy .ailora-select-trigger {
+    flex: 1 1 180px;
+    min-width: 0;
+  }
+}

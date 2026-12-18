@@ -15,7 +15,7 @@ import {
 import { ApprovalGate, PreapprovalStore } from '../approval/index.js';
 import { SandboxBrokerClient } from '../capabilities/index.js';
 import { formatApprovalCardDestination } from '../orchestrator/run-worker.js';
-import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
+import { openAiloraDatabase, PluginService, runMigrations, withImmediateTx } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunStore, createSqliteFallbackDeskBridge } from '../orchestrator/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
@@ -830,7 +830,17 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
         egress_domains: ['api.example.com'],
       });
       expect(saved['ok']).toBe(true);
-      expect(existsSync(join(h.dir, 'workspace/custom-skills/safe-reader/SKILL.md'))).toBe(true);
+      expect(saved['pending_approval']).toBe(true);
+      expect(existsSync(join(h.dir, String(saved['path'])))).toBe(true);
+      const svc = new PluginService(h.db, h.dir);
+      const savedPlugin = svc
+        .listPlugins()
+        .find((plugin) =>
+          plugin.components.some(
+            (comp) => comp.component_type === 'skill' && comp.component_key === 'safe-reader',
+          ),
+        )!;
+      svc.approveComponent(savedPlugin.name, 'skill', 'safe-reader', 'dev_test');
 
       const session = makeWorkerTools(h, runId);
       const loaded = await exec(session.tools.read_skill!, { slug: 'safe-reader' });

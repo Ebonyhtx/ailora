@@ -4,7 +4,7 @@
  * Automated UI audit for Ailora's paper-and-ink web client.
  *
  * Starts an isolated server against the built web app, drives the real UI at
- * desktop/tablet/mobile widths across the four themes and six Settings tabs,
+ * desktop/tablet/mobile widths across the four themes and seven Settings tabs,
  * and writes a JSON + Markdown report with screenshots.
  *
  * Usage:
@@ -51,7 +51,7 @@ const RETIRED_LABELS = [
   '身份',
   '画板',
 ];
-const SETTINGS_TABS = ['外观', '模型', '分寸', '权限与凭据', '用量', '设备与备份'];
+const SETTINGS_TABS = ['外观', '模型', '分寸', '权限与凭据', '用量', '插件', '设备与备份'];
 const THEME_CARDS = [
   { id: 'cotton-paper', label: '棉纸 · 暖灯' },
   { id: 'celadon-mist', label: '青瓷 · 晴昼' },
@@ -996,7 +996,7 @@ async function main() {
     md.push(`- Generated: ${report.generatedAt}`);
     md.push(`- Scenarios audited: ${report.scenarios.length}`);
     md.push(
-      '- Coverage: desk (4 themes desktop/mobile), Settings six tabs (cotton-paper + midnight-study desktop/mobile), model edit modal and provider picker modal; transient slips, composer tokens and goal detail dialogs are outside this automated pass.',
+      '- Coverage: desk (4 themes desktop/mobile), Settings seven tabs (cotton-paper + midnight-study desktop/mobile), model edit modal and provider picker modal; transient slips, composer tokens and goal detail dialogs are outside this automated pass.',
     );
     md.push(`- Failed checks: ${failedChecks.length ? failedChecks.join(', ') : 'none'}`);
     md.push(`- Screenshots: ${report.screenshots.length} in \`screenshots/\``);

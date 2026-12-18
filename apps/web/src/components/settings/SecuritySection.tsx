@@ -5,11 +5,9 @@ import {
   Eye,
   EyeSlash as EyeOff,
   Globe,
-  Plug,
   Plus,
   Trash as Trash2,
 } from '@phosphor-icons/react';
-import { Select } from '../ui/Select.js';
 import { Switch } from '../ui/Switch.js';
 import { ConfirmDialog } from '../ui/ConfirmDialog.js';
 import { formatLocalizedError } from '../../lib/errors.js';
@@ -19,8 +17,6 @@ import type {
   ApprovalPolicyState,
   AuthorizationEntry,
   LocaleCode,
-  McpInspectPayload,
-  McpServerRecord,
   PersonalVaultItem,
   PersonalVaultPayload,
 } from '../../lib/types.js';
@@ -31,7 +27,6 @@ export interface SecuritySectionProps {
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
   readonly authorizations?: readonly AuthorizationEntry[] | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
-  readonly mcpServers?: readonly McpServerRecord[] | undefined;
   readonly onPatchApprovalPolicy?:
     ((patch: { web_fetch?: 'auto' | 'ask' | undefined }) => Promise<void>) | undefined;
   readonly onRevokeAuthorization?: ((id: string) => Promise<void>) | undefined;
@@ -58,17 +53,6 @@ export interface SecuritySectionProps {
       ) => Promise<PersonalVaultItem>)
     | undefined;
   readonly onDeletePersonalVaultItem?: ((id: string) => Promise<void>) | undefined;
-  readonly onCreateMcpServer?:
-    | ((input: {
-        name: string;
-        transport: 'stdio_sandbox' | 'streamable_http';
-        endpoint_or_cmd: string;
-        allowlist?: readonly string[] | undefined;
-      }) => Promise<McpServerRecord>)
-    | undefined;
-  readonly onToggleMcpServer?: ((id: string, enabled: boolean) => Promise<void>) | undefined;
-  readonly onDeleteMcpServer?: ((id: string) => Promise<void>) | undefined;
-  readonly onInspectMcpServer?: ((id: string) => Promise<McpInspectPayload>) | undefined;
   readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
@@ -165,35 +149,22 @@ export function SecuritySection({
   approvalPolicy,
   authorizations = [],
   personalVault,
-  mcpServers = [],
   onPatchApprovalPolicy,
   onRevokeAuthorization,
   onResetPermissions,
   onCreatePersonalVaultItem,
   onUpdatePersonalVaultItem,
   onDeletePersonalVaultItem,
-  onCreateMcpServer,
-  onToggleMcpServer,
-  onDeleteMcpServer,
-  onInspectMcpServer,
   onNotify,
 }: SecuritySectionProps) {
   const isEn = locale === 'en-US';
   const copy = getCopy(locale);
-  const [pendingDelete, setPendingDelete] = useState<
-    | { readonly kind: 'vault'; readonly id: string; readonly fromDetail: boolean }
-    | { readonly kind: 'mcp'; readonly id: string }
-    | null
-  >(null);
+  const [pendingDelete, setPendingDelete] = useState<{
+    readonly kind: 'vault';
+    readonly id: string;
+    readonly fromDetail: boolean;
+  } | null>(null);
   const [vaultView, setVaultView] = useState<VaultViewMode>('list');
-  const [mcpAddOpen, setMcpAddOpen] = useState(false);
-  const [mcpName, setMcpName] = useState('');
-  const [mcpTransport, setMcpTransport] = useState<'streamable_http' | 'stdio_sandbox'>(
-    'streamable_http',
-  );
-  const [mcpEndpoint, setMcpEndpoint] = useState('');
-  const [mcpInspectResult, setMcpInspectResult] = useState<McpInspectPayload | null>(null);
-  const [mcpSaving, setMcpSaving] = useState(false);
   const [siteUrlInput, setSiteUrlInput] = useState('');
   const [nameInput, setNameInput] = useState('');
   const [usernameInput, setUsernameInput] = useState('');
@@ -640,176 +611,6 @@ export function SecuritySection({
         )}
       </section>
 
-      {onCreateMcpServer ? (
-        <section className="settings-card">
-          <div className="settings-card-head settings-card-head-row">
-            <div>
-              <h4 className="settings-card-title">{isEn ? 'External tools' : '外部工具'}</h4>
-              <p className="settings-card-desc">
-                {isEn
-                  ? 'Connect tool services so background tasks can reach more within your boundaries.'
-                  : '连接常用工具服务，让后台任务在授权范围内替你办更多事。'}
-              </p>
-            </div>
-            <button type="button" onClick={() => setMcpAddOpen((v) => !v)} className="settings-btn">
-              <Plug size={16} aria-hidden="true" />
-              <span>{mcpAddOpen ? (isEn ? 'Close' : '收起') : isEn ? 'Connect' : '接入'}</span>
-            </button>
-          </div>
-
-          {mcpAddOpen ? (
-            <form
-              aria-busy={mcpSaving}
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!mcpName.trim() || !mcpEndpoint.trim()) return;
-                setMcpSaving(true);
-                try {
-                  await onCreateMcpServer({
-                    name: mcpName.trim(),
-                    transport: mcpTransport,
-                    endpoint_or_cmd: mcpEndpoint.trim(),
-                  });
-                  setMcpName('');
-                  setMcpEndpoint('');
-                  setMcpAddOpen(false);
-                  onNotify(isEn ? 'Tool connected.' : '外部工具已接入。', 'info');
-                } catch (err) {
-                  onNotify(formatLocalizedError(err, locale), 'error');
-                } finally {
-                  setMcpSaving(false);
-                }
-              }}
-              className="settings-form settings-inline-form"
-            >
-              <div className="settings-form-grid settings-form-grid-2">
-                <label className="settings-field">
-                  <span>{isEn ? 'Name' : '名称'}</span>
-                  <input
-                    type="text"
-                    required
-                    value={mcpName}
-                    onChange={(e) => setMcpName(e.target.value)}
-                    placeholder={isEn ? 'Tool name' : '工具名称'}
-                    className="ailora-field"
-                  />
-                </label>
-                <div className="settings-field">
-                  <span>{isEn ? 'Connection' : '接入方式'}</span>
-                  <Select
-                    value={mcpTransport}
-                    onChange={(next) =>
-                      setMcpTransport(next as 'streamable_http' | 'stdio_sandbox')
-                    }
-                    ariaLabel={isEn ? 'Connection' : '接入方式'}
-                    options={[
-                      {
-                        value: 'streamable_http',
-                        label: isEn ? 'HTTPS service' : 'HTTPS 服务',
-                      },
-                      {
-                        value: 'stdio_sandbox',
-                        label: isEn ? 'Isolated process' : '隔离进程',
-                      },
-                    ]}
-                  />
-                </div>
-                <label className="settings-field settings-field-wide">
-                  <span>{isEn ? 'Address' : '地址或命令'}</span>
-                  <input
-                    type="text"
-                    required
-                    value={mcpEndpoint}
-                    onChange={(e) => setMcpEndpoint(e.target.value)}
-                    placeholder={
-                      mcpTransport === 'streamable_http'
-                        ? copy.mcpEndpointPlaceholderHttp
-                        : copy.mcpEndpointPlaceholderStdio
-                    }
-                    className="ailora-field"
-                  />
-                </label>
-              </div>
-              <div className="settings-form-actions settings-form-actions-end">
-                <button
-                  type="submit"
-                  disabled={mcpSaving}
-                  className="settings-btn settings-btn-primary"
-                >
-                  {mcpSaving ? (isEn ? 'Saving…' : '保存中…') : isEn ? 'Save' : '保存'}
-                </button>
-              </div>
-            </form>
-          ) : null}
-
-          {mcpServers.length > 0 ? (
-            <ul className="settings-list">
-              {mcpServers.map((srv) => (
-                <li key={srv.id} className="settings-mcp-item">
-                  <div className="settings-list-row">
-                    <div className="settings-row-copy">
-                      <div className="settings-row-title">{srv.name}</div>
-                      <div className="settings-row-desc settings-row-desc-mono">
-                        {srv.endpoint_or_cmd}
-                      </div>
-                    </div>
-                    <div className="settings-row-actions">
-                      {onInspectMcpServer ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void onInspectMcpServer(srv.id)
-                              .then((res) => {
-                                setMcpInspectResult(res);
-                                onNotify(
-                                  isEn
-                                    ? `Found ${res.tools.length} tool(s).`
-                                    : `已探明 ${res.tools.length} 项工具。`,
-                                  'info',
-                                );
-                              })
-                              .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
-                          }}
-                          className="settings-btn settings-btn-quiet settings-btn-small"
-                        >
-                          {isEn ? 'Inspect' : '探测'}
-                        </button>
-                      ) : null}
-                      {onToggleMcpServer ? (
-                        <Switch
-                          checked={srv.enabled}
-                          onCheckedChange={(next) => void onToggleMcpServer(srv.id, next)}
-                          ariaLabel={srv.name}
-                        />
-                      ) : null}
-                      {onDeleteMcpServer ? (
-                        <button
-                          type="button"
-                          aria-label={isEn ? 'Remove extension' : '移除工具'}
-                          onClick={() => setPendingDelete({ kind: 'mcp', id: srv.id })}
-                          className="settings-icon-btn"
-                        >
-                          <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
-                        </button>
-                      ) : null}
-                    </div>
-                  </div>
-                  {mcpInspectResult && mcpInspectResult.server_id === srv.id ? (
-                    <div className="settings-tool-chips">
-                      {mcpInspectResult.tools.map((tl) => (
-                        <span key={tl.name} className="settings-tool-chip">
-                          {tl.name}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </section>
-      ) : null}
-
       <SettingsConfirmDialog
         open={resetConfirmOpen}
         title={isEn ? 'Restore default permissions?' : '恢复默认权限？'}
@@ -873,12 +674,6 @@ export function SecuritySection({
           const target = pendingDelete;
           setPendingDelete(null);
           if (!target) return;
-          if (target.kind === 'mcp') {
-            void onDeleteMcpServer?.(target.id)
-              .then(() => onNotify(isEn ? 'Removed.' : '已移除。', 'info'))
-              .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
-            return;
-          }
           void onDeletePersonalVaultItem?.(target.id)
             .then(() => {
               if (target.fromDetail) returnToList();

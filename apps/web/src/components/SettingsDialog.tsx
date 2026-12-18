@@ -13,12 +13,14 @@ import type {
   BundledCatalogPayload,
   DeviceRecord,
   LocaleCode,
-  McpInspectPayload,
-  McpServerRecord,
   ModelConfigState,
   PairingInvitePayload,
   PersonalVaultItem,
   PersonalVaultPayload,
+  PluginAuditResult,
+  PluginComponentType,
+  PluginRecord,
+  PluginStagePreview,
   ProviderKind,
   ProvidersConfigV2,
   ReasoningEffort,
@@ -50,6 +52,9 @@ const SecuritySection = lazy(() =>
 const UsageSection = lazy(() =>
   import('./settings/UsageSection.js').then((module) => ({ default: module.UsageSection })),
 );
+const PluginsSection = lazy(() =>
+  import('./settings/PluginsSection.js').then((module) => ({ default: module.PluginsSection })),
+);
 import { filterSettingsTabs, type SettingsTabId } from './settings/search-index.js';
 
 export type { SettingsTabId };
@@ -70,7 +75,7 @@ export interface SettingsDialogProps {
   readonly catalog?: BundledCatalogPayload | null | undefined;
   readonly vaultCredentials?: VaultCredentialsPayload | null | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
-  readonly mcpServers?: readonly McpServerRecord[] | undefined;
+  readonly plugins?: readonly PluginRecord[] | undefined;
   readonly backupPreview?: BackupPreviewPayload | null | undefined;
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
   readonly authorizations?: readonly AuthorizationEntry[] | undefined;
@@ -130,17 +135,47 @@ export interface SettingsDialogProps {
       ) => Promise<PersonalVaultItem>)
     | undefined;
   readonly onDeletePersonalVaultItem?: ((id: string) => Promise<void>) | undefined;
-  readonly onCreateMcpServer?:
+  readonly onImportPlugin?:
     | ((input: {
-        name: string;
-        transport: 'stdio_sandbox' | 'streamable_http';
-        endpoint_or_cmd: string;
-        allowlist?: readonly string[] | undefined;
-      }) => Promise<McpServerRecord>)
+        readonly source: 'url' | 'upload' | 'directory';
+        readonly url?: string | undefined;
+        readonly sha256?: string | undefined;
+        readonly filename?: string | undefined;
+        readonly archive_base64?: string | undefined;
+        readonly directory_path?: string | undefined;
+      }) => Promise<PluginStagePreview>)
     | undefined;
-  readonly onToggleMcpServer?: ((id: string, enabled: boolean) => Promise<void>) | undefined;
-  readonly onDeleteMcpServer?: ((id: string) => Promise<void>) | undefined;
-  readonly onInspectMcpServer?: ((id: string) => Promise<McpInspectPayload>) | undefined;
+  readonly onConfirmPluginImport?:
+    | ((
+        ticketId: string,
+        decision: 'confirm' | 'cancel',
+      ) => Promise<{
+        readonly ok: boolean;
+        readonly cancelled: boolean;
+        readonly plugin?: PluginRecord;
+      }>)
+    | undefined;
+  readonly onTogglePlugin?: ((name: string, enabled: boolean) => Promise<void>) | undefined;
+  readonly onDeletePlugin?: ((name: string) => Promise<void>) | undefined;
+  readonly onPluginComponentAction?:
+    | ((
+        name: string,
+        type: PluginComponentType,
+        key: string,
+        action: 'approve' | 'revoke' | 'enable' | 'disable',
+      ) => Promise<void>)
+    | undefined;
+  readonly onPatchPluginComponent?:
+    | ((
+        name: string,
+        key: string,
+        patch: {
+          readonly elicitation_policy?: 'deny' | 'approval_gated' | undefined;
+          readonly default_risk_tier?: 'low' | 'medium' | 'high' | undefined;
+        },
+      ) => Promise<void>)
+    | undefined;
+  readonly onAuditPlugins?: (() => Promise<PluginAuditResult>) | undefined;
   readonly onPatchApprovalPolicy?:
     ((patch: { web_fetch?: 'auto' | 'ask' | undefined }) => Promise<void>) | undefined;
   readonly onRevokeAuthorization?: ((id: string) => Promise<void>) | undefined;
@@ -183,7 +218,7 @@ export function SettingsDialog({
   modelConfig,
   catalog = null,
   personalVault = null,
-  mcpServers = [],
+  plugins = [],
   backupPreview = null,
   approvalPolicy = null,
   authorizations = [],
@@ -204,10 +239,13 @@ export function SettingsDialog({
   onCreatePersonalVaultItem,
   onUpdatePersonalVaultItem,
   onDeletePersonalVaultItem,
-  onCreateMcpServer,
-  onToggleMcpServer,
-  onDeleteMcpServer,
-  onInspectMcpServer,
+  onImportPlugin,
+  onConfirmPluginImport,
+  onTogglePlugin,
+  onDeletePlugin,
+  onPluginComponentAction,
+  onPatchPluginComponent,
+  onAuditPlugins,
   onPatchApprovalPolicy,
   onRevokeAuthorization,
   onResetPermissions,
@@ -365,17 +403,12 @@ export function SettingsDialog({
           approvalPolicy={approvalPolicy}
           authorizations={authorizations}
           personalVault={personalVault}
-          mcpServers={mcpServers}
           onPatchApprovalPolicy={onPatchApprovalPolicy}
           onRevokeAuthorization={onRevokeAuthorization}
           onResetPermissions={onResetPermissions}
           onCreatePersonalVaultItem={onCreatePersonalVaultItem}
           onUpdatePersonalVaultItem={onUpdatePersonalVaultItem}
           onDeletePersonalVaultItem={onDeletePersonalVaultItem}
-          onCreateMcpServer={onCreateMcpServer}
-          onToggleMcpServer={onToggleMcpServer}
-          onDeleteMcpServer={onDeleteMcpServer}
-          onInspectMcpServer={onInspectMcpServer}
           onNotify={handleNotify}
         />,
       )}
@@ -387,6 +420,22 @@ export function SettingsDialog({
           usageBreakdown={usageBreakdown}
           usageRange={usageRange}
           onChangeUsageRange={onChangeUsageRange}
+        />,
+      )}
+
+      {renderPanel(
+        'plugins',
+        <PluginsSection
+          locale={locale}
+          plugins={plugins}
+          onImportPlugin={onImportPlugin}
+          onConfirmPluginImport={onConfirmPluginImport}
+          onTogglePlugin={onTogglePlugin}
+          onDeletePlugin={onDeletePlugin}
+          onPluginComponentAction={onPluginComponentAction}
+          onPatchPluginComponent={onPatchPluginComponent}
+          onAuditPlugins={onAuditPlugins}
+          onNotify={handleNotify}
         />,
       )}
 

@@ -1339,18 +1339,35 @@ export class RunWorker {
           this.onEventsFlushed?.();
           return true;
         }
-        const cardMessageId = `msg_${randomUUID()}`;
-        const created = gate.createPendingApproval({
-          runId: run.id,
-          cardMessageId,
-          connector: req.connector,
-          destination: req.destination,
-          useCase: req.use_case,
-          impactSummary: req.impact_summary,
-          scriptPreview: req.script_preview ?? null,
-          riskTier: req.risk_tier,
-          scope: req.allowed_scopes[0] ?? 'once',
-        });
+        let cardMessageId = `msg_${randomUUID()}`;
+        let precreated = false;
+        let created: ReturnType<typeof gate.createPendingApproval> | undefined;
+        if (req.precreated_approval_id) {
+          const existing = gate.getById(req.precreated_approval_id);
+          if (existing) {
+            const cardRow = this.db
+              .prepare('SELECT card_message_id FROM approvals WHERE id = ?')
+              .get(existing.id) as { card_message_id: string } | undefined;
+            if (cardRow) {
+              created = existing;
+              cardMessageId = cardRow.card_message_id;
+              precreated = true;
+            }
+          }
+        }
+        if (!created) {
+          created = gate.createPendingApproval({
+            runId: run.id,
+            cardMessageId,
+            connector: req.connector,
+            destination: req.destination,
+            useCase: req.use_case,
+            impactSummary: req.impact_summary,
+            scriptPreview: req.script_preview ?? null,
+            riskTier: req.risk_tier,
+            scope: req.allowed_scopes[0] ?? 'once',
+          });
+        }
         const routineId =
           typeof taskMeta['routine_id'] === 'string' ? taskMeta['routine_id'] : undefined;
         const routineBoundApproval = Boolean(routineId);
@@ -1390,7 +1407,9 @@ export class RunWorker {
           useCase: req.use_case,
         };
         persistApprovalBlockedHandoff(this.db, activeRun);
-        this.options?.onApprovalPresentation?.(approvalCardInput);
+        if (!precreated) {
+          this.options?.onApprovalPresentation?.(approvalCardInput);
+        }
         this.store.transitionRun(run.id, 'awaiting_approval', {
           reason: 'worker_awaiting_approval',
           currentRound: roundsSeen,

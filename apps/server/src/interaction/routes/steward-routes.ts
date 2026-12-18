@@ -120,8 +120,9 @@ export function registerStewardRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
   });
 
   app.get('/api/skills', (c) => {
-    const steward = new SkillSteward(deps.db);
-    return c.json({ items: steward.syncRegistry(workspaceDataDir) });
+    // Compatibility shim over plugin components; GET never writes registry state.
+    const steward = new SkillSteward(deps.db, undefined);
+    return c.json({ items: steward.list() });
   });
 
   app.post('/api/skills/audit', async (c) => {

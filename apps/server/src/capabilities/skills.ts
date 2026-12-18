@@ -1,17 +1,10 @@
 import { createHash } from 'node:crypto';
-import { AiloraError, SkillManifestSchema, type SkillManifest } from '@ailora/protocol';
-
-const DANGEROUS_SKILL_PATTERNS: ReadonlyArray<{ readonly label: string; readonly re: RegExp }> = [
-  { label: 'docker_socket_access', re: /\/var\/run\/docker\.sock/i },
-  { label: 'vault_file_access', re: /vault\.enc\b/i },
-  { label: 'master_key_reference', re: /\bAILORA_MASTER_KEY\b/ },
-  { label: 'prototype_pollution_token', re: /\b__proto__\b/ },
-  { label: 'pipe_remote_shell_exec', re: /(?:curl|wget)[^\n|]{1,120}\|\s*(?:sh|bash|zsh)\b/i },
-  {
-    label: 'child_process_import',
-    re: /\bnode:child_process\b|\brequire\(['"]child_process['"]\)/,
-  },
-];
+import {
+  AiloraError,
+  DANGEROUS_SKILL_PATTERNS,
+  SkillManifestSchema,
+  type SkillManifest,
+} from '@ailora/protocol';
 
 export interface SkillVettingReport {
   readonly manifest: SkillManifest;

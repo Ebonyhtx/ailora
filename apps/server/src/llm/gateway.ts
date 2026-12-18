@@ -340,6 +340,31 @@ export class ModelGateway {
     return this.options.vault.listHandles();
   }
 
+  /**
+   * Stores a short-lived out-of-band approval value (e.g. MCP elicitation content) in the
+   * encrypted vault without exposing or logging the plaintext. Callers delete it after the
+   * single approved retry consumes it.
+   */
+  storeEphemeralSecret(handle: string, plaintextSecret: string): void {
+    const validatedHandle = CredentialHandleSchema.parse(handle);
+    if (!plaintextSecret || plaintextSecret.length === 0) {
+      throw new AiloraError('ERR_VALIDATION', 'Transient secret cannot be empty');
+    }
+    this.options.vault.setSecret(validatedHandle, plaintextSecret);
+    appendAuditLog(this.options.db, {
+      actor: 'user',
+      plane: 'vault',
+      action: 'vault.ephemeral_secret.stored',
+      targetRef: validatedHandle,
+      metadata: { kind: 'mcp_elicitation', value_logged: false },
+    });
+  }
+
+  deleteEphemeralSecret(handle: string): boolean {
+    const validatedHandle = CredentialHandleSchema.parse(handle);
+    return this.options.vault.deleteSecret(validatedHandle);
+  }
+
   deleteCredential(handle: string): boolean {
     const validatedHandle = CredentialHandleSchema.parse(handle);
     const deleted = this.options.vault.deleteSecret(validatedHandle);
