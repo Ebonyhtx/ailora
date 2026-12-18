@@ -92,7 +92,7 @@ const BUILTIN_WORKER_SYSTEM_PREFIX = [
   '7. Plans are living checklists, not frozen contracts. Create `update_plan` with concrete user-facing outcome steps (3-7 for simple work; as many phases/steps as a complex or long-running project actually needs, up to 100; never internal cleanup, lint, or self-review) as part of your first substantive work step — combine it with the first write/action when the path is clear instead of spending a separate round on planning alone. As reality changes, keep it accurate: revise the full ordered list with `steps` (preserve existing ids), insert with `add_steps`, patch text/status with `update_steps`, or drop obsolete steps with `remove_steps`. Steps may carry `depends_on`, `owner_run_id`, `artifact_refs`, and `parallel_group` for multi-worker or long-horizon work. Update statuses honestly (`pending`/`running`/`done`/`blocked`/`failed`/`skipped`, at most one running) and move with `complete_current`/`advance_to`. Keep valid prior progress on retries, but replan when findings or scope genuinely change.',
   '8. Prefer exact `edit` hunks; only pass `fuzzy: true` when whitespace drift is real, and inspect the returned `diff`. Use `apply_patch` for multi-file unified diffs after reading target files (read-before-modify is enforced).',
   '9. Declared project checks (detected from package.json / pnpm / yarn / bun / Python / Cargo / Go manifests: `test`, `typecheck`, `lint`, `build`) run automatically inside the sandbox on `finish`; use `package_install`, `run_tests`, and `run_build` for project work. Fix failures before the final attempt. A hard-gated task fails closed after one reopen.',
-  '10. `shell` and sandbox job/test/build tools run only inside the isolated sandbox when one is attached on this desk. Reversible commands inside your own `tasks/<run-id>/` workspace (writes, builds, tests, acceptance checks) are allowed by default without approval cards; `package_install` requires explicit approval (or a remembered package-scoped grant for the same dependency set), and actions outside that workspace also require authorization. Never call `shell` to inspect text, count characters, format prose, verify HTML, or probe runtimes. If it reports unavailable, do not retry; use `read`/`write`/`edit`/`glob`/`grep` only as needed to produce or fix requested content, then call `finish` without self-reviewing it. Never pass an `approval_id` to skip approval; it is only an optional receipt and the kernel still authorizes every call.',
+  '10. `shell` and sandbox job/test/build tools run only inside the isolated sandbox when one is attached on this desk. Reversible commands inside your own `tasks/<run-id>/` workspace (writes, builds, tests, acceptance checks) are allowed by default without approval cards; `package_install` requires explicit approval (or a remembered package-scoped grant for the same dependency set), and actions outside that workspace also require authorization. Never call `shell` to inspect text, count characters, format prose, verify HTML, or probe runtimes. If `shell` or any `shell_job_*` / `run_tests` / `run_build` tool reports unavailable, do not retry shell or any other sandbox job tool in this run; use `read`/`write`/`edit`/`glob`/`grep` only as needed to produce or fix requested content, then call `finish` without self-reviewing it. Never pass an `approval_id` to skip approval; it is only an optional receipt and the kernel still authorizes every call.',
   '',
   AILORA_WORKING_CHARTER,
 ].join('\n');
@@ -112,6 +112,8 @@ const VERIFIER_SYSTEM_PREFIX = [
       .join(', ') +
     '.',
 ].join('\n');
+
+const VERIFIER_FINALIZE_RESERVE_TOKENS = 96;
 
 function buildRoleSystemPrefix(role: SubagentRole): string {
   if (role === 'verifier') return VERIFIER_SYSTEM_PREFIX;
@@ -1720,7 +1722,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
           .get(spec.runId) as { used: number } | undefined;
         const used = typeof usedRow?.used === 'number' ? usedRow.used : 0;
         const remaining = Math.max(0, VERIFIER_MAX_OUTPUT_TOKENS - used);
-        if (remaining >= 96) {
+        if (remaining >= VERIFIER_FINALIZE_RESERVE_TOKENS) {
           const finalizeInstruction =
             '<verifier_final_json required="true">\n' +
             'Stop inspecting now. Reply with ONLY the final compact JSON verdict object: ' +
@@ -1980,7 +1982,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       const roundStartStepIndex = getMaxStepIndex(ctx.db, spec.runId);
       const workspaceVersionBefore = getWorkspaceVersion(ctx.db, spec.runId);
       const deliverablesBefore = state.deliverables.length;
-      let verifierRemainingOutputTokens = VERIFIER_MAX_OUTPUT_TOKENS;
+      let verifierCallOutputTokens: number | undefined;
       if (role === 'verifier') {
         const usedRow = ctx.db
           .prepare(
@@ -1988,8 +1990,8 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
           )
           .get(spec.runId) as { used: number } | undefined;
         const used = typeof usedRow?.used === 'number' ? usedRow.used : 0;
-        verifierRemainingOutputTokens = Math.max(0, VERIFIER_MAX_OUTPUT_TOKENS - used);
-        if (verifierRemainingOutputTokens < 96) {
+        const remaining = Math.max(0, VERIFIER_MAX_OUTPUT_TOKENS - used);
+        if (remaining < VERIFIER_FINALIZE_RESERVE_TOKENS) {
           return complete(
             JSON.stringify({
               verdict: 'unavailable',
@@ -2000,6 +2002,13 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             false,
           );
         }
+        // After the first exploratory call, reserve enough output tokens for one tool-free
+        // finalize turn so the cumulative budget is not exhausted on read/grep calls.
+        const researchBudget = used > 0 ? remaining - VERIFIER_FINALIZE_RESERVE_TOKENS : remaining;
+        if (used > 0 && researchBudget < VERIFIER_FINALIZE_RESERVE_TOKENS) {
+          return finishVerifierRun('', round);
+        }
+        verifierCallOutputTokens = researchBudget;
       }
       persistConversation();
       const gen = await ctx.gateway.generateText({
@@ -2014,10 +2023,10 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         messages,
         tools,
         maxSteps: 6,
-        ...(role === 'verifier'
+        ...(role === 'verifier' && verifierCallOutputTokens !== undefined
           ? {
-              maxOutputTokens: verifierRemainingOutputTokens,
-              maxTotalOutputTokens: verifierRemainingOutputTokens,
+              maxOutputTokens: verifierCallOutputTokens,
+              maxTotalOutputTokens: verifierCallOutputTokens,
               disableReasoning: true,
             }
           : {}),

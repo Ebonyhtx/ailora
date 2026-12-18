@@ -581,7 +581,8 @@ export function createBuiltinWorkerTools(
       return {
         ok: false,
         unavailable: true,
-        error: 'No isolated sandbox is attached on this desk.',
+        error:
+          'No isolated sandbox is attached on this desk. shell and all shell_job_*/run_tests/run_build/package tools are unavailable; do not retry any sandbox tool. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats.',
       };
     }
     const sid = startStep(
@@ -2191,7 +2192,7 @@ export function createBuiltinWorkerTools(
             ok: false,
             unavailable: true,
             error:
-              'No isolated sandbox is attached on this desk. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats. Do not retry shell for text inspection or word counting.',
+              'No isolated sandbox is attached on this desk. shell and all shell_job_*/run_tests/run_build/package tools are unavailable; do not retry any sandbox tool. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats.',
           };
         }
         const sid = startStep(
@@ -2294,7 +2295,8 @@ export function createBuiltinWorkerTools(
           return {
             ok: false,
             unavailable: true,
-            error: 'No isolated sandbox is attached on this desk.',
+            error:
+              'No isolated sandbox is attached on this desk. shell and all shell_job_*/run_tests/run_build/package tools are unavailable; do not retry any sandbox tool. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats.',
           };
         }
         const brokerJobId = `sj_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
@@ -2445,7 +2447,8 @@ export function createBuiltinWorkerTools(
           return {
             ok: false,
             unavailable: true,
-            error: 'No isolated sandbox is attached on this desk.',
+            error:
+              'No isolated sandbox is attached on this desk. shell and all shell_job_*/run_tests/run_build/package tools are unavailable; do not retry any sandbox tool. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats.',
             status: row.status,
             output_tail: row.output.slice(-tail_chars),
           };
@@ -2525,7 +2528,8 @@ export function createBuiltinWorkerTools(
           return {
             ok: false,
             unavailable: true,
-            error: 'No isolated sandbox is attached on this desk.',
+            error:
+              'No isolated sandbox is attached on this desk. shell and all shell_job_*/run_tests/run_build/package tools are unavailable; do not retry any sandbox tool. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats.',
           };
         }
         try {
@@ -2563,7 +2567,8 @@ export function createBuiltinWorkerTools(
           return {
             ok: false,
             unavailable: true,
-            error: 'No isolated sandbox is attached on this desk.',
+            error:
+              'No isolated sandbox is attached on this desk. shell and all shell_job_*/run_tests/run_build/package tools are unavailable; do not retry any sandbox tool. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats.',
           };
         }
         try {

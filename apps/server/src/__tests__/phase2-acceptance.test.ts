@@ -1540,6 +1540,98 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
     }
   });
 
+  it('reserves finalize output tokens so an exploratory verifier can still return a JSON verdict', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-verifier-reserve-'));
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const runRow = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'p2:verifier-reserve',
+        trace_id: 'tr_verifier_reserve',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: 'Verify reserve',
+        intent: 'verify reserve',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+        agent_role: 'verifier',
+      }).run;
+      const runId = runRow.id;
+      mkdirSync(join(dir, `tasks/${runId}`), { recursive: true });
+      let modelCalls = 0;
+      const seenMaxOutputTokens: Array<number | undefined> = [];
+      const seenToolChoices: Array<unknown> = [];
+      const fakeGateway = {
+        isTierReady: () => true,
+        generateText: async (req: { maxOutputTokens?: number; toolChoice?: unknown }) => {
+          modelCalls += 1;
+          seenMaxOutputTokens.push(req.maxOutputTokens);
+          seenToolChoices.push(req.toolChoice);
+          const usedOutput = modelCalls === 1 ? 1104 : 40;
+          db.prepare(
+            `INSERT INTO model_usage (
+               id, run_id, plane, layer, provider, model,
+               input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+               thinking_tokens, cache_status, latency_ms, cost_usd, created_at
+             ) VALUES (?, ?, 'capabilities', 'worker', 'fake', 'fake',
+                       10, ?, 0, 0, 0, 'miss', 10, 0.01, ?)`,
+          ).run(`mu_reserve_${modelCalls}`, runId, usedOutput, new Date().toISOString());
+          if (modelCalls === 1) {
+            return {
+              text: 'The inspected files look consistent, but this is prose.',
+              responseMessages: [],
+            };
+          }
+          return {
+            text: '{"verdict":"pass","reasons":["evidence matches"],"required_changes":[]}',
+            responseMessages: [],
+          };
+        },
+      };
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const result = await adapter.execute(
+        {
+          runId,
+          threadId: 'thread_main',
+          traceId: 'tr_verifier_reserve',
+          title: 'Verify reserve',
+          intent: 'verify reserve',
+          mode: 'react',
+          adapter: 'builtin',
+          agentRole: 'verifier',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+          metadata: { verification_packet: { goal: 'verify', criteria: [] } },
+        },
+        {
+          db,
+          dataDir: dir,
+          gateway: fakeGateway as unknown as ModelGateway,
+          approvalGate: new ApprovalGate(db),
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+        },
+      );
+      expect(modelCalls).toBe(2);
+      expect(seenMaxOutputTokens).toEqual([1200, 96]);
+      expect(seenToolChoices[1]).toBe('none');
+      expect(result.status).toBe('completed');
+      expect(result.summary).toContain('"verdict":"pass"');
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('recovers a verifier verdict through one tool-free finalize turn and never stores prose as a verdict', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ailora-verifier-finalize-'));
     const db = openAiloraDatabase({ dbPath: ':memory:' });
