@@ -1,0 +1,639 @@
+/**
+ * Settings model/usage/memory-rhythm copy domain.
+ * ZH is the source of truth for keys; EN is typed as ModelsCopy so missing or extra keys fail typecheck.
+ */
+export interface ModelsCopy {
+  // Model providers section
+  readonly providersHeading: string;
+  readonly saving: string;
+  readonly saved: string;
+  readonly providersDescription: string;
+  readonly addProvider: string;
+  readonly emptyProvidersTitle: string;
+  readonly emptyProvidersDesc: string;
+  readonly choosePreset: string;
+  readonly addCustomProvider: string;
+  readonly customProviderName: string;
+  readonly providerStatusDisabled: string;
+  readonly providerStatusKeySaved: string;
+  readonly providerStatusNeedsKey: string;
+  readonly providerNameAria: string;
+  readonly enableProviderAria: string;
+  readonly deleteProviderAria: string;
+  readonly apiProtocol: string;
+  readonly baseUrl: string;
+  readonly apiKey: string;
+  readonly apiKeyPlaceholder: string;
+  readonly sealKey: string;
+  readonly keySealedNote: string;
+  readonly replaceKey: string;
+  readonly modelsLabel: string;
+  readonly testProvider: string;
+  readonly testOk: string;
+  readonly testConnected: string;
+  readonly test: string;
+  readonly addModel: string;
+  readonly emptyModelsHint: string;
+  readonly priceCustom: string;
+  readonly priceOfficial: string;
+  readonly priceLocalFree: string;
+  readonly priceUnknown: string;
+  readonly capabilityImage: string;
+  readonly capabilityVideo: string;
+  readonly capabilityAudio: string;
+  readonly capabilityPdf: string;
+  readonly capabilityThinking: string;
+  readonly toggleModelAriaPrefix: string;
+  readonly editModelAria: string;
+  readonly removeModelAria: string;
+  readonly tierSectionTitle: string;
+  readonly tierSectionDesc: string;
+  readonly tierDialogueTitle: string;
+  readonly tierDialogueDesc: string;
+  readonly tierDialogueEmpty: string;
+  readonly tierCreationTitle: string;
+  readonly tierCreationDesc: string;
+  readonly tierCreationEmpty: string;
+  readonly tierLightweightTitle: string;
+  readonly tierLightweightDesc: string;
+  readonly tierLightweightEmpty: string;
+  readonly thinkingIntensitySuffix: string;
+  readonly reasoningDefaultModel: string;
+  readonly reasoningAutoEconomy: string;
+  readonly standardOutput: string;
+
+  // Protocol choices and provider template groups
+  readonly protocolOptionOpenAiChat: string;
+  readonly protocolOptionOpenAiResponses: string;
+  readonly protocolOptionAnthropicMessages: string;
+  readonly protocolOptionGoogleGemini: string;
+  readonly templateGroupOfficial: string;
+  readonly templateGroupCloud: string;
+  readonly templateGroupRelay: string;
+  readonly templateGroupLocal: string;
+
+  // Reasoning effort labels
+  readonly reasoningOffPrefix: string;
+  readonly reasoningMinimal: string;
+  readonly reasoningLow: string;
+  readonly reasoningMedium: string;
+  readonly reasoningHigh: string;
+  readonly reasoningXhigh: string;
+  readonly reasoningMax: string;
+  readonly reasoningEnabled: string;
+
+  // Model edit modal
+  readonly reasoningLevelsCountPrefix: string;
+  readonly reasoningLevelsCountSuffix: string;
+  readonly advancedSummaryFallback: string;
+  readonly editModalTitleEdit: string;
+  readonly editModalTitleAdd: string;
+  readonly close: string;
+  readonly sectionBasicsEyebrow: string;
+  readonly sectionBasicsTitle: string;
+  readonly smartConfig: string;
+  readonly statusMatchedSmart: string;
+  readonly statusMatchedManual: string;
+  readonly statusUnmatchedSmart: string;
+  readonly statusUnmatchedManual: string;
+  readonly modelId: string;
+  readonly modelIdSuggestions: string;
+  readonly modelIdHint: string;
+  readonly contextWindow: string;
+  readonly maxOutputTokens: string;
+  readonly advancedConfiguration: string;
+  readonly inputModalities: string;
+  readonly textModality: string;
+  readonly capabilities: string;
+  readonly structuredOutput: string;
+  readonly nativeWebSearch: string;
+  readonly midConversationSystem: string;
+  readonly reasoningLevels: string;
+  readonly reasoningDefaultPrefix: string;
+  readonly noReasoningLevels: string;
+  readonly addReasoningLevel: string;
+  readonly reasoningParamMapping: string;
+  readonly resetForm: string;
+
+  // Pricing fields
+  readonly pricingTitle: string;
+  readonly pricingEyebrow: string;
+  readonly pricingUnit: string;
+  readonly pricingBadgeCustomOverride: string;
+  readonly pricingBadgeAwaitingModelId: string;
+  readonly pricingBadgeLocalFree: string;
+  readonly pricingBadgeOfficialReference: string;
+  readonly pricingBadgeNotCatalogued: string;
+  readonly priceMetricInput: string;
+  readonly priceMetricOutput: string;
+  readonly priceMetricCacheRead: string;
+  readonly priceMetricCacheWrite: string;
+  readonly pricingStaleSuffix: string;
+  readonly pricingNoteEnterModelId: string;
+  readonly pricingNoteLocalFree: string;
+  readonly pricingNoteNotCatalogued: string;
+  readonly customRates: string;
+  readonly pricingHintFollowOfficial: string;
+  readonly pricingHintKeepUnpriced: string;
+  readonly customInputPriceAria: string;
+  readonly customOutputPriceAria: string;
+  readonly customCacheReadPriceAria: string;
+  readonly customCacheWritePriceAria: string;
+  readonly pricingNoteOverridePriced: string;
+  readonly pricingNoteOverrideUnpriced: string;
+  readonly pricePerMillionUnit: string;
+
+  // Model provider picker
+  readonly pickerAria: string;
+  readonly pickerHeading: string;
+  readonly pickerSearchPlaceholder: string;
+  readonly pickerSearchAria: string;
+  readonly pickerCustomDesc: string;
+  readonly pickerCustomModelFallback: string;
+
+  // Memory rhythm section
+  readonly familiarOnTitle: string;
+  readonly familiarOnBody: string;
+  readonly familiarOnConfirm: string;
+  readonly familiarOffTitle: string;
+  readonly familiarOffBody: string;
+  readonly familiarOffConfirm: string;
+  readonly memoryPauseOnTitle: string;
+  readonly memoryPauseOnBody: string;
+  readonly memoryPauseOnConfirm: string;
+  readonly memoryResumeTitle: string;
+  readonly memoryResumeBody: string;
+  readonly memoryResumeConfirm: string;
+  readonly memoryCardEyebrow: string;
+  readonly memoryCardTitle: string;
+  readonly familiarRowTitle: string;
+  readonly familiarRowDesc: string;
+  readonly familiarSwitchAria: string;
+  readonly memoryPauseRowDesc: string;
+  readonly proactiveCardEyebrow: string;
+  readonly proactiveCardTitle: string;
+  readonly proactiveRemindersTitle: string;
+  readonly proactiveRemindersDesc: string;
+
+  // Usage section
+  readonly usageTitle: string;
+  readonly usageUpdatedPrefix: string;
+  readonly usageRangeAria: string;
+  readonly usageRangeToday: string;
+  readonly usageRange7d: string;
+  readonly usageRange30d: string;
+  readonly usageRangeAll: string;
+  readonly usageMetricTurns: string;
+  readonly usageMetricTokens: string;
+  readonly usageMetricCache: string;
+  readonly usageMetricCost: string;
+  readonly usageUnpricedCallsSingular: string;
+  readonly usageUnpricedCallsPlural: string;
+  readonly usageDailyTrend: string;
+  readonly usageSeriesAria: string;
+  readonly usageSeriesInput: string;
+  readonly usageSeriesOutput: string;
+  readonly usageSeriesCache: string;
+  readonly usageChartAria: string;
+  readonly usageBarAriaUnit: string;
+  readonly usageTooltipCache: string;
+  readonly usageTooltipEstimate: string;
+  readonly usageBreakdownTitle: string;
+  readonly usageLayerMain: string;
+  readonly usageLayerWorker: string;
+  readonly usageLayerVerifier: string;
+  readonly usageLayerSteward: string;
+  readonly usageCallsSuffix: string;
+  readonly usageByModel: string;
+  readonly usagePriceNotListed: string;
+  readonly usageFootnote: string;
+}
+
+export const MODELS_ZH: ModelsCopy = {
+  // Model providers section
+  providersHeading: '模型提供方与密钥',
+  saving: '保存中…',
+  saved: '已自动保存',
+  providersDescription:
+    '改动自动保存；填好密钥与模型名后，规格、思考方式与官方参考价会自动匹配，点开模型可改自定义价格。',
+  addProvider: '添加提供方',
+  emptyProvidersTitle: '还没有配置模型提供商',
+  emptyProvidersDesc:
+    '挑一个常用官方或云平台，或直接添加自定义提供商，填入密钥就能开启对话与创作。',
+  choosePreset: '挑选常用平台',
+  addCustomProvider: '添加自定义提供商',
+  customProviderName: '自定义提供商',
+  providerStatusDisabled: '已停用',
+  providerStatusKeySaved: '密钥已保存',
+  providerStatusNeedsKey: '待填密钥',
+  providerNameAria: '提供商名称',
+  enableProviderAria: '启用提供商',
+  deleteProviderAria: '删除提供商',
+  apiProtocol: '接口协议',
+  baseUrl: '接口地址 (Base URL)',
+  apiKey: 'API Key',
+  apiKeyPlaceholder: '粘贴 API Key（保存后加密封存，不再显示明文）',
+  sealKey: '存入密钥',
+  keySealedNote: '已加密保存（不可查看明文）',
+  replaceKey: '更换密钥',
+  modelsLabel: '已配模型',
+  testProvider: '测试连通',
+  testOk: '连通正常',
+  testConnected: '连通正常',
+  test: '测试连通',
+  addModel: '添加模型',
+  emptyModelsHint: '点击右上方“添加模型”，填入模型 ID 即可自动匹配规格。',
+  priceCustom: '自定义',
+  priceOfficial: '官方参考',
+  priceLocalFree: '本地运行 · 免费',
+  priceUnknown: '暂未收录参考价',
+  capabilityImage: '图片',
+  capabilityVideo: '视频',
+  capabilityAudio: '音频',
+  capabilityPdf: 'PDF',
+  capabilityThinking: '思考',
+  toggleModelAriaPrefix: '开关 ',
+  editModelAria: '编辑模型',
+  removeModelAria: '删除模型',
+  tierSectionTitle: '三档模型与思考强度',
+  tierSectionDesc: '按事情轻重，选好每档的模型与思考深度。',
+  tierDialogueTitle: '日常与主谈',
+  tierDialogueDesc: '平时聊天沟通、随手问事与日常陪伴',
+  tierDialogueEmpty: '自动挑选',
+  tierCreationTitle: '深度与创作',
+  tierCreationDesc: '长文撰写、构建交互应用与多步复杂任务',
+  tierCreationEmpty: '跟随日常与主谈',
+  tierLightweightTitle: '轻快与后台',
+  tierLightweightDesc: '后台记忆梳理、支线拟题与关注巡检',
+  tierLightweightEmpty: '跟随日常与主谈',
+  thinkingIntensitySuffix: '思考强度',
+  reasoningDefaultModel: '跟随模型默认',
+  reasoningAutoEconomy: '自动省流',
+  standardOutput: '常规直出',
+
+  // Protocol choices and provider template groups
+  protocolOptionOpenAiChat: 'OpenAI Chat 接口 (/v1/chat/completions)',
+  protocolOptionOpenAiResponses: 'OpenAI Responses 官方接口 (/v1/responses)',
+  protocolOptionAnthropicMessages: 'Anthropic Messages 接口 (/v1/messages)',
+  protocolOptionGoogleGemini: 'Google Gemini 原生接口',
+  templateGroupOfficial: '官方直连',
+  templateGroupCloud: '主流云平台',
+  templateGroupRelay: '聚合平台',
+  templateGroupLocal: '本地运行',
+
+  // Reasoning effort labels
+  reasoningOffPrefix: '关闭思考 (',
+  reasoningMinimal: '极简 (minimal)',
+  reasoningLow: '轻度 (low)',
+  reasoningMedium: '适中 (medium)',
+  reasoningHigh: '深度 (high)',
+  reasoningXhigh: '极高 (xhigh)',
+  reasoningMax: '极致 (max)',
+  reasoningEnabled: '开启思考 (enabled)',
+
+  // Model edit modal
+  reasoningLevelsCountPrefix: '推理 ',
+  reasoningLevelsCountSuffix: ' 档',
+  advancedSummaryFallback: '输入类型、模型能力与推理参数',
+  editModalTitleEdit: '编辑模型配置',
+  editModalTitleAdd: '添加模型配置',
+  close: '关闭',
+  sectionBasicsEyebrow: '基础',
+  sectionBasicsTitle: '模型与上下文',
+  smartConfig: '智能配置',
+  statusMatchedSmart: '已识别推荐规格 · 已自动补全参数',
+  statusMatchedManual: '已识别推荐规格 · 已保留手动调整',
+  statusUnmatchedSmart: '未收录该型号 · 使用通用默认规格，可在下方自由调整',
+  statusUnmatchedManual: '未收录该型号 · 已保留手动设置，可点重置表单恢复默认',
+  modelId: '模型 ID',
+  modelIdSuggestions: '模型 ID 建议',
+  modelIdHint: '输入片段可筛出少量匹配，也可以直接填写任意模型 ID。',
+  contextWindow: '上下文窗口',
+  maxOutputTokens: '最大输出 Token',
+  advancedConfiguration: '高级配置',
+  inputModalities: '输入类型',
+  textModality: '文本',
+  capabilities: '模型能力',
+  structuredOutput: '结构化输出',
+  nativeWebSearch: '原生联网搜索',
+  midConversationSystem: '对话中系统消息',
+  reasoningLevels: '推理等级（从低到高）',
+  reasoningDefaultPrefix: '默认选中：',
+  noReasoningLevels: '无独立推理档位（常规模型）',
+  addReasoningLevel: '添加推理等级',
+  reasoningParamMapping: '推理参数映射',
+  resetForm: '重置表单',
+
+  // Pricing fields
+  pricingTitle: '价格估算',
+  pricingEyebrow: '计费',
+  pricingUnit: 'USD / 1M tokens',
+  pricingBadgeCustomOverride: '自定义覆盖',
+  pricingBadgeAwaitingModelId: '待填写模型 ID',
+  pricingBadgeLocalFree: '本地 · 免费',
+  pricingBadgeOfficialReference: '官方参考',
+  pricingBadgeNotCatalogued: '未收录',
+  priceMetricInput: '输入',
+  priceMetricOutput: '输出',
+  priceMetricCacheRead: '缓存读取',
+  priceMetricCacheWrite: '缓存写入',
+  pricingStaleSuffix: ' · 最近已知价格',
+  pricingNoteEnterModelId: '填入模型 ID 后会自动匹配内置公开参考价。',
+  pricingNoteLocalFree: '本地运行模型，不产生云端调用费用。',
+  pricingNoteNotCatalogued: '内置清单尚未收录该型号；不填自定义价时，用量会标为未定价。',
+  customRates: '自定义价格（可选）',
+  pricingHintFollowOfficial: '留空沿用官方参考价',
+  pricingHintKeepUnpriced: '留空则保持未定价',
+  customInputPriceAria: '自定义输入价格',
+  customOutputPriceAria: '自定义输出价格',
+  customCacheReadPriceAria: '自定义缓存读取价格',
+  customCacheWritePriceAria: '自定义缓存写入价格',
+  pricingNoteOverridePriced: '填写后，用量估算按自定义价格计算；未填项目继续沿用参考价。',
+  pricingNoteOverrideUnpriced: '填写后，用量估算按自定义价格计算；未填写的项目仍会标为未定价。',
+  pricePerMillionUnit: '$ / 1M',
+
+  // Model provider picker
+  pickerAria: '选择模型提供方',
+  pickerHeading: '添加模型提供方',
+  pickerSearchPlaceholder: '搜索平台或模型名称…',
+  pickerSearchAria: '搜索提供方',
+  pickerCustomDesc: '自由填写 OpenAI、Anthropic 或 Gemini 兼容地址与密钥',
+  pickerCustomModelFallback: '自由填入模型',
+
+  // Memory rhythm section
+  familiarOnTitle: '让她慢慢熟悉你？',
+  familiarOnBody:
+    '相处里了解到的你，会直接写进「关于你」「心性」和「自述」，不再每次都递卡片确认。「记忆」照常更新。',
+  familiarOnConfirm: '确认开启',
+  familiarOffTitle: '先停下「慢慢熟悉你」？',
+  familiarOffBody:
+    '关闭后，改动「关于你」「心性」或「自述」前会先递卡片等你点头。已经写下的内容都会原样留着。',
+  familiarOffConfirm: '确认关闭',
+  memoryPauseOnTitle: '暂缓记下新的日常细节？',
+  memoryPauseOnBody: '开启后，新的日常细节先不记录；已经记住的事与手稿都会原样留着。',
+  memoryPauseOnConfirm: '确认开启',
+  memoryResumeTitle: '恢复记下新的日常细节？',
+  memoryResumeBody: '恢复后，会在相处中重新记下新的日常细节；删除对话，仍然不会抹掉已经记住的事。',
+  memoryResumeConfirm: '确认恢复',
+  memoryCardEyebrow: '相处',
+  memoryCardTitle: '记忆与熟悉',
+  familiarRowTitle: '让 Ailora 慢慢熟悉你',
+  familiarRowDesc: '相处里了解到的你，会直接写进手稿，不必次次先问。',
+  familiarSwitchAria: '让 Ailora 慢慢熟悉你',
+  memoryPauseRowDesc: '先不记下新的日常细节；删除对话不会抹掉已经记住的事。',
+  proactiveCardEyebrow: '主动联系',
+  proactiveCardTitle: '主动提醒与巡视',
+  proactiveRemindersTitle: '主动提醒',
+  proactiveRemindersDesc: '允许她在有事需要你时主动开口；关闭后，只在你先开口时回应。',
+
+  // Usage section
+  usageTitle: '用量概览',
+  usageUpdatedPrefix: '按官方公开价估算 · 更新于 ',
+  usageRangeAria: '统计范围',
+  usageRangeToday: '今日',
+  usageRange7d: '近 7 天',
+  usageRange30d: '近 30 天',
+  usageRangeAll: '全部',
+  usageMetricTurns: '总对话与调用',
+  usageMetricTokens: '累计读写量',
+  usageMetricCache: '缓存命中率',
+  usageMetricCost: '估算费用',
+  usageUnpricedCallsSingular: ' 次调用未收录价格',
+  usageUnpricedCallsPlural: ' 次调用未收录价格',
+  usageDailyTrend: '每日用量走势',
+  usageSeriesAria: '数据系列',
+  usageSeriesInput: '输入',
+  usageSeriesOutput: '输出',
+  usageSeriesCache: '缓存命中',
+  usageChartAria: '每日用量堆叠柱状图',
+  usageBarAriaUnit: ' tokens, ',
+  usageTooltipCache: '缓存',
+  usageTooltipEstimate: '估算',
+  usageBreakdownTitle: '各处耗费分布',
+  usageLayerMain: '主对话',
+  usageLayerWorker: '执行代理',
+  usageLayerVerifier: '核验代理',
+  usageLayerSteward: '后台管家',
+  usageCallsSuffix: ' 次',
+  usageByModel: '按模型明细',
+  usagePriceNotListed: '未收录价格',
+  usageFootnote: '部分调用使用了未收录官方价格的模型，这部分未计入估算金额。',
+};
+
+export const MODELS_EN: ModelsCopy = {
+  // Model providers section
+  providersHeading: 'Model Providers',
+  saving: 'Saving...',
+  saved: 'Saved',
+  providersDescription:
+    'Changes save automatically; specs, thinking modes and the official reference price match as you type. Open a model to override its price.',
+  addProvider: 'Add Provider',
+  emptyProvidersTitle: 'No model providers configured yet',
+  emptyProvidersDesc:
+    'Choose a popular preset or add any OpenAI / Anthropic / Gemini compatible custom provider.',
+  choosePreset: 'Choose a Preset',
+  addCustomProvider: 'Add Custom Provider',
+  customProviderName: 'Custom Provider',
+  providerStatusDisabled: 'Disabled',
+  providerStatusKeySaved: 'Key saved',
+  providerStatusNeedsKey: 'Needs key',
+  providerNameAria: 'Provider Name',
+  enableProviderAria: 'Enable provider',
+  deleteProviderAria: 'Delete provider',
+  apiProtocol: 'API Protocol',
+  baseUrl: 'Base URL',
+  apiKey: 'API Key',
+  apiKeyPlaceholder: 'Paste API key (sealed on save, never shown again)',
+  sealKey: 'Seal Key',
+  keySealedNote: 'Encrypted in Vault (cannot reveal plaintext)',
+  replaceKey: 'Replace Key',
+  modelsLabel: 'Models',
+  testProvider: 'Test Provider',
+  testOk: 'OK',
+  testConnected: 'Connected',
+  test: 'Test',
+  addModel: 'Add Model',
+  emptyModelsHint: 'Click "Add Model" on the top right and enter a model ID.',
+  priceCustom: 'Custom',
+  priceOfficial: 'Official',
+  priceLocalFree: 'Local · free',
+  priceUnknown: 'No built-in reference price',
+  capabilityImage: 'Image',
+  capabilityVideo: 'Video',
+  capabilityAudio: 'Audio',
+  capabilityPdf: 'PDF',
+  capabilityThinking: 'Thinking',
+  toggleModelAriaPrefix: 'Toggle ',
+  editModelAria: 'Edit model',
+  removeModelAria: 'Remove model',
+  tierSectionTitle: '3-Tier Model & Thinking Preferences',
+  tierSectionDesc: 'Pick the model and thinking depth for each kind of work.',
+  tierDialogueTitle: 'Daily & Main Chat',
+  tierDialogueDesc: 'Everyday conversation, companion care & quick Q&A',
+  tierDialogueEmpty: 'Auto select best match',
+  tierCreationTitle: 'Deep Work & Creation',
+  tierCreationDesc: 'Writing essays, building apps & complex multi-step tasks',
+  tierCreationEmpty: 'Follow Daily & Main',
+  tierLightweightTitle: 'Quiet Housekeeping',
+  tierLightweightDesc: 'Background memory tidying, branch naming & calm check-ins',
+  tierLightweightEmpty: 'Follow Daily & Main',
+  thinkingIntensitySuffix: ' Thinking Intensity',
+  reasoningDefaultModel: 'Model Default',
+  reasoningAutoEconomy: 'Auto · Economy',
+  standardOutput: 'Standard output',
+
+  // Protocol choices and provider template groups
+  protocolOptionOpenAiChat: 'OpenAI Chat (/v1/chat/completions)',
+  protocolOptionOpenAiResponses: 'OpenAI Responses (/v1/responses)',
+  protocolOptionAnthropicMessages: 'Anthropic Messages (/v1/messages)',
+  protocolOptionGoogleGemini: 'Google Gemini (generateContent)',
+  templateGroupOfficial: 'Official Labs',
+  templateGroupCloud: 'Cloud Platforms',
+  templateGroupRelay: 'Gateways',
+  templateGroupLocal: 'Local Runtimes',
+
+  // Reasoning effort labels
+  reasoningOffPrefix: 'Off (',
+  reasoningMinimal: 'Minimal',
+  reasoningLow: 'Low',
+  reasoningMedium: 'Balanced (medium)',
+  reasoningHigh: 'Deep (high)',
+  reasoningXhigh: 'Ultra (xhigh)',
+  reasoningMax: 'Max',
+  reasoningEnabled: 'Enabled',
+
+  // Model edit modal
+  reasoningLevelsCountPrefix: '',
+  reasoningLevelsCountSuffix: ' reasoning levels',
+  advancedSummaryFallback: 'Modalities, capabilities & reasoning',
+  editModalTitleEdit: 'Edit Model Configuration',
+  editModalTitleAdd: 'Add Model',
+  close: 'Close',
+  sectionBasicsEyebrow: 'Basics',
+  sectionBasicsTitle: 'Model & context limits',
+  smartConfig: 'Smart Config',
+  statusMatchedSmart: 'Recognized specification · recommendations filled in automatically',
+  statusMatchedManual: 'Recognized specification · manual edits preserved',
+  statusUnmatchedSmart: 'Not in catalog · using family defaults; you can adjust below',
+  statusUnmatchedManual: 'Not in catalog · manual settings kept; use Reset Form for defaults',
+  modelId: 'Model ID',
+  modelIdSuggestions: 'Model ID suggestions',
+  modelIdHint: 'Type a fragment to filter a few matches, or enter any model ID directly.',
+  contextWindow: 'Context Window',
+  maxOutputTokens: 'Max Output Tokens',
+  advancedConfiguration: 'Advanced Configuration',
+  inputModalities: 'Input Modalities',
+  textModality: 'Text',
+  capabilities: 'Capabilities',
+  structuredOutput: 'Structured Output',
+  nativeWebSearch: 'Native Web Search',
+  midConversationSystem: 'Mid-chat System Msg',
+  reasoningLevels: 'Reasoning Levels (Low to High)',
+  reasoningDefaultPrefix: 'Default: ',
+  noReasoningLevels: 'No reasoning levels (non-thinking model)',
+  addReasoningLevel: 'Add reasoning level',
+  reasoningParamMapping: 'Reasoning Parameter Mapping',
+  resetForm: 'Reset Form',
+
+  // Pricing fields
+  pricingTitle: 'Price estimate',
+  pricingEyebrow: 'Pricing',
+  pricingUnit: 'USD / 1M tokens',
+  pricingBadgeCustomOverride: 'Custom override',
+  pricingBadgeAwaitingModelId: 'Awaiting model ID',
+  pricingBadgeLocalFree: 'Local · free',
+  pricingBadgeOfficialReference: 'Official reference',
+  pricingBadgeNotCatalogued: 'Not catalogued',
+  priceMetricInput: 'Input',
+  priceMetricOutput: 'Output',
+  priceMetricCacheRead: 'Cache read',
+  priceMetricCacheWrite: 'Cache write',
+  pricingStaleSuffix: ' · latest known price',
+  pricingNoteEnterModelId: 'Enter a model ID to match the built-in public reference price.',
+  pricingNoteLocalFree: 'Runs locally — no provider token billing.',
+  pricingNoteNotCatalogued:
+    'Not in the built-in list yet. Leave overrides blank and usage stays unpriced.',
+  customRates: 'Custom rates (optional)',
+  pricingHintFollowOfficial: 'Blank follows official reference',
+  pricingHintKeepUnpriced: 'Leave blank to keep unpriced',
+  customInputPriceAria: 'Custom input price per million tokens',
+  customOutputPriceAria: 'Custom output price per million tokens',
+  customCacheReadPriceAria: 'Custom cache read price per million tokens',
+  customCacheWritePriceAria: 'Custom cache write price per million tokens',
+  pricingNoteOverridePriced: 'Entered rates override the built-in reference for usage estimates.',
+  pricingNoteOverrideUnpriced:
+    'Entered rates are used for usage estimates; blank items stay unpriced.',
+  pricePerMillionUnit: '$ / 1M',
+
+  // Model provider picker
+  pickerAria: 'Choose a Model Provider',
+  pickerHeading: 'Add Model Provider',
+  pickerSearchPlaceholder: 'Search presets or model names...',
+  pickerSearchAria: 'Search providers',
+  pickerCustomDesc: 'Any OpenAI, Anthropic, or Gemini compatible Base URL & key',
+  pickerCustomModelFallback: 'Custom Model',
+
+  // Memory rhythm section
+  familiarOnTitle: 'Let Ailora know you over time?',
+  familiarOnBody:
+    'What she learns about you will be written straight into “About You”, “Temperament”, and “Self”, without a card each time.',
+  familiarOnConfirm: 'Turn on',
+  familiarOffTitle: 'Pause getting to know you?',
+  familiarOffBody:
+    'Changes to “About You”, “Temperament”, or “Self” will ask with a card first. What is already written stays as it is.',
+  familiarOffConfirm: 'Turn off',
+  memoryPauseOnTitle: 'Pause recording new details?',
+  memoryPauseOnBody:
+    'New daily details stay unrecorded for now. Existing memories and notes remain untouched.',
+  memoryPauseOnConfirm: 'Turn on',
+  memoryResumeTitle: 'Resume recording new details?',
+  memoryResumeBody:
+    'Ailora will note new daily details again. Deleting a conversation still never erases what she remembers.',
+  memoryResumeConfirm: 'Resume',
+  memoryCardEyebrow: 'Company',
+  memoryCardTitle: 'Memory & familiarity',
+  familiarRowTitle: 'Know you over time',
+  familiarRowDesc: 'What she learns can settle quietly into your notes without asking each time.',
+  familiarSwitchAria: 'Let Ailora get to know you',
+  memoryPauseRowDesc:
+    'Stop recording new daily details. Deleting a chat never erases saved memories.',
+  proactiveCardEyebrow: 'Reach out',
+  proactiveCardTitle: 'Proactive contact',
+  proactiveRemindersTitle: 'Proactive reminders',
+  proactiveRemindersDesc:
+    'Let her reach out first when something needs you; off means she only replies when you speak.',
+
+  // Usage section
+  usageTitle: 'Usage Overview',
+  usageUpdatedPrefix: 'Estimated from official list prices · updated ',
+  usageRangeAria: 'Usage range',
+  usageRangeToday: 'Today',
+  usageRange7d: '7d',
+  usageRange30d: '30d',
+  usageRangeAll: 'All',
+  usageMetricTurns: 'Turns / Calls',
+  usageMetricTokens: 'Total Tokens',
+  usageMetricCache: 'Cache Reuse',
+  usageMetricCost: 'Estimated Cost',
+  usageUnpricedCallsSingular: ' call not in price list',
+  usageUnpricedCallsPlural: ' calls not in price list',
+  usageDailyTrend: 'Daily Trend',
+  usageSeriesAria: 'Series',
+  usageSeriesInput: 'Input',
+  usageSeriesOutput: 'Output',
+  usageSeriesCache: 'Cache Hit',
+  usageChartAria: 'Daily usage stacked bar chart',
+  usageBarAriaUnit: ' tokens, ',
+  usageTooltipCache: 'Cache',
+  usageTooltipEstimate: 'Estimate',
+  usageBreakdownTitle: 'Breakdown by Role',
+  usageLayerMain: 'Main',
+  usageLayerWorker: 'Worker',
+  usageLayerVerifier: 'Verifier',
+  usageLayerSteward: 'Steward',
+  usageCallsSuffix: ' calls',
+  usageByModel: 'By Model',
+  usagePriceNotListed: 'Price not listed',
+  usageFootnote:
+    'Some calls use models outside the built-in official price list; those calls are excluded from the estimate.',
+};

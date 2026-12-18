@@ -65,6 +65,11 @@ jobs:
       - name: Foundation contracts, SQLite DDL & prototype gate (check-foundation)
         run: node scripts/check-foundation.mjs
 
+      - name: i18n guard (domain copy parity / no inline locale branches)
+        run: |
+          node scripts/check-i18n.mjs --self-test
+          node scripts/check-i18n.mjs
+
       - name: Workspace Code Gates (build / typecheck / lint / test)
         run: |
           if [ -d "apps/server" ] || [ -d "packages/protocol" ]; then

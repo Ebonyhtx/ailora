@@ -51,43 +51,6 @@ export interface FootprintDetailDialogProps {
 
 type PlanStepVisualStatus = ProjectedPlanStep['status'];
 
-function planStatusLabel(status: PlanStepVisualStatus, locale: LocaleCode): string {
-  const zh: Record<PlanStepVisualStatus, string> = {
-    pending: '待开始',
-    running: '正在做',
-    done: '已做好',
-    blocked: '等你点头',
-    failed: '没做成',
-    skipped: '略过',
-  };
-  const en: Record<PlanStepVisualStatus, string> = {
-    pending: 'Not started',
-    running: 'Working',
-    done: 'Done',
-    blocked: 'Waiting',
-    failed: 'Not done',
-    skipped: 'Skipped',
-  };
-  return locale === 'en-US' ? en[status] : zh[status];
-}
-
-function planStepFallback(status: PlanStepVisualStatus, isEn: boolean): string {
-  switch (status) {
-    case 'running':
-      return isEn ? 'This step is happening now.' : '正在做这一步。';
-    case 'done':
-      return isEn ? 'This step is finished.' : '这一步已经做好了。';
-    case 'failed':
-      return isEn ? 'This step did not finish.' : '这一步没能做成。';
-    case 'blocked':
-      return isEn ? 'This step is waiting for your word.' : '这一步在等你点头。';
-    case 'skipped':
-      return isEn ? 'This step was skipped.' : '这一步略过了。';
-    default:
-      return isEn ? 'This step has not started yet.' : '还没开始这一步。';
-  }
-}
-
 function cleanEvidenceDetail(detail: string): string {
   return detail.replace(/\/tasks\/run_[^/\s`)]+\//g, '');
 }
@@ -250,37 +213,28 @@ function StepTimelineIcon({
 
 function EvidenceRow({
   evidence,
-  locale,
+  copy,
   displayName,
 }: {
   readonly evidence: ProjectedEvidence;
-  readonly locale: LocaleCode;
+  readonly copy: CopyBundle;
   readonly displayName: string;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const isEn = locale === 'en-US';
   const owner = evidence.worker_label || displayName;
   const detail = cleanEvidenceDetail((evidence.detail_md ?? '').trim());
   const displayNameText = cleanEvidenceName(evidence.name);
   const needsApproval =
-    evidence.approval_state === 'pending' || detail.includes('需要确认授权后才可运行');
+    evidence.approval_state === 'pending' || /需要确认授权后才可运行/.test(detail);
   const ok = evidence.status === 'succeeded';
   const running = evidence.status === 'running';
   const statusLabel = needsApproval
-    ? isEn
-      ? 'Waiting for you'
-      : '等你点头'
+    ? copy.footprint.evidenceStatusWaiting
     : running
-      ? isEn
-        ? 'Working'
-        : '正在做'
+      ? copy.footprint.evidenceStatusWorking
       : evidence.status === 'failed' || evidence.status === 'interrupted'
-        ? isEn
-          ? 'Not done'
-          : '没做成'
-        : isEn
-          ? 'Done'
-          : '已做好';
+        ? copy.footprint.evidenceStatusNotDone
+        : copy.footprint.evidenceStatusDone;
 
   return (
     <div
@@ -329,7 +283,7 @@ function EvidenceRow({
             style={{ color: 'var(--ailora-text-muted)' }}
           >
             {owner} · {statusLabel}
-            {evidence.approval_state === 'approved' ? (isEn ? ' · approved' : ' · 已确认') : ''}
+            {evidence.approval_state === 'approved' ? copy.footprint.evidenceApprovedInline : ''}
             {evidence.output_ref ? ` · ${evidence.output_ref}` : ''}
           </span>
         </span>
@@ -354,7 +308,7 @@ function EvidenceRow({
             renderLiteraryMarkdown(detail)
           ) : (
             <span style={{ color: 'var(--ailora-text-muted)' }}>
-              {isEn ? 'No extra note for this record.' : '这条记录没有留下更多细节。'}
+              {copy.footprint.evidenceEmptyDetail}
             </span>
           )}
         </div>
@@ -409,7 +363,6 @@ export function FootprintDetailDialog({
     dialogProps,
   } = useAiloraDialog(open, onClose);
   const [selectedKey, setSelectedKey] = useState<string>('summary');
-  const isEn = locale === 'en-US';
   const [checkpointBusy, setCheckpointBusy] = useState(false);
   const [checkpointError, setCheckpointError] = useState<string | null>(null);
   const effectiveNowMs = nowMs ?? Date.now();
@@ -425,7 +378,7 @@ export function FootprintDetailDialog({
       await onDecideCheckpoint(checkpointId, decision, comment);
     } catch (err) {
       setCheckpointError(
-        err instanceof Error && err.message ? err.message : '操作没有完成，请稍后再试。',
+        err instanceof Error && err.message ? err.message : copy.footprint.actionFailed,
       );
     } finally {
       setCheckpointBusy(false);
@@ -439,7 +392,7 @@ export function FootprintDetailDialog({
       await action();
     } catch (err) {
       setCheckpointError(
-        err instanceof Error && err.message ? err.message : '操作没有完成，请稍后再试。',
+        err instanceof Error && err.message ? err.message : copy.footprint.actionFailed,
       );
     } finally {
       setCheckpointBusy(false);
@@ -563,44 +516,44 @@ export function FootprintDetailDialog({
     switch (run.status) {
       case 'completed':
         return {
-          label: isEn ? 'Completed' : '已完成',
+          label: copy.footprint.runStatus.completed,
           bg: 'rgba(61, 116, 87, 0.13)',
           fg: 'var(--ailora-accent-sage)',
         };
       case 'running':
         return {
-          label: isEn ? 'Working' : '进行中',
+          label: copy.footprint.runStatus.running,
           bg: 'rgba(62, 92, 118, 0.13)',
           fg: 'var(--ailora-accent-indigo)',
         };
       case 'queued':
         return {
-          label: isEn ? 'Starting' : '准备中',
+          label: copy.footprint.runStatus.queued,
           bg: 'var(--ailora-surface-subtle)',
           fg: 'var(--ailora-text-secondary)',
         };
       case 'awaiting_approval':
       case 'awaiting_user':
         return {
-          label: isEn ? 'Waiting for you' : '等你点个头',
+          label: copy.footprint.runStatus.waiting,
           bg: 'rgba(176, 116, 40, 0.14)',
           fg: 'var(--ailora-accent-amber)',
         };
       case 'paused':
         return {
-          label: isEn ? 'Paused' : '已暂停',
+          label: copy.footprint.runStatus.paused,
           bg: 'var(--ailora-surface-subtle)',
           fg: 'var(--ailora-text-muted)',
         };
       case 'interrupted':
         return {
-          label: isEn ? 'Interrupted' : '上次中断',
+          label: copy.footprint.runStatus.interrupted,
           bg: 'rgba(176, 116, 40, 0.14)',
           fg: 'var(--ailora-accent-amber)',
         };
       case 'cancelled':
         return {
-          label: isEn ? 'Stopped' : '已停下',
+          label: copy.footprint.runStatus.stopped,
           bg: 'var(--ailora-surface-subtle)',
           fg: 'var(--ailora-text-muted)',
         };
@@ -608,12 +561,12 @@ export function FootprintDetailDialog({
       case 'escalated':
       default:
         return {
-          label: isEn ? 'Needs attention' : '中途受阻',
+          label: copy.footprint.runStatus.needsAttention,
           bg: 'rgba(179, 69, 59, 0.13)',
           fg: 'var(--ailora-accent-danger)',
         };
     }
-  }, [isEn, run]);
+  }, [copy, run]);
 
   let fallbackSummary = '';
   if (detail?.latest_checkpoint?.state_json) {
@@ -627,13 +580,7 @@ export function FootprintDetailDialog({
   const summaryBody =
     (run?.summary_md && run.summary_md.trim()) ||
     fallbackSummary ||
-    (isActive
-      ? isEn
-        ? `${displayName} is working quietly on this task.`
-        : `${displayName} 正在台下稳步办理这件事。`
-      : isEn
-        ? 'Finished calmly.'
-        : '这件事已经按约定收尾妥当。');
+    (isActive ? copy.footprint.activeSummary(displayName) : copy.footprint.finishedSummary);
 
   const selectedEntry = selectedKey === 'summary' ? undefined : entryByKey.get(selectedKey);
 
@@ -647,13 +594,12 @@ export function FootprintDetailDialog({
       ? selectedRawStep.name
       : selectedEvidence
         ? selectedEvidence.name
-        : isEn
-          ? 'Summary'
-          : '摘要';
+        : copy.footprint.summaryTitle;
 
   const selectedPlanEvidence = selectedPlanStep ? selectedPlanStep.evidence : [];
   const rightMarkdown = selectedPlanStep
-    ? (selectedPlanStep.summary ?? '').trim() || planStepFallback(selectedPlanStep.status, isEn)
+    ? (selectedPlanStep.summary ?? '').trim() ||
+      copy.footprint.planStepFallback[selectedPlanStep.status]
     : selectedRawStep && selectedRawStep.capability !== 'worker.complete'
       ? (selectedRawStep.detail_md && cleanEvidenceDetail(selectedRawStep.detail_md.trim())) ||
         cleanEvidenceName(selectedRawStep.name)
@@ -732,9 +678,9 @@ export function FootprintDetailDialog({
               className="mt-0.5 flex items-center gap-1.5 text-xs"
               style={{ color: 'var(--ailora-text-muted)' }}
             >
-              <span>{planStatusLabel(step.status, locale)}</span>
+              <span>{copy.footprint.planStatus[step.status]}</span>
               {evidenceCount > 0 ? (
-                <span>· {isEn ? `${evidenceCount} records` : `${evidenceCount} 条记录`}</span>
+                <span>· {copy.footprint.evidenceCount(evidenceCount)}</span>
               ) : null}
             </span>
           </span>
@@ -830,9 +776,7 @@ export function FootprintDetailDialog({
                       color: 'var(--ailora-text-secondary)',
                     }}
                   >
-                    {isEn
-                      ? `${footprint.plan.done} / ${footprint.plan.total} steps`
-                      : `已做好 ${footprint.plan.done}/${footprint.plan.total} 步`}
+                    {copy.footprint.planProgress(footprint.plan.done, footprint.plan.total)}
                   </span>
                 ) : null}
                 {briefVersion > 1 || briefPending ? (
@@ -845,14 +789,10 @@ export function FootprintDetailDialog({
                       color: 'var(--ailora-text-secondary)',
                     }}
                   >
-                    {isEn ? `Brief v${briefVersion}` : `要求 v${briefVersion}`}
+                    {copy.footprint.briefVersion(briefVersion)}
                     {briefPending
-                      ? isEn
-                        ? ' · change pending'
-                        : ' · 变更待确认'
-                      : isEn
-                        ? ' · confirmed'
-                        : ' · 已确认'}
+                      ? copy.footprint.briefPendingSuffix
+                      : copy.footprint.briefConfirmedSuffix}
                   </span>
                 ) : null}
                 <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
@@ -944,7 +884,7 @@ export function FootprintDetailDialog({
                       >
                         <Minus size={16} aria-hidden="true" />
                       </span>
-                      <span>{isEn ? 'Summary' : '整体摘要'}</span>
+                      <span>{copy.footprint.summaryEntryLabel}</span>
                     </button>
                   </>
                 ) : (
@@ -953,7 +893,7 @@ export function FootprintDetailDialog({
                       className="px-2.5 pb-1 text-xs font-medium"
                       style={{ color: 'var(--ailora-text-muted)' }}
                     >
-                      {isEn ? 'Execution record' : '执行记录'}
+                      {copy.footprint.executionRecordHeading}
                     </div>
                     {steps.length === 0 ? (
                       <button
@@ -972,7 +912,7 @@ export function FootprintDetailDialog({
                           status={isActive ? 'running' : 'succeeded'}
                           capability="worker.start"
                         />
-                        <span className="truncate font-medium">{isEn ? 'Started' : '已开始'}</span>
+                        <span className="truncate font-medium">{copy.footprint.startedLabel}</span>
                       </button>
                     ) : (
                       <div className="relative">
@@ -1108,7 +1048,7 @@ export function FootprintDetailDialog({
 
               {checkpointsForRun.length > 0 || expiredApprovalsForRun.length > 0 ? (
                 <section
-                  aria-label={isEn ? 'Checkpoints and approvals' : '人工确认与审批'}
+                  aria-label={copy.footprint.checkpointsAria}
                   className="rounded-2xl p-3.5 space-y-3"
                   data-testid="footprint-checkpoints"
                   style={{
@@ -1120,7 +1060,7 @@ export function FootprintDetailDialog({
                     className="text-xs font-medium"
                     style={{ color: 'var(--ailora-text-secondary)' }}
                   >
-                    {isEn ? 'Checkpoints & approvals' : '人工确认与审批'}
+                    {copy.footprint.checkpointsHeading}
                   </div>
                   {pendingCheckpointForRun ? (
                     <div className="space-y-2" data-testid="footprint-pending-checkpoint">
@@ -1182,20 +1122,12 @@ export function FootprintDetailDialog({
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
                               {cp.status === 'approved'
-                                ? isEn
-                                  ? 'Approved'
-                                  : '已同意'
+                                ? copy.footprint.checkpointStatus.approved
                                 : cp.status === 'changes_requested'
-                                  ? isEn
-                                    ? 'Changes requested'
-                                    : '已提修改'
+                                  ? copy.footprint.checkpointStatus.changesRequested
                                   : cp.status === 'rejected'
-                                    ? isEn
-                                      ? 'Stopped'
-                                      : '已停下'
-                                    : isEn
-                                      ? 'Cancelled'
-                                      : '已取消'}
+                                    ? copy.footprint.checkpointStatus.rejected
+                                    : copy.footprint.checkpointStatus.cancelled}
                             </span>
                           </li>
                         ))}
@@ -1204,7 +1136,7 @@ export function FootprintDetailDialog({
                   {expiredApprovalsForRun.length > 0 ? (
                     <div className="space-y-1.5" data-testid="footprint-expired-approvals">
                       <div className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
-                        {isEn ? 'Expired approvals' : '已过期的审批'}
+                        {copy.footprint.expiredApprovalsHeading}
                       </div>
                       {expiredApprovalsForRun.map((approval) => (
                         <div
@@ -1224,12 +1156,8 @@ export function FootprintDetailDialog({
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
                               {approval.dismissed_at
-                                ? isEn
-                                  ? 'Ignored'
-                                  : '已忽略'
-                                : isEn
-                                  ? 'Expired'
-                                  : '已过期'}
+                                ? copy.footprint.approvalStatusDismissed
+                                : copy.footprint.approvalStatusExpired}
                             </span>
                           </span>
                           <span className="flex items-center gap-1.5 shrink-0">
@@ -1242,7 +1170,7 @@ export function FootprintDetailDialog({
                                   void runApprovalAction(() => onReissueApproval(approval.id))
                                 }
                               >
-                                {isEn ? 'Reissue' : '重新发起'}
+                                {copy.footprint.reissueApprovalBtn}
                               </button>
                             ) : null}
                             {onDismissApproval && !approval.dismissed_at ? (
@@ -1254,7 +1182,7 @@ export function FootprintDetailDialog({
                                   void runApprovalAction(() => onDismissApproval(approval.id))
                                 }
                               >
-                                {isEn ? 'Ignore' : '忽略'}
+                                {copy.footprint.ignoreApprovalBtn}
                               </button>
                             ) : null}
                           </span>
@@ -1280,7 +1208,7 @@ export function FootprintDetailDialog({
                     }}
                   >
                     <PlanStepIcon status={selectedPlanStep.status} />
-                    {planStatusLabel(selectedPlanStep.status, locale)}
+                    {copy.footprint.planStatus[selectedPlanStep.status]}
                   </span>
                   {selectedPlanStep.acceptance_criterion ? (
                     <span
@@ -1290,7 +1218,7 @@ export function FootprintDetailDialog({
                         color: 'var(--ailora-text-secondary)',
                       }}
                     >
-                      {isEn ? 'Done when: ' : '做到怎样：'}
+                      {copy.footprint.acceptanceCriterionPrefix}
                       {selectedPlanStep.acceptance_criterion}
                     </span>
                   ) : null}
@@ -1308,7 +1236,7 @@ export function FootprintDetailDialog({
               ((detail?.watch_findings?.length ?? 0) > 0 ||
                 (detail?.watch_signals?.length ?? 0) > 0) ? (
                 <section
-                  aria-label={isEn ? 'Read-only observations' : '运行观察'}
+                  aria-label={copy.footprint.observationsAria}
                   className="rounded-2xl p-3.5 space-y-2"
                   style={{
                     background: 'var(--ailora-surface-elevated)',
@@ -1320,32 +1248,22 @@ export function FootprintDetailDialog({
                       className="text-xs font-medium"
                       style={{ color: 'var(--ailora-text-secondary)' }}
                     >
-                      {isEn ? 'Read-only observations' : '运行观察（只读）'}
+                      {copy.footprint.observationsHeading}
                     </span>
                     <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
-                      {isEn
-                        ? 'Observed only; never changes actions or messages.'
-                        : '仅作观察记录，不会改动运行或发消息。'}
+                      {copy.footprint.observationsHint}
                     </span>
                   </div>
                   <ul className="space-y-1 list-none p-0 m-0">
                     {(detail?.watch_findings ?? []).map((finding) => {
                       const label =
                         finding.concern === 'liveness'
-                          ? isEn
-                            ? 'Run appears stalled'
-                            : '运行暂时没有新进展'
+                          ? copy.footprint.findingLiveness
                           : finding.concern === 'progress'
-                            ? isEn
-                              ? 'Repeated steps detected'
-                              : '出现重复步骤'
+                            ? copy.footprint.findingProgress
                             : finding.concern === 'cost'
-                              ? isEn
-                                ? 'Cost is near the budget'
-                                : '费用接近预算上限'
-                              : isEn
-                                ? 'Acceptance check failed'
-                                : '验收未通过';
+                              ? copy.footprint.findingCost
+                              : copy.footprint.findingAcceptance;
                       return (
                         <li
                           key={finding.id}
@@ -1370,40 +1288,22 @@ export function FootprintDetailDialog({
                     })}
                     {(detail?.watch_signals ?? []).map((signal) => {
                       const label = signal.signal_type.startsWith('watch.liveness')
-                        ? isEn
-                          ? 'Liveness check'
-                          : '运行节奏检查'
+                        ? copy.footprint.signalLiveness
                         : signal.signal_type.startsWith('watch.progress')
-                          ? isEn
-                            ? 'Progress check'
-                            : '进度检查'
+                          ? copy.footprint.signalProgress
                           : signal.signal_type.startsWith('watch.cost')
-                            ? isEn
-                              ? 'Budget check'
-                              : '费用检查'
+                            ? copy.footprint.signalCost
                             : signal.signal_type.startsWith('watch.acceptance')
-                              ? isEn
-                                ? 'Acceptance check'
-                                : '验收检查'
-                              : isEn
-                                ? 'Read-only signal'
-                                : '只读观察记录';
+                              ? copy.footprint.signalAcceptance
+                              : copy.footprint.signalOther;
                       const statusLabel =
                         signal.status === 'done'
-                          ? isEn
-                            ? 'recorded'
-                            : '已记录'
+                          ? copy.footprint.signalStatusRecorded
                           : signal.status === 'pending'
-                            ? isEn
-                              ? 'queued'
-                              : '待处理'
+                            ? copy.footprint.signalStatusQueued
                             : signal.status === 'failed'
-                              ? isEn
-                                ? 'not recorded'
-                                : '未完成'
-                              : isEn
-                                ? 'recorded'
-                                : '已记录';
+                              ? copy.footprint.signalStatusFailed
+                              : copy.footprint.signalStatusRecorded;
                       return (
                         <li
                           key={signal.id}
@@ -1435,15 +1335,11 @@ export function FootprintDetailDialog({
                     className="text-xs font-medium"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
-                    {isEn
-                      ? `Records (${selectedPlanEvidence.length})`
-                      : `过程记录（${selectedPlanEvidence.length}）`}
+                    {copy.footprint.recordsHeading(selectedPlanEvidence.length)}
                   </div>
                   {selectedPlanEvidence.length === 0 ? (
                     <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                      {isEn
-                        ? 'No detailed records for this step yet.'
-                        : '这一步还没有留下详细记录。'}
+                      {copy.footprint.noStepRecords}
                     </div>
                   ) : (
                     <div className="space-y-2">
@@ -1451,7 +1347,7 @@ export function FootprintDetailDialog({
                         <EvidenceRow
                           key={ev.id}
                           evidence={ev}
-                          locale={locale}
+                          copy={copy}
                           displayName={displayName}
                         />
                       ))}
@@ -1462,11 +1358,7 @@ export function FootprintDetailDialog({
 
               {selectedEvidence ? (
                 <div className="space-y-2 pt-2">
-                  <EvidenceRow
-                    evidence={selectedEvidence}
-                    locale={locale}
-                    displayName={displayName}
-                  />
+                  <EvidenceRow evidence={selectedEvidence} copy={copy} displayName={displayName} />
                 </div>
               ) : null}
 
@@ -1479,7 +1371,7 @@ export function FootprintDetailDialog({
                     className="text-xs font-medium"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
-                    {isEn ? 'Deliverables' : '产出成果'}
+                    {copy.footprint.deliverablesHeading}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {deliverables.map((d) => (

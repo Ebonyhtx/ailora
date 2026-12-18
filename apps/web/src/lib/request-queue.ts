@@ -1,3 +1,4 @@
+import { getCopy } from './i18n.js';
 import type { EphemeralSlipPayload, LocaleCode, MessageRecord, RequestEntry } from './types.js';
 
 export interface WaitQueueItem {
@@ -126,14 +127,14 @@ export function formatWaitElapsed(createdAtIso: string, nowMs: number, locale: L
   const createdMs = Date.parse(createdAtIso);
   if (!Number.isFinite(createdMs)) return '';
   const diffMs = Math.max(0, nowMs - createdMs);
-  const isEn = locale === 'en-US';
-  if (diffMs < 60_000) return isEn ? 'just now' : '刚刚';
+  const common = getCopy(locale).common;
+  if (diffMs < 60_000) return common.justNow;
   const minutes = Math.floor(diffMs / 60_000);
-  if (minutes < 60) return isEn ? `${minutes}m` : `${minutes} 分钟`;
+  if (minutes < 60) return common.minutesShortTemplate.replace('{n}', String(minutes));
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return isEn ? `${hours}h` : `${hours} 小时`;
+  if (hours < 24) return common.hoursShortTemplate.replace('{n}', String(hours));
   const days = Math.floor(hours / 24);
-  return isEn ? `${days}d` : `${days} 天`;
+  return common.daysShortTemplate.replace('{n}', String(days));
 }
 
 /** D2: weak long-pending hint only once a wait has crossed 24 hours (never auto-expires). */
@@ -148,9 +149,10 @@ export function formatLongPendingHint(
   const diffMs = nowMs - createdMs;
   if (diffMs < 24 * 60 * 60 * 1000) return null;
   const days = Math.max(1, Math.floor(diffMs / (24 * 60 * 60 * 1000)));
-  return locale === 'en-US'
-    ? `Waiting ${days} ${days === 1 ? 'day' : 'days'}`
-    : `已等待 ${days} 天`;
+  const common = getCopy(locale).common;
+  return days === 1
+    ? common.waitingLongOne
+    : common.waitingLongTemplate.replace('{days}', String(days));
 }
 
 /** Shared wait-head ordering used by ActiveRunsBoard (4.5) for pending request entries. */

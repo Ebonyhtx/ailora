@@ -1,4 +1,5 @@
 export * from './sandbox-client.js';
+export * from './sandbox-status.js';
 export * from './http-connector.js';
 export * from './mcp-client.js';
 export * from './mcp-manager.js';

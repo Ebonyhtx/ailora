@@ -1,0 +1,967 @@
+import type { BackupScope, DeviceRecord, FontScale, LocaleCode } from '../types.js';
+
+/**
+ * Settings-page copy domain (Appearance, Security & Credentials, Plugins, Devices & Backup, shell).
+ * ZH is the source of truth for keys; EN is typed as SettingsCopy so missing or extra keys fail typecheck.
+ */
+export interface SettingsCopy {
+  readonly shell: {
+    readonly seal: string;
+    readonly searchPlaceholder: string;
+    readonly searchAriaLabel: string;
+    readonly contentAriaLabel: string;
+    readonly tabs: Readonly<
+      Record<
+        'appearance' | 'models' | 'memory' | 'security' | 'usage' | 'plugins' | 'devices',
+        { readonly label: string; readonly caption: string }
+      >
+    >;
+  };
+
+  readonly appearance: {
+    readonly eyebrowPaper: string;
+    readonly eyebrowInterface: string;
+    readonly languageTitle: string;
+    readonly localeLabels: Readonly<Record<LocaleCode, string>>;
+    readonly eyebrowDisplay: string;
+    readonly fontSizeTitle: string;
+    readonly fontSizeAria: string;
+    readonly fontScales: Readonly<Record<FontScale, string>>;
+    readonly fontSample: string;
+    readonly liveAvatarDesc: string;
+    readonly restoreDefaultPortraitToast: string;
+    readonly defaultPortraitBtn: string;
+  };
+
+  readonly security: {
+    readonly destinationLabelKey: 'destination_label_zh' | 'destination_label_en';
+    readonly capabilityReversibleWriteGrant: string;
+    readonly capabilityGrant: string;
+    readonly capabilityBrowserSessionGrant: string;
+    readonly capabilityRoutineAuthorization: string;
+    readonly capabilityScopedPreapproval: string;
+    readonly expiresTemplate: string;
+    readonly usedOfMaxLeftTemplate: string;
+    readonly remainingTemplate: string;
+    readonly unlimited: string;
+    readonly actionClick: string;
+    readonly actionType: string;
+    readonly nameRequired: string;
+    readonly secretRequired: string;
+    readonly invalidWebsite: string;
+    readonly savedSafely: string;
+    readonly updated: string;
+    readonly capabilityRevokedToast: string;
+    readonly defaultsRestoredToast: string;
+    readonly removedToast: string;
+    readonly defaultPolicyTitle: string;
+    readonly webReadingTitle: string;
+    readonly webReadingDescOn: string;
+    readonly webReadingDescOff: string;
+    readonly webReadingFootnote: string;
+    readonly allowedCapabilitiesTitle: string;
+    readonly allowedCapabilitiesCountTemplate: string;
+    readonly allowedCapabilitiesDesc: string;
+    readonly allowedCapabilitiesEmpty: string;
+    readonly revokeBtn: string;
+    readonly restoreDefaultPermissionsBtn: string;
+    readonly safeStorageTitle: string;
+    readonly safeStorageDesc: string;
+    readonly addBtn: string;
+    readonly safeStorageEmpty: string;
+    readonly deleteCredentialAria: string;
+    readonly backToSafeStorage: string;
+    readonly newCredentialTitle: string;
+    readonly editCredentialTitle: string;
+    readonly websiteOriginLabel: string;
+    readonly websiteUrlAria: string;
+    readonly websiteMatchesTemplate: string;
+    readonly websiteInvalid: string;
+    readonly nameLabel: string;
+    readonly namePlaceholder: string;
+    readonly nameAria: string;
+    readonly accountOptionalLabel: string;
+    readonly accountPlaceholder: string;
+    readonly accountAria: string;
+    readonly secretLabelCreate: string;
+    readonly secretLabelEdit: string;
+    readonly secretPlaceholderCreate: string;
+    readonly secretPlaceholderEdit: string;
+    readonly secretAria: string;
+    readonly hideSecretAria: string;
+    readonly showSecretAria: string;
+    readonly notesOptionalLabel: string;
+    readonly notesPlaceholder: string;
+    readonly notesAria: string;
+    readonly deleteBtn: string;
+    readonly cancelBtn: string;
+    readonly savingBtn: string;
+    readonly saveBtn: string;
+    readonly resetConfirmTitle: string;
+    readonly resetConfirmBody: string;
+    readonly resetConfirmConfirm: string;
+    readonly webConfirmOnTitle: string;
+    readonly webConfirmOffTitle: string;
+    readonly webConfirmOnBody: string;
+    readonly webConfirmOffBody: string;
+    readonly webConfirmOnConfirm: string;
+    readonly webConfirmOffConfirm: string;
+  };
+
+  readonly plugins: {
+    readonly status: Readonly<Record<string, string>>;
+    readonly sources: Readonly<Record<string, string>>;
+    readonly componentTypeSkill: string;
+    readonly componentTypeExternalTool: string;
+    readonly componentTypeUnsupported: string;
+    readonly invalidHttpsUrl: string;
+    readonly invalidSha256: string;
+    readonly chooseArchiveFirst: string;
+    readonly enterFolderFirst: string;
+    readonly previewCancelled: string;
+    readonly pluginInstalled: string;
+    readonly importCancelled: string;
+    readonly approveBtn: string;
+    readonly revokeBtn: string;
+    readonly disableBtn: string;
+    readonly enableBtn: string;
+    readonly toolsPrefix: string;
+    readonly allowedSitesPrefix: string;
+    readonly usageTemplate: string;
+    readonly lastUsedTemplate: string;
+    readonly quarantinePrefix: string;
+    readonly elicitationRequestsLabel: string;
+    readonly unsupportedLabel: string;
+    readonly stdioElicitationUnsupported: string;
+    readonly elicitationPolicyAria: string;
+    readonly elicitationPolicyLabel: string;
+    readonly elicitationAskFirst: string;
+    readonly elicitationDeny: string;
+    readonly riskLabel: string;
+    readonly defaultRiskAria: string;
+    readonly defaultRiskLabel: string;
+    readonly riskLow: string;
+    readonly riskMedium: string;
+    readonly riskHigh: string;
+    readonly backToPlugins: string;
+    readonly pluginDetailsTitle: string;
+    readonly builtinReadOnlyNote: string;
+    readonly noComponentsYet: string;
+    readonly removePluginBtn: string;
+    readonly pluginFallbackName: string;
+    readonly enablePluginTitleTemplate: string;
+    readonly disablePluginTitleTemplate: string;
+    readonly enablePluginBody: string;
+    readonly disablePluginBody: string;
+    readonly confirmEnableBtn: string;
+    readonly confirmDisableBtn: string;
+    readonly pluginEnabledToast: string;
+    readonly pluginDisabledToast: string;
+    readonly removePluginTitle: string;
+    readonly removePluginBody: string;
+    readonly confirmRemoveBtn: string;
+    readonly pluginRemovedToast: string;
+    readonly approveComponentTitleTemplate: string;
+    readonly revokeComponentTitleTemplate: string;
+    readonly disableComponentTitleTemplate: string;
+    readonly enableComponentTitleTemplate: string;
+    readonly approveComponentBody: string;
+    readonly revokeComponentBody: string;
+    readonly disableComponentBody: string;
+    readonly enableComponentBody: string;
+    readonly confirmApproveBtn: string;
+    readonly confirmRevokeBtn: string;
+    readonly componentApprovedToast: string;
+    readonly componentRevokedToast: string;
+    readonly componentDisabledToast: string;
+    readonly componentEnabledToast: string;
+    readonly changeToolSettingsTitle: string;
+    readonly changeToolSettingsBody: string;
+    readonly confirmSaveBtn: string;
+    readonly policySavedToast: string;
+    readonly pluginsTitle: string;
+    readonly pluginsDesc: string;
+    readonly auditHealthyToast: string;
+    readonly auditAttentionToast: string;
+    readonly auditBtn: string;
+    readonly closeBtn: string;
+    readonly addPluginBtn: string;
+    readonly auditSummaryTemplate: string;
+    readonly quarantinedPrefix: string;
+    readonly invalidPrefix: string;
+    readonly unavailablePrefix: string;
+    readonly confirmImportPrefix: string;
+    readonly noComponentsInPackage: string;
+    readonly cancelBtn: string;
+    readonly installingBtn: string;
+    readonly installPluginBtn: string;
+    readonly sourceLabel: string;
+    readonly pluginSourceAria: string;
+    readonly sourceUrl: string;
+    readonly sourceUpload: string;
+    readonly sourceDirectory: string;
+    readonly pinnedShaLabel: string;
+    readonly pinnedShaPlaceholder: string;
+    readonly pluginShaAria: string;
+    readonly archiveUrlLabel: string;
+    readonly pluginArchiveUrlAria: string;
+    readonly pluginArchiveLabel: string;
+    readonly pluginArchiveFileAria: string;
+    readonly folderPathLabel: string;
+    readonly folderPathPlaceholder: string;
+    readonly pluginFolderPathAria: string;
+    readonly importFootnote: string;
+    readonly checkingBtn: string;
+    readonly validatePreviewBtn: string;
+    readonly pluginsEmpty: string;
+    readonly componentCountTemplate: string;
+    readonly removePluginAria: string;
+    readonly builtinTitle: string;
+    readonly builtinDesc: string;
+    readonly readOnlyComponentCountTemplate: string;
+    readonly reviewAuditFindings: string;
+  };
+
+  readonly devices: {
+    readonly pairingEyebrow: string;
+    readonly pairingDesc: string;
+    readonly pairNewDeviceBtn: string;
+    readonly pairingQrAlt: string;
+    readonly inviteExpired: string;
+    readonly inviteValidUntilTemplate: string;
+    readonly scanOrOpenTitle: string;
+    readonly pairingStep1: string;
+    readonly pairingStep2: string;
+    readonly pairingStep3: string;
+    readonly pairingLinkAria: string;
+    readonly copiedBtn: string;
+    readonly copyLinkBtn: string;
+    readonly hidePairingDetails: string;
+    readonly showPairingDetails: string;
+    readonly pairingIdLabel: string;
+    readonly copyPairingIdAria: string;
+    readonly oneTimeSecretLabel: string;
+    readonly secretHiddenHint: string;
+    readonly copyOneTimeSecretAria: string;
+    readonly noInviteEmpty: string;
+    readonly connectedEyebrow: string;
+    readonly connectedDevicesTitle: string;
+    readonly connectedDevicesTitleCountTemplate: string;
+    readonly connectedDevicesDesc: string;
+    readonly refreshBtn: string;
+    readonly noActiveDevices: string;
+    readonly thisDeviceBadge: string;
+    readonly platforms: Readonly<Record<DeviceRecord['platform'], string>>;
+    readonly lastActivePrefix: string;
+    readonly pairedPrefix: string;
+    readonly removeThisDevicePrompt: string;
+    readonly removeConfirmBtn: string;
+    readonly cancelBtn: string;
+    readonly removeBtn: string;
+    readonly signedInHereNote: string;
+    readonly deviceRemovedToast: string;
+    readonly removedDevicesHistoryOneTemplate: string;
+    readonly removedDevicesHistoryManyTemplate: string;
+    readonly backupScopes: Readonly<Record<BackupScope, string>>;
+    readonly backupItemCountTemplate: string;
+    readonly backupDownloadedToast: string;
+    readonly restorePrecheckPrefix: string;
+    readonly restoreMetadataOnly: string;
+    readonly restoreConfirmBtn: string;
+    readonly restoreDoneToast: string;
+    readonly restoreLegacyDoneToast: string;
+    readonly resetTitle: string;
+    readonly resetDesc: string;
+    readonly resetCancelBtn: string;
+    readonly resetPrepareBtn: string;
+    readonly resetCheckingPreview: string;
+    readonly resetWillClearTitle: string;
+    readonly resetKeepModelsLabel: string;
+    readonly resetKeepVaultLabel: string;
+    readonly resetBackupFirstBtn: string;
+    readonly resetConfirmPlaceholder: string;
+    readonly resettingBtn: string;
+    readonly resetConfirmBtn: string;
+  };
+}
+
+export function formatSettingsCopy(
+  template: string,
+  values: Readonly<Record<string, string | number>>,
+): string {
+  return template.replace(/\{(\w+)\}/g, (match: string, key: string) => {
+    const value = values[key];
+    return value === undefined ? match : String(value);
+  });
+}
+
+export const SETTINGS_ZH: SettingsCopy = {
+  shell: {
+    seal: '笺',
+    searchPlaceholder: '搜索设置项…',
+    searchAriaLabel: '搜索设置项',
+    contentAriaLabel: '设置内容',
+    tabs: {
+      appearance: { label: '外观', caption: '纸墨、字号与语言' },
+      models: { label: '模型', caption: '提供方与三档分工' },
+      memory: { label: '分寸', caption: '记忆、安静与关照' },
+      security: { label: '权限与凭据', caption: '联网、授权与凭据' },
+      usage: { label: '用量', caption: '用量与花费' },
+      plugins: { label: '插件', caption: '技能与外部工具' },
+      devices: { label: '设备与备份', caption: '配对、备份与重置' },
+    },
+  },
+  appearance: {
+    eyebrowPaper: '纸墨',
+    eyebrowInterface: '界面',
+    languageTitle: '界面语言',
+    localeLabels: { 'zh-CN': '中文', 'en-US': 'English' },
+    eyebrowDisplay: '显示',
+    fontSizeTitle: '界面与阅读字号',
+    fontSizeAria: '界面与阅读字号',
+    fontScales: {
+      small: '小号',
+      compact: '紧凑',
+      comfortable: '舒展',
+      large: '宽大',
+      xlarge: '特大',
+    },
+    fontSample: '案头灯下，字迹舒展。',
+    liveAvatarDesc: '肖像随对话神态轻轻回应，不抢话也不打扰。',
+    restoreDefaultPortraitToast: '已恢复默认肖像。',
+    defaultPortraitBtn: '恢复默认',
+  },
+  security: {
+    destinationLabelKey: 'destination_label_zh',
+    capabilityReversibleWriteGrant: '可逆写授权',
+    capabilityGrant: '能力授权',
+    capabilityBrowserSessionGrant: '浏览器会话授权',
+    capabilityRoutineAuthorization: '定时任务授权',
+    capabilityScopedPreapproval: '范围预授权',
+    expiresTemplate: '到期 {date}',
+    usedOfMaxLeftTemplate: '已用 {used}/{max} 次 · 剩余 {remaining} 次',
+    remainingTemplate: '剩余 {remaining} 次',
+    unlimited: '不限次数',
+    actionClick: '点击',
+    actionType: '输入',
+    nameRequired: '请填写名称。',
+    secretRequired: '请填写密码或令牌。',
+    invalidWebsite: '网站站点需为有效的 http(s) 网址或域名。',
+    savedSafely: '已安全存入。',
+    updated: '已更新。',
+    capabilityRevokedToast: '已收回这项能力。',
+    defaultsRestoredToast: '已恢复默认权限。',
+    removedToast: '已移除。',
+    defaultPolicyTitle: '默认策略',
+    webReadingTitle: '自动读网页',
+    webReadingDescOn: '开启后，Ailora 可直接读取和检索公开网页。',
+    webReadingDescOff: '关闭后，Ailora 不会自行打开链接或搜索资料。',
+    webReadingFootnote: '对外发消息、永久删除与付款，永远会先请你确认。',
+    allowedCapabilitiesTitle: '已允许的能力',
+    allowedCapabilitiesCountTemplate: '{count} 项',
+    allowedCapabilitiesDesc:
+      'Ailora 已记住、可直接执行的全部授权范围（类型、剩余次数与到期时间），可逐项收回；任务工作区里的写文件、构建和自检默认放行，不会出现在这里。',
+    allowedCapabilitiesEmpty: '还没有额外授权。',
+    revokeBtn: '收回',
+    restoreDefaultPermissionsBtn: '恢复默认权限',
+    safeStorageTitle: '安全存储',
+    safeStorageDesc: '保存网站账号与密码，加密留存；对话模型看不到明文。',
+    addBtn: '添加',
+    safeStorageEmpty: '还没有保存的账号。点「添加」收进来。',
+    deleteCredentialAria: '删除凭据',
+    backToSafeStorage: '返回安全存储',
+    newCredentialTitle: '添加凭据',
+    editCredentialTitle: '编辑凭据',
+    websiteOriginLabel: '网站站点（可选，用于同源匹配）',
+    websiteUrlAria: '网站地址',
+    websiteMatchesTemplate: '仅匹配完全相同的 {origin}',
+    websiteInvalid: '请填写有效的 http(s) 网址或域名，不支持通配符。',
+    nameLabel: '名称 *',
+    namePlaceholder: '如 GitHub、个人邮箱',
+    nameAria: '凭据名称',
+    accountOptionalLabel: '账号（可选）',
+    accountPlaceholder: '用户名或邮箱',
+    accountAria: '账号或用户名',
+    secretLabelCreate: '密码或令牌 *',
+    secretLabelEdit: '新密码或令牌（留空保持不变）',
+    secretPlaceholderCreate: '填写密码或访问令牌',
+    secretPlaceholderEdit: '留空保持原密码',
+    secretAria: '密码或令牌',
+    hideSecretAria: '隐藏密码',
+    showSecretAria: '显示密码',
+    notesOptionalLabel: '备注（可选）',
+    notesPlaceholder: '用途说明或补充提示',
+    notesAria: '备注',
+    deleteBtn: '删除',
+    cancelBtn: '取消',
+    savingBtn: '保存中…',
+    saveBtn: '保存',
+    resetConfirmTitle: '恢复默认权限？',
+    resetConfirmBody:
+      '所有已记住的授权范围、默认网页策略与连接器策略都会恢复默认，下次需要时会重新询问；对外发消息、永久删除与付款仍会每次先确认。',
+    resetConfirmConfirm: '确认恢复',
+    webConfirmOnTitle: '开启自动读网页？',
+    webConfirmOffTitle: '关闭自动读网页？',
+    webConfirmOnBody: '开启后，Ailora 可直接读取和检索公开网页；发信、删除与付款仍会先请你确认。',
+    webConfirmOffBody:
+      '关闭后，Ailora 不会自行打开链接或搜索资料；你贴进对话里的内容仍可照常整理。',
+    webConfirmOnConfirm: '确认开启',
+    webConfirmOffConfirm: '确认关闭',
+  },
+  plugins: {
+    status: {
+      ready: '可用',
+      needs_approval: '待审批',
+      disabled: '已禁用',
+      invalid: '无效',
+      unsupported: '不支持',
+      quarantined: '已隔离',
+      unavailable: '暂不可用',
+      error: '出错',
+      pending: '待审批',
+      approved: '已批准',
+      revoked: '已撤销',
+      not_required: '无需审批',
+    },
+    sources: {
+      builtin: '系统内置',
+      url: '网址安装',
+      upload: '压缩包上传',
+      directory: '本地目录',
+      conversation: '对话创建',
+      'legacy-mcp': '旧版 MCP 迁移',
+      'legacy-skill': '旧版技能迁移',
+      legacy: '兼容接口',
+    },
+    componentTypeSkill: '技能',
+    componentTypeExternalTool: '外部工具',
+    componentTypeUnsupported: '不支持的内容',
+    invalidHttpsUrl: '请填写 HTTPS 地址。',
+    invalidSha256: '需要填好固定的 sha256（64 位小写十六进制）。',
+    chooseArchiveFirst: '请先选择压缩包。',
+    enterFolderFirst: '请填写目录路径。',
+    previewCancelled: '已取消。',
+    pluginInstalled: '插件已安装；需要的组件请逐项批准后使用。',
+    importCancelled: '已取消导入。',
+    approveBtn: '批准',
+    revokeBtn: '撤销',
+    disableBtn: '禁用',
+    enableBtn: '启用',
+    toolsPrefix: '工具：',
+    allowedSitesPrefix: '允许站点：',
+    usageTemplate: '使用 {used} 次（成功 {ok} · 失败 {failed}）',
+    lastUsedTemplate: ' · 最近使用 {date}',
+    quarantinePrefix: '隔离原因：',
+    elicitationRequestsLabel: '补充信息请求',
+    unsupportedLabel: '不支持',
+    stdioElicitationUnsupported: '本地 stdio 传输不支持补充信息请求，始终按拒绝处理。',
+    elicitationPolicyAria: '补充信息策略',
+    elicitationPolicyLabel: '补充信息策略',
+    elicitationAskFirst: '需要审批',
+    elicitationDeny: '拒绝',
+    riskLabel: '风险',
+    defaultRiskAria: '默认风险等级',
+    defaultRiskLabel: '默认风险等级',
+    riskLow: '轻',
+    riskMedium: '适中',
+    riskHigh: '高',
+    backToPlugins: '返回插件列表',
+    pluginDetailsTitle: '插件详情',
+    builtinReadOnlyNote: '系统内置插件只读保留，始终可用。',
+    noComponentsYet: '这个插件里还没有组件。',
+    removePluginBtn: '移除插件',
+    pluginFallbackName: '',
+    enablePluginTitleTemplate: '启用「{name}」？',
+    disablePluginTitleTemplate: '禁用「{name}」？',
+    enablePluginBody: '它已批准的工作手则与外部工具会从下一个新任务开始可用。',
+    disablePluginBody: '正在进行的调用会被立刻拦住；已有审批会保留。',
+    confirmEnableBtn: '确认启用',
+    confirmDisableBtn: '确认禁用',
+    pluginEnabledToast: '插件已启用。',
+    pluginDisabledToast: '插件已禁用。',
+    removePluginTitle: '移除这个插件？',
+    removePluginBody: '它的组件、审批记录与本地插件数据都会被移除，且无法恢复。',
+    confirmRemoveBtn: '确认移除',
+    pluginRemovedToast: '插件已移除。',
+    approveComponentTitleTemplate: '批准组件「{name}」？',
+    revokeComponentTitleTemplate: '撤销组件「{name}」的授权？',
+    disableComponentTitleTemplate: '禁用组件「{name}」？',
+    enableComponentTitleTemplate: '启用组件「{name}」？',
+    approveComponentBody: '从下一个新任务开始，该组件可以在所列工具与站点范围内运行。',
+    revokeComponentBody: '授权会被移除，下一个新任务起不再运行。',
+    disableComponentBody: '该组件的调用会立刻被拦住；已有审批会保留。',
+    enableComponentBody: '该组件会从下一个新任务开始可用。',
+    confirmApproveBtn: '确认批准',
+    confirmRevokeBtn: '确认撤销',
+    componentApprovedToast: '组件已批准。',
+    componentRevokedToast: '已撤销组件授权。',
+    componentDisabledToast: '组件已禁用。',
+    componentEnabledToast: '组件已启用。',
+    changeToolSettingsTitle: '更改外部工具设置？',
+    changeToolSettingsBody:
+      '更改此设置会改变组件摘要并重置已有批准，下一个任务运行前需要重新批准。',
+    confirmSaveBtn: '确认保存',
+    policySavedToast: '策略已保存。',
+    pluginsTitle: '插件',
+    pluginsDesc:
+      '技能与外部工具统一收在这里。新增或更新内容从下一个新任务开始生效；禁用或移除外部工具会立刻拦住正在进行的调用。',
+    auditHealthyToast: '插件检查完成，没有发现异常。',
+    auditAttentionToast: '检查发现需要留意的插件。',
+    auditBtn: '检查',
+    closeBtn: '收起',
+    addPluginBtn: '添加插件',
+    auditSummaryTemplate: '{plugins} 个插件、{components} 个组件',
+    quarantinedPrefix: '已隔离：',
+    invalidPrefix: '无效：',
+    unavailablePrefix: '不可用：',
+    confirmImportPrefix: '确认导入：',
+    noComponentsInPackage: '这个包里没有识别到组件。',
+    cancelBtn: '取消',
+    installingBtn: '正在安装…',
+    installPluginBtn: '确认安装',
+    sourceLabel: '安装来源',
+    pluginSourceAria: '安装来源',
+    sourceUrl: 'HTTPS 地址',
+    sourceUpload: '上传压缩包',
+    sourceDirectory: '本地目录',
+    pinnedShaLabel: '固定 sha256 *',
+    pinnedShaPlaceholder: '64 位小写十六进制',
+    pluginShaAria: '插件 sha256',
+    archiveUrlLabel: '压缩包地址 *',
+    pluginArchiveUrlAria: '插件压缩包地址',
+    pluginArchiveLabel: '插件压缩包（.zip）*',
+    pluginArchiveFileAria: '插件压缩包文件',
+    folderPathLabel: '目录路径 *',
+    folderPathPlaceholder: '本机上的文件夹路径',
+    pluginFolderPathAria: '插件目录路径',
+    importFootnote: '预览确认前不会安装。外部工具组件安装后仍需逐项批准；密钥不会在对话里出现。',
+    checkingBtn: '正在校验…',
+    validatePreviewBtn: '校验并预览',
+    pluginsEmpty: '还没有额外插件。可以通过网址、压缩包或本地目录添加。',
+    componentCountTemplate: '{count} 个组件',
+    removePluginAria: '移除插件',
+    builtinTitle: '系统内置',
+    builtinDesc: '随 Ailora 一同提供的只读工作手则。',
+    readOnlyComponentCountTemplate: '{count} 个只读组件',
+    reviewAuditFindings: '请查看上方的检查结果。',
+  },
+  devices: {
+    pairingEyebrow: '多端同桌',
+    pairingDesc: '把手机或另一台电脑也接到同一张桌前，扫码或打开链接就能一起使用。',
+    pairNewDeviceBtn: '配对一台新设备',
+    pairingQrAlt: '设备配对二维码',
+    inviteExpired: '已过期 · 请重新生成',
+    inviteValidUntilTemplate: '{time} 前有效',
+    scanOrOpenTitle: '用新设备扫一扫，或直接打开链接',
+    pairingStep1: '在新手机或新电脑上扫描二维码，或复制链接在浏览器里打开。',
+    pairingStep2: '页面会自动读入配对编号与一次性口令，只需确认设备名称即可接入。',
+    pairingStep3: '链接仅可使用一次；过期后重新点「配对一台新设备」即可。',
+    pairingLinkAria: '配对链接',
+    copiedBtn: '已复制',
+    copyLinkBtn: '复制链接',
+    hidePairingDetails: '收起配对编号与口令',
+    showPairingDetails: '查看配对编号与口令',
+    pairingIdLabel: '配对编号',
+    copyPairingIdAria: '复制配对编号',
+    oneTimeSecretLabel: '一次性口令',
+    secretHiddenHint: '已隐藏 · 点右侧复制',
+    copyOneTimeSecretAria: '复制一次性口令',
+    noInviteEmpty:
+      '当前没有待使用的配对链接。点右上角「配对一台新设备」，会生成二维码和链接，用新手机或新电脑扫一扫就能加入。',
+    connectedEyebrow: '已连接',
+    connectedDevicesTitle: '已连接的设备',
+    connectedDevicesTitleCountTemplate: '已连接的设备（{count}）',
+    connectedDevicesDesc:
+      '每台设备各自登录。移除后该设备会立刻退出；对话与记忆仍安全留在这张桌前。',
+    refreshBtn: '刷新',
+    noActiveDevices: '还没有已连接的设备。',
+    thisDeviceBadge: '当前设备',
+    platforms: {
+      web: '浏览器',
+      pwa: '已安装的网页应用',
+      ios: 'iPhone / iPad',
+      android: 'Android',
+      desktop: '桌面端',
+      cli: '命令行',
+    },
+    lastActivePrefix: '最近活跃 ',
+    pairedPrefix: '接入于 ',
+    removeThisDevicePrompt: '移除这台设备？',
+    removeConfirmBtn: '确认移除',
+    cancelBtn: '取消',
+    removeBtn: '移除',
+    signedInHereNote: '正在这里使用',
+    deviceRemovedToast: '已移除该设备。',
+    removedDevicesHistoryOneTemplate: '历史中保留 {count} 台已移除设备。',
+    removedDevicesHistoryManyTemplate: '历史中保留 {count} 台已移除设备。',
+    backupScopes: {
+      conversations: '对话与分支记录',
+      memories: '自述、心性与记忆',
+      library_files: '收藏文档与附件原件',
+      boards_apps: '自定义应用',
+      routines: '关注约定与计划',
+      plugins: '插件与工作手则',
+      settings: '主题与使用分寸偏好',
+    },
+    backupItemCountTemplate: '{count} 项',
+    backupDownloadedToast: '备份压缩包已生成并下载。',
+    restorePrecheckPrefix: '预检完成，确认恢复：',
+    restoreMetadataOnly: '仅偏好设置',
+    restoreConfirmBtn: '确认写入并恢复',
+    restoreDoneToast: '备份已恢复生效。',
+    restoreLegacyDoneToast: '备份已恢复完成。',
+    resetTitle: '重置为初见状态',
+    resetDesc:
+      '清空对话、文件、任务、记忆、手稿、应用、回收站与未决请示，回到初次打开的样子。默认连私密凭据一起清除；不可撤销，请先备份。',
+    resetCancelBtn: '取消',
+    resetPrepareBtn: '准备重置…',
+    resetCheckingPreview: '正在清点将被擦除的内容…',
+    resetWillClearTitle: '将被清除',
+    resetKeepModelsLabel: '保留已配置好的模型与密钥',
+    resetKeepVaultLabel: '保留私密凭据与账号密码',
+    resetBackupFirstBtn: '先导出一份备份',
+    resetConfirmPlaceholder: '输入 RESET 确认清空',
+    resettingBtn: '正在重置…',
+    resetConfirmBtn: '彻底重置',
+  },
+};
+
+export const SETTINGS_EN: SettingsCopy = {
+  shell: {
+    seal: '笺',
+    searchPlaceholder: 'Search settings…',
+    searchAriaLabel: 'Search settings',
+    contentAriaLabel: 'Settings content',
+    tabs: {
+      appearance: { label: 'Appearance', caption: 'Paper, type & language' },
+      models: { label: 'Models', caption: 'Providers & three tiers' },
+      memory: { label: 'Rhythm', caption: 'Memory, quiet & care' },
+      security: { label: 'Access & Security', caption: 'Web, approvals & secrets' },
+      usage: { label: 'Usage', caption: 'Tokens & estimated cost' },
+      plugins: { label: 'Plugins', caption: 'Skills & external tools' },
+      devices: { label: 'Devices & Backup', caption: 'Pairing, backup & reset' },
+    },
+  },
+  appearance: {
+    eyebrowPaper: 'Paper & Ink',
+    eyebrowInterface: 'Interface',
+    languageTitle: 'Language',
+    localeLabels: { 'zh-CN': '中文', 'en-US': 'English' },
+    eyebrowDisplay: 'Display',
+    fontSizeTitle: 'Text size for interface & reading',
+    fontSizeAria: 'Text size',
+    fontScales: {
+      small: 'Small',
+      compact: 'Compact',
+      comfortable: 'Comfort',
+      large: 'Large',
+      xlarge: 'XL',
+    },
+    fontSample: 'Ailora · calm words at your desk',
+    liveAvatarDesc: 'Her portrait answers conversation with a soft, fading expression.',
+    restoreDefaultPortraitToast: 'Default portrait restored.',
+    defaultPortraitBtn: 'Default',
+  },
+  security: {
+    destinationLabelKey: 'destination_label_en',
+    capabilityReversibleWriteGrant: 'Reversible-write grant',
+    capabilityGrant: 'Capability grant',
+    capabilityBrowserSessionGrant: 'Browser session grant',
+    capabilityRoutineAuthorization: 'Routine authorization',
+    capabilityScopedPreapproval: 'Scoped pre-approval',
+    expiresTemplate: 'expires {date}',
+    usedOfMaxLeftTemplate: '{used}/{max} used · {remaining} left',
+    remainingTemplate: '{remaining} left',
+    unlimited: 'Unlimited',
+    actionClick: 'click',
+    actionType: 'type',
+    nameRequired: 'Please enter a name.',
+    secretRequired: 'Please enter the password or token.',
+    invalidWebsite: 'Website must be a valid http(s) URL or hostname.',
+    savedSafely: 'Saved safely.',
+    updated: 'Updated.',
+    capabilityRevokedToast: 'Capability revoked.',
+    defaultsRestoredToast: 'Default permissions restored.',
+    removedToast: 'Removed.',
+    defaultPolicyTitle: 'Default policy',
+    webReadingTitle: 'Automatic web reading',
+    webReadingDescOn: 'Ailora may read and search public pages on her own.',
+    webReadingDescOff: 'Ailora will not open links or search the web on her own.',
+    webReadingFootnote:
+      'Outbound messages, permanent deletes, and payments always ask for your confirmation.',
+    allowedCapabilitiesTitle: 'Allowed capabilities',
+    allowedCapabilitiesCountTemplate: '{count}',
+    allowedCapabilitiesDesc:
+      'Every remembered scope Ailora may act under, with its type, remaining uses and expiry; revoke any row. Writes and builds in her task workspace stay default-allowed and never appear here.',
+    allowedCapabilitiesEmpty: 'No extra permissions yet.',
+    revokeBtn: 'Revoke',
+    restoreDefaultPermissionsBtn: 'Restore default permissions',
+    safeStorageTitle: 'Safe storage',
+    safeStorageDesc: 'Keep site accounts and passwords encrypted; models never see the plaintext.',
+    addBtn: 'Add',
+    safeStorageEmpty: 'Nothing saved yet. Add a site account to keep it here.',
+    deleteCredentialAria: 'Delete credential',
+    backToSafeStorage: 'Back',
+    newCredentialTitle: 'New credential',
+    editCredentialTitle: 'Edit credential',
+    websiteOriginLabel: 'Website origin (optional)',
+    websiteUrlAria: 'Website URL',
+    websiteMatchesTemplate: 'Matches exactly {origin}',
+    websiteInvalid: 'Enter an http(s) URL or hostname; wildcards are not allowed.',
+    nameLabel: 'Name *',
+    namePlaceholder: 'e.g. GitHub, Cloud Console',
+    nameAria: 'Credential name',
+    accountOptionalLabel: 'Account (optional)',
+    accountPlaceholder: 'Username or email',
+    accountAria: 'Username',
+    secretLabelCreate: 'Password or token *',
+    secretLabelEdit: 'New password or token (blank keeps current)',
+    secretPlaceholderCreate: 'Enter password or token',
+    secretPlaceholderEdit: 'Leave blank to keep current',
+    secretAria: 'Password or token',
+    hideSecretAria: 'Hide secret',
+    showSecretAria: 'Show secret',
+    notesOptionalLabel: 'Notes (optional)',
+    notesPlaceholder: 'Usage reminder or hint',
+    notesAria: 'Notes',
+    deleteBtn: 'Delete',
+    cancelBtn: 'Cancel',
+    savingBtn: 'Saving…',
+    saveBtn: 'Save',
+    resetConfirmTitle: 'Restore default permissions?',
+    resetConfirmBody:
+      'All remembered permission scopes, default web policy, and connector policies return to defaults; Ailora will ask again next time. Outbound sends, permanent deletes, and payments still ask every time.',
+    resetConfirmConfirm: 'Restore defaults',
+    webConfirmOnTitle: 'Turn on automatic web reading?',
+    webConfirmOffTitle: 'Turn off automatic web reading?',
+    webConfirmOnBody:
+      'Ailora can read and search public pages on her own. Messages, deletes, and payments still ask first.',
+    webConfirmOffBody:
+      'Ailora will stop opening links or searching on her own. Content you paste in chat still works.',
+    webConfirmOnConfirm: 'Turn on',
+    webConfirmOffConfirm: 'Turn off',
+  },
+  plugins: {
+    status: {
+      ready: 'Ready',
+      needs_approval: 'Needs approval',
+      disabled: 'Disabled',
+      invalid: 'Invalid',
+      unsupported: 'Unsupported',
+      quarantined: 'Quarantined',
+      unavailable: 'Unavailable',
+      error: 'Error',
+      pending: 'Pending',
+      approved: 'Approved',
+      revoked: 'Revoked',
+      not_required: 'No approval needed',
+    },
+    sources: {
+      builtin: 'Built-in',
+      url: 'From URL',
+      upload: 'Uploaded archive',
+      directory: 'Local folder',
+      conversation: 'Created in chat',
+      'legacy-mcp': 'Migrated MCP',
+      'legacy-skill': 'Migrated skill',
+      legacy: 'Compatibility API',
+    },
+    componentTypeSkill: 'Skill',
+    componentTypeExternalTool: 'External tool',
+    componentTypeUnsupported: 'Unsupported',
+    invalidHttpsUrl: 'Use an HTTPS URL.',
+    invalidSha256: 'A pinned lowercase sha256 (64 hex chars) is required.',
+    chooseArchiveFirst: 'Choose an archive first.',
+    enterFolderFirst: 'Enter a folder path.',
+    previewCancelled: 'Cancelled.',
+    pluginInstalled: 'Plugin installed. Approve its components before use.',
+    importCancelled: 'Import cancelled.',
+    approveBtn: 'Approve',
+    revokeBtn: 'Revoke',
+    disableBtn: 'Disable',
+    enableBtn: 'Enable',
+    toolsPrefix: 'Tools: ',
+    allowedSitesPrefix: 'Allowed sites: ',
+    usageTemplate: 'Used {used} times ({ok} ok · {failed} failed)',
+    lastUsedTemplate: ' · Last used {date}',
+    quarantinePrefix: 'Quarantine: ',
+    elicitationRequestsLabel: 'Additional info requests',
+    unsupportedLabel: 'Unsupported',
+    stdioElicitationUnsupported: 'stdio transport cannot request additional info; always declined.',
+    elicitationPolicyAria: 'Elicitation policy',
+    elicitationPolicyLabel: 'Additional info policy',
+    elicitationAskFirst: 'Ask me first',
+    elicitationDeny: 'Decline',
+    riskLabel: 'Risk',
+    defaultRiskAria: 'Default risk tier',
+    defaultRiskLabel: 'Default risk tier',
+    riskLow: 'Light',
+    riskMedium: 'Moderate',
+    riskHigh: 'High',
+    backToPlugins: 'Back to plugins',
+    pluginDetailsTitle: 'Plugin details',
+    builtinReadOnlyNote: 'Built-in system plugins are read-only and always available.',
+    noComponentsYet: 'This plugin has no components yet.',
+    removePluginBtn: 'Remove plugin',
+    pluginFallbackName: 'plugin',
+    enablePluginTitleTemplate: 'Enable {name}?',
+    disablePluginTitleTemplate: 'Disable {name}?',
+    enablePluginBody:
+      'Its approved skills and external tools become available from the next new task.',
+    disablePluginBody:
+      'Active calls to its external tools are blocked immediately; existing approvals are kept.',
+    confirmEnableBtn: 'Enable',
+    confirmDisableBtn: 'Disable',
+    pluginEnabledToast: 'Plugin enabled.',
+    pluginDisabledToast: 'Plugin disabled.',
+    removePluginTitle: 'Remove this plugin?',
+    removePluginBody:
+      'Its components, approvals and local plugin data will be removed. This cannot be undone.',
+    confirmRemoveBtn: 'Remove',
+    pluginRemovedToast: 'Plugin removed.',
+    approveComponentTitleTemplate: 'Approve {name}?',
+    revokeComponentTitleTemplate: 'Revoke approval for {name}?',
+    disableComponentTitleTemplate: 'Disable {name}?',
+    enableComponentTitleTemplate: 'Enable {name}?',
+    approveComponentBody:
+      'The component can run within its listed tools and sites starting from the next new task.',
+    revokeComponentBody: 'Its approval is removed and calls stop on the next new task.',
+    disableComponentBody: 'Calls to this component are blocked immediately; its approval is kept.',
+    enableComponentBody: 'The component becomes available starting from the next new task.',
+    confirmApproveBtn: 'Approve',
+    confirmRevokeBtn: 'Revoke',
+    componentApprovedToast: 'Component approved.',
+    componentRevokedToast: 'Approval revoked.',
+    componentDisabledToast: 'Component disabled.',
+    componentEnabledToast: 'Component enabled.',
+    changeToolSettingsTitle: 'Change external tool settings?',
+    changeToolSettingsBody:
+      'Changing this setting changes the component digest and resets its approval; re-approval is required before the next run.',
+    confirmSaveBtn: 'Save',
+    policySavedToast: 'Policy saved.',
+    pluginsTitle: 'Plugins',
+    pluginsDesc:
+      'One home for skills and external tools. Installed content changes take effect on the next new task; disabling or removing an external tool blocks its calls immediately.',
+    auditHealthyToast: 'All plugins look healthy.',
+    auditAttentionToast: 'Some plugins need attention.',
+    auditBtn: 'Audit',
+    closeBtn: 'Close',
+    addPluginBtn: 'Add plugin',
+    auditSummaryTemplate: '{plugins} plugin(s), {components} component(s)',
+    quarantinedPrefix: 'Quarantined: ',
+    invalidPrefix: 'Invalid: ',
+    unavailablePrefix: 'Unavailable: ',
+    confirmImportPrefix: 'Confirm import: ',
+    noComponentsInPackage: 'No components were found in this package.',
+    cancelBtn: 'Cancel',
+    installingBtn: 'Installing…',
+    installPluginBtn: 'Install plugin',
+    sourceLabel: 'Source',
+    pluginSourceAria: 'Plugin source',
+    sourceUrl: 'HTTPS URL',
+    sourceUpload: 'Upload zip',
+    sourceDirectory: 'Local folder',
+    pinnedShaLabel: 'Pinned sha256 *',
+    pinnedShaPlaceholder: '64 lowercase hex characters',
+    pluginShaAria: 'Plugin sha256',
+    archiveUrlLabel: 'Archive URL *',
+    pluginArchiveUrlAria: 'Plugin archive URL',
+    pluginArchiveLabel: 'Plugin archive (.zip) *',
+    pluginArchiveFileAria: 'Plugin archive file',
+    folderPathLabel: 'Folder path *',
+    folderPathPlaceholder: 'Path on this device',
+    pluginFolderPathAria: 'Plugin folder path',
+    importFootnote:
+      'Nothing is installed until you confirm the preview. MCP components still need per-component approval afterwards; secrets never go into chat.',
+    checkingBtn: 'Checking…',
+    validatePreviewBtn: 'Validate & preview',
+    pluginsEmpty: 'No extra plugins yet. Add one by URL, zip upload, or a local folder.',
+    componentCountTemplate: '{count} component(s)',
+    removePluginAria: 'Remove plugin',
+    builtinTitle: 'Built-in',
+    builtinDesc: 'Read-only playbooks shipped with Ailora.',
+    readOnlyComponentCountTemplate: '{count} read-only component(s)',
+    reviewAuditFindings: 'Review the audit findings above.',
+  },
+  devices: {
+    pairingEyebrow: 'Companionship',
+    pairingDesc:
+      'Add a phone or another computer to the same desk. Pairing only takes one scan or link.',
+    pairNewDeviceBtn: 'Pair New Device',
+    pairingQrAlt: 'Device pairing QR code',
+    inviteExpired: 'Expired · generate a new one',
+    inviteValidUntilTemplate: 'Valid until {time}',
+    scanOrOpenTitle: 'Scan with the new device, or open the link',
+    pairingStep1: 'On the new phone or computer, scan this code or open the link below.',
+    pairingStep2:
+      'The page reads the pairing ID and one-time secret automatically — just confirm the device name.',
+    pairingStep3: 'Single-use only. If it expires, tap “Pair New Device” again.',
+    pairingLinkAria: 'Pairing link',
+    copiedBtn: 'Copied',
+    copyLinkBtn: 'Copy link',
+    hidePairingDetails: 'Hide pairing ID & secret',
+    showPairingDetails: 'Show pairing ID & secret',
+    pairingIdLabel: 'Pairing ID',
+    copyPairingIdAria: 'Copy pairing ID',
+    oneTimeSecretLabel: 'One-time secret',
+    secretHiddenHint: 'Hidden · tap copy',
+    copyOneTimeSecretAria: 'Copy one-time secret',
+    noInviteEmpty:
+      'No pairing invite active. Tap “Pair New Device” to create a QR code and link for a new phone or computer.',
+    connectedEyebrow: 'Connected',
+    connectedDevicesTitle: 'Connected devices',
+    connectedDevicesTitleCountTemplate: 'Connected devices ({count})',
+    connectedDevicesDesc:
+      'Each device has its own session. Removing a device signs it out immediately; conversations and memories stay on this desk.',
+    refreshBtn: 'Refresh',
+    noActiveDevices: 'No active devices yet.',
+    thisDeviceBadge: 'This device',
+    platforms: {
+      web: 'Browser',
+      pwa: 'Installed web app',
+      ios: 'iPhone / iPad',
+      android: 'Android',
+      desktop: 'Desktop',
+      cli: 'Command line',
+    },
+    lastActivePrefix: 'Last active ',
+    pairedPrefix: 'Paired ',
+    removeThisDevicePrompt: 'Remove this device?',
+    removeConfirmBtn: 'Remove',
+    cancelBtn: 'Cancel',
+    removeBtn: 'Remove',
+    signedInHereNote: 'Signed in here',
+    deviceRemovedToast: 'Device removed.',
+    removedDevicesHistoryOneTemplate: '{count} removed device kept in history.',
+    removedDevicesHistoryManyTemplate: '{count} removed devices kept in history.',
+    backupScopes: {
+      conversations: 'Conversations & Branches',
+      memories: 'Identity & Memories',
+      library_files: 'Collection Files & Media',
+      boards_apps: 'Custom Apps',
+      routines: 'Routines & Schedules',
+      plugins: 'Plugins & Skills',
+      settings: 'Themes & Preferences',
+    },
+    backupItemCountTemplate: '{count} items',
+    backupDownloadedToast: 'Backup archive downloaded.',
+    restorePrecheckPrefix: 'Ready to restore: ',
+    restoreMetadataOnly: 'Metadata settings only',
+    restoreConfirmBtn: 'Confirm Restore',
+    restoreDoneToast: 'Workspace restored cleanly.',
+    restoreLegacyDoneToast: 'Restored cleanly.',
+    resetTitle: 'Reset to Fresh Start',
+    resetDesc:
+      'Clear chats, files, runs, memories, notes, apps, recycle bin, and pending requests back to a fresh start. Private credentials are cleared too unless kept. This cannot be undone.',
+    resetCancelBtn: 'Cancel',
+    resetPrepareBtn: 'Reset...',
+    resetCheckingPreview: 'Checking what will be cleared…',
+    resetWillClearTitle: 'Will be cleared',
+    resetKeepModelsLabel: 'Keep model setup & keys',
+    resetKeepVaultLabel: 'Keep personal credentials',
+    resetBackupFirstBtn: 'Backup first',
+    resetConfirmPlaceholder: 'Type RESET to confirm',
+    resettingBtn: 'Resetting...',
+    resetConfirmBtn: 'Confirm Reset',
+  },
+};

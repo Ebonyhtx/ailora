@@ -84,6 +84,8 @@ export interface McpRuntimeManagerOptions {
   readonly connectorPolicy?: ConnectorPolicyStore | undefined;
   readonly allowPrivateHosts?: readonly string[] | undefined;
   readonly sandboxClient?: McpSandboxRunner | undefined;
+  /** Live sandbox readiness; stdio_sandbox fails closed until broker/Docker/image are ready. */
+  readonly sandboxAvailable?: (() => boolean) | undefined;
   readonly transportFetch?: TransportFetchFn | undefined;
   readonly dnsLookup?: DnsLookupFn | undefined;
   readonly elicitationDecision?:
@@ -822,6 +824,12 @@ export class McpRuntimeManager {
       throw new AiloraError(
         'ERR_SANDBOX_BROKER_UNAVAILABLE',
         `Sandbox broker is required for stdio_sandbox MCP server "${entry.name}"`,
+      );
+    }
+    if (this.options.sandboxAvailable && !this.options.sandboxAvailable()) {
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        `Sandbox broker is not ready (Docker or sandbox image unavailable) for stdio_sandbox MCP server "${entry.name}"`,
       );
     }
     if (!entry.stateless) {

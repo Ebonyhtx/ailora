@@ -165,9 +165,10 @@ const GENERIC_UPLOAD_NAME_RE =
   /^(?:image|img|blob|photo|screenshot|paste|clipboard|untitled|file)(?:[ _-]?\d+)?\.(?:png|jpe?g|webp|gif|bmp|avif)$/i;
 
 function buildUploadTitle(file: File, locale: LocaleCode, used: Set<string>): string {
+  const common = getCopy(locale).common;
   const raw = (file.name || '').trim();
   const isGeneric = !raw || GENERIC_UPLOAD_NAME_RE.test(raw) || /^blob$/i.test(raw);
-  const seqSuffix = (seq: number) => (locale === 'en-US' ? ` (${seq})` : `（${seq}）`);
+  const seqSuffix = (seq: number) => common.uploadSeqSuffixTemplate.replace('{seq}', String(seq));
 
   if (!isGeneric) {
     if (!used.has(raw)) {
@@ -191,13 +192,11 @@ function buildUploadTitle(file: File, locale: LocaleCode, used: Set<string>): st
   const hh = String(now.getHours()).padStart(2, '0');
   const mm = String(now.getMinutes()).padStart(2, '0');
   const isImage = file.type.startsWith('image/');
-  const base =
-    locale === 'en-US'
-      ? `${isImage ? 'Image' : 'File'} · ${now.toLocaleDateString('en-US', {
-          month: 'short',
-          day: 'numeric',
-        })} ${hh}:${mm}`
-      : `${isImage ? '图片' : '文件'} · ${now.getMonth() + 1}月${now.getDate()}日 ${hh}:${mm}`;
+  const datePart = new Intl.DateTimeFormat(locale, {
+    month: common.uploadDateMonth,
+    day: 'numeric',
+  }).format(now);
+  const base = `${isImage ? common.uploadImageLabel : common.uploadFileLabel} · ${datePart} ${hh}:${mm}`;
 
   let title = base;
   let seq = 2;
@@ -587,10 +586,10 @@ export function App() {
           delete next[threadId];
           return next;
         });
-        showTransientNote(locale === 'en-US' ? 'Stopped the current reply.' : '已停下当前回复。');
+        showTransientNote(copy.common.stoppedReply);
       })
       .catch(() => undefined);
-  }, [locale, showTransientNote]);
+  }, [copy, showTransientNote]);
 
   const handleOpenSettings = useCallback(() => {
     setSettingsOpen(true);
@@ -1493,11 +1492,11 @@ export function App() {
         void hydrateDeskData();
         return true;
       } catch (err) {
-        setAuthError(err instanceof Error ? err.message : 'Unable to start desk');
+        setAuthError(formatLocalizedError(err, locale));
         return false;
       }
     },
-    [hydrateDeskData],
+    [hydrateDeskData, locale],
   );
 
   const handleRedeemInvite = useCallback(
@@ -1518,11 +1517,11 @@ export function App() {
         await hydrateDeskData();
         return true;
       } catch (err) {
-        setAuthError(err instanceof Error ? err.message : 'Invalid or expired invite');
+        setAuthError(formatLocalizedError(err, locale));
         return false;
       }
     },
-    [hydrateDeskData],
+    [hydrateDeskData, locale],
   );
 
   const handleQuickModelSetup = useCallback(
@@ -1847,14 +1846,12 @@ export function App() {
         const title = buildUploadTitle(file, locale, used);
         const item = await ailoraApi.uploadLibraryFile(file, title, 'library');
         setLibraryItems((prev) => [item, ...prev.filter((x) => x.id !== item.id)]);
-        showTransientNote(
-          locale === 'en-US' ? `Added: ${item.title}` : `已收进收藏：${item.title}`,
-        );
+        showTransientNote(copy.common.addedToCollectionTemplate.replace('{title}', item.title));
       } catch (err) {
         showTransientNote(formatLocalizedError(err, locale));
       }
     },
-    [libraryItems, locale, showTransientNote],
+    [copy, libraryItems, locale, showTransientNote],
   );
 
   const handleStageChatFiles = useCallback(
@@ -1911,9 +1908,10 @@ export function App() {
       const prefix =
         categoryId === 'other'
           ? copy.watchStarterSeedGeneral
-          : locale === 'en-US'
-            ? `${copy.watchStarterSeedPrefix}"${categoryLabel}": `
-            : `${copy.watchStarterSeedPrefix}「${categoryLabel}」：`;
+          : `${copy.watchStarterSeedPrefix}${copy.common.watchStarterQuotedTemplate.replace(
+              '{label}',
+              categoryLabel,
+            )}`;
       // A starter opens a fresh branch so the user and Ailora can settle what this
       // 关注 item should actually track before it is written down.
       let branchSelected = false;
@@ -2253,15 +2251,13 @@ export function App() {
           setInspectRequestDetail(detail);
         })
         .catch(() => {
-          showTransientNote(
-            locale === 'en-US' ? 'That request could not be opened.' : '这张请示暂时翻不出来。',
-          );
+          showTransientNote(copy.common.requestOpenFailed);
         })
         .finally(() => {
           setInspectRequestLoading(false);
         });
     },
-    [locale, showTransientNote],
+    [copy, showTransientNote],
   );
 
   const refreshBrowserSessions = useCallback(async () => {
@@ -2319,11 +2315,7 @@ export function App() {
             setRequests(rRes.items);
           })
           .catch(() => undefined);
-        showTransientNote(
-          locale === 'en-US'
-            ? 'That side thread has already been closed.'
-            : '这条支线已收起，原消息已不在桌面上',
-        );
+        showTransientNote(copy.common.sideThreadClosed);
         return;
       }
       runCalmViewTransition(() => {
@@ -2887,7 +2879,7 @@ export function App() {
               onCiteToChat={handleCiteToChat}
               onEditAppInChat={(title) =>
                 seedComposerIdempotent(
-                  `${copy.editAppInChatPrefix}${title}${locale === 'en-US' ? '": ' : '」修改一下：'}`,
+                  `${copy.editAppInChatPrefix}${title}${copy.common.editAppInChatSuffix}`,
                 )
               }
               onUploadFile={handleUploadFile}
@@ -3060,9 +3052,7 @@ export function App() {
                 }
                 const suffix =
                   res.failed > 0
-                    ? locale === 'en-US'
-                      ? ` (${res.failed} failed)`
-                      : `（${res.failed} 项未完成）`
+                    ? copy.common.bulkFailedSuffixTemplate.replace('{failed}', String(res.failed))
                     : '';
                 showTransientNote(`${copy.collectionBulkTrashDone}${suffix}`);
               }}
@@ -3082,9 +3072,7 @@ export function App() {
                 setLibraryTrash(tr);
                 const suffix =
                   res.failed > 0
-                    ? locale === 'en-US'
-                      ? ` (${res.failed} failed)`
-                      : `（${res.failed} 项未完成）`
+                    ? copy.common.bulkFailedSuffixTemplate.replace('{failed}', String(res.failed))
                     : '';
                 showTransientNote(`${copy.collectionBulkRestoreDone}${suffix}`);
               }}
@@ -3108,9 +3096,7 @@ export function App() {
                 }
                 const suffix =
                   res.failed > 0
-                    ? locale === 'en-US'
-                      ? ` (${res.failed} failed)`
-                      : `（${res.failed} 项未完成）`
+                    ? copy.common.bulkFailedSuffixTemplate.replace('{failed}', String(res.failed))
                     : '';
                 showTransientNote(`${copy.collectionBulkDeleteDone}${suffix}`);
               }}

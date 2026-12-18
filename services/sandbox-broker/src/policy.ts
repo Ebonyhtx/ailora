@@ -1,6 +1,14 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { join, posix, sep } from 'node:path';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
+import { join, posix, relative, sep } from 'node:path';
 import {
   AiloraError,
   BrokerExecRequestSchema,
@@ -105,6 +113,41 @@ export function verifyApprovalEnvelope(
   }
 }
 
+/**
+ * Validates a controlled package registry mirror URL. Empty values are a distinct configuration
+ * error from malformed URLs so startup/health can explain the missing setting (ADR-0066).
+ */
+export function isValidPackageRegistryUrl(raw: string | undefined): boolean {
+  if (!raw || raw.trim().length === 0) return false;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function validatePackageRegistryUrl(raw: string | undefined): string {
+  if (!raw || raw.trim().length === 0) {
+    throw new AiloraError(
+      'ERR_SANDBOX_PACKAGE_REGISTRY_MISSING',
+      'Package network profile requires AILORA_SANDBOX_PACKAGE_REGISTRY to be configured',
+    );
+  }
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('unsupported protocol');
+    }
+    return parsed.toString();
+  } catch {
+    throw new AiloraError(
+      'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID',
+      'Package registry mirror URL is invalid',
+    );
+  }
+}
+
 export function directoryBytes(dir: string): number {
   let total = 0;
   const walk = (current: string): void => {
@@ -141,9 +184,13 @@ export function buildHardenedDockerArgs(
   rawRequest: BrokerExecRequest,
   options: {
     readonly dataHostDir: string;
+    /** Container-local view of the same data tree (defaults to dataHostDir outside compose). */
+    readonly dataContainerDir?: string | undefined;
     readonly allowedImages: readonly string[];
     readonly allowPackageNetwork?: boolean | undefined;
     readonly packageCacheHostDir?: string | undefined;
+    /** Host path Docker daemon resolves for the package cache bind (defaults to the local dir). */
+    readonly packageCacheBindHostDir?: string | undefined;
     readonly packageRegistryUrl?: string | undefined;
   },
 ): {
@@ -176,13 +223,15 @@ export function buildHardenedDockerArgs(
   }
 
   const hostDirClean = options.dataHostDir.replace(/\/+$/, '') || '/var/lib/ailora';
+  const containerDir =
+    (options.dataContainerDir ?? options.dataHostDir).replace(/\/+$/, '') || '/var/lib/ailora';
   const hostWorkspaceBind = `${hostDirClean}/${normalizedSubdir}:/workspace:rw`;
   const containerName = `ailora-sbx-${req.job_id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   const wantsPackageNetwork = req.network_profile === 'package';
   if (wantsPackageNetwork && options.allowPackageNetwork !== true) {
     throw new AiloraError(
-      'ERR_SANDBOX_PATH_VIOLATION',
+      'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
       'Package network profile is disabled by broker configuration',
     );
   }
@@ -190,25 +239,11 @@ export function buildHardenedDockerArgs(
   if (wantsPackageNetwork) {
     // The package network profile is fail-closed unless the broker has a pinned controlled
     // package mirror; managers are steered to that mirror inside the container.
-    if (!options.packageRegistryUrl) {
-      throw new AiloraError(
-        'ERR_SANDBOX_PATH_VIOLATION',
-        'Package network profile requires AILORA_SANDBOX_PACKAGE_REGISTRY to be configured',
-      );
-    }
-    try {
-      const parsed = new URL(options.packageRegistryUrl);
-      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-        throw new Error('unsupported protocol');
-      }
-      packageRegistryUrl = parsed.toString();
-    } catch {
-      throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', 'Package registry mirror URL is invalid');
-    }
+    packageRegistryUrl = validatePackageRegistryUrl(options.packageRegistryUrl);
   }
   if (req.package_cache === true && !options.packageCacheHostDir) {
     throw new AiloraError(
-      'ERR_SANDBOX_PATH_VIOLATION',
+      'ERR_SANDBOX_PACKAGE_CACHE_MISSING',
       'Package cache volume is not configured on this broker',
     );
   }
@@ -231,30 +266,59 @@ export function buildHardenedDockerArgs(
       );
     }
     const pluginName = req.plugin_mount.name;
-    const hostPluginsRoot = join(options.dataHostDir, 'workspace', 'plugins');
-    const hostPluginRoot = join(hostPluginsRoot, pluginName);
-    if (!existsSync(hostPluginRoot) || !statSync(hostPluginRoot).isDirectory()) {
+    // Validate containment against the broker's container-local view of the data tree; bind
+    // sources use the resolved real paths mapped back onto the host tree so a symlink swap
+    // cannot redirect the Docker daemon to a different host directory.
+    const realContainerRoot = realpathSync(containerDir);
+    const mapResolvedToHost = (resolvedPath: string): string => {
+      if (resolvedPath === realContainerRoot) return hostDirClean;
+      if (!resolvedPath.startsWith(realContainerRoot + sep)) {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `Resolved plugin mount path escapes the data root`,
+        );
+      }
+      return join(hostDirClean, relative(realContainerRoot, resolvedPath));
+    };
+    const localPluginsRoot = join(containerDir, 'workspace', 'plugins');
+    const localPluginRoot = join(localPluginsRoot, pluginName);
+    if (!existsSync(localPluginRoot) || !statSync(localPluginRoot).isDirectory()) {
       throw new AiloraError(
         'ERR_SANDBOX_PATH_VIOLATION',
         `Plugin snapshot "${pluginName}" is not mounted on the broker host`,
       );
     }
-    const realPluginsRoot = realpathSync(hostPluginsRoot);
-    const realPluginRoot = realpathSync(hostPluginRoot);
-    if (!realPluginRoot.startsWith(realPluginsRoot + sep)) {
+    const realPluginsRoot = realpathSync(localPluginsRoot);
+    const realPluginRoot = realpathSync(localPluginRoot);
+    if (
+      (realPluginsRoot !== realContainerRoot &&
+        !realPluginsRoot.startsWith(realContainerRoot + sep)) ||
+      !realPluginRoot.startsWith(realPluginsRoot + sep)
+    ) {
       throw new AiloraError(
         'ERR_SANDBOX_PATH_VIOLATION',
         `Plugin snapshot "${pluginName}" escapes the plugin root`,
       );
     }
-    const hostPluginData = join(options.dataHostDir, 'workspace', 'plugin-data', pluginName);
-    mkdirSync(hostPluginData, { recursive: true });
-    const realDataRoot = realpathSync(hostPluginData);
-    const hostPluginDataBase = join(options.dataHostDir, 'workspace', 'plugin-data');
-    const realDataBase = existsSync(hostPluginDataBase)
-      ? realpathSync(hostPluginDataBase)
+    const hostPluginRoot = mapResolvedToHost(realPluginRoot);
+    const localPluginData = join(containerDir, 'workspace', 'plugin-data', pluginName);
+    mkdirSync(localPluginData, { recursive: true });
+    try {
+      // Sandbox jobs run as uid 10001 while the broker runs as uid 65532; keep this dedicated
+      // plugin-data bind writable for the sandbox process without exposing the rest of the tree.
+      chmodSync(localPluginData, 0o777);
+    } catch {
+      // Best-effort; jobs fail closed if the bind is not writable.
+    }
+    const realDataRoot = realpathSync(localPluginData);
+    const localPluginDataBase = join(containerDir, 'workspace', 'plugin-data');
+    const realDataBase = existsSync(localPluginDataBase)
+      ? realpathSync(localPluginDataBase)
       : realDataRoot;
-    if (realDataRoot !== realDataBase && !realDataRoot.startsWith(realDataBase + sep)) {
+    if (
+      (realDataBase !== realContainerRoot && !realDataBase.startsWith(realContainerRoot + sep)) ||
+      (realDataRoot !== realDataBase && !realDataRoot.startsWith(realDataBase + sep))
+    ) {
       throw new AiloraError(
         'ERR_SANDBOX_PATH_VIOLATION',
         `Plugin data directory "${pluginName}" escapes the plugin-data root`,
@@ -269,11 +333,12 @@ export function buildHardenedDockerArgs(
       );
     }
     pluginDataGuard = { hostDir: realDataRoot, quotaBytes };
+    const hostPluginData = mapResolvedToHost(realDataRoot);
     volumeFlags.push(
       '-v',
-      `${realPluginRoot}:/plugin-root:ro`,
+      `${hostPluginRoot}:/plugin-root:ro`,
       '-v',
-      `${realDataRoot}:/plugin-data:rw`,
+      `${hostPluginData}:/plugin-data:rw`,
     );
     envFlags.push(
       '-e',
@@ -286,7 +351,8 @@ export function buildHardenedDockerArgs(
     containerWorkdir = `/plugin-root${req.plugin_mount.cwd ? `/${req.plugin_mount.cwd.replace(/\\/g, '/')}` : ''}`;
   }
   if (req.package_cache === true && options.packageCacheHostDir) {
-    volumeFlags.push('-v', `${options.packageCacheHostDir}:/cache:rw`);
+    const bindDir = options.packageCacheBindHostDir ?? options.packageCacheHostDir;
+    volumeFlags.push('-v', `${bindDir}:/cache:rw`);
     envFlags.push('-e', 'AILORA_PACKAGE_CACHE=/cache');
   }
   if (wantsPackageNetwork && packageRegistryUrl) {
@@ -302,6 +368,7 @@ export function buildHardenedDockerArgs(
     ...(req.stdin_text !== undefined ? ['-i'] : []),
     '--rm',
     '--init',
+    '--pull=never',
     wantsPackageNetwork ? '--network=bridge' : '--network=none',
     '--read-only',
     '--cap-drop=ALL',
@@ -387,6 +454,7 @@ export function buildHardenedPersistentDockerArgs(
     '-i',
     '--rm',
     '--init',
+    '--pull=never',
     '--network=none',
     '--read-only',
     '--cap-drop=ALL',

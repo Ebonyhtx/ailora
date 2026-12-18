@@ -16,6 +16,8 @@ import type {
   LocaleCode,
 } from '../lib/types.js';
 import { formatLongPendingHint, formatWaitElapsed } from '../lib/request-queue.js';
+import { getCopy } from '../lib/i18n.js';
+import { formatChatCopy } from '../lib/copy/chat.js';
 import { SoftScrollArea } from './SoftScroll.js';
 
 export type CheckpointDecision = 'approved' | 'changes_requested' | 'rejected';
@@ -53,11 +55,11 @@ function safeLinkHref(raw: string | undefined): string | null {
 }
 
 function InvalidEvidence({ locale }: { readonly locale: LocaleCode }) {
-  const isEn = locale === 'en-US';
+  const copy = getCopy(locale);
   return (
     <span className="cp-evidence-invalid" role="note">
       <AlertCircle size={16} aria-hidden="true" />
-      <span>{isEn ? 'Evidence is no longer available to preview.' : '证据已失效，无法预览'}</span>
+      <span>{copy.chat.evidenceUnavailable}</span>
     </span>
   );
 }
@@ -67,7 +69,7 @@ export function CheckpointEvidenceGrid({
   locale,
   onOpenAttachment,
 }: CheckpointEvidenceGridProps) {
-  const isEn = locale === 'en-US';
+  const copy = getCopy(locale);
   const [failedIds, setFailedIds] = useState<ReadonlySet<string>>(() => new Set());
   if (evidence.length === 0) return null;
   const markFailed = (key: string) =>
@@ -149,7 +151,7 @@ export function CheckpointEvidenceGrid({
                 type="button"
                 className="cp-evidence-image-btn"
                 onClick={() => item.library_item_id && openItem(item.library_item_id)}
-                aria-label={isEn ? `Open ${item.title}` : `查看 ${item.title}`}
+                aria-label={`${copy.chat.openImageAriaPrefix}${item.title}`}
               >
                 <img
                   src={rawSrc}
@@ -248,62 +250,52 @@ export function SpendSummaryBlock({
   readonly merged: boolean;
   readonly payment: CheckpointPaymentApproval | null | undefined;
 }) {
-  const isEn = locale === 'en-US';
+  const copy = getCopy(locale);
   const hasSpend =
     spend && (spend.amount !== undefined || spend.currency || spend.target || spend.balance_text);
   if (!hasSpend && !merged) return null;
   const amountLabel =
     spend?.amount !== undefined
       ? `${spend.currency ?? ''} ${spend.amount}`.trim()
-      : isEn
-        ? 'Amount not stated'
-        : '未写明确切金额';
+      : copy.chat.spendAmountUnstated;
   return (
     <div className="cp-spend-block">
       <div className="slip-detail-list">
         {spend?.target ? (
           <div className="slip-detail-row">
-            <span className="slip-detail-label">{isEn ? 'Target' : '目标'}</span>
+            <span className="slip-detail-label">{copy.chat.labelTarget}</span>
             <span className="slip-detail-value">{spend.target}</span>
           </div>
         ) : null}
         {hasSpend ? (
           <div className="slip-detail-row">
-            <span className="slip-detail-label">{isEn ? 'This time' : '本次金额'}</span>
+            <span className="slip-detail-label">{copy.chat.labelThisTime}</span>
             <span className="slip-detail-value">{amountLabel}</span>
           </div>
         ) : null}
         {spend?.balance_text ? (
           <div className="slip-detail-row">
-            <span className="slip-detail-label">{isEn ? 'From page' : '页面所示'}</span>
+            <span className="slip-detail-label">{copy.chat.labelFromPage}</span>
             <span className="slip-detail-value">
               {spend.balance_text}
-              <span className="cp-spend-source">
-                {isEn
-                  ? ' · copied from the page, for reference only'
-                  : '（来自页面文本，仅供参考）'}
-              </span>
+              <span className="cp-spend-source">{copy.chat.spendPageSourceSuffix}</span>
             </span>
           </div>
         ) : null}
       </div>
       {merged ? (
         <div className="cp-merged-payment" data-testid="checkpoint-merged-payment">
-          <div className="cp-merged-title">
-            {isEn ? 'Payment confirmation needed as well' : '同时需要确认支付'}
-          </div>
+          <div className="cp-merged-title">{copy.chat.mergedPaymentTitle}</div>
           <div className="slip-detail-list">
             <div className="slip-detail-row">
-              <span className="slip-detail-label">{isEn ? 'Destination' : '去向'}</span>
+              <span className="slip-detail-label">{copy.chat.labelDestination}</span>
               <span className="slip-detail-value">
                 {payment?.destination || spend?.target || '—'}
               </span>
             </div>
             <div className="slip-detail-row">
-              <span className="slip-detail-label">{isEn ? 'Risk' : '风险'}</span>
-              <span className="slip-detail-value">
-                {isEn ? 'High · this once only · valid 15 minutes' : '高 · 仅本次 · 15 分钟内有效'}
-              </span>
+              <span className="slip-detail-label">{copy.chat.labelRisk}</span>
+              <span className="slip-detail-value">{copy.chat.mergedPaymentRiskValue}</span>
             </div>
           </div>
         </div>
@@ -329,7 +321,7 @@ export function CheckpointDecisionButtons({
   readonly error: string | null;
   readonly onDecide: (decision: CheckpointDecision, comment?: string) => void;
 }) {
-  const isEn = locale === 'en-US';
+  const copy = getCopy(locale);
   const [commentOpen, setCommentOpen] = useState(false);
   const [comment, setComment] = useState('');
   const [stopConfirm, setStopConfirm] = useState(false);
@@ -338,16 +330,12 @@ export function CheckpointDecisionButtons({
       {commentOpen ? (
         <div className="space-y-2">
           <textarea
-            aria-label={isEn ? 'Change request' : '修改意见'}
+            aria-label={copy.chat.changeRequestLabel}
             className="slip-text-input w-full min-h-[76px]"
             maxLength={4000}
             value={comment}
             onChange={(e) => setComment(e.target.value)}
-            placeholder={
-              isEn
-                ? 'What should change? Leave blank to ask for a higher-quality pass.'
-                : '想怎么改？不写也会按更高质量再调整。'
-            }
+            placeholder={copy.chat.changeRequestPlaceholder}
           />
           <div className="flex items-center justify-between gap-2 text-xs">
             <span style={{ color: 'var(--ailora-text-muted)' }}>{comment.length}/4000</span>
@@ -358,7 +346,7 @@ export function CheckpointDecisionButtons({
                 disabled={busy}
                 onClick={() => setCommentOpen(false)}
               >
-                {isEn ? 'Hide' : '收起'}
+                {copy.chat.hideComment}
               </button>
               <button
                 type="button"
@@ -366,28 +354,14 @@ export function CheckpointDecisionButtons({
                 disabled={busy}
                 onClick={() => onDecide('changes_requested', comment.trim() || undefined)}
               >
-                {busy
-                  ? isEn
-                    ? 'Sending…'
-                    : '正在提交…'
-                  : isEn
-                    ? 'Ask for this change'
-                    : '按这个改'}
+                {busy ? copy.chat.submittingChanges : copy.chat.applyChange}
               </button>
             </span>
           </div>
         </div>
       ) : stopConfirm ? (
-        <div
-          className="cp-stop-confirm"
-          role="group"
-          aria-label={isEn ? 'Confirm stop' : '确认先停下'}
-        >
-          <span>
-            {isEn
-              ? 'Stop here? This task will stop and wait no longer.'
-              : '确定先停下吗？这件事会停在这里。'}
-          </span>
+        <div className="cp-stop-confirm" role="group" aria-label={copy.chat.stopConfirmAria}>
+          <span>{copy.chat.stopConfirmPrompt}</span>
           <span className="flex items-center gap-2">
             <button
               type="button"
@@ -395,7 +369,7 @@ export function CheckpointDecisionButtons({
               disabled={busy}
               onClick={() => onDecide('rejected')}
             >
-              {busy ? (isEn ? 'Stopping…' : '正在停下…') : isEn ? 'Stop it' : '确定停下'}
+              {busy ? copy.chat.stopping : copy.chat.stopConfirmBtn}
             </button>
             <button
               type="button"
@@ -403,7 +377,7 @@ export function CheckpointDecisionButtons({
               disabled={busy}
               onClick={() => setStopConfirm(false)}
             >
-              {isEn ? 'Keep going' : '再想想'}
+              {copy.chat.keepGoing}
             </button>
           </span>
         </div>
@@ -416,16 +390,10 @@ export function CheckpointDecisionButtons({
             onClick={() => onDecide('approved')}
           >
             {busy
-              ? isEn
-                ? 'Sending…'
-                : '正在回应…'
+              ? copy.chat.sendingResponding
               : merged || paymentReconfirm
-                ? isEn
-                  ? 'Confirm and pay'
-                  : '确认并支付'
-                : isEn
-                  ? 'Yes, continue'
-                  : '可以，继续'}
+                ? copy.chat.confirmAndPay
+                : copy.chat.yesContinue}
           </button>
           {allowComment ? (
             <button
@@ -434,7 +402,7 @@ export function CheckpointDecisionButtons({
               disabled={busy}
               onClick={() => setCommentOpen(true)}
             >
-              {isEn ? 'Change something' : '改一下'}
+              {copy.chat.changeSomething}
             </button>
           ) : null}
           <button
@@ -443,7 +411,7 @@ export function CheckpointDecisionButtons({
             disabled={busy}
             onClick={() => setStopConfirm(true)}
           >
-            {isEn ? 'Stop here' : '先停下'}
+            {copy.chat.stopHere}
           </button>
         </div>
       )}
@@ -452,11 +420,7 @@ export function CheckpointDecisionButtons({
           {error}
         </div>
       ) : null}
-      <div className="slip-card-hint">
-        {isEn
-          ? 'One tap is enough. Your decision goes straight to the waiting task.'
-          : '点一下就好。你的决定会直接告诉正在等的事。'}
-      </div>
+      <div className="slip-card-hint">{copy.chat.checkpointHint}</div>
     </div>
   );
 }
@@ -483,52 +447,30 @@ export function CheckpointDetailSection({
   onOpenAttachment,
   compact = false,
 }: CheckpointDetailSectionProps) {
-  const isEn = locale === 'en-US';
+  const copy = getCopy(locale);
   const pending = checkpoint.status === 'pending';
   const waitHint = formatLongPendingHint(checkpoint.created_at, nowMs, locale);
   const kindLabel =
     checkpoint.kind === 'spend'
-      ? isEn
-        ? 'Spend'
-        : '花费'
+      ? copy.chat.checkpointKindSpend
       : checkpoint.kind === 'aesthetic'
-        ? isEn
-          ? 'Look'
-          : '审美'
+        ? copy.chat.checkpointKindLook
         : checkpoint.kind === 'direction'
-          ? isEn
-            ? 'Direction'
-            : '方向'
+          ? copy.chat.checkpointKindDirection
           : checkpoint.kind === 'plan'
-            ? isEn
-              ? 'Plan'
-              : '方案'
+            ? copy.chat.checkpointKindPlan
             : checkpoint.kind === 'delivery'
-              ? isEn
-                ? 'Delivery'
-                : '交付'
-              : isEn
-                ? 'Checkpoint'
-                : '确认';
+              ? copy.chat.checkpointKindDelivery
+              : copy.chat.checkpointKindDefault;
   const statusLabel = pending
-    ? isEn
-      ? 'Waiting for you'
-      : '等你确认'
+    ? copy.chat.checkpointStatusWaiting
     : checkpoint.status === 'approved'
-      ? isEn
-        ? 'Approved'
-        : '已同意'
+      ? copy.chat.checkpointStatusApproved
       : checkpoint.status === 'changes_requested'
-        ? isEn
-          ? 'Changes requested'
-          : '已提修改'
+        ? copy.chat.checkpointStatusChanges
         : checkpoint.status === 'rejected'
-          ? isEn
-            ? 'Stopped'
-            : '已停下'
-          : isEn
-            ? 'Cancelled'
-            : '已取消';
+          ? copy.chat.checkpointStatusStopped
+          : copy.chat.checkpointStatusCancelled;
   return (
     <div className="cp-detail-section space-y-3" data-checkpoint-id={checkpoint.id}>
       <div className="flex items-center gap-2 flex-wrap text-xs">
@@ -548,7 +490,7 @@ export function CheckpointDetailSection({
         </span>
         {checkpoint.created_at ? (
           <span style={{ color: 'var(--ailora-text-muted)' }}>
-            {isEn ? 'waited ' : '已等 '}
+            {copy.chat.waitedPrefix}
             {formatWaitElapsed(checkpoint.created_at, nowMs, locale)}
           </span>
         ) : null}
@@ -568,7 +510,7 @@ export function CheckpointDetailSection({
       />
       {checkpoint.decision_comment ? (
         <div className="cp-decision-comment">
-          <span className="slip-detail-label">{isEn ? 'Your note' : '你的意见'}</span>
+          <span className="slip-detail-label">{copy.chat.decisionCommentLabel}</span>
           <span>{checkpoint.decision_comment}</span>
         </div>
       ) : null}
@@ -584,9 +526,7 @@ export function CheckpointDetailSection({
         />
       ) : null}
       {!compact && pending && !onDecide ? (
-        <div className="cp-evidence-note">
-          {isEn ? 'Open the dialogue or footprint to decide.' : '可在对话卡片或足迹详情里回应。'}
-        </div>
+        <div className="cp-evidence-note">{copy.chat.checkpointDetailHint}</div>
       ) : null}
     </div>
   );
@@ -611,29 +551,19 @@ export function CheckpointCard({
   onDecide,
   onOpenAttachment,
 }: CheckpointCardProps) {
-  const isEn = locale === 'en-US';
+  const copy = getCopy(locale);
   const merged = slip.merged_payment === true;
   const waitHint = formatLongPendingHint(slip.created_at, nowMs, locale);
   const kindLabel =
     slip.checkpoint_kind === 'spend'
-      ? isEn
-        ? 'Spend checkpoint'
-        : '花费确认'
+      ? copy.chat.checkpointCardKindSpend
       : slip.checkpoint_kind === 'aesthetic'
-        ? isEn
-          ? 'Look checkpoint'
-          : '请你确认风格'
+        ? copy.chat.checkpointCardKindLook
         : slip.checkpoint_kind === 'direction'
-          ? isEn
-            ? 'Direction checkpoint'
-            : '请你确认方向'
+          ? copy.chat.checkpointCardKindDirection
           : slip.checkpoint_kind === 'plan'
-            ? isEn
-              ? 'Plan checkpoint'
-              : '请你确认方案'
-            : isEn
-              ? 'Checkpoint'
-              : '请你确认';
+            ? copy.chat.checkpointCardKindPlan
+            : copy.chat.checkpointCardKindDefault;
   return (
     <div
       className="ephemeral-slip slip-card cp-card"
@@ -644,9 +574,11 @@ export function CheckpointCard({
       <div className="slip-card-header">
         <div className="slip-card-heading">
           <span className="slip-card-eyebrow">
-            {isEn ? 'Checkpoint' : '请你确认'} · {kindLabel}
+            {formatChatCopy(copy.chat.checkpointEyebrow, { kind: kindLabel })}
           </span>
-          <div className="slip-card-title ailora-serif">{slip.title || '请你确认'}</div>
+          <div className="slip-card-title ailora-serif">
+            {slip.title || copy.chat.checkpointWord}
+          </div>
         </div>
         {waitHint ? <span className="cp-wait-hint">{waitHint}</span> : null}
       </div>
@@ -660,11 +592,7 @@ export function CheckpointCard({
             payment={slip.payment_approval ?? null}
           />
           {slip.payment_reconfirm ? (
-            <div className="cp-merged-payment">
-              {isEn
-                ? 'The payment confirmation expired. Confirm this payment again for the same target, amount and currency; the spend checkpoint stays approved.'
-                : '支付确认已过期，请重新确认本次支付：同一目标、金额与币种，15 分钟内有效；花费检查点仍然有效。'}
-            </div>
+            <div className="cp-merged-payment">{copy.chat.paymentReconfirmNotice}</div>
           ) : null}
           {slip.evidence && slip.evidence.length > 0 ? (
             <CheckpointEvidenceGrid

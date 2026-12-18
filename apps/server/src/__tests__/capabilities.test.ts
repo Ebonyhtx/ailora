@@ -3,11 +3,18 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { AiloraError, type BrokerExecRequest, type BrokerExecResponse } from '@ailora/protocol';
+import {
+  AiloraError,
+  type BrokerExecRequest,
+  type BrokerExecResponse,
+  type BrokerHealthResponse,
+} from '@ailora/protocol';
 import { ApprovalGate, ConnectorPolicyStore } from '../approval/index.js';
 import {
   HostHttpConnector,
+  NOT_CONFIGURED_SANDBOX_STATUS,
   SandboxBrokerClient,
+  SandboxStatusProbe,
   assertSkillAuthorized,
   buildOAuthPkceChallenge,
   computeEffectiveMcpToolRisk,
@@ -208,6 +215,10 @@ describe('apps/server HostHttpConnector & SandboxBrokerClient', () => {
               active_jobs: 0,
               max_concurrent_jobs: 2,
               browser_active: false,
+              docker_ready: true,
+              sandbox_image_present: true,
+              degraded_reasons: [],
+              package_profile: { enabled: false, registry_configured: false, cache_dir: null },
             }),
             { status: 200 },
           );
@@ -394,5 +405,131 @@ describe('apps/server MCP governance, Skill Vetter & Browser Quarantine', () => 
         bytesSize: 1024,
       }),
     ).toThrowError(AiloraError);
+  });
+});
+
+describe('SandboxStatusProbe (ADR-0066)', () => {
+  function fakeClient(
+    impl: (signal?: AbortSignal) => Promise<BrokerHealthResponse>,
+  ): SandboxBrokerClient {
+    return { health: impl } as unknown as SandboxBrokerClient;
+  }
+
+  it('reports not_configured without a broker and derives real readiness from /v1/health', async () => {
+    const unconfigured = new SandboxStatusProbe(null);
+    expect(unconfigured.snapshot).toEqual(NOT_CONFIGURED_SANDBOX_STATUS);
+    unconfigured.start();
+    expect(await unconfigured.refresh()).toEqual(NOT_CONFIGURED_SANDBOX_STATUS);
+    unconfigured.stop();
+
+    const logs: Array<{ level: string; fields: Record<string, unknown>; message: string }> = [];
+    let response: BrokerHealthResponse = {
+      status: 'ok',
+      active_jobs: 0,
+      max_concurrent_jobs: 2,
+      browser_active: false,
+      docker_ready: true,
+      sandbox_image_present: true,
+      degraded_reasons: [],
+      package_profile: { enabled: false, registry_configured: false, cache_dir: null },
+    };
+    const probe = new SandboxStatusProbe(
+      fakeClient(async () => response),
+      {
+        intervalMs: 0,
+        onLog: (level, fields, message) => logs.push({ level, fields, message }),
+      },
+    );
+    expect(probe.snapshot.broker_status).toBe('unchecked');
+    probe.start();
+    await probe.refresh();
+    expect(probe.snapshot.sandbox_ready).toBe(true);
+    expect(probe.snapshot.broker_status).toBe('ready');
+    expect(probe.snapshot.docker_ready).toBe(true);
+    expect(probe.snapshot.sandbox_image_present).toBe(true);
+    expect(probe.snapshot.last_checked_at).toEqual(expect.any(String));
+    expect(logs.at(-1)?.message).toBe('sandbox.probe_complete');
+    expect(logs.at(-1)?.level).toBe('info');
+
+    response = {
+      status: 'degraded',
+      active_jobs: 0,
+      max_concurrent_jobs: 2,
+      browser_active: false,
+      docker_ready: true,
+      sandbox_image_present: false,
+      degraded_reasons: ['sandbox_image_missing'],
+      package_profile: { enabled: true, registry_configured: true, cache_dir: '/cache' },
+    };
+    await probe.refresh();
+    expect(probe.snapshot.sandbox_ready).toBe(false);
+    expect(probe.snapshot.broker_status).toBe('degraded');
+    expect(probe.snapshot.degraded_reasons).toEqual(['sandbox_image_missing']);
+    expect(probe.snapshot.package_profile?.enabled).toBe(true);
+    expect(logs.at(-1)?.level).toBe('warn');
+
+    const errorProbe = new SandboxStatusProbe(
+      fakeClient(async () => {
+        throw new Error('connect ECONNREFUSED');
+      }),
+      { intervalMs: 0 },
+    );
+    await errorProbe.refresh();
+    expect(errorProbe.snapshot).toMatchObject({
+      configured: true,
+      sandbox_ready: false,
+      broker_status: 'unavailable',
+      degraded_reasons: ['broker_unreachable'],
+    });
+  });
+
+  it('waits for the initial cold-start probe and retries a transient unavailable before denying sandbox tools', async () => {
+    const okResponse: BrokerHealthResponse = {
+      status: 'ok',
+      active_jobs: 0,
+      max_concurrent_jobs: 2,
+      browser_active: false,
+      docker_ready: true,
+      sandbox_image_present: true,
+      degraded_reasons: [],
+      package_profile: { enabled: false, registry_configured: false, cache_dir: null },
+    };
+
+    let releaseHealthy!: (response: BrokerHealthResponse) => void;
+    const firstProbe = new SandboxStatusProbe(
+      fakeClient(() => new Promise<BrokerHealthResponse>((resolve) => (releaseHealthy = resolve))),
+      { intervalMs: 0, timeoutMs: 2_000 },
+    );
+    firstProbe.start();
+    expect(firstProbe.snapshot.broker_status).toBe('unchecked');
+    const decision = firstProbe.awaitDecision({ timeoutMs: 1_000, retryTimeoutMs: 1_000 });
+    setTimeout(() => releaseHealthy(okResponse), 20);
+    expect(await decision).toBe(true);
+    expect(firstProbe.snapshot).toMatchObject({ broker_status: 'ready', sandbox_ready: true });
+
+    let attempts = 0;
+    const transientProbe = new SandboxStatusProbe(
+      fakeClient(async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error('connect ECONNREFUSED');
+        return okResponse;
+      }),
+      { intervalMs: 0 },
+    );
+    expect(await transientProbe.awaitDecision({ timeoutMs: 500, retryTimeoutMs: 500 })).toBe(true);
+    expect(attempts).toBe(2);
+    expect(transientProbe.snapshot.broker_status).toBe('ready');
+
+    const degradedProbe = new SandboxStatusProbe(
+      fakeClient(async () => ({
+        ...okResponse,
+        status: 'degraded',
+        sandbox_image_present: false,
+        degraded_reasons: ['sandbox_image_missing'],
+      })),
+      { intervalMs: 0 },
+    );
+    expect(await degradedProbe.awaitDecision()).toBe(false);
+    expect(degradedProbe.snapshot.broker_status).toBe('degraded');
   });
 });

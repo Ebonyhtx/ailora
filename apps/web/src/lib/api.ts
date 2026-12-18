@@ -48,6 +48,7 @@ import type {
   RoutineDetailPayload,
   RoutineRecord,
   RunDetailPayload,
+  SettingsRuntimeState,
   RunRecord,
   SearchResultPayload,
   SystemResetResult,
@@ -588,7 +589,7 @@ export const ailoraApi = {
       body: fd,
     });
     if (!res.ok) {
-      throw new ApiRequestError('ERR_UPLOAD', `Upload failed (${res.status})`, res.status);
+      throw new ApiRequestError('ERR_UPLOAD', 'ERR_UPLOAD', res.status);
     }
     return (await res.json()) as LibraryItemRecord;
   },
@@ -735,7 +736,7 @@ export const ailoraApi = {
     user_state: UserStateRecord;
     theme_id: string;
     ui_prefs?: UiPrefs;
-    runtime?: { sandbox_ready: boolean };
+    runtime?: SettingsRuntimeState;
   }> {
     return requestJson('/api/settings');
   },

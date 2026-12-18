@@ -1492,11 +1492,13 @@ await scenario(
       const completed = harness.store.requireRun(run.id);
       assert.equal(completed.status, 'completed');
       assert.equal(completed.brief_version, 2);
-      assert.ok(workerCalls >= 4, 'expected finish guard to defer completion until ack');
+      // finish is terminal (stopWhenToolNames), so the refused old finish + brief revision land
+      // on the next round together and no extra post-finish confirmation call is made.
+      assert.equal(workerCalls, 3, 'expected finish guard to defer completion until ack');
       assert.ok(verifierCalls >= 1, 'expected semantic verifier for check_plus route');
       assert.ok(workerPrompts[1].includes('尚未确认'), 'finish should wait for brief ack');
-      assert.ok(workerPrompts[2].includes('brief_revision'));
-      assert.ok(workerPrompts[2].includes('新要求：语气克制'));
+      assert.ok(workerPrompts[1].includes('brief_revision'));
+      assert.ok(workerPrompts[1].includes('新要求：语气克制'));
       for (const prompt of verifierPrompts) {
         assert.ok(prompt.includes('新要求：语气克制'));
         assert.ok(!prompt.includes('旧要求：内容准确'));

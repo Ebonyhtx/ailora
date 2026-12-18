@@ -12,6 +12,12 @@ import {
 import { useState } from 'react';
 import type { InteractionQuestion } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
+import {
+  formatChatCopy,
+  formatRiskTier,
+  pickLocalizedLabel,
+  type ChatCopy,
+} from '../lib/copy/chat.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import type { LocaleCode, RequestDetailPayload, RequestEntry } from '../lib/types.js';
 import { SoftScrollArea } from './SoftScroll.js';
@@ -58,74 +64,29 @@ export interface RequestDetailDialogProps {
   readonly nowMs?: number | undefined;
 }
 
-const ANSWER_KEY_LABELS: Record<string, string> = {
-  new_name: '名字',
-  name: '名字',
-  nickname: '称呼',
-  topic: '主题',
-  genre: '类型',
-  purpose: '用途',
-  length: '篇幅',
-  theme: '笺色',
-  title: '题目',
-  prompt: '想说的话',
-  decision: '选择',
-  scope: '范围',
-};
-
 /** Internal decision enum values are always shown as the same human phrases used on slips. */
-const ANSWER_VALUE_LABELS: Record<string, string> = {
-  ask_first: '只创建，每次先问我',
-  allow_auto: '允许并创建',
-  cancel: '取消',
-  approve: '同意',
-  reject: '不同意',
-  allow: '允许',
-  deny: '婉拒',
-  once: '仅这一次',
-  run: '仅这件事',
-  always: '长期允许',
-  auto: '每次自动办理',
-};
-
-const ANSWER_VALUE_LABELS_EN: Record<string, string> = {
-  ask_first: 'Create, ask me first',
-  allow_auto: 'Allow and create',
-  cancel: 'Cancel',
-  approve: 'Approve',
-  reject: 'Decline',
-  allow: 'Allow',
-  deny: 'Decline',
-  once: 'This once',
-  run: 'This task',
-  always: 'Always allow',
-  auto: 'Auto-run each time',
-};
-
-function scalarText(raw: unknown, isEn = false): string | null {
+function scalarText(raw: unknown, copy: ChatCopy): string | null {
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
     if (!trimmed) return null;
-    const labels = isEn ? ANSWER_VALUE_LABELS_EN : ANSWER_VALUE_LABELS;
-    const decisionLabel = labels[trimmed] ?? ANSWER_VALUE_LABELS[trimmed];
-    return decisionLabel ?? trimmed;
+    return copy.answerValueLabels[trimmed] ?? trimmed;
   }
   if (typeof raw === 'number') return String(raw);
-  if (typeof raw === 'boolean') return isEn ? (raw ? 'Yes' : 'No') : raw ? '是' : '否';
+  if (typeof raw === 'boolean') return raw ? copy.yes : copy.no;
   return null;
 }
 
-function rawScalarText(raw: unknown): string | null {
+function rawScalarText(raw: unknown, copy: ChatCopy): string | null {
   if (typeof raw === 'string') return raw.trim() ? raw.trim() : null;
   if (typeof raw === 'number') return String(raw);
-  if (typeof raw === 'boolean') return raw ? '是' : '否';
+  if (typeof raw === 'boolean') return raw ? copy.yes : copy.no;
   return null;
 }
 
-function collectAnswerValues(raw: unknown, isEn = false): string[] {
-  const scalar = scalarText(raw, isEn);
+function collectAnswerValues(raw: unknown, copy: ChatCopy): string[] {
+  const scalar = scalarText(raw, copy);
   if (scalar !== null) return [scalar];
-  if (Array.isArray(raw)) return raw.flatMap((item) => collectAnswerValues(item, isEn));
+  if (Array.isArray(raw)) return raw.flatMap((item) => collectAnswerValues(item, copy));
   if (raw && typeof raw === 'object') {
     const obj = raw as Record<string, unknown>;
     for (const key of [
@@ -140,18 +101,18 @@ function collectAnswerValues(raw: unknown, isEn = false): string[] {
     ]) {
       const val = obj[key];
       if (val === undefined || val === null || val === '') continue;
-      const found = collectAnswerValues(val, isEn);
+      const found = collectAnswerValues(val, copy);
       if (found.length > 0) return found;
     }
-    return Object.values(obj).flatMap((item) => collectAnswerValues(item, isEn));
+    return Object.values(obj).flatMap((item) => collectAnswerValues(item, copy));
   }
   return [];
 }
 
-function collectRawAnswerValues(raw: unknown): string[] {
-  const scalar = rawScalarText(raw);
+function collectRawAnswerValues(raw: unknown, copy: ChatCopy): string[] {
+  const scalar = rawScalarText(raw, copy);
   if (scalar !== null) return [scalar];
-  if (Array.isArray(raw)) return raw.flatMap(collectRawAnswerValues);
+  if (Array.isArray(raw)) return raw.flatMap((item) => collectRawAnswerValues(item, copy));
   if (raw && typeof raw === 'object') {
     const obj = raw as Record<string, unknown>;
     for (const key of [
@@ -166,10 +127,10 @@ function collectRawAnswerValues(raw: unknown): string[] {
     ]) {
       const val = obj[key];
       if (val === undefined || val === null || val === '') continue;
-      const found = collectRawAnswerValues(val);
+      const found = collectRawAnswerValues(val, copy);
       if (found.length > 0) return found;
     }
-    return Object.values(obj).flatMap(collectRawAnswerValues);
+    return Object.values(obj).flatMap((item) => collectRawAnswerValues(item, copy));
   }
   return [];
 }
@@ -198,23 +159,23 @@ function rawAnswerForQuestion(
 
 function humanizeAnswers(
   answers: unknown,
-  selectedLabel?: unknown,
-  selectedValue?: unknown,
-  isEn = false,
+  selectedLabel: unknown,
+  selectedValue: unknown,
+  copy: ChatCopy,
 ): string[] {
-  const topLabel = scalarText(selectedLabel, isEn);
+  const topLabel = scalarText(selectedLabel, copy);
   if (topLabel) return [topLabel];
   if (!answers) {
-    const topValue = scalarText(selectedValue, isEn);
+    const topValue = scalarText(selectedValue, copy);
     if (topValue) return [topValue];
   }
   if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
-    return collectAnswerValues(answers, isEn);
+    return collectAnswerValues(answers, copy);
   }
   const obj = answers as Record<string, unknown>;
-  const objLabel = scalarText(obj['selected_label'], isEn);
+  const objLabel = scalarText(obj['selected_label'], copy);
   if (objLabel) return [objLabel];
-  const objValue = scalarText(obj['selected_value'], isEn);
+  const objValue = scalarText(obj['selected_value'], copy);
   if (objValue) return [objValue];
   const entries = Object.entries(obj).filter(
     ([, value]) => value !== null && value !== undefined && value !== '',
@@ -222,20 +183,18 @@ function humanizeAnswers(
   if (entries.length === 0) return [];
   if (entries.length === 1) {
     const [key, value] = entries[0]!;
-    const text = collectAnswerValues(value, isEn).join(isEn ? ', ' : '、');
+    const text = collectAnswerValues(value, copy).join(copy.listSeparator);
     if (!text) return [];
-    const label = ANSWER_KEY_LABELS[key];
-    if (label) return [isEn ? `${key.replace(/_/g, ' ')}: ${text}` : `${label}：${text}`];
+    const label = copy.answerKeyLabels[key];
+    if (label) return [`${label}${copy.answerKeyValueSeparator}${text}`];
     return [text];
   }
   return entries
     .map(([key, value]) => {
-      const text = collectAnswerValues(value, isEn).join(isEn ? ', ' : '、');
+      const text = collectAnswerValues(value, copy).join(copy.listSeparator);
       if (!text) return '';
-      const label = isEn
-        ? key.replace(/_/g, ' ')
-        : (ANSWER_KEY_LABELS[key] ?? key.replace(/_/g, ' '));
-      return isEn ? `${label}: ${text}` : `${label}：${text}`;
+      const label = copy.answerKeyLabels[key] ?? key.replace(/_/g, ' ');
+      return `${label}${copy.answerKeyValueSeparator}${text}`;
     })
     .filter((line) => line.length > 0);
 }
@@ -244,20 +203,20 @@ function resolveQuestionAnswer(
   q: InteractionQuestion,
   answers: unknown,
   singleQuestion: boolean,
-  selectedLabel?: unknown,
-  selectedValue?: unknown,
-  isEn = false,
+  selectedLabel: unknown,
+  selectedValue: unknown,
+  copy: ChatCopy,
 ): { readonly values: string[]; readonly display: string[]; readonly raw: unknown } {
   const raw = rawAnswerForQuestion(answers, q.id, singleQuestion);
-  const values = collectRawAnswerValues(raw);
+  const values = collectRawAnswerValues(raw, copy);
   if (values.length === 0 && singleQuestion && typeof selectedValue === 'string') {
     const rawSelected = selectedValue.trim();
     if (rawSelected) values.push(rawSelected);
   }
   const optionLabel = new Map((q.options ?? []).map((opt) => [opt.id, opt.label] as const));
-  const display = values.map((value) => scalarText(optionLabel.get(value) ?? value, isEn) ?? value);
+  const display = values.map((value) => scalarText(optionLabel.get(value) ?? value, copy) ?? value);
   if (display.length === 0) {
-    const label = scalarText(selectedLabel, isEn);
+    const label = scalarText(selectedLabel, copy);
     if (label) display.push(label);
   }
   return { values, display, raw };
@@ -272,7 +231,7 @@ function formatMoment(
   try {
     const date = new Date(iso);
     const sameYear = date.getFullYear() === new Date().getFullYear();
-    return new Intl.DateTimeFormat(locale === 'en-US' ? 'en-US' : 'zh-CN', {
+    return new Intl.DateTimeFormat(locale, {
       ...(sameYear ? {} : { year: 'numeric' }),
       month: 'short',
       day: 'numeric',
@@ -286,51 +245,29 @@ function formatMoment(
   }
 }
 
-function connectorLabel(connector: string, isEn: boolean): string {
+function connectorLabel(connector: string, copy: ChatCopy): string {
   const key = connector.trim().toLowerCase();
-  const zh: Record<string, string> = {
-    http: '网页',
-    email: '邮件',
-    browser: '浏览器',
-    fs: '本地文件',
-    file: '本地文件',
-    sandbox: '命令',
-    search: '搜索',
-    github: 'GitHub',
-    mcp: '外部工具',
-  };
-  const en: Record<string, string> = {
-    http: 'web',
-    email: 'email',
-    browser: 'browser',
-    fs: 'local files',
-    file: 'local files',
-    sandbox: 'command',
-    search: 'search',
-    github: 'GitHub',
-    mcp: 'external tool',
-  };
-  if (key.startsWith('mcp:')) return isEn ? 'external tool' : '外部工具';
-  return (isEn ? en[key] : zh[key]) ?? (isEn ? 'a tool' : '一个工具');
+  if (key.startsWith('mcp:')) return copy.connectorExternalTool;
+  return copy.connectorLabels[key] ?? copy.connectorFallbackTool;
 }
 
 function destinationLabel(
   destination: string,
   connector: string,
   useCase: string,
-  isEn: boolean,
+  copy: ChatCopy,
   labelZh?: string,
   labelEn?: string,
 ): string {
   const value = destination.trim();
   if (!value) return '';
   if (useCase === 'worker_package_install') {
-    return (isEn ? labelEn : labelZh) ?? value;
+    return pickLocalizedLabel(copy, labelZh, labelEn) ?? value;
   }
   if (connector.trim().toLowerCase() === 'sandbox' || /^tasks\/[A-Za-z0-9_-]+/i.test(value)) {
-    return isEn ? 'its own workspace' : '这次任务的工作区';
+    return copy.workspaceDestination;
   }
-  if (value.startsWith('cred://')) return isEn ? 'a stored credential' : '已存凭据';
+  if (value.startsWith('cred://')) return copy.storedCredential;
   return value;
 }
 
@@ -375,7 +312,6 @@ export function RequestDetailDialog({
     onClickBackdrop,
     dialogProps,
   } = useAiloraDialog(open, onClose);
-  const isEn = locale === 'en-US';
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [elicitationDrafts, setElicitationDrafts] = useState<Record<string, ElicitationValues>>({});
@@ -391,9 +327,7 @@ export function RequestDetailDialog({
     try {
       await onDecideCheckpoint(checkpointId, decision, comment);
     } catch (err) {
-      setActionError(
-        err instanceof Error && err.message ? err.message : '操作没有完成，请稍后再试。',
-      );
+      setActionError(err instanceof Error && err.message ? err.message : copy.chat.actionFailed);
     } finally {
       setActionBusy(false);
     }
@@ -405,9 +339,7 @@ export function RequestDetailDialog({
     try {
       await action();
     } catch (err) {
-      setActionError(
-        err instanceof Error && err.message ? err.message : '操作没有完成，请稍后再试。',
-      );
+      setActionError(err instanceof Error && err.message ? err.message : copy.chat.actionFailed);
     } finally {
       setActionBusy(false);
     }
@@ -438,41 +370,42 @@ export function RequestDetailDialog({
         const sent = formatMoment(detail.created_at, locale, timezone);
         if (detail.status === 'pending') {
           return detail.expires_at
-            ? isEn
-              ? `Sent ${sent} · you can answer until ${formatMoment(detail.expires_at, locale, timezone)}`
-              : `${sent} 递出 · ${formatMoment(detail.expires_at, locale, timezone)} 前都可以回应`
-            : isEn
-              ? `Sent ${sent}`
-              : `${sent} 递出`;
+            ? formatChatCopy(copy.chat.timelinePendingWithExpiry, {
+                sent,
+                until: formatMoment(detail.expires_at, locale, timezone),
+              })
+            : formatChatCopy(copy.chat.timelineSent, { sent });
         }
         if (detail.decided_at) {
-          return isEn
-            ? `Sent ${sent} · settled ${formatMoment(detail.decided_at, locale, timezone)}`
-            : `${sent} 递出 · ${formatMoment(detail.decided_at, locale, timezone)} 有了着落`;
+          return formatChatCopy(copy.chat.timelineDecided, {
+            sent,
+            decided: formatMoment(detail.decided_at, locale, timezone),
+          });
         }
         if (detail.status === 'expired' && detail.expires_at) {
-          return isEn
-            ? `Sent ${sent} · expired ${formatMoment(detail.expires_at, locale, timezone)}`
-            : `${sent} 递出 · ${formatMoment(detail.expires_at, locale, timezone)} 过了期限`;
+          return formatChatCopy(copy.chat.timelineExpired, {
+            sent,
+            expires: formatMoment(detail.expires_at, locale, timezone),
+          });
         }
-        return isEn ? `Sent ${sent}` : `${sent} 递出`;
+        return formatChatCopy(copy.chat.timelineSent, { sent });
       })()
     : '';
 
   const standaloneAnswers = detail
-    ? humanizeAnswers(detail.answers, detail.selected_label, detail.selected_value, isEn)
+    ? humanizeAnswers(detail.answers, detail.selected_label, detail.selected_value, copy.chat)
     : [];
 
   const approvalScopeLabel = (scope: string): string => {
-    if (scope === 'once') return isEn ? 'This once' : '仅这一次';
-    if (scope === 'run') return isEn ? 'This task' : '这件事';
-    if (scope === 'always') return isEn ? 'Ongoing' : '长期许可';
+    if (scope === 'once') return copy.chat.scopeOnce;
+    if (scope === 'run') return copy.chat.scopeRun;
+    if (scope === 'always') return copy.chat.scopeAlways;
     return copy.unknownLabel;
   };
   const approvalRiskLabel = (risk: string): string => {
-    if (risk === 'high') return isEn ? 'Important' : '要紧';
-    if (risk === 'medium') return isEn ? 'Moderate' : '适中';
-    if (risk === 'low') return isEn ? 'Light' : '轻';
+    if (risk === 'high') return copy.chat.riskImportant;
+    if (risk === 'medium') return copy.chat.riskModerate;
+    if (risk === 'low') return copy.chat.riskLight;
     return copy.unknownLabel;
   };
 
@@ -500,7 +433,7 @@ export function RequestDetailDialog({
               </span>
             ) : null}
             <h2 className="ailora-serif text-lg font-medium m-0 break-words">
-              {detail?.title ?? (loading ? (isEn ? 'Opening…' : '正在翻看…') : '')}
+              {detail?.title ?? (loading ? copy.chat.openingRecordShort : '')}
             </h2>
             {detail?.subtitle ? (
               <p
@@ -535,7 +468,7 @@ export function RequestDetailDialog({
                 className="animate-spin motion-reduce:animate-none"
                 aria-hidden="true"
               />
-              <span>{isEn ? 'Opening the record…' : '正在翻看这张请示…'}</span>
+              <span>{copy.chat.openingRecord}</span>
             </div>
           ) : null}
 
@@ -562,70 +495,23 @@ export function RequestDetailDialog({
                     const isComponent = pc.card_kind === 'plugin_component_approval';
                     const confirmLabel = isComponent
                       ? pc.approval_action === 'approve'
-                        ? isEn
-                          ? 'Approve component'
-                          : '批准授权'
-                        : isEn
-                          ? 'Revoke approval'
-                          : '撤销授权'
+                        ? copy.chat.approveComponent
+                        : copy.chat.revokeApproval
                       : pc.operation === 'install'
-                        ? isEn
-                          ? 'Install'
-                          : '确认安装'
+                        ? copy.chat.pluginInstall
                         : pc.operation === 'remove'
-                          ? isEn
-                            ? 'Remove'
-                            : '确认移除'
+                          ? copy.chat.pluginRemove
                           : pc.operation === 'set_enabled' ||
                               pc.operation === 'component_set_enabled'
                             ? pc.enabled
-                              ? isEn
-                                ? 'Enable'
-                                : '确认启用'
-                              : isEn
-                                ? 'Disable'
-                                : '确认禁用'
-                            : isEn
-                              ? 'Confirm'
-                              : '确认';
+                              ? copy.chat.pluginEnable
+                              : copy.chat.pluginDisable
+                            : copy.chat.pluginConfirm;
                     const pending = detail.status === 'pending';
-                    const componentTypeText = (type: string): string => {
-                      if (type === 'skill') return isEn ? 'Skill' : '技能';
-                      if (type === 'mcp') return isEn ? 'External tool' : '外部工具';
-                      if (type === 'unsupported') return isEn ? 'Unsupported' : '不支持的内容';
-                      return type;
-                    };
-                    const componentStatusText = (status: string): string => {
-                      const zh: Record<string, string> = {
-                        ready: '可用',
-                        needs_approval: '待审批',
-                        disabled: '已禁用',
-                        invalid: '无效',
-                        unsupported: '不支持',
-                        quarantined: '已隔离',
-                        unavailable: '暂不可用',
-                        error: '出错',
-                        pending: '待审批',
-                        approved: '已批准',
-                        revoked: '已撤销',
-                        not_required: '无需审批',
-                      };
-                      const en: Record<string, string> = {
-                        ready: 'Ready',
-                        needs_approval: 'Needs approval',
-                        disabled: 'Disabled',
-                        invalid: 'Invalid',
-                        unsupported: 'Unsupported',
-                        quarantined: 'Quarantined',
-                        unavailable: 'Unavailable',
-                        error: 'Error',
-                        pending: 'Pending',
-                        approved: 'Approved',
-                        revoked: 'Revoked',
-                        not_required: 'No approval needed',
-                      };
-                      return (isEn ? en[status] : zh[status]) ?? status;
-                    };
+                    const componentTypeText = (type: string): string =>
+                      copy.chat.pluginComponentTypeLabels[type] ?? type;
+                    const componentStatusText = (status: string): string =>
+                      copy.chat.pluginComponentStatusLabels[status] ?? status;
                     const decide = (decision: 'confirm' | 'cancel') => {
                       if (!onDecidePluginCard || actionBusy) return;
                       const cardId = detail.card_id ?? detail.id;
@@ -636,7 +522,7 @@ export function RequestDetailDialog({
                           setActionError(
                             err instanceof Error && err.message
                               ? err.message
-                              : '操作没有完成，请稍后再试。',
+                              : copy.chat.actionFailed,
                           ),
                         )
                         .finally(() => setActionBusy(false));
@@ -647,14 +533,14 @@ export function RequestDetailDialog({
                         data-testid="plugin-card-detail-section"
                       >
                         <div className="request-section-label">
-                          {isEn ? 'Plugin request' : '插件确认'}
+                          {copy.chat.pluginRequestSection}
                         </div>
                         {detail.subtitle ? (
                           <p className="request-body-text">{detail.subtitle}</p>
                         ) : null}
                         <div className="request-route">
                           <span className="request-chip">
-                            {isComponent ? (isEn ? 'Component' : '组件') : isEn ? 'Plugin' : '插件'}
+                            {isComponent ? copy.chat.labelComponent : copy.chat.labelPlugin}
                           </span>
                           <span className="request-route-text">
                             {pc.display_name || pc.plugin_name || '—'}
@@ -666,9 +552,7 @@ export function RequestDetailDialog({
                         {isComponent ? (
                           <div className="slip-detail-list">
                             <div className="slip-detail-row">
-                              <span className="slip-detail-label">
-                                {isEn ? 'Component' : '组件'}
-                              </span>
+                              <span className="slip-detail-label">{copy.chat.labelComponent}</span>
                               <span className="slip-detail-value">
                                 {pc.component_display_name || pc.component_key} ·{' '}
                                 {pc.component_type}/{pc.component_key}
@@ -676,12 +560,12 @@ export function RequestDetailDialog({
                             </div>
                             {pc.scopes ? (
                               <div className="slip-detail-row">
-                                <span className="slip-detail-label">{isEn ? 'Scope' : '范围'}</span>
+                                <span className="slip-detail-label">{copy.chat.labelScope}</span>
                                 <span className="slip-detail-value">
-                                  {isEn ? 'Tools' : '工具'}：
+                                  {copy.chat.toolsPrefix}
                                   {pc.scopes.allowed_tools.join(', ') || '—'}
                                   {pc.scopes.egress_domains.length > 0
-                                    ? ` · ${isEn ? 'Sites' : '站点'}：${pc.scopes.egress_domains.join(', ')}`
+                                    ? ` · ${copy.chat.sitesPrefix}${pc.scopes.egress_domains.join(', ')}`
                                     : ''}
                                 </span>
                               </div>
@@ -718,19 +602,14 @@ export function RequestDetailDialog({
                                   typeof (pc.component['mcp'] as Record<string, unknown>)[
                                     'default_risk_tier'
                                   ] === 'string'
-                                    ? isEn
-                                      ? `risk: ${String((pc.component['mcp'] as Record<string, unknown>)['default_risk_tier'])}`
-                                      : `风险：${
+                                    ? `${copy.chat.riskLabelPrefix}${formatRiskTier(
+                                        String(
                                           (pc.component['mcp'] as Record<string, unknown>)[
                                             'default_risk_tier'
-                                          ] === 'high'
-                                            ? '高'
-                                            : (pc.component['mcp'] as Record<string, unknown>)[
-                                                  'default_risk_tier'
-                                                ] === 'low'
-                                              ? '轻'
-                                              : '适中'
-                                        }`
+                                          ],
+                                        ),
+                                        copy.chat,
+                                      )}`
                                     : '',
                                 ]
                                   .filter(Boolean)
@@ -765,7 +644,7 @@ export function RequestDetailDialog({
                         ) : null}
                         {(pc.warnings?.length ?? 0) > 0 ? (
                           <p className="settings-row-desc">
-                            {isEn ? 'Warnings: ' : '提示：'}
+                            {copy.chat.warningsPrefix}
                             {(pc.warnings ?? []).join(' · ')}
                           </p>
                         ) : null}
@@ -790,13 +669,11 @@ export function RequestDetailDialog({
                               disabled={actionBusy}
                               onClick={() => decide('cancel')}
                             >
-                              {isEn ? 'Cancel' : '取消'}
+                              {copy.cancelAction}
                             </button>
                           </div>
                         ) : pending ? (
-                          <div className="request-empty-answer">
-                            {isEn ? 'Respond in the dialogue.' : '请回到对话里回应。'}
-                          </div>
+                          <div className="request-empty-answer">{copy.chat.respondInDialogue}</div>
                         ) : null}
                       </section>
                     );
@@ -808,9 +685,7 @@ export function RequestDetailDialog({
                   className="request-sheet space-y-3"
                   data-testid="checkpoint-detail-section"
                 >
-                  <div className="request-section-label">
-                    {isEn ? 'Human checkpoint' : '人工确认'}
-                  </div>
+                  <div className="request-section-label">{copy.chat.checkpointSectionLabel}</div>
                   <CheckpointDetailSection
                     checkpoint={detail.checkpoint}
                     locale={locale}
@@ -839,7 +714,7 @@ export function RequestDetailDialog({
                       singleQuestion,
                       detail.selected_label,
                       detail.selected_value,
-                      isEn,
+                      copy.chat,
                     );
                     const answered = display.length > 0;
                     const options = q.options ?? [];
@@ -857,28 +732,22 @@ export function RequestDetailDialog({
                             <span className="min-w-0 flex-1">
                               <span className="request-answer-caption">
                                 {q.kind === 'text'
-                                  ? isEn
-                                    ? 'You wrote'
-                                    : '你写的是'
-                                  : isEn
-                                    ? 'You chose'
-                                    : '你选的是'}
+                                  ? copy.chat.answerYouWrote
+                                  : copy.chat.answerYouChose}
                               </span>
                               <span className="request-answer-text">
-                                {display.join(isEn ? ', ' : '、')}
+                                {display.join(copy.chat.listSeparator)}
                               </span>
                             </span>
                           </div>
                         ) : (
-                          <div className="request-empty-answer">
-                            {isEn ? 'No answer was left here.' : '这里没有留下回答'}
-                          </div>
+                          <div className="request-empty-answer">{copy.chat.noAnswerLeft}</div>
                         )}
                         {isChoice && options.length > 0 ? (
                           answered ? (
                             <details className="request-fold">
                               <summary>
-                                {isEn ? 'See the other options' : '看看当时还有哪些可选'}
+                                {copy.chat.seeOtherOptions}
                                 <ChevronDown size={16} aria-hidden="true" />
                               </summary>
                               <ul className="request-option-list">
@@ -930,18 +799,14 @@ export function RequestDetailDialog({
                 </section>
               ) : standaloneAnswers.length > 0 ? (
                 <section className="request-sheet">
-                  <div className="request-section-label">
-                    {isEn ? 'What you left' : '你留下的回答'}
-                  </div>
+                  <div className="request-section-label">{copy.chat.whatYouLeft}</div>
                   <div className="request-answer-text">
-                    {standaloneAnswers.join(isEn ? '; ' : '；')}
+                    {standaloneAnswers.join(copy.chat.semicolonSeparator)}
                   </div>
                 </section>
               ) : detail.answers ? (
                 <section className="request-sheet">
-                  <div className="request-empty-answer">
-                    {isEn ? 'No readable answer was recorded.' : '这里没有留下可读的回答'}
-                  </div>
+                  <div className="request-empty-answer">{copy.chat.noReadableAnswer}</div>
                 </section>
               ) : null}
 
@@ -953,7 +818,7 @@ export function RequestDetailDialog({
                       aria-hidden="true"
                       style={{ color: 'var(--ailora-accent-amber)' }}
                     />
-                    <span>{isEn ? 'What this allowed' : '这张请示允许的事'}</span>
+                    <span>{copy.chat.whatThisAllowed}</span>
                   </div>
                   <div className="request-route">
                     <span className="request-chip">
@@ -963,13 +828,14 @@ export function RequestDetailDialog({
                       {approvalRiskLabel(detail.approval.risk_tier)}
                     </span>
                     <span className="request-route-text">
-                      {isEn ? 'via' : '经由'} {connectorLabel(detail.approval.connector, isEn)}
+                      {copy.chat.viaPrefix}
+                      {connectorLabel(detail.approval.connector, copy.chat)}
                       {detail.approval.destination
-                        ? ` · ${isEn ? 'to' : '去向'} ${destinationLabel(
+                        ? ` · ${copy.chat.toPrefix}${destinationLabel(
                             detail.approval.destination,
                             detail.approval.connector,
                             detail.approval.use_case,
-                            isEn,
+                            copy.chat,
                             detail.approval.destination_label_zh,
                             detail.approval.destination_label_en,
                           )}`
@@ -995,29 +861,21 @@ export function RequestDetailDialog({
                   {detail.approval.script_preview ? (
                     <details className="request-fold">
                       <summary>
-                        {isEn ? 'See the exact action' : '看看具体要做什么'}
+                        {copy.chat.seeExactAction}
                         <ChevronDown size={16} aria-hidden="true" />
                       </summary>
                       <pre className="request-code">{detail.approval.script_preview}</pre>
                     </details>
                   ) : null}
                   {detail.approval.dismissed_at ? (
-                    <div className="request-empty-answer">
-                      {isEn
-                        ? 'Ignored — no permission was granted or consumed.'
-                        : '已忽略，没有授权或消耗任何额度。'}
-                    </div>
+                    <div className="request-empty-answer">{copy.chat.ignoredNote}</div>
                   ) : null}
                   {detail.status === 'expired' ||
                   detail.approval.status === 'expired' ||
                   Boolean(detail.approval.dismissed_at) ? (
                     <div className="space-y-2">
                       {!detail.approval.dismissed_at ? (
-                        <p className="request-body-text">
-                          {isEn
-                            ? 'This confirmation has expired. Reissue it for a fresh 15 minutes, or ignore it.'
-                            : '这张确认已经过期。可以重新发起（新的 15 分钟有效期），或者忽略它。'}
-                        </p>
+                        <p className="request-body-text">{copy.chat.approvalExpiredBodyDetail}</p>
                       ) : null}
                       {actionError ? (
                         <div className="cp-decision-error" role="alert">
@@ -1036,13 +894,7 @@ export function RequestDetailDialog({
                               )
                             }
                           >
-                            {actionBusy
-                              ? isEn
-                                ? 'Reissuing…'
-                                : '正在重新发起…'
-                              : isEn
-                                ? 'Reissue'
-                                : '重新发起'}
+                            {actionBusy ? copy.chat.reissuing : copy.chat.reissue}
                           </button>
                         ) : null}
                         {!detail.approval.dismissed_at && onDismissApproval ? (
@@ -1056,7 +908,7 @@ export function RequestDetailDialog({
                               )
                             }
                           >
-                            {isEn ? 'Ignore' : '忽略'}
+                            {copy.chat.ignore}
                           </button>
                         ) : null}
                       </div>
@@ -1070,9 +922,7 @@ export function RequestDetailDialog({
                   className="request-sheet space-y-3"
                   data-testid="elicitation-detail-section"
                 >
-                  <div className="request-section-label">
-                    {isEn ? 'External tool request' : '外部工具请求补充信息'}
-                  </div>
+                  <div className="request-section-label">{copy.chat.elicitationSectionLabel}</div>
                   <p className="request-body-text">{detail.elicitation.message}</p>
                   <div className="request-route">
                     <span className="request-chip">{detail.elicitation.mode}</span>
@@ -1119,7 +969,7 @@ export function RequestDetailDialog({
                           ) : null}
                           {errors.length > 0 ? (
                             <div className="cp-decision-error" role="status">
-                              {errors.join(isEn ? '; ' : '；')}
+                              {errors.join(copy.chat.semicolonSeparator)}
                             </div>
                           ) : null}
                           {actionError ? (
@@ -1146,19 +996,15 @@ export function RequestDetailDialog({
                                       setActionError(
                                         err instanceof Error && err.message
                                           ? err.message
-                                          : '操作没有完成，请稍后再试。',
+                                          : copy.chat.actionFailed,
                                       ),
                                     )
                                     .finally(() => setActionBusy(false));
                                 }}
                               >
                                 {actionBusy
-                                  ? isEn
-                                    ? 'Sending…'
-                                    : '正在回应…'
-                                  : isEn
-                                    ? 'Approve and continue'
-                                    : '批准并继续'}
+                                  ? copy.chat.sendingResponding
+                                  : copy.chat.approveAndContinue}
                               </button>
                               <button
                                 type="button"
@@ -1175,13 +1021,13 @@ export function RequestDetailDialog({
                                       setActionError(
                                         err instanceof Error && err.message
                                           ? err.message
-                                          : '操作没有完成，请稍后再试。',
+                                          : copy.chat.actionFailed,
                                       ),
                                     )
                                     .finally(() => setActionBusy(false));
                                 }}
                               >
-                                {isEn ? 'Decline' : '拒绝'}
+                                {copy.chat.decline}
                               </button>
                               {onDismissApproval ? (
                                 <button
@@ -1195,7 +1041,7 @@ export function RequestDetailDialog({
                                     })
                                   }
                                 >
-                                  {isEn ? 'Cancel' : '取消'}
+                                  {copy.cancelAction}
                                 </button>
                               ) : null}
                             </div>
@@ -1204,9 +1050,7 @@ export function RequestDetailDialog({
                       );
                     })()
                   ) : (
-                    <div className="request-empty-answer">
-                      {isEn ? 'This request has been settled.' : '这条补充信息请求已有结果。'}
-                    </div>
+                    <div className="request-empty-answer">{copy.chat.elicitationSettled}</div>
                   )}
                 </section>
               ) : null}
@@ -1221,22 +1065,16 @@ export function RequestDetailDialog({
                     />
                     <span>
                       {detail.proposal.doc_key === 'SOUL.md'
-                        ? isEn
-                          ? 'A note on nature'
-                          : '关于「心性」的修改'
+                        ? copy.chat.proposalTitleSoul
                         : detail.proposal.doc_key === 'USER.md'
-                          ? isEn
-                            ? 'A note about you'
-                            : '关于「关于你」的修改'
-                          : isEn
-                            ? 'A note on self'
-                            : '关于「自述」的修改'}
+                          ? copy.chat.proposalTitleUser
+                          : copy.chat.proposalTitleSelf}
                     </span>
                   </div>
                   {detail.proposal.reason_md ? (
                     <p className="request-body-text">{detail.proposal.reason_md}</p>
                   ) : null}
-                  <div className="request-diff" aria-label={isEn ? 'Proposed changes' : '改动预览'}>
+                  <div className="request-diff" aria-label={copy.chat.proposedChangesAria}>
                     {diffLines(detail.proposal.diff_md).map((line, idx) => (
                       <div key={`diff-${idx}`} className="request-diff-line" data-kind={line.kind}>
                         <span className="request-diff-sign" aria-hidden="true">
@@ -1263,7 +1101,7 @@ export function RequestDetailDialog({
                         }
                         className="slip-btn slip-btn-primary"
                       >
-                        {isEn ? 'Approve change' : '同意修改'}
+                        {copy.chat.approveChange}
                       </button>
                       <button
                         type="button"
@@ -1274,7 +1112,7 @@ export function RequestDetailDialog({
                         }
                         className="slip-btn slip-btn-secondary"
                       >
-                        {isEn ? 'Keep as is' : '暂不改动'}
+                        {copy.chat.proposalDetailKeep}
                       </button>
                     </div>
                   ) : (
@@ -1292,9 +1130,7 @@ export function RequestDetailDialog({
                   className="request-link-row"
                 >
                   <span className="min-w-0">
-                    <span className="request-link-label">
-                      {isEn ? 'Linked task' : '关联的事情'}
-                    </span>
+                    <span className="request-link-label">{copy.chat.linkedTask}</span>
                     <span className="request-link-title">{detail.run.title}</span>
                   </span>
                   <ChevronRight size={16} aria-hidden="true" />
@@ -1313,18 +1149,14 @@ export function RequestDetailDialog({
                   }}
                   className="request-back-btn"
                 >
-                  {isEn ? 'Back to dialogue' : '回到对话里回应'}
+                  {copy.chat.backToDialogue}
                 </button>
               ) : null}
 
               {detail.status !== 'pending' ? (
                 <div className="request-settled-note">
                   <AlertCircle size={16} aria-hidden="true" />
-                  <span>
-                    {isEn
-                      ? 'Settled — the slip left the dialogue and the record stays here.'
-                      : '已经落定，案上的卡片收回，记录留在这里。'}
-                  </span>
+                  <span>{copy.chat.settledNote}</span>
                 </div>
               ) : null}
             </>

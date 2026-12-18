@@ -32,7 +32,6 @@ export interface DeviceFileTreeProps {
 }
 
 export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: DeviceFileTreeProps) {
-  const isEn = locale === 'en-US';
   const [cwd, setCwd] = useState('/');
   const [rootLabel, setRootLabel] = useState('workspace');
   const [entries, setEntries] = useState<FsEntryRecord[]>([]);
@@ -147,7 +146,7 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
                 void loadDir(parts.length <= 1 ? '/' : `/${parts.slice(0, -1).join('/')}`)
               }
               className="icon-btn"
-              aria-label={isEn ? 'Parent folder' : '上一级'}
+              aria-label={copy.collection.parentFolderLabel}
             >
               <ArrowLeft size={16} aria-hidden="true" />
             </button>
@@ -300,7 +299,7 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
                         color: 'var(--ailora-text-secondary)',
                       }}
                     >
-                      {rawCodeMode ? (isEn ? 'Reader' : '阅读') : isEn ? 'Source' : '源码'}
+                      {rawCodeMode ? copy.collection.readerTab : copy.collection.sourceTab}
                     </button>
                   ) : null}
                   {preview.kind === 'text' && preview.content ? (
@@ -322,7 +321,7 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
                       ) : (
                         <Copy size={16} aria-hidden="true" className="ailora-sig sig-copy" />
                       )}
-                      <span>{copied ? (isEn ? 'Copied' : '已复制') : isEn ? 'Copy' : '复制'}</span>
+                      <span>{copied ? copy.collection.copied : copy.collection.copyBtn}</span>
                     </button>
                   ) : null}
                   <button
@@ -393,7 +392,7 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
               className="h-full flex items-center justify-center text-xs ailora-serif"
               style={{ color: 'var(--ailora-text-muted)' }}
             >
-              {isEn ? 'Select a file to preview' : '点选左侧文件以预览'}
+              {copy.collection.selectFileToPreview}
             </div>
           )}
         </div>

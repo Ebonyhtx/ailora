@@ -25,9 +25,19 @@ function dockerSandboxReady(): boolean {
 }
 
 const integrationReady = dockerSandboxReady();
+const requiredIntegration = process.env.AILORA_REQUIRE_DOCKER_INTEGRATION === '1';
 const INTEGRATION_BROKER_SECRET = 'integration_broker_secret_32_bytes';
 
 describe('@ailora/sandbox-broker image integration', () => {
+  if (requiredIntegration) {
+    it('requires a running Docker daemon and DEFAULT_SANDBOX_IMAGE when AILORA_REQUIRE_DOCKER_INTEGRATION=1', () => {
+      expect(
+        integrationReady,
+        `Docker and ${DEFAULT_SANDBOX_IMAGE} are required when AILORA_REQUIRE_DOCKER_INTEGRATION=1 (build deploy/docker/Dockerfile.sandbox and tag it ${DEFAULT_SANDBOX_IMAGE})`,
+      ).toBe(true);
+    });
+  }
+
   (integrationReady ? it : it.skip)(
     'runs `node --version` inside the hardened sandbox image as a real Docker job',
     async () => {

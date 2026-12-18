@@ -58,9 +58,15 @@ function verifyDeployAndEvalConfigs() {
     'evals/local-harness.mjs',
     'deploy/compose.yaml',
     'deploy/Caddyfile',
+    'deploy/bootstrap.sh',
+    'deploy/bootstrap.ps1',
     'deploy/docker/Dockerfile.core',
     'deploy/docker/Dockerfile.broker',
     'deploy/docker/Dockerfile.sandbox',
+    'scripts/restore-drill.mjs',
+    'scripts/e2e-docker-integration.mjs',
+    'scripts/check-i18n.mjs',
+    'scripts/i18n-allowlist.json',
   ];
   for (const rel of required) {
     if (!existsSync(join(ROOT, rel))) {
@@ -72,6 +78,13 @@ function verifyDeployAndEvalConfigs() {
   execFileSync(process.execPath, ['--check', join(ROOT, 'evals/local-harness.mjs')], {
     stdio: 'pipe',
   });
+  for (const script of [
+    'scripts/restore-drill.mjs',
+    'scripts/e2e-docker-integration.mjs',
+    'scripts/check-i18n.mjs',
+  ]) {
+    execFileSync(process.execPath, ['--check', join(ROOT, script)], { stdio: 'pipe' });
+  }
   console.log(
     '[foundation] OK: ESLint syntax, eval runner & Docker/Caddy/Litestream files verified.',
   );

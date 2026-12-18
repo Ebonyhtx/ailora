@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { ChartBar } from '@phosphor-icons/react';
 import { LazyMotion, domAnimation, m, useReducedMotion, type MotionStyle } from 'motion/react';
 import { MOTION_SECONDS } from '../../lib/motion.js';
-import { getCopy } from '../../lib/i18n.js';
+import { getSettingsCopy } from '../../lib/copy/settings-bundle.js';
 import { Empty, EmptyMedia } from '../ui/Empty.js';
 import type { LocaleCode, UsageBreakdownPayload, UsageRange } from '../../lib/types.js';
 
@@ -12,13 +12,6 @@ export interface UsageSectionProps {
   readonly usageRange: UsageRange;
   readonly onChangeUsageRange?: ((range: UsageRange) => Promise<void>) | undefined;
 }
-
-const LAYER_LABELS: Record<string, { zh: string; en: string }> = {
-  main: { zh: '主对话', en: 'Main' },
-  worker: { zh: '执行代理', en: 'Worker' },
-  verifier: { zh: '核验代理', en: 'Verifier' },
-  steward: { zh: '后台管家', en: 'Steward' },
-};
 
 const CHART_WIDTH = 640;
 const CHART_HEIGHT = 208;
@@ -90,8 +83,7 @@ export function UsageSection({
   usageRange,
   onChangeUsageRange,
 }: UsageSectionProps) {
-  const isEn = locale === 'en-US';
-  const copy = getCopy(locale);
+  const copy = getSettingsCopy(locale);
   const reduceMotion = useReducedMotion();
   const [showInputSeries, setShowInputSeries] = useState(true);
   const [showOutputSeries, setShowOutputSeries] = useState(true);
@@ -196,24 +188,21 @@ export function UsageSection({
   const seriesMeta = [
     {
       key: 'input',
-      zh: '输入',
-      en: 'Input',
+      label: copy.models.usageSeriesInput,
       active: showInputSeries,
       toggle: () => setShowInputSeries((value) => !value),
       color: 'var(--ailora-chart-input)',
     },
     {
       key: 'output',
-      zh: '输出',
-      en: 'Output',
+      label: copy.models.usageSeriesOutput,
       active: showOutputSeries,
       toggle: () => setShowOutputSeries((value) => !value),
       color: 'var(--ailora-chart-output)',
     },
     {
       key: 'cache',
-      zh: '缓存命中',
-      en: 'Cache Hit',
+      label: copy.models.usageSeriesCache,
       active: showCacheSeries,
       toggle: () => setShowCacheSeries((value) => !value),
       color: 'var(--ailora-chart-cache)',
@@ -227,12 +216,10 @@ export function UsageSection({
       <div className="settings-pane usage-pane">
         <div className="usage-head">
           <div className="usage-head-copy">
-            <div className="usage-head-title">{isEn ? 'Usage Overview' : '用量概览'}</div>
+            <div className="usage-head-title">{copy.models.usageTitle}</div>
             {catalogUpdatedAt ? (
               <div className="usage-head-note">
-                {isEn
-                  ? `Estimated from official list prices · updated ${catalogUpdatedAt}`
-                  : `按官方公开价估算 · 更新于 ${catalogUpdatedAt}`}
+                {`${copy.models.usageUpdatedPrefix}${catalogUpdatedAt}`}
               </div>
             ) : null}
           </div>
@@ -240,14 +227,14 @@ export function UsageSection({
             <div
               className="settings-segmented usage-range"
               role="group"
-              aria-label={isEn ? 'Usage range' : '统计范围'}
+              aria-label={copy.models.usageRangeAria}
             >
               {(
                 [
-                  { id: 'today', zh: '今日', en: 'Today' },
-                  { id: '7d', zh: '近 7 天', en: '7d' },
-                  { id: '30d', zh: '近 30 天', en: '30d' },
-                  { id: 'all', zh: '全部', en: 'All' },
+                  { id: 'today', label: copy.models.usageRangeToday },
+                  { id: '7d', label: copy.models.usageRange7d },
+                  { id: '30d', label: copy.models.usageRange30d },
+                  { id: 'all', label: copy.models.usageRangeAll },
                 ] as const
               ).map((range) => {
                 const active = usageRange === range.id;
@@ -260,7 +247,7 @@ export function UsageSection({
                     onClick={() => void onChangeUsageRange(range.id)}
                     className="settings-seg"
                   >
-                    {isEn ? range.en : range.zh}
+                    {range.label}
                   </button>
                 );
               })}
@@ -270,13 +257,13 @@ export function UsageSection({
 
         <div className="usage-metrics">
           <article className="usage-metric">
-            <div className="usage-metric-label">{isEn ? 'Turns / Calls' : '总对话与调用'}</div>
+            <div className="usage-metric-label">{copy.models.usageMetricTurns}</div>
             <div className="usage-metric-value">
               {new Intl.NumberFormat(locale).format(totals?.calls ?? 0)}
             </div>
           </article>
           <article className="usage-metric">
-            <div className="usage-metric-label">{isEn ? 'Total Tokens' : '累计读写量'}</div>
+            <div className="usage-metric-label">{copy.models.usageMetricTokens}</div>
             <div className="usage-metric-value">
               {formatCompactTokens(
                 (totals?.input_tokens ?? 0) + (totals?.output_tokens ?? 0),
@@ -285,19 +272,21 @@ export function UsageSection({
             </div>
           </article>
           <article className="usage-metric">
-            <div className="usage-metric-label">{isEn ? 'Cache Reuse' : '缓存命中率'}</div>
+            <div className="usage-metric-label">{copy.models.usageMetricCache}</div>
             <div className="usage-metric-value usage-metric-value-sage">
               {Math.round((totals?.cache_hit_rate ?? 0) * 100)}%
             </div>
           </article>
           <article className="usage-metric">
-            <div className="usage-metric-label">{isEn ? 'Estimated Cost' : '估算费用'}</div>
+            <div className="usage-metric-label">{copy.models.usageMetricCost}</div>
             <div className="usage-metric-value usage-metric-value-cost">{costDisplay}</div>
             {unpricedCalls > 0 ? (
               <div className="usage-metric-hint">
-                {isEn
-                  ? `${unpricedCalls} call${unpricedCalls === 1 ? '' : 's'} not in price list`
-                  : `${unpricedCalls} 次调用未收录价格`}
+                {`${unpricedCalls}${
+                  unpricedCalls === 1
+                    ? copy.models.usageUnpricedCallsSingular
+                    : copy.models.usageUnpricedCallsPlural
+                }`}
               </div>
             ) : null}
           </article>
@@ -306,8 +295,8 @@ export function UsageSection({
         <section className="usage-panel">
           <div className="usage-panel-head">
             <div className="usage-series-wrap">
-              <span className="usage-panel-title">{isEn ? 'Daily Trend' : '每日用量走势'}</span>
-              <div className="usage-legend" role="group" aria-label={isEn ? 'Series' : '数据系列'}>
+              <span className="usage-panel-title">{copy.models.usageDailyTrend}</span>
+              <div className="usage-legend" role="group" aria-label={copy.models.usageSeriesAria}>
                 {seriesMeta.map((series) => (
                   <button
                     key={series.key}
@@ -322,7 +311,7 @@ export function UsageSection({
                       style={{ background: series.color }}
                       aria-hidden="true"
                     />
-                    <span>{isEn ? series.en : series.zh}</span>
+                    <span>{series.label}</span>
                   </button>
                 ))}
               </div>
@@ -346,7 +335,7 @@ export function UsageSection({
             <div className="usage-chart-wrap" key={chartKey}>
               <svg
                 role="img"
-                aria-label={isEn ? 'Daily usage stacked bar chart' : '每日用量堆叠柱状图'}
+                aria-label={copy.models.usageChartAria}
                 viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
                 className="usage-chart"
               >
@@ -404,7 +393,7 @@ export function UsageSection({
                       onMouseLeave={() => setHoveredIndex(null)}
                       onFocus={() => setHoveredIndex(index)}
                       onBlur={() => setHoveredIndex(null)}
-                      aria-label={`${day.date}: ${formatCompactTokens(day.input_tokens + day.output_tokens, locale)} tokens, ${formatCostUsd(day.cost_usd, locale)}`}
+                      aria-label={`${day.date}: ${formatCompactTokens(day.input_tokens + day.output_tokens, locale)}${copy.models.usageBarAriaUnit}${formatCostUsd(day.cost_usd, locale)}`}
                     >
                       <rect
                         x={x - 2}
@@ -519,19 +508,19 @@ export function UsageSection({
                     {formatDayLabel(hoveredDay.date, locale)}
                   </div>
                   <div className="usage-tooltip-row">
-                    <span>{isEn ? 'Input' : '输入'}</span>
+                    <span>{copy.models.priceMetricInput}</span>
                     <span>{formatCompactTokens(hoveredDay.input_tokens, locale)}</span>
                   </div>
                   <div className="usage-tooltip-row">
-                    <span>{isEn ? 'Output' : '输出'}</span>
+                    <span>{copy.models.priceMetricOutput}</span>
                     <span>{formatCompactTokens(hoveredDay.output_tokens, locale)}</span>
                   </div>
                   <div className="usage-tooltip-row">
-                    <span>{isEn ? 'Cache' : '缓存'}</span>
+                    <span>{copy.models.usageTooltipCache}</span>
                     <span>{formatCompactTokens(hoveredDay.cache_read_tokens, locale)}</span>
                   </div>
                   <div className="usage-tooltip-row usage-tooltip-cost">
-                    <span>{isEn ? 'Estimate' : '估算'}</span>
+                    <span>{copy.models.usageTooltipEstimate}</span>
                     <span>{formatCostUsd(hoveredDay.cost_usd, locale)}</span>
                   </div>
                 </m.div>
@@ -542,19 +531,23 @@ export function UsageSection({
 
         {layers.length > 0 ? (
           <section className="usage-panel">
-            <div className="usage-panel-title">{isEn ? 'Breakdown by Role' : '各处耗费分布'}</div>
+            <div className="usage-panel-title">{copy.models.usageBreakdownTitle}</div>
             <div className="usage-layer-list">
               {layers.map((item) => {
                 const tok = item.input_tokens + item.output_tokens;
                 const ratio = Math.max(0.04, tok / maxLayerTokens);
-                const labelObj = LAYER_LABELS[item.layer] ?? { zh: item.layer, en: item.layer };
+                const label = {
+                  main: copy.models.usageLayerMain,
+                  worker: copy.models.usageLayerWorker,
+                  verifier: copy.models.usageLayerVerifier,
+                  steward: copy.models.usageLayerSteward,
+                }[item.layer];
                 return (
                   <div key={item.layer} className="usage-layer-row">
                     <div className="usage-layer-head">
-                      <span>{isEn ? labelObj.en : labelObj.zh}</span>
+                      <span>{label}</span>
                       <span className="usage-layer-meta tabular-nums">
-                        {item.calls} {isEn ? 'calls' : '次'} · {formatCompactTokens(tok, locale)} ·{' '}
-                        {formatCostUsd(item.cost_usd, locale)}
+                        {`${item.calls}${copy.models.usageCallsSuffix} · ${formatCompactTokens(tok, locale)} · ${formatCostUsd(item.cost_usd, locale)}`}
                       </span>
                     </div>
                     <div className="usage-layer-track">
@@ -578,7 +571,7 @@ export function UsageSection({
 
         {models.length > 0 ? (
           <section className="usage-panel">
-            <div className="usage-panel-title">{isEn ? 'By Model' : '按模型明细'}</div>
+            <div className="usage-panel-title">{copy.models.usageByModel}</div>
             <ul className="usage-model-list">
               {models.slice(0, 8).map((model) => {
                 const unpriced = !model.priced;
@@ -592,7 +585,7 @@ export function UsageSection({
                       {formatCompactTokens(model.inputTokens + model.outputTokens, locale)}
                       {unpriced ? (
                         <span className="usage-model-unpriced">
-                          {isEn ? 'Price not listed' : '未收录价格'}
+                          {copy.models.usagePriceNotListed}
                         </span>
                       ) : (
                         <> · {formatCostUsd(model.costUsd, locale)}</>
@@ -603,11 +596,7 @@ export function UsageSection({
               })}
             </ul>
             {unpricedTokens > 0 ? (
-              <p className="usage-footnote">
-                {isEn
-                  ? 'Some calls use models outside the built-in official price list; those calls are excluded from the estimate.'
-                  : '部分调用使用了未收录官方价格的模型，这部分未计入估算金额。'}
-              </p>
+              <p className="usage-footnote">{copy.models.usageFootnote}</p>
             ) : null}
           </section>
         ) : null}

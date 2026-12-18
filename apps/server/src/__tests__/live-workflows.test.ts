@@ -12,7 +12,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { APICallError, type ToolSet } from 'ai';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
-import type { BrowserSessionPort } from '@ailora/protocol';
+import type {
+  BrowserSessionPort,
+  DiskHealth,
+  LitestreamHealth,
+  SandboxRuntimeStatus,
+} from '@ailora/protocol';
 import { describe, expect, it } from 'vitest';
 import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
@@ -200,7 +205,14 @@ button { min-height: 44px; font-size: 18px; border-radius: 10px; border: 1px sol
 </body>
 </html>`;
 
-function setupLiveHarness(options: { unlockVaultInitially?: boolean } = {}) {
+function setupLiveHarness(
+  options: {
+    unlockVaultInitially?: boolean;
+    sandboxStatus?: (() => SandboxRuntimeStatus) | undefined;
+    diskHealth?: (() => DiskHealth) | undefined;
+    litestreamStatus?: (() => LitestreamHealth) | undefined;
+  } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), 'ailora-live-'));
   const vaultPath = join(dir, 'vault.enc');
   const db = openAiloraDatabase({ dbPath: ':memory:' });
@@ -355,6 +367,9 @@ function setupLiveHarness(options: { unlockVaultInitially?: boolean } = {}) {
     attentionGate: new AttentionGate(db),
     dataDir: dir,
     gateway,
+    ...(options.sandboxStatus ? { sandboxStatus: options.sandboxStatus } : {}),
+    ...(options.diskHealth ? { diskHealth: options.diskHealth } : {}),
+    ...(options.litestreamStatus ? { litestreamStatus: options.litestreamStatus } : {}),
   });
 
   const headers = {
@@ -2331,6 +2346,113 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(ssrfRes.status).toBe(403);
       expect(ctx.gateway.getCatalog().balanced?.[0]?.modelId).toBe('keep-model');
       expect(ctx.gateway.getProvidersV2Config().providers[0]?.id).toBe('prv_keep');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('exposes live sandbox readiness diagnostics in /api/settings and /healthz', async () => {
+    let status: SandboxRuntimeStatus = {
+      configured: true,
+      sandbox_ready: true,
+      broker_status: 'ready',
+      docker_ready: true,
+      sandbox_image_present: true,
+      degraded_reasons: [],
+      package_profile: { enabled: false, registry_configured: false, cache_dir: null },
+      last_checked_at: '2026-12-19T05:00:00.000Z',
+    };
+    const ctx = setupLiveHarness({ sandboxStatus: () => status });
+    try {
+      const settingsRes = await ctx.app.request('/api/settings', { headers: ctx.headers });
+      expect(settingsRes.status).toBe(200);
+      const settings = (await settingsRes.json()) as { runtime: SandboxRuntimeStatus };
+      expect(settings.runtime).toEqual(status);
+      const health = (await (await ctx.app.request('/healthz')).json()) as {
+        sandbox_ready: boolean;
+      };
+      expect(health.sandbox_ready).toBe(true);
+
+      status = {
+        ...status,
+        sandbox_ready: false,
+        broker_status: 'degraded',
+        sandbox_image_present: false,
+        degraded_reasons: ['sandbox_image_missing'],
+        last_checked_at: '2026-12-19T05:01:00.000Z',
+      };
+      const degradedSettings = (await (
+        await ctx.app.request('/api/settings', { headers: ctx.headers })
+      ).json()) as { runtime: SandboxRuntimeStatus };
+      expect(degradedSettings.runtime.sandbox_ready).toBe(false);
+      expect(degradedSettings.runtime.broker_status).toBe('degraded');
+      expect(degradedSettings.runtime.degraded_reasons).toEqual(['sandbox_image_missing']);
+      expect(
+        ((await (await ctx.app.request('/healthz')).json()) as { sandbox_ready: boolean })
+          .sandbox_ready,
+      ).toBe(false);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('keeps public /healthz lightweight and exposes detailed ops metrics only on authenticated /api/system/health', async () => {
+    const disk: DiskHealth = {
+      usage_pct: 91.25,
+      warn_pct: 80,
+      crit_pct: 90,
+      state: 'crit',
+    };
+    const litestream: LitestreamHealth = { configured: true, lag_sec: 4.5 };
+    const ctx = setupLiveHarness({
+      diskHealth: () => disk,
+      litestreamStatus: () => litestream,
+      sandboxStatus: () => ({
+        configured: true,
+        sandbox_ready: true,
+        broker_status: 'ready',
+        docker_ready: true,
+        sandbox_image_present: true,
+        degraded_reasons: [],
+        package_profile: { enabled: false, registry_configured: false, cache_dir: null },
+        last_checked_at: '2026-12-19T06:00:00.000Z',
+      }),
+    });
+    try {
+      const healthRes = await ctx.app.request('/healthz');
+      expect(healthRes.status).toBe(200);
+      const health = (await healthRes.json()) as Record<string, unknown>;
+      expect(health).toMatchObject({
+        ok: true,
+        brain: 'ok',
+        sandbox_ready: true,
+        disk_state: 'crit',
+        litestream_configured: true,
+      });
+      expect(health).not.toHaveProperty('disk_usage_pct');
+      expect(health).not.toHaveProperty('litestream_lag_sec');
+      expect(health).not.toHaveProperty('disk');
+
+      const unauth = await ctx.app.request('/api/system/health');
+      expect(unauth.status).toBe(401);
+
+      const opsRes = await ctx.app.request('/api/system/health', { headers: ctx.headers });
+      expect(opsRes.status).toBe(200);
+      const ops = (await opsRes.json()) as Record<string, unknown>;
+      expect(ops).toMatchObject({
+        ok: true,
+        brain: 'ok',
+        journal_mode: 'memory',
+        active_runs: 0,
+        disk,
+        litestream,
+        sandbox_ready: true,
+      });
+      expect(ops.sqlite).toMatchObject({
+        database_bytes: expect.any(Number),
+        wal_bytes: expect.any(Number),
+      });
+      expect(JSON.stringify(ops)).not.toContain('cred://');
     } finally {
       ctx.cleanup();
     }

@@ -91,7 +91,6 @@ export function CommitmentDetailDialog({
   const routine = detail?.routine ?? null;
   const config = detail?.config ?? null;
   const history = detail?.history ?? [];
-  const isEn = locale === 'en-US';
   const sourceText =
     routine?.source_text && routine.source_text.trim()
       ? routine.source_text
@@ -113,15 +112,22 @@ export function CommitmentDetailDialog({
 
   const statusMeta = (status: string) => {
     if (status === 'completed') {
-      return { dot: 'var(--ailora-accent-sage)', label: isEn ? 'Completed' : '已送达' };
+      return { dot: 'var(--ailora-accent-sage)', label: copy.footprint.commitmentStatus.completed };
     }
     if (status === 'running' || status === 'queued') {
-      return { dot: 'var(--ailora-accent-indigo)', label: isEn ? 'Running' : '执行中', spin: true };
+      return {
+        dot: 'var(--ailora-accent-indigo)',
+        label: copy.footprint.commitmentStatus.running,
+        spin: true,
+      };
     }
     if (status === 'awaiting_approval') {
-      return { dot: 'var(--ailora-accent-amber)', label: isEn ? 'Waiting' : '等你点头' };
+      return { dot: 'var(--ailora-accent-amber)', label: copy.footprint.commitmentStatus.waiting };
     }
-    return { dot: 'var(--ailora-accent-danger)', label: isEn ? 'Interrupted' : '未完成' };
+    return {
+      dot: 'var(--ailora-accent-danger)',
+      label: copy.footprint.commitmentStatus.interrupted,
+    };
   };
 
   return (
@@ -151,25 +157,15 @@ export function CommitmentDetailDialog({
                   {closedByGoal
                     ? copy.goalRoutineClosedBadge
                     : isEnabled
-                      ? isEn
-                        ? 'Active'
-                        : '已启用'
-                      : isEn
-                        ? 'Paused'
-                        : '已暂停'}
+                      ? copy.footprint.routineActive
+                      : copy.footprint.routinePaused}
                 </span>
                 <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                   {config?.kind === 'agent'
-                    ? isEn
-                      ? 'Agent routine'
-                      : '定期代办'
+                    ? copy.footprint.routineKindAgent
                     : isOneShot
-                      ? isEn
-                        ? 'Reminder'
-                        : '单次提醒'
-                      : isEn
-                        ? 'Reminder'
-                        : '周期提醒'}
+                      ? copy.footprint.routineKindOneShot
+                      : copy.footprint.routineKindRecurring}
                 </span>
               </div>
               <h2 className="ailora-serif text-[20px] font-medium m-0 leading-snug">
@@ -185,7 +181,7 @@ export function CommitmentDetailDialog({
                   <CalendarClock size={16} aria-hidden="true" />
                 )}
                 <span>
-                  {isEn ? `Next ${nextRunLabel}` : `下次 ${nextRunLabel}`} · {cadenceLabel}
+                  {copy.watch.nextRunPrefix(nextRunLabel)} · {cadenceLabel}
                 </span>
               </div>
             </div>
@@ -274,9 +270,7 @@ export function CommitmentDetailDialog({
                 className="text-[11px] leading-relaxed m-0"
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
-                {isEn
-                  ? 'Runs on schedule in the background — this is not a live watcher; the next check time is shown above.'
-                  : '按上面的节奏在后台到点执行，不是实时监控；下一次执行时间看上方即可。'}
+                {copy.footprint.routineScheduleNote}
               </p>
             ) : null}
 
@@ -289,14 +283,14 @@ export function CommitmentDetailDialog({
               }}
             >
               <div className="flex items-center justify-between gap-3 px-4 py-3">
-                <span className="text-sm font-medium">{isEn ? 'Enabled' : '已启用'}</span>
+                <span className="text-sm font-medium">{copy.footprint.routineEnabledLabel}</span>
                 <Switch
                   checked={isEnabled}
                   onCheckedChange={(next) => {
                     setBusy('toggle');
                     void onToggleEnabled(routine.id, next).finally(() => setBusy(null));
                   }}
-                  ariaLabel={isEn ? 'Enabled' : '已启用'}
+                  ariaLabel={copy.footprint.routineEnabledLabel}
                   disabled={busy === 'toggle' || closedByGoal}
                 />
               </div>
@@ -311,7 +305,7 @@ export function CommitmentDetailDialog({
                     aria-hidden="true"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   />
-                  {isEn ? 'Permissions' : '权限'}
+                  {copy.footprint.permissionsLabel}
                 </span>
                 <button
                   type="button"
@@ -330,12 +324,8 @@ export function CommitmentDetailDialog({
                 >
                   <span>
                     {permissionMode === 'auto'
-                      ? isEn
-                        ? 'Run quietly'
-                        : '按时自动执行'
-                      : isEn
-                        ? 'Ask first'
-                        : '涉及动作先请示'}
+                      ? copy.footprint.permissionAuto
+                      : copy.footprint.permissionAsk}
                   </span>
                   <ChevronRight size={16} aria-hidden="true" />
                 </button>
@@ -359,7 +349,7 @@ export function CommitmentDetailDialog({
                 className="inline-flex items-center gap-1 text-xs font-medium border-0 bg-transparent px-1 py-1 cursor-pointer"
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
-                <span>{isEn ? 'Run history' : '运行记录'}</span>
+                <span>{copy.footprint.runHistoryHeading}</span>
                 {historyOpen ? (
                   <ChevronDown size={16} aria-hidden="true" />
                 ) : (
@@ -370,7 +360,7 @@ export function CommitmentDetailDialog({
               {historyOpen ? (
                 history.length === 0 ? (
                   <p className="text-xs px-1 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                    {isEn ? 'No runs recorded yet.' : '还没有触发记录。'}
+                    {copy.footprint.noRunsRecorded}
                   </p>
                 ) : (
                   <div className="space-y-1">
@@ -406,12 +396,8 @@ export function CommitmentDetailDialog({
                                 <span className="truncate font-medium">
                                   {sm.label} ·{' '}
                                   {item.trigger_source === 'manual'
-                                    ? isEn
-                                      ? 'manual'
-                                      : '手动触发'
-                                    : isEn
-                                      ? 'scheduled'
-                                      : '按时触发'}
+                                    ? copy.watch.triggerManual
+                                    : copy.watch.triggerScheduled}
                                 </span>
                               </span>
                               <span
@@ -433,12 +419,8 @@ export function CommitmentDetailDialog({
                         style={{ color: 'var(--ailora-text-secondary)' }}
                       >
                         {showAllHistory
-                          ? isEn
-                            ? 'Show fewer'
-                            : '收起记录'
-                          : isEn
-                            ? `View more (${history.length})`
-                            : `查看更多（共 ${history.length} 次）`}
+                          ? copy.footprint.historyShowFewer
+                          : copy.footprint.historyViewMore(history.length)}
                       </button>
                     ) : null}
                   </div>
@@ -460,9 +442,12 @@ export function CommitmentDetailDialog({
                   (config?.intent && config.intent.trim() !== routine.title
                     ? config.intent.trim()
                     : '');
-                const seed = isEn
-                  ? `Adjust my commitment "${routine.title}" (${cadenceLabel}, next: ${nextRunLabel})${original ? ` — original request: ${original}` : ''}: `
-                  : `帮我调整约定「${routine.title}」（${cadenceLabel}，下次：${nextRunLabel}）${original ? `，原话：${original}` : ''}：`;
+                const seed = copy.footprint.editSeed(
+                  routine.title,
+                  cadenceLabel,
+                  nextRunLabel,
+                  original,
+                );
                 onEditInChat(seed);
               }}
               className="w-full min-h-[44px] rounded-full text-sm font-medium inline-flex items-center justify-center gap-2 border-0 cursor-pointer"
@@ -472,7 +457,7 @@ export function CommitmentDetailDialog({
               }}
             >
               <Sparkles size={16} aria-hidden="true" className="ailora-sig sig-sparkle" />
-              <span>{isEn ? 'Edit in chat' : '在聊天中编辑'}</span>
+              <span>{copy.footprint.editInChatBtn}</span>
             </button>
 
             <button
@@ -499,7 +484,7 @@ export function CommitmentDetailDialog({
               ) : (
                 <Play size={16} aria-hidden="true" />
               )}
-              <span>{isEn ? 'Run now' : '立即运行'}</span>
+              <span>{copy.footprint.runNowBtn}</span>
             </button>
 
             {confirmDelete ? (
@@ -517,7 +502,7 @@ export function CommitmentDetailDialog({
                     color: '#ffffff',
                   }}
                 >
-                  {isEn ? 'Confirm delete' : '确认删除'}
+                  {copy.footprint.confirmDeleteBtn}
                 </button>
                 <button
                   type="button"
@@ -529,7 +514,7 @@ export function CommitmentDetailDialog({
                     color: 'var(--ailora-text-secondary)',
                   }}
                 >
-                  {isEn ? 'Cancel' : '取消'}
+                  {copy.cancelAction}
                 </button>
               </div>
             ) : (
@@ -540,7 +525,7 @@ export function CommitmentDetailDialog({
                 style={{ color: 'var(--ailora-accent-danger)' }}
               >
                 <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
-                <span>{isEn ? 'Delete' : '删除'}</span>
+                <span>{copy.footprint.deleteBtn}</span>
               </button>
             )}
           </div>

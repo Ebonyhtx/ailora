@@ -18,7 +18,7 @@ import {
 } from '@ailora/protocol';
 import { describe, expect, it } from 'vitest';
 import { ApprovalGate } from '../approval/index.js';
-import type { HostHttpConnector } from '../capabilities/index.js';
+import type { HostHttpConnector, SandboxBrokerClient } from '../capabilities/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { PluginService } from '../db/plugin-store.js';
 import { ModelGateway } from '../llm/index.js';
@@ -27,6 +27,10 @@ import {
   createSqliteFallbackDeskBridge,
   projectRunFootprint,
 } from '../orchestrator/index.js';
+import {
+  resolveFrozenRunSandboxAvailable,
+  resolveFrozenRunSandboxAvailableAsync,
+} from '../orchestrator/run-worker.js';
 import { compactPersistentMessages, sanitizeWorkerSummary } from '../worker/builtin-agent.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import {
@@ -284,6 +288,223 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     expect(shouldExposeWorkerSessionTool('propose_personality_edit', widened)).toBe(false);
     expect(shouldExposeWorkerSessionTool('read', widened)).toBe(true);
     expect(shouldExposeWorkerSessionTool('read', new Set())).toBe(false);
+  });
+
+  it('hides sandbox-dependent worker tools when runtime availability is false and keeps direct calls fail-closed', async () => {
+    const h = setupWorkerHarness();
+    try {
+      const spec = {
+        runId: h.runId,
+        threadId: 'thread_main',
+        traceId: 'tr_no_sandbox',
+        title: 'No Sandbox Worker',
+        intent: 'Write a note without sandbox tools',
+        mode: 'react' as const,
+        adapter: 'builtin' as const,
+        acceptanceCriteria: [],
+        workspaceSubdir: `tasks/${h.runId}`,
+        maxRounds: 4,
+        maxCostUsd: 1.0,
+        timeoutMs: 60_000,
+        inputRefs: [],
+      };
+      const baseCtx = {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: h.gateway,
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+      };
+      const hidden = createBuiltinWorkerTools(spec, { ...baseCtx, sandboxAvailable: false });
+      const names = Object.keys(hidden.tools);
+      for (const sandboxTool of [
+        'shell',
+        'shell_job_start',
+        'shell_job_poll',
+        'shell_job_write',
+        'shell_job_kill',
+        'shell_job_list',
+        'package_install',
+        'run_tests',
+        'run_build',
+      ]) {
+        expect(names).not.toContain(sandboxTool);
+      }
+      expect(names).toEqual(
+        expect.arrayContaining(['read', 'write', 'edit', 'glob', 'grep', 'finish']),
+      );
+
+      // Direct invocation against the underlying toolset still fails closed when no sandbox exists.
+      const direct = createBuiltinWorkerTools(spec, baseCtx);
+      type Exec = (input: unknown) => Promise<unknown>;
+      const shellRes = (await (direct.tools.shell!.execute as Exec)({
+        command: 'echo hi',
+      })) as { ok: boolean; unavailable?: boolean };
+      expect(shellRes).toMatchObject({ ok: false, unavailable: true });
+      const jobRes = (await (direct.tools.shell_job_start!.execute as Exec)({
+        command: 'echo hi',
+        ttl_sec: 30,
+      })) as { ok: boolean; unavailable?: boolean };
+      expect(jobRes).toMatchObject({ ok: false, unavailable: true });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('freezes sandbox availability per run so repair/resume attempts keep the same schema', () => {
+    const h = setupWorkerHarness();
+    try {
+      let live = true;
+      expect(resolveFrozenRunSandboxAvailable(h.db, h.runId, () => live)).toBe(true);
+      live = false;
+      // The live broker probe changing must not flip an in-flight run to another prompt/schema.
+      expect(resolveFrozenRunSandboxAvailable(h.db, h.runId, () => live)).toBe(true);
+
+      const second = h.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'wk_test_freeze_second',
+        trace_id: 'tr_worker_freeze_2',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: 'Second Worker Task',
+        intent: 'Evaluate live readiness independently',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      });
+      expect(resolveFrozenRunSandboxAvailable(h.db, second.run.id, () => live)).toBe(false);
+      live = true;
+      expect(resolveFrozenRunSandboxAvailable(h.db, second.run.id, () => live)).toBe(false);
+
+      // Legacy runs without the flag inherit the variant of their already-frozen prompt.
+      const legacy = h.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'wk_test_freeze_legacy',
+        trace_id: 'tr_worker_freeze_legacy',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: 'Legacy Worker Task',
+        intent: 'Keep frozen legacy prompt variant',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1.0, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      });
+      h.db
+        .prepare(
+          `INSERT INTO run_context (run_id, key, value_json, updated_at)
+           VALUES (?, 'worker.frozen_system_prompt.no_sandbox.v1', ?, ?)`,
+        )
+        .run(
+          legacy.run.id,
+          JSON.stringify({ version: 1, prompt: 'legacy no sandbox' }),
+          new Date().toISOString(),
+        );
+      expect(resolveFrozenRunSandboxAvailable(h.db, legacy.run.id, () => true)).toBe(false);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('waits for an async sandbox probe before freezing a new run', async () => {
+    const h = setupWorkerHarness();
+    try {
+      let resolveProbe!: (ready: boolean) => void;
+      const probe = new Promise<boolean>((resolve) => {
+        resolveProbe = resolve;
+      });
+      const pending = resolveFrozenRunSandboxAvailableAsync(h.db, h.runId, () => probe);
+      const countRows = () =>
+        (
+          h.db
+            .prepare('SELECT COUNT(*) AS count FROM run_context WHERE run_id = ? AND key = ?')
+            .get(h.runId, 'worker.sandbox_available.v1') as { count: number }
+        ).count;
+      expect(countRows()).toBe(0);
+      resolveProbe(true);
+      expect(await pending).toBe(true);
+      expect(countRows()).toBe(1);
+      expect(resolveFrozenRunSandboxAvailable(h.db, h.runId, () => false)).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('aligns the worker prompt and tool schema with sandbox availability while keeping the ready prompt unchanged', async () => {
+    const namesFromCall = (call: unknown): string[] => {
+      const tools = (call as { tools?: Array<{ name?: string }> | Record<string, unknown> }).tools;
+      return Array.isArray(tools)
+        ? tools.map((entry) => entry.name ?? '')
+        : Object.keys(tools ?? {});
+    };
+    const runOnce = async (sandboxAvailable: boolean) => {
+      const capture: unknown[] = [];
+      const h = setupWorkerHarness(
+        [toolResponse('finish', { summary: '完成。' }, `tc_finish_${sandboxAvailable}`)],
+        capture,
+      );
+      try {
+        const spec = {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_prompt_avail',
+          title: 'Prompt Availability',
+          intent: 'Finish cleanly',
+          mode: 'react' as const,
+          adapter: 'builtin' as const,
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        };
+        const adapter = new BuiltinGeneralWorkerAdapter();
+        await adapter.execute(spec, {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          sandboxClient: {} as unknown as SandboxBrokerClient,
+          sandboxAvailable,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          deskBridge: {
+            applyAvatarPack: () => ({ packId: 'default', displayName: 'Ailora' }),
+            publishBoard: () => ({ boardId: 'brd', libraryItemId: 'lib', slug: 'app' }),
+            publishLibraryItem: () => ({ libraryItemId: 'lib_x', storagePath: 'library/x.md' }),
+            emitApprovalCard: () => undefined,
+            flushEvents: () => undefined,
+          },
+        });
+        return capture[0];
+      } finally {
+        h.cleanup();
+      }
+    };
+
+    const noSandboxCall = await runOnce(false);
+    const noSandboxNames = namesFromCall(noSandboxCall);
+    expect(noSandboxNames).not.toContain('shell');
+    expect(noSandboxNames).not.toContain('package_install');
+    expect(noSandboxNames).not.toContain('run_tests');
+    expect(noSandboxNames).not.toContain('run_build');
+    expect(noSandboxNames).toContain('write');
+    expect(JSON.stringify(noSandboxCall)).toContain('no isolated sandbox is attached in this run');
+
+    const readyCall = await runOnce(true);
+    const readyNames = namesFromCall(readyCall);
+    expect(readyNames).toContain('shell');
+    expect(readyNames).toContain('package_install');
+    expect(readyNames).toContain('run_tests');
+    expect(readyNames).toContain('run_build');
+    const readySerialized = JSON.stringify(readyCall);
+    expect(readySerialized).not.toContain('no isolated sandbox is attached in this run');
+    expect(readySerialized).toContain('Registered worker-role tools (authoritative registry)');
   });
 
   it('exposes the canonical worker tools + finish, performs atomic multi-hunk rollback, and blocks subagent spawning', async () => {

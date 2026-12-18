@@ -22,7 +22,7 @@ import {
 import { ModelPricingFields } from './ModelPricingFields.js';
 export { matchCatalogSpec, resolveModelMetaForUi } from './model-edit-helpers.js';
 import { formatLocalizedError } from '../../lib/errors.js';
-import { getCopy } from '../../lib/i18n.js';
+import { getSettingsCopy } from '../../lib/copy/settings-bundle.js';
 import type {
   ApiProtocol,
   CatalogModelSpec,
@@ -60,25 +60,27 @@ export interface ModelEditModalProps {
   readonly onClose: () => void;
 }
 
+const EMPTY_SUGGESTED_MODELS: readonly string[] = [];
+const EMPTY_CATALOG_MODELS: readonly CatalogModelSpec[] = [];
+
 export function ModelEditModal({
   open,
   model,
   templateId,
-  suggestedModels = [],
+  suggestedModels = EMPTY_SUGGESTED_MODELS,
   providerKind,
   apiProtocol,
   credentialHandle,
   baseUrl,
   allowPrivateHost,
   apiKeyDraft,
-  catalogModels = [],
+  catalogModels = EMPTY_CATALOG_MODELS,
   locale,
   onSave,
   onTestConnection,
   onClose,
 }: ModelEditModalProps) {
-  const isEn = locale === 'en-US';
-  const copy = getCopy(locale);
+  const copy = getSettingsCopy(locale);
   const headingId = useId();
   const suggestionListId = useId();
   const {
@@ -297,20 +299,16 @@ export function ModelEditModal({
   });
   const advancedSummary = (() => {
     const bits: string[] = [];
-    if (capVision) bits.push(isEn ? 'Image' : '图片');
-    if (capVideo) bits.push(isEn ? 'Video' : '视频');
-    if (capPdf) bits.push('PDF');
-    if (capAudio) bits.push(isEn ? 'Audio' : '音频');
+    if (capVision) bits.push(copy.models.capabilityImage);
+    if (capVideo) bits.push(copy.models.capabilityVideo);
+    if (capPdf) bits.push(copy.models.capabilityPdf);
+    if (capAudio) bits.push(copy.models.capabilityAudio);
     if (reasoningLevels.length > 0) {
       bits.push(
-        isEn ? `${reasoningLevels.length} reasoning levels` : `推理 ${reasoningLevels.length} 档`,
+        `${copy.models.reasoningLevelsCountPrefix}${reasoningLevels.length}${copy.models.reasoningLevelsCountSuffix}`,
       );
     }
-    return bits.length > 0
-      ? bits.join(' · ')
-      : isEn
-        ? 'Modalities, capabilities & reasoning'
-        : '输入类型、模型能力与推理参数';
+    return bits.length > 0 ? bits.join(' · ') : copy.models.advancedSummaryFallback;
   })();
 
   if (!open) return null;
@@ -356,7 +354,7 @@ export function ModelEditModal({
     <dialog
       ref={dialogRef}
       aria-labelledby={headingId}
-      aria-label={isEn ? 'Edit Model Configuration' : '编辑模型配置'}
+      aria-label={copy.models.editModalTitleEdit}
       className="ailora-dialog ailora-modal m-auto rounded-3xl p-0 shadow-2xl overflow-hidden"
       style={{
         width: 'min(600px, calc(100vw - 28px))',
@@ -377,13 +375,7 @@ export function ModelEditModal({
         >
           <div className="min-w-0">
             <h3 id={headingId} className="ailora-serif text-[18px] font-semibold m-0">
-              {isEn
-                ? model
-                  ? 'Edit Model Configuration'
-                  : 'Add Model'
-                : model
-                  ? '编辑模型配置'
-                  : '添加模型配置'}
+              {model ? copy.models.editModalTitleEdit : copy.models.editModalTitleAdd}
             </h3>
             <div className="model-edit-headmeta">
               {formatProviderMeta(providerKind, apiProtocol, copy)}
@@ -392,7 +384,7 @@ export function ModelEditModal({
           <button
             type="button"
             onClick={onClose}
-            aria-label={isEn ? 'Close' : '关闭'}
+            aria-label={copy.models.close}
             className="icon-btn shrink-0"
           >
             <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
@@ -404,17 +396,15 @@ export function ModelEditModal({
           <section className="model-edit-section">
             <div className="model-edit-section-head">
               <div>
-                <div className="model-edit-eyebrow">{isEn ? 'Basics' : '基础'}</div>
-                <h4 className="model-edit-title">
-                  {isEn ? 'Model & context limits' : '模型与上下文'}
-                </h4>
+                <div className="model-edit-eyebrow">{copy.models.sectionBasicsEyebrow}</div>
+                <h4 className="model-edit-title">{copy.models.sectionBasicsTitle}</h4>
               </div>
               <div className="model-edit-smart">
-                <span className="model-edit-smart-label">{isEn ? 'Smart Config' : '智能配置'}</span>
+                <span className="model-edit-smart-label">{copy.models.smartConfig}</span>
                 <Switch
                   checked={smartConfig}
                   onCheckedChange={() => handleToggleSmart()}
-                  ariaLabel={isEn ? 'Smart Config' : '智能配置'}
+                  ariaLabel={copy.models.smartConfig}
                 />
               </div>
             </div>
@@ -422,25 +412,17 @@ export function ModelEditModal({
               <span className="model-edit-status-dot" data-matched={isMatched} aria-hidden="true" />
               <span>
                 {isMatched
-                  ? isEn
-                    ? smartConfig
-                      ? 'Recognized specification · recommendations filled in automatically'
-                      : 'Recognized specification · manual edits preserved'
-                    : smartConfig
-                      ? '已识别推荐规格 · 已自动补全参数'
-                      : '已识别推荐规格 · 已保留手动调整'
-                  : isEn
-                    ? smartConfig
-                      ? 'Not in catalog · using family defaults; you can adjust below'
-                      : 'Not in catalog · manual settings kept; use Reset Form for defaults'
-                    : smartConfig
-                      ? '未收录该型号 · 使用通用默认规格，可在下方自由调整'
-                      : '未收录该型号 · 已保留手动设置，可点重置表单恢复默认'}
+                  ? smartConfig
+                    ? copy.models.statusMatchedSmart
+                    : copy.models.statusMatchedManual
+                  : smartConfig
+                    ? copy.models.statusUnmatchedSmart
+                    : copy.models.statusUnmatchedManual}
               </span>
             </div>
 
             <label className="block space-y-1.5">
-              <span className="model-edit-label">{isEn ? 'Model ID' : '模型 ID'}</span>
+              <span className="model-edit-label">{copy.models.modelId}</span>
               <div className="ailora-model-combo">
                 <input
                   type="text"
@@ -505,7 +487,7 @@ export function ModelEditModal({
                   <ul
                     id={suggestionListId}
                     role="listbox"
-                    aria-label={isEn ? 'Model ID suggestions' : '模型 ID 建议'}
+                    aria-label={copy.models.modelIdSuggestions}
                     className="ailora-model-suggestion-list"
                   >
                     {visibleSuggestions.map((sid, idx) => (
@@ -536,16 +518,12 @@ export function ModelEditModal({
                   </ul>
                 ) : null}
               </div>
-              <span className="model-edit-hint">
-                {isEn
-                  ? 'Type a fragment to filter a few matches, or enter any model ID directly.'
-                  : '输入片段可筛出少量匹配，也可以直接填写任意模型 ID。'}
-              </span>
+              <span className="model-edit-hint">{copy.models.modelIdHint}</span>
             </label>
 
             <div className="model-edit-grid-2">
               <div className="block space-y-1.5">
-                <span className="model-edit-label">{isEn ? 'Context Window' : '上下文窗口'}</span>
+                <span className="model-edit-label">{copy.models.contextWindow}</span>
                 <NumberField
                   min={1024}
                   max={4_000_000}
@@ -556,7 +534,7 @@ export function ModelEditModal({
                     markManualEdit();
                     setContextWindow(next);
                   }}
-                  ariaLabel={isEn ? 'Context Window' : '上下文窗口'}
+                  ariaLabel={copy.models.contextWindow}
                   decreaseLabel={copy.numberDecrease}
                   increaseLabel={copy.numberIncrease}
                   width="100%"
@@ -565,9 +543,7 @@ export function ModelEditModal({
               </div>
 
               <div className="block space-y-1.5">
-                <span className="model-edit-label">
-                  {isEn ? 'Max Output Tokens' : '最大输出 Token'}
-                </span>
+                <span className="model-edit-label">{copy.models.maxOutputTokens}</span>
                 <NumberField
                   min={128}
                   max={4_000_000}
@@ -578,7 +554,7 @@ export function ModelEditModal({
                     markManualEdit();
                     setMaxOutputTokens(next);
                   }}
-                  ariaLabel={isEn ? 'Max Output Tokens' : '最大输出 Token'}
+                  ariaLabel={copy.models.maxOutputTokens}
                   decreaseLabel={copy.numberDecrease}
                   increaseLabel={copy.numberIncrease}
                   width="100%"
@@ -589,7 +565,6 @@ export function ModelEditModal({
           </section>
 
           <ModelPricingFields
-            isEn={isEn}
             locale={locale}
             copy={copy}
             officialPrice={officialPrice}
@@ -617,9 +592,7 @@ export function ModelEditModal({
               ) : (
                 <ChevronRight size={16} aria-hidden="true" />
               )}
-              <span className="model-edit-advanced-label">
-                {isEn ? 'Advanced Configuration' : '高级配置'}
-              </span>
+              <span className="model-edit-advanced-label">{copy.models.advancedConfiguration}</span>
               <span className="model-edit-advanced-summary">{advancedSummary}</span>
             </button>
 
@@ -628,7 +601,7 @@ export function ModelEditModal({
                 {/* Input Modalities */}
                 <div className="space-y-1.5">
                   <div style={{ color: 'var(--ailora-text-secondary)' }}>
-                    {isEn ? 'Input Modalities' : '输入类型'}
+                    {copy.models.inputModalities}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <button
@@ -638,7 +611,7 @@ export function ModelEditModal({
                       className="ailora-check-chip"
                     >
                       <Check size={16} aria-hidden="true" />
-                      <span>{isEn ? 'Text' : '文本'}</span>
+                      <span>{copy.models.textModality}</span>
                       <Lock
                         size={16}
                         aria-hidden="true"
@@ -650,20 +623,25 @@ export function ModelEditModal({
                       [
                         {
                           key: 'vision',
-                          label: isEn ? 'Image' : '图片',
+                          label: copy.models.capabilityImage,
                           val: capVision,
                           set: setCapVision,
                         },
                         {
                           key: 'video',
-                          label: isEn ? 'Video' : '视频',
+                          label: copy.models.capabilityVideo,
                           val: capVideo,
                           set: setCapVideo,
                         },
-                        { key: 'pdf', label: 'PDF', val: capPdf, set: setCapPdf },
+                        {
+                          key: 'pdf',
+                          label: copy.models.capabilityPdf,
+                          val: capPdf,
+                          set: setCapPdf,
+                        },
                         {
                           key: 'audio',
-                          label: isEn ? 'Audio' : '音频',
+                          label: copy.models.capabilityAudio,
                           val: capAudio,
                           set: setCapAudio,
                         },
@@ -691,26 +669,26 @@ export function ModelEditModal({
                 {/* Model Capabilities */}
                 <div className="space-y-1.5">
                   <div style={{ color: 'var(--ailora-text-secondary)' }}>
-                    {isEn ? 'Capabilities' : '模型能力'}
+                    {copy.models.capabilities}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {(
                       [
                         {
                           key: 'structuredOutput',
-                          label: isEn ? 'Structured Output' : '结构化输出',
+                          label: copy.models.structuredOutput,
                           val: capStructuredOutput,
                           set: setCapStructuredOutput,
                         },
                         {
                           key: 'nativeWebSearch',
-                          label: isEn ? 'Native Web Search' : '原生联网搜索',
+                          label: copy.models.nativeWebSearch,
                           val: capNativeWebSearch,
                           set: setCapNativeWebSearch,
                         },
                         {
                           key: 'midConversationSystem',
-                          label: isEn ? 'Mid-chat System Msg' : '对话中系统消息',
+                          label: copy.models.midConversationSystem,
                           val: capMidConvSystem,
                           set: setCapMidConvSystem,
                         },
@@ -739,20 +717,18 @@ export function ModelEditModal({
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <span style={{ color: 'var(--ailora-text-secondary)' }}>
-                      {isEn ? 'Reasoning Levels (Low to High)' : '推理等级（从低到高）'}
+                      {copy.models.reasoningLevels}
                     </span>
                     {reasoningLevels.length > 0 ? (
                       <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                        {isEn ? `Default: ${reasoningEffort}` : `默认选中：${reasoningEffort}`}
+                        {`${copy.models.reasoningDefaultPrefix}${reasoningEffort}`}
                       </span>
                     ) : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {reasoningLevels.length === 0 ? (
                       <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                        {isEn
-                          ? 'No reasoning levels (non-thinking model)'
-                          : '无独立推理档位（常规模型）'}
+                        {copy.models.noReasoningLevels}
                       </span>
                     ) : (
                       reasoningLevels.map((lvl) => {
@@ -800,7 +776,7 @@ export function ModelEditModal({
                       <div className="relative">
                         <button
                           type="button"
-                          aria-label={isEn ? 'Add reasoning level' : '添加推理等级'}
+                          aria-label={copy.models.addReasoningLevel}
                           onClick={() => setShowAddLevelMenu((v) => !v)}
                           className="ailora-check-chip"
                         >
@@ -842,7 +818,7 @@ export function ModelEditModal({
                 {/* Reasoning Parameter Mapping */}
                 <label className="block space-y-1.5">
                   <span style={{ color: 'var(--ailora-text-secondary)' }}>
-                    {isEn ? 'Reasoning Parameter Mapping' : '推理参数映射'}
+                    {copy.models.reasoningParamMapping}
                   </span>
                   <textarea
                     rows={6}
@@ -888,7 +864,7 @@ export function ModelEditModal({
               className="ailora-hit inline-flex items-center border-0 bg-transparent p-0 text-xs underline underline-offset-2 cursor-pointer"
               style={{ color: 'var(--ailora-text-secondary)' }}
             >
-              {isEn ? 'Reset Form' : '重置表单'}
+              {copy.models.resetForm}
             </button>
             {onTestConnection ? (
               <button
@@ -913,7 +889,7 @@ export function ModelEditModal({
                     setTestBanner({
                       ok: res.ok,
                       msg: res.ok
-                        ? `${isEn ? 'Connected' : '连通正常'} (${res.latency_ms ?? 0}ms)`
+                        ? `${copy.models.testConnected} (${res.latency_ms ?? 0}ms)`
                         : formatLocalizedError(res.message, locale),
                     });
                   } catch (err) {
@@ -935,7 +911,7 @@ export function ModelEditModal({
                     aria-hidden="true"
                   />
                 ) : null}
-                <span>{isEn ? 'Test' : '测试连通'}</span>
+                <span>{copy.models.test}</span>
               </button>
             ) : null}
           </div>
@@ -950,7 +926,7 @@ export function ModelEditModal({
                 color: 'var(--ailora-text-secondary)',
               }}
             >
-              {isEn ? 'Cancel' : '取消'}
+              {copy.cancelAction}
             </button>
             <button
               type="button"
@@ -1011,7 +987,7 @@ export function ModelEditModal({
                 color: 'var(--ailora-action-ink)',
               }}
             >
-              {isEn ? 'Save' : '保存'}
+              {copy.saveAction}
             </button>
           </div>
         </div>

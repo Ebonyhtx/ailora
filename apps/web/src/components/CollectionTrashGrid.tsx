@@ -5,7 +5,6 @@ import { formatDisplayTitle } from './collection-helpers.js';
 
 export interface CollectionTrashGridProps {
   readonly copy: CopyBundle;
-  readonly isEn: boolean;
   readonly trash: TrashListPayload | null | undefined;
   readonly trashCount: number;
   readonly selectMode: boolean;
@@ -29,7 +28,6 @@ export interface CollectionTrashGridProps {
 
 export function CollectionTrashGrid({
   copy,
-  isEn,
   trash,
   trashCount,
   selectMode,
@@ -61,7 +59,7 @@ export function CollectionTrashGrid({
   ) : (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
       {(trash?.boards ?? []).map((tb) => {
-        const daysText = isEn ? `${tb.days_remaining}d left` : `保留 ${tb.days_remaining} 天`;
+        const daysText = copy.collection.trashDaysRemaining(tb.days_remaining);
         const busy = trashBusyId === tb.id;
         const selected = selectedBoardIds.includes(tb.id);
         return (
@@ -113,7 +111,7 @@ export function CollectionTrashGrid({
                       color: 'var(--ailora-accent-seal)',
                     }}
                   >
-                    {isEn ? 'App' : '应用'}
+                    {copy.collection.appBadge}
                   </span>
                 </div>
                 <div className="text-xs tabular-nums" style={{ color: 'var(--ailora-text-muted)' }}>
@@ -160,7 +158,7 @@ export function CollectionTrashGrid({
       })}
 
       {(trash?.library_items ?? []).map((ti) => {
-        const daysText = isEn ? `${ti.days_remaining}d left` : `保留 ${ti.days_remaining} 天`;
+        const daysText = copy.collection.trashDaysRemaining(ti.days_remaining);
         const busy = trashBusyId === ti.id;
         const selected = selectedItemIds.includes(ti.id);
         return (
@@ -205,7 +203,7 @@ export function CollectionTrashGrid({
               <div className="space-y-1 min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-2">
                   <span className="ailora-serif text-sm font-medium truncate">
-                    {formatDisplayTitle(ti.title, isEn, ti.mime_type)}
+                    {formatDisplayTitle(ti.title, copy, ti.mime_type)}
                   </span>
                 </div>
                 <div className="text-xs tabular-nums" style={{ color: 'var(--ailora-text-muted)' }}>

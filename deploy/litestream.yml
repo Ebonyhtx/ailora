@@ -2,6 +2,8 @@
 # Note: Do NOT add an `age:` encryption block here (unsupported in Litestream v0.5.1+ and causes boot exit).
 # Protect remote replicas using S3-compatible server-side encryption (SSE-S3 / SSE-KMS) plus
 # Ailora's client-side encrypted daily archive snapshots and physically isolated vault/vault.enc.
+# Prometheus metrics endpoint (/metrics) for core's optional Litestream lag probe (ADR-0068).
+addr: ':9090'
 
 dbs:
   - path: /var/lib/ailora/data/ailora.db

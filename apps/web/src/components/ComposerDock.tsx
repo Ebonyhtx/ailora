@@ -32,7 +32,7 @@ export interface ComposerDockProps {
   readonly composerRef: RefObject<HTMLTextAreaElement | null>;
   readonly uploadInputRef: RefObject<HTMLInputElement | null>;
   readonly copy: CopyBundle;
-  readonly locale: LocaleCode;
+  readonly locale?: LocaleCode | undefined;
   readonly value: string;
   readonly stagedRefs: readonly ComposerContextRef[];
   readonly stagedAttachments: readonly MessageAttachmentRef[];
@@ -89,7 +89,6 @@ export function ComposerDock({
   composerRef,
   uploadInputRef,
   copy,
-  locale,
   value,
   stagedRefs,
   stagedAttachments,
@@ -109,7 +108,6 @@ export function ComposerDock({
   onSend,
   onKeyDown,
 }: ComposerDockProps) {
-  const isEn = locale === 'en-US';
   const [expanded, setExpanded] = useState(false);
   const [editingRefId, setEditingRefId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
@@ -302,7 +300,7 @@ export function ComposerDock({
                     <button
                       type="button"
                       className="composer-token-thumb"
-                      aria-label={isEn ? `View ${att.title}` : `查看 ${att.title}`}
+                      aria-label={copy.common.viewAttachmentTemplate.replace('{title}', att.title)}
                       onClick={() =>
                         setImagePreview({
                           url: `/api/library/${encodeURIComponent(att.library_item_id)}/raw`,

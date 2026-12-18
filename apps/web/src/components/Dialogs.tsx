@@ -112,7 +112,6 @@ export function SearchDialog({
   const [result, setResult] = useState<SearchResultPayload | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const isEn = locale === 'en-US';
   const isMacPlatform =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || '');
   const shortcutHint = isMacPlatform ? copy.searchShortcutHintMac : copy.searchShortcutHintOther;
@@ -233,7 +232,7 @@ export function SearchDialog({
             </h3>
             {result.claims.length === 0 ? (
               <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                {isEn ? 'No matching memories yet.' : '没有找到相关的记忆片段'}
+                {copy.common.searchNoClaims}
               </p>
             ) : (
               <ul className="space-y-2 list-none p-0 m-0">
@@ -267,7 +266,7 @@ export function SearchDialog({
             </h3>
             {result.messages.length === 0 ? (
               <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                {isEn ? 'No matching messages found.' : '没有翻到匹配的对话'}
+                {copy.common.searchNoMessages}
               </p>
             ) : (
               <ul className="space-y-1.5 list-none p-0 m-0">

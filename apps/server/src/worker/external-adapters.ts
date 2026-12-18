@@ -115,19 +115,28 @@ function extractApprovalRequest(err: unknown): WorkerApprovalRequest | null {
  * core process: execution happens exclusively inside the pinned `sandbox-broker` container
  * with scrubbed env, no network and workspace-only mount, after `ActionAuthorizer` approval.
  */
+export type SandboxBrokerAvailability = boolean | (() => boolean);
+
 export class ExternalCliWorkerAdapter implements WorkerAdapter {
+  private readonly resolveSandboxBrokerAvailable: () => boolean;
+
   constructor(
     readonly kind: Extract<WorkerAdapterKind, 'codex' | 'claude_code' | 'acp'>,
     readonly label: string,
     private readonly binaryName: string,
     private readonly buildArgs: (prompt: string) => readonly string[],
-    private readonly sandboxBrokerAvailable = false,
-  ) {}
+    sandboxBrokerAvailable: SandboxBrokerAvailability = false,
+  ) {
+    this.resolveSandboxBrokerAvailable =
+      typeof sandboxBrokerAvailable === 'function'
+        ? sandboxBrokerAvailable
+        : () => sandboxBrokerAvailable;
+  }
 
   isAvailable(): boolean {
     // The broker and pinned image decide whether the binary exists; the adapter only
-    // advertises availability when a sandbox broker is actually attached.
-    return this.sandboxBrokerAvailable;
+    // advertises availability while the sandbox broker probe reports ready.
+    return this.resolveSandboxBrokerAvailable();
   }
 
   async execute(spec: WorkerTaskSpec, ctx: WorkerExecutionContext): Promise<WorkerRunResult> {
@@ -255,6 +264,7 @@ export class ExternalCliWorkerAdapter implements WorkerAdapter {
           runId: spec.runId,
           checks,
           sandboxClient: ctx.sandboxClient,
+          sandboxAvailable: ctx.sandboxAvailable,
           sandboxImage: ctx.sandboxImage,
           routineId: ctx.routineId,
           permissionMode: ctx.permissionMode,
@@ -410,7 +420,7 @@ export class HttpAgentWorkerAdapter implements WorkerAdapter {
 }
 
 export interface DefaultExternalAdapterOptions {
-  readonly sandboxBrokerAvailable?: boolean | undefined;
+  readonly sandboxBrokerAvailable?: SandboxBrokerAvailability | undefined;
   readonly httpAgentEndpointUrl?: string | undefined;
 }
 

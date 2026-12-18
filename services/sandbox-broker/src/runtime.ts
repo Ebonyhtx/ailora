@@ -1,9 +1,11 @@
 import { execFile, spawn } from 'node:child_process';
 import { chmodSync, mkdirSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 import {
   AiloraError,
   DEFAULT_SANDBOX_IMAGE,
   type BrokerBrowserStateResponse,
+  type BrokerDegradedReason,
   type BrokerExecRequest,
   type BrokerExecResponse,
   type BrokerHealthResponse,
@@ -14,6 +16,7 @@ import {
   type BrokerJobStartRequest,
   type BrokerJobStartResponse,
   type BrokerJobStatus,
+  type BrokerPackageProfile,
 } from '@ailora/protocol';
 import {
   BROWSER_IDLE_REAP_MS,
@@ -24,6 +27,7 @@ import {
   buildHardenedDockerArgs,
   buildHardenedPersistentDockerArgs,
   directoryBytes,
+  isValidPackageRegistryUrl,
 } from './policy.js';
 
 export interface SandboxProcessRunner {
@@ -72,6 +76,30 @@ export interface PersistentSandboxProcessRunner {
 export interface BrowserLifecycleDriver {
   start(): Promise<void>;
   stop(): Promise<void>;
+}
+
+const DOCKER_IMAGE_MISSING_PATTERN =
+  /no such image|unable to find image|pull access denied|manifest unknown|not found in registry|image .* not found/i;
+
+/**
+ * Maps Docker CLI exit code 125 (the daemon could not start the container) to an explicit
+ * protocol error instead of returning raw Docker stderr as if it were command output.
+ */
+export function classifyDockerRunFailure(
+  exitCode: number | null,
+  stderr: string,
+): AiloraError | null {
+  if (exitCode !== 125) return null;
+  if (DOCKER_IMAGE_MISSING_PATTERN.test(stderr)) {
+    return new AiloraError(
+      'ERR_SANDBOX_IMAGE_MISSING',
+      'Required sandbox image is not available on the broker host',
+    );
+  }
+  return new AiloraError(
+    'ERR_SANDBOX_BROKER_UNAVAILABLE',
+    'Docker runtime could not start the sandbox container',
+  );
 }
 
 export class DockerCliRunner implements SandboxProcessRunner, PersistentSandboxProcessRunner {
@@ -154,12 +182,19 @@ export class DockerCliRunner implements SandboxProcessRunner, PersistentSandboxP
       child.once('close', (code) => {
         clearTimeout(timer);
         input.signal.removeEventListener('abort', onAbort);
+        const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+        const stderr = Buffer.concat(stderrChunks).toString('utf8');
+        const failure = classifyDockerRunFailure(code, stderr);
+        if (failure) {
+          reject(failure);
+          return;
+        }
         resolve({
           exitCode: code,
           timedOut,
           oomKilled: code === 137 && !timedOut,
-          stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-          stderr: Buffer.concat(stderrChunks).toString('utf8'),
+          stdout,
+          stderr,
           truncated,
         });
       });
@@ -267,14 +302,18 @@ export class DockerCliRunner implements SandboxProcessRunner, PersistentSandboxP
       child.once('close', (code) => {
         closed = true;
         exitCode = code;
+        if (code === 125) {
+          failed = true;
+        }
         if (!settled) {
           settled = true;
           failed = true;
           reject(
-            new AiloraError(
-              'ERR_SANDBOX_BROKER_UNAVAILABLE',
-              'Docker persistent sandbox exited before startup completed',
-            ),
+            classifyDockerRunFailure(code, Buffer.concat(chunks).toString('utf8')) ??
+              new AiloraError(
+                'ERR_SANDBOX_BROKER_UNAVAILABLE',
+                'Docker persistent sandbox exited before startup completed',
+              ),
           );
         }
       });
@@ -320,18 +359,60 @@ function dockerChildEnv(): Record<string, string> {
   return env;
 }
 
+export interface DockerHealthProbeResult {
+  readonly dockerReady: boolean;
+  readonly sandboxImagePresent: boolean;
+}
+
+export type DockerHealthProbe = (image: string) => Promise<DockerHealthProbeResult>;
+
+const DOCKER_HEALTH_CACHE_MS = 5_000;
+
+function runDockerProbeCommand(args: readonly string[], timeoutMs: number): Promise<boolean> {
+  return new Promise((resolvePromise) => {
+    execFile('docker', [...args], { timeout: timeoutMs, env: dockerChildEnv() }, (err) => {
+      resolvePromise(!err);
+    });
+  });
+}
+
+async function defaultDockerHealthProbe(image: string): Promise<DockerHealthProbeResult> {
+  const dockerReady = await runDockerProbeCommand(
+    ['info', '--format', '{{.ServerVersion}}'],
+    3_000,
+  );
+  if (!dockerReady) return { dockerReady: false, sandboxImagePresent: false };
+  const sandboxImagePresent = await runDockerProbeCommand(['image', 'inspect', image], 5_000);
+  return { dockerReady: true, sandboxImagePresent };
+}
+
+function mapDataPathToHost(localPath: string, localRoot: string, hostRoot: string): string {
+  const normalizedLocal = resolve(localPath);
+  const normalizedRoot = resolve(localRoot);
+  if (normalizedLocal === normalizedRoot) return hostRoot;
+  if (normalizedLocal.startsWith(normalizedRoot + sep)) {
+    return join(hostRoot, normalizedLocal.slice(normalizedRoot.length + 1));
+  }
+  return localPath;
+}
+
 export interface BrokerRuntimeOptions {
   readonly dataHostDir: string;
+  /** Path where the same data tree is visible inside the broker container (defaults to dataHostDir). */
+  readonly dataContainerDir?: string | undefined;
   readonly allowedImages?: readonly string[] | undefined;
   readonly maxConcurrentJobs?: number | undefined;
   readonly maxConcurrentPersistentJobs?: number | undefined;
   readonly allowPackageNetwork?: boolean | undefined;
   readonly packageCacheHostDir?: string | undefined;
+  readonly packageCacheBindHostDir?: string | undefined;
   readonly packageRegistryUrl?: string | undefined;
   readonly browserIdleReapMs?: number | undefined;
   readonly runner?: SandboxProcessRunner | undefined;
   readonly persistentRunner?: PersistentSandboxProcessRunner | undefined;
   readonly browserDriver?: BrowserLifecycleDriver | undefined;
+  readonly dockerHealthProbe?: DockerHealthProbe | undefined;
+  readonly healthProbeCacheMs?: number | undefined;
   readonly now?: (() => number) | undefined;
 }
 
@@ -395,13 +476,23 @@ export function extractPortsFromOutput(output: string): number[] {
  */
 export class SandboxBrokerRuntime {
   private readonly allowedImages: readonly string[];
+  private readonly dataHostDir: string;
+  private readonly dataContainerDir: string;
+  private readonly packageCacheBindHostDir: string | undefined;
   private readonly maxConcurrentJobs: number;
   private readonly maxConcurrentPersistentJobs: number;
   private readonly browserIdleReapMs: number;
   private readonly runner: SandboxProcessRunner;
   private readonly persistentRunner: PersistentSandboxProcessRunner;
   private readonly browserDriver: BrowserLifecycleDriver | undefined;
+  private readonly dockerHealthProbe: DockerHealthProbe;
+  private readonly healthProbeCacheMs: number;
   private readonly now: () => number;
+  private readonly healthProbeCache = new Map<
+    string,
+    { readonly expiresAtMs: number; readonly value: DockerHealthProbeResult }
+  >();
+  private readonly healthProbeInFlight = new Map<string, Promise<DockerHealthProbeResult>>();
 
   private readonly activeJobs = new Map<
     string,
@@ -414,11 +505,21 @@ export class SandboxBrokerRuntime {
 
   constructor(private readonly options: BrokerRuntimeOptions) {
     this.allowedImages = options.allowedImages ?? [DEFAULT_SANDBOX_IMAGE];
+    this.dataHostDir = options.dataHostDir.replace(/\/+$/, '') || '/var/lib/ailora';
+    this.dataContainerDir =
+      (options.dataContainerDir ?? options.dataHostDir).replace(/\/+$/, '') || '/var/lib/ailora';
+    this.packageCacheBindHostDir =
+      options.packageCacheBindHostDir ??
+      (options.packageCacheHostDir
+        ? mapDataPathToHost(options.packageCacheHostDir, this.dataContainerDir, this.dataHostDir)
+        : undefined);
     this.maxConcurrentJobs = options.maxConcurrentJobs ?? MAX_CONCURRENT_SANDBOX_JOBS;
     this.maxConcurrentPersistentJobs =
       options.maxConcurrentPersistentJobs ?? MAX_CONCURRENT_PERSISTENT_SANDBOX_JOBS;
     this.browserIdleReapMs = options.browserIdleReapMs ?? BROWSER_IDLE_REAP_MS;
     this.now = options.now ?? Date.now;
+    this.dockerHealthProbe = options.dockerHealthProbe ?? defaultDockerHealthProbe;
+    this.healthProbeCacheMs = options.healthProbeCacheMs ?? DOCKER_HEALTH_CACHE_MS;
     if (options.packageCacheHostDir) {
       try {
         mkdirSync(options.packageCacheHostDir, { recursive: true });
@@ -434,12 +535,89 @@ export class SandboxBrokerRuntime {
     this.browserDriver = options.browserDriver;
   }
 
-  health(): BrokerHealthResponse {
+  private async probeDockerHealth(
+    image: string = this.allowedImages[0] ?? DEFAULT_SANDBOX_IMAGE,
+  ): Promise<DockerHealthProbeResult> {
+    const nowMs = this.now();
+    const cached = this.healthProbeCache.get(image);
+    if (cached && nowMs < cached.expiresAtMs) {
+      return cached.value;
+    }
+    const inFlight = this.healthProbeInFlight.get(image);
+    if (inFlight) return inFlight;
+    const pending = this.dockerHealthProbe(image)
+      .then((raw) => {
+        const value: DockerHealthProbeResult = {
+          dockerReady: raw.dockerReady === true,
+          sandboxImagePresent: raw.dockerReady === true && raw.sandboxImagePresent === true,
+        };
+        this.healthProbeCache.set(image, {
+          expiresAtMs: this.now() + this.healthProbeCacheMs,
+          value,
+        });
+        return value;
+      })
+      .catch((): DockerHealthProbeResult => {
+        const value = { dockerReady: false, sandboxImagePresent: false };
+        this.healthProbeCache.set(image, {
+          expiresAtMs: this.now() + this.healthProbeCacheMs,
+          value,
+        });
+        return value;
+      })
+      .finally(() => {
+        if (this.healthProbeInFlight.get(image) === pending) {
+          this.healthProbeInFlight.delete(image);
+        }
+      });
+    this.healthProbeInFlight.set(image, pending);
+    return pending;
+  }
+
+  private async ensureSandboxReady(image: string): Promise<void> {
+    const probe = await this.probeDockerHealth(image);
+    if (!probe.dockerReady) {
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        'Sandbox Docker runtime is unavailable on the broker host',
+      );
+    }
+    if (!probe.sandboxImagePresent) {
+      throw new AiloraError(
+        'ERR_SANDBOX_IMAGE_MISSING',
+        `Sandbox image "${image}" is not available on the broker host`,
+      );
+    }
+  }
+
+  async health(): Promise<BrokerHealthResponse> {
+    const probe = await this.probeDockerHealth();
+    const registryRaw = this.options.packageRegistryUrl?.trim();
+    const registryConfigured = isValidPackageRegistryUrl(registryRaw);
+    const packageProfile: BrokerPackageProfile = {
+      enabled: this.options.allowPackageNetwork === true,
+      registry_configured: registryConfigured,
+      cache_dir: this.options.packageCacheHostDir ?? null,
+    };
+    const degradedReasons: BrokerDegradedReason[] = [];
+    if (!probe.dockerReady) {
+      degradedReasons.push('docker_unavailable');
+    } else if (!probe.sandboxImagePresent) {
+      degradedReasons.push('sandbox_image_missing');
+    }
+    if (packageProfile.enabled) {
+      if (!registryRaw) degradedReasons.push('package_registry_missing');
+      else if (!registryConfigured) degradedReasons.push('package_registry_invalid');
+    }
     return {
-      status: 'ok',
+      status: degradedReasons.length === 0 ? 'ok' : 'degraded',
       active_jobs: this.activeJobs.size,
       max_concurrent_jobs: this.maxConcurrentJobs,
       browser_active: this.browserActive,
+      docker_ready: probe.dockerReady,
+      sandbox_image_present: probe.sandboxImagePresent,
+      degraded_reasons: degradedReasons,
+      package_profile: packageProfile,
     };
   }
 
@@ -447,17 +625,23 @@ export class SandboxBrokerRuntime {
     const { request, containerName, dockerArgs, pluginDataGuard } = buildHardenedDockerArgs(
       rawRequest,
       {
-        dataHostDir: this.options.dataHostDir,
+        dataHostDir: this.dataHostDir,
+        dataContainerDir: this.dataContainerDir,
         allowedImages: this.allowedImages,
         allowPackageNetwork: this.options.allowPackageNetwork === true,
         ...(this.options.packageCacheHostDir
           ? { packageCacheHostDir: this.options.packageCacheHostDir }
+          : {}),
+        ...(this.packageCacheBindHostDir
+          ? { packageCacheBindHostDir: this.packageCacheBindHostDir }
           : {}),
         ...(this.options.packageRegistryUrl
           ? { packageRegistryUrl: this.options.packageRegistryUrl }
           : {}),
       },
     );
+
+    await this.ensureSandboxReady(request.image);
 
     if (this.activeJobs.has(request.job_id)) {
       throw new AiloraError('ERR_CONFLICT', `Sandbox job "${request.job_id}" is already executing`);
@@ -538,11 +722,12 @@ export class SandboxBrokerRuntime {
 
   async startJob(rawRequest: BrokerJobStartRequest): Promise<BrokerJobStartResponse> {
     const { request, containerName, dockerArgs } = buildHardenedPersistentDockerArgs(rawRequest, {
-      dataHostDir: this.options.dataHostDir,
+      dataHostDir: this.dataHostDir,
       allowedImages: this.allowedImages,
     });
 
     this.cleanupExpiredPersistentJobs();
+    await this.ensureSandboxReady(request.image);
 
     if (this.persistentJobs.has(request.job_id)) {
       throw new AiloraError(

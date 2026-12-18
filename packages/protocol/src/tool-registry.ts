@@ -1224,6 +1224,23 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   }),
 };
 
+/**
+ * Worker tools that require the isolated sandbox-broker (shell/jobs/package/tests/build).
+ * When no sandbox is available, ADR-0066 / ADR-0040 hide these from the worker session and
+ * prompt while direct calls still fail closed with `unavailable`.
+ */
+export const SANDBOX_DEPENDENT_WORKER_TOOLS = [
+  'shell',
+  'shell_job_start',
+  'shell_job_poll',
+  'shell_job_write',
+  'shell_job_kill',
+  'shell_job_list',
+  'package_install',
+  'run_tests',
+  'run_build',
+] as const;
+
 export function getToolDefinition(name: string): RegistryToolDefinition | undefined {
   return TOOL_REGISTRY[name];
 }

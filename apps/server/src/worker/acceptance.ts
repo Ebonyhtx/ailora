@@ -310,6 +310,7 @@ export async function runWorkspaceChecks(params: {
   readonly runId: string;
   readonly checks: readonly DeclaredWorkspaceCheck[];
   readonly sandboxClient?: SandboxBrokerClient | undefined;
+  readonly sandboxAvailable?: boolean | undefined;
   readonly sandboxImage?: string | undefined;
   readonly timeoutMsPerCheck?: number | undefined;
   readonly mode: 'hard' | 'advisory';
@@ -330,7 +331,7 @@ export async function runWorkspaceChecks(params: {
     };
   }
 
-  if (!params.sandboxClient) {
+  if (!params.sandboxClient || params.sandboxAvailable === false) {
     const failedChecks: AcceptanceCheckResult[] = params.checks.map((check) => ({
       name: check.name,
       command: check.command,

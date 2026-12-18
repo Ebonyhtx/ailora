@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "description": "Shrink-only allowlist for check-i18n.mjs. Each entry names one exact detector finding with its expected occurrence count; stale entries or count mismatches fail the guard.",
+  "entries": [
+    {
+      "file": "apps/web/src/lib/core/run-machine.ts",
+      "type": "hardcoded-copy",
+      "text": "Invalid durable run transition from \"",
+      "count": 1,
+      "reason": "Internal protocol invariant error message; never rendered directly (localized by formatLocalizedError at UI boundaries)."
+    },
+    {
+      "file": "apps/web/src/lib/core/sync-cursor.ts",
+      "type": "hardcoded-copy",
+      "text": "Invalid initial sequence number:",
+      "count": 1,
+      "reason": "Internal RangeError invariant; never rendered directly."
+    },
+    {
+      "file": "apps/web/src/lib/core/sync-cursor.ts",
+      "type": "hardcoded-copy",
+      "text": "Invalid reset sequence number:",
+      "count": 1,
+      "reason": "Internal RangeError invariant; never rendered directly."
+    }
+  ]
+}

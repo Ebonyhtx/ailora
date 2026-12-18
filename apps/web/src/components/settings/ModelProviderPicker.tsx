@@ -2,6 +2,7 @@ import { useId } from 'react';
 import { MagnifyingGlass as Search, Plus, X } from '@phosphor-icons/react';
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { useAiloraDialog } from '../ui/useAiloraDialog.js';
+import { getSettingsCopy } from '../../lib/copy/settings-bundle.js';
 import type { CatalogTemplateItem, LocaleCode } from '../../lib/types.js';
 import { TEMPLATE_GROUPS, getTemplateModels, getTemplateName } from './model-section-helpers.js';
 export interface ModelProviderPickerProps {
@@ -25,7 +26,7 @@ export function ModelProviderPicker({
   onAddTemplate,
   onClose,
 }: ModelProviderPickerProps) {
-  const isEn = locale === 'en-US';
+  const copy = getSettingsCopy(locale);
   const pickerHeadingId = useId();
   const {
     ref: pickerDialogRef,
@@ -47,7 +48,7 @@ export function ModelProviderPicker({
     <dialog
       ref={pickerDialogRef}
       aria-labelledby={pickerHeadingId}
-      aria-label={isEn ? 'Choose a Model Provider' : '选择模型提供方'}
+      aria-label={copy.models.pickerAria}
       className="ailora-dialog ailora-modal m-auto rounded-3xl p-0 shadow-2xl overflow-hidden"
       style={{
         width: 'min(620px, calc(100vw - 32px))',
@@ -66,12 +67,12 @@ export function ModelProviderPicker({
           style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
         >
           <h3 id={pickerHeadingId} className="ailora-serif text-base font-semibold m-0">
-            {isEn ? 'Add Model Provider' : '添加模型提供方'}
+            {copy.models.pickerHeading}
           </h3>
           <button
             type="button"
             onClick={onClose}
-            aria-label={isEn ? 'Close' : '关闭'}
+            aria-label={copy.models.close}
             className="icon-btn shrink-0"
           >
             <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
@@ -90,8 +91,8 @@ export function ModelProviderPicker({
               type="search"
               value={query}
               onChange={(e) => onQueryChange(e.target.value)}
-              placeholder={isEn ? 'Search presets or model names...' : '搜索平台或模型名称…'}
-              aria-label={isEn ? 'Search providers' : '搜索提供方'}
+              placeholder={copy.models.pickerSearchPlaceholder}
+              aria-label={copy.models.pickerSearchAria}
               className="ailora-field w-full pl-9 pr-3 py-2 text-xs"
             />
           </div>
@@ -118,16 +119,12 @@ export function ModelProviderPicker({
                 <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
               </span>
               <div className="min-w-0">
-                <div className="text-xs font-medium">
-                  {isEn ? 'Add Custom Provider' : '添加自定义提供商'}
-                </div>
+                <div className="text-xs font-medium">{copy.models.addCustomProvider}</div>
                 <div
                   className="text-xs mt-0.5 truncate"
                   style={{ color: 'var(--ailora-text-muted)' }}
                 >
-                  {isEn
-                    ? 'Any OpenAI, Anthropic, or Gemini compatible Base URL & key'
-                    : '自由填写 OpenAI、Anthropic 或 Gemini 兼容地址与密钥'}
+                  {copy.models.pickerCustomDesc}
                 </div>
               </div>
             </div>
@@ -153,7 +150,7 @@ export function ModelProviderPicker({
                   className="text-xs font-medium px-0.5 tracking-wide"
                   style={{ color: 'var(--ailora-text-secondary)' }}
                 >
-                  {isEn ? grp.en : grp.zh}
+                  {copy.models[grp.labelKey]}
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {items.map((tpl) => {
@@ -175,7 +172,7 @@ export function ModelProviderPicker({
                           className="text-xs truncate mt-0.5"
                           style={{ color: 'var(--ailora-text-muted)' }}
                         >
-                          {modelsList[0] ?? (isEn ? 'Custom Model' : '自由填入模型')}
+                          {modelsList[0] ?? copy.models.pickerCustomModelFallback}
                         </div>
                       </button>
                     );

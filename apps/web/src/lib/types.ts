@@ -1310,6 +1310,17 @@ export interface ApprovalPolicyState {
 
 export interface SettingsRuntimeState {
   readonly sandbox_ready: boolean;
+  readonly configured?: boolean;
+  readonly broker_status?: 'not_configured' | 'unchecked' | 'ready' | 'degraded' | 'unavailable';
+  readonly docker_ready?: boolean | null;
+  readonly sandbox_image_present?: boolean | null;
+  readonly degraded_reasons?: readonly string[];
+  readonly package_profile?: {
+    readonly enabled: boolean;
+    readonly registry_configured: boolean;
+    readonly cache_dir: string | null;
+  } | null;
+  readonly last_checked_at?: string | null;
 }
 
 export interface UsagePlaneBreakdownItem {

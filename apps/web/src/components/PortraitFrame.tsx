@@ -56,7 +56,7 @@ export function CompanionVisual({
   liveVideoEnabled,
   avatarConfig,
   sizePx,
-  alt = 'Companion visual',
+  alt = 'Ailora',
   className = '',
 }: CompanionVisualProps) {
   const videoRefs = useRef<[HTMLVideoElement | null, HTMLVideoElement | null]>([null, null]);

@@ -15,28 +15,11 @@ export interface ActiveRunsBoardProps {
   readonly nowMs?: number | undefined;
 }
 
-function statusLabel(status: RunRecord['status'], isEn: boolean): string {
-  switch (status) {
-    case 'awaiting_user':
-    case 'awaiting_approval':
-      return isEn ? 'Waiting' : '等待中';
-    case 'paused':
-      return isEn ? 'Paused' : '已暂停';
-    case 'interrupted':
-      return isEn ? 'Interrupted' : '已中断';
-    case 'failed':
-      return isEn ? 'Needs a look' : '没做成';
-    case 'running':
-      return isEn ? 'Working' : '正在做';
-    case 'queued':
-      return isEn ? 'Queued' : '排队中';
-    default:
-      return status;
-  }
+function statusLabel(status: RunRecord['status'], copy: CopyBundle): string {
+  return copy.common.runStatusLabels[status] ?? status;
 }
 
-function subtitleForRun(run: RunRecord, locale: LocaleCode): string {
-  const isEn = locale === 'en-US';
+function subtitleForRun(run: RunRecord, copy: CopyBundle): string {
   const raw = (run.summary_md || run.active_step_name || '')
     .replace(/[#*`>_~[\]]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -47,17 +30,17 @@ function subtitleForRun(run: RunRecord, locale: LocaleCode): string {
     return current ? `${prefix} · ${current}` : prefix;
   }
   if (raw) return raw.slice(0, 96);
-  return isEn ? 'No step summary yet.' : '还在准备第一步。';
+  return copy.common.activeNoStepSummary;
 }
 
 export function ActiveRunsBoard({
   runs,
   requests,
+  copy,
   locale,
   onInspectRun,
   nowMs,
 }: ActiveRunsBoardProps) {
-  const isEn = locale === 'en-US';
   const [clock, setClock] = useState<number>(() => nowMs ?? Date.now());
   useEffect(() => {
     if (nowMs !== undefined) return;
@@ -73,7 +56,7 @@ export function ActiveRunsBoard({
   return (
     <section className="active-runs-board space-y-2" data-section="active">
       <div className="text-xs font-medium px-1" style={{ color: 'var(--ailora-text-muted)' }}>
-        {isEn ? 'In progress' : '进行中'}
+        {copy.common.activeBoardInProgress}
       </div>
       <ul className="space-y-1.5 list-none p-0 m-0">
         {entries.map((entry) => {
@@ -139,7 +122,7 @@ export function ActiveRunsBoard({
                     <span className="block truncate font-medium">{run.title}</span>
                     {waiting ? (
                       <span className="active-run-badge" data-waiting="true">
-                        {isEn ? 'Waiting for you' : '等你确认'}
+                        {copy.common.activeWaitingForYou}
                       </span>
                     ) : null}
                     {run.brief_pending_ack ? (
@@ -148,7 +131,7 @@ export function ActiveRunsBoard({
                         data-brief-pending="true"
                         data-testid="active-run-brief-pending"
                       >
-                        {isEn ? 'Change pending' : '变更待确认'}
+                        {copy.common.activeChangePending}
                       </span>
                     ) : null}
                   </span>
@@ -156,35 +139,38 @@ export function ActiveRunsBoard({
                     className="block truncate text-xs"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
-                    {subtitleForRun(run, locale)}
+                    {subtitleForRun(run, copy)}
                   </span>
                   <span
                     className="flex items-center gap-2 flex-wrap text-[11px]"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
-                    <span>{statusLabel(run.status, isEn)}</span>
+                    <span>{statusLabel(run.status, copy)}</span>
                     {elapsed ? (
-                      <span>{isEn ? `started ${elapsed} ago` : `已开始 ${elapsed}`}</span>
+                      <span>{copy.common.activeStartedTemplate.replace('{elapsed}', elapsed)}</span>
                     ) : null}
                     {pending ? (
                       <span data-testid="active-run-waiting">
-                        {waiting
-                          ? isEn
-                            ? `waiting for you ${waitElapsed}`
-                            : `已等你 ${waitElapsed}`
+                        {waiting && waitElapsed
+                          ? copy.common.activeWaitingForYouElapsedTemplate.replace(
+                              '{elapsed}',
+                              waitElapsed,
+                            )
                           : null}
                         {pendingRequests.length > 1
-                          ? isEn
-                            ? ` · ${pendingRequests.length} items`
-                            : ` · 共 ${pendingRequests.length} 项`
+                          ? copy.common.activeMoreItemsTemplate.replace(
+                              '{count}',
+                              String(pendingRequests.length),
+                            )
                           : ''}
                       </span>
                     ) : null}
                     {urgent && pendingExpiresMs !== null ? (
                       <span className="cp-wait-hint" data-urgent="true">
-                        {isEn
-                          ? `expires in ${formatCountdown(pendingExpiresMs - currentNow)}`
-                          : `即将过期 ${formatCountdown(pendingExpiresMs - currentNow)}`}
+                        {copy.common.activeExpiresInTemplate.replace(
+                          '{time}',
+                          formatCountdown(pendingExpiresMs - currentNow),
+                        )}
                       </span>
                     ) : null}
                     {longPendingHint ? (
@@ -195,12 +181,8 @@ export function ActiveRunsBoard({
                     {hasExpiredApproval ? (
                       <span>
                         {expiredWaitingRequests.some((r) => r.dismissed_at)
-                          ? isEn
-                            ? 'confirmation ignored'
-                            : '确认已忽略'
-                          : isEn
-                            ? 'confirmation expired'
-                            : '确认已过期'}
+                          ? copy.common.activeConfirmationIgnored
+                          : copy.common.activeConfirmationExpired}
                       </span>
                     ) : null}
                   </span>

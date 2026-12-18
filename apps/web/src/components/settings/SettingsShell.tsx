@@ -11,7 +11,7 @@ import {
   Sparkle,
   X,
 } from '@phosphor-icons/react';
-import type { CopyBundle } from '../../lib/i18n.js';
+import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
 import type { LocaleCode } from '../../lib/types.js';
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { filterSettingsTabs, type SettingsTabId } from './search-index.js';
@@ -26,7 +26,7 @@ export interface SettingsShellProps {
   readonly notice: string | null;
   readonly noticeTone?: 'info' | 'error' | undefined;
   readonly locale: LocaleCode;
-  readonly copy: CopyBundle;
+  readonly copy: SettingsCopyBundle;
   readonly onClose: () => void;
   readonly onBackdropMouseDown: (evt: React.MouseEvent<HTMLDialogElement>) => void;
   readonly onBackdropClick: (evt: React.MouseEvent<HTMLDialogElement>) => void;
@@ -50,7 +50,6 @@ export function SettingsShell({
   dialogProps,
   children,
 }: SettingsShellProps) {
-  const isEn = locale === 'en-US';
   const tabs: ReadonlyArray<{
     readonly id: SettingsTabId;
     readonly label: string;
@@ -59,44 +58,37 @@ export function SettingsShell({
   }> = [
     {
       id: 'appearance',
-      label: isEn ? 'Appearance' : '外观',
-      caption: isEn ? 'Paper, type & language' : '纸墨、字号与语言',
+      ...copy.settings.shell.tabs.appearance,
       icon: Palette,
     },
     {
       id: 'models',
-      label: isEn ? 'Models' : '模型',
-      caption: isEn ? 'Providers & three tiers' : '提供方与三档分工',
+      ...copy.settings.shell.tabs.models,
       icon: Cpu,
     },
     {
       id: 'memory',
-      label: isEn ? 'Rhythm' : '分寸',
-      caption: isEn ? 'Memory, quiet & care' : '记忆、安静与关照',
+      ...copy.settings.shell.tabs.memory,
       icon: Sparkle,
     },
     {
       id: 'security',
-      label: isEn ? 'Access & Security' : '权限与凭据',
-      caption: isEn ? 'Web, approvals & secrets' : '联网、授权与凭据',
+      ...copy.settings.shell.tabs.security,
       icon: ShieldCheck,
     },
     {
       id: 'usage',
-      label: isEn ? 'Usage' : '用量',
-      caption: isEn ? 'Tokens & estimated cost' : '用量与花费',
+      ...copy.settings.shell.tabs.usage,
       icon: ChartBar,
     },
     {
       id: 'plugins',
-      label: isEn ? 'Plugins' : '插件',
-      caption: isEn ? 'Skills & external tools' : '技能与外部工具',
+      ...copy.settings.shell.tabs.plugins,
       icon: Plug,
     },
     {
       id: 'devices',
-      label: isEn ? 'Devices & Backup' : '设备与备份',
-      caption: isEn ? 'Pairing, backup & reset' : '配对、备份与重置',
+      ...copy.settings.shell.tabs.devices,
       icon: Laptop,
     },
   ];
@@ -131,7 +123,7 @@ export function SettingsShell({
               {copy.settingsTitle}
             </h2>
             <span className="settings-seal" aria-hidden="true">
-              笺
+              {copy.settings.shell.seal}
             </span>
           </div>
 
@@ -153,8 +145,8 @@ export function SettingsShell({
                   if (first) onSelectTab(first.id);
                 }
               }}
-              placeholder={isEn ? 'Search settings…' : '搜索设置项…'}
-              aria-label={isEn ? 'Search settings' : '搜索设置项'}
+              placeholder={copy.settings.shell.searchPlaceholder}
+              aria-label={copy.settings.shell.searchAriaLabel}
               className="settings-search-input"
             />
           </label>
@@ -228,7 +220,7 @@ export function SettingsShell({
             className="settings-body-scroll"
             viewportClassName="settings-body"
             contentClassName="settings-body-content"
-            aria-label={paneTitle || (isEn ? 'Settings content' : '设置内容')}
+            aria-label={paneTitle || copy.settings.shell.contentAriaLabel}
           >
             {children}
           </ScrollArea>

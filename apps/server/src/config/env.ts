@@ -15,6 +15,7 @@ const EnvSchema = z.object({
   AILORA_DOMAIN: z.string().min(1).default('localhost'),
   AILORA_SANDBOX_BROKER_URL: z.string().url().optional(),
   AILORA_SANDBOX_IMAGE: z.string().min(1).max(200).optional(),
+  LITESTREAM_METRICS_URL: z.string().url().optional(),
   AILORA_BROWSER_CDP_URL: z.string().url().optional(),
   AILORA_ALLOW_PRIVATE_EGRESS_HOSTS: z.string().optional(),
   AILORA_PUBLIC_DIR: z.string().optional(),
@@ -34,6 +35,8 @@ export interface ServerConfig {
   readonly domain: string;
   readonly sandboxBrokerUrl: string | undefined;
   readonly sandboxImage: string;
+  /** Optional Litestream Prometheus/JSON status endpoint for `litestream_lag_sec` (ADR-0068). */
+  readonly litestreamMetricsUrl: string | undefined;
   readonly browserCdpUrl: string | undefined;
   readonly allowPrivateEgressHosts: readonly string[];
   readonly publicDir: string | undefined;
@@ -62,6 +65,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     AILORA_DOMAIN: emptyToUndefined(rawEnv['AILORA_DOMAIN']),
     AILORA_SANDBOX_BROKER_URL: emptyToUndefined(rawEnv['AILORA_SANDBOX_BROKER_URL']),
     AILORA_SANDBOX_IMAGE: emptyToUndefined(rawEnv['AILORA_SANDBOX_IMAGE']),
+    LITESTREAM_METRICS_URL: emptyToUndefined(rawEnv['LITESTREAM_METRICS_URL']),
     AILORA_BROWSER_CDP_URL: emptyToUndefined(rawEnv['AILORA_BROWSER_CDP_URL']),
     AILORA_ALLOW_PRIVATE_EGRESS_HOSTS: emptyToUndefined(
       rawEnv['AILORA_ALLOW_PRIVATE_EGRESS_HOSTS'],
@@ -110,6 +114,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     domain: data.AILORA_DOMAIN,
     sandboxBrokerUrl: data.AILORA_SANDBOX_BROKER_URL,
     sandboxImage: data.AILORA_SANDBOX_IMAGE ?? DEFAULT_SANDBOX_IMAGE,
+    litestreamMetricsUrl: data.LITESTREAM_METRICS_URL,
     browserCdpUrl: data.AILORA_BROWSER_CDP_URL,
     allowPrivateEgressHosts,
     publicDir: data.AILORA_PUBLIC_DIR ? resolve(data.AILORA_PUBLIC_DIR) : undefined,

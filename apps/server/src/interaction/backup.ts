@@ -30,7 +30,11 @@ import {
   type ProvidersConfigV2,
 } from '../llm/index.js';
 import { RoutineConfigSchema } from '../orchestrator/index.js';
-import { getWorkspaceStorageStats, loadCharacterState } from '../steward/index.js';
+import {
+  getWorkspaceStorageStats,
+  loadCharacterState,
+  workspaceDatabasePaths,
+} from '../steward/index.js';
 import { resolveSafeDataPath, writeLibraryFile } from './library-fs.js';
 import { createZipArchive, normalizeZipPath, readZipArchive, type ZipInputEntry } from './zip.js';
 
@@ -451,7 +455,7 @@ export function exportBackupZip(
   }
 
   // Optional file-backed SQLite consistent snapshot when DB resides on disk
-  const diskDbPath = join(dataDir, 'ailora.db');
+  const diskDbPath = workspaceDatabasePaths(dataDir).dbPath;
   if (existsSync(diskDbPath)) {
     const tmpSnap = join(tmpdir(), `ailora-vac-${randomUUID().slice(0, 8)}.sqlite`);
     try {

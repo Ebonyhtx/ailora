@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { MagnifyingGlass } from '@phosphor-icons/react';
 import type { ThemePreference } from '@ailora/design-tokens';
 import type { CopyBundle } from '../lib/i18n.js';
+import { getSettingsCopy } from '../lib/copy/settings-bundle.js';
 import { handleDialogBackdropDismiss } from '../lib/motion.js';
 import type {
   ApiProtocol,
@@ -257,6 +258,7 @@ export function SettingsDialog({
   onPreviewReset,
   onSystemReset,
 }: SettingsDialogProps) {
+  const settingsCopy = getSettingsCopy(locale);
   const { ref: dialogRef, dialogProps } = useAiloraDialog(open, onClose);
   const backdropMouseDownTargetRef = useRef<EventTarget | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsTabId>('appearance');
@@ -332,7 +334,7 @@ export function SettingsDialog({
       notice={notice?.text ?? null}
       noticeTone={notice?.tone ?? 'info'}
       locale={locale}
-      copy={copy}
+      copy={settingsCopy}
       onClose={onClose}
       onBackdropMouseDown={(e) => {
         backdropMouseDownTargetRef.current = e.target;
@@ -356,7 +358,7 @@ export function SettingsDialog({
       {renderPanel(
         'appearance',
         <AppearanceSection
-          copy={copy}
+          copy={settingsCopy}
           locale={locale}
           themePref={themePref}
           onSelectTheme={onSelectTheme}
@@ -386,7 +388,7 @@ export function SettingsDialog({
       {renderPanel(
         'memory',
         <MemoryRhythmSection
-          copy={copy}
+          copy={settingsCopy}
           locale={locale}
           memoryPaused={memoryPaused}
           onToggleMemoryPaused={onToggleMemoryPaused}
@@ -442,7 +444,7 @@ export function SettingsDialog({
       {renderPanel(
         'devices',
         <DeviceDataSection
-          copy={copy}
+          copy={settingsCopy}
           locale={locale}
           devices={devices}
           currentDeviceId={currentDeviceId}

@@ -1095,6 +1095,15 @@ describe('ADR-0062 Agent Plugins lifecycle, approvals and chat management', () =
       expect(paths.some((p) => p.includes('private-token'))).toBe(false);
       expect(paths.some((p) => p.includes('vault'))).toBe(false);
 
+      // Disk-backed data dirs use data/ailora.db (the canonical runtime path), so the optional
+      // consistent SQLite snapshot is included when that file exists.
+      mkdirSync(join(h.dir, 'data'), { recursive: true });
+      writeFileSync(join(h.dir, 'data', 'ailora.db'), '');
+      const withSnapshot = exportBackupZip(h.db, h.dir, ['plugins']);
+      expect(readZipArchive(withSnapshot.buffer).map((entry) => entry.path)).toContain(
+        'snapshot/ailora-backup.sqlite',
+      );
+
       h.service.removePlugin('demo-plugin', 'dev_test');
       const restoredResult = await planAndRestoreBackup(
         h.db,
@@ -1742,6 +1751,25 @@ describe('ADR-0062 Agent Plugins lifecycle, approvals and chat management', () =
         code: 'ERR_APPROVAL_DENIED',
         details: { reason: 'elicitation_unsupported_transport' },
       });
+
+      // A configured broker whose Docker/image readiness probe is false fails closed before
+      // constructing or executing any stdio job.
+      const notReadyManager = new McpRuntimeManager({
+        db: h.db,
+        dataDir: h.dir,
+        vault: h.vault,
+        approvalGate: h.approvalGate,
+        sandboxClient: sandboxRunner,
+        sandboxAvailable: () => false,
+      });
+      await expect(
+        notReadyManager.callTool({
+          serverId: 'local',
+          toolName: 'read_doc',
+          arguments: {},
+          runId: 'run_mcp_2',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_SANDBOX_BROKER_UNAVAILABLE' });
     } finally {
       h.cleanup();
     }

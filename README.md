@@ -66,6 +66,38 @@
 
 ---
 
+## 安装与启动（自托管）
+
+默认推荐用 Docker 一起启动 `ailora-core` 与 `sandbox-broker`（沙箱是默认基础设施，不是设置开关；core 永不接触 Docker socket，只有 broker 触发 `--network=none`/只读/非 root 的隔离任务）。
+
+**前置**：Docker Desktop（Windows/macOS）或 Docker Engine + Compose v2（Linux），建议 2 vCPU / 2 GB RAM；Docker 不可用时可退回无沙箱的本地模式（见下）。
+
+**一键启动**：
+
+- Linux / macOS：`./deploy/bootstrap.sh`
+- Windows PowerShell：`.\deploy\bootstrap.ps1`
+
+脚本会检查 Docker/Compose v2；在缺失时把随机生成的 `AILORA_MASTER_KEY` / `AILORA_BROKER_SECRET` 写入 gitignored `.env`（不打印密钥）；创建数据目录（含 `workspace/custom-skills`、`workspace/plugins`、`workspace/plugin-data`、`cache/packages`）；预拉或本地构建沙箱镜像 `ghcr.io/ebonyhtx/ailora-sandbox:latest`；启动 `ailora-core` + `sandbox-broker`（及 Caddy）；并等待 core `/healthz` 与 broker `/v1/health` 通过，失败时给出可读提示。
+
+**手动 Compose**：
+
+```bash
+cp .env.example .env
+# 编辑 .env：将 AILORA_DATA_HOST_DIR 设为绝对宿主路径，并替换两个 secret
+docker pull ghcr.io/ebonyhtx/ailora-sandbox:latest
+# 拉取失败时可本地构建：docker build -t ghcr.io/ebonyhtx/ailora-sandbox:latest -f deploy/docker/Dockerfile.sandbox .
+docker compose --env-file .env -f deploy/compose.yaml up -d
+docker compose --env-file .env -f deploy/compose.yaml ps
+```
+
+镜像引用统一为 `ghcr.io/ebonyhtx/ailora-core`、`ghcr.io/ebonyhtx/ailora-sandbox-broker`、`ghcr.io/ebonyhtx/ailora-sandbox`，可用 `AILORA_IMAGE_TAG` / `AILORA_SANDBOX_IMAGE` 固定版本。启动后打开 `http://localhost`（或你的 `AILORA_DOMAIN`）配对第一台设备；完整运维步骤见 [`docs/14-operations-and-runbooks.md`](docs/14-operations-and-runbooks.md)。
+
+**沙盒诊断与无 Docker 模式**：core 启动时异步探测 broker 与 Docker/镜像状态；`GET /healthz` 仅公开轻量字段（`ok`、`brain`、`journal_mode`、`active_runs`、`sandbox_ready`、`disk_state`、`litestream_configured`），详细磁盘/SQLite/Litestream 指标位于认证的 `GET /api/system/health`；`GET /api/settings` 返回的 `runtime` 字段（`configured`、`sandbox_ready`、`broker_status`、`docker_ready`、`sandbox_image_present`、`degraded_reasons`、`package_profile`、`last_checked_at`）反映真实探活结果，不暴露密钥。Docker/broker/镜像不可用时，对话、文件与网页能力仍可用，但 worker 会隐藏 `shell`/`shell_job_*`/`package_install`/`run_tests`/`run_build`（直接调用保持 fail-closed）。`pnpm dev` 是不依赖 Docker 的本地模式，同样隐藏这些沙箱工具。月度还原演练运行 `node scripts/restore-drill.mjs --litestream-config deploy/litestream.yml`（或 `--db <snapshot>` / `--self-test`）。
+
+**包安装网络默认关闭**：`AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=false`。只有部署方显式改为 `true` 并提供 `AILORA_SANDBOX_PACKAGE_REGISTRY`（受控镜像源 URL）时才启用；每次 `package_install` 仍需 `worker_package_install` 审批/授权。包缓存 `AILORA_SANDBOX_PACKAGE_CACHE_DIR`（默认 `/var/lib/ailora/cache/packages`）独立于普通 `cache/` 清理。
+
+---
+
 ## 运行、验证与架构入口
 
 当前仓库已进入 **v0.2.0 · Working Kernel**：`apps/server` 两层角色 + 11 个 server elements 的持久化运行时、`apps/web` 对话桌面与 30 天回收站均已可运行，`apps/mobile` / `apps/desktop` 为 v1.1 规划。
@@ -75,7 +107,7 @@ pnpm install
 pnpm build          # 构建全部 workspace
 pnpm typecheck      # TypeScript 严格检查
 pnpm lint           # ESLint + Prettier
-pnpm test           # Vitest（server 49 suites / 449 tests + web 11 suites / 90 tests + protocol 1 suite / 34 tests + design-tokens/model-option-map/broker）
+pnpm test           # Vitest（server 52 suites / 477 tests + web 12 suites / 109 tests + protocol 34 + design-tokens 6 + model-option-map 10 + broker 18）
 pnpm eval           # evals/run-evals.mjs 18 项离线运行时契约门禁
 pnpm run verify     # 公开仓脱敏、分层边界与地基规格
 pnpm e2e:smoke      # Playwright 实机验收 S01–S13（含 390×844 移动端；live-only 场景诚实标 skipped）
@@ -87,7 +119,7 @@ pnpm e2e:agent      # 真实模型连续验收 A01–A17（密钥仅放 gitignor
 
 - **产品展示页**：[`docs/ailora-landing.html`](docs/ailora-landing.html)（含亮暗纸墨徽标切换与四端简介）
 - **历史交互原型**：[`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html)（早期四端/四主题预览；文案以 [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md) 为准）
-- **工程宪法与设计系统**：[`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md)（架构文档 `01`–`19`、迁移 `0001`–`0035`、Schema 与 ADR `0001`–`0067`）
+- **工程宪法与设计系统**：[`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md)（架构文档 `01`–`19`、迁移 `0001`–`0036`、Schema 与 ADR `0001`–`0068`）
 
 ## 参与贡献与许可
 

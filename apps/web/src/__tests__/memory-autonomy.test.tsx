@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { ChatStream } from '../components/ChatStream.js';
 import { MemoryRhythmSection } from '../components/settings/MemoryRhythmSection.js';
+import { getSettingsCopy } from '../lib/copy/settings-bundle.js';
 import { getCopy } from '../lib/i18n.js';
 import type { MessageRecord, UiPrefs } from '../lib/types.js';
 
@@ -39,7 +40,7 @@ describe('memory autonomy settings and proposal slips', () => {
   it('requires a second confirmation before toggling familiarity or memory pause', () => {
     const onPatchUiPrefs = vi.fn();
     const onToggleMemoryPaused = vi.fn();
-    const copy = getCopy('zh-CN');
+    const copy = getSettingsCopy('zh-CN');
     render(
       <MemoryRhythmSection
         copy={copy}

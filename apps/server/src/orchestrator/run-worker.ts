@@ -207,6 +207,110 @@ function getRunSpentUsd(db: DatabaseSync, runId: string): number {
   return row.spent;
 }
 
+export const RUN_SANDBOX_AVAILABLE_CONTEXT_KEY = 'worker.sandbox_available.v1';
+
+function readRunContextValue(db: DatabaseSync, runId: string, key: string): string | null {
+  try {
+    const row = db
+      .prepare('SELECT value_json FROM run_context WHERE run_id = ? AND key = ?')
+      .get(runId, key) as { value_json?: unknown } | undefined;
+    return typeof row?.value_json === 'string' ? row.value_json : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseFrozenSandboxFlag(raw: string | null): boolean | null {
+  if (raw === null) return null;
+  try {
+    const parsed = JSON.parse(raw) as { available?: unknown } | boolean;
+    if (typeof parsed === 'boolean') return parsed;
+    if (typeof parsed === 'object' && parsed !== null && typeof parsed.available === 'boolean') {
+      return parsed.available;
+    }
+  } catch {
+    // Corrupt frozen flag falls through to legacy derivation / live probe.
+  }
+  return null;
+}
+
+function persistFrozenSandboxFlag(db: DatabaseSync, runId: string, available: boolean): void {
+  try {
+    db.prepare(
+      `INSERT INTO run_context (run_id, key, value_json, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(run_id, key) DO NOTHING`,
+    ).run(
+      runId,
+      RUN_SANDBOX_AVAILABLE_CONTEXT_KEY,
+      JSON.stringify({
+        available,
+        frozen_at: new Date().toISOString(),
+      }),
+      new Date().toISOString(),
+    );
+  } catch {
+    // A missing run_context table in early migration tests falls back to the live value.
+  }
+}
+
+function readFrozenSandboxFlag(db: DatabaseSync, runId: string): boolean | null {
+  const stored = parseFrozenSandboxFlag(
+    readRunContextValue(db, runId, RUN_SANDBOX_AVAILABLE_CONTEXT_KEY),
+  );
+  if (stored !== null) return stored;
+  // Upgrade compatibility: runs frozen before this flag existed keep the prompt variant they
+  // already stored instead of switching schemas mid-run.
+  if (readRunContextValue(db, runId, 'worker.frozen_system_prompt.no_sandbox.v1') !== null) {
+    persistFrozenSandboxFlag(db, runId, false);
+    return false;
+  }
+  if (readRunContextValue(db, runId, 'worker.frozen_system_prompt.v1') !== null) {
+    persistFrozenSandboxFlag(db, runId, true);
+    return true;
+  }
+  return null;
+}
+
+/**
+ * Freezes a Run's sandbox availability on its first worker execution. Repairs, approval resumes
+ * and recovery re-entry reuse the persisted value so the frozen system prompt, cache key and
+ * exposed tool schema can never change mid-run when the live broker/Docker probe changes
+ * (ADR-0036/ADR-0066). New Runs evaluate the live getter independently.
+ */
+export function resolveFrozenRunSandboxAvailable(
+  db: DatabaseSync,
+  runId: string,
+  computeLive: () => boolean,
+): boolean {
+  const frozen = readFrozenSandboxFlag(db, runId);
+  if (frozen !== null) return frozen;
+  const live = computeLive();
+  persistFrozenSandboxFlag(db, runId, live);
+  return readFrozenSandboxFlag(db, runId) ?? live;
+}
+
+/**
+ * Async variant used by execution: resolves a cold-start async readiness decision (waiting for
+ * the initial sandbox probe) before freezing the flag so an `unchecked` snapshot cannot become
+ * a permanent sandbox-disabled Run.
+ */
+export async function resolveFrozenRunSandboxAvailableAsync(
+  db: DatabaseSync,
+  runId: string,
+  computeLive: () => boolean | Promise<boolean>,
+): Promise<boolean> {
+  const frozen = readFrozenSandboxFlag(db, runId);
+  if (frozen !== null) return frozen;
+  let live = false;
+  try {
+    live = await computeLive();
+  } catch {
+    live = false;
+  }
+  return resolveFrozenRunSandboxAvailable(db, runId, () => live);
+}
+
 export interface RunWorkerOptions {
   readonly dataDir?: string | undefined;
   readonly approvalGate?: ApprovalGate | undefined;
@@ -215,6 +319,11 @@ export interface RunWorkerOptions {
   readonly githubConnector?: GitHubConnector | undefined;
   readonly sandboxClient?: SandboxBrokerClient | null | undefined;
   readonly sandboxImage?: string | undefined;
+  /**
+   * Live readiness getter; evaluated once per Run and frozen in run_context so repairs/resumes
+   * keep the same prompt, cache key and tool schema (ADR-0036/ADR-0066).
+   */
+  readonly sandboxAvailable?: (() => boolean | Promise<boolean>) | undefined;
   readonly mcpManager?: WorkerMcpBridge | undefined;
   readonly browserSessionManager?: BrowserSessionPort | undefined;
   readonly deskBridge?: WorkerDeskBridge | undefined;
@@ -1199,7 +1308,7 @@ export class RunWorker {
         },
       };
     };
-    const buildContext = () => ({
+    const buildContext = async () => ({
       db: this.db,
       dataDir: this.dataDir,
       gateway: this.gateway,
@@ -1214,6 +1323,11 @@ export class RunWorker {
       githubConnector: this.options?.githubConnector,
       sandboxClient: this.options?.sandboxClient ?? undefined,
       sandboxImage: this.options?.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
+      sandboxAvailable: await resolveFrozenRunSandboxAvailableAsync(this.db, run.id, () =>
+        this.options?.sandboxAvailable
+          ? this.options.sandboxAvailable()
+          : Boolean(this.options?.sandboxClient),
+      ),
       mcpManager: this.options?.mcpManager,
       browserSessionManager: this.options?.browserSessionManager,
       deskBridge: this.deskBridge,
@@ -1272,7 +1386,7 @@ export class RunWorker {
     let res: WorkerRunResult;
     let roundsSeen = run.current_round ?? 0;
     try {
-      res = await adapter.execute(buildSpec(), buildContext());
+      res = await adapter.execute(buildSpec(), await buildContext());
       if (abortSignal.aborted) {
         this.emitRunProgress(run, 'idle', 'run_aborted', { terminal: true });
         this.onEventsFlushed?.();
@@ -1752,10 +1866,10 @@ export class RunWorker {
                   repair_idempotency_key: attemptOptions.idempotencyKey,
                 },
               },
-              buildContext(),
+              await buildContext(),
             );
           }
-          return adapter.execute(spec, buildContext());
+          return adapter.execute(spec, await buildContext());
         },
         persistSummary,
         res,

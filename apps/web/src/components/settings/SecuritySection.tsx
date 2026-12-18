@@ -12,7 +12,8 @@ import {
 import { Switch } from '../ui/Switch.js';
 import { ConfirmDialog } from '../ui/ConfirmDialog.js';
 import { formatLocalizedError } from '../../lib/errors.js';
-import { getCopy } from '../../lib/i18n.js';
+import { getSettingsCopy } from '../../lib/copy/settings-bundle.js';
+import { formatSettingsCopy, type SettingsCopy } from '../../lib/copy/settings.js';
 import { capabilityLabel } from '../../lib/capability-labels.js';
 import type {
   ApprovalPolicyState,
@@ -77,55 +78,46 @@ function describeCapability(
     AuthorizationEntry,
     'connector' | 'destination' | 'use_case' | 'destination_label_zh' | 'destination_label_en'
   >,
+  settings: SettingsCopy,
   locale: LocaleCode,
 ): string {
   const label = capabilityLabel(row.connector, row.use_case, locale);
   const dest = row.destination.trim();
   if (!dest || dest === row.connector || /^tasks\//.test(dest)) return label;
-  const isEn = locale === 'en-US';
   const readable =
     row.use_case === 'worker_package_install' || isReversibleWriteGrantUseCase(row.use_case)
-      ? ((isEn ? row.destination_label_en : row.destination_label_zh) ?? dest)
+      ? (row[settings.security.destinationLabelKey] ?? dest)
       : dest;
   return `${label} · ${readable}`;
 }
 
 function describeAuthorizationMeta(
   row: AuthorizationEntry,
-  isEn: boolean,
+  locale: LocaleCode,
+  settings: SettingsCopy,
 ): { readonly typeLabel: string; readonly details: string } {
   const scopeLabel =
     row.kind === 'capability_grant'
       ? isReversibleWriteGrantUseCase(row.use_case)
-        ? isEn
-          ? 'Reversible-write grant'
-          : '可逆写授权'
-        : isEn
-          ? 'Capability grant'
-          : '能力授权'
+        ? settings.security.capabilityReversibleWriteGrant
+        : settings.security.capabilityGrant
       : row.kind === 'browser_session_grant'
-        ? isEn
-          ? 'Browser session grant'
-          : '浏览器会话授权'
+        ? settings.security.capabilityBrowserSessionGrant
         : row.routine_id
-          ? isEn
-            ? 'Routine authorization'
-            : '定时任务授权'
-          : isEn
-            ? 'Scoped pre-approval'
-            : '范围预授权';
+          ? settings.security.capabilityRoutineAuthorization
+          : settings.security.capabilityScopedPreapproval;
   const details: string[] = [scopeLabel];
   const expiryText = (() => {
     if (!row.expires_at) return null;
     const expiresMs = Date.parse(row.expires_at);
     if (!Number.isFinite(expiresMs)) return null;
-    const formatted = new Intl.DateTimeFormat(isEn ? 'en-US' : 'zh-CN', {
+    const formatted = new Intl.DateTimeFormat(locale, {
       month: 'numeric',
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
     }).format(new Date(expiresMs));
-    return isEn ? `expires ${formatted}` : `到期 ${formatted}`;
+    return formatSettingsCopy(settings.security.expiresTemplate, { date: formatted });
   })();
   if (row.kind === 'preapproval') {
     if (row.max_actions !== null) {
@@ -133,19 +125,21 @@ function describeAuthorizationMeta(
       const remaining = row.remaining_actions ?? Math.max(0, row.max_actions - used);
       details.push(
         row.routine_id
-          ? isEn
-            ? `${used}/${row.max_actions} used · ${remaining} left`
-            : `已用 ${used}/${row.max_actions} 次 · 剩余 ${remaining} 次`
-          : isEn
-            ? `${remaining} left`
-            : `剩余 ${remaining} 次`,
+          ? formatSettingsCopy(settings.security.usedOfMaxLeftTemplate, {
+              used,
+              max: row.max_actions,
+              remaining,
+            })
+          : formatSettingsCopy(settings.security.remainingTemplate, { remaining }),
       );
     } else {
-      details.push(isEn ? 'Unlimited' : '不限次数');
+      details.push(settings.security.unlimited);
     }
     if (expiryText) details.push(expiryText);
   } else if (row.kind === 'browser_session_grant') {
-    details.push(row.action_class === 'click' ? (isEn ? 'click' : '点击') : isEn ? 'type' : '输入');
+    details.push(
+      row.action_class === 'click' ? settings.security.actionClick : settings.security.actionType,
+    );
     if (expiryText) details.push(expiryText);
   }
   return { typeLabel: scopeLabel, details: details.join(' · ') };
@@ -164,8 +158,7 @@ export function SecuritySection({
   onDeletePersonalVaultItem,
   onNotify,
 }: SecuritySectionProps) {
-  const isEn = locale === 'en-US';
-  const copy = getCopy(locale);
+  const copy = getSettingsCopy(locale);
   const [pendingDelete, setPendingDelete] = useState<{
     readonly kind: 'vault';
     readonly id: string;
@@ -224,12 +217,12 @@ export function SecuritySection({
     const cleanSecret = secretInput.trim();
     if (!cleanName) {
       setVaultInvalid(true);
-      onNotify(isEn ? 'Please enter a name.' : '请填写名称。', 'error');
+      onNotify(copy.settings.security.nameRequired, 'error');
       return;
     }
     if (vaultView === 'create' && !cleanSecret) {
       setVaultInvalid(true);
-      onNotify(isEn ? 'Please enter the password or token.' : '请填写密码或令牌。', 'error');
+      onNotify(copy.settings.security.secretRequired, 'error');
       return;
     }
     const cleanSiteUrl = siteUrlInput.trim();
@@ -238,12 +231,7 @@ export function SecuritySection({
       : null;
     if (cleanSiteUrl && !normalizedSiteOrigin) {
       setVaultInvalid(true);
-      onNotify(
-        isEn
-          ? 'Website must be a valid http(s) URL or hostname.'
-          : '网站站点需为有效的 http(s) 网址或域名。',
-        'error',
-      );
+      onNotify(copy.settings.security.invalidWebsite, 'error');
       return;
     }
     setVaultInvalid(false);
@@ -259,7 +247,7 @@ export function SecuritySection({
           secret: cleanSecret,
           ...(notesInput.trim() ? { notes: notesInput.trim() } : {}),
         });
-        onNotify(isEn ? 'Saved safely.' : '已安全存入。', 'info');
+        onNotify(copy.settings.security.savedSafely, 'info');
       } else if (typeof vaultView === 'object' && onUpdatePersonalVaultItem) {
         await onUpdatePersonalVaultItem(vaultView.editId, {
           name: cleanName,
@@ -268,7 +256,7 @@ export function SecuritySection({
           ...(cleanSecret ? { secret: cleanSecret } : {}),
           notes: notesInput.trim() ? notesInput.trim() : null,
         });
-        onNotify(isEn ? 'Updated.' : '已更新。', 'info');
+        onNotify(copy.settings.security.updated, 'info');
       }
       returnToList();
     } catch (err) {
@@ -294,70 +282,58 @@ export function SecuritySection({
       <section className="settings-card">
         <div className="settings-card-head">
           <div>
-            <h4 className="settings-card-title">{isEn ? 'Default policy' : '默认策略'}</h4>
+            <h4 className="settings-card-title">{copy.settings.security.defaultPolicyTitle}</h4>
           </div>
         </div>
 
         <div className="settings-row-list">
           <div className="settings-row">
             <div className="settings-row-copy">
-              <div className="settings-row-title">
-                {isEn ? 'Automatic web reading' : '自动读网页'}
-              </div>
+              <div className="settings-row-title">{copy.settings.security.webReadingTitle}</div>
               <div className="settings-row-desc">
                 {webEnabled
-                  ? isEn
-                    ? 'Ailora may read and search public pages on her own.'
-                    : '开启后，Ailora 可直接读取和检索公开网页。'
-                  : isEn
-                    ? 'Ailora will not open links or search the web on her own.'
-                    : '关闭后，Ailora 不会自行打开链接或搜索资料。'}
+                  ? copy.settings.security.webReadingDescOn
+                  : copy.settings.security.webReadingDescOff}
               </div>
             </div>
             <Switch
               checked={webEnabled}
               onCheckedChange={(next) => setWebConfirmNext(next)}
-              ariaLabel={isEn ? 'Automatic web reading' : '自动读网页'}
+              ariaLabel={copy.settings.security.webReadingTitle}
               disabled={pendingWeb || !onPatchApprovalPolicy}
             />
           </div>
         </div>
 
-        <p className="settings-footnote">
-          {isEn
-            ? 'Outbound messages, permanent deletes, and payments always ask for your confirmation.'
-            : '对外发消息、永久删除与付款，永远会先请你确认。'}
-        </p>
+        <p className="settings-footnote">{copy.settings.security.webReadingFootnote}</p>
       </section>
 
       <section className="settings-card">
         <div className="settings-card-head settings-card-head-row">
           <div>
             <h4 className="settings-card-title">
-              {isEn ? 'Allowed capabilities' : '已允许的能力'}
+              {copy.settings.security.allowedCapabilitiesTitle}
               <span className="settings-capability-count">
-                {isEn ? `${authorizationRows.length}` : `${authorizationRows.length} 项`}
+                {formatSettingsCopy(copy.settings.security.allowedCapabilitiesCountTemplate, {
+                  count: authorizationRows.length,
+                })}
               </span>
             </h4>
-            <p className="settings-card-desc">
-              {isEn
-                ? 'Every remembered scope Ailora may act under, with its type, remaining uses and expiry; revoke any row. Writes and builds in her task workspace stay default-allowed and never appear here.'
-                : 'Ailora 已记住、可直接执行的全部授权范围（类型、剩余次数与到期时间），可逐项收回；任务工作区里的写文件、构建和自检默认放行，不会出现在这里。'}
-            </p>
+            <p className="settings-card-desc">{copy.settings.security.allowedCapabilitiesDesc}</p>
           </div>
         </div>
         {authorizationRows.length === 0 || !onRevokeAuthorization ? (
           <p className="settings-capability-empty">
-            {isEn ? 'No extra permissions yet.' : '还没有额外授权。'}
+            {copy.settings.security.allowedCapabilitiesEmpty}
           </p>
         ) : (
           <ul className="settings-list">
             {authorizationRows.map((row) => {
-              const meta = describeAuthorizationMeta(row, isEn);
+              const meta = describeAuthorizationMeta(row, locale, copy.settings);
               return (
                 <li key={`${row.kind}:${row.id}`} className="settings-list-row">
                   <span className="settings-list-label">
-                    <span>{describeCapability(row, locale)}</span>
+                    <span>{describeCapability(row, copy.settings, locale)}</span>
                     <span className="settings-row-desc" style={{ display: 'block' }}>
                       {meta.details}
                     </span>
@@ -366,14 +342,12 @@ export function SecuritySection({
                     type="button"
                     onClick={() => {
                       void onRevokeAuthorization(row.id)
-                        .then(() =>
-                          onNotify(isEn ? 'Capability revoked.' : '已收回这项能力。', 'info'),
-                        )
+                        .then(() => onNotify(copy.settings.security.capabilityRevokedToast, 'info'))
                         .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
                     }}
                     className="settings-link-danger"
                   >
-                    {isEn ? 'Revoke' : '收回'}
+                    {copy.settings.security.revokeBtn}
                   </button>
                 </li>
               );
@@ -387,7 +361,7 @@ export function SecuritySection({
               onClick={() => setResetConfirmOpen(true)}
               className="settings-link-danger"
             >
-              {isEn ? 'Restore default permissions' : '恢复默认权限'}
+              {copy.settings.security.restoreDefaultPermissionsBtn}
             </button>
           </div>
         ) : null}
@@ -398,12 +372,8 @@ export function SecuritySection({
           <>
             <div className="settings-card-head settings-card-head-row">
               <div>
-                <h4 className="settings-card-title">{isEn ? 'Safe storage' : '安全存储'}</h4>
-                <p className="settings-card-desc">
-                  {isEn
-                    ? 'Keep site accounts and passwords encrypted; models never see the plaintext.'
-                    : '保存网站账号与密码，加密留存；对话模型看不到明文。'}
-                </p>
+                <h4 className="settings-card-title">{copy.settings.security.safeStorageTitle}</h4>
+                <p className="settings-card-desc">{copy.settings.security.safeStorageDesc}</p>
               </div>
               {onCreatePersonalVaultItem ? (
                 <button
@@ -412,17 +382,13 @@ export function SecuritySection({
                   className="settings-btn settings-btn-primary"
                 >
                   <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
-                  <span>{isEn ? 'Add' : '添加'}</span>
+                  <span>{copy.settings.security.addBtn}</span>
                 </button>
               ) : null}
             </div>
 
             {vaultItems.length === 0 ? (
-              <div className="settings-empty">
-                {isEn
-                  ? 'Nothing saved yet. Add a site account to keep it here.'
-                  : '还没有保存的账号。点「添加」收进来。'}
-              </div>
+              <div className="settings-empty">{copy.settings.security.safeStorageEmpty}</div>
             ) : (
               <ul className="settings-list">
                 {vaultItems.map((item) => (
@@ -456,7 +422,7 @@ export function SecuritySection({
                       {onDeletePersonalVaultItem ? (
                         <button
                           type="button"
-                          aria-label={isEn ? 'Delete credential' : '删除凭据'}
+                          aria-label={copy.settings.security.deleteCredentialAria}
                           onClick={() =>
                             setPendingDelete({ kind: 'vault', id: item.id, fromDetail: false })
                           }
@@ -480,36 +446,32 @@ export function SecuritySection({
             <div className="settings-form-head">
               <button type="button" onClick={returnToList} className="settings-back-btn">
                 <ArrowLeft size={16} aria-hidden="true" />
-                <span>{isEn ? 'Back' : '返回安全存储'}</span>
+                <span>{copy.settings.security.backToSafeStorage}</span>
               </button>
               <span className="settings-form-name">
                 {vaultView === 'create'
-                  ? isEn
-                    ? 'New credential'
-                    : '添加凭据'
-                  : isEn
-                    ? 'Edit credential'
-                    : '编辑凭据'}
+                  ? copy.settings.security.newCredentialTitle
+                  : copy.settings.security.editCredentialTitle}
               </span>
             </div>
 
             <div className="settings-form-grid">
               <label className="settings-field">
-                <span>{isEn ? 'Website origin (optional)' : '网站站点（可选，用于同源匹配）'}</span>
+                <span>{copy.settings.security.websiteOriginLabel}</span>
                 <input
                   type="text"
                   value={siteUrlInput}
                   onChange={(e) => setSiteUrlInput(e.target.value)}
                   placeholder="https://example.com"
-                  aria-label={isEn ? 'Website URL' : '网站地址'}
+                  aria-label={copy.settings.security.websiteUrlAria}
                   aria-invalid={siteUrlInvalid || undefined}
                   className="ailora-field"
                 />
                 {siteUrlInput.trim() && normalizedSitePreview ? (
                   <span className="settings-row-desc">
-                    {isEn
-                      ? `Matches exactly ${normalizedSitePreview}`
-                      : `仅匹配完全相同的 ${normalizedSitePreview}`}
+                    {formatSettingsCopy(copy.settings.security.websiteMatchesTemplate, {
+                      origin: normalizedSitePreview,
+                    })}
                   </span>
                 ) : null}
                 {siteUrlInvalid ? (
@@ -518,35 +480,33 @@ export function SecuritySection({
                     role="alert"
                     style={{ color: 'var(--ailora-accent-seal)' }}
                   >
-                    {isEn
-                      ? 'Enter an http(s) URL or hostname; wildcards are not allowed.'
-                      : '请填写有效的 http(s) 网址或域名，不支持通配符。'}
+                    {copy.settings.security.websiteInvalid}
                   </span>
                 ) : null}
               </label>
 
               <label className="settings-field">
-                <span>{isEn ? 'Name *' : '名称 *'}</span>
+                <span>{copy.settings.security.nameLabel}</span>
                 <input
                   type="text"
                   required
                   value={nameInput}
                   onChange={(e) => setNameInput(e.target.value)}
-                  placeholder={isEn ? 'e.g. GitHub, Cloud Console' : '如 GitHub、个人邮箱'}
-                  aria-label={isEn ? 'Credential name' : '凭据名称'}
+                  placeholder={copy.settings.security.namePlaceholder}
+                  aria-label={copy.settings.security.nameAria}
                   aria-invalid={vaultInvalid && !nameInput.trim() ? true : undefined}
                   className="ailora-field"
                 />
               </label>
 
               <label className="settings-field">
-                <span>{isEn ? 'Account (optional)' : '账号（可选）'}</span>
+                <span>{copy.settings.security.accountOptionalLabel}</span>
                 <input
                   type="text"
                   value={usernameInput}
                   onChange={(e) => setUsernameInput(e.target.value)}
-                  placeholder={isEn ? 'Username or email' : '用户名或邮箱'}
-                  aria-label={isEn ? 'Username' : '账号或用户名'}
+                  placeholder={copy.settings.security.accountPlaceholder}
+                  aria-label={copy.settings.security.accountAria}
                   className="ailora-field"
                 />
               </label>
@@ -554,12 +514,8 @@ export function SecuritySection({
               <label className="settings-field settings-field-wide">
                 <span>
                   {vaultView === 'create'
-                    ? isEn
-                      ? 'Password or token *'
-                      : '密码或令牌 *'
-                    : isEn
-                      ? 'New password or token (blank keeps current)'
-                      : '新密码或令牌（留空保持不变）'}
+                    ? copy.settings.security.secretLabelCreate
+                    : copy.settings.security.secretLabelEdit}
                 </span>
                 <div className="settings-secret-wrap">
                   <input
@@ -571,14 +527,10 @@ export function SecuritySection({
                     onChange={(e) => setSecretInput(e.target.value)}
                     placeholder={
                       vaultView === 'create'
-                        ? isEn
-                          ? 'Enter password or token'
-                          : '填写密码或访问令牌'
-                        : isEn
-                          ? 'Leave blank to keep current'
-                          : '留空保持原密码'
+                        ? copy.settings.security.secretPlaceholderCreate
+                        : copy.settings.security.secretPlaceholderEdit
                     }
-                    aria-label={isEn ? 'Password or token' : '密码或令牌'}
+                    aria-label={copy.settings.security.secretAria}
                     aria-invalid={
                       vaultInvalid && vaultView === 'create' && !secretInput.trim()
                         ? true
@@ -590,12 +542,8 @@ export function SecuritySection({
                     type="button"
                     aria-label={
                       showSecret
-                        ? isEn
-                          ? 'Hide secret'
-                          : '隐藏密码'
-                        : isEn
-                          ? 'Show secret'
-                          : '显示密码'
+                        ? copy.settings.security.hideSecretAria
+                        : copy.settings.security.showSecretAria
                     }
                     onClick={() => setShowSecret((v) => !v)}
                     className="settings-secret-toggle"
@@ -610,13 +558,13 @@ export function SecuritySection({
               </label>
 
               <label className="settings-field settings-field-wide">
-                <span>{isEn ? 'Notes (optional)' : '备注（可选）'}</span>
+                <span>{copy.settings.security.notesOptionalLabel}</span>
                 <input
                   type="text"
                   value={notesInput}
                   onChange={(e) => setNotesInput(e.target.value)}
-                  placeholder={isEn ? 'Usage reminder or hint' : '用途说明或补充提示'}
-                  aria-label={isEn ? 'Notes' : '备注'}
+                  placeholder={copy.settings.security.notesPlaceholder}
+                  aria-label={copy.settings.security.notesAria}
                   className="ailora-field"
                 />
               </label>
@@ -636,21 +584,21 @@ export function SecuritySection({
                   className="settings-link-danger"
                 >
                   <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
-                  <span>{isEn ? 'Delete' : '删除'}</span>
+                  <span>{copy.settings.security.deleteBtn}</span>
                 </button>
               ) : (
                 <span />
               )}
               <div className="settings-form-buttons">
                 <button type="button" onClick={returnToList} className="settings-btn">
-                  {isEn ? 'Cancel' : '取消'}
+                  {copy.settings.security.cancelBtn}
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
                   className="settings-btn settings-btn-primary"
                 >
-                  {saving ? (isEn ? 'Saving…' : '保存中…') : isEn ? 'Save' : '保存'}
+                  {saving ? copy.settings.security.savingBtn : copy.settings.security.saveBtn}
                 </button>
               </div>
             </div>
@@ -660,13 +608,9 @@ export function SecuritySection({
 
       <SettingsConfirmDialog
         open={resetConfirmOpen}
-        title={isEn ? 'Restore default permissions?' : '恢复默认权限？'}
-        body={
-          isEn
-            ? 'All remembered permission scopes, default web policy, and connector policies return to defaults; Ailora will ask again next time. Outbound sends, permanent deletes, and payments still ask every time.'
-            : '所有已记住的授权范围、默认网页策略与连接器策略都会恢复默认，下次需要时会重新询问；对外发消息、永久删除与付款仍会每次先确认。'
-        }
-        confirmLabel={isEn ? 'Restore defaults' : '确认恢复'}
+        title={copy.settings.security.resetConfirmTitle}
+        body={copy.settings.security.resetConfirmBody}
+        confirmLabel={copy.settings.security.resetConfirmConfirm}
         cancelLabel={copy.cancelAction}
         onCancel={() => setResetConfirmOpen(false)}
         onConfirm={() => {
@@ -674,7 +618,7 @@ export function SecuritySection({
           void onResetPermissions()
             .then(() => {
               setResetConfirmOpen(false);
-              onNotify(isEn ? 'Default permissions restored.' : '已恢复默认权限。', 'info');
+              onNotify(copy.settings.security.defaultsRestoredToast, 'info');
             })
             .catch((err) => {
               setResetConfirmOpen(false);
@@ -687,24 +631,18 @@ export function SecuritySection({
         open={webConfirmNext !== null}
         title={
           webConfirmNext
-            ? isEn
-              ? 'Turn on automatic web reading?'
-              : '开启自动读网页？'
-            : isEn
-              ? 'Turn off automatic web reading?'
-              : '关闭自动读网页？'
+            ? copy.settings.security.webConfirmOnTitle
+            : copy.settings.security.webConfirmOffTitle
         }
         body={
           webConfirmNext
-            ? isEn
-              ? 'Ailora can read and search public pages on her own. Messages, deletes, and payments still ask first.'
-              : '开启后，Ailora 可直接读取和检索公开网页；发信、删除与付款仍会先请你确认。'
-            : isEn
-              ? 'Ailora will stop opening links or searching on her own. Content you paste in chat still works.'
-              : '关闭后，Ailora 不会自行打开链接或搜索资料；你贴进对话里的内容仍可照常整理。'
+            ? copy.settings.security.webConfirmOnBody
+            : copy.settings.security.webConfirmOffBody
         }
         confirmLabel={
-          webConfirmNext ? (isEn ? 'Turn on' : '确认开启') : isEn ? 'Turn off' : '确认关闭'
+          webConfirmNext
+            ? copy.settings.security.webConfirmOnConfirm
+            : copy.settings.security.webConfirmOffConfirm
         }
         cancelLabel={copy.cancelAction}
         onCancel={() => setWebConfirmNext(null)}
@@ -724,7 +662,7 @@ export function SecuritySection({
           void onDeletePersonalVaultItem?.(target.id)
             .then(() => {
               if (target.fromDetail) returnToList();
-              onNotify(isEn ? 'Removed.' : '已移除。', 'info');
+              onNotify(copy.settings.security.removedToast, 'info');
             })
             .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
         }}

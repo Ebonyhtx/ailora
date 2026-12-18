@@ -46,7 +46,8 @@ import {
 } from '../lib/artifact-download.js';
 import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
 import { capabilityLabel } from '../lib/capability-labels.js';
-import type { CopyBundle } from '../lib/i18n.js';
+import { getCopy, type CopyBundle } from '../lib/i18n.js';
+import { formatChatCopy, formatElicitationPolicy, formatRiskTier } from '../lib/copy/chat.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { prefersReducedMotion, THEME_OPTIONS } from '../lib/theme.js';
 import { SoftScrollArea } from './SoftScroll.js';
@@ -237,7 +238,7 @@ function InlineStreamFileCard({
   readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
   readonly onOpenImageLightbox: (imgUrl: string, label: string) => void;
 }) {
-  const isEn = locale === 'en-US';
+  const copy = getCopy(locale);
   const [preview, setPreview] = useState<OfficePreviewPayload | null>(null);
   const kind = classifyAttachmentVisualKind(mimeType, title);
   const rawSrc = libraryItemId
@@ -284,7 +285,7 @@ function InlineStreamFileCard({
               className="border-0 bg-transparent p-0 text-xs cursor-pointer underline"
               style={{ color: 'var(--ailora-accent-seal)' }}
             >
-              {isEn ? 'Open' : '查看'}
+              {copy.chat.fileOpen}
             </button>
           ) : null}
         </figcaption>
@@ -391,7 +392,7 @@ function InlineStreamFileCard({
         type="button"
         onClick={openItemFull}
         className="deliverable-doc-card"
-        aria-label={isEn ? `Open ${title}` : `打开 ${title}`}
+        aria-label={`${copy.chat.openItemAriaPrefix}${title}`}
       >
         <span className="deliverable-doc-body">
           <span className="deliverable-doc-title">{displayTitle}</span>
@@ -460,7 +461,7 @@ function BoardPreviewCard({
   readonly locale: LocaleCode;
   readonly onOpenBoard?: ((boardId: string) => void) | undefined;
 }) {
-  const isEn = locale === 'en-US';
+  const copy = getCopy(locale);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
 
   useEffect(() => {
@@ -487,9 +488,7 @@ function BoardPreviewCard({
     };
   }, [block.board_id, block.library_item_id]);
 
-  const summary =
-    block.summary?.trim() ||
-    (isEn ? 'Interactive app · click to open and use.' : '可交互应用，点击打开使用。');
+  const summary = block.summary?.trim() || copy.chat.boardSummaryFallback;
   const previewSrcDoc = previewHtml
     ? buildSandboxedBoardDocument(
         block.board_id,
@@ -506,7 +505,7 @@ function BoardPreviewCard({
       className="deliverable-doc-card board-preview-card"
       role="button"
       tabIndex={0}
-      aria-label={`${isEn ? 'Open app' : '打开应用'} ${block.title}`}
+      aria-label={`${copy.chat.openApp} ${block.title}`}
       onClick={() => onOpenBoard?.(block.board_id)}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
@@ -538,9 +537,9 @@ function BoardPreviewCard({
       <span className="board-preview-foot">
         <span className="board-preview-badge">
           <LayoutGrid size={16} aria-hidden="true" />
-          <span>{isEn ? 'App' : '应用'}</span>
+          <span>{copy.chat.boardBadgeApp}</span>
         </span>
-        <span className="board-preview-open">{isEn ? 'Open app' : '打开应用'}</span>
+        <span className="board-preview-open">{copy.chat.openApp}</span>
         <ExternalLink
           size={16}
           aria-hidden="true"
@@ -596,7 +595,7 @@ function parseContentJson(raw: string): ParsedDialogueOrSlip {
 
 function normalizeSlipQuestions(
   slip: EphemeralSlipPayload,
-  locale: LocaleCode,
+  copy: CopyBundle,
 ): InteractionQuestion[] {
   if (Array.isArray(slip.questions) && slip.questions.length > 0) {
     return slip.questions.filter((q) => {
@@ -611,12 +610,12 @@ function normalizeSlipQuestions(
     return [
       {
         id: 'q_theme',
-        prompt: slip.prompt ?? slip.title ?? (locale === 'en-US' ? 'Paper tone' : '挑一张素笺底色'),
+        prompt: slip.prompt ?? slip.title ?? copy.chat.themePrompt,
         kind: 'theme',
         required: true,
         options: THEME_OPTIONS.filter((t) => t.id !== 'system').map((t) => ({
           id: t.id,
-          label: locale === 'en-US' ? t.labelEn : t.labelZh,
+          label: copy.common.themeLabels[t.id] ?? t.id,
           preview_color: t.dotColor,
         })),
       },
@@ -631,7 +630,7 @@ function normalizeSlipQuestions(
     return [
       {
         id: 'q1',
-        prompt: slip.prompt ?? slip.title ?? (locale === 'en-US' ? 'Choose one' : '选一个方向'),
+        prompt: slip.prompt ?? slip.title ?? copy.chat.chooseOnePrompt,
         kind: slip.kind === 'multi' ? 'multi_select' : 'single_select',
         required: true,
         options: slip.options.map((o) => ({
@@ -977,14 +976,14 @@ export function ChatStream({
           slip.kind !== 'routine_setup' &&
           slip.kind !== 'plugin_setup' &&
           slip.kind !== 'plugin_component_approval' &&
-          normalizeSlipQuestions(slip, locale).length === 0
+          normalizeSlipQuestions(slip, copy).length === 0
         ) {
           return false;
         }
       }
       return true;
     });
-  }, [messages, dismissedIds, nowMs, locale, activeQueueMessageId]);
+  }, [messages, dismissedIds, nowMs, copy, activeQueueMessageId]);
 
   const shouldVirtualize = visibleItems.length > 200;
 
@@ -1170,7 +1169,7 @@ export function ChatStream({
             >
               <img
                 src={block.url}
-                alt={block.alt ?? block.caption ?? 'companion artwork'}
+                alt={block.alt ?? block.caption ?? copy.chat.companionArtworkAlt}
                 width={640}
                 height={480}
                 loading="lazy"
@@ -1226,13 +1225,21 @@ export function ChatStream({
                         loop
                         autoPlay
                         playsInline
-                        aria-label={img.caption ?? img.label ?? `state ${iIdx + 1}`}
+                        aria-label={
+                          img.caption ??
+                          img.label ??
+                          formatChatCopy(copy.chat.galleryStateAlt, { index: iIdx + 1 })
+                        }
                         className="w-full aspect-square object-cover rounded-xl block"
                       />
                     ) : (
                       <img
                         src={img.url}
-                        alt={img.caption ?? img.label ?? `image ${iIdx + 1}`}
+                        alt={
+                          img.caption ??
+                          img.label ??
+                          formatChatCopy(copy.chat.galleryImageAlt, { index: iIdx + 1 })
+                        }
                         width={400}
                         height={400}
                         loading="lazy"
@@ -1274,7 +1281,7 @@ export function ChatStream({
           <div key={`blk-${idx}`} className="content-block-card">
             <div className="flex items-center gap-2 text-xs font-medium mb-2 text-[var(--ailora-text-secondary)]">
               <Volume2 size={16} aria-hidden="true" />
-              <span>{block.title ?? (locale === 'en-US' ? 'Audio note' : '语音片段')}</span>
+              <span>{block.title ?? copy.chat.audioNoteFallback}</span>
             </div>
             <audio controls src={block.url} className="w-full" />
           </div>
@@ -1344,9 +1351,7 @@ export function ChatStream({
                 className="delivery-group-more-btn"
                 onClick={() => setDeliveryOverlay({ groupId: block.group_id, items: allItems })}
               >
-                {locale === 'en-US'
-                  ? `${allItems.length - 3} more · View all`
-                  : `还有 ${allItems.length - 3} 份 · 查看全部`}
+                {formatChatCopy(copy.chat.deliveryMore, { count: allItems.length - 3 })}
               </button>
             ) : null}
           </div>
@@ -1440,15 +1445,11 @@ export function ChatStream({
     msg: MessageRecord,
     slip: EphemeralSlipPayload,
   ): { readonly body: React.ReactNode; readonly footer: React.ReactNode } => {
-    const questions = normalizeSlipQuestions(slip, locale);
+    const questions = normalizeSlipQuestions(slip, copy);
     const msgAnswers = formAnswers[msg.id] ?? {};
     const msgOtherOpen = otherOpen[msg.id] ?? {};
     const msgOtherDrafts = otherDrafts[msg.id] ?? {};
-    const quickHint = (
-      <span className="slip-card-hint">
-        {locale === 'en-US' ? 'One tap is enough.' : '点一下就好。'}
-      </span>
-    );
+    const quickHint = <span className="slip-card-hint">{copy.chat.quickHintShort}</span>;
 
     // Fast path: 1 theme picker -> single click resolves cleanly
     if (questions.length === 1 && questions[0]!.kind === 'theme') {
@@ -1516,7 +1517,7 @@ export function ChatStream({
                   }))
                 }
               >
-                {locale === 'en-US' ? 'Something else…' : '其他…'}
+                {copy.chat.somethingElse}
               </button>
             </div>
             {isOther ? (
@@ -1531,7 +1532,7 @@ export function ChatStream({
                       [msg.id]: { ...prev[msg.id], [q.id]: e.target.value },
                     }))
                   }
-                  placeholder={locale === 'en-US' ? 'Write what you prefer…' : '按你的意思写一句…'}
+                  placeholder={copy.chat.customOptionPlaceholderShort}
                   className="slip-text-input"
                 />
                 <button
@@ -1593,7 +1594,8 @@ export function ChatStream({
           const vals = customText ? [...pickedIds, customText] : [...pickedIds];
           finalAnswers[q.id] = vals;
           flatSelected.push(...vals);
-          if (pickedLabels.length > 0) summaryParts.push(pickedLabels.join('、'));
+          if (pickedLabels.length > 0)
+            summaryParts.push(pickedLabels.join(copy.chat.listSeparator));
         } else if (q.kind === 'text') {
           const txt = typeof cur === 'string' ? cur.trim() : '';
           if (txt) {
@@ -1612,7 +1614,7 @@ export function ChatStream({
         }
       }
 
-      const finalSummary = summaryParts.join(' · ') || '已确认';
+      const finalSummary = summaryParts.join(' · ') || copy.chat.confirmedFallback;
       dismissSoon(msg.id);
       onResolveChoice(msg.id, finalSummary, flatSelected, finalAnswers);
     };
@@ -1645,9 +1647,7 @@ export function ChatStream({
                         [msg.id]: { ...prev[msg.id], [q.id]: e.target.value },
                       }))
                     }
-                    placeholder={
-                      q.placeholder ?? (locale === 'en-US' ? 'Write your answer…' : '写在这里…')
-                    }
+                    placeholder={q.placeholder ?? copy.chat.answerPlaceholder}
                     className="slip-text-input"
                   />
                 ) : (
@@ -1716,7 +1716,7 @@ export function ChatStream({
                             }))
                           }
                         >
-                          {locale === 'en-US' ? 'Something else…' : '其他…'}
+                          {copy.chat.somethingElse}
                         </button>
                       ) : null}
                     </div>
@@ -1731,9 +1731,7 @@ export function ChatStream({
                             [msg.id]: { ...prev[msg.id], [q.id]: e.target.value },
                           }))
                         }
-                        placeholder={
-                          locale === 'en-US' ? 'Specify custom option…' : '写一句你的想法…'
-                        }
+                        placeholder={copy.chat.customOptionPlaceholder}
                         className="slip-text-input"
                       />
                     ) : null}
@@ -1834,10 +1832,7 @@ export function ChatStream({
     if (!onDecideCheckpoint) {
       setSlipErrors((prev) => ({
         ...prev,
-        [msgId]:
-          locale === 'en-US'
-            ? 'This decision is unavailable right now.'
-            : '现在暂时无法回应这张确认。',
+        [msgId]: copy.chat.checkpointUnavailable,
       }));
       return;
     }
@@ -1858,10 +1853,7 @@ export function ChatStream({
     if (!onDecidePluginCard) {
       setSlipErrors((prev) => ({
         ...prev,
-        [msgId]:
-          locale === 'en-US'
-            ? 'This decision is unavailable right now.'
-            : '现在暂时无法回应这张卡片。',
+        [msgId]: copy.chat.pluginCardUnavailable,
       }));
       return;
     }
@@ -1883,7 +1875,6 @@ export function ChatStream({
 
     if (msg.role === 'card' && parsed.slip) {
       const slip = parsed.slip;
-      const isEn = locale === 'en-US';
       const highlightStyle =
         highlightedMessageId === msg.id
           ? { boxShadow: '0 0 0 2.5px var(--ailora-accent-seal)' }
@@ -1936,7 +1927,7 @@ export function ChatStream({
                 : copy.browserBrowsing;
         return wrapSlipRow(
           renderSlip({
-            eyebrow: isEn ? 'Browser' : '浏览',
+            eyebrow: copy.chat.eyebrowBrowser,
             title: slip.title || slip.site || copy.browserDialogTitle,
             headerAction: (
               <Tooltip label={copy.browserDismiss}>
@@ -1954,16 +1945,16 @@ export function ChatStream({
             body: (
               <div className="slip-detail-list">
                 <div className="slip-detail-row">
-                  <span className="slip-detail-label">{isEn ? 'Page' : '页面'}</span>
+                  <span className="slip-detail-label">{copy.chat.labelPage}</span>
                   <span className="slip-detail-value">{slip.site || slip.url || '—'}</span>
                 </div>
                 <div className="slip-detail-row">
-                  <span className="slip-detail-label">{isEn ? 'State' : '状态'}</span>
+                  <span className="slip-detail-label">{copy.chat.labelState}</span>
                   <span className="slip-detail-value">{cardStateLabel}</span>
                 </div>
                 {slip.url ? (
                   <div className="slip-detail-row">
-                    <span className="slip-detail-label">{isEn ? 'Address' : '地址'}</span>
+                    <span className="slip-detail-label">{copy.chat.labelAddress}</span>
                     <span className="slip-detail-value slip-detail-url">{slip.url}</span>
                   </div>
                 ) : null}
@@ -2019,15 +2010,14 @@ export function ChatStream({
           .slice(0, 24);
         return wrapSlipRow(
           renderSlip({
-            eyebrow: isEn ? 'Manuscript' : '手稿',
-            title:
-              slip.title || (isEn ? 'A small change to your manuscripts' : '手稿里的一处小改动'),
+            eyebrow: copy.chat.eyebrowManuscript,
+            title: slip.title || copy.chat.proposalSlipFallbackTitle,
             body: (
               <div className="space-y-3">
                 {slip.prompt ? <p className="slip-lead-text">{slip.prompt}</p> : null}
                 {digestLines.length > 0 ? (
                   <details className="slip-diff-details">
-                    <summary>{isEn ? 'See the change' : '看看改动'}</summary>
+                    <summary>{copy.chat.proposalSeeChange}</summary>
                     <pre className="slip-diff-pre">{digestLines.join('\n')}</pre>
                   </details>
                 ) : null}
@@ -2043,7 +2033,7 @@ export function ChatStream({
                     void onDecideProposalSlip?.(msg.id, slip.proposal_id!, 'approve');
                   }}
                 >
-                  {isEn ? 'Write it in' : '写进去吧'}
+                  {copy.chat.proposalWriteIn}
                 </button>
                 <button
                   type="button"
@@ -2053,7 +2043,7 @@ export function ChatStream({
                     void onDecideProposalSlip?.(msg.id, slip.proposal_id!, 'reject');
                   }}
                 >
-                  {isEn ? 'Keep as is' : '先不改'}
+                  {copy.chat.proposalSlipKeep}
                 </button>
               </>
             ),
@@ -2064,15 +2054,10 @@ export function ChatStream({
       if (slip.kind === 'routine_setup') {
         return wrapSlipRow(
           renderSlip({
-            eyebrow: isEn ? 'Scheduled task' : '约定',
-            title: slip.title || (isEn ? 'A scheduled task' : '一件定时的事'),
+            eyebrow: copy.chat.eyebrowScheduledTask,
+            title: slip.title || copy.chat.routineSlipFallbackTitle,
             body: (
-              <p className="slip-lead-text">
-                {slip.prompt ||
-                  (isEn
-                    ? 'Allow this task to run quietly on schedule, or ask first?'
-                    : '要允许它按时自己办，还是每次先问你？')}
-              </p>
+              <p className="slip-lead-text">{slip.prompt || copy.chat.routineSlipFallbackPrompt}</p>
             ),
             footer: (
               <>
@@ -2084,7 +2069,7 @@ export function ChatStream({
                     void onDecideRoutineSetup?.(msg.id, slip.card_id!, 'allow_auto');
                   }}
                 >
-                  {isEn ? 'Allow and create' : '允许并创建'}
+                  {copy.chat.decisionAllowAuto}
                 </button>
                 <button
                   type="button"
@@ -2094,7 +2079,7 @@ export function ChatStream({
                     void onDecideRoutineSetup?.(msg.id, slip.card_id!, 'ask_first');
                   }}
                 >
-                  {isEn ? 'Create, ask me first' : '只创建，每次先问我'}
+                  {copy.chat.decisionAskFirst}
                 </button>
                 <button
                   type="button"
@@ -2104,7 +2089,7 @@ export function ChatStream({
                     void onDecideRoutineSetup?.(msg.id, slip.card_id!, 'cancel');
                   }}
                 >
-                  {isEn ? 'Cancel' : '取消'}
+                  {copy.cancelAction}
                 </button>
               </>
             ),
@@ -2170,43 +2155,10 @@ export function ChatStream({
                 (v): v is string => typeof v === 'string',
               )
             : [];
-          const componentTypeText = (type: string): string => {
-            if (type === 'skill') return isEn ? 'Skill' : '技能';
-            if (type === 'mcp') return isEn ? 'External tool' : '外部工具';
-            if (type === 'unsupported') return isEn ? 'Unsupported' : '不支持的内容';
-            return type;
-          };
-          const componentStatusText = (status: string): string => {
-            const zh: Record<string, string> = {
-              ready: '可用',
-              needs_approval: '待审批',
-              disabled: '已禁用',
-              invalid: '无效',
-              unsupported: '不支持',
-              quarantined: '已隔离',
-              unavailable: '暂不可用',
-              error: '出错',
-              pending: '待审批',
-              approved: '已批准',
-              revoked: '已撤销',
-              not_required: '无需审批',
-            };
-            const en: Record<string, string> = {
-              ready: 'Ready',
-              needs_approval: 'Needs approval',
-              disabled: 'Disabled',
-              invalid: 'Invalid',
-              unsupported: 'Unsupported',
-              quarantined: 'Quarantined',
-              unavailable: 'Unavailable',
-              error: 'Error',
-              pending: 'Pending',
-              approved: 'Approved',
-              revoked: 'Revoked',
-              not_required: 'No approval needed',
-            };
-            return (isEn ? en[status] : zh[status]) ?? status;
-          };
+          const componentTypeText = (type: string): string =>
+            copy.chat.pluginComponentTypeLabels[type] ?? type;
+          const componentStatusText = (status: string): string =>
+            copy.chat.pluginComponentStatusLabels[status] ?? status;
           return (
             <li
               key={`${String(comp['component_type'] ?? '')}:${String(comp['component_key'] ?? '')}`}
@@ -2238,14 +2190,13 @@ export function ChatStream({
                       typeof mcp['url'] === 'string' ? mcp['url'] : '',
                       typeof mcp['command'] === 'string' ? mcp['command'] : '',
                       typeof mcp['elicitation_policy'] === 'string'
-                        ? isEn
-                          ? `elicitation: ${mcp['elicitation_policy']}`
-                          : `补充信息：${mcp['elicitation_policy'] === 'deny' ? '拒绝' : '需要审批'}`
+                        ? formatElicitationPolicy(mcp['elicitation_policy'], copy.chat)
                         : '',
                       typeof mcp['default_risk_tier'] === 'string'
-                        ? isEn
-                          ? `risk: ${mcp['default_risk_tier']}`
-                          : `风险：${mcp['default_risk_tier'] === 'high' ? '高' : mcp['default_risk_tier'] === 'low' ? '轻' : '适中'}`
+                        ? `${copy.chat.riskLabelPrefix}${formatRiskTier(
+                            mcp['default_risk_tier'],
+                            copy.chat,
+                          )}`
                         : '',
                     ]
                       .filter(Boolean)
@@ -2254,8 +2205,9 @@ export function ChatStream({
                 ) : null}
                 {tools.length > 0 || egress.length > 0 ? (
                   <span className="settings-row-desc" style={{ display: 'block' }}>
-                    {isEn ? 'Tools' : '工具'}：{tools.join(', ') || '—'}
-                    {egress.length > 0 ? ` · ${isEn ? 'Sites' : '站点'}：${egress.join(', ')}` : ''}
+                    {copy.chat.toolsPrefix}
+                    {tools.join(', ') || '—'}
+                    {egress.length > 0 ? ` · ${copy.chat.sitesPrefix}${egress.join(', ')}` : ''}
                   </span>
                 ) : null}
               </span>
@@ -2264,46 +2216,32 @@ export function ChatStream({
         };
         const confirmLabel = isComponentApproval
           ? approvalAction === 'approve'
-            ? isEn
-              ? 'Approve component'
-              : '批准授权'
-            : isEn
-              ? 'Revoke approval'
-              : '撤销授权'
+            ? copy.chat.approveComponent
+            : copy.chat.revokeApproval
           : operation === 'install'
-            ? isEn
-              ? 'Install'
-              : '确认安装'
+            ? copy.chat.pluginInstall
             : operation === 'remove'
-              ? isEn
-                ? 'Remove'
-                : '确认移除'
+              ? copy.chat.pluginRemove
               : operation === 'set_enabled' || operation === 'component_set_enabled'
                 ? enabled
-                  ? isEn
-                    ? 'Enable'
-                    : '确认启用'
-                  : isEn
-                    ? 'Disable'
-                    : '确认禁用'
-                : isEn
-                  ? 'Confirm'
-                  : '确认';
+                  ? copy.chat.pluginEnable
+                  : copy.chat.pluginDisable
+                : copy.chat.pluginConfirm;
         return wrapSlipRow(
           renderSlip({
-            eyebrow: isEn ? 'Plugins' : '插件',
-            title: slip.title || (isEn ? 'Plugin action' : '插件操作'),
+            eyebrow: copy.chat.eyebrowPlugins,
+            title: slip.title || copy.chat.pluginActionFallbackTitle,
             body: (
               <div className="space-y-3">
                 {slip.prompt ? <p className="slip-lead-text">{slip.prompt}</p> : null}
                 <div className="slip-detail-list">
                   <div className="slip-detail-row">
-                    <span className="slip-detail-label">{isEn ? 'Plugin' : '插件'}</span>
+                    <span className="slip-detail-label">{copy.chat.labelPlugin}</span>
                     <span className="slip-detail-value">{displayName || pluginName || '—'}</span>
                   </div>
                   {sourceType ? (
                     <div className="slip-detail-row">
-                      <span className="slip-detail-label">{isEn ? 'Source' : '来源'}</span>
+                      <span className="slip-detail-label">{copy.chat.labelSource}</span>
                       <span className="slip-detail-value">
                         {sourceType}
                         {sourceRef ? ` · ${sourceRef}` : ''}
@@ -2321,22 +2259,22 @@ export function ChatStream({
                   {isComponentApproval ? (
                     <>
                       <div className="slip-detail-row">
-                        <span className="slip-detail-label">{isEn ? 'Component' : '组件'}</span>
+                        <span className="slip-detail-label">{copy.chat.labelComponent}</span>
                         <span className="slip-detail-value">
                           {componentDisplay} · {componentType}/{componentKey}
                         </span>
                       </div>
                       {scopes ? (
                         <div className="slip-detail-row">
-                          <span className="slip-detail-label">{isEn ? 'Scope' : '范围'}</span>
+                          <span className="slip-detail-label">{copy.chat.labelScope}</span>
                           <span className="slip-detail-value">
-                            {isEn ? 'Tools' : '工具'}：
+                            {copy.chat.toolsPrefix}
                             {Array.isArray(scopes['allowed_tools'])
                               ? (scopes['allowed_tools'] as string[]).join(', ') || '—'
                               : '—'}
                             {Array.isArray(scopes['egress_domains']) &&
                             (scopes['egress_domains'] as string[]).length > 0
-                              ? ` · ${isEn ? 'Sites' : '站点'}：${(scopes['egress_domains'] as string[]).join(', ')}`
+                              ? ` · ${copy.chat.sitesPrefix}${(scopes['egress_domains'] as string[]).join(', ')}`
                               : ''}
                           </span>
                         </div>
@@ -2365,7 +2303,7 @@ export function ChatStream({
                 ) : null}
                 {warnings.length > 0 ? (
                   <p className="settings-row-desc">
-                    {isEn ? 'Warnings: ' : '提示：'}
+                    {copy.chat.warningsPrefix}
                     {warnings.join(' · ')}
                   </p>
                 ) : null}
@@ -2384,7 +2322,7 @@ export function ChatStream({
                   disabled={slipBusyId === msg.id}
                   onClick={() => handlePluginCardSlip(msg.id, cardId, 'confirm')}
                 >
-                  {slipBusyId === msg.id ? (isEn ? 'Working…' : '正在处理…') : confirmLabel}
+                  {slipBusyId === msg.id ? copy.chat.pluginWorking : confirmLabel}
                 </button>
                 <button
                   type="button"
@@ -2392,7 +2330,7 @@ export function ChatStream({
                   disabled={slipBusyId === msg.id}
                   onClick={() => handlePluginCardSlip(msg.id, cardId, 'cancel')}
                 >
-                  {isEn ? 'Cancel' : '取消'}
+                  {copy.cancelAction}
                 </button>
               </>
             ),
@@ -2407,9 +2345,9 @@ export function ChatStream({
               <div className="ephemeral-slip slip-card cp-card" data-slip-kind="checkpoint">
                 <div className="slip-card-header">
                   <div className="slip-card-heading">
-                    <span className="slip-card-eyebrow">{isEn ? 'Checkpoint' : '请你确认'}</span>
+                    <span className="slip-card-eyebrow">{copy.chat.checkpointWord}</span>
                     <div className="slip-card-title ailora-serif">
-                      {slip.title || (isEn ? 'Checkpoint' : '请你确认')}
+                      {slip.title || copy.chat.checkpointWord}
                     </div>
                   </div>
                 </div>
@@ -2434,7 +2372,7 @@ export function ChatStream({
         );
       }
 
-      const questions = normalizeSlipQuestions(slip, locale);
+      const questions = normalizeSlipQuestions(slip, copy);
       const isApproval = slip.kind === 'approval' && Boolean(slip.approval_id);
       const isExpiredApproval = isApproval && isApprovalExpired(slip, nowMs);
       const approvalBusy = slipBusyId === msg.id;
@@ -2446,37 +2384,23 @@ export function ChatStream({
       const showSinglePromptBelowTitle =
         Boolean(slip.prompt) && slip.prompt !== slip.title && (questions.length <= 1 || isApproval);
       const eyebrow = isApproval
-        ? isEn
-          ? 'Confirmation'
-          : '请示'
+        ? copy.chat.eyebrowApproval
         : slip.kind === 'theme'
-          ? isEn
-            ? 'Paper tone'
-            : '笺色'
+          ? copy.chat.eyebrowTheme
           : slip.kind === 'card'
-            ? isEn
-              ? 'Reminder'
-              : '提醒'
-            : isEn
-              ? 'A small note'
-              : '小笺';
+            ? copy.chat.eyebrowReminder
+            : copy.chat.eyebrowNote;
       const fallbackTitle =
         slip.title ||
         (questions.length === 1 ? questions[0]?.prompt : undefined) ||
-        (isEn ? 'A small note' : '小小一张笺');
+        copy.chat.noteFallbackTitle;
       const approvalRiskLabel =
         slip.risk_tier === 'high'
-          ? isEn
-            ? 'High'
-            : '高'
+          ? copy.chat.approvalRiskHigh
           : slip.risk_tier === 'medium'
-            ? isEn
-              ? 'Moderate'
-              : '适中'
+            ? copy.chat.approvalRiskMedium
             : slip.risk_tier === 'low'
-              ? isEn
-                ? 'Light'
-                : '轻'
+              ? copy.chat.approvalRiskLow
               : null;
       const approvalExpiresLabel = (() => {
         if (!slip.expires_at) return null;
@@ -2498,51 +2422,39 @@ export function ChatStream({
         slip.action_summary?.trim() || capabilityLabel(slip.connector ?? '', slip.use_case, locale);
       const approvalRiskReason =
         slip.risk_reason?.trim() ||
-        (slip.risk_tier === 'high'
-          ? isEn
-            ? 'This is high risk and needs your confirmation in person.'
-            : '这是高风险操作，需要你在场逐次确认。'
-          : null);
+        (slip.risk_tier === 'high' ? copy.chat.highRiskReasonFallback : null);
 
       if (isApproval && isExpiredApproval) {
         return wrapSlipRow(
           renderSlip({
             eyebrow,
-            title: `${fallbackTitle} · ${isEn ? 'Expired' : '已过期'}`,
+            title: `${fallbackTitle}${copy.chat.expiredSuffix}`,
             headerAction: approvalWaitHint ? (
               <span className="cp-wait-hint">{approvalWaitHint}</span>
             ) : undefined,
             body: (
               <div className="space-y-3 cp-expired-card" data-approval-expired="true">
-                <p className="slip-lead-text">
-                  {isEn
-                    ? 'This confirmation has expired. Reissue it for a fresh 15-minute window, or ignore it.'
-                    : '这张确认已经过期。可以重新发起（新的 15 分钟有效期），或者忽略它。'}
-                </p>
+                <p className="slip-lead-text">{copy.chat.approvalExpiredBodySlip}</p>
                 <div className="slip-detail-list">
                   <div className="slip-detail-row">
-                    <span className="slip-detail-label">{isEn ? 'Action' : '动作'}</span>
+                    <span className="slip-detail-label">{copy.chat.labelAction}</span>
                     <span className="slip-detail-value">{approvalSummaryText}</span>
                   </div>
                   {slip.destination && !/^tasks\//.test(slip.destination.trim()) ? (
                     <div className="slip-detail-row">
-                      <span className="slip-detail-label">{isEn ? 'Target' : '去处'}</span>
+                      <span className="slip-detail-label">{copy.chat.labelDestinationSlip}</span>
                       <span className="slip-detail-value">{slip.destination}</span>
                     </div>
                   ) : null}
                   {approvalRiskReason ? (
                     <div className="slip-detail-row">
-                      <span className="slip-detail-label">{isEn ? 'Why' : '缘由'}</span>
+                      <span className="slip-detail-label">{copy.chat.labelWhy}</span>
                       <span className="slip-detail-value">{approvalRiskReason}</span>
                     </div>
                   ) : null}
                 </div>
                 {approvalEnded ? (
-                  <div className="request-settled-note">
-                    {isEn
-                      ? 'This task has ended, so this confirmation cannot be reissued.'
-                      : '这件事已经结束，不能再重新发起。'}
-                  </div>
+                  <div className="request-settled-note">{copy.chat.approvalReissueEnded}</div>
                 ) : null}
                 {approvalError ? (
                   <div className="cp-decision-error" role="alert">
@@ -2559,13 +2471,7 @@ export function ChatStream({
                   disabled={approvalBusy}
                   onClick={() => handleReissueSlip(msg.id, slip.approval_id!)}
                 >
-                  {approvalBusy
-                    ? isEn
-                      ? 'Reissuing…'
-                      : '正在重新发起…'
-                    : isEn
-                      ? 'Reissue'
-                      : '重新发起'}
+                  {approvalBusy ? copy.chat.reissuing : copy.chat.reissue}
                 </button>
                 <button
                   type="button"
@@ -2573,7 +2479,7 @@ export function ChatStream({
                   disabled={approvalBusy}
                   onClick={() => handleDismissSlip(msg.id, slip.approval_id!)}
                 >
-                  {isEn ? 'Ignore' : '忽略'}
+                  {copy.chat.ignore}
                 </button>
               </>
             ),
@@ -2590,15 +2496,14 @@ export function ChatStream({
         const hasFields = Object.keys(schema.properties ?? {}).length > 0;
         return wrapSlipRow(
           renderSlip({
-            eyebrow: isEn ? 'External tool' : '外部工具',
-            title:
-              slip.title || (isEn ? 'Additional information requested' : '外部工具请求补充信息'),
+            eyebrow: copy.chat.eyebrowExternalTool,
+            title: slip.title || copy.chat.elicitationTitleFallback,
             body: (
               <div className="space-y-3" data-elicitation-pending="true">
                 <p className="slip-lead-text">{elicitation.message || slip.prompt}</p>
                 <div className="slip-detail-list">
                   <div className="slip-detail-row">
-                    <span className="slip-detail-label">{isEn ? 'Server' : '服务'}</span>
+                    <span className="slip-detail-label">{copy.chat.labelServer}</span>
                     <span className="slip-detail-value">
                       {[elicitation.server_name || elicitation.server_id, elicitation.tool_name]
                         .filter(Boolean)
@@ -2607,7 +2512,7 @@ export function ChatStream({
                   </div>
                   {elicitation.mode === 'url' && elicitation.url ? (
                     <div className="slip-detail-row">
-                      <span className="slip-detail-label">{isEn ? 'Link' : '链接'}</span>
+                      <span className="slip-detail-label">{copy.chat.labelLink}</span>
                       <span className="slip-detail-value slip-detail-url">
                         {/^https?:\/\//i.test(elicitation.url) ? (
                           <a href={elicitation.url} target="_blank" rel="noopener noreferrer">
@@ -2633,7 +2538,7 @@ export function ChatStream({
                 ) : null}
                 {validationErrors.length > 0 ? (
                   <div className="cp-decision-error" role="status">
-                    {validationErrors.join(isEn ? '; ' : '；')}
+                    {validationErrors.join(copy.chat.semicolonSeparator)}
                   </div>
                 ) : null}
                 {approvalError ? (
@@ -2655,13 +2560,7 @@ export function ChatStream({
                     })
                   }
                 >
-                  {approvalBusy
-                    ? isEn
-                      ? 'Sending…'
-                      : '正在回应…'
-                    : isEn
-                      ? 'Approve and continue'
-                      : '批准并继续'}
+                  {approvalBusy ? copy.chat.sendingResponding : copy.chat.approveAndContinue}
                 </button>
                 <button
                   type="button"
@@ -2669,7 +2568,7 @@ export function ChatStream({
                   disabled={approvalBusy}
                   onClick={() => handleApprovalSlip(msg.id, slip.approval_id!, 'denied', 'once')}
                 >
-                  {isEn ? 'Decline' : '拒绝'}
+                  {copy.chat.decline}
                 </button>
                 <button
                   type="button"
@@ -2677,7 +2576,7 @@ export function ChatStream({
                   disabled={approvalBusy}
                   onClick={() => handleDismissSlip(msg.id, slip.approval_id!)}
                 >
-                  {isEn ? 'Cancel' : '取消'}
+                  {copy.cancelAction}
                 </button>
               </>
             ),
@@ -2686,16 +2585,12 @@ export function ChatStream({
       }
 
       if (isApproval) {
-        const scopeGrantLabel = isEn ? 'Always allow scope' : '以后同范围都准许';
-        const packageGrantLabel = isEn ? 'Always allow package' : '以后同包名都准许';
+        const scopeGrantLabel = copy.chat.scopeGrantAlways;
+        const packageGrantLabel = copy.chat.packageGrantAlways;
         const primaryLabel = approvalBusy
-          ? isEn
-            ? 'Sending…'
-            : '正在回应…'
+          ? copy.chat.sendingResponding
           : isPaymentReconfirm || isMergedApproval
-            ? isEn
-              ? 'Confirm and pay'
-              : '确认并支付'
+            ? copy.chat.confirmAndPay
             : copy.approveOnce;
         return wrapSlipRow(
           renderSlip({
@@ -2720,19 +2615,19 @@ export function ChatStream({
                   <div className="slip-detail-list">
                     {slip.connector ? (
                       <div className="slip-detail-row">
-                        <span className="slip-detail-label">{isEn ? 'Scope' : '范围'}</span>
+                        <span className="slip-detail-label">{copy.chat.labelScope}</span>
                         <span className="slip-detail-value">{approvalSummaryText}</span>
                       </div>
                     ) : null}
                     {slip.destination && !/^tasks\//.test(slip.destination.trim()) ? (
                       <div className="slip-detail-row">
-                        <span className="slip-detail-label">{isEn ? 'Target' : '去处'}</span>
+                        <span className="slip-detail-label">{copy.chat.labelDestinationSlip}</span>
                         <span className="slip-detail-value">{slip.destination}</span>
                       </div>
                     ) : null}
                     {slip.risk_tier || slip.risk_reason ? (
                       <div className="slip-detail-row">
-                        <span className="slip-detail-label">{isEn ? 'Risk' : '风险'}</span>
+                        <span className="slip-detail-label">{copy.chat.labelRisk}</span>
                         <span className="slip-detail-value">
                           {[approvalRiskLabel, approvalRiskReason].filter(Boolean).join(' · ')}
                         </span>
@@ -2740,9 +2635,7 @@ export function ChatStream({
                     ) : null}
                     {approvalExpiresLabel ? (
                       <div className="slip-detail-row">
-                        <span className="slip-detail-label">
-                          {isEn ? 'Valid until' : '有效期至'}
-                        </span>
+                        <span className="slip-detail-label">{copy.chat.labelValidUntil}</span>
                         <span className="slip-detail-value">{approvalExpiresLabel}</span>
                       </div>
                     ) : null}
@@ -2772,7 +2665,7 @@ export function ChatStream({
                     disabled={approvalBusy}
                     onClick={() => handleApprovalSlip(msg.id, slip.approval_id!, 'denied', 'once')}
                   >
-                    {isEn ? 'Change something' : '改一下'}
+                    {copy.chat.changeSomething}
                   </button>
                 ) : slip.allow_browser_session ||
                   ((slip.allow_scope_grant || slip.allow_reversible_write_grant) &&
@@ -2794,9 +2687,7 @@ export function ChatStream({
                     }
                   >
                     {slip.allow_browser_session
-                      ? isEn
-                        ? 'Allow similar here'
-                        : '本次任务内同类操作都准许'
+                      ? copy.chat.allowSimilarHere
                       : slip.use_case === 'worker_package_install'
                         ? packageGrantLabel
                         : scopeGrantLabel}
@@ -2821,7 +2712,7 @@ export function ChatStream({
                   disabled={approvalBusy}
                   onClick={() => handleApprovalSlip(msg.id, slip.approval_id!, 'denied', 'once')}
                 >
-                  {isPaymentReconfirm ? (isEn ? 'Stop here' : '先停下') : copy.denyBtn}
+                  {isPaymentReconfirm ? copy.chat.stopHere : copy.denyBtn}
                 </button>
               </>
             ),
@@ -3051,8 +2942,8 @@ export function ChatStream({
                   <button
                     type="button"
                     className="bubble-action-btn bubble-download-trigger"
-                    aria-label={locale === 'en-US' ? 'Download deliverables' : '下载成果'}
-                    title={locale === 'en-US' ? 'Download deliverables' : '下载成果'}
+                    aria-label={copy.chat.downloadDeliverables}
+                    title={copy.chat.downloadDeliverables}
                     aria-haspopup="menu"
                     aria-expanded={downloadMenu?.messageId === msg.id}
                     data-feedback={downloadMenu?.messageId === msg.id ? 'pressed' : undefined}
@@ -3193,16 +3084,14 @@ export function ChatStream({
                   className="chat-queue-urgent"
                   onClick={() => setActiveQueueId(urgentApproval.item.messageId)}
                 >
-                  {locale === 'en-US'
-                    ? `One confirmation expires soon (${formatCountdown(urgentApproval.remainingMs)}) · Handle it first`
-                    : `一个确认即将过期（${formatCountdown(urgentApproval.remainingMs)}）· 先处理`}
+                  {formatChatCopy(copy.chat.urgentApprovalTemplate, {
+                    time: formatCountdown(urgentApproval.remainingMs),
+                  })}
                 </button>
               ) : null}
               {hiddenQueueCount > 0 ? (
                 <span className="chat-queue-more">
-                  {locale === 'en-US'
-                    ? `${hiddenQueueCount} more waiting for you`
-                    : `还有 ${hiddenQueueCount} 个等你确认`}
+                  {formatChatCopy(copy.chat.hiddenQueueTemplate, { count: hiddenQueueCount })}
                 </span>
               ) : null}
             </div>
@@ -3226,7 +3115,7 @@ export function ChatStream({
         <div
           className="message-menu delivery-download-menu"
           role="menu"
-          aria-label={locale === 'en-US' ? 'Download deliverables' : '下载成果'}
+          aria-label={copy.chat.downloadDeliverables}
           style={{ left: downloadMenu.x, top: downloadMenu.y }}
         >
           {resolveDownloadOptions(downloadMenu.items, locale).map((option) => (
@@ -3249,11 +3138,7 @@ export function ChatStream({
                     setDownloadMenu(null);
                   })
                   .catch(() => {
-                    setDownloadError(
-                      locale === 'en-US'
-                        ? 'That download did not complete. Please try again.'
-                        : '下载没有完成，请再试一次。',
-                    );
+                    setDownloadError(copy.chat.downloadError);
                   })
                   .finally(() => {
                     setDownloadBusy(false);
@@ -3264,9 +3149,7 @@ export function ChatStream({
             </button>
           ))}
           {downloadBusy ? (
-            <div className="delivery-download-hint">
-              {locale === 'en-US' ? 'Preparing your download…' : '正在准备下载…'}
-            </div>
+            <div className="delivery-download-hint">{copy.chat.downloadPreparing}</div>
           ) : null}
           {downloadError ? (
             <div className="delivery-download-hint delivery-download-error" role="alert">
@@ -3331,7 +3214,7 @@ export function ChatStream({
                 });
               }}
             >
-              {locale === 'en-US' ? 'Download deliverables' : '下载成果'}
+              {copy.chat.downloadDeliverables}
             </button>
           ) : null}
         </div>
@@ -3344,19 +3227,19 @@ export function ChatStream({
           className="delivery-group-overlay"
           role="dialog"
           aria-modal="true"
-          aria-label={locale === 'en-US' ? 'All deliverables' : '全部成果'}
+          aria-label={copy.chat.allDeliverables}
           onClick={() => setDeliveryOverlay(null)}
         >
           <div className="delivery-group-overlay-inner" onClick={(e) => e.stopPropagation()}>
             <div className="delivery-group-overlay-head">
               <div>
                 <div className="ailora-serif text-base font-medium">
-                  {locale === 'en-US' ? 'All deliverables' : '全部成果'}
+                  {copy.chat.allDeliverables}
                 </div>
                 <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                  {locale === 'en-US'
-                    ? `${deliveryOverlay.items.length} items`
-                    : `共 ${deliveryOverlay.items.length} 份`}
+                  {formatChatCopy(copy.chat.deliverablesCountTemplate, {
+                    count: deliveryOverlay.items.length,
+                  })}
                 </div>
               </div>
               <button
@@ -3437,7 +3320,9 @@ export function ChatStream({
             ) : (
               <img
                 src={activeLightboxItem.url}
-                alt={activeLightboxItem.caption ?? activeLightboxItem.label ?? 'preview'}
+                alt={
+                  activeLightboxItem.caption ?? activeLightboxItem.label ?? copy.chat.lightboxAlt
+                }
                 decoding="async"
                 className="max-h-[76dvh] max-w-[86vw] rounded-2xl object-contain block"
               />

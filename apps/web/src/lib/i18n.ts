@@ -5,6 +5,12 @@ import type {
   TurnErrorCode,
 } from '@ailora/protocol';
 import type { ApiProtocol, LocaleCode, ProviderKind } from './types.js';
+import { CHAT_EN, CHAT_ZH, type ChatCopy } from './copy/chat.js';
+import { COLLECTION_EN, COLLECTION_ZH, type CollectionCopy } from './copy/collection.js';
+import { COMMON_EN, COMMON_ZH, type CommonCopy } from './copy/common.js';
+import { ERRORS_EN, ERRORS_ZH, type ErrorsCopy } from './copy/errors.js';
+import { FOOTPRINT_EN, FOOTPRINT_ZH, type FootprintCopy } from './copy/footprint.js';
+import { WATCH_EN, WATCH_ZH, type WatchCopy } from './copy/watch.js';
 
 export interface CopyBundle {
   readonly skipToComposer: string;
@@ -267,6 +273,12 @@ export interface CopyBundle {
   readonly fileTreeLoading: string;
   readonly presenceLabels: Record<PresenceState, string>;
   readonly progressLabels: Record<ProgressState, string>;
+  readonly common: CommonCopy;
+  readonly errors: ErrorsCopy;
+  readonly chat: ChatCopy;
+  readonly collection: CollectionCopy;
+  readonly watch: WatchCopy;
+  readonly footprint: FootprintCopy;
 }
 
 const ZH: CopyBundle = {
@@ -609,6 +621,12 @@ const ZH: CopyBundle = {
     needs_attention: '需要你看一下',
     idle: '在侧静候',
   },
+  common: COMMON_ZH,
+  errors: ERRORS_ZH,
+  chat: CHAT_ZH,
+  collection: COLLECTION_ZH,
+  watch: WATCH_ZH,
+  footprint: FOOTPRINT_ZH,
 };
 
 const EN: CopyBundle = {
@@ -920,6 +938,12 @@ const EN: CopyBundle = {
     needs_attention: 'Needs Your Attention',
     idle: 'Quietly Present',
   },
+  common: COMMON_EN,
+  errors: ERRORS_EN,
+  chat: CHAT_EN,
+  collection: COLLECTION_EN,
+  watch: WATCH_EN,
+  footprint: FOOTPRINT_EN,
 };
 
 export function getCopy(locale: LocaleCode): CopyBundle {
@@ -966,87 +990,61 @@ export function formatChapterDate(iso: string, locale: LocaleCode, timeZone: str
 }
 
 export function formatCronHuman(cronExpr: string, locale: LocaleCode): string {
+  const copy = getCopy(locale).common.cronFormat;
   const trimmed = cronExpr.trim();
   if (trimmed === '@once' || trimmed === 'once') {
-    return locale === 'en-US' ? 'Once' : '一次';
+    return copy.once;
   }
   const parts = trimmed.split(/\s+/);
   if (parts.length < 5) return cronExpr;
   const [min = '*', hour = '*', dom = '*', , dow = '*'] = parts;
   const hh = hour.padStart(2, '0');
   const mm = min.padStart(2, '0');
+  const time = `${hh}:${mm}`;
   if (dom === '*' && dow === '*') {
-    return locale === 'en-US' ? `Daily ${hh}:${mm}` : `每日 ${hh}:${mm}`;
+    return copy.dailyTemplate.replace('{time}', time);
   }
   if (dow !== '*' && dom === '*') {
-    const namesZh: Record<string, string> = {
-      '0': '周日',
-      '1': '周一',
-      '2': '周二',
-      '3': '周三',
-      '4': '周四',
-      '5': '周五',
-      '6': '周六',
-      '7': '周日',
-    };
-    const w = namesZh[dow] ?? `周${dow}`;
-    return locale === 'en-US' ? `Weekly ${hh}:${mm}` : `每${w} ${hh}:${mm}`;
+    const weekday = copy.weekdayNames[dow] ?? copy.weekdayFallbackTemplate.replace('{dow}', dow);
+    return copy.weeklyTemplate.replace('{weekday}', weekday).replace('{time}', time);
   }
-  return locale === 'en-US' ? `Scheduled ${hh}:${mm}` : `定时 ${hh}:${mm}`;
+  return copy.scheduledTemplate.replace('{time}', time);
 }
 
 export function formatCommitmentCadence(cronExpr: string, locale: LocaleCode): string {
+  const copy = getCopy(locale).common.commitmentCadence;
   const trimmed = cronExpr.trim();
   if (trimmed === '@once' || trimmed === 'once') {
-    return locale === 'en-US' ? 'Once' : '仅一次';
+    return copy.once;
   }
   if (trimmed === '@hourly') {
-    return locale === 'en-US' ? 'Every hour' : '每小时';
+    return copy.hourly;
   }
   if (trimmed === '@daily') {
-    return locale === 'en-US' ? 'Daily' : '每日';
+    return copy.daily;
   }
   if (trimmed === '@weekly') {
-    return locale === 'en-US' ? 'Every Mon' : '每周一';
+    return copy.weekly;
   }
   const parts = trimmed.split(/\s+/);
   if (parts.length < 5) return trimmed;
   const [min = '*', hour = '*', dom = '*', , dow = '*'] = parts;
   if (min.startsWith('*/')) {
     const step = min.slice(2);
-    return locale === 'en-US' ? `Every ${step}m` : `每 ${step} 分钟`;
+    return copy.everyMinutesTemplate.replace('{step}', step);
   }
   if (hour.startsWith('*/')) {
     const step = hour.slice(2);
-    return locale === 'en-US' ? `Every ${step}h` : `每 ${step} 小时`;
+    return copy.everyHoursTemplate.replace('{step}', step);
   }
   if (dom === '*' && dow === '*') {
-    return locale === 'en-US' ? 'Daily' : '每日';
+    return copy.daily;
   }
   if (dow !== '*' && dom === '*') {
-    const namesZh: Record<string, string> = {
-      '0': '周日',
-      '1': '周一',
-      '2': '周二',
-      '3': '周三',
-      '4': '周四',
-      '5': '周五',
-      '6': '周六',
-      '7': '周日',
-    };
-    const namesEn: Record<string, string> = {
-      '0': 'Sun',
-      '1': 'Mon',
-      '2': 'Tue',
-      '3': 'Wed',
-      '4': 'Thu',
-      '5': 'Fri',
-      '6': 'Sat',
-      '7': 'Sun',
-    };
-    return locale === 'en-US' ? `Every ${namesEn[dow] ?? dow}` : `每${namesZh[dow] ?? `周${dow}`}`;
+    const weekday = copy.weekdayNames[dow] ?? copy.weekdayFallbackTemplate.replace('{dow}', dow);
+    return copy.weekdayTemplate.replace('{weekday}', weekday);
   }
-  return locale === 'en-US' ? 'Scheduled' : '按期';
+  return copy.scheduled;
 }
 
 export function formatCommitmentNextRun(
@@ -1055,8 +1053,9 @@ export function formatCommitmentNextRun(
   locale: LocaleCode,
   timeZone: string,
 ): string {
+  const nextRunCopy = getCopy(locale).common.commitmentNextRun;
   if (!enabled) {
-    return locale === 'en-US' ? 'Paused' : '已暂停';
+    return nextRunCopy.paused;
   }
   try {
     const tz = timeZone || undefined;
@@ -1077,10 +1076,10 @@ export function formatCommitmentNextRun(
     const todayKey = keyFmt.format(now);
     const tomorrowKey = keyFmt.format(tomorrow);
     if (targetKey === todayKey) {
-      return locale === 'en-US' ? `Today ${timeStr}` : `今天 ${timeStr}`;
+      return nextRunCopy.todayTemplate.replace('{time}', timeStr);
     }
     if (targetKey === tomorrowKey) {
-      return locale === 'en-US' ? `Tomorrow ${timeStr}` : `明天 ${timeStr}`;
+      return nextRunCopy.tomorrowTemplate.replace('{time}', timeStr);
     }
     const mdFmt = new Intl.DateTimeFormat(locale, {
       timeZone: tz,

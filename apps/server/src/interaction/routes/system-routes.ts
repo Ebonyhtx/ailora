@@ -2,10 +2,20 @@ import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { AiloraError, MessageReceiptSchema, safeJsonParse } from '@ailora/protocol';
+import {
+  AiloraError,
+  MessageReceiptSchema,
+  OpsHealthResponseSchema,
+  safeJsonParse,
+} from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, PluginService, withImmediateTx } from '../../db/index.js';
 import { resetCompatCutoverState } from '../compat-cutover-migration.js';
-import { restoreDefaultCompanionAvatar } from '../../steward/index.js';
+import {
+  getDiskHealth,
+  getSqliteFileMetrics,
+  NOT_CONFIGURED_LITESTREAM,
+  restoreDefaultCompanionAvatar,
+} from '../../steward/index.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 export function registerSystemRoutes(
@@ -14,6 +24,28 @@ export function registerSystemRoutes(
   drainState: { draining: boolean },
 ): void {
   const workspaceDataDir = deps.workspaceDataDir;
+  app.get('/api/system/health', (c) => {
+    const activeRuns = deps.db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM runs WHERE status IN ('queued', 'running', 'awaiting_approval', 'awaiting_user')",
+      )
+      .get() as { cnt: number };
+    const walRow = deps.db.prepare('PRAGMA journal_mode').get() as
+      { journal_mode?: string } | undefined;
+    const sandbox = deps.sandboxStatus?.();
+    const payload = OpsHealthResponseSchema.parse({
+      ok: true,
+      brain: 'ok',
+      journal_mode: walRow?.journal_mode ?? 'unknown',
+      active_runs: activeRuns.cnt,
+      disk: deps.diskHealth?.() ?? getDiskHealth(workspaceDataDir),
+      litestream: deps.litestreamStatus?.() ?? NOT_CONFIGURED_LITESTREAM,
+      sqlite: getSqliteFileMetrics(workspaceDataDir),
+      sandbox_ready: sandbox ? sandbox.sandbox_ready : deps.sandboxReady === true,
+    });
+    return c.json(payload);
+  });
+
   app.get('/api/messages/:id/receipt', (c) => {
     const row = deps.db
       .prepare(

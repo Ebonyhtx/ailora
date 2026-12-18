@@ -590,7 +590,8 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
       writeWorkspaceFile(h, runId, 'essay.md', '');
       const worker = makeWorker(h, []);
       await worker.drainQueuedRuns(1);
-      expect(repairCalls).toBe(4);
+      // read -> write -> finish; finish is terminal so there is no extra confirmation call.
+      expect(repairCalls).toBe(3);
       const waiting = h.runStore.requireRun(runId);
       expect(waiting.status).toBe('awaiting_user');
       const checkpoint = h.checkpointStore

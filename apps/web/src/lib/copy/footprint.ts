@@ -1,0 +1,321 @@
+/**
+ * Footprint detail, commitment detail, browser session and editorial document copy domain.
+ * ZH is the source of truth for keys; EN is typed as FootprintCopy so missing or extra keys fail typecheck.
+ */
+export interface FootprintCopy {
+  readonly planStatus: {
+    readonly pending: string;
+    readonly running: string;
+    readonly done: string;
+    readonly blocked: string;
+    readonly failed: string;
+    readonly skipped: string;
+  };
+  readonly planStepFallback: {
+    readonly pending: string;
+    readonly running: string;
+    readonly done: string;
+    readonly failed: string;
+    readonly blocked: string;
+    readonly skipped: string;
+  };
+  readonly evidenceStatusWaiting: string;
+  readonly evidenceStatusWorking: string;
+  readonly evidenceStatusNotDone: string;
+  readonly evidenceStatusDone: string;
+  readonly evidenceApprovedInline: string;
+  readonly evidenceEmptyDetail: string;
+  readonly actionFailed: string;
+  readonly runStatus: {
+    readonly completed: string;
+    readonly running: string;
+    readonly queued: string;
+    readonly waiting: string;
+    readonly paused: string;
+    readonly interrupted: string;
+    readonly stopped: string;
+    readonly needsAttention: string;
+  };
+  readonly activeSummary: (displayName: string) => string;
+  readonly finishedSummary: string;
+  readonly summaryTitle: string;
+  readonly summaryEntryLabel: string;
+  readonly evidenceCount: (count: number) => string;
+  readonly planProgress: (done: number, total: number) => string;
+  readonly briefVersion: (version: number) => string;
+  readonly briefPendingSuffix: string;
+  readonly briefConfirmedSuffix: string;
+  readonly executionRecordHeading: string;
+  readonly startedLabel: string;
+  readonly checkpointsAria: string;
+  readonly checkpointsHeading: string;
+  readonly checkpointStatus: {
+    readonly approved: string;
+    readonly changesRequested: string;
+    readonly rejected: string;
+    readonly cancelled: string;
+  };
+  readonly expiredApprovalsHeading: string;
+  readonly approvalStatusDismissed: string;
+  readonly approvalStatusExpired: string;
+  readonly reissueApprovalBtn: string;
+  readonly ignoreApprovalBtn: string;
+  readonly acceptanceCriterionPrefix: string;
+  readonly observationsAria: string;
+  readonly observationsHeading: string;
+  readonly observationsHint: string;
+  readonly findingLiveness: string;
+  readonly findingProgress: string;
+  readonly findingCost: string;
+  readonly findingAcceptance: string;
+  readonly signalLiveness: string;
+  readonly signalProgress: string;
+  readonly signalCost: string;
+  readonly signalAcceptance: string;
+  readonly signalOther: string;
+  readonly signalStatusRecorded: string;
+  readonly signalStatusQueued: string;
+  readonly signalStatusFailed: string;
+  readonly recordsHeading: (count: number) => string;
+  readonly noStepRecords: string;
+  readonly deliverablesHeading: string;
+  readonly commitmentStatus: {
+    readonly completed: string;
+    readonly running: string;
+    readonly waiting: string;
+    readonly interrupted: string;
+  };
+  readonly routineActive: string;
+  readonly routinePaused: string;
+  readonly routineKindAgent: string;
+  readonly routineKindOneShot: string;
+  readonly routineKindRecurring: string;
+  readonly routineEnabledLabel: string;
+  readonly routineScheduleNote: string;
+  readonly permissionsLabel: string;
+  readonly permissionAuto: string;
+  readonly permissionAsk: string;
+  readonly runHistoryHeading: string;
+  readonly noRunsRecorded: string;
+  readonly historyShowFewer: string;
+  readonly historyViewMore: (total: number) => string;
+  readonly editSeed: (title: string, cadence: string, nextRun: string, original: string) => string;
+  readonly editInChatBtn: string;
+  readonly runNowBtn: string;
+  readonly confirmDeleteBtn: string;
+  readonly deleteBtn: string;
+  readonly editorSelectionPlaceholder: string;
+}
+
+export const FOOTPRINT_ZH: FootprintCopy = {
+  planStatus: {
+    pending: '待开始',
+    running: '正在做',
+    done: '已做好',
+    blocked: '等你点头',
+    failed: '没做成',
+    skipped: '略过',
+  },
+  planStepFallback: {
+    pending: '还没开始这一步。',
+    running: '正在做这一步。',
+    done: '这一步已经做好了。',
+    failed: '这一步没能做成。',
+    blocked: '这一步在等你点头。',
+    skipped: '这一步略过了。',
+  },
+  evidenceStatusWaiting: '等你点头',
+  evidenceStatusWorking: '正在做',
+  evidenceStatusNotDone: '没做成',
+  evidenceStatusDone: '已做好',
+  evidenceApprovedInline: ' · 已确认',
+  evidenceEmptyDetail: '这条记录没有留下更多细节。',
+  actionFailed: '操作没有完成，请稍后再试。',
+  runStatus: {
+    completed: '已完成',
+    running: '进行中',
+    queued: '准备中',
+    waiting: '等你点个头',
+    paused: '已暂停',
+    interrupted: '上次中断',
+    stopped: '已停下',
+    needsAttention: '中途受阻',
+  },
+  activeSummary: (displayName) => `${displayName} 正在台下稳步办理这件事。`,
+  finishedSummary: '这件事已经按约定收尾妥当。',
+  summaryTitle: '摘要',
+  summaryEntryLabel: '整体摘要',
+  evidenceCount: (count) => `${count} 条记录`,
+  planProgress: (done, total) => `已做好 ${done}/${total} 步`,
+  briefVersion: (version) => `要求 v${version}`,
+  briefPendingSuffix: ' · 变更待确认',
+  briefConfirmedSuffix: ' · 已确认',
+  executionRecordHeading: '执行记录',
+  startedLabel: '已开始',
+  checkpointsAria: '人工确认与审批',
+  checkpointsHeading: '人工确认与审批',
+  checkpointStatus: {
+    approved: '已同意',
+    changesRequested: '已提修改',
+    rejected: '已停下',
+    cancelled: '已取消',
+  },
+  expiredApprovalsHeading: '已过期的审批',
+  approvalStatusDismissed: '已忽略',
+  approvalStatusExpired: '已过期',
+  reissueApprovalBtn: '重新发起',
+  ignoreApprovalBtn: '忽略',
+  acceptanceCriterionPrefix: '做到怎样：',
+  observationsAria: '运行观察',
+  observationsHeading: '运行观察（只读）',
+  observationsHint: '仅作观察记录，不会改动运行或发消息。',
+  findingLiveness: '运行暂时没有新进展',
+  findingProgress: '出现重复步骤',
+  findingCost: '费用接近预算上限',
+  findingAcceptance: '验收未通过',
+  signalLiveness: '运行节奏检查',
+  signalProgress: '进度检查',
+  signalCost: '费用检查',
+  signalAcceptance: '验收检查',
+  signalOther: '只读观察记录',
+  signalStatusRecorded: '已记录',
+  signalStatusQueued: '待处理',
+  signalStatusFailed: '未完成',
+  recordsHeading: (count) => `过程记录（${count}）`,
+  noStepRecords: '这一步还没有留下详细记录。',
+  deliverablesHeading: '产出成果',
+  commitmentStatus: {
+    completed: '已送达',
+    running: '执行中',
+    waiting: '等你点头',
+    interrupted: '未完成',
+  },
+  routineActive: '已启用',
+  routinePaused: '已暂停',
+  routineKindAgent: '定期代办',
+  routineKindOneShot: '单次提醒',
+  routineKindRecurring: '周期提醒',
+  routineEnabledLabel: '已启用',
+  routineScheduleNote: '按上面的节奏在后台到点执行，不是实时监控；下一次执行时间看上方即可。',
+  permissionsLabel: '权限',
+  permissionAuto: '按时自动执行',
+  permissionAsk: '涉及动作先请示',
+  runHistoryHeading: '运行记录',
+  noRunsRecorded: '还没有触发记录。',
+  historyShowFewer: '收起记录',
+  historyViewMore: (total) => `查看更多（共 ${total} 次）`,
+  editSeed: (title, cadence, nextRun, original) =>
+    `帮我调整约定「${title}」（${cadence}，下次：${nextRun}）${original ? `，原话：${original}` : ''}：`,
+  editInChatBtn: '在聊天中编辑',
+  runNowBtn: '立即运行',
+  confirmDeleteBtn: '确认删除',
+  deleteBtn: '删除',
+  editorSelectionPlaceholder: '文字',
+};
+
+export const FOOTPRINT_EN: FootprintCopy = {
+  planStatus: {
+    pending: 'Not started',
+    running: 'Working',
+    done: 'Done',
+    blocked: 'Waiting',
+    failed: 'Not done',
+    skipped: 'Skipped',
+  },
+  planStepFallback: {
+    pending: 'This step has not started yet.',
+    running: 'This step is happening now.',
+    done: 'This step is finished.',
+    failed: 'This step did not finish.',
+    blocked: 'This step is waiting for your word.',
+    skipped: 'This step was skipped.',
+  },
+  evidenceStatusWaiting: 'Waiting for you',
+  evidenceStatusWorking: 'Working',
+  evidenceStatusNotDone: 'Not done',
+  evidenceStatusDone: 'Done',
+  evidenceApprovedInline: ' · approved',
+  evidenceEmptyDetail: 'No extra note for this record.',
+  actionFailed: 'That action did not complete. Please try again.',
+  runStatus: {
+    completed: 'Completed',
+    running: 'Working',
+    queued: 'Starting',
+    waiting: 'Waiting for you',
+    paused: 'Paused',
+    interrupted: 'Interrupted',
+    stopped: 'Stopped',
+    needsAttention: 'Needs attention',
+  },
+  activeSummary: (displayName) => `${displayName} is working quietly on this task.`,
+  finishedSummary: 'Finished calmly.',
+  summaryTitle: 'Summary',
+  summaryEntryLabel: 'Summary',
+  evidenceCount: (count) => `${count} records`,
+  planProgress: (done, total) => `${done} / ${total} steps`,
+  briefVersion: (version) => `Brief v${version}`,
+  briefPendingSuffix: ' · change pending',
+  briefConfirmedSuffix: ' · confirmed',
+  executionRecordHeading: 'Execution record',
+  startedLabel: 'Started',
+  checkpointsAria: 'Checkpoints and approvals',
+  checkpointsHeading: 'Checkpoints & approvals',
+  checkpointStatus: {
+    approved: 'Approved',
+    changesRequested: 'Changes requested',
+    rejected: 'Stopped',
+    cancelled: 'Cancelled',
+  },
+  expiredApprovalsHeading: 'Expired approvals',
+  approvalStatusDismissed: 'Ignored',
+  approvalStatusExpired: 'Expired',
+  reissueApprovalBtn: 'Reissue',
+  ignoreApprovalBtn: 'Ignore',
+  acceptanceCriterionPrefix: 'Done when: ',
+  observationsAria: 'Read-only observations',
+  observationsHeading: 'Read-only observations',
+  observationsHint: 'Observed only; never changes actions or messages.',
+  findingLiveness: 'Run appears stalled',
+  findingProgress: 'Repeated steps detected',
+  findingCost: 'Cost is near the budget',
+  findingAcceptance: 'Acceptance check failed',
+  signalLiveness: 'Liveness check',
+  signalProgress: 'Progress check',
+  signalCost: 'Budget check',
+  signalAcceptance: 'Acceptance check',
+  signalOther: 'Read-only signal',
+  signalStatusRecorded: 'recorded',
+  signalStatusQueued: 'queued',
+  signalStatusFailed: 'not recorded',
+  recordsHeading: (count) => `Records (${count})`,
+  noStepRecords: 'No detailed records for this step yet.',
+  deliverablesHeading: 'Deliverables',
+  commitmentStatus: {
+    completed: 'Completed',
+    running: 'Running',
+    waiting: 'Waiting',
+    interrupted: 'Interrupted',
+  },
+  routineActive: 'Active',
+  routinePaused: 'Paused',
+  routineKindAgent: 'Agent routine',
+  routineKindOneShot: 'Reminder',
+  routineKindRecurring: 'Reminder',
+  routineEnabledLabel: 'Enabled',
+  routineScheduleNote:
+    'Runs on schedule in the background — this is not a live watcher; the next check time is shown above.',
+  permissionsLabel: 'Permissions',
+  permissionAuto: 'Run quietly',
+  permissionAsk: 'Ask first',
+  runHistoryHeading: 'Run history',
+  noRunsRecorded: 'No runs recorded yet.',
+  historyShowFewer: 'Show fewer',
+  historyViewMore: (total) => `View more (${total})`,
+  editSeed: (title, cadence, nextRun, original) =>
+    `Adjust my commitment "${title}" (${cadence}, next: ${nextRun})${original ? ` — original request: ${original}` : ''}: `,
+  editInChatBtn: 'Edit in chat',
+  runNowBtn: 'Run now',
+  confirmDeleteBtn: 'Confirm delete',
+  deleteBtn: 'Delete',
+  editorSelectionPlaceholder: 'Text',
+};

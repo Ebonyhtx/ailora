@@ -12,7 +12,10 @@ import {
   AiloraError,
   BrowserBridgeHelloSchema,
   safeJsonParse,
+  type DiskHealth,
+  type LitestreamHealth,
   type McpOAuthStartResponse,
+  type SandboxRuntimeStatus,
 } from '@ailora/protocol';
 import { ConnectorPolicyStore, PreapprovalStore, type ApprovalGate } from '../approval/index.js';
 import { PluginService } from '../db/index.js';
@@ -25,6 +28,8 @@ import {
   type RunStore,
 } from '../orchestrator/index.js';
 import {
+  getDiskHealth,
+  NOT_CONFIGURED_LITESTREAM,
   type AttentionGate,
   type IdentityAndMarkdownProjector,
   type MemorySteward,
@@ -88,6 +93,11 @@ export interface CreateInteractionAppDeps {
   readonly connectorPolicy?: ConnectorPolicyStore | undefined;
   readonly preapprovalStore?: PreapprovalStore | undefined;
   readonly sandboxReady?: boolean | undefined;
+  /** Live cached probe snapshot (ADR-0066); takes precedence over static sandboxReady. */
+  readonly sandboxStatus?: (() => SandboxRuntimeStatus) | undefined;
+  /** Operational health snapshots (ADR-0068); defaults compute disk statfs and no Litestream. */
+  readonly diskHealth?: (() => DiskHealth) | undefined;
+  readonly litestreamStatus?: (() => LitestreamHealth) | undefined;
   readonly onDrain?: (() => void) | undefined;
   readonly mcpInspect?:
     | ((serverId: string) => Promise<{
@@ -195,11 +205,18 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       .get() as { cnt: number };
     const walRow = deps.db.prepare('PRAGMA journal_mode').get() as
       { journal_mode?: string } | undefined;
+    const sandbox = deps.sandboxStatus?.();
+    const disk = deps.diskHealth?.() ?? getDiskHealth(workspaceDataDir);
+    const litestream = deps.litestreamStatus?.() ?? NOT_CONFIGURED_LITESTREAM;
     return c.json({
       ok: true,
       brain: 'ok',
       journal_mode: walRow?.journal_mode ?? 'unknown',
       active_runs: activeRuns.cnt,
+      sandbox_ready: sandbox ? sandbox.sandbox_ready : deps.sandboxReady === true,
+      // Lightweight public state only; exact percentages/lag bytes live at /api/system/health.
+      disk_state: disk.state,
+      litestream_configured: litestream.configured,
     });
   });
 

@@ -97,16 +97,6 @@ const WATCH_CATEGORY_ICONS: Readonly<Record<string, typeof Sparkles>> = {
   other: Sparkles,
 };
 
-const WATCH_CATEGORY_HINTS: Readonly<Record<string, { zh: string; en: string }>> = {
-  health: { zh: '睡眠、饮水与散步节奏', en: 'Sleep, hydration, daily rhythm' },
-  reading: { zh: '书籍摘录、学习进度与笔记', en: 'Reading notes & study milestones' },
-  work: { zh: '重点项目、代码仓与里程碑', en: 'Key projects, repos & milestones' },
-  schedule: { zh: '重要日期、早晚报与周期巡检', en: 'Important dates & recurring checks' },
-  life: { zh: '家人朋友纪念日与生活琐事', en: 'People you care about & life notes' },
-  finance: { zh: '账单续费、订阅与清单', en: 'Bills, renewals & checklists' },
-  other: { zh: '任何你想长久挂在心上的事', en: 'Anything else worth keeping in mind' },
-};
-
 export function WatchWorkspace({
   copy,
   locale,
@@ -128,7 +118,6 @@ export function WatchWorkspace({
   onInspectRoutine,
   onInspectRun,
 }: WatchWorkspaceProps) {
-  const isEn = locale === 'en-US';
   const [showCompleted, setShowCompleted] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -292,59 +281,58 @@ export function WatchWorkspace({
   };
 
   const lifecycleLabel = (status: GoalRecord['status']): string => {
-    if (status === 'done') return isEn ? 'Done' : '已完成';
-    if (status === 'archived') return isEn ? 'Archived' : '已归档';
-    return isEn ? 'Tracking' : '追踪中';
+    if (status === 'done') return copy.watch.statusDone;
+    if (status === 'archived') return copy.watch.statusArchived;
+    return copy.watch.statusTracking;
   };
 
   const derivedStatusLabel = (status: GoalDerivedStatus): string => {
-    if (status === 'running') return isEn ? 'Running' : '执行中';
-    if (status === 'awaiting_approval') return isEn ? 'Waiting' : '等你点头';
-    if (status === 'awaiting_user') return isEn ? 'Waiting' : '等你点个头';
-    if (status === 'scheduled') return isEn ? 'Scheduled' : '已排期';
-    if (status === 'paused') return isEn ? 'Paused' : '已暂停';
-    if (status === 'done') return isEn ? 'Done' : '已完成';
-    if (status === 'archived') return isEn ? 'Archived' : '已归档';
-    return isEn ? 'Tracking' : '追踪中';
+    if (status === 'running') return copy.watch.statusRunning;
+    if (status === 'awaiting_approval') return copy.watch.statusWaitingApproval;
+    if (status === 'awaiting_user') return copy.watch.statusWaitingUser;
+    if (status === 'scheduled') return copy.watch.statusScheduled;
+    if (status === 'paused') return copy.watch.statusPaused;
+    if (status === 'done') return copy.watch.statusDone;
+    if (status === 'archived') return copy.watch.statusArchived;
+    return copy.watch.statusTracking;
   };
 
   const routineBadgeLabel = (rt: RoutineRecord): string => {
     if (rt.closed_by_goal) return copy.goalRoutineClosedBadge;
-    if (rt.enabled === 1) return isEn ? 'Enabled' : '已启用';
-    if (rt.cron_expr.trim() === '@once') return isEn ? 'Completed' : '已完成';
-    return isEn ? 'Paused' : '已暂停';
+    if (rt.enabled === 1) return copy.watch.statusEnabled;
+    if (rt.cron_expr.trim() === '@once') return copy.watch.statusCompleted;
+    return copy.watch.statusPaused;
   };
 
   const routineLastStatusLabel = (status: string): string => {
-    if (status === 'completed') return isEn ? 'Last completed' : '上次已完成';
-    if (status === 'dispatched' || status === 'running')
-      return isEn ? 'Last running' : '上次执行中';
-    if (status === 'manual') return isEn ? 'Last manual' : '上次手动运行';
-    if (status === 'skipped_misfire') return isEn ? 'Last skipped' : '上次已略过';
-    if (status === 'failed') return isEn ? 'Last interrupted' : '上次未完成';
+    if (status === 'completed') return copy.watch.routineLastCompleted;
+    if (status === 'dispatched' || status === 'running') return copy.watch.routineLastRunning;
+    if (status === 'manual') return copy.watch.routineLastManual;
+    if (status === 'skipped_misfire') return copy.watch.routineLastSkipped;
+    if (status === 'failed') return copy.watch.routineLastInterrupted;
     return status;
   };
 
   const activityStatusMeta = (status: string): { readonly dot: string; readonly label: string } => {
     if (status === 'completed') {
-      return { dot: 'var(--ailora-accent-sage)', label: isEn ? 'Completed' : '已完成' };
+      return { dot: 'var(--ailora-accent-sage)', label: copy.watch.statusCompleted };
     }
     if (status === 'running' || status === 'queued') {
-      return { dot: 'var(--ailora-accent-indigo)', label: isEn ? 'Running' : '执行中' };
+      return { dot: 'var(--ailora-accent-indigo)', label: copy.watch.statusRunning };
     }
     if (status === 'awaiting_approval') {
-      return { dot: 'var(--ailora-accent-amber)', label: isEn ? 'Waiting' : '等你点头' };
+      return { dot: 'var(--ailora-accent-amber)', label: copy.watch.statusWaitingApproval };
     }
     if (status === 'awaiting_user') {
-      return { dot: 'var(--ailora-accent-amber)', label: isEn ? 'Waiting' : '等你点个头' };
+      return { dot: 'var(--ailora-accent-amber)', label: copy.watch.statusWaitingUser };
     }
     if (status === 'interrupted') {
-      return { dot: 'var(--ailora-accent-amber)', label: isEn ? 'Interrupted' : '上次中断' };
+      return { dot: 'var(--ailora-accent-amber)', label: copy.watch.statusInterruptedLast };
     }
     if (status === 'cancelled') {
-      return { dot: 'var(--ailora-text-muted)', label: isEn ? 'Stopped' : '已停止' };
+      return { dot: 'var(--ailora-text-muted)', label: copy.watch.statusStopped };
     }
-    return { dot: 'var(--ailora-accent-danger)', label: isEn ? 'Interrupted' : '未完成' };
+    return { dot: 'var(--ailora-accent-danger)', label: copy.watch.statusIncomplete };
   };
 
   const detailDerivedStatus: GoalDerivedStatus | null = detailData?.derived_status ?? null;
@@ -362,12 +350,12 @@ export function WatchWorkspace({
         : never
       : never,
   ): string => {
-    if (source === 'run') return isEn ? 'run' : '运行';
-    if (source === 'routine') return isEn ? 'routine' : '约定';
-    if (source === 'output') return isEn ? 'output' : '产出';
-    if (source === 'attention') return isEn ? 'reminder' : '提醒';
-    if (source === 'handoff') return isEn ? 'result' : '结果';
-    return isEn ? 'goal' : '目标';
+    if (source === 'run') return copy.watch.stateSourceRun;
+    if (source === 'routine') return copy.watch.stateSourceRoutine;
+    if (source === 'output') return copy.watch.stateSourceOutput;
+    if (source === 'attention') return copy.watch.stateSourceAttention;
+    if (source === 'handoff') return copy.watch.stateSourceHandoff;
+    return copy.watch.stateSourceGoal;
   };
 
   const visibleList = showCompleted ? historyGoals : activeGoals;
@@ -461,17 +449,13 @@ export function WatchWorkspace({
               className="text-xs font-medium tracking-[0.02em]"
               style={{ color: 'var(--ailora-text-muted)' }}
             >
-              {showCompleted ? copy.watchCompletedTitle : isEn ? 'Tracking' : '追踪'}
+              {showCompleted ? copy.watchCompletedTitle : copy.watch.trackingHeading}
             </span>
           </div>
 
           {visibleList.length === 0 ? (
             <p className="text-sm px-1 py-4 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-              {showCompleted
-                ? isEn
-                  ? 'No completed or archived items yet.'
-                  : '还没有已完成或归档的关注事项。'
-                : copy.watchEmptyHint}
+              {showCompleted ? copy.watch.emptyCompleted : copy.watchEmptyHint}
             </p>
           ) : (
             <ul className="space-y-1 list-none p-0 m-0">
@@ -530,12 +514,8 @@ export function WatchWorkspace({
                           type="button"
                           aria-label={
                             isClosed
-                              ? isEn
-                                ? `Reopen ${goal.title}`
-                                : `恢复关注 ${goal.title}`
-                              : isEn
-                                ? `Mark ${goal.title} done`
-                                : `完成 ${goal.title}`
+                              ? copy.watch.reopenGoalAria(goal.title)
+                              : copy.watch.markGoalDoneAria(goal.title)
                           }
                           onClick={() =>
                             void onPatchGoal(goal.id, {
@@ -581,7 +561,7 @@ export function WatchWorkspace({
                                   color: 'var(--ailora-text-muted)',
                                 }}
                               >
-                                {isEn ? 'Tracker' : '追踪项'}
+                                {copy.watch.trackerBadge}
                               </span>
                             ) : null}
                             {isArchived ? (
@@ -592,7 +572,7 @@ export function WatchWorkspace({
                                   color: 'var(--ailora-text-muted)',
                                 }}
                               >
-                                {isEn ? 'Archived' : '已归档'}
+                                {copy.watch.statusArchived}
                               </span>
                             ) : null}
                             {goal.current_state &&
@@ -609,13 +589,9 @@ export function WatchWorkspace({
                                       : 'var(--ailora-accent-sage)',
                                 }}
                               >
-                                {isEn
-                                  ? goal.current_state.attention === 'needs_action'
-                                    ? 'Needs you'
-                                    : 'New update'
-                                  : goal.current_state.attention === 'needs_action'
-                                    ? '需要你行动'
-                                    : '有新信息'}
+                                {goal.current_state.attention === 'needs_action'
+                                  ? copy.watch.attentionNeedsActionShort
+                                  : copy.watch.attentionNewInfoShort}
                               </span>
                             ) : null}
                           </div>
@@ -626,11 +602,7 @@ export function WatchWorkspace({
                             >
                               {goal.subtitle}
                               {goal.subtitle && subCount > 0 ? ' · ' : ''}
-                              {subCount > 0
-                                ? isEn
-                                  ? `${subCount} sub-goals`
-                                  : `${subCount} 项子目标`
-                                : ''}
+                              {subCount > 0 ? copy.watch.subgoalsCount(subCount) : ''}
                             </div>
                           ) : null}
                           {goal.current_state && !isClosed ? (
@@ -639,10 +611,10 @@ export function WatchWorkspace({
                               style={{ color: 'var(--ailora-text-secondary)' }}
                             >
                               <span style={{ color: 'var(--ailora-text-primary)' }}>
-                                {isEn ? goal.current_state.label_en : goal.current_state.label_zh}
+                                {goal.current_state[copy.watch.stateLabelField]}
                               </span>
                               {' · '}
-                              {isEn ? goal.current_state.reason_en : goal.current_state.reason_zh}
+                              {goal.current_state[copy.watch.stateReasonField]}
                               <span style={{ color: 'var(--ailora-text-muted)' }}>
                                 {goal.current_state.provenance?.at
                                   ? ` · ${stateSourceLabel(goal.current_state.provenance.source)} · ${formatDeskDate(goal.current_state.provenance.at, locale, timezone)}`
@@ -656,7 +628,7 @@ export function WatchWorkspace({
                         <div className="relative shrink-0" data-watch-menu>
                           <button
                             type="button"
-                            aria-label={isEn ? 'More options' : '更多操作'}
+                            aria-label={copy.watch.moreOptionsAria}
                             aria-expanded={isMenuOpen}
                             onClick={(e) => {
                               e.stopPropagation();
@@ -728,7 +700,7 @@ export function WatchWorkspace({
                                   style={{ color: 'var(--ailora-text-primary)' }}
                                 >
                                   <ListPlus size={16} aria-hidden="true" />
-                                  <span>{isEn ? 'Add sub-goal' : '新增子目标'}</span>
+                                  <span>{copy.watch.addSubgoal}</span>
                                 </button>
                               ) : null}
 
@@ -755,13 +727,7 @@ export function WatchWorkspace({
                                     <Check size={16} aria-hidden="true" />
                                   )}
                                   <span>
-                                    {isDone
-                                      ? isEn
-                                        ? 'Resume watching'
-                                        : '恢复追踪'
-                                      : isEn
-                                        ? 'Mark done'
-                                        : '标为已完成'}
+                                    {isDone ? copy.watch.resumeWatching : copy.watch.markDone}
                                   </span>
                                 </button>
                               ) : null}
@@ -780,13 +746,7 @@ export function WatchWorkspace({
                               >
                                 <ListPlus size={16} aria-hidden="true" />
                                 <span>
-                                  {isArchived
-                                    ? isEn
-                                      ? 'Unarchive'
-                                      : '取消归档'
-                                    : isEn
-                                      ? 'Archive'
-                                      : '归档'}
+                                  {isArchived ? copy.watch.unarchiveGoal : copy.watch.archiveGoal}
                                 </span>
                               </button>
 
@@ -828,7 +788,7 @@ export function WatchWorkspace({
                           value={quickSubgoalTitle}
                           aria-label={copy.fieldSubgoalTitleLabel}
                           onChange={(e) => setQuickSubgoalTitle(e.target.value)}
-                          placeholder={isEn ? 'Sub-goal title…' : '写一句子目标…'}
+                          placeholder={copy.watch.subgoalPlaceholder}
                           autoFocus
                           className="flex-1 min-w-0 rounded-xl px-3 py-1.5 text-xs"
                           style={{
@@ -877,8 +837,7 @@ export function WatchWorkspace({
             >
               {copy.watchCategories.map((cat) => {
                 const Icon = WATCH_CATEGORY_ICONS[cat.id] ?? Sparkles;
-                const hint = WATCH_CATEGORY_HINTS[cat.id];
-                const hintText = hint ? (isEn ? hint.en : hint.zh) : '';
+                const hintText = copy.watch.categoryHints[cat.id] ?? '';
                 return (
                   <button
                     key={cat.id}
@@ -972,9 +931,9 @@ export function WatchWorkspace({
                   ) : null}
                   {detailNextRunAt ? (
                     <span style={{ color: 'var(--ailora-text-muted)' }}>
-                      {isEn
-                        ? `Next ${formatCommitmentNextRun(detailNextRunAt, true, locale, timezone)}`
-                        : `下次 ${formatCommitmentNextRun(detailNextRunAt, true, locale, timezone)}`}
+                      {copy.watch.nextRunPrefix(
+                        formatCommitmentNextRun(detailNextRunAt, true, locale, timezone),
+                      )}
                     </span>
                   ) : null}
                 </div>
@@ -1060,7 +1019,7 @@ export function WatchWorkspace({
                     className="text-xs font-medium mb-2"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
-                    {isEn ? 'Ongoing Notes' : '关注札记'}
+                    {copy.watch.ongoingNotes}
                   </div>
                   <div className="ailora-md">
                     {renderLiteraryMarkdown(detailData.goal.notes_md)}
@@ -1070,7 +1029,7 @@ export function WatchWorkspace({
 
               {detailData.current_state ? (
                 <section
-                  aria-label={isEn ? 'Current state' : '当前状态'}
+                  aria-label={copy.watch.currentStateHeading}
                   className="rounded-2xl p-4 space-y-2"
                   style={{
                     background: 'var(--ailora-surface-elevated)',
@@ -1079,8 +1038,8 @@ export function WatchWorkspace({
                 >
                   <div className="flex items-center flex-wrap gap-1.5 text-xs">
                     <span className="font-medium" style={{ color: 'var(--ailora-text-primary)' }}>
-                      {isEn ? 'Now: ' : '当前：'}
-                      {isEn ? detailData.current_state.label_en : detailData.current_state.label_zh}
+                      {copy.watch.currentStatePrefix}
+                      {detailData.current_state[copy.watch.stateLabelField]}
                     </span>
                     <span
                       className="rounded-full px-2 py-0.5 text-[10px]"
@@ -1095,20 +1054,14 @@ export function WatchWorkspace({
                       }}
                     >
                       {detailData.current_state.attention === 'needs_action'
-                        ? isEn
-                          ? 'Needs your action'
-                          : '需要你行动'
+                        ? copy.watch.attentionNeedsAction
                         : detailData.current_state.attention === 'new_information'
-                          ? isEn
-                            ? 'New information'
-                            : '有新信息'
-                          : isEn
-                            ? 'Nothing needed'
-                            : '无需关注'}
+                          ? copy.watch.attentionNewInfo
+                          : copy.watch.attentionNothingNeeded}
                     </span>
                     {detailData.goal.kind === 'tracker' ? (
                       <span className="text-[10px]" style={{ color: 'var(--ailora-text-muted)' }}>
-                        {isEn ? 'Tracker' : '追踪项'}
+                        {copy.watch.trackerBadge}
                       </span>
                     ) : null}
                   </div>
@@ -1116,11 +1069,11 @@ export function WatchWorkspace({
                     className="text-xs m-0 leading-relaxed"
                     style={{ color: 'var(--ailora-text-secondary)' }}
                   >
-                    {isEn ? detailData.current_state.reason_en : detailData.current_state.reason_zh}
+                    {detailData.current_state[copy.watch.stateReasonField]}
                   </p>
                   {detailData.current_state.provenance ? (
                     <p className="text-[11px] m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                      {isEn ? 'Source: ' : '来源：'}
+                      {copy.watch.stateSourcePrefix}
                       {stateSourceLabel(detailData.current_state.provenance.source)}
                       {detailData.current_state.provenance.at
                         ? ` · ${formatDeskDate(detailData.current_state.provenance.at, locale, timezone)}`
@@ -1128,9 +1081,7 @@ export function WatchWorkspace({
                     </p>
                   ) : null}
                   <p className="text-[11px] m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                    {isEn
-                      ? 'Summarized when this panel is opened — not real-time polling. It refreshes on the next scheduled run.'
-                      : '状态在打开这一页时汇总，不是实时刷新；下一次约定到点后会自动更新。'}
+                    {copy.watch.stateRefreshNote}
                   </p>
                   <div className="flex flex-wrap gap-1.5 pt-1">
                     {detailData.goal.parent_id ? null : (
@@ -1139,11 +1090,7 @@ export function WatchWorkspace({
                         onClick={() => {
                           const g = detailData.goal;
                           setDetailGoalId(null);
-                          onDiscussInChat(
-                            isEn
-                              ? `Help me break "${g.title}" into a few concrete sub-goals: `
-                              : `帮我给「${g.title}」拆几个可以逐项推进的子目标：`,
-                          );
+                          onDiscussInChat(copy.watch.planSubgoalsSeed(g.title));
                         }}
                         className="rounded-full px-2.5 py-1 text-[11px] border cursor-pointer"
                         style={{
@@ -1152,7 +1099,7 @@ export function WatchWorkspace({
                           color: 'var(--ailora-text-primary)',
                         }}
                       >
-                        {isEn ? 'Plan sub-goals in chat' : '一起拆子目标'}
+                        {copy.watch.planSubgoalsBtn}
                       </button>
                     )}
                     <button
@@ -1160,11 +1107,7 @@ export function WatchWorkspace({
                       onClick={() => {
                         const g = detailData.goal;
                         setDetailGoalId(null);
-                        onDiscussInChat(
-                          isEn
-                            ? `Help me add a scheduled routine to "${g.title}": `
-                            : `帮我给「${g.title}」加一个定时约定：`,
-                        );
+                        onDiscussInChat(copy.watch.addRoutineSeed(g.title));
                       }}
                       className="rounded-full px-2.5 py-1 text-[11px] border cursor-pointer"
                       style={{
@@ -1173,7 +1116,7 @@ export function WatchWorkspace({
                         color: 'var(--ailora-text-primary)',
                       }}
                     >
-                      {isEn ? 'Add routine in chat' : '一起定约定'}
+                      {copy.watch.addRoutineBtn}
                     </button>
                     {detailData.goal.status !== 'done' ? (
                       <button
@@ -1186,7 +1129,7 @@ export function WatchWorkspace({
                           color: 'var(--ailora-text-primary)',
                         }}
                       >
-                        {isEn ? 'Mark done' : '标为已完成'}
+                        {copy.watch.markDone}
                       </button>
                     ) : null}
                     {detailData.goal.status === 'active' ? (
@@ -1200,7 +1143,7 @@ export function WatchWorkspace({
                           color: 'var(--ailora-text-primary)',
                         }}
                       >
-                        {isEn ? 'Archive' : '归档'}
+                        {copy.watch.archiveGoal}
                       </button>
                     ) : null}
                     {detailData.goal.status !== 'active' ? (
@@ -1214,7 +1157,7 @@ export function WatchWorkspace({
                           color: 'var(--ailora-text-primary)',
                         }}
                       >
-                        {isEn ? 'Reopen' : '恢复追踪'}
+                        {copy.watch.reopenTracking}
                       </button>
                     ) : null}
                   </div>
@@ -1224,7 +1167,7 @@ export function WatchWorkspace({
               {/* Subgoals */}
               <section className="space-y-2">
                 <div className="text-xs font-medium" style={{ color: 'var(--ailora-text-muted)' }}>
-                  {isEn ? 'Sub-goals' : '拆分关注项'}
+                  {copy.watch.subgoalsHeading}
                 </div>
                 {detailData.subgoals.length > 0 ? (
                   <ul className="space-y-1.5 list-none p-0 m-0">
@@ -1268,9 +1211,7 @@ export function WatchWorkspace({
 
                 {detailData.goal.parent_id ? (
                   <p className="text-[11px] m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                    {isEn
-                      ? 'Sub-goals support one level; add new items under the top-level goal.'
-                      : '子目标只有一层，需要新增时请挂到上一级目标下。'}
+                    {copy.watch.subgoalsOneLevelNote}
                   </p>
                 ) : (
                   <form
@@ -1287,7 +1228,7 @@ export function WatchWorkspace({
                       value={detailSubTitle}
                       aria-label={copy.fieldSubgoalTitleLabel}
                       onChange={(e) => setDetailSubTitle(e.target.value)}
-                      placeholder={isEn ? 'Add a sub-goal…' : '添一项子目标…'}
+                      placeholder={copy.watch.addSubgoalPlaceholder}
                       className="flex-1 min-w-0 rounded-xl px-3 py-2 text-xs"
                       style={{
                         background: 'var(--ailora-surface-elevated)',
@@ -1295,11 +1236,7 @@ export function WatchWorkspace({
                         color: 'var(--ailora-text-primary)',
                       }}
                     />
-                    <button
-                      type="submit"
-                      aria-label={isEn ? 'Add sub-goal' : '新增子目标'}
-                      className="icon-btn"
-                    >
+                    <button type="submit" aria-label={copy.watch.addSubgoal} className="icon-btn">
                       <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
                     </button>
                   </form>
@@ -1330,7 +1267,7 @@ export function WatchWorkspace({
                           <button
                             type="button"
                             onClick={() => onInspectRoutine?.(rt.id)}
-                            aria-label={isEn ? `Open routine ${rt.title}` : `查看约定 ${rt.title}`}
+                            aria-label={copy.watch.openRoutineAria(rt.title)}
                             className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer "
                             style={{ background: 'var(--ailora-surface-elevated)' }}
                           >
@@ -1367,9 +1304,7 @@ export function WatchWorkspace({
                                 style={{ color: 'var(--ailora-text-muted)' }}
                               >
                                 {cadenceLabel}
-                                {isEnabled
-                                  ? ` · ${isEn ? `Next ${nextRunLabel}` : `下次 ${nextRunLabel}`}`
-                                  : ''}
+                                {isEnabled ? ` · ${copy.watch.nextRunPrefix(nextRunLabel)}` : ''}
                                 {lastStatusLabel ? ` · ${lastStatusLabel}` : ''}
                               </span>
                             </span>
@@ -1388,7 +1323,7 @@ export function WatchWorkspace({
                   </ul>
                 ) : (
                   <p className="text-xs px-1 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                    {isEn ? 'No routines attached yet.' : '还没有挂上的约定。'}
+                    {copy.watch.noRoutinesHint}
                   </p>
                 )}
 
@@ -1405,7 +1340,7 @@ export function WatchWorkspace({
                       value={detailRoutineTitle}
                       aria-label={copy.fieldRoutineTitleLabel}
                       onChange={(e) => setDetailRoutineTitle(e.target.value)}
-                      placeholder={isEn ? 'Daily check routine…' : '添一个每日约定…'}
+                      placeholder={copy.watch.routineTitlePlaceholder}
                       className="flex-1 min-w-0 rounded-xl px-3 py-2 text-xs"
                       style={{
                         background: 'var(--ailora-surface-elevated)',
@@ -1416,14 +1351,14 @@ export function WatchWorkspace({
                     <TimeField
                       value={detailRoutineTime}
                       onChange={setDetailRoutineTime}
-                      ariaLabel={isEn ? 'Reminder time' : '提醒时间'}
+                      ariaLabel={copy.watch.reminderTimeAria}
                       hourLabel={copy.timeHour}
                       minuteLabel={copy.timeMinute}
                       nowLabel={copy.timeNow}
                     />
                     <button
                       type="submit"
-                      aria-label={isEn ? 'Add daily routine' : '添加定时约定'}
+                      aria-label={copy.watch.addDailyRoutineAria}
                       className="icon-btn"
                     >
                       <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
@@ -1439,13 +1374,11 @@ export function WatchWorkspace({
               {/* Activity timeline: runs + deliverables + apps */}
               <section className="space-y-2">
                 <div className="text-xs font-medium" style={{ color: 'var(--ailora-text-muted)' }}>
-                  {isEn ? 'Recent activity' : '最近动态'}
+                  {copy.watch.recentActivityHeading}
                 </div>
                 {timelineItems.length === 0 ? (
                   <p className="text-xs px-1 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                    {isEn
-                      ? 'No runs yet — the first scheduled run will appear here.'
-                      : '还没有运行记录，第一次约定到点后会记在这里。'}
+                    {copy.watch.recentActivityEmpty}
                   </p>
                 ) : (
                   <ul className="space-y-1.5 list-none p-0 m-0">
@@ -1455,19 +1388,15 @@ export function WatchWorkspace({
                       const meta = isEvent
                         ? {
                             dot: 'var(--ailora-text-muted)',
-                            label: isEn ? 'Update' : '动态',
+                            label: copy.watch.timelineEventLabel,
                           }
                         : isOutput
                           ? {
                               dot: 'var(--ailora-accent-sage)',
                               label:
                                 item.kind === 'board'
-                                  ? isEn
-                                    ? 'App'
-                                    : '应用'
-                                  : isEn
-                                    ? 'Deliverable'
-                                    : '成果',
+                                  ? copy.watch.timelineBoardLabel
+                                  : copy.watch.timelineDeliverableLabel,
                             }
                           : activityStatusMeta(item.status);
                       const runId = item.run_id ?? item.id;
@@ -1479,12 +1408,8 @@ export function WatchWorkspace({
                         : isOutput
                           ? item.summary
                           : item.trigger_source === 'manual'
-                            ? isEn
-                              ? 'manual'
-                              : '手动触发'
-                            : isEn
-                              ? 'scheduled'
-                              : '按时触发';
+                            ? copy.watch.triggerManual
+                            : copy.watch.triggerScheduled;
                       const interactive = Boolean(item.run_id && onInspectRun);
                       const rowInner = (
                         <>
@@ -1528,7 +1453,7 @@ export function WatchWorkspace({
                               onClick={() => {
                                 if (item.run_id) onInspectRun?.(runId);
                               }}
-                              aria-label={isEn ? `Open run ${heading}` : `查看运行 ${heading}`}
+                              aria-label={copy.watch.openRunAria(heading)}
                               className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer "
                               style={{ background: 'var(--ailora-surface-elevated)' }}
                             >
@@ -1621,8 +1546,8 @@ export function WatchWorkspace({
                 : pendingDelete.routines.length === 0
                   ? copy.confirmDeleteGoalNoRoutines
                   : `${copy.confirmDeleteGoalWithRoutines}${pendingDelete.routines
-                      .map((rt) => `「${rt.title}」`)
-                      .join(isEn ? ', ' : '、')}`
+                      .map((rt) => copy.watch.routineNameQuoted(rt.title))
+                      .join(copy.watch.routineListSeparator)}`
         }
         confirmLabel={copy.confirmDeleteConfirm}
         cancelLabel={copy.cancelAction}

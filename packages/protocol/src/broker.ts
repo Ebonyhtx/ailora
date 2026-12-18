@@ -328,13 +328,58 @@ export const BrokerBrowserStateResponseSchema = z
 
 export type BrokerBrowserStateResponse = z.infer<typeof BrokerBrowserStateResponseSchema>;
 
+export const BrokerDegradedReasonSchema = z.enum([
+  'docker_unavailable',
+  'sandbox_image_missing',
+  'package_registry_missing',
+  'package_registry_invalid',
+]);
+export type BrokerDegradedReason = z.infer<typeof BrokerDegradedReasonSchema>;
+
+export const BrokerPackageProfileSchema = z
+  .object({
+    enabled: z.boolean(),
+    registry_configured: z.boolean(),
+    cache_dir: z.string().nullable(),
+  })
+  .strict();
+export type BrokerPackageProfile = z.infer<typeof BrokerPackageProfileSchema>;
+
 export const BrokerHealthResponseSchema = z
   .object({
-    status: z.literal('ok'),
+    status: z.enum(['ok', 'degraded']),
     active_jobs: z.number().int().nonnegative(),
     max_concurrent_jobs: z.number().int().positive(),
     browser_active: z.boolean(),
+    docker_ready: z.boolean(),
+    sandbox_image_present: z.boolean(),
+    degraded_reasons: z.array(BrokerDegradedReasonSchema),
+    package_profile: BrokerPackageProfileSchema,
   })
   .strict();
 
 export type BrokerHealthResponse = z.infer<typeof BrokerHealthResponseSchema>;
+
+/** Core-side cached readiness/last-probe diagnostics exposed as `runtime` on `GET /api/settings`. */
+export const SandboxBrokerStatusSchema = z.enum([
+  'not_configured',
+  'unchecked',
+  'ready',
+  'degraded',
+  'unavailable',
+]);
+export type SandboxBrokerStatus = z.infer<typeof SandboxBrokerStatusSchema>;
+
+export const SandboxRuntimeStatusSchema = z
+  .object({
+    configured: z.boolean(),
+    sandbox_ready: z.boolean(),
+    broker_status: SandboxBrokerStatusSchema,
+    docker_ready: z.boolean().nullable(),
+    sandbox_image_present: z.boolean().nullable(),
+    degraded_reasons: z.array(z.string()),
+    package_profile: BrokerPackageProfileSchema.nullable(),
+    last_checked_at: z.string().nullable(),
+  })
+  .strict();
+export type SandboxRuntimeStatus = z.infer<typeof SandboxRuntimeStatusSchema>;

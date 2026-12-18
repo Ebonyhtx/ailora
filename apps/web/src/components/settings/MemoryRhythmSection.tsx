@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { Switch } from '../ui/Switch.js';
 import { formatLocalizedError } from '../../lib/errors.js';
-import type { CopyBundle } from '../../lib/i18n.js';
+import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
 import type { LocaleCode, UiPrefs } from '../../lib/types.js';
 import { SettingsConfirmDialog } from './SettingsConfirmDialog.js';
 
 export interface MemoryRhythmSectionProps {
-  readonly copy: CopyBundle;
+  readonly copy: SettingsCopyBundle;
   readonly locale: LocaleCode;
   readonly memoryPaused: boolean;
   readonly onToggleMemoryPaused: (paused: boolean) => Promise<void>;
@@ -28,7 +28,6 @@ export function MemoryRhythmSection({
   onPatchUiPrefs,
   onNotify,
 }: MemoryRhythmSectionProps) {
-  const isEn = locale === 'en-US';
   const [pendingToggle, setPendingToggle] = useState<PendingToggle | null>(null);
   const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -54,36 +53,28 @@ export function MemoryRhythmSection({
     if (pendingToggle.kind === 'familiar') {
       if (pendingToggle.nextValue) {
         return {
-          title: isEn ? 'Let Ailora know you over time?' : '让她慢慢熟悉你？',
-          body: isEn
-            ? 'What she learns about you will be written straight into “About You”, “Temperament”, and “Self”, without a card each time.'
-            : '相处里了解到的你，会直接写进「关于你」「心性」和「自述」，不再每次都递卡片确认。「记忆」照常更新。',
-          confirmLabel: isEn ? 'Turn on' : '确认开启',
+          title: copy.models.familiarOnTitle,
+          body: copy.models.familiarOnBody,
+          confirmLabel: copy.models.familiarOnConfirm,
         };
       }
       return {
-        title: isEn ? 'Pause getting to know you?' : '先停下「慢慢熟悉你」？',
-        body: isEn
-          ? 'Changes to “About You”, “Temperament”, or “Self” will ask with a card first. What is already written stays as it is.'
-          : '关闭后，改动「关于你」「心性」或「自述」前会先递卡片等你点头。已经写下的内容都会原样留着。',
-        confirmLabel: isEn ? 'Turn off' : '确认关闭',
+        title: copy.models.familiarOffTitle,
+        body: copy.models.familiarOffBody,
+        confirmLabel: copy.models.familiarOffConfirm,
       };
     }
     if (pendingToggle.nextValue) {
       return {
-        title: isEn ? 'Pause recording new details?' : '暂缓记下新的日常细节？',
-        body: isEn
-          ? 'New daily details stay unrecorded for now. Existing memories and notes remain untouched.'
-          : '开启后，新的日常细节先不记录；已经记住的事与手稿都会原样留着。',
-        confirmLabel: isEn ? 'Turn on' : '确认开启',
+        title: copy.models.memoryPauseOnTitle,
+        body: copy.models.memoryPauseOnBody,
+        confirmLabel: copy.models.memoryPauseOnConfirm,
       };
     }
     return {
-      title: isEn ? 'Resume recording new details?' : '恢复记下新的日常细节？',
-      body: isEn
-        ? 'Ailora will note new daily details again. Deleting a conversation still never erases what she remembers.'
-        : '恢复后，会在相处中重新记下新的日常细节；删除对话，仍然不会抹掉已经记住的事。',
-      confirmLabel: isEn ? 'Resume' : '确认恢复',
+      title: copy.models.memoryResumeTitle,
+      body: copy.models.memoryResumeBody,
+      confirmLabel: copy.models.memoryResumeConfirm,
     };
   })();
 
@@ -103,38 +94,28 @@ export function MemoryRhythmSection({
       <section className="settings-card">
         <div className="settings-card-head">
           <div>
-            <div className="settings-eyebrow">{isEn ? 'Company' : '相处'}</div>
-            <h4 className="settings-card-title">{isEn ? 'Memory & familiarity' : '记忆与熟悉'}</h4>
+            <div className="settings-eyebrow">{copy.models.memoryCardEyebrow}</div>
+            <h4 className="settings-card-title">{copy.models.memoryCardTitle}</h4>
           </div>
         </div>
 
         <div className="settings-row-list">
           <div className="settings-row">
             <div className="settings-row-copy">
-              <div className="settings-row-title">
-                {isEn ? 'Know you over time' : '让 Ailora 慢慢熟悉你'}
-              </div>
-              <div className="settings-row-desc">
-                {isEn
-                  ? 'What she learns can settle quietly into your notes without asking each time.'
-                  : '相处里了解到的你，会直接写进手稿，不必次次先问。'}
-              </div>
+              <div className="settings-row-title">{copy.models.familiarRowTitle}</div>
+              <div className="settings-row-desc">{copy.models.familiarRowDesc}</div>
             </div>
             <Switch
               checked={uiPrefs.auto_approve_personality_edits}
               onCheckedChange={(next) => setPendingToggle({ kind: 'familiar', nextValue: next })}
-              ariaLabel={isEn ? 'Let Ailora get to know you' : '让 Ailora 慢慢熟悉你'}
+              ariaLabel={copy.models.familiarSwitchAria}
             />
           </div>
 
           <div className="settings-row">
             <div className="settings-row-copy">
               <div className="settings-row-title">{copy.memoryPauseTitle}</div>
-              <div className="settings-row-desc">
-                {isEn
-                  ? 'Stop recording new daily details. Deleting a chat never erases saved memories.'
-                  : '先不记下新的日常细节；删除对话不会抹掉已经记住的事。'}
-              </div>
+              <div className="settings-row-desc">{copy.models.memoryPauseRowDesc}</div>
             </div>
             <Switch
               checked={memoryPaused}
@@ -148,27 +129,23 @@ export function MemoryRhythmSection({
       <section className="settings-card">
         <div className="settings-card-head">
           <div>
-            <div className="settings-eyebrow">{isEn ? 'Reach out' : '主动联系'}</div>
-            <h4 className="settings-card-title">{isEn ? 'Proactive contact' : '主动提醒与巡视'}</h4>
+            <div className="settings-eyebrow">{copy.models.proactiveCardEyebrow}</div>
+            <h4 className="settings-card-title">{copy.models.proactiveCardTitle}</h4>
           </div>
         </div>
 
         <div className="settings-row-list">
           <div className="settings-row">
             <div className="settings-row-copy">
-              <div className="settings-row-title">{isEn ? 'Proactive reminders' : '主动提醒'}</div>
-              <div className="settings-row-desc">
-                {isEn
-                  ? 'Let her reach out first when something needs you; off means she only replies when you speak.'
-                  : '允许她在有事需要你时主动开口；关闭后，只在你先开口时回应。'}
-              </div>
+              <div className="settings-row-title">{copy.models.proactiveRemindersTitle}</div>
+              <div className="settings-row-desc">{copy.models.proactiveRemindersDesc}</div>
             </div>
             <Switch
               checked={uiPrefs.proactive_reminders_enabled}
               onCheckedChange={(next) =>
                 void applyPrefs('proactive-on', { proactive_reminders_enabled: next })
               }
-              ariaLabel={isEn ? 'Proactive reminders' : '主动提醒'}
+              ariaLabel={copy.models.proactiveRemindersTitle}
               disabled={isPending('proactive-on')}
             />
           </div>

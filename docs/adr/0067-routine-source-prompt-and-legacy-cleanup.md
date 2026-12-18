@@ -1,6 +1,6 @@
 # ADR-0067 · Routine Source Prompt, Legacy Concepts and Operations Readiness
 
-- **Status**: Accepted (2026-12-18); routine source prompt implemented 2026-12-18 (Phase 3.2–3.3); Phase 2 concept cleanup implemented 2026-12-19 (migration `0036`, user-approved recommended deletions); operations/i18n items remain pending in Phases 4/5
+- **Status**: Accepted (2026-12-18); routine source prompt implemented 2026-12-18 (Phase 3.2–3.3); Phase 2 concept cleanup implemented 2026-12-19 (migration `0036`, user-approved recommended deletions); Phase 4/5 operations, restore drill, Docker integration and i18n guard implemented 2026-12-19 via ADR-0068
 - **Scope**: Interaction / Orchestrator / Worker / DB / Backup / Protocol / Steward / Operations / Web UI / i18n / Docs / CI / Testing
 - **Related**: ADR-0028/0029/0038/0054/0055/0056 (routines, steward, convergence), ADR-0060/0061/0062/0066
 

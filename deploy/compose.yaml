@@ -1,8 +1,13 @@
 # Ailora Production Appliance Stack (2 vCPU / 2 GB RAM Target)
+# Resource budget: ailora-core <= 1.5 vCPU / 768M, sandbox-broker <= 0.5 vCPU / 128M.
 # Usage:
-#   Core stack:               docker compose -f deploy/compose.yaml up -d
-#   With Litestream backup:   docker compose -f deploy/compose.yaml --profile backup up -d
-#   With Cloudflare Tunnel:   docker compose -f deploy/compose.yaml --profile tunnel up -d
+#   Core stack:               ./deploy/bootstrap.sh   (or .\deploy\bootstrap.ps1 on Windows)
+#   Manual core stack:        docker compose --env-file .env -f deploy/compose.yaml up -d
+#   With Litestream backup:   docker compose --env-file .env -f deploy/compose.yaml --profile backup up -d
+#   With Cloudflare Tunnel:   docker compose --env-file .env -f deploy/compose.yaml --profile tunnel up -d
+# AILORA_DATA_HOST_DIR must be an absolute host path; bootstrap scripts create it and its
+# plugin-data/package-cache subdirectories. The sandbox image is pre-pulled or built before
+# startup by bootstrap (or can be pulled manually: docker pull ghcr.io/ebonyhtx/ailora-sandbox:latest).
 
 x-logging: &default-logging
   driver: json-file
@@ -44,7 +49,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.core
-    image: ghcr.io/ebonyhtx/ailora-core:latest
+    image: ghcr.io/ebonyhtx/ailora-core:${AILORA_IMAGE_TAG:-latest}
     restart: unless-stopped
     stop_grace_period: 30s
     read_only: true
@@ -64,17 +69,23 @@ services:
       - AILORA_MASTER_KEY=${AILORA_MASTER_KEY:?set AILORA_MASTER_KEY}
       - AILORA_BROKER_SECRET=${AILORA_BROKER_SECRET:?set AILORA_BROKER_SECRET}
       - AILORA_SANDBOX_BROKER_URL=http://sandbox-broker:9000
+      - AILORA_SANDBOX_IMAGE=${AILORA_SANDBOX_IMAGE:-ghcr.io/ebonyhtx/ailora-sandbox:latest}
       - AILORA_BROWSER_CDP_URL=http://ailora-browser:9222
+      # Optional Litestream lag probe (set LITESTREAM_METRICS_URL=http://litestream:9090/metrics with --profile backup).
+      - LITESTREAM_METRICS_URL=${LITESTREAM_METRICS_URL:-}
     volumes:
-      - ${AILORA_DATA_HOST_DIR:-./ailora-data}:/var/lib/ailora
+      - ${AILORA_DATA_HOST_DIR:?set AILORA_DATA_HOST_DIR to an absolute host path}:/var/lib/ailora
     networks:
       - internal
       - egress
+    depends_on:
+      sandbox-broker:
+        condition: service_healthy
     healthcheck:
       test:
         [
           'CMD',
-          'node',
+          '/nodejs/bin/node',
           '-e',
           "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
         ]
@@ -85,6 +96,7 @@ services:
     deploy:
       resources:
         limits:
+          cpus: '1.5'
           memory: 768M
     logging: *default-logging
 
@@ -92,24 +104,48 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.broker
-    image: ghcr.io/ebonyhtx/ailora-sandbox-broker:latest
+    image: ghcr.io/ebonyhtx/ailora-sandbox-broker:${AILORA_IMAGE_TAG:-latest}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    group_add:
+      - '${DOCKER_GID:-0}'
     environment:
       - BROKER_PORT=9000
       - AILORA_BROKER_SECRET=${AILORA_BROKER_SECRET:?set AILORA_BROKER_SECRET}
-      - SANDBOX_IMAGE=ghcr.io/ebonyhtx/ailora-sandbox:latest
-      - AILORA_DATA_HOST_DIR=${AILORA_DATA_HOST_DIR:-./ailora-data}
+      - SANDBOX_IMAGE=${AILORA_SANDBOX_IMAGE:-ghcr.io/ebonyhtx/ailora-sandbox:latest}
+      - AILORA_DATA_HOST_DIR=${AILORA_DATA_HOST_DIR:?set AILORA_DATA_HOST_DIR to an absolute host path}
+      - AILORA_DATA_CONTAINER_DIR=/var/lib/ailora
+      - AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=${AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK:-false}
+      - AILORA_SANDBOX_PACKAGE_CACHE_DIR=${AILORA_SANDBOX_PACKAGE_CACHE_DIR:-/var/lib/ailora/cache/packages}
+      - AILORA_SANDBOX_PACKAGE_REGISTRY=${AILORA_SANDBOX_PACKAGE_REGISTRY:-}
+      - HOME=/tmp
+      - DOCKER_CONFIG=/tmp/.docker
     volumes:
-      # Only sandbox-broker touches docker.sock; enforces --network=none & --cap-drop=ALL on spawns
+      # Only sandbox-broker touches docker.sock; enforces --network=none & --cap-drop=ALL on spawns.
       - /var/run/docker.sock:/var/run/docker.sock
-      - ${AILORA_DATA_HOST_DIR:-./ailora-data}:/var/lib/ailora:ro
+      - ${AILORA_DATA_HOST_DIR:?set AILORA_DATA_HOST_DIR to an absolute host path}:/var/lib/ailora:ro
+      # Dedicated writable subtrees for plugin data and the opt-in package cache only.
+      - ${AILORA_DATA_HOST_DIR:?set AILORA_DATA_HOST_DIR to an absolute host path}/workspace/plugin-data:/var/lib/ailora/workspace/plugin-data:rw
+      - ${AILORA_DATA_HOST_DIR:?set AILORA_DATA_HOST_DIR to an absolute host path}/cache/packages:/var/lib/ailora/cache/packages:rw
     networks:
       - internal
+    healthcheck:
+      test:
+        [
+          'CMD',
+          '/nodejs/bin/node',
+          '-e',
+          "fetch('http://127.0.0.1:9000/v1/health',{headers:{'x-ailora-broker-token':process.env.AILORA_BROKER_SECRET||''}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     deploy:
       resources:
         limits:
+          cpus: '0.5'
           memory: 128M
     logging: *default-logging
 
@@ -153,7 +189,7 @@ services:
       - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
     volumes:
       - ./litestream.yml:/etc/litestream.yml:ro
-      - ${AILORA_DATA_HOST_DIR:-./ailora-data}:/var/lib/ailora
+      - ${AILORA_DATA_HOST_DIR:?set AILORA_DATA_HOST_DIR to an absolute host path}:/var/lib/ailora
     networks:
       - egress
     deploy:

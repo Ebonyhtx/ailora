@@ -110,6 +110,8 @@ export interface GenerateChatRequest {
   readonly outputSchema?: ZodTypeAny | undefined;
   readonly toolChoice?: 'auto' | 'none' | 'required' | undefined;
   readonly maxSteps?: number | undefined;
+  /** Stop the multi-step tool loop right after any of these tools executes (e.g. `finish`). */
+  readonly stopWhenToolNames?: readonly string[] | undefined;
   readonly onStepFinish?: ((step: { readonly toolNames: readonly string[] }) => void) | undefined;
   readonly onToolExecutionStart?:
     | ((info: {
@@ -125,6 +127,75 @@ export interface GenerateChatRequest {
   readonly disableReasoning?: boolean | undefined;
   readonly cacheKey?: string | undefined;
   readonly abortSignal?: AbortSignal | undefined;
+}
+
+/**
+ * AI SDK skips client tool execution when a provider response is truncated (`length`) or ends
+ * early while still containing tool calls. The returned responseMessages can therefore contain
+ * tool calls without matching tool results; replaying them in the next round throws
+ * `AI_MissingToolResultsError` and loses the whole run. Patch each assistant tool-call gap with
+ * an explicit synthetic error result so the next model round can recover with a smaller retry.
+ */
+export function completeMissingToolResults(
+  responseMessages: readonly ModelMessage[],
+): ModelMessage[] {
+  const completed: ModelMessage[] = [];
+  for (let index = 0; index < responseMessages.length; index += 1) {
+    const message = responseMessages[index];
+    if (!message) continue;
+    completed.push(message);
+    if (message.role !== 'assistant' || !Array.isArray(message.content)) continue;
+    const pendingToolCalls = new Map<string, string>();
+    for (const part of message.content as unknown[]) {
+      if (!part || typeof part !== 'object') continue;
+      const record = part as {
+        readonly type?: unknown;
+        readonly toolCallId?: unknown;
+        readonly toolName?: unknown;
+        readonly providerExecuted?: unknown;
+      };
+      if (
+        record.type === 'tool-call' &&
+        !record.providerExecuted &&
+        typeof record.toolCallId === 'string' &&
+        typeof record.toolName === 'string'
+      ) {
+        pendingToolCalls.set(record.toolCallId, record.toolName);
+      }
+    }
+    if (pendingToolCalls.size === 0) continue;
+    let nextIndex = index + 1;
+    while (nextIndex < responseMessages.length) {
+      const toolMessage = responseMessages[nextIndex];
+      if (!toolMessage || toolMessage.role !== 'tool') break;
+      completed.push(toolMessage);
+      if (Array.isArray(toolMessage.content)) {
+        for (const part of toolMessage.content as unknown[]) {
+          if (!part || typeof part !== 'object') continue;
+          const record = part as { readonly type?: unknown; readonly toolCallId?: unknown };
+          if (record.type === 'tool-result' && typeof record.toolCallId === 'string') {
+            pendingToolCalls.delete(record.toolCallId);
+          }
+        }
+      }
+      nextIndex += 1;
+    }
+    if (pendingToolCalls.size > 0) {
+      const missingContent = [...pendingToolCalls.entries()].map(([toolCallId, toolName]) => ({
+        type: 'tool-result' as const,
+        toolCallId,
+        toolName,
+        output: {
+          type: 'error-text' as const,
+          value:
+            'This tool call was not executed because the previous response ended before completion (for example it hit the output token limit). Retry with a smaller input or split the work into smaller calls.',
+        },
+      }));
+      completed.push({ role: 'tool', content: missingContent } as ModelMessage);
+    }
+    index = nextIndex - 1;
+  }
+  return completed;
 }
 
 export interface GenerateChatResponse {
@@ -897,6 +968,15 @@ export class ModelGateway {
             if (outputCap !== undefined) {
               stopConditions.push(({ steps }) => totalOutputTokens(steps) >= outputCap);
             }
+            if (req.stopWhenToolNames && req.stopWhenToolNames.length > 0) {
+              const stopToolNames = new Set(req.stopWhenToolNames);
+              stopConditions.push(({ steps }) => {
+                const lastStep = steps[steps.length - 1];
+                return Boolean(
+                  lastStep?.toolCalls?.some((call) => stopToolNames.has(call.toolName)),
+                );
+              });
+            }
             if (repairGuard) {
               stopConditions.push(({ steps }) => {
                 const spent = repairSpentBefore + stepsCostUsd(steps);
@@ -1043,7 +1123,9 @@ export class ModelGateway {
             reasoningTokens: thinkStats,
             costUsd,
             latencyMs,
-            responseMessages: result.responseMessages,
+            responseMessages: completeMissingToolResults(
+              result.responseMessages as unknown as ModelMessage[],
+            ),
           };
         } catch (rawErr) {
           if (

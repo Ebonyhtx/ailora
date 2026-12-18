@@ -88,7 +88,7 @@ export function createBrokerHttpServer(options: CreateBrokerServerOptions): Serv
       const path = url.pathname;
 
       if (method === 'GET' && path === '/v1/health') {
-        sendJson(res, 200, options.runtime.health());
+        sendJson(res, 200, await options.runtime.health());
         return;
       }
 

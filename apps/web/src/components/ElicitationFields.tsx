@@ -1,4 +1,6 @@
 import type { ElicitationField, ElicitationSchema, LocaleCode } from '../lib/types.js';
+import { getCopy } from '../lib/i18n.js';
+import { formatChatCopy } from '../lib/copy/chat.js';
 import { Select } from './ui/Select.js';
 import { Switch } from './ui/Switch.js';
 
@@ -29,7 +31,7 @@ export function validateElicitationValues(
   locale: LocaleCode,
 ): string[] {
   if (!schema) return [];
-  const isEn = locale === 'en-US';
+  const chat = getCopy(locale).chat;
   const errors: string[] = [];
   for (const key of schema.required) {
     const field = schema.properties[key];
@@ -42,7 +44,7 @@ export function validateElicitationValues(
       (Array.isArray(value) && value.length === 0);
     if (empty) {
       const label = field.title?.trim() || key;
-      errors.push(isEn ? `${label} is required` : `请填写「${label}」`);
+      errors.push(formatChatCopy(chat.elicitationRequired, { label }));
     }
   }
   for (const [key, field] of Object.entries(schema.properties)) {
@@ -51,81 +53,65 @@ export function validateElicitationValues(
     const label = field.title?.trim() || key;
     if (field.type === 'string') {
       if (typeof value !== 'string') {
-        errors.push(isEn ? `${label} must be text` : `「${label}」需要填写文字`);
+        errors.push(formatChatCopy(chat.elicitationMustBeText, { label }));
         continue;
       }
       if (field.minLength !== undefined && value.length < field.minLength) {
-        errors.push(
-          isEn ? `${label} is too short` : `「${label}」太短了（至少 ${field.minLength} 字）`,
-        );
+        errors.push(formatChatCopy(chat.elicitationTooShort, { label, min: field.minLength }));
       }
       if (field.maxLength !== undefined && value.length > field.maxLength) {
-        errors.push(
-          isEn ? `${label} is too long` : `「${label}」太长了（最多 ${field.maxLength} 字）`,
-        );
+        errors.push(formatChatCopy(chat.elicitationTooLong, { label, max: field.maxLength }));
       }
       if (field.enum && field.enum.length > 0 && !field.enum.includes(value)) {
-        errors.push(isEn ? `Choose a valid ${label}` : `请选择有效的「${label}」`);
+        errors.push(formatChatCopy(chat.elicitationInvalidChoice, { label }));
       }
       if (
         field.format === 'email' &&
         value.trim() &&
         !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())
       ) {
-        errors.push(isEn ? `${label} must be an email` : `「${label}」需要是邮箱地址`);
+        errors.push(formatChatCopy(chat.elicitationMustBeEmail, { label }));
       }
       if (field.format === 'uri' && value.trim()) {
         try {
           new URL(value.trim());
         } catch {
-          errors.push(isEn ? `${label} must be a URL` : `「${label}」需要是网址`);
+          errors.push(formatChatCopy(chat.elicitationMustBeUrl, { label }));
         }
       }
     } else if (field.type === 'number' || field.type === 'integer') {
       const num = typeof value === 'number' ? value : Number(value);
       if (!Number.isFinite(num)) {
-        errors.push(isEn ? `${label} must be a number` : `「${label}」需要填写数字`);
+        errors.push(formatChatCopy(chat.elicitationMustBeNumber, { label }));
         continue;
       }
       if (field.type === 'integer' && !Number.isInteger(num)) {
-        errors.push(isEn ? `${label} must be a whole number` : `「${label}」需要是整数`);
+        errors.push(formatChatCopy(chat.elicitationMustBeInteger, { label }));
       }
       if (field.minimum !== undefined && num < field.minimum) {
-        errors.push(
-          isEn ? `${label} is below the minimum` : `「${label}」不能小于 ${field.minimum}`,
-        );
+        errors.push(formatChatCopy(chat.elicitationBelowMin, { label, min: field.minimum }));
       }
       if (field.maximum !== undefined && num > field.maximum) {
-        errors.push(
-          isEn ? `${label} is above the maximum` : `「${label}」不能大于 ${field.maximum}`,
-        );
+        errors.push(formatChatCopy(chat.elicitationAboveMax, { label, max: field.maximum }));
       }
     } else if (field.type === 'boolean') {
       if (typeof value !== 'boolean') {
-        errors.push(isEn ? `${label} must be yes or no` : `「${label}」需要选择是或否`);
+        errors.push(formatChatCopy(chat.elicitationMustBeBoolean, { label }));
       }
     } else if (field.type === 'array') {
       if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
-        errors.push(isEn ? `${label} must be a list` : `「${label}」需要是列表`);
+        errors.push(formatChatCopy(chat.elicitationMustBeList, { label }));
         continue;
       }
       if (field.minItems !== undefined && value.length < field.minItems) {
-        errors.push(
-          isEn
-            ? `Choose at least ${field.minItems} for ${label}`
-            : `「${label}」至少选择 ${field.minItems} 项`,
-        );
+        errors.push(formatChatCopy(chat.elicitationMinItems, { label, min: field.minItems }));
       }
       if (field.maxItems !== undefined && value.length > field.maxItems) {
-        errors.push(
-          isEn
-            ? `Choose at most ${field.maxItems} for ${label}`
-            : `「${label}」最多选择 ${field.maxItems} 项`,
-        );
+        errors.push(formatChatCopy(chat.elicitationMaxItems, { label, max: field.maxItems }));
       }
       const allowed = field.items?.enum;
       if (allowed && allowed.length > 0 && value.some((item) => !allowed.includes(item))) {
-        errors.push(isEn ? `Choose valid ${label}` : `请选择有效的「${label}」`);
+        errors.push(formatChatCopy(chat.elicitationInvalidChoicePlural, { label }));
       }
     }
   }
@@ -171,7 +157,7 @@ export function ElicitationFields({
   disabled = false,
   locale,
 }: ElicitationFieldsProps) {
-  const isEn = locale === 'en-US';
+  const chat = getCopy(locale).chat;
   const entries = Object.entries(schema.properties);
   if (entries.length === 0) return null;
   const setField = (key: string, value: unknown) => {
@@ -200,7 +186,7 @@ export function ElicitationFields({
                   ariaLabel={label}
                   disabled={disabled}
                 />
-                <span>{value === true ? (isEn ? 'Yes' : '是') : isEn ? 'No' : '否'}</span>
+                <span>{value === true ? chat.yes : chat.no}</span>
               </span>
             </div>
           );
@@ -223,7 +209,7 @@ export function ElicitationFields({
                   options={options}
                   ariaLabel={label}
                   disabled={disabled}
-                  placeholder={isEn ? 'Choose one' : '请选择'}
+                  placeholder={chat.elicitationSelectPlaceholder}
                 />
                 {field.description ? (
                   <span className="settings-row-desc" style={{ display: 'block', marginTop: 4 }}>
@@ -290,7 +276,7 @@ export function ElicitationFields({
                   aria-label={label}
                   disabled={disabled}
                   value={selected.join(', ')}
-                  placeholder={isEn ? 'Separate items with commas' : '多项请用逗号分隔'}
+                  placeholder={chat.elicitationSeparateItems}
                   onChange={(e) =>
                     setField(
                       key,

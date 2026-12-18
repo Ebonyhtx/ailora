@@ -247,7 +247,7 @@ export function CompanionPanel({
 
   return (
     <aside
-      aria-label="Companion Panel"
+      aria-label={copy.common.companionPanelAriaLabel}
       aria-hidden={!open}
       inert={!open}
       className="companion-panel"
@@ -467,9 +467,7 @@ export function CompanionPanel({
                 className="py-10 text-center text-xs"
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
-                {locale === 'en-US'
-                  ? 'Quiet desk — nothing recorded yet.'
-                  : '眼下清净，暂无足迹记录'}
+                {copy.common.companionQuietDesk}
               </div>
             ) : (
               <div className="space-y-4">
@@ -515,9 +513,9 @@ export function CompanionPanel({
                               run.has_plan && plan && plan.total > 0
                                 ? isRunning
                                   ? `${plan.done}/${plan.total} · ${plan.current_step_title || fallbackSubtitle}`
-                                  : locale === 'en-US'
-                                    ? `${plan.done}/${plan.total} steps done`
-                                    : `已办 ${plan.done}/${plan.total} 步`
+                                  : copy.common.companionStepsDoneTemplate
+                                      .replace('{done}', String(plan.done))
+                                      .replace('{total}', String(plan.total))
                                 : fallbackSubtitle;
                             return (
                               <li key={run.id}>
@@ -555,7 +553,7 @@ export function CompanionPanel({
                                       <span className="truncate font-medium">{run.title}</span>
                                       {isWaiting ? (
                                         <span className="active-run-badge">
-                                          {locale === 'en-US' ? 'Waiting' : '等确认'}
+                                          {copy.common.companionWaitingBadge}
                                         </span>
                                       ) : null}
                                     </div>
@@ -604,7 +602,7 @@ export function CompanionPanel({
                   className="text-xs font-medium px-1"
                   style={{ color: 'var(--ailora-text-muted)' }}
                 >
-                  {locale === 'en-US' ? 'Gentle nudges' : '轻声提醒'}
+                  {copy.common.companionGentleNudges}
                 </div>
                 <ul className="space-y-1.5 list-none p-0 m-0">
                   {visibleCapsuleItems.map((item) => {
@@ -655,7 +653,7 @@ export function CompanionPanel({
                   className="text-xs font-medium px-1"
                   style={{ color: 'var(--ailora-text-muted)' }}
                 >
-                  {locale === 'en-US' ? 'Saved for later' : '稍后回顾'}
+                  {copy.common.companionSavedForLater}
                 </div>
                 <ul className="space-y-1.5 list-none p-0 m-0">
                   {visibleDigestItems.map((item) => {
@@ -694,9 +692,7 @@ export function CompanionPanel({
                 className="py-10 text-center text-xs"
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
-                {locale === 'en-US'
-                  ? 'All quiet — nothing awaits your word.'
-                  : '案头清净，没有待你过目的请示'}
+                {copy.common.companionRequestsEmpty}
               </div>
             ) : requests.length > 0 ? (
               <ul className="space-y-1.5 list-none p-0 m-0">
@@ -754,9 +750,10 @@ export function CompanionPanel({
                             </span>
                             {req.status === 'pending' ? (
                               <span className="block">
-                                {locale === 'en-US'
-                                  ? `waiting ${formatWaitElapsed(req.created_at, Date.now(), locale)}`
-                                  : `已等 ${formatWaitElapsed(req.created_at, Date.now(), locale)}`}
+                                {copy.common.companionRequestWaitingTemplate.replace(
+                                  '{elapsed}',
+                                  formatWaitElapsed(req.created_at, Date.now(), locale),
+                                )}
                               </span>
                             ) : null}
                             {req.status === 'pending' &&

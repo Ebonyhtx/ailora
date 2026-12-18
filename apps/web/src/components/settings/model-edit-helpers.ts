@@ -4,7 +4,8 @@ import {
   type BundledCatalogData,
   type ModelCatalogEntry,
 } from '@ailora/model-option-map';
-import { localizeApiProtocol, localizeProviderKind, type CopyBundle } from '../../lib/i18n.js';
+import { localizeApiProtocol, localizeProviderKind } from '../../lib/i18n.js';
+import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
 import type {
   ApiProtocol,
   CatalogModelSpec,
@@ -14,7 +15,7 @@ import type {
 export function formatProviderMeta(
   kind: ProviderKind,
   protocol: ApiProtocol,
-  copy: CopyBundle,
+  copy: SettingsCopyBundle,
 ): string {
   const kindLabel = localizeProviderKind(kind, copy);
   const protocolLabel = localizeApiProtocol(protocol, copy);

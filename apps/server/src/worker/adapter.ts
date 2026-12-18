@@ -185,6 +185,11 @@ export interface WorkerExecutionContext {
   readonly httpConnector?: HostHttpConnector | undefined;
   readonly githubConnector?: GitHubConnector | undefined;
   readonly sandboxClient?: SandboxBrokerClient | undefined;
+  /**
+   * Runtime sandbox readiness from the async broker probe (ADR-0066). When explicitly false,
+   * sandbox-dependent tools are hidden; omitted preserves direct-call/test-harness behavior.
+   */
+  readonly sandboxAvailable?: boolean | undefined;
   readonly mcpManager?: WorkerMcpBridge | undefined;
   readonly browserSessionManager?: BrowserSessionPort | undefined;
   readonly deskBridge?: WorkerDeskBridge | undefined;

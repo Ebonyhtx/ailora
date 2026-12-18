@@ -2,13 +2,13 @@ import { useState, type CSSProperties } from 'react';
 import type { ThemePreference } from '@ailora/design-tokens';
 import { Check, ArrowCounterClockwise as RotateCcw } from '@phosphor-icons/react';
 import { formatLocalizedError } from '../../lib/errors.js';
-import type { CopyBundle } from '../../lib/i18n.js';
+import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
 import { THEME_OPTIONS, type ThemeOptionMeta, type ThemePreviewPalette } from '../../lib/theme.js';
 import { Switch } from '../ui/Switch.js';
 import type { FontScale, LocaleCode, UiPrefs } from '../../lib/types.js';
 
 export interface AppearanceSectionProps {
-  readonly copy: CopyBundle;
+  readonly copy: SettingsCopyBundle;
   readonly locale: LocaleCode;
   readonly themePref: ThemePreference;
   readonly onSelectTheme: (pref: ThemePreference) => void;
@@ -91,7 +91,6 @@ export function AppearanceSection({
   onRestoreDefaultAvatar,
   onNotify,
 }: AppearanceSectionProps) {
-  const isEn = locale === 'en-US';
   const [pending, setPending] = useState<string | null>(null);
 
   const run = async (key: string, task: () => Promise<void>) => {
@@ -111,7 +110,7 @@ export function AppearanceSection({
       <section className="settings-card">
         <div className="settings-card-head">
           <div>
-            <div className="settings-eyebrow">{isEn ? 'Paper & Ink' : '纸墨'}</div>
+            <div className="settings-eyebrow">{copy.settings.appearance.eyebrowPaper}</div>
             <h4 className="settings-card-title">{copy.themeTitle}</h4>
           </div>
         </div>
@@ -128,7 +127,9 @@ export function AppearanceSection({
                 data-active={active}
               >
                 <ThemePreview option={opt} />
-                <span className="settings-theme-label">{isEn ? opt.labelEn : opt.labelZh}</span>
+                <span className="settings-theme-label">
+                  {copy.common.themeLabels[opt.id] ?? opt.id}
+                </span>
                 {active ? (
                   <Check size={16} className="settings-theme-check" aria-hidden="true" />
                 ) : null}
@@ -141,8 +142,8 @@ export function AppearanceSection({
       <section className="settings-card">
         <div className="settings-grid-2">
           <div className="settings-card-block">
-            <div className="settings-eyebrow">{isEn ? 'Interface' : '界面'}</div>
-            <h4 className="settings-card-title">{isEn ? 'Language' : '界面语言'}</h4>
+            <div className="settings-eyebrow">{copy.settings.appearance.eyebrowInterface}</div>
+            <h4 className="settings-card-title">{copy.settings.appearance.languageTitle}</h4>
             <div className="settings-segmented" role="group" aria-label={copy.languageTitle}>
               {(['zh-CN', 'en-US'] as const).map((loc) => {
                 const active = locale === loc;
@@ -159,7 +160,7 @@ export function AppearanceSection({
                     className="settings-seg"
                     data-active={active}
                   >
-                    {loc === 'zh-CN' ? '中文' : 'English'}
+                    {copy.settings.appearance.localeLabels[loc]}
                   </button>
                 );
               })}
@@ -167,45 +168,43 @@ export function AppearanceSection({
           </div>
 
           <div className="settings-card-block">
-            <div className="settings-eyebrow">{isEn ? 'Display' : '显示'}</div>
-            <h4 className="settings-card-title">
-              {isEn ? 'Text size for interface & reading' : '界面与阅读字号'}
-            </h4>
+            <div className="settings-eyebrow">{copy.settings.appearance.eyebrowDisplay}</div>
+            <h4 className="settings-card-title">{copy.settings.appearance.fontSizeTitle}</h4>
             <div
               className="settings-segmented settings-segmented-five"
               role="group"
-              aria-label={isEn ? 'Text size' : '界面与阅读字号'}
+              aria-label={copy.settings.appearance.fontSizeAria}
             >
               {(
                 [
-                  { id: 'small', zh: '小号', en: 'Small' },
-                  { id: 'compact', zh: '紧凑', en: 'Compact' },
-                  { id: 'comfortable', zh: '舒展', en: 'Comfort' },
-                  { id: 'large', zh: '宽大', en: 'Large' },
-                  { id: 'xlarge', zh: '特大', en: 'XL' },
-                ] as const satisfies ReadonlyArray<{ id: FontScale; zh: string; en: string }>
-              ).map((fs) => {
-                const active = uiPrefs.font_scale === fs.id;
+                  'small',
+                  'compact',
+                  'comfortable',
+                  'large',
+                  'xlarge',
+                ] as const satisfies ReadonlyArray<FontScale>
+              ).map((fontScale) => {
+                const active = uiPrefs.font_scale === fontScale;
                 return (
                   <button
-                    key={fs.id}
+                    key={fontScale}
                     type="button"
                     aria-pressed={active}
                     disabled={pending === 'font'}
                     onClick={() => {
                       if (active) return;
-                      void run('font', () => onPatchUiPrefs({ font_scale: fs.id }));
+                      void run('font', () => onPatchUiPrefs({ font_scale: fontScale }));
                     }}
                     className="settings-seg"
                     data-active={active}
                   >
-                    {isEn ? fs.en : fs.zh}
+                    {copy.settings.appearance.fontScales[fontScale]}
                   </button>
                 );
               })}
             </div>
             <div className="settings-font-sample" aria-hidden="true">
-              {isEn ? 'Ailora · calm words at your desk' : '案头灯下，字迹舒展。'}
+              {copy.settings.appearance.fontSample}
             </div>
           </div>
         </div>
@@ -214,11 +213,7 @@ export function AppearanceSection({
       <section className="settings-card settings-row-inline">
         <div className="settings-row-copy">
           <div className="settings-row-title">{copy.liveAvatarTitle}</div>
-          <div className="settings-row-desc">
-            {isEn
-              ? 'Her portrait answers conversation with a soft, fading expression.'
-              : '肖像随对话神态轻轻回应，不抢话也不打扰。'}
-          </div>
+          <div className="settings-row-desc">{copy.settings.appearance.liveAvatarDesc}</div>
         </div>
         <div className="settings-row-actions">
           {isCustomAvatar && onRestoreDefaultAvatar ? (
@@ -228,13 +223,13 @@ export function AppearanceSection({
               onClick={() => {
                 void run('avatar', async () => {
                   await onRestoreDefaultAvatar();
-                  onNotify(isEn ? 'Default portrait restored.' : '已恢复默认肖像。', 'info');
+                  onNotify(copy.settings.appearance.restoreDefaultPortraitToast, 'info');
                 });
               }}
               className="settings-btn settings-btn-quiet"
             >
               <RotateCcw size={16} aria-hidden="true" className="ailora-sig sig-refresh" />
-              <span>{isEn ? 'Default' : '恢复默认'}</span>
+              <span>{copy.settings.appearance.defaultPortraitBtn}</span>
             </button>
           ) : null}
           <Switch

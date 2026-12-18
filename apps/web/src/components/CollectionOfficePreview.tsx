@@ -8,7 +8,6 @@ export type OfficePreviewKind = 'spreadsheet' | 'slides' | 'document' | 'binary'
 export interface CollectionOfficePreviewProps {
   readonly activeItem: LibraryItemRecord;
   readonly activeItemKind: OfficePreviewKind;
-  readonly isEn: boolean;
   readonly copy: CopyBundle;
   readonly officePreview: OfficePreviewPayload | null;
   readonly officePreviewLoading: boolean;
@@ -19,7 +18,6 @@ export interface CollectionOfficePreviewProps {
 export function CollectionOfficePreview({
   activeItem,
   activeItemKind,
-  isEn,
   copy,
   officePreview,
   officePreviewLoading,
@@ -32,7 +30,7 @@ export function CollectionOfficePreview({
       <div className="collection-doc-sheet rounded-[22px] p-5 sm:p-6 space-y-4">
         {officePreviewLoading ? (
           <div className="py-12 text-center text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-            {isEn ? 'Reading spreadsheet…' : '正在解析表格内容…'}
+            {copy.collection.spreadsheetLoading}
           </div>
         ) : officePreview?.kind === 'table' && officePreview.sheets.length > 0 ? (
           <>
@@ -128,9 +126,7 @@ export function CollectionOfficePreview({
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
                     <span className="tabular-nums">
-                      {isEn
-                        ? `${sheet.rows.length} shown of ${sheet.totalRows} rows`
-                        : `显示 ${sheet.rows.length} / 共 ${sheet.totalRows} 行`}
+                      {copy.collection.spreadsheetRowsShown(sheet.rows.length, sheet.totalRows)}
                     </span>
                     <span>{sheet.name}</span>
                   </div>
@@ -140,9 +136,7 @@ export function CollectionOfficePreview({
           </>
         ) : (
           <div className="py-10 text-center text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-            {isEn
-              ? 'Unable to parse spreadsheet preview. Use Download above.'
-              : '暂无法预览此表格，请通过右上角下载查看原文件。'}
+            {copy.collection.spreadsheetPreviewUnavailable}
           </div>
         )}
       </div>
@@ -157,7 +151,7 @@ export function CollectionOfficePreview({
             className="collection-doc-sheet rounded-[22px] p-10 text-center text-xs"
             style={{ color: 'var(--ailora-text-muted)' }}
           >
-            {isEn ? 'Reading slides…' : '正在整理幻灯片页面…'}
+            {copy.collection.slidesLoading}
           </div>
         ) : officePreview?.kind === 'slides' && officePreview.slides.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -174,7 +168,7 @@ export function CollectionOfficePreview({
                       color: 'var(--ailora-accent-seal)',
                     }}
                   >
-                    {isEn ? `Slide ${slide.index}` : `第 ${slide.index} 页`}
+                    {copy.collection.slideNumberLabel(slide.index)}
                   </span>
                 </div>
                 <h3 className="ailora-serif text-base font-medium m-0">{slide.title}</h3>
@@ -196,9 +190,7 @@ export function CollectionOfficePreview({
             className="collection-doc-sheet rounded-[22px] p-10 text-center text-xs"
             style={{ color: 'var(--ailora-text-muted)' }}
           >
-            {isEn
-              ? 'Unable to preview slides. Use Download above.'
-              : '暂无法预览此演示文稿，请下载原文件查看。'}
+            {copy.collection.slidesPreviewUnavailable}
           </div>
         )}
       </div>
@@ -210,7 +202,7 @@ export function CollectionOfficePreview({
       <article className="collection-doc-sheet mx-auto max-w-[760px] rounded-[22px] px-6 py-7 sm:px-10 sm:py-9 ailora-serif text-[15.5px] leading-[1.84] space-y-4">
         {officePreviewLoading ? (
           <div className="py-8 text-center text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-            {isEn ? 'Reading document…' : '正在加载文档正文…'}
+            {copy.collection.documentLoading}
           </div>
         ) : officePreview?.kind === 'document' && officePreview.paragraphs.length > 0 ? (
           officePreview.paragraphs.map((para, pIdx) => (
@@ -220,7 +212,7 @@ export function CollectionOfficePreview({
           ))
         ) : (
           <div className="py-8 text-center text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-            {isEn ? 'Use Download above to view this document.' : '请点击右上角下载查看原文档。'}
+            {copy.collection.documentPreviewUnavailable}
           </div>
         )}
       </article>
@@ -247,7 +239,7 @@ export function CollectionOfficePreview({
         className="ailora-btn ailora-btn-paper ailora-btn-sm rounded-full no-underline"
       >
         <Download size={16} aria-hidden="true" />
-        <span>{isEn ? 'Download File' : '下载文件'}</span>
+        <span>{copy.collection.downloadFileBtn}</span>
       </a>
     </div>
   );

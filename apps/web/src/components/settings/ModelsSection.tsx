@@ -15,7 +15,7 @@ import { Switch } from '../ui/Switch.js';
 import { ConfirmDialog } from '../ui/ConfirmDialog.js';
 
 import { formatLocalizedError } from '../../lib/errors.js';
-import { getCopy } from '../../lib/i18n.js';
+import { getSettingsCopy } from '../../lib/copy/settings-bundle.js';
 import type {
   ApiProtocol,
   BundledCatalogPayload,
@@ -77,8 +77,7 @@ export function ModelsSection({
   onTestModel,
   onNotify,
 }: ModelsSectionProps) {
-  const isEn = locale === 'en-US';
-  const copy = getCopy(locale);
+  const copy = getSettingsCopy(locale);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState('');
   const [draft, setDraft] = useState<ProvidersConfigV2>(
@@ -370,7 +369,7 @@ export function ModelsSection({
   const addCustomProvider = () =>
     addProviderFromTemplate({
       id: 'custom',
-      displayName: isEn ? 'Custom Provider' : '自定义提供商',
+      displayName: copy.models.customProviderName,
       provider: 'openai_compatible',
       defaultProtocol: 'openai_chat',
       baseUrl: '',
@@ -574,7 +573,7 @@ export function ModelsSection({
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="ailora-serif text-[18px] font-semibold m-0 leading-snug">
-              {isEn ? 'Model Providers' : '模型提供方与密钥'}
+              {copy.models.providersHeading}
             </h3>
             {syncState === 'saving' ? (
               <span
@@ -586,7 +585,7 @@ export function ModelsSection({
                   className="animate-spin motion-reduce:animate-none"
                   aria-hidden="true"
                 />
-                <span>{isEn ? 'Saving...' : '保存中…'}</span>
+                <span>{copy.models.saving}</span>
               </span>
             ) : syncState === 'saved' ? (
               <span
@@ -594,7 +593,7 @@ export function ModelsSection({
                 style={{ color: 'var(--ailora-accent-sage)' }}
               >
                 <Check size={16} aria-hidden="true" />
-                <span>{isEn ? 'Saved' : '已自动保存'}</span>
+                <span>{copy.models.saved}</span>
               </span>
             ) : null}
           </div>
@@ -602,9 +601,7 @@ export function ModelsSection({
             className="text-xs mt-1 m-0 leading-relaxed"
             style={{ color: 'var(--ailora-text-muted)' }}
           >
-            {isEn
-              ? 'Changes save automatically; specs, thinking modes and the official reference price match as you type. Open a model to override its price.'
-              : '改动自动保存；填好密钥与模型名后，规格、思考方式与官方参考价会自动匹配，点开模型可改自定义价格。'}
+            {copy.models.providersDescription}
           </p>
         </div>
         <button
@@ -617,7 +614,7 @@ export function ModelsSection({
           }}
         >
           <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
-          <span>{isEn ? 'Add Provider' : '添加提供方'}</span>
+          <span>{copy.models.addProvider}</span>
         </button>
       </div>
 
@@ -641,15 +638,13 @@ export function ModelsSection({
           </div>
           <div className="space-y-1 max-w-sm mx-auto">
             <div className="ailora-serif text-sm font-medium">
-              {isEn ? 'No model providers configured yet' : '还没有配置模型提供商'}
+              {copy.models.emptyProvidersTitle}
             </div>
             <p
               className="text-xs leading-relaxed m-0"
               style={{ color: 'var(--ailora-text-muted)' }}
             >
-              {isEn
-                ? 'Choose a popular preset or add any OpenAI / Anthropic / Gemini compatible custom provider.'
-                : '挑一个常用官方或云平台，或直接添加自定义提供商，填入密钥就能开启对话与创作。'}
+              {copy.models.emptyProvidersDesc}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
@@ -663,7 +658,7 @@ export function ModelsSection({
               }}
             >
               <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
-              <span>{isEn ? 'Choose a Preset' : '挑选常用平台'}</span>
+              <span>{copy.models.choosePreset}</span>
             </button>
             <button
               type="button"
@@ -676,7 +671,7 @@ export function ModelsSection({
               }}
             >
               <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
-              <span>{isEn ? 'Add Custom Provider' : '添加自定义提供商'}</span>
+              <span>{copy.models.addCustomProvider}</span>
             </button>
           </div>
         </section>
@@ -713,16 +708,10 @@ export function ModelsSection({
                     className="w-2 h-2 rounded-full shrink-0"
                     title={
                       !prv.enabled
-                        ? isEn
-                          ? 'Disabled'
-                          : '已停用'
+                        ? copy.models.providerStatusDisabled
                         : prvHasKey
-                          ? isEn
-                            ? 'Key saved'
-                            : '密钥已保存'
-                          : isEn
-                            ? 'Needs key'
-                            : '待填密钥'
+                          ? copy.models.providerStatusKeySaved
+                          : copy.models.providerStatusNeedsKey
                     }
                     style={{
                       background: !prv.enabled
@@ -757,7 +746,7 @@ export function ModelsSection({
                       e.currentTarget.blur();
                     }
                   }}
-                  aria-label={isEn ? 'Provider Name' : '提供商名称'}
+                  aria-label={copy.models.providerNameAria}
                   className="ailora-field font-medium text-sm bg-transparent border-0 outline-none flex-1 min-w-0 rounded-lg px-1.5 py-0.5 min-h-[44px] focus:bg-[var(--ailora-surface-paper)]"
                   style={{ color: 'var(--ailora-text-primary)' }}
                 />
@@ -770,11 +759,11 @@ export function ModelsSection({
                         enabled: next,
                       }))
                     }
-                    ariaLabel={isEn ? 'Enable provider' : '启用提供商'}
+                    ariaLabel={copy.models.enableProviderAria}
                   />
                   <button
                     type="button"
-                    aria-label={isEn ? 'Delete provider' : '删除提供商'}
+                    aria-label={copy.models.deleteProviderAria}
                     onClick={() => setPendingDelete({ kind: 'provider', id: selectedProvider.id })}
                     className="icon-btn"
                     style={{ color: 'var(--ailora-text-muted)' }}
@@ -787,7 +776,7 @@ export function ModelsSection({
               <div className="space-y-2 text-xs">
                 <div className="block space-y-1">
                   <span style={{ color: 'var(--ailora-text-secondary)' }}>
-                    {isEn ? 'API Protocol' : '接口协议'}
+                    {copy.models.apiProtocol}
                   </span>
                   <Select
                     value={selectedProvider.apiProtocol}
@@ -804,10 +793,10 @@ export function ModelsSection({
                         providerKind: mappedKind,
                       }));
                     }}
-                    ariaLabel={isEn ? 'API Protocol' : '接口协议'}
+                    ariaLabel={copy.models.apiProtocol}
                     options={PROTOCOL_CHOICES.map((c) => ({
                       value: c.value,
-                      label: isEn ? c.labelEn : c.labelZh,
+                      label: copy.models[c.labelKey],
                     }))}
                     className="text-xs"
                   />
@@ -815,7 +804,7 @@ export function ModelsSection({
 
                 <label className="block space-y-1">
                   <span style={{ color: 'var(--ailora-text-secondary)' }}>
-                    {isEn ? 'Base URL' : '接口地址 (Base URL)'}
+                    {copy.models.baseUrl}
                   </span>
                   <input
                     type="url"
@@ -847,7 +836,9 @@ export function ModelsSection({
 
                 {/* API Key: Write-only Sealed Vault Pattern (zero plaintext reveal once saved) */}
                 <div className="space-y-1">
-                  <span style={{ color: 'var(--ailora-text-secondary)' }}>API Key</span>
+                  <span style={{ color: 'var(--ailora-text-secondary)' }}>
+                    {copy.models.apiKey}
+                  </span>
                   {showKeyInput ? (
                     <div className="flex items-center gap-2">
                       <input
@@ -868,12 +859,8 @@ export function ModelsSection({
                             void commitApiKey();
                           }
                         }}
-                        aria-label="API Key"
-                        placeholder={
-                          isEn
-                            ? 'Paste API key (sealed on save, never shown again)'
-                            : '粘贴 API Key（保存后加密封存，不再显示明文）'
-                        }
+                        aria-label={copy.models.apiKey}
+                        placeholder={copy.models.apiKeyPlaceholder}
                         className="ailora-field flex-1 min-w-0 px-3 py-1.5 text-xs"
                       />
                       <button
@@ -886,7 +873,7 @@ export function ModelsSection({
                           color: 'var(--ailora-action-ink)',
                         }}
                       >
-                        {isEn ? 'Seal Key' : '存入密钥'}
+                        {copy.models.sealKey}
                       </button>
                       {hasSavedKey ? (
                         <button
@@ -901,7 +888,7 @@ export function ModelsSection({
                             color: 'var(--ailora-text-secondary)',
                           }}
                         >
-                          {isEn ? 'Cancel' : '取消'}
+                          {copy.cancelAction}
                         </button>
                       ) : null}
                     </div>
@@ -925,9 +912,7 @@ export function ModelsSection({
                           className="text-xs truncate"
                           style={{ color: 'var(--ailora-text-muted)' }}
                         >
-                          {isEn
-                            ? 'Encrypted in Vault (cannot reveal plaintext)'
-                            : '已加密保存（不可查看明文）'}
+                          {copy.models.keySealedNote}
                         </span>
                       </div>
                       <button
@@ -943,7 +928,7 @@ export function ModelsSection({
                           color: 'var(--ailora-text-primary)',
                         }}
                       >
-                        {isEn ? 'Replace Key' : '更换密钥'}
+                        {copy.models.replaceKey}
                       </button>
                     </div>
                   )}
@@ -954,7 +939,7 @@ export function ModelsSection({
               <div className="space-y-1.5 pt-0.5">
                 <div className="flex items-center justify-between text-xs gap-2">
                   <span style={{ color: 'var(--ailora-text-secondary)' }}>
-                    {isEn ? 'Models' : '已配模型'}
+                    {copy.models.modelsLabel}
                   </span>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -977,7 +962,7 @@ export function ModelsSection({
                           .then((r) =>
                             onNotify(
                               r.ok
-                                ? `${targetModel.modelId} ${isEn ? 'OK' : '连通正常'} (${r.latency_ms ?? 0}ms)`
+                                ? `${targetModel.modelId} ${copy.models.testOk} (${r.latency_ms ?? 0}ms)`
                                 : formatLocalizedError(r.message, locale),
                               r.ok ? 'info' : 'error',
                             ),
@@ -998,7 +983,7 @@ export function ModelsSection({
                           aria-hidden="true"
                         />
                       ) : null}
-                      <span>{isEn ? 'Test Provider' : '测试连通'}</span>
+                      <span>{copy.models.testProvider}</span>
                     </button>
                     <button
                       type="button"
@@ -1010,7 +995,7 @@ export function ModelsSection({
                       }}
                     >
                       <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
-                      <span>{isEn ? 'Add Model' : '添加模型'}</span>
+                      <span>{copy.models.addModel}</span>
                     </button>
                   </div>
                 </div>
@@ -1023,9 +1008,7 @@ export function ModelsSection({
                       color: 'var(--ailora-text-muted)',
                     }}
                   >
-                    {isEn
-                      ? 'Click "Add Model" on the top right and enter a model ID.'
-                      : '点击右上方“添加模型”，填入模型 ID 即可自动匹配规格。'}
+                    {copy.models.emptyModelsHint}
                   </div>
                 ) : (
                   <ul className="space-y-1.5 list-none p-0 m-0">
@@ -1054,18 +1037,14 @@ export function ModelsSection({
                       const hasCustomPrice =
                         (m.inputCostPer1M ?? 0) > 0 || (m.outputCostPer1M ?? 0) > 0;
                       const fmtPrice = (v: number) =>
-                        `$${new Intl.NumberFormat(isEn ? 'en-US' : 'zh-CN', { maximumFractionDigits: 4 }).format(v)}`;
+                        `$${new Intl.NumberFormat(locale, { maximumFractionDigits: 4 }).format(v)}`;
                       const priceLine = hasCustomPrice
-                        ? `${isEn ? 'Custom' : '自定义'} ${fmtPrice(m.inputCostPer1M ?? 0)} / ${fmtPrice(m.outputCostPer1M ?? 0)} · 1M`
+                        ? `${copy.models.priceCustom} ${fmtPrice(m.inputCostPer1M ?? 0)} / ${fmtPrice(m.outputCostPer1M ?? 0)} · 1M`
                         : officialPrice.status === 'priced'
-                          ? `${isEn ? 'Official' : '官方参考'} ${fmtPrice(officialPrice.inputPer1M ?? 0)} / ${fmtPrice(officialPrice.outputPer1M ?? 0)} · 1M`
+                          ? `${copy.models.priceOfficial} ${fmtPrice(officialPrice.inputPer1M ?? 0)} / ${fmtPrice(officialPrice.outputPer1M ?? 0)} · 1M`
                           : officialPrice.status === 'free'
-                            ? isEn
-                              ? 'Local · free'
-                              : '本地运行 · 免费'
-                            : isEn
-                              ? 'No built-in reference price'
-                              : '暂未收录参考价';
+                            ? copy.models.priceLocalFree
+                            : copy.models.priceUnknown;
                       return (
                         <li
                           key={m.id}
@@ -1092,7 +1071,7 @@ export function ModelsSection({
                                     color: 'var(--ailora-text-secondary)',
                                   }}
                                 >
-                                  {isEn ? 'Image' : '图片'}
+                                  {copy.models.capabilityImage}
                                 </span>
                               ) : null}
                               {caps?.pdf ? (
@@ -1103,7 +1082,7 @@ export function ModelsSection({
                                     color: 'var(--ailora-text-secondary)',
                                   }}
                                 >
-                                  PDF
+                                  {copy.models.capabilityPdf}
                                 </span>
                               ) : null}
                               {levels.length > 0 || caps?.reasoning ? (
@@ -1114,7 +1093,7 @@ export function ModelsSection({
                                     color: 'var(--ailora-text-secondary)',
                                   }}
                                 >
-                                  {isEn ? 'Thinking' : '思考'}
+                                  {copy.models.capabilityThinking}
                                 </span>
                               ) : null}
                             </div>
@@ -1137,11 +1116,11 @@ export function ModelsSection({
                                   ),
                                 }))
                               }
-                              ariaLabel={isEn ? `Toggle ${m.modelId}` : `开关 ${m.modelId}`}
+                              ariaLabel={`${copy.models.toggleModelAriaPrefix}${m.modelId}`}
                             />
                             <button
                               type="button"
-                              aria-label={isEn ? 'Edit model' : '编辑模型'}
+                              aria-label={copy.models.editModelAria}
                               onClick={() => setEditingModel(m)}
                               className="icon-btn"
                               style={{ color: 'var(--ailora-text-secondary)' }}
@@ -1150,7 +1129,7 @@ export function ModelsSection({
                             </button>
                             <button
                               type="button"
-                              aria-label={isEn ? 'Remove model' : '删除模型'}
+                              aria-label={copy.models.removeModelAria}
                               onClick={() =>
                                 setPendingDelete({
                                   kind: 'model',
@@ -1195,12 +1174,10 @@ export function ModelsSection({
               className="ailora-serif text-[16px] font-semibold m-0"
               style={{ color: 'var(--ailora-text-primary)' }}
             >
-              {isEn ? '3-Tier Model & Thinking Preferences' : '三档模型与思考强度'}
+              {copy.models.tierSectionTitle}
             </h4>
             <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-              {isEn
-                ? 'Pick the model and thinking depth for each kind of work.'
-                : '按事情轻重，选好每档的模型与思考深度。'}
+              {copy.models.tierSectionDesc}
             </p>
           </div>
 
@@ -1209,32 +1186,26 @@ export function ModelsSection({
               [
                 {
                   tier: 'dialogue' as const,
-                  title: isEn ? 'Daily & Main Chat' : '日常与主谈',
-                  desc: isEn
-                    ? 'Everyday conversation, companion care & quick Q&A'
-                    : '平时聊天沟通、随手问事与日常陪伴',
+                  title: copy.models.tierDialogueTitle,
+                  desc: copy.models.tierDialogueDesc,
                   value: primaryRef,
-                  emptyLabel: isEn ? 'Auto select best match' : '自动挑选',
+                  emptyLabel: copy.models.tierDialogueEmpty,
                   reasoningVal: draft.scenarioReasoning?.dialogue ?? 'default',
                 },
                 {
                   tier: 'creation' as const,
-                  title: isEn ? 'Deep Work & Creation' : '深度与创作',
-                  desc: isEn
-                    ? 'Writing essays, building apps & complex multi-step tasks'
-                    : '长文撰写、构建交互应用与多步复杂任务',
+                  title: copy.models.tierCreationTitle,
+                  desc: copy.models.tierCreationDesc,
                   value: creationRef,
-                  emptyLabel: isEn ? 'Follow Daily & Main' : '跟随日常与主谈',
+                  emptyLabel: copy.models.tierCreationEmpty,
                   reasoningVal: draft.scenarioReasoning?.creation ?? 'default',
                 },
                 {
                   tier: 'lightweight' as const,
-                  title: isEn ? 'Quiet Housekeeping' : '轻快与后台',
-                  desc: isEn
-                    ? 'Background memory tidying, branch naming & calm check-ins'
-                    : '后台记忆梳理、支线拟题与关注巡检',
+                  title: copy.models.tierLightweightTitle,
+                  desc: copy.models.tierLightweightDesc,
                   value: lightweightRef,
-                  emptyLabel: isEn ? 'Follow Daily & Main' : '跟随日常与主谈',
+                  emptyLabel: copy.models.tierLightweightEmpty,
                   reasoningVal: draft.scenarioReasoning?.quick ?? 'default',
                 },
               ] as const
@@ -1271,7 +1242,7 @@ export function ModelsSection({
 
                     {supportedLevels.length > 0 ? (
                       <Select
-                        ariaLabel={`${row.title}${isEn ? ' Thinking Intensity' : '思考强度'}`}
+                        ariaLabel={`${row.title}${copy.models.thinkingIntensitySuffix}`}
                         value={selectReasoningValue}
                         onChange={(nextValue) =>
                           updateTierReasoning(row.tier, nextValue as ReasoningEffort)
@@ -1281,16 +1252,12 @@ export function ModelsSection({
                             value: 'default',
                             label:
                               row.tier === 'lightweight'
-                                ? isEn
-                                  ? 'Auto · Economy'
-                                  : '自动省流'
-                                : isEn
-                                  ? 'Model Default'
-                                  : '跟随模型默认',
+                                ? copy.models.reasoningAutoEconomy
+                                : copy.models.reasoningDefaultModel,
                           },
                           ...supportedLevels.map((lvl) => ({
                             value: lvl,
-                            label: formatReasoningLabel(lvl, isEn),
+                            label: formatReasoningLabel(lvl, copy),
                           })),
                         ]}
                       />
@@ -1302,7 +1269,7 @@ export function ModelsSection({
                           color: 'var(--ailora-text-muted)',
                         }}
                       >
-                        {isEn ? 'Standard output' : '常规直出'}
+                        {copy.models.standardOutput}
                       </span>
                     )}
                   </div>

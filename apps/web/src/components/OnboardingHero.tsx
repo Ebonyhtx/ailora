@@ -14,7 +14,6 @@ import { Field, FieldLabel } from './ui/Field.js';
 
 export interface ModelPreset {
   readonly id: string;
-  readonly label: string;
   readonly provider: ProviderKind;
   readonly baseUrl: string;
   readonly defaultModel: string;
@@ -25,7 +24,6 @@ export interface ModelPreset {
 export const MODEL_PRESETS: readonly ModelPreset[] = [
   {
     id: 'deepseek',
-    label: 'DeepSeek',
     provider: 'openai_compatible',
     baseUrl: 'https://api.deepseek.com/anthropic',
     defaultModel: 'deepseek-flash',
@@ -33,7 +31,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
   },
   {
     id: 'bigmodel',
-    label: '智谱 GLM',
     provider: 'openai_compatible',
     baseUrl: 'https://open.bigmodel.cn/api/anthropic',
     defaultModel: 'GLM-5.4',
@@ -41,7 +38,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
   },
   {
     id: 'kimi',
-    label: 'Kimi',
     provider: 'openai_compatible',
     baseUrl: 'https://api.moonshot.cn/anthropic',
     defaultModel: 'kimi-k3',
@@ -49,7 +45,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
   },
   {
     id: 'openai',
-    label: 'OpenAI',
     provider: 'openai',
     baseUrl: '',
     defaultModel: 'gpt-5.6',
@@ -57,7 +52,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
   },
   {
     id: 'anthropic',
-    label: 'Claude',
     provider: 'anthropic',
     baseUrl: '',
     defaultModel: 'claude-sonnet-5-5',
@@ -65,7 +59,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
   },
   {
     id: 'google',
-    label: 'Gemini',
     provider: 'google',
     baseUrl: '',
     defaultModel: 'gemini-4-neon',
@@ -73,7 +66,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
   },
   {
     id: 'openrouter',
-    label: 'OpenRouter',
     provider: 'openai_compatible',
     baseUrl: 'https://openrouter.ai/api/v1',
     defaultModel: 'anthropic/claude-sonnet-5.5',
@@ -81,7 +73,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
   },
   {
     id: 'ollama',
-    label: 'Ollama 本地',
     provider: 'openai_compatible',
     baseUrl: 'http://127.0.0.1:11434/v1',
     defaultModel: 'qwen3.8-flash',
@@ -90,7 +81,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
   },
   {
     id: 'custom',
-    label: '自定义提供商',
     provider: 'openai_compatible',
     baseUrl: '',
     defaultModel: '',
@@ -172,16 +162,11 @@ export function OnboardingHero({
   onQuickModelSetup,
   onEnterDeskAfterModel,
 }: OnboardingHeroProps) {
-  const isEn = locale === 'en-US';
   const copy = getCopy(locale);
   const defaultDeviceLabel =
     typeof window !== 'undefined' && window.innerWidth < 768
-      ? isEn
-        ? 'Phone'
-        : '手机随身'
-      : isEn
-        ? 'Desk computer'
-        : '桌前电脑';
+      ? copy.chat.devicePhone
+      : copy.chat.deviceDesktop;
 
   const [step, setStep] = useState<'hero' | 'model'>('hero');
   const [companionName, setCompanionName] = useState('Ailora');
@@ -253,20 +238,12 @@ export function OnboardingHero({
   const handleReadPairLink = () => {
     const parsed = parsePairingLink(pairLinkInput);
     if (!parsed) {
-      setPairLinkNotice(
-        isEn
-          ? 'That does not look like a complete pairing link. Make sure it includes both the pairing ID and secret.'
-          : '没有识别到完整的配对链接，请确认链接里同时带有配对编号和一次性口令。',
-      );
+      setPairLinkNotice(copy.chat.pairLinkInvalid);
       return;
     }
     setInviteId(parsed.inviteId);
     setSecret(parsed.secret);
-    setPairLinkNotice(
-      isEn
-        ? 'Pairing details filled in. Tap “Confirm Pairing” below.'
-        : '已从链接读入配对编号与口令，点下方「确认接入」即可。',
-    );
+    setPairLinkNotice(copy.chat.pairLinkFilled);
   };
 
   const handleSaveModelStep = async (e: React.FormEvent) => {
@@ -284,7 +261,7 @@ export function OnboardingHero({
       });
       onEnterDeskAfterModel?.();
     } catch (err) {
-      setModelNotice(err instanceof Error ? err.message : isEn ? 'Save failed' : '保存失败');
+      setModelNotice(err instanceof Error ? err.message : copy.chat.saveFailed);
     } finally {
       setBusy(false);
     }
@@ -304,12 +281,10 @@ export function OnboardingHero({
       <div className="onboarding-shell">
         <div className="onboarding-brand">
           <span className="settings-seal" aria-hidden="true">
-            笺
+            {copy.chapterSeal}
           </span>
           <span className="onboarding-brand-name">Ailora</span>
-          <span className="onboarding-brand-sub">
-            {isEn ? 'Private desk companion' : '只属于你的案头伙伴'}
-          </span>
+          <span className="onboarding-brand-sub">{copy.chat.brandSub}</span>
         </div>
 
         {step === 'hero' ? (
@@ -328,40 +303,24 @@ export function OnboardingHero({
               <div className="min-w-0">
                 <div className="onboarding-eyebrow">
                   {prefillInviteId && prefillSecret
-                    ? isEn
-                      ? 'PAIRING LINK READY'
-                      : '配对链接已识别'
+                    ? copy.chat.eyebrowPairingReady
                     : canBootstrap && !showInviteForm
-                      ? isEn
-                        ? 'FIRST MEETING · STEP 1 OF 2'
-                        : '初次开启 · 第 1 步 / 共 2 步'
-                      : isEn
-                        ? 'ADD A DEVICE'
-                        : '接入新设备'}
+                      ? copy.chat.eyebrowFirstStep
+                      : copy.chat.eyebrowAddDevice}
                 </div>
                 <h1 className="onboarding-title">
                   {prefillInviteId && prefillSecret
-                    ? isEn
-                      ? 'Bring this device to your desk'
-                      : '把这台设备接到桌前'
+                    ? copy.chat.titlePairingPrefill
                     : canBootstrap && !showInviteForm
-                      ? isEn
-                        ? 'Hello, I am here whenever you are ready.'
-                        : '你好，我安安静静在这里了。'
-                      : isEn
-                        ? 'Connect another device'
-                        : '接入一台新设备'}
+                      ? copy.chat.titleWelcome
+                      : copy.chat.titleConnectDevice}
                 </h1>
                 <p className="onboarding-lead">
                   {prefillInviteId && prefillSecret
-                    ? isEn
-                      ? 'The pairing details came with your link. Just name this device and step in.'
-                      : '配对信息已经随链接带好，给这台设备起个名字，点一下就能坐回桌前。'
+                    ? copy.chat.leadPairingPrefill
                     : canBootstrap && !showInviteForm
                       ? copy.onboardingHeroLead
-                      : isEn
-                        ? 'Open Settings → Devices & Backup → Pairing on the device where Ailora already lives, then scan or paste the pairing link here.'
-                        : '先在已有 Ailora 的设备上打开「设置 → 设备与备份 → 配对一台新设备」，再扫描二维码或把配对链接粘贴到下面。'}
+                      : copy.chat.leadAddDevice}
                 </p>
               </div>
             </div>
@@ -377,19 +336,19 @@ export function OnboardingHero({
                 <div className="onboarding-steps" aria-hidden="true">
                   <span className="onboarding-step-chip" data-active="true">
                     <span>1</span>
-                    {isEn ? 'Name & device' : '起名与设备'}
+                    {copy.chat.stepNameDevice}
                   </span>
                   <span className="onboarding-step-sep" />
                   <span className="onboarding-step-chip" data-active="false">
                     <span>2</span>
-                    {isEn ? 'Pick a model' : '选择模型'}
+                    {copy.chat.stepPickModel}
                   </span>
                 </div>
 
                 <div className="onboarding-form-grid">
                   <Field className="onboarding-field">
                     <FieldLabel htmlFor="ailora-onboarding-companion-name">
-                      {isEn ? 'What would you like to call me?' : '你想怎么称呼我？'}
+                      {copy.chat.fieldCompanionName}
                     </FieldLabel>
                     <input
                       id="ailora-onboarding-companion-name"
@@ -403,7 +362,7 @@ export function OnboardingHero({
 
                   <Field className="onboarding-field">
                     <FieldLabel htmlFor="ailora-onboarding-device-name">
-                      {isEn ? 'Name this device' : '给这台设备起个名字'}
+                      {copy.chat.fieldDeviceName}
                     </FieldLabel>
                     <input
                       id="ailora-onboarding-device-name"
@@ -430,21 +389,21 @@ export function OnboardingHero({
                       className="animate-spin motion-reduce:animate-none"
                     />
                   ) : null}
-                  {isEn ? 'Sit down together' : '开始同桌'}
+                  {copy.chat.startTogether}
                 </button>
 
                 <div className="onboarding-trust-row">
                   <span>
                     <ShieldCheck size={16} aria-hidden="true" />
-                    {isEn ? 'Local-first · no telemetry' : '本地优先 · 无遥测上报'}
+                    {copy.chat.trustLocal}
                   </span>
                   <span>
                     <DeviceMobile size={16} aria-hidden="true" />
-                    {isEn ? 'Add phones later in Settings' : '之后可在设置里添加手机或电脑'}
+                    {copy.chat.trustAddDevices}
                   </span>
                   <span>
                     <Key size={16} aria-hidden="true" />
-                    {isEn ? 'Keys stay encrypted' : '密钥加密保存'}
+                    {copy.chat.trustKeysEncrypted}
                   </span>
                 </div>
 
@@ -456,15 +415,13 @@ export function OnboardingHero({
                   }}
                   className="onboarding-secondary-link"
                 >
-                  {isEn
-                    ? 'Already have Ailora on another device? Pair with a link or code'
-                    : '已有 Ailora 在别的设备上？用配对链接或配对码接入'}
+                  {copy.chat.pairExistingLink}
                 </button>
               </>
             ) : (
               <form onSubmit={(e) => void handleRedeem(e)} className="onboarding-pair-form">
                 <label className="onboarding-field">
-                  <span>{isEn ? 'Name this device' : '这台设备叫什么'}</span>
+                  <span>{copy.chat.fieldDeviceNamePair}</span>
                   <input
                     type="text"
                     value={deviceName}
@@ -480,14 +437,10 @@ export function OnboardingHero({
                       <CheckCircle size={18} weight="fill" aria-hidden="true" />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="onboarding-pair-summary-title">
-                        {isEn
-                          ? 'Pairing details loaded from the link'
-                          : '已从链接读取配对编号与口令'}
-                      </div>
+                      <div className="onboarding-pair-summary-title">{copy.chat.pairLoaded}</div>
                       <div className="onboarding-pair-summary-meta">
                         <code title={inviteId}>{maskedInviteId}</code>
-                        <span>{isEn ? 'Secret filled automatically' : '一次性口令已自动填入'}</span>
+                        <span>{copy.chat.secretFilled}</span>
                       </div>
                     </div>
                     <button
@@ -495,7 +448,7 @@ export function OnboardingHero({
                       onClick={() => setManualPairOpen(true)}
                       className="settings-link-btn"
                     >
-                      {isEn ? 'Edit' : '修改'}
+                      {copy.editAction}
                     </button>
                   </div>
                 ) : (
@@ -505,9 +458,7 @@ export function OnboardingHero({
                         <label className="onboarding-field">
                           <span>
                             <LinkSimple size={16} aria-hidden="true" />
-                            {isEn
-                              ? 'Paste the pairing link from the other device'
-                              : '粘贴另一台设备生成的配对链接（最省事）'}
+                            {copy.chat.pasteLinkLabel}
                           </span>
                           <div className="onboarding-link-row">
                             <input
@@ -525,7 +476,7 @@ export function OnboardingHero({
                               onClick={handleReadPairLink}
                               className="settings-btn settings-btn-quiet settings-btn-small"
                             >
-                              {isEn ? 'Fill' : '识别填入'}
+                              {copy.chat.fillBtn}
                             </button>
                           </div>
                         </label>
@@ -536,14 +487,12 @@ export function OnboardingHero({
                     ) : null}
 
                     <div className="onboarding-manual-divider">
-                      <span>
-                        {isEn ? 'Or enter the pairing code manually' : '或手动填写配对编号与口令'}
-                      </span>
+                      <span>{copy.chat.manualDivider}</span>
                     </div>
 
                     <div className="onboarding-form-grid">
                       <label className="onboarding-field">
-                        <span>{isEn ? 'Pairing ID' : '配对编号'}</span>
+                        <span>{copy.chat.pairingIdLabel}</span>
                         <input
                           type="text"
                           value={inviteId}
@@ -554,13 +503,13 @@ export function OnboardingHero({
                       </label>
                       <label className="onboarding-field">
                         <span>
-                          {isEn ? 'One-time secret' : '一次性口令'}
+                          {copy.chat.oneTimeSecretLabel}
                           <button
                             type="button"
                             onClick={() => setShowSecret((v) => !v)}
                             className="onboarding-inline-toggle"
                           >
-                            {showSecret ? (isEn ? 'Hide' : '隐藏') : isEn ? 'Show' : '显示'}
+                            {showSecret ? copy.chat.hideSecret : copy.chat.showSecret}
                           </button>
                         </span>
                         <input
@@ -569,7 +518,7 @@ export function OnboardingHero({
                           autoComplete="new-password"
                           value={secret}
                           onChange={(e) => setSecret(e.target.value)}
-                          placeholder={isEn ? 'Paste one-time secret' : '粘贴一次性口令'}
+                          placeholder={copy.chat.secretPlaceholder}
                           className="ailora-field ailora-mono"
                         />
                       </label>
@@ -580,7 +529,7 @@ export function OnboardingHero({
                         onClick={() => setManualPairOpen(false)}
                         className="settings-link-btn"
                       >
-                        {isEn ? 'Use the pair details from the link' : '改用链接里的配对信息'}
+                        {copy.chat.useLinkPairDetails}
                       </button>
                     ) : null}
                   </>
@@ -599,7 +548,7 @@ export function OnboardingHero({
                       className="animate-spin motion-reduce:animate-none"
                     />
                   ) : null}
-                  {isEn ? 'Confirm Pairing' : '确认接入'}
+                  {copy.chat.confirmPairing}
                 </button>
 
                 {canBootstrap ? (
@@ -608,7 +557,7 @@ export function OnboardingHero({
                     onClick={() => setShowInviteForm(false)}
                     className="onboarding-secondary-link"
                   >
-                    {isEn ? 'Back to first-time welcome' : '返回首次开启'}
+                    {copy.chat.backToWelcome}
                   </button>
                 ) : null}
               </form>
@@ -618,19 +567,15 @@ export function OnboardingHero({
           /* Optional Step 2: 1-Click Model Preset */
           <form onSubmit={(e) => void handleSaveModelStep(e)} className="onboarding-card">
             <div className="onboarding-model-head">
-              <div className="onboarding-eyebrow">
-                {isEn ? 'FIRST MEETING · STEP 2 OF 2' : '初次开启 · 第 2 步 / 共 2 步'}
-              </div>
-              <h2 className="onboarding-title">
-                {isEn ? 'Choose a model to talk with' : '挑一个趁手的大模型'}
-              </h2>
+              <div className="onboarding-eyebrow">{copy.chat.eyebrowSecondStep}</div>
+              <h2 className="onboarding-title">{copy.chat.modelTitle}</h2>
               <p className="onboarding-lead">{copy.onboardingModelLead}</p>
             </div>
 
             <div
               className="onboarding-preset-grid"
               role="group"
-              aria-label={isEn ? 'Model providers' : '模型服务'}
+              aria-label={copy.chat.modelProvidersAria}
             >
               {MODEL_PRESETS.map((p) => (
                 <button
@@ -640,7 +585,7 @@ export function OnboardingHero({
                   onClick={() => handleSelectPreset(p)}
                   className="onboarding-preset-btn"
                 >
-                  {p.label}
+                  {copy.chat.modelPresetLabels[p.id] ?? p.id}
                 </button>
               ))}
             </div>
@@ -690,7 +635,7 @@ export function OnboardingHero({
               {showModelAdvanced || selectedPreset === 'custom' ? (
                 <div className="onboarding-form-grid pt-2">
                   <label className="onboarding-field">
-                    <span>{isEn ? 'Model name' : '模型名称'}</span>
+                    <span>{copy.chat.modelNameLabel}</span>
                     <input
                       type="text"
                       value={modelId}
@@ -701,7 +646,7 @@ export function OnboardingHero({
 
                   {activePreset.provider === 'openai_compatible' ? (
                     <label className="onboarding-field onboarding-field-wide">
-                      <span>{isEn ? 'Endpoint URL' : '接口地址'}</span>
+                      <span>{copy.chat.endpointUrlLabel}</span>
                       <input
                         type="url"
                         value={baseUrl}
@@ -718,11 +663,7 @@ export function OnboardingHero({
             {activePreset.needsKey ? (
               <div className="onboarding-hint-row">
                 <Monitor size={16} aria-hidden="true" />
-                <span>
-                  {isEn
-                    ? 'The key is encrypted on this device; its unlock key stays in your user config folder, not in the data folder.'
-                    : '密钥加密保存在本机，解锁钥匙放在用户配置目录，不放在数据目录里。'}
-                </span>
+                <span>{copy.chat.localKeyHint}</span>
               </div>
             ) : null}
 
@@ -740,14 +681,14 @@ export function OnboardingHero({
                     className="animate-spin motion-reduce:animate-none"
                   />
                 ) : null}
-                {isEn ? 'Save & Enter Desk' : '填好了，走进桌前'}
+                {copy.chat.saveEnterDesk}
               </button>
               <button
                 type="button"
                 onClick={() => onEnterDeskAfterModel?.()}
                 className="onboarding-secondary-link"
               >
-                {isEn ? 'Skip for now' : '稍后再配，先看看'}
+                {copy.chat.skipForNow}
               </button>
             </div>
           </form>

@@ -73,7 +73,7 @@ export function EditorialDocView({
         ta.focus();
         ta.setSelectionRange(start + before.length, end + before.length);
       } else {
-        const selected = val.slice(start, end) || '文字';
+        const selected = val.slice(start, end) || copy.footprint.editorSelectionPlaceholder;
         const nextVal = `${val.slice(0, start)}${before}${selected}${after}${val.slice(end)}`;
         setDraft(nextVal);
         ta.focus();

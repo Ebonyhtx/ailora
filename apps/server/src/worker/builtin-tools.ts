@@ -6,6 +6,7 @@ import { z } from 'zod';
 import {
   AiloraError,
   DEFAULT_SANDBOX_IMAGE,
+  SANDBOX_DEPENDENT_WORKER_TOOLS,
   VERIFIER_MAX_TOOL_CALLS,
   HumanCheckpointRequestSchema,
   assertToolAllowedForRole,
@@ -166,6 +167,25 @@ const SKILL_SCOPE_EXEMPT_TOOLS = new Set([
   'update_plan',
   'request_human_checkpoint',
 ]);
+
+function friendlySandboxError(err: unknown): string {
+  if (err instanceof AiloraError) {
+    switch (err.code) {
+      case 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED':
+        return '此部署未开启沙盒包安装网络，无法联网安装依赖；请让管理员在部署配置中显式开启，或改用本地已有的依赖/文件工具完成任务。';
+      case 'ERR_SANDBOX_PACKAGE_REGISTRY_MISSING':
+      case 'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID':
+        return '沙盒包安装网络的镜像源未正确配置，暂时无法安装依赖；这不是你的命令写错了，不要反复重试。';
+      case 'ERR_SANDBOX_PACKAGE_CACHE_MISSING':
+        return '沙盒包缓存未挂载，暂时无法安装依赖；不要反复重试。';
+      case 'ERR_SANDBOX_IMAGE_MISSING':
+        return '沙盒镜像尚未就绪，暂时无法运行沙盒命令；请让管理员先构建或拉取沙盒镜像，不要反复重试。';
+      default:
+        return err.message;
+    }
+  }
+  return err instanceof Error ? err.message : 'Sandbox command failed';
+}
 
 export function createBuiltinWorkerTools(
   spec: WorkerTaskSpec,
@@ -668,9 +688,13 @@ export function createBuiltinWorkerTools(
           return suspendForApproval(approvalRequest as WorkerApprovalRequest);
         }
       }
-      const msg = err instanceof Error ? err.message : 'Sandbox command failed';
+      const msg = friendlySandboxError(err);
       endStep(sid, input.stepName, input.capability, false, `执行异常：${msg}`, {}, {});
-      return { ok: false, error: msg };
+      return {
+        ok: false,
+        ...(err instanceof AiloraError ? { error_code: err.code } : {}),
+        error: msg,
+      };
     }
   };
 
@@ -4222,6 +4246,16 @@ export function createBuiltinWorkerTools(
     // ADR-0040 structural profile boundary + defense in depth: tools outside the role
     // profile or using main-only inline conversation execution are never exposed here.
     if (!shouldExposeWorkerSessionTool(name, allowedToolNames)) continue;
+    // ADR-0066: when the runtime probe reports no usable sandbox (no broker/Docker/image),
+    // sandbox-dependent tools are hidden so the model is not shown tools guaranteed to fail.
+    // Direct calls remain fail-closed through the handlers above.
+    if (
+      ctx.sandboxAvailable === false &&
+      role === 'worker' &&
+      (SANDBOX_DEPENDENT_WORKER_TOOLS as readonly string[]).includes(name)
+    ) {
+      continue;
+    }
     const toolEntry = entry as {
       readonly execute?: (...args: unknown[]) => Promise<unknown>;
     };

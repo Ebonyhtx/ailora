@@ -1,3 +1,4 @@
+import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
 import type {
   ApiProtocol,
   CatalogTemplateItem,
@@ -26,43 +27,42 @@ export function getTemplateModels(tpl: CatalogTemplateItem): readonly string[] {
 
 export const TEMPLATE_GROUPS: ReadonlyArray<{
   readonly group: ProviderGroup;
-  readonly zh: string;
-  readonly en: string;
+  readonly labelKey:
+    'templateGroupOfficial' | 'templateGroupCloud' | 'templateGroupRelay' | 'templateGroupLocal';
 }> = [
-  { group: 'official', zh: '官方直连', en: 'Official Labs' },
-  { group: 'cloud', zh: '主流云平台', en: 'Cloud Platforms' },
-  { group: 'relay', zh: '聚合平台', en: 'Gateways' },
-  { group: 'local', zh: '本地运行', en: 'Local Runtimes' },
+  { group: 'official', labelKey: 'templateGroupOfficial' },
+  { group: 'cloud', labelKey: 'templateGroupCloud' },
+  { group: 'relay', labelKey: 'templateGroupRelay' },
+  { group: 'local', labelKey: 'templateGroupLocal' },
 ];
 
 export const PROTOCOL_CHOICES: ReadonlyArray<{
   readonly value: ApiProtocol;
-  readonly labelZh: string;
-  readonly labelEn: string;
+  readonly labelKey:
+    | 'protocolOptionOpenAiChat'
+    | 'protocolOptionOpenAiResponses'
+    | 'protocolOptionAnthropicMessages'
+    | 'protocolOptionGoogleGemini';
   readonly providerKind: ProviderKind;
 }> = [
   {
     value: 'openai_chat',
-    labelZh: 'OpenAI Chat 接口 (/v1/chat/completions)',
-    labelEn: 'OpenAI Chat (/v1/chat/completions)',
+    labelKey: 'protocolOptionOpenAiChat',
     providerKind: 'openai_compatible',
   },
   {
     value: 'openai_responses',
-    labelZh: 'OpenAI Responses 官方接口 (/v1/responses)',
-    labelEn: 'OpenAI Responses (/v1/responses)',
+    labelKey: 'protocolOptionOpenAiResponses',
     providerKind: 'openai',
   },
   {
     value: 'anthropic_messages',
-    labelZh: 'Anthropic Messages 接口 (/v1/messages)',
-    labelEn: 'Anthropic Messages (/v1/messages)',
+    labelKey: 'protocolOptionAnthropicMessages',
     providerKind: 'anthropic',
   },
   {
     value: 'google_genai',
-    labelZh: 'Google Gemini 原生接口',
-    labelEn: 'Google Gemini (generateContent)',
+    labelKey: 'protocolOptionGoogleGemini',
     providerKind: 'google',
   },
 ];
@@ -104,28 +104,28 @@ export function withUpdatedProviderFields(
   return next;
 }
 
-export function formatReasoningLabel(level: ReasoningEffort, isEn: boolean): string {
+export function formatReasoningLabel(level: ReasoningEffort, copy: SettingsCopyBundle): string {
   switch (level) {
     case 'default':
-      return isEn ? 'Model Default' : '跟随模型默认';
+      return copy.models.reasoningDefaultModel;
     case 'off':
     case 'disabled':
     case 'none':
-      return isEn ? `Off (${level})` : `关闭思考 (${level})`;
+      return `${copy.models.reasoningOffPrefix}${level})`;
     case 'minimal':
-      return isEn ? 'Minimal' : '极简 (minimal)';
+      return copy.models.reasoningMinimal;
     case 'low':
-      return isEn ? 'Low' : '轻度 (low)';
+      return copy.models.reasoningLow;
     case 'medium':
-      return isEn ? 'Balanced (medium)' : '适中 (medium)';
+      return copy.models.reasoningMedium;
     case 'high':
-      return isEn ? 'Deep (high)' : '深度 (high)';
+      return copy.models.reasoningHigh;
     case 'xhigh':
-      return isEn ? 'Ultra (xhigh)' : '极高 (xhigh)';
+      return copy.models.reasoningXhigh;
     case 'max':
-      return isEn ? 'Max' : '极致 (max)';
+      return copy.models.reasoningMax;
     case 'enabled':
-      return isEn ? 'Enabled' : '开启思考 (enabled)';
+      return copy.models.reasoningEnabled;
   }
 }
 

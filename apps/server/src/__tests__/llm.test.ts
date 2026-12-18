@@ -10,6 +10,7 @@ import { createOpenAI } from '@ai-sdk/openai';
 import {
   ModelGateway,
   TransportTextProjector,
+  completeMissingToolResults,
   applyProviderCacheHints,
   buildPrefixStablePrompt,
   buildProviderOptionsForRoute,
@@ -2042,6 +2043,227 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
       expect(writePart.input?.content ?? '').not.toContain('x'.repeat(5000));
       expect(writePart.input?.content ?? '').not.toContain('use read or the workspace tools');
       expect(writePart.providerOptions?.['ailoraRawToolInput']).toBeUndefined();
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
+  });
+
+  it('patches missing tool results after a truncated multi-tool response so the next round recovers', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const tv = createTempVault();
+    try {
+      runMigrations(db);
+      tv.vault.setSecret('cred://trunc', 'sk-trunc-test');
+      const model = new MockLanguageModelV4({
+        doGenerate: [
+          {
+            content: [
+              { type: 'reasoning', text: 'plan and write in one turn' },
+              {
+                type: 'tool-call',
+                toolCallId: 'call_plan',
+                toolName: 'update_plan',
+                input: JSON.stringify({ steps: [{ id: 's1', title: 'build', status: 'running' }] }),
+              },
+              {
+                type: 'tool-call',
+                toolCallId: 'call_write',
+                toolName: 'write',
+                input: '{"path":"apps/app/index.html","content":"<html>truncated',
+              },
+            ],
+            finishReason: { unified: 'length', raw: 'length' },
+            usage: {
+              inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 40, text: 10, reasoning: 30 },
+            },
+            warnings: [],
+          },
+          {
+            content: [{ type: 'text', text: 'Recovered after truncation.' }],
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: {
+              inputTokens: { total: 200, noCache: 50, cacheRead: 150, cacheWrite: 0 },
+              outputTokens: { total: 10, text: 10, reasoning: 0 },
+            },
+            warnings: [],
+          },
+        ],
+      });
+      const gateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai_compatible',
+              apiProtocol: 'openai_chat',
+              modelId: 'truncated-tool-model',
+              credentialHandle: 'cred://trunc',
+              baseUrl: 'https://trunc.example.com/v1',
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+            },
+          ],
+        },
+        resolveLanguageModel: () => wrapOpenAICompatibleRawToolInput(model),
+      });
+      const tools = {
+        update_plan: tool({
+          description: 'Plan',
+          inputSchema: jsonSchema({
+            type: 'object',
+            properties: { steps: { type: 'array' } },
+            required: ['steps'],
+          }),
+          execute: async () => ({ ok: true }),
+        }),
+        write: tool({
+          description: 'Write',
+          inputSchema: jsonSchema({
+            type: 'object',
+            properties: { path: { type: 'string' }, content: { type: 'string' } },
+            required: ['path', 'content'],
+          }),
+          execute: async () => ({ ok: true }),
+        }),
+      };
+      const first = await gateway.generateText({
+        tier: 'balanced',
+        scenario: 'creation',
+        plane: 'capabilities',
+        traceId: 'tr_truncated_tools',
+        prompt: 'build',
+        maxSteps: 3,
+        tools,
+      });
+      const messages = [...(first.responseMessages ?? [])];
+      const resultMessages = messages.filter((message) => message.role === 'tool');
+      const resultIds = resultMessages.flatMap((message) =>
+        Array.isArray(message.content)
+          ? message.content
+              .filter((part) => part.type === 'tool-result')
+              .map((part) => (part as { toolCallId: string }).toolCallId)
+          : [],
+      );
+      expect(resultIds).toContain('call_plan');
+      expect(resultIds).toContain('call_write');
+      const patched = resultMessages
+        .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
+        .find(
+          (part) =>
+            part.type === 'tool-result' &&
+            (part as { toolCallId?: string }).toolCallId === 'call_plan',
+        ) as { output?: { type?: string; value?: string } } | undefined;
+      expect(patched?.output?.type).toBe('error-text');
+      expect(patched?.output?.value).toContain('output token limit');
+      // The completed response messages are valid input for the next round (no MissingToolResultsError).
+      const second = await gateway.generateText({
+        tier: 'balanced',
+        scenario: 'creation',
+        plane: 'capabilities',
+        traceId: 'tr_truncated_tools_2',
+        messages,
+        maxSteps: 1,
+        tools,
+      });
+      expect(second.text).toBe('Recovered after truncation.');
+      expect(completeMissingToolResults(messages).length).toBeGreaterThanOrEqual(messages.length);
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
+  });
+
+  it('stops a tool loop immediately after a configured terminal tool executes', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const tv = createTempVault();
+    try {
+      runMigrations(db);
+      tv.vault.setSecret('cred://stop', 'sk-stop-test');
+      let call = 0;
+      const model = new MockLanguageModelV4({
+        doGenerate: async () => {
+          call += 1;
+          if (call === 1) {
+            return {
+              content: [
+                {
+                  type: 'tool-call',
+                  toolCallId: 'call_finish',
+                  toolName: 'finish',
+                  input: JSON.stringify({ summary: 'Done.' }),
+                },
+              ],
+              finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+              usage: {
+                inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
+                outputTokens: { total: 10, text: 10, reasoning: 0 },
+              },
+              warnings: [],
+            };
+          }
+          return {
+            content: [{ type: 'text', text: 'Unneeded acknowledgement' }],
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: {
+              inputTokens: { total: 100, noCache: 20, cacheRead: 80, cacheWrite: 0 },
+              outputTokens: { total: 5, text: 5, reasoning: 0 },
+            },
+            warnings: [],
+          };
+        },
+      });
+      const gateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai_compatible',
+              apiProtocol: 'openai_chat',
+              modelId: 'stop-tool-model',
+              credentialHandle: 'cred://stop',
+              baseUrl: 'https://stop.example.com/v1',
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+            },
+          ],
+        },
+        resolveLanguageModel: () => wrapOpenAICompatibleRawToolInput(model),
+      });
+      const result = await gateway.generateText({
+        tier: 'balanced',
+        scenario: 'creation',
+        plane: 'capabilities',
+        traceId: 'tr_stop_tool',
+        prompt: 'finish now',
+        maxSteps: 4,
+        stopWhenToolNames: ['finish'],
+        tools: {
+          finish: tool({
+            description: 'Finish',
+            inputSchema: jsonSchema({
+              type: 'object',
+              properties: { summary: { type: 'string' } },
+              required: ['summary'],
+            }),
+            execute: async () => ({ ok: true, accepted: true }),
+          }),
+        },
+      });
+      expect(result.inputTokens).toBe(100);
+      expect(call).toBe(1);
+      const messages = result.responseMessages ?? [];
+      expect(
+        messages.some(
+          (message) =>
+            message.role === 'tool' &&
+            Array.isArray(message.content) &&
+            message.content.some((part) => part.type === 'tool-result'),
+        ),
+      ).toBe(true);
     } finally {
       tv.cleanup();
       db.close();

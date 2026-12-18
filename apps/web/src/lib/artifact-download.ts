@@ -1,5 +1,7 @@
 import { getThemeColors } from '@ailora/design-tokens';
 import { ailoraApi } from './api.js';
+import type { CommonCopy } from './copy/common.js';
+import { getCopy } from './i18n.js';
 import type { LocaleCode, OfficePreviewPayload } from './types.js';
 
 const EXPORT_COLORS = getThemeColors('cotton-paper');
@@ -192,81 +194,15 @@ function formatsForItem(item: DownloadableItem): readonly ArtifactExportFormat[]
   }
 }
 
-function originalLabel(item: DownloadableItem, isEn: boolean): string {
+function originalLabel(item: DownloadableItem, common: CommonCopy): string {
   const kind = kindOf(item);
-  if (isEn) {
-    switch (kind) {
-      case 'markdown':
-        return 'Download Markdown';
-      case 'text':
-        return 'Download text file';
-      case 'code':
-        return 'Download source file';
-      case 'html':
-        return 'Download HTML';
-      case 'pdf':
-        return 'Download PDF';
-      case 'docx':
-        return 'Download Word document';
-      case 'pptx':
-        return 'Download PPT';
-      case 'xlsx':
-        return 'Download Excel';
-      case 'csv':
-        return 'Download CSV';
-      case 'image':
-        return 'Download image';
-      case 'video':
-        return 'Download video';
-      case 'audio':
-        return 'Download audio';
-      default:
-        return 'Download original file';
-    }
-  }
-  switch (kind) {
-    case 'markdown':
-      return '下载 Markdown 文件';
-    case 'text':
-      return '下载文本文件';
-    case 'code':
-      return '下载源码文件';
-    case 'html':
-      return '下载 HTML 文件';
-    case 'pdf':
-      return '下载 PDF 文件';
-    case 'docx':
-      return '下载 Word 文档';
-    case 'pptx':
-      return '下载 PPT 文件';
-    case 'xlsx':
-      return '下载 Excel 文件';
-    case 'csv':
-      return '下载 CSV 文件';
-    case 'image':
-      return '下载图片文件';
-    case 'video':
-      return '下载视频文件';
-    case 'audio':
-      return '下载音频文件';
-    default:
-      return '下载原文件';
-  }
+  return (
+    common.downloadOriginalByKind[kind] ?? common.downloadOriginalByKind['other'] ?? item.title
+  );
 }
 
-function formatLabel(format: ArtifactExportFormat, isEn: boolean): string {
-  switch (format) {
-    case 'markdown':
-      return isEn ? 'Download Markdown' : '下载 Markdown 文件';
-    case 'html':
-      return isEn ? 'Download HTML' : '下载 HTML 文件';
-    case 'pdf':
-      return isEn ? 'Download PDF' : '下载 PDF 文件';
-    case 'csv':
-      return isEn ? 'Download CSV' : '下载 CSV 文件';
-    default:
-      return isEn ? 'Download original file' : '下载原文件';
-  }
+function formatLabel(format: ArtifactExportFormat, common: CommonCopy): string {
+  return common.downloadFormat[format] ?? common.downloadFormat['original'] ?? format;
 }
 
 export function resolveDownloadOptions(
@@ -274,30 +210,25 @@ export function resolveDownloadOptions(
   locale: LocaleCode,
 ): readonly DownloadFormatOption[] {
   if (items.length === 0) return [];
-  const isEn = locale === 'en-US';
+  const commonCopy = getCopy(locale).common;
   if (items.length === 1) {
     const item = items[0]!;
     return formatsForItem(item).map((format) => ({
       format,
-      label: format === 'original' ? originalLabel(item, isEn) : formatLabel(format, isEn),
+      label:
+        format === 'original' ? originalLabel(item, commonCopy) : formatLabel(format, commonCopy),
     }));
   }
   const sets = items.map((item) => new Set(formatsForItem(item)));
-  const common = FORMAT_ORDER.filter((format) => sets.every((set) => set.has(format)));
-  return common.map((format) => {
-    const name =
-      format === 'original'
-        ? isEn
-          ? 'original files'
-          : '原文件'
-        : format === 'markdown'
-          ? 'Markdown'
-          : format.toUpperCase();
+  const commonFormats = FORMAT_ORDER.filter((format) => sets.every((set) => set.has(format)));
+  return commonFormats.map((format) => {
+    if (format === 'original') {
+      return { format, label: commonCopy.downloadAllOriginalZip };
+    }
+    const name = format === 'markdown' ? 'Markdown' : format.toUpperCase();
     return {
       format,
-      label: isEn
-        ? `Download all as ${name} (ZIP)`
-        : `打包下载${format === 'original' ? '' : '为 '}${name}（ZIP）`,
+      label: commonCopy.downloadAllAsZipTemplate.replace('{name}', name),
     };
   });
 }
@@ -579,7 +510,7 @@ function renderDocHtml(model: DocModel, locale: LocaleCode): string {
       body.push(`<p>${escapeHtml(block.text ?? '')}</p>`);
     }
   }
-  const lang = locale === 'en-US' ? 'en' : 'zh-CN';
+  const lang = getCopy(locale).common.deskDocumentLanguage;
   return [
     '<!doctype html>',
     `<html lang="${lang}">`,
@@ -760,7 +691,8 @@ function wrapCanvasText(ctx: CanvasRenderingContext2D, text: string, maxWidth: n
 }
 
 async function renderDocToPdf(model: DocModel, locale: LocaleCode): Promise<Blob> {
-  if (typeof document === 'undefined') throw new Error('PDF export requires a browser');
+  const errors = getCopy(locale).errors;
+  if (typeof document === 'undefined') throw new Error(errors.pdfExportRequiresBrowser);
   try {
     await document.fonts?.ready;
   } catch {
@@ -781,7 +713,7 @@ async function renderDocToPdf(model: DocModel, locale: LocaleCode): Promise<Blob
     h2: '33px "Noto Serif SC Variable", "Noto Serif SC", "Songti SC", "SimSun", serif',
     h3: '30px "Noto Serif SC Variable", "Noto Serif SC", "Songti SC", "SimSun", serif',
   };
-  const language = locale === 'en-US' ? 'en' : 'zh-CN';
+  const commonCopy = getCopy(locale).common;
   const pages: Array<{
     readonly bytes: Uint8Array;
     readonly width: number;
@@ -793,18 +725,14 @@ async function renderDocToPdf(model: DocModel, locale: LocaleCode): Promise<Blob
     nextCanvas.width = pageWidth;
     nextCanvas.height = pageHeight;
     const nextCtx = nextCanvas.getContext('2d');
-    if (!nextCtx) throw new Error('Canvas 2D is unavailable');
+    if (!nextCtx) throw new Error(errors.canvasUnavailable);
     nextCtx.fillStyle = EXPORT_COLORS.panel;
     nextCtx.fillRect(0, 0, pageWidth, pageHeight);
     nextCtx.fillStyle = EXPORT_COLORS.ink;
     nextCtx.textBaseline = 'top';
     nextCtx.fillStyle = EXPORT_COLORS.textMuted;
     nextCtx.font = fonts.small;
-    nextCtx.fillText(
-      language === 'zh-CN' ? 'Ailora · 案头文档' : 'Ailora · Desk document',
-      marginX,
-      54,
-    );
+    nextCtx.fillText(commonCopy.deskDocumentLabel, marginX, 54);
     nextCtx.fillStyle = EXPORT_COLORS.ink;
     return { canvas: nextCanvas, ctx: nextCtx };
   };
@@ -1046,6 +974,7 @@ async function buildExportFile(
   format: ArtifactExportFormat,
   locale: LocaleCode,
 ): Promise<ExportFile> {
+  const errors = getCopy(locale).errors;
   const kind = kindOf(item);
   if (format === 'original') {
     const blob = await fetchRawBlob(item);
@@ -1054,7 +983,7 @@ async function buildExportFile(
   if (format === 'csv') {
     const preview = await getPreviewOrNull(item);
     if (!preview || preview.kind !== 'table' || preview.sheets.length === 0) {
-      throw new Error('CSV export is unavailable for this file');
+      throw new Error(errors.csvExportUnavailable);
     }
     const sheet = preview.sheets[0]!;
     const csv = tableToCsv(sheet.headers, sheet.rows);
@@ -1096,7 +1025,7 @@ async function buildExportFile(
     const pdf = await renderDocToPdf(model, locale);
     return { name: withExtension(item.title, 'pdf'), blob: pdf };
   }
-  throw new Error(`Unsupported export format: ${format}`);
+  throw new Error(errors.unsupportedExportFormatTemplate.replace('{format}', String(format)));
 }
 
 function triggerDownload(blob: Blob, filename: string): void {
@@ -1147,5 +1076,5 @@ export async function performDeliveryDownload(
     })),
   );
   const zip = createZipBlob(entries);
-  triggerDownload(zip, locale === 'en-US' ? 'ailora-deliverables.zip' : 'Ailora 交付成果.zip');
+  triggerDownload(zip, getCopy(locale).common.zipFilename);
 }

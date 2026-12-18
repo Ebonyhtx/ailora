@@ -41,3 +41,41 @@ jobs:
 
       - name: Browser smoke E2E (S01–S13, live-only scenarios skipped)
         run: pnpm e2e:smoke
+
+  restore-drill:
+    name: Restore drill self-test (no secrets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js 24.22.2
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.2'
+
+      - name: Restore drill self-test (temp dir, integrity/FK/counts, cleanup)
+        run: node scripts/restore-drill.mjs --self-test
+
+  docker-integration:
+    name: Sandbox image Docker integration (required mode)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js 24.22.2
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.2'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Install dependencies and build
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Build sandbox image and run required Docker integration
+        run: pnpm e2e:docker-integration

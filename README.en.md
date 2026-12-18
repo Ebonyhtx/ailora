@@ -66,6 +66,38 @@ Your app icon, dark/light brand marks, and top-center companion share one unifie
 
 ---
 
+## Install & Run (Self-Hosted)
+
+The recommended default starts `ailora-core` together with `sandbox-broker` via Docker (the sandbox is default infrastructure, not a Settings toggle; core never touches the Docker socket, and only the broker spawns isolated `--network=none`, read-only, non-root jobs).
+
+**Prerequisites**: Docker Desktop (Windows/macOS) or Docker Engine + Compose v2 (Linux), with a 2 vCPU / 2 GB RAM target. If Docker is unavailable, use the sandbox-less local mode described below.
+
+**One-command bootstrap**:
+
+- Linux / macOS: `./deploy/bootstrap.sh`
+- Windows PowerShell: `.\deploy\bootstrap.ps1`
+
+The script checks Docker/Compose v2, writes freshly generated `AILORA_MASTER_KEY` / `AILORA_BROKER_SECRET` into a gitignored `.env` when missing (never printing secrets), creates the data directories (`workspace/custom-skills`, `workspace/plugins`, `workspace/plugin-data`, `cache/packages`, and more), pre-pulls or locally builds the sandbox image `ghcr.io/ebonyhtx/ailora-sandbox:latest`, starts `ailora-core` + `sandbox-broker` (+ Caddy), and waits for core `/healthz` and broker `/v1/health` with readable failures.
+
+**Manual Compose**:
+
+```bash
+cp .env.example .env
+# Edit .env: set AILORA_DATA_HOST_DIR to an absolute host path and replace both secrets
+docker pull ghcr.io/ebonyhtx/ailora-sandbox:latest
+# If pull fails, build locally: docker build -t ghcr.io/ebonyhtx/ailora-sandbox:latest -f deploy/docker/Dockerfile.sandbox .
+docker compose --env-file .env -f deploy/compose.yaml up -d
+docker compose --env-file .env -f deploy/compose.yaml ps
+```
+
+Image references are unified under `ghcr.io/ebonyhtx/ailora-core`, `ghcr.io/ebonyhtx/ailora-sandbox-broker`, and `ghcr.io/ebonyhtx/ailora-sandbox`; pin versions with `AILORA_IMAGE_TAG` / `AILORA_SANDBOX_IMAGE`. Open `http://localhost` (or your `AILORA_DOMAIN`) to pair your first device; full operations steps live in [`docs/14-operations-and-runbooks.md`](docs/14-operations-and-runbooks.md).
+
+**Sandbox diagnostics & no-Docker mode**: core probes the broker and Docker/image state asynchronously at startup; public `GET /healthz` exposes only lightweight fields (`ok`, `brain`, `journal_mode`, `active_runs`, `sandbox_ready`, `disk_state`, `litestream_configured`), while detailed disk/SQLite/Litestream metrics live behind authenticated `GET /api/system/health`; the `runtime` object returned by `GET /api/settings` (`configured`, `sandbox_ready`, `broker_status`, `docker_ready`, `sandbox_image_present`, `degraded_reasons`, `package_profile`, `last_checked_at`) reports real probe results without exposing secrets. When Docker, the broker, or the sandbox image is unavailable, chat, file, and web capabilities stay usable while the worker hides `shell`/`shell_job_*`/`package_install`/`run_tests`/`run_build` (direct calls remain fail-closed). `pnpm dev` is the sandbox-less local mode and hides the same sandbox tools. Run the monthly restore drill with `node scripts/restore-drill.mjs --litestream-config deploy/litestream.yml` (or `--db <snapshot>` / `--self-test`).
+
+**Package network is off by default**: `AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=false`. Only a deployment that explicitly sets it to `true` and provides `AILORA_SANDBOX_PACKAGE_REGISTRY` (a controlled mirror URL) enables it; every `package_install` still requires `worker_package_install` approval/grant. The package cache `AILORA_SANDBOX_PACKAGE_CACHE_DIR` (default `/var/lib/ailora/cache/packages`) is kept separate from ordinary `cache/` cleanup.
+
+---
+
 ## Run, Verify & Engineering Specs
 
 This repository is at **v0.2.0 · Working Kernel**: the two-layer-role, 11-server-element durable `apps/server` runtime and `apps/web` companion desk run today, including the 30-day recycle bin; `apps/mobile` and `apps/desktop` are planned for v1.1.
@@ -75,7 +107,7 @@ pnpm install
 pnpm build          # Build all workspace targets
 pnpm typecheck      # Strict TypeScript
 pnpm lint           # ESLint + Prettier
-pnpm test           # Vitest (server 49 suites / 449 tests + web 11 suites / 90 tests + protocol 1 suite / 34 tests + design-tokens/model-option-map/broker)
+pnpm test           # Vitest (server 52 suites / 477 tests + web 12 suites / 109 tests + protocol 34 + design-tokens 6 + model-option-map 10 + broker 18)
 pnpm eval           # 18-gate offline runtime-contract baseline (evals/run-evals.mjs)
 pnpm run verify     # Public-repo hygiene, boundary, schema, and UI checks
 pnpm e2e:smoke      # Playwright scenarios S01–S13 (incl. 390×844 mobile; live-only scenarios honestly reported as skipped)
@@ -87,7 +119,7 @@ Design entry points:
 
 - **Product Landing Page**: [`docs/ailora-landing.html`](docs/ailora-landing.html) (light/dark mark switcher + editorial summary)
 - **Historical Prototype**: [`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html) (early 4-surface preview; labels superseded by [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md))
-- **Constitution & Design System**: [`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md) (full `01`–`19` specs, SQLite migrations through `0035`, JSON Schemas, and ADRs `0001`–`0067`)
+- **Constitution & Design System**: [`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md) (full `01`–`19` specs, SQLite migrations through `0036`, JSON Schemas, and ADRs `0001`–`0068`)
 
 ## Contributing & License
 

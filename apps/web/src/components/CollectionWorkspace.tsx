@@ -171,7 +171,6 @@ export function CollectionWorkspace({
   onBulkRestore,
   onBulkPermanentDelete,
 }: CollectionWorkspaceProps) {
-  const isEn = locale === 'en-US';
   const [filter, setFilter] = useState<CategoryFilter>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [viewingFilesTree, setViewingFilesTree] = useState(false);
@@ -489,7 +488,7 @@ export function CollectionWorkspace({
         ta.focus();
         ta.setSelectionRange(start + before.length, end + before.length);
       } else {
-        const selected = val.slice(start, end) || (isEn ? 'text' : '文字');
+        const selected = val.slice(start, end) || copy.collection.formatPlaceholder;
         const nextVal = `${val.slice(0, start)}${before}${selected}${after}${val.slice(end)}`;
         setRawText(nextVal);
         ta.focus();
@@ -701,7 +700,7 @@ export function CollectionWorkspace({
   const activeHeaderTitle = activeBoard
     ? activeBoard.title
     : activeItem
-      ? formatDisplayTitle(activeItem.title, isEn, activeItem.mime_type)
+      ? formatDisplayTitle(activeItem.title, copy, activeItem.mime_type)
       : viewingTrash
         ? copy.collectionTrashTitle
         : viewingFilesTree
@@ -712,20 +711,14 @@ export function CollectionWorkspace({
     ? (() => {
         const modeLabel =
           activeBoardCfg?.app_mode === 'static'
-            ? isEn
-              ? 'Static Page'
-              : '静态页面'
-            : isEn
-              ? 'Interactive App'
-              : '交互应用';
+            ? copy.collection.staticPage
+            : copy.collection.interactiveApp;
         const isPinned = activeBoard.pinned_to_rail === 1 && !activeBoard.archived_to_home_at;
-        return `${modeLabel} · ${isPinned ? (isEn ? 'Pinned' : '已置顶') : isEn ? 'Archived' : '收在收藏'}`;
+        return `${modeLabel} · ${isPinned ? copy.collection.subtitlePinned : copy.collection.subtitleArchived}`;
       })()
     : activeItem
       ? activeItem.tags_json?.includes('chat_attachment')
-        ? isEn
-          ? 'From chat'
-          : '来自对话'
+        ? copy.collection.fromChat
         : null
       : viewingTrash
         ? copy.collectionTrashHint
@@ -772,7 +765,7 @@ export function CollectionWorkspace({
             className="ailora-serif text-base font-medium"
             style={{ color: 'var(--ailora-accent-seal)' }}
           >
-            {isEn ? 'Drop files to add to Library' : '松手即可收入收藏'}
+            {copy.collection.dropFilesHint}
           </div>
         </div>
       ) : null}
@@ -1031,7 +1024,7 @@ export function CollectionWorkspace({
                           color: 'var(--ailora-text-secondary)',
                         }}
                       >
-                        {isEn ? 'Cancel' : '取消'}
+                        {copy.cancelAction}
                       </button>
                       <button
                         type="button"
@@ -1050,7 +1043,7 @@ export function CollectionWorkspace({
                           color: '#ffffff',
                         }}
                       >
-                        {isEn ? 'Confirm Empty' : '确认清空'}
+                        {copy.collection.confirmEmptyTrashBtn}
                       </button>
                     </div>
                   ) : (
@@ -1094,7 +1087,7 @@ export function CollectionWorkspace({
                       id: `board:${activeBoard.id}`,
                       kind: 'board',
                       title: activeBoard.title,
-                      subtitle: isEn ? 'App' : '应用',
+                      subtitle: copy.collection.appBadge,
                       board_id: activeBoard.id,
                       ...(activeBoard.entry_library_item_id
                         ? { library_item_id: activeBoard.entry_library_item_id }
@@ -1179,7 +1172,7 @@ export function CollectionWorkspace({
                         }}
                       >
                         <Eye size={16} aria-hidden="true" className="ailora-sig sig-eye" />
-                        <span>{isEn ? 'Preview' : '预览'}</span>
+                        <span>{copy.collection.previewTab}</span>
                       </button>
                       <button
                         type="button"
@@ -1197,7 +1190,7 @@ export function CollectionWorkspace({
                         }}
                       >
                         <Code2 size={16} aria-hidden="true" />
-                        <span>{isEn ? 'Source' : '源码'}</span>
+                        <span>{copy.collection.sourceTab}</span>
                       </button>
                     </div>
 
@@ -1234,7 +1227,7 @@ export function CollectionWorkspace({
                               color: 'var(--ailora-text-secondary)',
                             }}
                           >
-                            {isEn ? 'Cancel' : '取消'}
+                            {copy.cancelAction}
                           </button>
                           <button
                             type="button"
@@ -1256,7 +1249,7 @@ export function CollectionWorkspace({
                             color: 'var(--ailora-text-primary)',
                           }}
                         >
-                          {isEn ? 'Edit' : '编辑源码'}
+                          {copy.collection.editSourceBtn}
                         </button>
                       )
                     ) : null}
@@ -1287,7 +1280,7 @@ export function CollectionWorkspace({
                               : 'var(--ailora-text-secondary)',
                           }}
                         >
-                          {isEn ? 'Read' : '阅读'}
+                          {copy.collection.readTab}
                         </button>
                         <button
                           type="button"
@@ -1302,7 +1295,7 @@ export function CollectionWorkspace({
                               : 'var(--ailora-text-secondary)',
                           }}
                         >
-                          {isEn ? 'Edit' : '编辑'}
+                          {copy.collection.editTab}
                         </button>
                       </div>
                     ) : !editingDoc ? (
@@ -1316,15 +1309,15 @@ export function CollectionWorkspace({
                           color: 'var(--ailora-text-primary)',
                         }}
                       >
-                        {isEn ? 'Edit' : '编辑内容'}
+                        {copy.collection.editContentBtn}
                       </button>
                     ) : null}
 
                     {editingDoc && activeItemKind === 'markdown' ? (
-                      <Tooltip label={isEn ? 'Split preview' : '分栏对照'}>
+                      <Tooltip label={copy.collection.splitPreviewLabel}>
                         <button
                           type="button"
-                          aria-label={isEn ? 'Split preview' : '分栏对照'}
+                          aria-label={copy.collection.splitPreviewLabel}
 
                           aria-pressed={splitPreview}
                           onClick={() => setSplitPreview((s) => !s)}
@@ -1349,7 +1342,7 @@ export function CollectionWorkspace({
                             color: 'var(--ailora-text-secondary)',
                           }}
                         >
-                          {isEn ? 'Cancel' : '取消'}
+                          {copy.cancelAction}
                         </button>
                         <button
                           type="button"
@@ -1387,9 +1380,7 @@ export function CollectionWorkspace({
                           style={{ color: 'var(--ailora-accent-sage)' }}
                         />
                       ) : null}
-                      <span>
-                        {copiedDoc ? (isEn ? 'Copied' : '已复制') : isEn ? 'Copy' : '复制'}
-                      </span>
+                      <span>{copiedDoc ? copy.collection.copied : copy.collection.copyBtn}</span>
                     </button>
                   </>
                 ) : null}
@@ -1400,7 +1391,7 @@ export function CollectionWorkspace({
                     onCiteToChat({
                       id: `lib:${activeItem.id}`,
                       kind: 'library',
-                      title: formatDisplayTitle(activeItem.title, isEn, activeItem.mime_type),
+                      title: formatDisplayTitle(activeItem.title, copy, activeItem.mime_type),
                       library_item_id: activeItem.id,
                       ...(rawText ? { content: rawText.slice(0, 8000) } : {}),
                     })
@@ -1415,11 +1406,11 @@ export function CollectionWorkspace({
                   <span>{copy.citeToChat}</span>
                 </button>
 
-                <Tooltip label={isEn ? 'Download' : '下载'}>
+                <Tooltip label={copy.collection.downloadLabel}>
                   <a
                     href={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
                     download={activeItem.title}
-                    aria-label={isEn ? 'Download' : '下载'}
+                    aria-label={copy.collection.downloadLabel}
 
                     className="icon-btn"
                   >
@@ -1598,7 +1589,6 @@ export function CollectionWorkspace({
         {viewingTrash ? (
           <CollectionTrashGrid
             copy={copy}
-            isEn={isEn}
             trash={trash}
             trashCount={trashCount}
             selectMode={selectMode}
@@ -1768,7 +1758,7 @@ export function CollectionWorkspace({
                 <div className="inline-flex items-center gap-1">
                   <button
                     type="button"
-                    aria-label={isEn ? 'Zoom out' : '缩小'}
+                    aria-label={copy.collection.zoomOut}
                     onClick={() =>
                       setImageZoom((z) => Math.max(0.75, Number((z - 0.25).toFixed(2))))
                     }
@@ -1782,11 +1772,11 @@ export function CollectionWorkspace({
                     className="rounded-full px-2.5 py-1 border-0 bg-transparent cursor-pointer tabular-nums text-xs"
                     style={{ color: 'var(--ailora-text-secondary)' }}
                   >
-                    {imageZoom === 1 ? (isEn ? 'Fit' : '适应') : `${Math.round(imageZoom * 100)}%`}
+                    {imageZoom === 1 ? copy.collection.zoomFit : `${Math.round(imageZoom * 100)}%`}
                   </button>
                   <button
                     type="button"
-                    aria-label={isEn ? 'Zoom in' : '放大'}
+                    aria-label={copy.collection.zoomIn}
                     onClick={() => setImageZoom((z) => Math.min(2, Number((z + 0.25).toFixed(2))))}
                     className="icon-btn"
                   >
@@ -1805,7 +1795,7 @@ export function CollectionWorkspace({
                         color: 'var(--ailora-text-secondary)',
                       }}
                     >
-                      {isEn ? 'Clear Box' : '清除框选'}
+                      {copy.collection.clearBoxBtn}
                     </button>
                     <button
                       type="button"
@@ -1813,22 +1803,26 @@ export function CollectionWorkspace({
                         onCiteToChat({
                           id: `lib-crop:${activeItem.id}:${Math.round(regionBox.x)}-${Math.round(regionBox.y)}`,
                           kind: 'library',
-                          title: formatDisplayTitle(activeItem.title, isEn, activeItem.mime_type),
+                          title: formatDisplayTitle(activeItem.title, copy, activeItem.mime_type),
                           subtitle: `${Math.round(regionBox.x)}%,${Math.round(regionBox.y)}% – ${Math.round(regionBox.x + regionBox.w)}%,${Math.round(regionBox.y + regionBox.h)}%`,
                           library_item_id: activeItem.id,
-                          content: `Selected image region on "${activeItem.title}": x=${Math.round(regionBox.x)}%..${Math.round(regionBox.x + regionBox.w)}%, y=${Math.round(regionBox.y)}%..${Math.round(regionBox.y + regionBox.h)}%`,
+                          content: copy.collection.citeImageRegionContent(
+                            activeItem.title,
+                            Math.round(regionBox.x),
+                            Math.round(regionBox.y),
+                            Math.round(regionBox.x + regionBox.w),
+                            Math.round(regionBox.y + regionBox.h),
+                          ),
                         })
                       }
                       className="ailora-btn ailora-btn-seal ailora-btn-sm rounded-full"
                     >
-                      {isEn ? 'Discuss Selected Area' : '把框选区域带去对话'}
+                      {copy.collection.citeImageRegionBtn}
                     </button>
                   </div>
                 ) : (
                   <span style={{ color: 'var(--ailora-text-muted)' }}>
-                    {isEn
-                      ? 'Drag across the image to mark a detail for chat'
-                      : '在画面上拖曳框选一处细节，可直接带去对话'}
+                    {copy.collection.imageRegionHint}
                   </span>
                 )}
               </div>
@@ -1882,7 +1876,7 @@ export function CollectionWorkspace({
                       color: 'var(--ailora-text-primary)',
                     }}
                   >
-                    {isEn ? 'Start' : '起点'} · {formatSeconds(videoStartSec)}
+                    {copy.collection.clipStartLabel} · {formatSeconds(videoStartSec)}
                   </button>
                   <button
                     type="button"
@@ -1897,7 +1891,7 @@ export function CollectionWorkspace({
                       color: 'var(--ailora-text-primary)',
                     }}
                   >
-                    {isEn ? 'End' : '终点'} · {formatSeconds(videoEndSec)}
+                    {copy.collection.clipEndLabel} · {formatSeconds(videoEndSec)}
                   </button>
                   <button
                     type="button"
@@ -1930,13 +1924,7 @@ export function CollectionWorkspace({
                       <Play size={16} aria-hidden="true" />
                     )}
                     <span>
-                      {playingClipRange
-                        ? isEn
-                          ? 'Pause'
-                          : '暂停'
-                        : isEn
-                          ? 'Play range'
-                          : '播放此段'}
+                      {playingClipRange ? copy.collection.pauseBtn : copy.collection.playRangeBtn}
                     </span>
                   </button>
                 </div>
@@ -1947,15 +1935,19 @@ export function CollectionWorkspace({
                     onCiteToChat({
                       id: `lib-clip:${activeItem.id}:${Math.round(videoStartSec)}-${Math.round(videoEndSec)}`,
                       kind: 'library',
-                      title: formatDisplayTitle(activeItem.title, isEn, activeItem.mime_type),
+                      title: formatDisplayTitle(activeItem.title, copy, activeItem.mime_type),
                       subtitle: `${formatSeconds(videoStartSec)} – ${formatSeconds(videoEndSec)}`,
                       library_item_id: activeItem.id,
-                      content: `Referenced video clip of "${activeItem.title}": ${formatSeconds(videoStartSec)} to ${formatSeconds(videoEndSec)}`,
+                      content: copy.collection.citeClipContent(
+                        activeItem.title,
+                        formatSeconds(videoStartSec),
+                        formatSeconds(videoEndSec),
+                      ),
                     })
                   }
                   className="ailora-btn ailora-btn-seal rounded-full shrink-0"
                 >
-                  {isEn ? 'Cite Clip' : '带这段画面去对话'}
+                  {copy.collection.citeClipBtn}
                 </button>
               </div>
             </div>
@@ -2001,7 +1993,7 @@ export function CollectionWorkspace({
               >
                 <span>{resolveCodeBadge(activeItem.title, activeItem.mime_type)}</span>
                 <span className="tabular-nums">
-                  {docLineCount} {isEn ? 'lines' : '行'}
+                  {docLineCount} {copy.collection.linesSuffix}
                 </span>
               </div>
               {editingDoc ? (
@@ -2141,9 +2133,10 @@ export function CollectionWorkspace({
                   }}
                 >
                   <span className="tabular-nums">
-                    {docCharCount} {isEn ? 'chars' : '字'} · {docLineCount} {isEn ? 'lines' : '行'}
+                    {docCharCount} {copy.collection.charsSuffix} · {docLineCount}{' '}
+                    {copy.collection.linesSuffix}
                   </span>
-                  <span>{isEn ? 'Ctrl/Cmd+S to save' : '按 Ctrl/Cmd + S 快速保存'}</span>
+                  <span>{copy.collection.saveShortcutHint}</span>
                 </div>
               </div>
             ) : (
@@ -2161,7 +2154,6 @@ export function CollectionWorkspace({
             <CollectionOfficePreview
               activeItem={activeItem}
               activeItemKind={activeItemKind}
-              isEn={isEn}
               copy={copy}
               officePreview={officePreview}
               officePreviewLoading={officePreviewLoading}
@@ -2176,12 +2168,12 @@ export function CollectionWorkspace({
               <div className="collection-filter-bar flex items-center gap-1.5 overflow-x-auto pb-0.5 flex-1 min-w-0">
                 {(
                   [
-                    ['all', isEn ? 'All' : '全部', counts.all],
-                    ['apps', isEn ? 'Apps' : '应用', counts.apps],
-                    ['docs', isEn ? 'Docs' : '文档', counts.docs],
-                    ['images', isEn ? 'Images' : '图片', counts.images],
-                    ['videos', isEn ? 'Videos' : '视频', counts.videos],
-                    ['files', isEn ? 'Files' : '文件', counts.files],
+                    ['all', copy.collection.filterAll, counts.all],
+                    ['apps', copy.collection.filterApps, counts.apps],
+                    ['docs', copy.collection.filterDocs, counts.docs],
+                    ['images', copy.collection.filterImages, counts.images],
+                    ['videos', copy.collection.filterVideos, counts.videos],
+                    ['files', copy.collection.filterFiles, counts.files],
                   ] as const
                 ).map(([key, label, cnt]) => {
                   const active = filter === key;
@@ -2225,7 +2217,7 @@ export function CollectionWorkspace({
                 <button
                   type="button"
                   onClick={() => setViewMode('grid')}
-                  aria-label={isEn ? 'Grid view' : '网格视图'}
+                  aria-label={copy.collection.gridViewLabel}
                   aria-pressed={viewMode === 'grid'}
                   className="icon-btn"
                   style={{
@@ -2238,7 +2230,7 @@ export function CollectionWorkspace({
                 <button
                   type="button"
                   onClick={() => setViewMode('list')}
-                  aria-label={isEn ? 'List view' : '列表视图'}
+                  aria-label={copy.collection.listViewLabel}
                   aria-pressed={viewMode === 'list'}
                   className="icon-btn"
                   style={{
@@ -2350,18 +2342,14 @@ export function CollectionWorkspace({
                               >
                                 <span>
                                   {cfg.app_mode === 'static'
-                                    ? isEn
-                                      ? 'Static Page'
-                                      : '静态页面'
-                                    : isEn
-                                      ? 'Interactive App'
-                                      : '交互应用'}
+                                    ? copy.collection.staticPage
+                                    : copy.collection.interactiveApp}
                                 </span>
                                 {isPinned ? (
                                   <span
                                     className="inline-block w-1.5 h-1.5 rounded-full"
                                     style={{ background: 'var(--ailora-accent-seal)' }}
-                                    title={isEn ? 'Pinned to ribbon' : '已置顶在书签栏'}
+                                    title={copy.collection.pinnedToRibbonTitle}
                                   />
                                 ) : null}
                               </span>
@@ -2383,12 +2371,8 @@ export function CollectionWorkspace({
                               }}
                             >
                               {selected
-                                ? isEn
-                                  ? 'Selected'
-                                  : '已选中'
-                                : isEn
-                                  ? 'Tap to select'
-                                  : '点击选择'}
+                                ? copy.collection.selectedStateLabel
+                                : copy.collection.tapToSelectLabel}
                             </span>
                             <button
                               type="button"
@@ -2448,11 +2432,11 @@ export function CollectionWorkspace({
                                   <Pencil size={16} aria-hidden="true" />
                                 </button>
                               </Tooltip>
-                              <Tooltip label={isEn ? 'Move earlier' : '前移'}>
+                              <Tooltip label={copy.collection.moveEarlier}>
                                 <button
                                   type="button"
                                   disabled={bIdx === 0}
-                                  aria-label={isEn ? 'Move earlier' : '前移'}
+                                  aria-label={copy.collection.moveEarlier}
 
                                   onClick={() => void handleMoveBoard(board.id, -1)}
                                   className="icon-btn disabled:opacity-35"
@@ -2464,11 +2448,11 @@ export function CollectionWorkspace({
                                   />
                                 </button>
                               </Tooltip>
-                              <Tooltip label={isEn ? 'Move later' : '后移'}>
+                              <Tooltip label={copy.collection.moveLater}>
                                 <button
                                   type="button"
                                   disabled={bIdx === filteredBoards.length - 1}
-                                  aria-label={isEn ? 'Move later' : '后移'}
+                                  aria-label={copy.collection.moveLater}
 
                                   onClick={() => void handleMoveBoard(board.id, 1)}
                                   className="icon-btn disabled:opacity-35"
@@ -2513,9 +2497,7 @@ export function CollectionWorkspace({
                   border: '1px dashed var(--ailora-border-subtle)',
                 }}
               >
-                {isEn
-                  ? 'Nothing collected yet — drop files here, upload, or ask to build an app.'
-                  : '这里还静悄悄的，拖入或上传文件，或让人帮你搭个小应用就会收在这里'}
+                {copy.collection.emptyCollectionHint}
               </div>
             ) : filteredItems.length > 0 ? (
               <div
@@ -2528,7 +2510,7 @@ export function CollectionWorkspace({
                 {filteredItems.map((item) => {
                   const kind = classifyLibraryItem(item);
                   const fromChat = Boolean(item.tags_json?.includes('chat_attachment'));
-                  const cardDisplayTitle = formatDisplayTitle(item.title, isEn, item.mime_type);
+                  const cardDisplayTitle = formatDisplayTitle(item.title, copy, item.mime_type);
                   const ItemIcon =
                     kind === 'image'
                       ? ImageIcon
@@ -2664,12 +2646,8 @@ export function CollectionWorkspace({
                             }}
                           >
                             {selected
-                              ? isEn
-                                ? 'Selected'
-                                : '已选中'
-                              : isEn
-                                ? 'Tap to select'
-                                : '点击选择'}
+                              ? copy.collection.selectedStateLabel
+                              : copy.collection.tapToSelectLabel}
                           </span>
                           <button
                             type="button"
@@ -2705,7 +2683,7 @@ export function CollectionWorkspace({
                                     color: 'var(--ailora-text-secondary)',
                                   }}
                                 >
-                                  {isEn ? 'From chat' : '来自对话'}
+                                  {copy.collection.fromChat}
                                 </span>
                               ) : kind === 'html' ? (
                                 <span
@@ -2715,7 +2693,7 @@ export function CollectionWorkspace({
                                     color: 'var(--ailora-accent-seal)',
                                   }}
                                 >
-                                  {isEn ? 'Web App' : '网页应用'}
+                                  {copy.collection.webAppBadge}
                                 </span>
                               ) : null}
                             </span>

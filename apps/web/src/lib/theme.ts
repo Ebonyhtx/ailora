@@ -73,8 +73,6 @@ function themePreview(themeId: ThemeId): ThemePreviewPalette {
 
 export interface ThemeOptionMeta {
   readonly id: ThemePreference;
-  readonly labelZh: string;
-  readonly labelEn: string;
   readonly dotColor: string;
   readonly preview?: ThemePreviewPalette | undefined;
   readonly lightPreview?: ThemePreviewPalette | undefined;
@@ -84,36 +82,26 @@ export interface ThemeOptionMeta {
 export const THEME_OPTIONS: readonly ThemeOptionMeta[] = [
   {
     id: 'cotton-paper',
-    labelZh: '棉纸 · 暖灯',
-    labelEn: 'Cotton Paper',
     dotColor: getThemeColors('cotton-paper').panel,
     preview: themePreview('cotton-paper'),
   },
   {
     id: 'celadon-mist',
-    labelZh: '青瓷 · 晴昼',
-    labelEn: 'Celadon Mist',
     dotColor: getThemeColors('celadon-mist').panel,
     preview: themePreview('celadon-mist'),
   },
   {
     id: 'midnight-study',
-    labelZh: '夜读 · 炭纸',
-    labelEn: 'Midnight Study',
     dotColor: getThemeColors('midnight-study').panel,
     preview: themePreview('midnight-study'),
   },
   {
     id: 'ink-slate',
-    labelZh: '墨岩 · 深蓝',
-    labelEn: 'Ink Slate',
     dotColor: getThemeColors('ink-slate').panel,
     preview: themePreview('ink-slate'),
   },
   {
     id: 'system',
-    labelZh: '跟随系统',
-    labelEn: 'System',
     dotColor: `linear-gradient(135deg, ${getThemeColors('cotton-paper').panel} 50%, ${getThemeColors('midnight-study').panel} 50%)`,
     lightPreview: themePreview('cotton-paper'),
     darkPreview: themePreview('midnight-study'),

@@ -8,6 +8,7 @@ import {
   DeviceMobile as Smartphone,
   Sparkle as Sparkles,
 } from '@phosphor-icons/react';
+import type { CopyBundle } from '../lib/i18n.js';
 import type { BoardConfig, LibraryItemRecord } from '../lib/types.js';
 
 export type CategoryFilter = 'all' | 'apps' | 'docs' | 'images' | 'videos' | 'files';
@@ -112,14 +113,14 @@ export function resolveCollectionBoardIcon(title: string) {
   return LayoutGrid;
 }
 
-export function formatDisplayTitle(rawTitle: string, isEn: boolean, mimeType?: string): string {
+export function formatDisplayTitle(rawTitle: string, copy: CopyBundle, mimeType?: string): string {
   const clean = rawTitle.trim();
   if (/^(?:media-generation|generated|upload|tmp)[-_]/i.test(clean) || clean.length > 42) {
     if (mimeType?.startsWith('video/')) {
-      return isEn ? 'Generated Video Clip' : '收藏的视频片段';
+      return copy.collection.generatedVideoClipTitle;
     }
     if (mimeType?.startsWith('image/')) {
-      return isEn ? 'Saved Artwork' : '收藏的画作图片';
+      return copy.collection.savedArtworkTitle;
     }
   }
   return clean;

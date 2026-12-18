@@ -12,7 +12,8 @@ import {
 } from '@phosphor-icons/react';
 import { Checkbox } from '../ui/Checkbox.js';
 import { formatLocalizedError } from '../../lib/errors.js';
-import type { CopyBundle } from '../../lib/i18n.js';
+import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
+import { formatSettingsCopy } from '../../lib/copy/settings.js';
 import type {
   BackupPreviewPayload,
   BackupRestoreResult,
@@ -24,7 +25,7 @@ import type {
 } from '../../lib/types.js';
 
 export interface DeviceDataSectionProps {
-  readonly copy: CopyBundle;
+  readonly copy: SettingsCopyBundle;
   readonly locale: LocaleCode;
   readonly devices: readonly DeviceRecord[];
   readonly currentDeviceId?: string | null | undefined;
@@ -55,18 +56,14 @@ export interface DeviceDataSectionProps {
   readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
-const SCOPE_META: ReadonlyArray<{
-  readonly scope: BackupScope;
-  readonly zh: string;
-  readonly en: string;
-}> = [
-  { scope: 'conversations', zh: '对话与分支记录', en: 'Conversations & Branches' },
-  { scope: 'memories', zh: '自述、心性与记忆', en: 'Identity & Memories' },
-  { scope: 'library_files', zh: '收藏文档与附件原件', en: 'Collection Files & Media' },
-  { scope: 'boards_apps', zh: '自定义应用', en: 'Custom Apps' },
-  { scope: 'routines', zh: '关注约定与计划', en: 'Routines & Schedules' },
-  { scope: 'plugins', zh: '插件与工作手则', en: 'Plugins & Skills' },
-  { scope: 'settings', zh: '主题与使用分寸偏好', en: 'Themes & Preferences' },
+const SCOPE_META: ReadonlyArray<{ readonly scope: BackupScope }> = [
+  { scope: 'conversations' },
+  { scope: 'memories' },
+  { scope: 'library_files' },
+  { scope: 'boards_apps' },
+  { scope: 'routines' },
+  { scope: 'plugins' },
+  { scope: 'settings' },
 ];
 
 export function DeviceDataSection({
@@ -87,7 +84,6 @@ export function DeviceDataSection({
   onSystemReset,
   onNotify,
 }: DeviceDataSectionProps) {
-  const isEn = locale === 'en-US';
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [showManualCode, setShowManualCode] = useState(false);
@@ -144,38 +140,8 @@ export function DeviceDataSection({
       setCopiedField((current) => (current === key ? null : current));
     }, 1800);
   };
-  const platformLabel = (platform: DeviceRecord['platform']) => {
-    if (isEn) {
-      switch (platform) {
-        case 'web':
-          return 'Browser';
-        case 'pwa':
-          return 'Installed web app';
-        case 'ios':
-          return 'iPhone / iPad';
-        case 'android':
-          return 'Android';
-        case 'desktop':
-          return 'Desktop';
-        default:
-          return 'Command line';
-      }
-    }
-    switch (platform) {
-      case 'web':
-        return '浏览器';
-      case 'pwa':
-        return '已安装的网页应用';
-      case 'ios':
-        return 'iPhone / iPad';
-      case 'android':
-        return 'Android';
-      case 'desktop':
-        return '桌面端';
-      default:
-        return '命令行';
-    }
-  };
+  const platformLabel = (platform: DeviceRecord['platform']) =>
+    copy.settings.devices.platforms[platform];
   const PlatformIcon = (platform: DeviceRecord['platform']) => {
     if (platform === 'ios' || platform === 'android' || platform === 'pwa') return DeviceMobile;
     if (platform === 'web' || platform === 'desktop')
@@ -185,7 +151,7 @@ export function DeviceDataSection({
   const formatTime = (iso: string) => {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return '—';
-    return d.toLocaleString(isEn ? 'en-US' : 'zh-CN', {
+    return d.toLocaleString(locale, {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
@@ -195,7 +161,7 @@ export function DeviceDataSection({
   const formatDay = (iso: string) => {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return '—';
-    return d.toLocaleDateString(isEn ? 'en-US' : 'zh-CN', {
+    return d.toLocaleDateString(locale, {
       year: 'numeric',
       month: 'short',
       day: 'numeric',
@@ -243,7 +209,7 @@ export function DeviceDataSection({
       } else {
         await onExportBackup();
       }
-      onNotify(isEn ? 'Backup archive downloaded.' : '备份压缩包已生成并下载。', 'info');
+      onNotify(copy.settings.devices.backupDownloadedToast, 'info');
     } catch (err) {
       onNotify(formatLocalizedError(err, locale), 'error');
     } finally {
@@ -257,13 +223,9 @@ export function DeviceDataSection({
       <section className="settings-card space-y-4">
         <div className="settings-card-head settings-card-head-row">
           <div>
-            <div className="settings-eyebrow">{isEn ? 'Companionship' : '多端同桌'}</div>
+            <div className="settings-eyebrow">{copy.settings.devices.pairingEyebrow}</div>
             <h4 className="settings-card-title">{copy.devicesTitle}</h4>
-            <p className="settings-card-desc">
-              {isEn
-                ? 'Add a phone or another computer to the same desk. Pairing only takes one scan or link.'
-                : '把手机或另一台电脑也接到同一张桌前，扫码或打开链接就能一起使用。'}
-            </p>
+            <p className="settings-card-desc">{copy.settings.devices.pairingDesc}</p>
           </div>
           <button
             type="button"
@@ -271,7 +233,7 @@ export function DeviceDataSection({
             className="ailora-btn ailora-btn-pine shrink-0 whitespace-nowrap"
           >
             <QrCode size={16} aria-hidden="true" />
-            <span>{isEn ? 'Pair New Device' : '配对一台新设备'}</span>
+            <span>{copy.settings.devices.pairNewDeviceBtn}</span>
           </button>
         </div>
 
@@ -281,7 +243,7 @@ export function DeviceDataSection({
               {qrDataUrl ? (
                 <img
                   src={qrDataUrl}
-                  alt={isEn ? 'Device pairing QR code' : '设备配对二维码'}
+                  alt={copy.settings.devices.pairingQrAlt}
                   width={144}
                   height={144}
                   loading="lazy"
@@ -299,44 +261,26 @@ export function DeviceDataSection({
               )}
               <div className="device-pair-expiry" data-expired={inviteExpired}>
                 {inviteExpired
-                  ? isEn
-                    ? 'Expired · generate a new one'
-                    : '已过期 · 请重新生成'
-                  : isEn
-                    ? `Valid until ${formatTime(latestInvite.expires_at)}`
-                    : `${formatTime(latestInvite.expires_at)} 前有效`}
+                  ? copy.settings.devices.inviteExpired
+                  : formatSettingsCopy(copy.settings.devices.inviteValidUntilTemplate, {
+                      time: formatTime(latestInvite.expires_at),
+                    })}
               </div>
             </div>
 
             <div className="device-pair-copy">
-              <div className="device-pair-title">
-                {isEn
-                  ? 'Scan with the new device, or open the link'
-                  : '用新设备扫一扫，或直接打开链接'}
-              </div>
+              <div className="device-pair-title">{copy.settings.devices.scanOrOpenTitle}</div>
               <ol className="device-pair-steps">
-                <li>
-                  {isEn
-                    ? 'On the new phone or computer, scan this code or open the link below.'
-                    : '在新手机或新电脑上扫描二维码，或复制链接在浏览器里打开。'}
-                </li>
-                <li>
-                  {isEn
-                    ? 'The page reads the pairing ID and one-time secret automatically — just confirm the device name.'
-                    : '页面会自动读入配对编号与一次性口令，只需确认设备名称即可接入。'}
-                </li>
-                <li>
-                  {isEn
-                    ? 'Single-use only. If it expires, tap “Pair New Device” again.'
-                    : '链接仅可使用一次；过期后重新点「配对一台新设备」即可。'}
-                </li>
+                <li>{copy.settings.devices.pairingStep1}</li>
+                <li>{copy.settings.devices.pairingStep2}</li>
+                <li>{copy.settings.devices.pairingStep3}</li>
               </ol>
 
               <div className="device-pair-link-row">
                 <input
                   readOnly
                   value={pairUrl}
-                  aria-label={isEn ? 'Pairing link' : '配对链接'}
+                  aria-label={copy.settings.devices.pairingLinkAria}
                   className="ailora-field flex-1 min-w-0 px-3 py-2 text-xs"
                   onFocus={(e) => e.currentTarget.select()}
                 />
@@ -352,12 +296,8 @@ export function DeviceDataSection({
                   )}
                   <span>
                     {copiedField === 'link'
-                      ? isEn
-                        ? 'Copied'
-                        : '已复制'
-                      : isEn
-                        ? 'Copy link'
-                        : '复制链接'}
+                      ? copy.settings.devices.copiedBtn
+                      : copy.settings.devices.copyLinkBtn}
                   </span>
                 </button>
               </div>
@@ -369,18 +309,14 @@ export function DeviceDataSection({
                 className="settings-link-btn"
               >
                 {showManualCode
-                  ? isEn
-                    ? 'Hide pairing ID & secret'
-                    : '收起配对编号与口令'
-                  : isEn
-                    ? 'Show pairing ID & secret'
-                    : '查看配对编号与口令'}
+                  ? copy.settings.devices.hidePairingDetails
+                  : copy.settings.devices.showPairingDetails}
               </button>
 
               {showManualCode ? (
                 <div className="device-pair-manual">
                   <div className="device-pair-manual-row">
-                    <span>{isEn ? 'Pairing ID' : '配对编号'}</span>
+                    <span>{copy.settings.devices.pairingIdLabel}</span>
                     <code title={latestInvite.invite_id}>
                       {maskInviteId(latestInvite.invite_id)}
                     </code>
@@ -388,7 +324,7 @@ export function DeviceDataSection({
                       type="button"
                       onClick={() => copyText('invite', latestInvite.invite_id)}
                       className="settings-icon-btn"
-                      aria-label={isEn ? 'Copy pairing ID' : '复制配对编号'}
+                      aria-label={copy.settings.devices.copyPairingIdAria}
                     >
                       {copiedField === 'invite' ? (
                         <Check size={16} aria-hidden="true" />
@@ -398,15 +334,15 @@ export function DeviceDataSection({
                     </button>
                   </div>
                   <div className="device-pair-manual-row">
-                    <span>{isEn ? 'One-time secret' : '一次性口令'}</span>
+                    <span>{copy.settings.devices.oneTimeSecretLabel}</span>
                     <code title={latestInvite.one_time_secret}>
-                      {isEn ? 'Hidden · tap copy' : '已隐藏 · 点右侧复制'}
+                      {copy.settings.devices.secretHiddenHint}
                     </code>
                     <button
                       type="button"
                       onClick={() => copyText('secret', latestInvite.one_time_secret)}
                       className="settings-icon-btn"
-                      aria-label={isEn ? 'Copy one-time secret' : '复制一次性口令'}
+                      aria-label={copy.settings.devices.copyOneTimeSecretAria}
                     >
                       {copiedField === 'secret' ? (
                         <Check size={16} aria-hidden="true" />
@@ -420,11 +356,7 @@ export function DeviceDataSection({
             </div>
           </div>
         ) : (
-          <div className="settings-empty">
-            {isEn
-              ? 'No pairing invite active. Tap “Pair New Device” to create a QR code and link for a new phone or computer.'
-              : '当前没有待使用的配对链接。点右上角「配对一台新设备」，会生成二维码和链接，用新手机或新电脑扫一扫就能加入。'}
-          </div>
+          <div className="settings-empty">{copy.settings.devices.noInviteEmpty}</div>
         )}
       </section>
 
@@ -432,17 +364,15 @@ export function DeviceDataSection({
       <section className="settings-card space-y-3">
         <div className="settings-card-head settings-card-head-row">
           <div>
-            <div className="settings-eyebrow">{isEn ? 'Connected' : '已连接'}</div>
+            <div className="settings-eyebrow">{copy.settings.devices.connectedEyebrow}</div>
             <h4 className="settings-card-title">
-              {isEn
-                ? `Connected devices${activeDevices.length > 0 ? ` (${activeDevices.length})` : ''}`
-                : `已连接的设备${activeDevices.length > 0 ? `（${activeDevices.length}）` : ''}`}
+              {activeDevices.length > 0
+                ? formatSettingsCopy(copy.settings.devices.connectedDevicesTitleCountTemplate, {
+                    count: activeDevices.length,
+                  })
+                : copy.settings.devices.connectedDevicesTitle}
             </h4>
-            <p className="settings-card-desc">
-              {isEn
-                ? 'Each device has its own session. Removing a device signs it out immediately; conversations and memories stay on this desk.'
-                : '每台设备各自登录。移除后该设备会立刻退出；对话与记忆仍安全留在这张桌前。'}
-            </p>
+            <p className="settings-card-desc">{copy.settings.devices.connectedDevicesDesc}</p>
           </div>
           {onRefreshDevices ? (
             <button
@@ -463,15 +393,13 @@ export function DeviceDataSection({
                   aria-hidden="true"
                 />
               ) : null}
-              <span>{isEn ? 'Refresh' : '刷新'}</span>
+              <span>{copy.settings.devices.refreshBtn}</span>
             </button>
           ) : null}
         </div>
 
         {activeDevices.length === 0 ? (
-          <div className="settings-empty">
-            {isEn ? 'No active devices yet.' : '还没有已连接的设备。'}
-          </div>
+          <div className="settings-empty">{copy.settings.devices.noActiveDevices}</div>
         ) : (
           <ul className="device-list">
             {activeDevices.map((d) => {
@@ -489,18 +417,18 @@ export function DeviceDataSection({
                       <span className="device-list-name">{d.name}</span>
                       {isSelf ? (
                         <span className="device-list-badge">
-                          {isEn ? 'This device' : '当前设备'}
+                          {copy.settings.devices.thisDeviceBadge}
                         </span>
                       ) : null}
                     </div>
                     <div className="device-list-meta">
                       <span>{platformLabel(d.platform)}</span>
                       <span>
-                        {isEn ? 'Last active ' : '最近活跃 '}
+                        {copy.settings.devices.lastActivePrefix}
                         {formatTime(d.last_seen_at)}
                       </span>
                       <span>
-                        {isEn ? 'Paired ' : '接入于 '}
+                        {copy.settings.devices.pairedPrefix}
                         {formatDay(d.created_at)}
                       </span>
                     </div>
@@ -508,7 +436,7 @@ export function DeviceDataSection({
                   {!isSelf ? (
                     confirming ? (
                       <div className="device-list-confirm">
-                        <span>{isEn ? 'Remove this device?' : '移除这台设备？'}</span>
+                        <span>{copy.settings.devices.removeThisDevicePrompt}</span>
                         <button
                           type="button"
                           disabled={revoking}
@@ -517,7 +445,7 @@ export function DeviceDataSection({
                             void onRevokeDevice(d.id)
                               .then(() => {
                                 setConfirmRevokeId(null);
-                                onNotify(isEn ? 'Device removed.' : '已移除该设备。', 'info');
+                                onNotify(copy.settings.devices.deviceRemovedToast, 'info');
                               })
                               .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
                               .finally(() => setRevokingId(null));
@@ -531,7 +459,7 @@ export function DeviceDataSection({
                               aria-hidden="true"
                             />
                           ) : (
-                            <span>{isEn ? 'Remove' : '确认移除'}</span>
+                            <span>{copy.settings.devices.removeConfirmBtn}</span>
                           )}
                         </button>
                         <button
@@ -540,7 +468,7 @@ export function DeviceDataSection({
                           onClick={() => setConfirmRevokeId(null)}
                           className="settings-btn settings-btn-small"
                         >
-                          {isEn ? 'Cancel' : '取消'}
+                          {copy.settings.devices.cancelBtn}
                         </button>
                       </div>
                     ) : (
@@ -549,12 +477,12 @@ export function DeviceDataSection({
                         onClick={() => setConfirmRevokeId(d.id)}
                         className="settings-btn settings-btn-quiet settings-btn-small device-list-remove"
                       >
-                        {isEn ? 'Remove' : '移除'}
+                        {copy.settings.devices.removeBtn}
                       </button>
                     )
                   ) : (
                     <span className="device-list-current-note">
-                      {isEn ? 'Signed in here' : '正在这里使用'}
+                      {copy.settings.devices.signedInHereNote}
                     </span>
                   )}
                 </li>
@@ -564,9 +492,12 @@ export function DeviceDataSection({
         )}
         {revokedDeviceCount > 0 ? (
           <div className="device-list-history-note">
-            {isEn
-              ? `${revokedDeviceCount} removed device${revokedDeviceCount === 1 ? '' : 's'} kept in history.`
-              : `历史中保留 ${revokedDeviceCount} 台已移除设备。`}
+            {formatSettingsCopy(
+              revokedDeviceCount === 1
+                ? copy.settings.devices.removedDevicesHistoryOneTemplate
+                : copy.settings.devices.removedDevicesHistoryManyTemplate,
+              { count: revokedDeviceCount },
+            )}
           </div>
         ) : null}
       </section>
@@ -597,16 +528,18 @@ export function DeviceDataSection({
                   <Checkbox
                     checked={checked}
                     onChange={() => toggleScope(item.scope)}
-                    ariaLabel={isEn ? item.en : item.zh}
+                    ariaLabel={copy.settings.devices.backupScopes[item.scope]}
                   />
-                  <span className="truncate">{isEn ? item.en : item.zh}</span>
+                  <span className="truncate">{copy.settings.devices.backupScopes[item.scope]}</span>
                 </span>
                 {stat ? (
                   <span
                     className="text-xs shrink-0 tabular-nums"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
-                    {stat.count} {isEn ? 'items' : '项'}
+                    {formatSettingsCopy(copy.settings.devices.backupItemCountTemplate, {
+                      count: stat.count,
+                    })}
                   </span>
                 ) : null}
               </label>
@@ -657,7 +590,7 @@ export function DeviceDataSection({
                 } else {
                   const raw = new TextDecoder().decode(buf);
                   await onRestoreBackup(JSON.parse(raw) as Record<string, unknown>);
-                  onNotify(isEn ? 'Restored cleanly.' : '备份已恢复完成。', 'info');
+                  onNotify(copy.settings.devices.restoreLegacyDoneToast, 'info');
                 }
               } catch (err) {
                 onNotify(formatLocalizedError(err, locale), 'error');
@@ -688,14 +621,14 @@ export function DeviceDataSection({
             }}
           >
             <div className="font-medium">
-              {isEn ? 'Ready to restore: ' : '预检完成，确认恢复：'}
+              {copy.settings.devices.restorePrecheckPrefix}
               {pendingRestoreFile.name}
             </div>
             <div style={{ color: 'var(--ailora-text-muted)' }}>
               {Object.entries(pendingRestoreFile.dryResult.counts)
                 .filter(([, cnt]) => cnt > 0)
                 .map(([k, cnt]) => `${k}: ${cnt}`)
-                .join(' · ') || (isEn ? 'Metadata settings only' : '仅偏好设置')}
+                .join(' · ') || copy.settings.devices.restoreMetadataOnly}
             </div>
             <div className="flex gap-2 pt-1">
               <button
@@ -711,7 +644,7 @@ export function DeviceDataSection({
                       dryRun: false,
                     });
                     setPendingRestoreFile(null);
-                    onNotify(isEn ? 'Workspace restored cleanly.' : '备份已恢复生效。', 'info');
+                    onNotify(copy.settings.devices.restoreDoneToast, 'info');
                   } catch (err) {
                     onNotify(formatLocalizedError(err, locale), 'error');
                   } finally {
@@ -724,7 +657,7 @@ export function DeviceDataSection({
                   color: 'var(--ailora-action-ink)',
                 }}
               >
-                {isEn ? 'Confirm Restore' : '确认写入并恢复'}
+                {copy.settings.devices.restoreConfirmBtn}
               </button>
               <button
                 type="button"
@@ -735,7 +668,7 @@ export function DeviceDataSection({
                   color: 'var(--ailora-text-secondary)',
                 }}
               >
-                {isEn ? 'Cancel' : '取消'}
+                {copy.settings.devices.cancelBtn}
               </button>
             </div>
           </div>
@@ -748,12 +681,10 @@ export function DeviceDataSection({
           <div className="flex items-center justify-between gap-3">
             <div>
               <div className="text-sm font-medium" style={{ color: 'var(--ailora-accent-danger)' }}>
-                {isEn ? 'Reset to Fresh Start' : '重置为初见状态'}
+                {copy.settings.devices.resetTitle}
               </div>
               <div className="text-xs mt-0.5" style={{ color: 'var(--ailora-text-muted)' }}>
-                {isEn
-                  ? 'Clear chats, files, runs, memories, notes, apps, recycle bin, and pending requests back to a fresh start. Private credentials are cleared too unless kept. This cannot be undone.'
-                  : '清空对话、文件、任务、记忆、手稿、应用、回收站与未决请示，回到初次打开的样子。默认连私密凭据一起清除；不可撤销，请先备份。'}
+                {copy.settings.devices.resetDesc}
               </div>
             </div>
             <button
@@ -767,7 +698,9 @@ export function DeviceDataSection({
                 color: resetOpen ? 'var(--ailora-text-secondary)' : 'var(--ailora-accent-danger)',
               }}
             >
-              {resetOpen ? (isEn ? 'Cancel' : '取消') : isEn ? 'Reset...' : '准备重置…'}
+              {resetOpen
+                ? copy.settings.devices.resetCancelBtn
+                : copy.settings.devices.resetPrepareBtn}
             </button>
           </div>
 
@@ -775,7 +708,7 @@ export function DeviceDataSection({
             <div className="pt-2 space-y-2.5 text-xs">
               {loadingResetPreview ? (
                 <div style={{ color: 'var(--ailora-text-muted)' }}>
-                  {isEn ? 'Checking what will be cleared…' : '正在清点将被擦除的内容…'}
+                  {copy.settings.devices.resetCheckingPreview}
                 </div>
               ) : resetPreview ? (
                 <div
@@ -786,7 +719,7 @@ export function DeviceDataSection({
                   }}
                 >
                   <div className="font-medium" style={{ color: 'var(--ailora-text-primary)' }}>
-                    {isEn ? 'Will be cleared' : '将被清除'}
+                    {copy.settings.devices.resetWillClearTitle}
                   </div>
                   <div className="flex flex-wrap gap-x-3 gap-y-0.5">
                     {resetPreview.items
@@ -804,17 +737,17 @@ export function DeviceDataSection({
                   <Checkbox
                     checked={resetKeepModels}
                     onChange={setResetKeepModels}
-                    ariaLabel={isEn ? 'Keep model setup & keys' : '保留已配置好的模型与密钥'}
+                    ariaLabel={copy.settings.devices.resetKeepModelsLabel}
                   />
-                  <span>{isEn ? 'Keep model setup & keys' : '保留已配置好的模型与密钥'}</span>
+                  <span>{copy.settings.devices.resetKeepModelsLabel}</span>
                 </label>
                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                   <Checkbox
                     checked={resetKeepVault}
                     onChange={setResetKeepVault}
-                    ariaLabel={isEn ? 'Keep personal credentials' : '保留私密凭据与账号密码'}
+                    ariaLabel={copy.settings.devices.resetKeepVaultLabel}
                   />
-                  <span>{isEn ? 'Keep personal credentials' : '保留私密凭据与账号密码'}</span>
+                  <span>{copy.settings.devices.resetKeepVaultLabel}</span>
                 </label>
                 <button
                   type="button"
@@ -826,7 +759,7 @@ export function DeviceDataSection({
                     color: 'var(--ailora-text-primary)',
                   }}
                 >
-                  {isEn ? 'Backup first' : '先导出一份备份'}
+                  {copy.settings.devices.resetBackupFirstBtn}
                 </button>
               </div>
 
@@ -841,7 +774,7 @@ export function DeviceDataSection({
                       : undefined
                   }
                   onChange={(e) => setResetConfirm(e.target.value)}
-                  placeholder={isEn ? 'Type RESET to confirm' : '输入 RESET 确认清空'}
+                  placeholder={copy.settings.devices.resetConfirmPlaceholder}
                   className="ailora-field flex-1 px-3 py-2 text-xs"
                 />
                 <button
@@ -870,12 +803,8 @@ export function DeviceDataSection({
                   }}
                 >
                   {resetting
-                    ? isEn
-                      ? 'Resetting...'
-                      : '正在重置…'
-                    : isEn
-                      ? 'Confirm Reset'
-                      : '彻底重置'}
+                    ? copy.settings.devices.resettingBtn
+                    : copy.settings.devices.resetConfirmBtn}
                 </button>
               </div>
             </div>

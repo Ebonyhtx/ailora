@@ -77,3 +77,12 @@
 `端侧语音`, `书案目录`, `开卷对照`, `旁聊`, `深专注`, `Ailora 要做的事`, `行迹记录`, `Ailora 的家`, `惦记`, `Ailora 的请求`, `本地加密保险箱（Vault）`, `身份`, `画板`.
 
 If a future feature needs one of these concepts, give it a new literary name and add it to this section and to the `web.test.tsx` banned-label assertion in the same PR.
+
+---
+
+## 5. Localization & Copy Guard (ADR-0068)
+
+- `zh-CN` is the key source and `en-US` is typed against the same `CopyBundle` interfaces; shared copy domains live under `apps/web/src/lib/copy/` (`common`, `errors`, `chat`, `collection`, `watch`, `footprint`), while the larger `settings` and `models` domains are composed lazily by `copy/settings-bundle.ts` (`getSettingsCopy`) with the SettingsDialog chunk.
+- Components never hardcode UI prose or inline locale branches; they read localized copy and helpers from the locale/copy bundle, and `copy.test.ts` asserts recursive ZH/EN key parity plus localized upload-date formatting.
+- `node scripts/check-i18n.mjs` (part of `pnpm verify`) enforces zero inline `isEn`/`locale === 'en-US'` branches and zero hardcoded UI prose across string/template literals, JSX text/expression containers, user-facing attributes and UI-labelled object properties, with narrow technical exclusions and an exact-count shrink-only `scripts/i18n-allowlist.json`.
+- English render tests exercise the seven Settings pages, key dialogs and workspaces with `locale="en-US"` and assert no unexpected Chinese fallback copy; the initial JS gzip budget remains fixed at 307,200 B.

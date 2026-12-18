@@ -487,12 +487,15 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
       const completed = h.runStore.requireRun(runId);
       expect(completed.status).toBe('completed');
       expect(completed.brief_version).toBe(2);
-      expect(workerCalls).toBeGreaterThanOrEqual(4);
+      // finish is terminal (stopWhenToolNames), so no extra post-finish confirmation call is made.
+      expect(workerCalls).toBe(3);
       expect(verifierCalls).toBeGreaterThanOrEqual(1);
+      // With terminal finish, the refused old finish result and the brief revision arrive together
+      // on the next worker round before the worker acknowledges and finishes again.
       expect(workerPrompts[1]).toContain('尚未确认');
-      expect(workerPrompts[2]).toContain('brief_revision');
-      expect(workerPrompts[2]).toContain('version=\\"2\\"');
-      expect(workerPrompts[2]).toContain('新要求：语气克制');
+      expect(workerPrompts[1]).toContain('brief_revision');
+      expect(workerPrompts[1]).toContain('version=\\"2\\"');
+      expect(workerPrompts[1]).toContain('新要求：语气克制');
       for (const prompt of verifierPrompts) {
         expect(prompt).toContain('新要求：语气克制');
         expect(prompt).not.toContain('旧要求：内容准确');

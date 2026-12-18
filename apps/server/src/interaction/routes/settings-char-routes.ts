@@ -9,7 +9,7 @@ import {
   isThemeId,
   type ThemeColorTokens,
 } from '@ailora/design-tokens';
-import { AiloraError } from '@ailora/protocol';
+import { AiloraError, type SandboxRuntimeStatus } from '@ailora/protocol';
 import { appendEventLog, withImmediateTx } from '../../db/index.js';
 import {
   loadCharacterState,
@@ -87,13 +87,21 @@ export function registerSettingsCharRoutes(app: Hono<HonoEnv>, deps: Interaction
           }
         })()
       : UiPrefsSchema.parse({});
+    const runtime: SandboxRuntimeStatus = deps.sandboxStatus?.() ?? {
+      configured: deps.sandboxReady === true,
+      sandbox_ready: deps.sandboxReady === true,
+      broker_status: deps.sandboxReady === true ? 'ready' : 'not_configured',
+      docker_ready: null,
+      sandbox_image_present: null,
+      degraded_reasons: [],
+      package_profile: null,
+      last_checked_at: null,
+    };
     return c.json({
       user_state: state,
       theme_id: themeMeta?.value ?? 'cotton-paper',
       ui_prefs: uiPrefs,
-      runtime: {
-        sandbox_ready: deps.sandboxReady === true,
-      },
+      runtime,
     });
   });
 

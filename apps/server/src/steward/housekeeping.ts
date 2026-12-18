@@ -1,21 +1,15 @@
-import { existsSync, readdirSync, rmSync, statSync, statfsSync, unlinkSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { join, resolve, sep } from 'node:path';
+import { DISK_CRIT_PCT, DISK_WARN_PCT } from '@ailora/protocol';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import type { ClaimRow } from './claims.js';
+import { defaultDiskUsedRatio, workspaceDatabasePaths } from './disk-metrics.js';
 
 export type StatFsRatioFn = (path: string) => number;
 
-function defaultDiskUsedRatio(targetPath: string): number {
-  try {
-    const st = statfsSync(targetPath);
-    if (st.blocks <= 0) return 0;
-    const used = st.blocks - st.bavail;
-    return Math.min(1, Math.max(0, used / st.blocks));
-  } catch {
-    return 0;
-  }
-}
+/** Cache root entries reserved for the opt-in sandbox package cache (ADR-0066/ADR-0068). */
+const RESERVED_CACHE_ENTRIES = new Set(['packages', 'package-cache']);
 
 export interface EntropyMetrics {
   readonly databaseBytes: number;
@@ -87,8 +81,7 @@ function sumDirectoryBytes(dirPath: string): number {
 }
 
 export function getWorkspaceStorageStats(dataDir: string): WorkspaceStorageStats {
-  const dbPath = join(dataDir, 'ailora.db');
-  const walPath = join(dataDir, 'ailora.db-wal');
+  const { dbPath, walPath } = workspaceDatabasePaths(dataDir);
   const databaseBytes =
     (existsSync(dbPath) ? statSync(dbPath).size : 0) +
     (existsSync(walPath) ? statSync(walPath).size : 0);
@@ -162,8 +155,7 @@ function getPendingCheckpointProtection(db: DatabaseSync): {
 
 export function getEntropyMetrics(db: DatabaseSync, dataDir: string): EntropyMetrics {
   const storage = getWorkspaceStorageStats(dataDir);
-  const dbPath = join(dataDir, 'ailora.db');
-  const walPath = join(dataDir, 'ailora.db-wal');
+  const { dbPath, walPath } = workspaceDatabasePaths(dataDir);
   const walBytes = existsSync(walPath) ? statSync(walPath).size : 0;
   const activeRows = db
     .prepare(
@@ -339,8 +331,10 @@ export function runNightlyHousekeeping(input: {
     }
     let clearedCacheEntries = 0;
     const cacheRoot = join(input.dataDir, 'cache');
-    if (diskUsedRatio >= 0.8 && existsSync(cacheRoot)) {
-      clearedCacheEntries = readdirSync(cacheRoot, { withFileTypes: true }).length;
+    if (diskUsedRatio * 100 >= DISK_WARN_PCT && existsSync(cacheRoot)) {
+      clearedCacheEntries = readdirSync(cacheRoot, { withFileTypes: true }).filter(
+        (entry) => !RESERVED_CACHE_ENTRIES.has(entry.name),
+      ).length;
     }
     return {
       decayedClaims,
@@ -367,7 +361,7 @@ export function runNightlyHousekeeping(input: {
       deletedLogFiles,
       clearedCacheEntries,
       diskUsedRatio,
-      writeProtected: diskUsedRatio >= 0.9,
+      writeProtected: diskUsedRatio * 100 >= DISK_CRIT_PCT,
       dryRun: true,
       entropy: getEntropyMetrics(input.db, input.dataDir),
       trashReminded: 0,
@@ -657,10 +651,12 @@ export function runNightlyHousekeeping(input: {
 
   const diskUsedRatio = ratioFn(input.dataDir);
   let clearedCacheEntries = 0;
-  if (diskUsedRatio >= 0.8) {
+  if (diskUsedRatio * 100 >= DISK_WARN_PCT) {
     const cacheRoot = join(input.dataDir, 'cache');
     if (existsSync(cacheRoot)) {
       for (const entry of readdirSync(cacheRoot, { withFileTypes: true })) {
+        // Never purge the owner-controlled sandbox package cache with disposable web/temp cache.
+        if (RESERVED_CACHE_ENTRIES.has(entry.name)) continue;
         rmSync(join(cacheRoot, entry.name), { recursive: true, force: true });
         clearedCacheEntries += 1;
       }
@@ -680,7 +676,7 @@ export function runNightlyHousekeeping(input: {
     deletedLogFiles,
     clearedCacheEntries,
     diskUsedRatio,
-    writeProtected: diskUsedRatio >= 0.9,
+    writeProtected: diskUsedRatio * 100 >= DISK_CRIT_PCT,
     dryRun: false,
     entropy: getEntropyMetrics(input.db, input.dataDir),
   };

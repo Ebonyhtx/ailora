@@ -27,6 +27,7 @@ import {
   McpRuntimeManager,
   purgeOrphanedElicitationSecrets,
   SandboxBrokerClient,
+  SandboxStatusProbe,
 } from './capabilities/index.js';
 import { ModelGateway, type TierCatalog } from './llm/index.js';
 import {
@@ -58,6 +59,7 @@ import {
   restoreDefaultCompanionAvatar,
   runMemoryDreaming,
   nextHeartbeatSchedulerDueMs,
+  LitestreamStatusProbe,
   readProactivePreferences,
   requestHeartbeatEvent,
   resolveUserTimeZone,
@@ -363,6 +365,20 @@ export function startAiloraServer(
           connectorPolicy,
         })
       : null;
+  const sandboxStatusProbe = new SandboxStatusProbe(sandboxClient, {
+    onLog: (level, fields, message) => {
+      if (level === 'warn') logger.warn(fields, message);
+      else logger.info(fields, message);
+    },
+  });
+  sandboxStatusProbe.start();
+  const litestreamStatusProbe = new LitestreamStatusProbe(config.litestreamMetricsUrl, {
+    onLog: (level, fields, message) => {
+      if (level === 'warn') logger.warn(fields, message);
+      else logger.info(fields, message);
+    },
+  });
+  litestreamStatusProbe.start();
   const mcpManager = new McpRuntimeManager({
     db,
     dataDir: config.dataDir,
@@ -373,6 +389,7 @@ export function startAiloraServer(
     allowPrivateHosts: config.allowPrivateEgressHosts,
     elicitationDecision: createDurableMcpElicitationDecider({ db, vault, approvalGate }),
     ...(sandboxClient ? { sandboxClient } : {}),
+    sandboxAvailable: () => sandboxStatusProbe.snapshot.sandbox_ready,
   });
   try {
     purgeOrphanedElicitationSecrets({
@@ -416,7 +433,7 @@ export function startAiloraServer(
   const workerRegistry = new WorkerRegistry();
   workerRegistry.register(new BuiltinGeneralWorkerAdapter());
   for (const extAdapter of createDefaultExternalAdapters({
-    sandboxBrokerAvailable: Boolean(sandboxClient),
+    sandboxBrokerAvailable: () => sandboxStatusProbe.snapshot.sandbox_ready,
   })) {
     workerRegistry.register(extAdapter);
   }
@@ -463,6 +480,7 @@ export function startAiloraServer(
       githubConnector,
       sandboxClient,
       sandboxImage: config.sandboxImage,
+      sandboxAvailable: () => sandboxStatusProbe.awaitDecision(),
       mcpManager,
       browserSessionManager,
       deskBridge: workerDeskBridge,
@@ -881,7 +899,9 @@ export function startAiloraServer(
     browserSessionManager,
     connectorPolicy,
     preapprovalStore,
-    sandboxReady: Boolean(sandboxClient),
+    sandboxReady: sandboxStatusProbe.snapshot.sandbox_ready,
+    sandboxStatus: () => sandboxStatusProbe.snapshot,
+    litestreamStatus: () => litestreamStatusProbe.snapshot,
     mcpInspect: (serverId) => mcpManager.listServerTools(serverId),
     mcpOAuthStart: (serverId, redirectUri) => mcpManager.startOAuth(serverId, redirectUri),
     mcpOAuthComplete: (serverId, input) => mcpManager.completeOAuth(serverId, input),
@@ -1153,6 +1173,8 @@ export function startAiloraServer(
     host: config.host,
     port: config.port,
     async stop() {
+      sandboxStatusProbe.stop();
+      litestreamStatusProbe.stop();
       systemTimer.stop();
       if (memoryExportTimer) clearTimeout(memoryExportTimer);
       unsubscribeClaims();

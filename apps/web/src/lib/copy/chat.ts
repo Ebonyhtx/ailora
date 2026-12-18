@@ -1,0 +1,995 @@
+/**
+ * Chat stream, request details, onboarding, checkpoint and elicitation copy domain.
+ * ZH is the source of truth for keys; EN is typed as ChatCopy so missing or extra keys fail typecheck.
+ */
+export interface ChatCopy {
+  /** Which side of server-provided zh/en label pairs belongs to this copy bundle. */
+  readonly dataLabelLocale: 'zh' | 'en';
+  readonly yes: string;
+  readonly no: string;
+  readonly listSeparator: string;
+  readonly semicolonSeparator: string;
+  readonly answerKeyValueSeparator: string;
+  readonly answerKeyLabels: Readonly<Record<string, string>>;
+  readonly answerValueLabels: Readonly<Record<string, string>>;
+
+  // Shared stream / delivery cards
+  readonly fileOpen: string;
+  readonly openItemAriaPrefix: string;
+  readonly openImageAriaPrefix: string;
+  readonly openApp: string;
+  readonly boardSummaryFallback: string;
+  readonly boardBadgeApp: string;
+  readonly themePrompt: string;
+  readonly chooseOnePrompt: string;
+  readonly audioNoteFallback: string;
+  readonly deliveryMore: string;
+  readonly companionArtworkAlt: string;
+  readonly galleryStateAlt: string;
+  readonly galleryImageAlt: string;
+  readonly quickHintShort: string;
+  readonly somethingElse: string;
+  readonly customOptionPlaceholderShort: string;
+  readonly confirmedFallback: string;
+  readonly answerPlaceholder: string;
+  readonly customOptionPlaceholder: string;
+  readonly checkpointUnavailable: string;
+  readonly pluginCardUnavailable: string;
+  readonly downloadDeliverables: string;
+  readonly urgentApprovalTemplate: string;
+  readonly hiddenQueueTemplate: string;
+  readonly downloadError: string;
+  readonly downloadPreparing: string;
+  readonly allDeliverables: string;
+  readonly deliverablesCountTemplate: string;
+  readonly lightboxAlt: string;
+
+  // Slips
+  readonly eyebrowBrowser: string;
+  readonly labelPage: string;
+  readonly labelState: string;
+  readonly labelAddress: string;
+  readonly eyebrowManuscript: string;
+  readonly proposalSlipFallbackTitle: string;
+  readonly proposalSeeChange: string;
+  readonly proposalWriteIn: string;
+  readonly proposalSlipKeep: string;
+  readonly eyebrowScheduledTask: string;
+  readonly routineSlipFallbackTitle: string;
+  readonly routineSlipFallbackPrompt: string;
+  readonly decisionAllowAuto: string;
+  readonly decisionAskFirst: string;
+  readonly eyebrowPlugins: string;
+  readonly pluginActionFallbackTitle: string;
+  readonly labelPlugin: string;
+  readonly labelSource: string;
+  readonly labelComponent: string;
+  readonly labelScope: string;
+  readonly toolsLabel: string;
+  readonly sitesLabel: string;
+  readonly toolsPrefix: string;
+  readonly sitesPrefix: string;
+  readonly warningsPrefix: string;
+  readonly pluginWorking: string;
+  readonly pluginComponentTypeLabels: Readonly<Record<string, string>>;
+  readonly pluginComponentStatusLabels: Readonly<Record<string, string>>;
+  readonly elicitationPolicyLabels: Readonly<Record<string, string>>;
+  readonly elicitationPolicyFallback: string;
+  readonly riskLabelPrefix: string;
+  readonly riskTierLabels: Readonly<Record<string, string>>;
+  readonly riskTierFallback: string;
+  readonly approveComponent: string;
+  readonly revokeApproval: string;
+  readonly pluginInstall: string;
+  readonly pluginRemove: string;
+  readonly pluginEnable: string;
+  readonly pluginDisable: string;
+  readonly pluginConfirm: string;
+  readonly checkpointWord: string;
+  readonly eyebrowApproval: string;
+  readonly eyebrowTheme: string;
+  readonly eyebrowReminder: string;
+  readonly eyebrowNote: string;
+  readonly noteFallbackTitle: string;
+  readonly approvalRiskHigh: string;
+  readonly approvalRiskMedium: string;
+  readonly approvalRiskLow: string;
+  readonly highRiskReasonFallback: string;
+  readonly expiredSuffix: string;
+  readonly approvalExpiredBodySlip: string;
+  readonly labelAction: string;
+  readonly labelDestinationSlip: string;
+  readonly labelRisk: string;
+  readonly labelWhy: string;
+  readonly approvalReissueEnded: string;
+  readonly reissuing: string;
+  readonly reissue: string;
+  readonly ignore: string;
+  readonly eyebrowExternalTool: string;
+  readonly elicitationTitleFallback: string;
+  readonly labelServer: string;
+  readonly labelLink: string;
+  readonly sendingResponding: string;
+  readonly approveAndContinue: string;
+  readonly decline: string;
+  readonly scopeGrantAlways: string;
+  readonly packageGrantAlways: string;
+  readonly confirmAndPay: string;
+  readonly labelValidUntil: string;
+  readonly changeSomething: string;
+  readonly allowSimilarHere: string;
+  readonly stopHere: string;
+
+  // Request detail dialog
+  readonly actionFailed: string;
+  readonly timelinePendingWithExpiry: string;
+  readonly timelineSent: string;
+  readonly timelineDecided: string;
+  readonly timelineExpired: string;
+  readonly scopeOnce: string;
+  readonly scopeRun: string;
+  readonly scopeAlways: string;
+  readonly riskImportant: string;
+  readonly riskModerate: string;
+  readonly riskLight: string;
+  readonly openingRecordShort: string;
+  readonly openingRecord: string;
+  readonly pluginRequestSection: string;
+  readonly respondInDialogue: string;
+  readonly checkpointSectionLabel: string;
+  readonly answerYouWrote: string;
+  readonly answerYouChose: string;
+  readonly noAnswerLeft: string;
+  readonly seeOtherOptions: string;
+  readonly whatYouLeft: string;
+  readonly noReadableAnswer: string;
+  readonly whatThisAllowed: string;
+  readonly viaPrefix: string;
+  readonly toPrefix: string;
+  readonly seeExactAction: string;
+  readonly ignoredNote: string;
+  readonly approvalExpiredBodyDetail: string;
+  readonly elicitationSectionLabel: string;
+  readonly elicitationSettled: string;
+  readonly proposalTitleSoul: string;
+  readonly proposalTitleUser: string;
+  readonly proposalTitleSelf: string;
+  readonly proposedChangesAria: string;
+  readonly approveChange: string;
+  readonly proposalDetailKeep: string;
+  readonly linkedTask: string;
+  readonly backToDialogue: string;
+  readonly settledNote: string;
+  readonly workspaceDestination: string;
+  readonly storedCredential: string;
+  readonly connectorLabels: Readonly<Record<string, string>>;
+  readonly connectorExternalTool: string;
+  readonly connectorFallbackTool: string;
+
+  // Checkpoints
+  readonly evidenceUnavailable: string;
+  readonly spendAmountUnstated: string;
+  readonly labelTarget: string;
+  readonly labelThisTime: string;
+  readonly labelFromPage: string;
+  readonly spendPageSourceSuffix: string;
+  readonly mergedPaymentTitle: string;
+  readonly labelDestination: string;
+  readonly mergedPaymentRiskValue: string;
+  readonly changeRequestLabel: string;
+  readonly changeRequestPlaceholder: string;
+  readonly hideComment: string;
+  readonly submittingChanges: string;
+  readonly applyChange: string;
+  readonly stopConfirmAria: string;
+  readonly stopConfirmPrompt: string;
+  readonly stopping: string;
+  readonly stopConfirmBtn: string;
+  readonly keepGoing: string;
+  readonly yesContinue: string;
+  readonly checkpointHint: string;
+  readonly checkpointKindSpend: string;
+  readonly checkpointKindLook: string;
+  readonly checkpointKindDirection: string;
+  readonly checkpointKindPlan: string;
+  readonly checkpointKindDelivery: string;
+  readonly checkpointKindDefault: string;
+  readonly checkpointStatusWaiting: string;
+  readonly checkpointStatusApproved: string;
+  readonly checkpointStatusChanges: string;
+  readonly checkpointStatusStopped: string;
+  readonly checkpointStatusCancelled: string;
+  readonly waitedPrefix: string;
+  readonly decisionCommentLabel: string;
+  readonly checkpointDetailHint: string;
+  readonly checkpointCardKindSpend: string;
+  readonly checkpointCardKindLook: string;
+  readonly checkpointCardKindDirection: string;
+  readonly checkpointCardKindPlan: string;
+  readonly checkpointCardKindDefault: string;
+  readonly checkpointEyebrow: string;
+  readonly paymentReconfirmNotice: string;
+
+  // Elicitation fields
+  readonly elicitationRequired: string;
+  readonly elicitationMustBeText: string;
+  readonly elicitationTooShort: string;
+  readonly elicitationTooLong: string;
+  readonly elicitationInvalidChoice: string;
+  readonly elicitationInvalidChoicePlural: string;
+  readonly elicitationMustBeEmail: string;
+  readonly elicitationMustBeUrl: string;
+  readonly elicitationMustBeNumber: string;
+  readonly elicitationMustBeInteger: string;
+  readonly elicitationBelowMin: string;
+  readonly elicitationAboveMax: string;
+  readonly elicitationMustBeBoolean: string;
+  readonly elicitationMustBeList: string;
+  readonly elicitationMinItems: string;
+  readonly elicitationMaxItems: string;
+  readonly elicitationSelectPlaceholder: string;
+  readonly elicitationSeparateItems: string;
+
+  // Onboarding
+  readonly devicePhone: string;
+  readonly deviceDesktop: string;
+  readonly pairLinkInvalid: string;
+  readonly pairLinkFilled: string;
+  readonly saveFailed: string;
+  readonly brandSub: string;
+  readonly eyebrowPairingReady: string;
+  readonly eyebrowFirstStep: string;
+  readonly eyebrowAddDevice: string;
+  readonly titlePairingPrefill: string;
+  readonly titleWelcome: string;
+  readonly titleConnectDevice: string;
+  readonly leadPairingPrefill: string;
+  readonly leadAddDevice: string;
+  readonly stepNameDevice: string;
+  readonly stepPickModel: string;
+  readonly fieldCompanionName: string;
+  readonly fieldDeviceName: string;
+  readonly startTogether: string;
+  readonly trustLocal: string;
+  readonly trustAddDevices: string;
+  readonly trustKeysEncrypted: string;
+  readonly pairExistingLink: string;
+  readonly fieldDeviceNamePair: string;
+  readonly pairLoaded: string;
+  readonly secretFilled: string;
+  readonly pasteLinkLabel: string;
+  readonly fillBtn: string;
+  readonly manualDivider: string;
+  readonly pairingIdLabel: string;
+  readonly oneTimeSecretLabel: string;
+  readonly hideSecret: string;
+  readonly showSecret: string;
+  readonly secretPlaceholder: string;
+  readonly useLinkPairDetails: string;
+  readonly confirmPairing: string;
+  readonly backToWelcome: string;
+  readonly eyebrowSecondStep: string;
+  readonly modelTitle: string;
+  readonly modelProvidersAria: string;
+  readonly modelNameLabel: string;
+  readonly endpointUrlLabel: string;
+  readonly localKeyHint: string;
+  readonly saveEnterDesk: string;
+  readonly skipForNow: string;
+  readonly modelPresetLabels: Readonly<Record<string, string>>;
+}
+
+export function formatChatCopy(
+  template: string,
+  values: Readonly<Record<string, string | number>>,
+): string {
+  return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) => {
+    const value = values[key];
+    return value === undefined ? match : String(value);
+  });
+}
+
+export function pickLocalizedLabel(
+  copy: ChatCopy,
+  zh: string | undefined,
+  en: string | undefined,
+): string | undefined {
+  const byLocale = { zh, en } as const;
+  return byLocale[copy.dataLabelLocale];
+}
+
+export function formatElicitationPolicy(policy: string, copy: ChatCopy): string {
+  const template = copy.elicitationPolicyLabels[policy] ?? copy.elicitationPolicyFallback;
+  return formatChatCopy(template, { policy });
+}
+
+export function formatRiskTier(tier: string, copy: ChatCopy): string {
+  const label = copy.riskTierLabels[tier] ?? copy.riskTierFallback;
+  return formatChatCopy(label, { tier });
+}
+
+export const CHAT_ZH: ChatCopy = {
+  dataLabelLocale: 'zh',
+  yes: '是',
+  no: '否',
+  listSeparator: '、',
+  semicolonSeparator: '；',
+  answerKeyValueSeparator: '：',
+  answerKeyLabels: {
+    new_name: '名字',
+    name: '名字',
+    nickname: '称呼',
+    topic: '主题',
+    genre: '类型',
+    purpose: '用途',
+    length: '篇幅',
+    theme: '笺色',
+    title: '题目',
+    prompt: '想说的话',
+    decision: '选择',
+    scope: '范围',
+  },
+  answerValueLabels: {
+    ask_first: '只创建，每次先问我',
+    allow_auto: '允许并创建',
+    cancel: '取消',
+    approve: '同意',
+    reject: '不同意',
+    allow: '允许',
+    deny: '婉拒',
+    once: '仅这一次',
+    run: '仅这件事',
+    always: '长期允许',
+    auto: '每次自动办理',
+  },
+
+  fileOpen: '查看',
+  openItemAriaPrefix: '打开 ',
+  openImageAriaPrefix: '查看 ',
+  openApp: '打开应用',
+  boardSummaryFallback: '可交互应用，点击打开使用。',
+  boardBadgeApp: '应用',
+  themePrompt: '挑一张素笺底色',
+  chooseOnePrompt: '选一个方向',
+  audioNoteFallback: '语音片段',
+  deliveryMore: '还有 {count} 份 · 查看全部',
+  companionArtworkAlt: '伙伴画作',
+  galleryStateAlt: '画面 {index}',
+  galleryImageAlt: '图片 {index}',
+  quickHintShort: '点一下就好。',
+  somethingElse: '其他…',
+  customOptionPlaceholderShort: '按你的意思写一句…',
+  confirmedFallback: '已确认',
+  answerPlaceholder: '写在这里…',
+  customOptionPlaceholder: '写一句你的想法…',
+  checkpointUnavailable: '现在暂时无法回应这张确认。',
+  pluginCardUnavailable: '现在暂时无法回应这张卡片。',
+  downloadDeliverables: '下载成果',
+  urgentApprovalTemplate: '一个确认即将过期（{time}）· 先处理',
+  hiddenQueueTemplate: '还有 {count} 个等你确认',
+  downloadError: '下载没有完成，请再试一次。',
+  downloadPreparing: '正在准备下载…',
+  allDeliverables: '全部成果',
+  deliverablesCountTemplate: '共 {count} 份',
+  lightboxAlt: '预览',
+
+  eyebrowBrowser: '浏览',
+  labelPage: '页面',
+  labelState: '状态',
+  labelAddress: '地址',
+  eyebrowManuscript: '手稿',
+  proposalSlipFallbackTitle: '手稿里的一处小改动',
+  proposalSeeChange: '看看改动',
+  proposalWriteIn: '写进去吧',
+  proposalSlipKeep: '先不改',
+  eyebrowScheduledTask: '约定',
+  routineSlipFallbackTitle: '一件定时的事',
+  routineSlipFallbackPrompt: '要允许它按时自己办，还是每次先问你？',
+  decisionAllowAuto: '允许并创建',
+  decisionAskFirst: '只创建，每次先问我',
+  eyebrowPlugins: '插件',
+  pluginActionFallbackTitle: '插件操作',
+  labelPlugin: '插件',
+  labelSource: '来源',
+  labelComponent: '组件',
+  labelScope: '范围',
+  toolsLabel: '工具',
+  sitesLabel: '站点',
+  toolsPrefix: '工具：',
+  sitesPrefix: '站点：',
+  warningsPrefix: '提示：',
+  pluginWorking: '正在处理…',
+  pluginComponentTypeLabels: {
+    skill: '技能',
+    mcp: '外部工具',
+    unsupported: '不支持的内容',
+  },
+  pluginComponentStatusLabels: {
+    ready: '可用',
+    needs_approval: '待审批',
+    disabled: '已禁用',
+    invalid: '无效',
+    unsupported: '不支持',
+    quarantined: '已隔离',
+    unavailable: '暂不可用',
+    error: '出错',
+    pending: '待审批',
+    approved: '已批准',
+    revoked: '已撤销',
+    not_required: '无需审批',
+  },
+  elicitationPolicyLabels: {
+    deny: '补充信息：拒绝',
+    approval_gated: '补充信息：需要审批',
+  },
+  elicitationPolicyFallback: '补充信息：需要审批',
+  riskLabelPrefix: '风险：',
+  riskTierLabels: {
+    high: '高',
+    medium: '适中',
+    low: '轻',
+  },
+  riskTierFallback: '适中',
+  approveComponent: '批准授权',
+  revokeApproval: '撤销授权',
+  pluginInstall: '确认安装',
+  pluginRemove: '确认移除',
+  pluginEnable: '确认启用',
+  pluginDisable: '确认禁用',
+  pluginConfirm: '确认',
+  checkpointWord: '请你确认',
+  eyebrowApproval: '请示',
+  eyebrowTheme: '笺色',
+  eyebrowReminder: '提醒',
+  eyebrowNote: '小笺',
+  noteFallbackTitle: '小小一张笺',
+  approvalRiskHigh: '高',
+  approvalRiskMedium: '适中',
+  approvalRiskLow: '轻',
+  highRiskReasonFallback: '这是高风险操作，需要你在场逐次确认。',
+  expiredSuffix: ' · 已过期',
+  approvalExpiredBodySlip: '这张确认已经过期。可以重新发起（新的 15 分钟有效期），或者忽略它。',
+  labelAction: '动作',
+  labelDestinationSlip: '去处',
+  labelRisk: '风险',
+  labelWhy: '缘由',
+  approvalReissueEnded: '这件事已经结束，不能再重新发起。',
+  reissuing: '正在重新发起…',
+  reissue: '重新发起',
+  ignore: '忽略',
+  eyebrowExternalTool: '外部工具',
+  elicitationTitleFallback: '外部工具请求补充信息',
+  labelServer: '服务',
+  labelLink: '链接',
+  sendingResponding: '正在回应…',
+  approveAndContinue: '批准并继续',
+  decline: '拒绝',
+  scopeGrantAlways: '以后同范围都准许',
+  packageGrantAlways: '以后同包名都准许',
+  confirmAndPay: '确认并支付',
+  labelValidUntil: '有效期至',
+  changeSomething: '改一下',
+  allowSimilarHere: '本次任务内同类操作都准许',
+  stopHere: '先停下',
+
+  actionFailed: '操作没有完成，请稍后再试。',
+  timelinePendingWithExpiry: '{sent} 递出 · {until} 前都可以回应',
+  timelineSent: '{sent} 递出',
+  timelineDecided: '{sent} 递出 · {decided} 有了着落',
+  timelineExpired: '{sent} 递出 · {expires} 过了期限',
+  scopeOnce: '仅这一次',
+  scopeRun: '这件事',
+  scopeAlways: '长期许可',
+  riskImportant: '要紧',
+  riskModerate: '适中',
+  riskLight: '轻',
+  openingRecordShort: '正在翻看…',
+  openingRecord: '正在翻看这张请示…',
+  pluginRequestSection: '插件确认',
+  respondInDialogue: '请回到对话里回应。',
+  checkpointSectionLabel: '人工确认',
+  answerYouWrote: '你写的是',
+  answerYouChose: '你选的是',
+  noAnswerLeft: '这里没有留下回答',
+  seeOtherOptions: '看看当时还有哪些可选',
+  whatYouLeft: '你留下的回答',
+  noReadableAnswer: '这里没有留下可读的回答',
+  whatThisAllowed: '这张请示允许的事',
+  viaPrefix: '经由 ',
+  toPrefix: '去向 ',
+  seeExactAction: '看看具体要做什么',
+  ignoredNote: '已忽略，没有授权或消耗任何额度。',
+  approvalExpiredBodyDetail: '这张确认已经过期。可以重新发起（新的 15 分钟有效期），或者忽略它。',
+  elicitationSectionLabel: '外部工具请求补充信息',
+  elicitationSettled: '这条补充信息请求已有结果。',
+  proposalTitleSoul: '关于「心性」的修改',
+  proposalTitleUser: '关于「关于你」的修改',
+  proposalTitleSelf: '关于「自述」的修改',
+  proposedChangesAria: '改动预览',
+  approveChange: '同意修改',
+  proposalDetailKeep: '暂不改动',
+  linkedTask: '关联的事情',
+  backToDialogue: '回到对话里回应',
+  settledNote: '已经落定，案上的卡片收回，记录留在这里。',
+  workspaceDestination: '这次任务的工作区',
+  storedCredential: '已存凭据',
+  connectorLabels: {
+    http: '网页',
+    email: '邮件',
+    browser: '浏览器',
+    fs: '本地文件',
+    file: '本地文件',
+    sandbox: '命令',
+    search: '搜索',
+    github: 'GitHub',
+    mcp: '外部工具',
+  },
+  connectorExternalTool: '外部工具',
+  connectorFallbackTool: '一个工具',
+
+  evidenceUnavailable: '证据已失效，无法预览',
+  spendAmountUnstated: '未写明确切金额',
+  labelTarget: '目标',
+  labelThisTime: '本次金额',
+  labelFromPage: '页面所示',
+  spendPageSourceSuffix: '（来自页面文本，仅供参考）',
+  mergedPaymentTitle: '同时需要确认支付',
+  labelDestination: '去向',
+  mergedPaymentRiskValue: '高 · 仅本次 · 15 分钟内有效',
+  changeRequestLabel: '修改意见',
+  changeRequestPlaceholder: '想怎么改？不写也会按更高质量再调整。',
+  hideComment: '收起',
+  submittingChanges: '正在提交…',
+  applyChange: '按这个改',
+  stopConfirmAria: '确认先停下',
+  stopConfirmPrompt: '确定先停下吗？这件事会停在这里。',
+  stopping: '正在停下…',
+  stopConfirmBtn: '确定停下',
+  keepGoing: '再想想',
+  yesContinue: '可以，继续',
+  checkpointHint: '点一下就好。你的决定会直接告诉正在等的事。',
+  checkpointKindSpend: '花费',
+  checkpointKindLook: '审美',
+  checkpointKindDirection: '方向',
+  checkpointKindPlan: '方案',
+  checkpointKindDelivery: '交付',
+  checkpointKindDefault: '确认',
+  checkpointStatusWaiting: '等你确认',
+  checkpointStatusApproved: '已同意',
+  checkpointStatusChanges: '已提修改',
+  checkpointStatusStopped: '已停下',
+  checkpointStatusCancelled: '已取消',
+  waitedPrefix: '已等 ',
+  decisionCommentLabel: '你的意见',
+  checkpointDetailHint: '可在对话卡片或足迹详情里回应。',
+  checkpointCardKindSpend: '花费确认',
+  checkpointCardKindLook: '请你确认风格',
+  checkpointCardKindDirection: '请你确认方向',
+  checkpointCardKindPlan: '请你确认方案',
+  checkpointCardKindDefault: '请你确认',
+  checkpointEyebrow: '请你确认 · {kind}',
+  paymentReconfirmNotice:
+    '支付确认已过期，请重新确认本次支付：同一目标、金额与币种，15 分钟内有效；花费检查点仍然有效。',
+
+  elicitationRequired: '请填写「{label}」',
+  elicitationMustBeText: '「{label}」需要填写文字',
+  elicitationTooShort: '「{label}」太短了（至少 {min} 字）',
+  elicitationTooLong: '「{label}」太长了（最多 {max} 字）',
+  elicitationInvalidChoice: '请选择有效的「{label}」',
+  elicitationInvalidChoicePlural: '请选择有效的「{label}」',
+  elicitationMustBeEmail: '「{label}」需要是邮箱地址',
+  elicitationMustBeUrl: '「{label}」需要是网址',
+  elicitationMustBeNumber: '「{label}」需要填写数字',
+  elicitationMustBeInteger: '「{label}」需要是整数',
+  elicitationBelowMin: '「{label}」不能小于 {min}',
+  elicitationAboveMax: '「{label}」不能大于 {max}',
+  elicitationMustBeBoolean: '「{label}」需要选择是或否',
+  elicitationMustBeList: '「{label}」需要是列表',
+  elicitationMinItems: '「{label}」至少选择 {min} 项',
+  elicitationMaxItems: '「{label}」最多选择 {max} 项',
+  elicitationSelectPlaceholder: '请选择',
+  elicitationSeparateItems: '多项请用逗号分隔',
+
+  devicePhone: '手机随身',
+  deviceDesktop: '桌前电脑',
+  pairLinkInvalid: '没有识别到完整的配对链接，请确认链接里同时带有配对编号和一次性口令。',
+  pairLinkFilled: '已从链接读入配对编号与口令，点下方「确认接入」即可。',
+  saveFailed: '保存失败',
+  brandSub: '只属于你的案头伙伴',
+  eyebrowPairingReady: '配对链接已识别',
+  eyebrowFirstStep: '初次开启 · 第 1 步 / 共 2 步',
+  eyebrowAddDevice: '接入新设备',
+  titlePairingPrefill: '把这台设备接到桌前',
+  titleWelcome: '你好，我安安静静在这里了。',
+  titleConnectDevice: '接入一台新设备',
+  leadPairingPrefill: '配对信息已经随链接带好，给这台设备起个名字，点一下就能坐回桌前。',
+  leadAddDevice:
+    '先在已有 Ailora 的设备上打开「设置 → 设备与备份 → 配对一台新设备」，再扫描二维码或把配对链接粘贴到下面。',
+  stepNameDevice: '起名与设备',
+  stepPickModel: '选择模型',
+  fieldCompanionName: '你想怎么称呼我？',
+  fieldDeviceName: '给这台设备起个名字',
+  startTogether: '开始同桌',
+  trustLocal: '本地优先 · 无遥测上报',
+  trustAddDevices: '之后可在设置里添加手机或电脑',
+  trustKeysEncrypted: '密钥加密保存',
+  pairExistingLink: '已有 Ailora 在别的设备上？用配对链接或配对码接入',
+  fieldDeviceNamePair: '这台设备叫什么',
+  pairLoaded: '已从链接读取配对编号与口令',
+  secretFilled: '一次性口令已自动填入',
+  pasteLinkLabel: '粘贴另一台设备生成的配对链接（最省事）',
+  fillBtn: '识别填入',
+  manualDivider: '或手动填写配对编号与口令',
+  pairingIdLabel: '配对编号',
+  oneTimeSecretLabel: '一次性口令',
+  hideSecret: '隐藏',
+  showSecret: '显示',
+  secretPlaceholder: '粘贴一次性口令',
+  useLinkPairDetails: '改用链接里的配对信息',
+  confirmPairing: '确认接入',
+  backToWelcome: '返回首次开启',
+  eyebrowSecondStep: '初次开启 · 第 2 步 / 共 2 步',
+  modelTitle: '挑一个趁手的大模型',
+  modelProvidersAria: '模型服务',
+  modelNameLabel: '模型名称',
+  endpointUrlLabel: '接口地址',
+  localKeyHint: '密钥加密保存在本机，解锁钥匙放在用户配置目录，不放在数据目录里。',
+  saveEnterDesk: '填好了，走进桌前',
+  skipForNow: '稍后再配，先看看',
+  modelPresetLabels: {
+    deepseek: 'DeepSeek',
+    bigmodel: '智谱 GLM',
+    kimi: 'Kimi',
+    openai: 'OpenAI',
+    anthropic: 'Claude',
+    google: 'Gemini',
+    openrouter: 'OpenRouter',
+    ollama: 'Ollama 本地',
+    custom: '自定义提供商',
+  },
+};
+
+export const CHAT_EN: ChatCopy = {
+  dataLabelLocale: 'en',
+  yes: 'Yes',
+  no: 'No',
+  listSeparator: ', ',
+  semicolonSeparator: '; ',
+  answerKeyValueSeparator: ': ',
+  answerKeyLabels: {
+    new_name: 'new name',
+    name: 'name',
+    nickname: 'nickname',
+    topic: 'topic',
+    genre: 'genre',
+    purpose: 'purpose',
+    length: 'length',
+    theme: 'theme',
+    title: 'title',
+    prompt: 'prompt',
+    decision: 'decision',
+    scope: 'scope',
+  },
+  answerValueLabels: {
+    ask_first: 'Create, ask me first',
+    allow_auto: 'Allow and create',
+    cancel: 'Cancel',
+    approve: 'Approve',
+    reject: 'Decline',
+    allow: 'Allow',
+    deny: 'Decline',
+    once: 'This once',
+    run: 'This task',
+    always: 'Always allow',
+    auto: 'Auto-run each time',
+  },
+
+  fileOpen: 'Open',
+  openItemAriaPrefix: 'Open ',
+  openImageAriaPrefix: 'Open ',
+  openApp: 'Open app',
+  boardSummaryFallback: 'Interactive app · click to open and use.',
+  boardBadgeApp: 'App',
+  themePrompt: 'Paper tone',
+  chooseOnePrompt: 'Choose one',
+  audioNoteFallback: 'Audio note',
+  deliveryMore: '{count} more · View all',
+  companionArtworkAlt: 'companion artwork',
+  galleryStateAlt: 'state {index}',
+  galleryImageAlt: 'image {index}',
+  quickHintShort: 'One tap is enough.',
+  somethingElse: 'Something else…',
+  customOptionPlaceholderShort: 'Write what you prefer…',
+  confirmedFallback: 'Confirmed',
+  answerPlaceholder: 'Write your answer…',
+  customOptionPlaceholder: 'Specify custom option…',
+  checkpointUnavailable: 'This decision is unavailable right now.',
+  pluginCardUnavailable: 'This decision is unavailable right now.',
+  downloadDeliverables: 'Download deliverables',
+  urgentApprovalTemplate: 'One confirmation expires soon ({time}) · Handle it first',
+  hiddenQueueTemplate: '{count} more waiting for you',
+  downloadError: 'That download did not complete. Please try again.',
+  downloadPreparing: 'Preparing your download…',
+  allDeliverables: 'All deliverables',
+  deliverablesCountTemplate: '{count} items',
+  lightboxAlt: 'preview',
+
+  eyebrowBrowser: 'Browser',
+  labelPage: 'Page',
+  labelState: 'State',
+  labelAddress: 'Address',
+  eyebrowManuscript: 'Manuscript',
+  proposalSlipFallbackTitle: 'A small change to your manuscripts',
+  proposalSeeChange: 'See the change',
+  proposalWriteIn: 'Write it in',
+  proposalSlipKeep: 'Keep as is',
+  eyebrowScheduledTask: 'Scheduled task',
+  routineSlipFallbackTitle: 'A scheduled task',
+  routineSlipFallbackPrompt: 'Allow this task to run quietly on schedule, or ask first?',
+  decisionAllowAuto: 'Allow and create',
+  decisionAskFirst: 'Create, ask me first',
+  eyebrowPlugins: 'Plugins',
+  pluginActionFallbackTitle: 'Plugin action',
+  labelPlugin: 'Plugin',
+  labelSource: 'Source',
+  labelComponent: 'Component',
+  labelScope: 'Scope',
+  toolsLabel: 'Tools',
+  sitesLabel: 'Sites',
+  toolsPrefix: 'Tools: ',
+  sitesPrefix: 'Sites: ',
+  warningsPrefix: 'Warnings: ',
+  pluginWorking: 'Working…',
+  pluginComponentTypeLabels: {
+    skill: 'Skill',
+    mcp: 'External tool',
+    unsupported: 'Unsupported',
+  },
+  pluginComponentStatusLabels: {
+    ready: 'Ready',
+    needs_approval: 'Needs approval',
+    disabled: 'Disabled',
+    invalid: 'Invalid',
+    unsupported: 'Unsupported',
+    quarantined: 'Quarantined',
+    unavailable: 'Unavailable',
+    error: 'Error',
+    pending: 'Pending',
+    approved: 'Approved',
+    revoked: 'Revoked',
+    not_required: 'No approval needed',
+  },
+  elicitationPolicyLabels: {
+    deny: 'elicitation: {policy}',
+    approval_gated: 'elicitation: {policy}',
+  },
+  elicitationPolicyFallback: 'elicitation: {policy}',
+  riskLabelPrefix: 'risk: ',
+  riskTierLabels: {
+    high: 'high',
+    medium: 'medium',
+    low: 'low',
+  },
+  riskTierFallback: '{tier}',
+  approveComponent: 'Approve component',
+  revokeApproval: 'Revoke approval',
+  pluginInstall: 'Install',
+  pluginRemove: 'Remove',
+  pluginEnable: 'Enable',
+  pluginDisable: 'Disable',
+  pluginConfirm: 'Confirm',
+  checkpointWord: 'Checkpoint',
+  eyebrowApproval: 'Confirmation',
+  eyebrowTheme: 'Paper tone',
+  eyebrowReminder: 'Reminder',
+  eyebrowNote: 'A small note',
+  noteFallbackTitle: 'A small note',
+  approvalRiskHigh: 'High',
+  approvalRiskMedium: 'Moderate',
+  approvalRiskLow: 'Light',
+  highRiskReasonFallback: 'This is high risk and needs your confirmation in person.',
+  expiredSuffix: ' · Expired',
+  approvalExpiredBodySlip:
+    'This confirmation has expired. Reissue it for a fresh 15-minute window, or ignore it.',
+  labelAction: 'Action',
+  labelDestinationSlip: 'Target',
+  labelRisk: 'Risk',
+  labelWhy: 'Why',
+  approvalReissueEnded: 'This task has ended, so this confirmation cannot be reissued.',
+  reissuing: 'Reissuing…',
+  reissue: 'Reissue',
+  ignore: 'Ignore',
+  eyebrowExternalTool: 'External tool',
+  elicitationTitleFallback: 'Additional information requested',
+  labelServer: 'Server',
+  labelLink: 'Link',
+  sendingResponding: 'Sending…',
+  approveAndContinue: 'Approve and continue',
+  decline: 'Decline',
+  scopeGrantAlways: 'Always allow scope',
+  packageGrantAlways: 'Always allow package',
+  confirmAndPay: 'Confirm and pay',
+  labelValidUntil: 'Valid until',
+  changeSomething: 'Change something',
+  allowSimilarHere: 'Allow similar here',
+  stopHere: 'Stop here',
+
+  actionFailed: 'That action did not complete. Please try again.',
+  timelinePendingWithExpiry: 'Sent {sent} · you can answer until {until}',
+  timelineSent: 'Sent {sent}',
+  timelineDecided: 'Sent {sent} · settled {decided}',
+  timelineExpired: 'Sent {sent} · expired {expires}',
+  scopeOnce: 'This once',
+  scopeRun: 'This task',
+  scopeAlways: 'Ongoing',
+  riskImportant: 'Important',
+  riskModerate: 'Moderate',
+  riskLight: 'Light',
+  openingRecordShort: 'Opening…',
+  openingRecord: 'Opening the record…',
+  pluginRequestSection: 'Plugin request',
+  respondInDialogue: 'Respond in the dialogue.',
+  checkpointSectionLabel: 'Human checkpoint',
+  answerYouWrote: 'You wrote',
+  answerYouChose: 'You chose',
+  noAnswerLeft: 'No answer was left here.',
+  seeOtherOptions: 'See the other options',
+  whatYouLeft: 'What you left',
+  noReadableAnswer: 'No readable answer was recorded.',
+  whatThisAllowed: 'What this allowed',
+  viaPrefix: 'via ',
+  toPrefix: 'to ',
+  seeExactAction: 'See the exact action',
+  ignoredNote: 'Ignored — no permission was granted or consumed.',
+  approvalExpiredBodyDetail:
+    'This confirmation has expired. Reissue it for a fresh 15 minutes, or ignore it.',
+  elicitationSectionLabel: 'External tool request',
+  elicitationSettled: 'This request has been settled.',
+  proposalTitleSoul: 'A note on nature',
+  proposalTitleUser: 'A note about you',
+  proposalTitleSelf: 'A note on self',
+  proposedChangesAria: 'Proposed changes',
+  approveChange: 'Approve change',
+  proposalDetailKeep: 'Keep as is',
+  linkedTask: 'Linked task',
+  backToDialogue: 'Back to dialogue',
+  settledNote: 'Settled — the slip left the dialogue and the record stays here.',
+  workspaceDestination: 'its own workspace',
+  storedCredential: 'a stored credential',
+  connectorLabels: {
+    http: 'web',
+    email: 'email',
+    browser: 'browser',
+    fs: 'local files',
+    file: 'local files',
+    sandbox: 'command',
+    search: 'search',
+    github: 'GitHub',
+    mcp: 'external tool',
+  },
+  connectorExternalTool: 'external tool',
+  connectorFallbackTool: 'a tool',
+
+  evidenceUnavailable: 'Evidence is no longer available to preview.',
+  spendAmountUnstated: 'Amount not stated',
+  labelTarget: 'Target',
+  labelThisTime: 'This time',
+  labelFromPage: 'From page',
+  spendPageSourceSuffix: ' · copied from the page, for reference only',
+  mergedPaymentTitle: 'Payment confirmation needed as well',
+  labelDestination: 'Destination',
+  mergedPaymentRiskValue: 'High · this once only · valid 15 minutes',
+  changeRequestLabel: 'Change request',
+  changeRequestPlaceholder: 'What should change? Leave blank to ask for a higher-quality pass.',
+  hideComment: 'Hide',
+  submittingChanges: 'Sending…',
+  applyChange: 'Ask for this change',
+  stopConfirmAria: 'Confirm stop',
+  stopConfirmPrompt: 'Stop here? This task will stop and wait no longer.',
+  stopping: 'Stopping…',
+  stopConfirmBtn: 'Stop it',
+  keepGoing: 'Keep going',
+  yesContinue: 'Yes, continue',
+  checkpointHint: 'One tap is enough. Your decision goes straight to the waiting task.',
+  checkpointKindSpend: 'Spend',
+  checkpointKindLook: 'Look',
+  checkpointKindDirection: 'Direction',
+  checkpointKindPlan: 'Plan',
+  checkpointKindDelivery: 'Delivery',
+  checkpointKindDefault: 'Checkpoint',
+  checkpointStatusWaiting: 'Waiting for you',
+  checkpointStatusApproved: 'Approved',
+  checkpointStatusChanges: 'Changes requested',
+  checkpointStatusStopped: 'Stopped',
+  checkpointStatusCancelled: 'Cancelled',
+  waitedPrefix: 'waited ',
+  decisionCommentLabel: 'Your note',
+  checkpointDetailHint: 'Open the dialogue or footprint to decide.',
+  checkpointCardKindSpend: 'Spend checkpoint',
+  checkpointCardKindLook: 'Look checkpoint',
+  checkpointCardKindDirection: 'Direction checkpoint',
+  checkpointCardKindPlan: 'Plan checkpoint',
+  checkpointCardKindDefault: 'Checkpoint',
+  checkpointEyebrow: 'Checkpoint · {kind}',
+  paymentReconfirmNotice:
+    'The payment confirmation expired. Confirm this payment again for the same target, amount and currency; the spend checkpoint stays approved.',
+
+  elicitationRequired: '{label} is required',
+  elicitationMustBeText: '{label} must be text',
+  elicitationTooShort: '{label} is too short',
+  elicitationTooLong: '{label} is too long',
+  elicitationInvalidChoice: 'Choose a valid {label}',
+  elicitationInvalidChoicePlural: 'Choose valid {label}',
+  elicitationMustBeEmail: '{label} must be an email',
+  elicitationMustBeUrl: '{label} must be a URL',
+  elicitationMustBeNumber: '{label} must be a number',
+  elicitationMustBeInteger: '{label} must be a whole number',
+  elicitationBelowMin: '{label} is below the minimum',
+  elicitationAboveMax: '{label} is above the maximum',
+  elicitationMustBeBoolean: '{label} must be yes or no',
+  elicitationMustBeList: '{label} must be a list',
+  elicitationMinItems: 'Choose at least {min} for {label}',
+  elicitationMaxItems: 'Choose at most {max} for {label}',
+  elicitationSelectPlaceholder: 'Choose one',
+  elicitationSeparateItems: 'Separate items with commas',
+
+  devicePhone: 'Phone',
+  deviceDesktop: 'Desk computer',
+  pairLinkInvalid:
+    'That does not look like a complete pairing link. Make sure it includes both the pairing ID and secret.',
+  pairLinkFilled: 'Pairing details filled in. Tap “Confirm Pairing” below.',
+  saveFailed: 'Save failed',
+  brandSub: 'Private desk companion',
+  eyebrowPairingReady: 'PAIRING LINK READY',
+  eyebrowFirstStep: 'FIRST MEETING · STEP 1 OF 2',
+  eyebrowAddDevice: 'ADD A DEVICE',
+  titlePairingPrefill: 'Bring this device to your desk',
+  titleWelcome: 'Hello, I am here whenever you are ready.',
+  titleConnectDevice: 'Connect another device',
+  leadPairingPrefill: 'The pairing details came with your link. Just name this device and step in.',
+  leadAddDevice:
+    'Open Settings → Devices & Backup → Pairing on the device where Ailora already lives, then scan or paste the pairing link here.',
+  stepNameDevice: 'Name & device',
+  stepPickModel: 'Pick a model',
+  fieldCompanionName: 'What would you like to call me?',
+  fieldDeviceName: 'Name this device',
+  startTogether: 'Sit down together',
+  trustLocal: 'Local-first · no telemetry',
+  trustAddDevices: 'Add phones later in Settings',
+  trustKeysEncrypted: 'Keys stay encrypted',
+  pairExistingLink: 'Already have Ailora on another device? Pair with a link or code',
+  fieldDeviceNamePair: 'Name this device',
+  pairLoaded: 'Pairing details loaded from the link',
+  secretFilled: 'Secret filled automatically',
+  pasteLinkLabel: 'Paste the pairing link from the other device',
+  fillBtn: 'Fill',
+  manualDivider: 'Or enter the pairing code manually',
+  pairingIdLabel: 'Pairing ID',
+  oneTimeSecretLabel: 'One-time secret',
+  hideSecret: 'Hide',
+  showSecret: 'Show',
+  secretPlaceholder: 'Paste one-time secret',
+  useLinkPairDetails: 'Use the pair details from the link',
+  confirmPairing: 'Confirm Pairing',
+  backToWelcome: 'Back to first-time welcome',
+  eyebrowSecondStep: 'FIRST MEETING · STEP 2 OF 2',
+  modelTitle: 'Choose a model to talk with',
+  modelProvidersAria: 'Model providers',
+  modelNameLabel: 'Model name',
+  endpointUrlLabel: 'Endpoint URL',
+  localKeyHint:
+    'The key is encrypted on this device; its unlock key stays in your user config folder, not in the data folder.',
+  saveEnterDesk: 'Save & Enter Desk',
+  skipForNow: 'Skip for now',
+  modelPresetLabels: {
+    deepseek: 'DeepSeek',
+    bigmodel: 'Zhipu GLM',
+    kimi: 'Kimi',
+    openai: 'OpenAI',
+    anthropic: 'Claude',
+    google: 'Gemini',
+    openrouter: 'OpenRouter',
+    ollama: 'Ollama Local',
+    custom: 'Custom provider',
+  },
+};

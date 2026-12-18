@@ -4,7 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
-import { AiloraError, toolsForProfileNames } from '@ailora/protocol';
+import {
+  AiloraError,
+  SANDBOX_DEPENDENT_WORKER_TOOLS,
+  toolsForProfileNames,
+} from '@ailora/protocol';
 import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
@@ -234,7 +238,13 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
       const workerCapture = captured.find((c) => c.role === 'worker');
       expect(workerCapture).toBeTruthy();
       const workerTools = callToolNames(workerCapture!.options);
-      expect(workerTools).toEqual(toolsForProfileNames('worker').sort());
+      const expectedWorkerTools = toolsForProfileNames('worker')
+        .filter((name) => !(SANDBOX_DEPENDENT_WORKER_TOOLS as readonly string[]).includes(name))
+        .sort();
+      expect(workerTools).toEqual(expectedWorkerTools);
+      // No broker is attached in this harness, so sandbox-dependent tools are hidden (ADR-0066).
+      expect(workerTools).not.toContain('shell');
+      expect(workerTools).not.toContain('package_install');
       expect(workerTools).not.toContain('spawn_subagent');
       expect(workerTools).not.toContain('present_media');
       expect(workerTools).not.toContain('present_question');
