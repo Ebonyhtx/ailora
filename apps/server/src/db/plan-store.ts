@@ -292,6 +292,19 @@ export function applyWorkerPlanUpdate(
       );
     };
 
+    const allocateStepId = (requested?: string | undefined): string => {
+      const clean = requested?.trim();
+      if (clean) {
+        const existing = db.prepare('SELECT 1 FROM run_plan_steps WHERE id = ?').get(clean);
+        if (!existing) return clean;
+      }
+      let generated = `ps_${randomUUID().slice(0, 12)}`;
+      while (db.prepare('SELECT 1 FROM run_plan_steps WHERE id = ?').get(generated)) {
+        generated = `ps_${randomUUID().slice(0, 12)}`;
+      }
+      return generated;
+    };
+
     const reorderSteps = (orderedIds: readonly string[]): void => {
       const updateSeq = db.prepare(
         'UPDATE run_plan_steps SET seq = ?, updated_at = ? WHERE id = ? AND run_id = ?',
@@ -356,7 +369,9 @@ export function applyWorkerPlanUpdate(
       if (existingBefore.length === 0) {
         const usedTitles = new Set<string>();
         proposals.forEach((proposal, index) => {
-          const id = proposal.id ?? `ps_${randomUUID().slice(0, 12)}`;
+          // Row ids are globally unique across runs: a model reusing "s1"/"step-1" in a new
+          // run must not collide with an older run's plan or waste repair rounds.
+          const id = allocateStepId(proposal.id);
           if (usedTitles.has(proposal.title)) {
             throw new Error(`Duplicate plan step title "${proposal.title}"`);
           }
@@ -414,7 +429,7 @@ export function applyWorkerPlanUpdate(
           }
           usedTitles.add(titleKey);
           resolved.push({
-            id: existing?.id ?? `ps_${randomUUID().slice(0, 12)}`,
+            id: existing?.id ?? allocateStepId(),
             existing,
             proposal,
           });
@@ -508,7 +523,7 @@ export function applyWorkerPlanUpdate(
       let current = listRunPlanSteps(db, params.runId);
       if (current.length === 0 && additions.length > 0) {
         additions.forEach((step, index) => {
-          insertStep(`ps_${randomUUID().slice(0, 12)}`, index, step);
+          insertStep(allocateStepId(), index, step);
         });
         const first = listRunPlanSteps(db, params.runId)[0];
         if (first) {
@@ -534,7 +549,7 @@ export function applyWorkerPlanUpdate(
             const targetIndex = orderedIds.indexOf(target.id);
             if (targetIndex >= 0) insertAt = targetIndex + 1;
           }
-          const id = `ps_${randomUUID().slice(0, 12)}`;
+          const id = allocateStepId();
           insertStep(id, orderedIds.length, addition);
           orderedIds.splice(insertAt, 0, id);
           reorderSteps(orderedIds);

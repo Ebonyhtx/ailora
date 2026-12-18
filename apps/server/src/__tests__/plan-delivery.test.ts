@@ -266,6 +266,52 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
     }
   });
 
+  it('allocates globally unique plan step ids when a new run reuses model-chosen ids', () => {
+    const h = createHarness();
+    try {
+      const runStore = new RunStore(h.db);
+      const runA = spawnBasicRun(runStore, { key: 'wave2:plan-ids-a', title: '第一份计划' });
+      const plannedA = applyWorkerPlanUpdate(h.db, {
+        runId: runA.id,
+        input: {
+          steps: [
+            { id: 's1', title: '写第一篇文章', status: 'done' },
+            { id: 's2', title: '写第二篇文章', status: 'pending' },
+          ],
+        },
+      });
+      expect(plannedA.steps.map((step) => step.id)).toEqual(['s1', 's2']);
+
+      const runB = spawnBasicRun(runStore, { key: 'wave2:plan-ids-b', title: '第二份计划' });
+      const plannedB = applyWorkerPlanUpdate(h.db, {
+        runId: runB.id,
+        input: {
+          steps: [
+            { id: 's1', title: '写一个小脚本', status: 'done' },
+            { id: 's2', title: '写一份说明' },
+          ],
+        },
+      });
+      expect(plannedB.steps).toHaveLength(2);
+      expect(plannedB.steps[0]?.title).toBe('写一个小脚本');
+      expect(plannedB.steps[1]?.title).toBe('写一份说明');
+      expect(plannedB.steps[0]?.status).toBe('done');
+      const idsB = plannedB.steps.map((step) => step.id);
+      expect(new Set(idsB).size).toBe(2);
+      for (const id of idsB) expect(['s1', 's2']).not.toContain(id);
+      expect(listRunPlanSteps(h.db, runA.id).map((step) => step.id)).toEqual(['s1', 's2']);
+
+      // The returned ids remain usable for incremental updates in the second run.
+      const patched = applyWorkerPlanUpdate(h.db, {
+        runId: runB.id,
+        input: { update_steps: [{ step: idsB[1]!, status: 'done' }] },
+      });
+      expect(patched.steps[1]?.status).toBe('done');
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('projects old runs without plan via whitelisted human evidence fallback', () => {
     const h = createHarness();
     try {
