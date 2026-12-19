@@ -636,7 +636,7 @@ export const MODELS_EN: ModelsCopy = {
   proactiveOnConfirm: 'Turn on',
   proactiveOffTitle: 'Turn off proactive reminders?',
   proactiveOffBody:
-    'Routine reminders, scheduled results, and expiry notices will no longer be pushed into the conversation; proactive check-ins also stops ordinary scheduled check-ins and reflections, keeping only fallback checks for approvals and confirmation cards. Reminders you asked for, approvals, and confirmation cards still appear.',
+    'Routine reminders, scheduled results, and expiry notices will no longer be pushed into the conversation; proactive check-ins also stop ordinary scheduled check-ins and reflections, keeping only fallback checks for approvals and confirmation cards. Reminders you asked for, approvals, and confirmation cards still appear.',
   proactiveOffConfirm: 'Turn off',
   heartbeatOnTitle: 'Turn on proactive check-ins?',
   heartbeatOnBody:

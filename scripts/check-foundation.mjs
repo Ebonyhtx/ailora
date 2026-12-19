@@ -290,7 +290,13 @@ function* walkMarkdown(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (['.git', 'node_modules', 'private-docs'].includes(entry.name)) continue;
+      if (
+        ['.git', 'node_modules', 'private-docs', '.ailora-e2e-runs', '.ailora-ui-audit'].includes(
+          entry.name,
+        )
+      ) {
+        continue;
+      }
       yield* walkMarkdown(full);
     } else if (entry.name.endsWith('.md')) {
       yield full;
