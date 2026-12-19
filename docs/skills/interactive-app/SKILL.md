@@ -10,15 +10,16 @@ Use this playbook whenever the task asks for an interactive micro-app, dashboard
 ## Rules
 
 1. **Use generic tools only**: inspect the task workspace with `glob`/`grep`/`read`, read Collection sources (library items) explicitly with `read_library`, write and revise with `write`/`edit`/`apply_patch`, and verify with `browser({ action: "smoke_test_html", html_path })`. Never paste a whole app in prose and never rely on a one-shot HTML generator.
-2. **One app, one folder**: place each app's self-contained HTML at `apps/<deliverable_key>/index.html` inside the current task workspace. A single app uses `deliverable_key: "app"`. Multiple apps in one Task use distinct keys (for example `calculator`, `timer`) and distinct HTML files. Never merge multiple apps into one HTML file.
+2. **One app, one folder**: place each self-contained micro-card HTML at `apps/<deliverable_key>/index.html` inside the current task workspace, or build a multi-file app bundle folder with `index.html` at its root (for Vite use `base: "./"` / `vite build --base=./ --outDir dist`) and publish it with `bundle_dir`. A single app uses `deliverable_key: "app"`. Multiple apps in one Task use distinct keys (for example `calculator`, `timer`) and distinct paths. Never merge multiple apps into one HTML file.
 3. **Sandbox-safe HTML**:
    - Inline `<style>` and `<script>` only; no external CDN scripts, styles or URLs.
    - Never use `eval()`, `new Function()`, `Function(...)`, or string timers passed to `setTimeout`/`setInterval`.
    - Use `button type="button"` plus click/keydown handlers; do not rely on native `<form>` submission (sandboxed iframes omit `allow-forms`).
    - Do not call `.focus()` on initial load.
 4. **Persistence & integration**:
-   - Persist state via `window.ailoraBoard.storage.get(key, fallback)`, `.set(key, value)`, `.remove(key)` or `window.ailoraBoard.updateState(obj)`.
-   - Offer `window.ailoraBoard.citeToChat(text)` where citing a result into conversation is useful.
+   - Inline micro-cards (`html_path`) persist state via `window.ailoraBoard.storage.get(key, fallback)`, `.set(key, value)`, `.remove(key)` or `window.ailoraBoard.updateState(obj)`.
+   - Multi-file app bundles (`bundle_dir`) do **not** have a `window.ailoraBoard` bridge. Use standard `localStorage`/`sessionStorage` with safe guards and never access `window.ailoraBoard`; in the opaque compatibility preview, storage is in-memory and resets on reload.
+   - Offer `window.ailoraBoard.citeToChat(text)` in inline micro-cards where citing a result into conversation is useful.
    - Keep content scrollable above fixed bottom bars with at least 96px bottom padding.
 5. **Design & accessibility**: use the injected Ailora DTCG CSS variables (`--surface-canvas`, `--surface-paper`, `--surface-elevated`, `--text-primary`, `--text-secondary`, `--text-muted`, `--accent-seal`, `--accent-indigo`, `--border-subtle`) instead of hard-coded white/black palettes. Keep `:focus-visible` outlines intact and text contrast >= 4.5:1. Use inline SVG with `currentColor` for icons; never use emoji as UI icons. Small inline images via `data:` or `blob:` URLs are allowed by the micro-card CSP (`img-src data: blob:`), but avoid large base64 media and never use external image URLs; keep the whole HTML document under 1 MiB (`1,048,576` bytes). Build real interactive UI with clear empty/loaded states, not static mockups.
 6. **Verify before finish**: run `browser({ action: "smoke_test_html", html_path })` for every app and fix reported errors. If the managed browser sidecar is unavailable, the tool falls back to deterministic offline static verification (syntax, CSP, size) and returns `browser_unavailable: true` with `ok: true`; treat that as passed and publish — never probe `shell`, install `jsdom`, retry the same smoke test, or use grep/read to re-verify the HTML. Once verification passes and the app contains the requested content/interactions, call `finish` immediately — do not re-read or re-grep the HTML, re-run the passing smoke test, or keep polishing unless you changed the file again.
@@ -38,5 +39,7 @@ Use this playbook whenever the task asks for an interactive micro-app, dashboard
   ]
 }
 ```
+
+Use `bundle_dir` instead of `html_path` for a folder bundle; `finish` statically scans and verifies stored bundles (including managed-browser ESM/WASM/Worker checks) itself, so do not call `smoke_test_html` on a folder bundle.
 
 If updating an existing app, preserve its working state and visual identity, publish with the same `deliverable_key` and title, and keep any prior interactive features working.

@@ -8,10 +8,13 @@
   header {
     X-Content-Type-Options "nosniff"
     Referrer-Policy "no-referrer"
-    X-Frame-Options "DENY"
     Permissions-Policy "camera=(), microphone=(self), geolocation=()"
     -Server
   }
+
+  # Bundle previews are framed by the main app; their own CSP frame-ancestors applies.
+  @mainApp not path /bundle-preview /bundle-preview/*
+  header @mainApp X-Frame-Options "DENY"
 
   # WebSocket & SSE require zero proxy buffering
   @realtime {

@@ -16,6 +16,15 @@ const MIME_BY_EXT: Readonly<Record<string, string>> = {
   '.html': 'text/html; charset=utf-8',
   '.htm': 'text/html; charset=utf-8',
   '.xml': 'text/xml; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.map': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.ico': 'image/x-icon',
+  '.avif': 'image/avif',
   '.sql': 'text/sql; charset=utf-8',
   '.yml': 'text/yaml; charset=utf-8',
   '.yaml': 'text/yaml; charset=utf-8',
@@ -174,13 +183,98 @@ export function resolveSafeDataPath(
 const SANDBOX_SHARED_SKIP_DIRS = new Set(['node_modules', '.git', 'dist']);
 
 /**
- * Makes a per-run sandbox workspace traversable and writable by the isolated sandbox uid
- * (`10001:10001`) while staying usable by the host/core process. Docker bind mounts preserve
- * host ownership; without this a hardened container cannot write `/workspace`.
+ * Makes a per-run sandbox workspace traversable and writable by the isolated sandbox process
+ * (uid 10001 plus the broker/core primary gid via `--group-add`) without world-writable modes.
+ * Docker bind mounts preserve host ownership; without this a hardened container cannot write
+ * `/workspace`.
  */
+function assertNoSymlinkDirectoryPath(rootDir: string, relPosix: string): void {
+  let current = resolve(rootDir);
+  for (const segment of relPosix.split('/').filter(Boolean)) {
+    current = join(current, segment);
+    let st;
+    try {
+      st = lstatSync(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        'Sandbox workspace path could not be inspected safely',
+      );
+    }
+    if (st.isSymbolicLink()) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        'Sandbox workspace path cannot be or traverse a symbolic link',
+      );
+    }
+    if (!st.isDirectory()) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        'Sandbox workspace path must be a directory',
+      );
+    }
+  }
+}
+
 export function prepareSandboxWorkspaceDir(rootDir: string, requestedPath: string): string {
   const target = resolveSafeDataPath(rootDir, requestedPath);
+  assertNoSymlinkDirectoryPath(rootDir, target.relPosix);
   mkdirSync(target.absPath, { recursive: true });
+  const targetStat = lstatSync(target.absPath);
+  if (targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      'Sandbox workspace directory cannot be a symbolic link',
+    );
+  }
+  // Core pre-creates the standard /evidence bind source as a sibling outside the
+  // sandbox-writable workspace tree, with shared group modes. The broker's data mount is
+  // read-only in compose and Docker would otherwise create a root-owned 0755 dir.
+  const workspaceRel = target.relPosix.replace(/^\/+/u, '');
+  const evidenceRel = workspaceRel.length > 0 ? `${workspaceRel}-evidence` : 'evidence';
+  const evidenceTarget = resolveSafeDataPath(rootDir, evidenceRel);
+  assertNoSymlinkDirectoryPath(rootDir, evidenceRel);
+  const evidencePath = evidenceTarget.absPath;
+  let evidenceExists = true;
+  try {
+    const evidenceStat = lstatSync(evidencePath);
+    if (evidenceStat.isSymbolicLink() || !evidenceStat.isDirectory()) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        'Sandbox evidence directory cannot be a symbolic link',
+      );
+    }
+  } catch (error) {
+    if (error instanceof AiloraError) throw error;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      evidenceExists = false;
+    } else {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        'Sandbox evidence directory could not be inspected safely',
+      );
+    }
+  }
+  if (!evidenceExists) {
+    try {
+      mkdirSync(evidencePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          'Sandbox evidence directory could not be prepared safely',
+        );
+      }
+    }
+    const createdStat = lstatSync(evidencePath);
+    if (createdStat.isSymbolicLink() || !createdStat.isDirectory()) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        'Sandbox evidence directory cannot be a symbolic link',
+      );
+    }
+  }
   let visited = 0;
   const visit = (absDir: string) => {
     if (visited > 500) return;
@@ -188,7 +282,7 @@ export function prepareSandboxWorkspaceDir(rootDir: string, requestedPath: strin
     try {
       const st = lstatSync(absDir);
       if (!st.isDirectory() || st.isSymbolicLink()) return;
-      chmodSync(absDir, 0o777);
+      chmodSync(absDir, 0o770);
     } catch {
       return;
     }
@@ -207,7 +301,7 @@ export function prepareSandboxWorkspaceDir(rootDir: string, requestedPath: strin
         if (st.isDirectory()) {
           visit(child);
         } else if (st.isFile()) {
-          chmodSync(child, 0o666);
+          chmodSync(child, 0o660);
         }
       } catch {
         // Best-effort: ignore entries created by another uid we cannot chmod.
@@ -215,6 +309,11 @@ export function prepareSandboxWorkspaceDir(rootDir: string, requestedPath: strin
     }
   };
   visit(target.absPath);
+  try {
+    chmodSync(evidencePath, 0o770);
+  } catch {
+    // Best-effort; Windows bind mounts do not expose POSIX modes.
+  }
   return target.absPath;
 }
 
@@ -226,16 +325,17 @@ export function relaxSandboxWorkspacePath(absPath: string, workspaceRoot: string
   if (!existsSync(workspaceRoot)) return;
   const normalizedRoot = resolve(workspaceRoot);
   let current = resolve(absPath);
+  if (current !== normalizedRoot && !current.startsWith(normalizedRoot + sep)) return;
   try {
     const st = lstatSync(current);
-    if (st.isFile() && !st.isSymbolicLink()) chmodSync(current, 0o666);
+    if (st.isFile() && !st.isSymbolicLink()) chmodSync(current, 0o660);
   } catch {
     // ignore
   }
   while (current === normalizedRoot || current.startsWith(normalizedRoot + sep)) {
     try {
       const st = lstatSync(current);
-      if (st.isDirectory() && !st.isSymbolicLink()) chmodSync(current, 0o777);
+      if (st.isDirectory() && !st.isSymbolicLink()) chmodSync(current, 0o770);
     } catch {
       // ignore
     }
@@ -247,9 +347,10 @@ export function relaxSandboxWorkspacePath(absPath: string, workspaceRoot: string
 }
 
 /**
- * Shell wrapper giving files/directories created inside the sandbox shared permissions
- * (`0666`/`0777`) so the core process can revise them after the container exits.
+ * Shell wrapper giving files/directories created inside the sandbox shared group permissions
+ * (`0660`/`0770`) so the core process can revise them after the container exits without
+ * world-writable modes.
  */
 export function sandboxShellCommand(command: string): string[] {
-  return ['/bin/sh', '-lc', `umask 000\n${command}`];
+  return ['/bin/sh', '-lc', `umask 007\n${command}`];
 }

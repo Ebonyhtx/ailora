@@ -12,7 +12,7 @@
     "icon": { "type": "string", "minLength": 1, "maxLength": 32 },
     "kind": { "type": "string", "const": "html_app" },
     "pinned_to_rail": { "type": "boolean", "default": true },
-    "entry_path": { "type": "string", "pattern": "^library\\/[a-zA-Z0-9._/-]+$" }
+    "entry_path": { "type": "string", "pattern": "^(?:library|bundles)\\/[a-zA-Z0-9._/-]+$" }
   },
   "required": ["schema_version", "id", "slug", "title", "icon", "kind", "entry_path"],
   "additionalProperties": false

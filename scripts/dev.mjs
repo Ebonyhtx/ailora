@@ -141,11 +141,15 @@ async function main() {
     ]);
   }
 
+  const uiOrigin = opts.prodPreview
+    ? `http://127.0.0.1:${opts.serverPort}`
+    : `http://127.0.0.1:${opts.webPort}`;
   const devEnv = {
     ...process.env,
     NODE_ENV: process.env['NODE_ENV'] ?? 'development',
     AILORA_HOST: process.env['AILORA_HOST'] ?? '127.0.0.1',
     AILORA_PORT: String(opts.serverPort),
+    AILORA_PUBLIC_ORIGIN: process.env['AILORA_PUBLIC_ORIGIN']?.trim() || uiOrigin,
     AILORA_DATA_DIR: dataDir,
     AILORA_ALLOW_PRIVATE_EGRESS_HOSTS:
       process.env['AILORA_ALLOW_PRIVATE_EGRESS_HOSTS'] ?? 'localhost,127.0.0.1',

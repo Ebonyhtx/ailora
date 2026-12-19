@@ -3,6 +3,10 @@ import { z } from 'zod';
 /** Single source of truth for the sandbox image; broker allowlists remain the execution authority. */
 export const DEFAULT_SANDBOX_IMAGE = 'ghcr.io/ebonyhtx/ailora-sandbox:latest';
 
+/** Managed browser sidecar image and the CDP HTTP endpoint exposed on the internal network. */
+export const DEFAULT_MANAGED_BROWSER_IMAGE = 'mcr.microsoft.com/playwright:v1.66.0-noble';
+export const DEFAULT_MANAGED_BROWSER_CDP_PORT = 9222;
+
 /** Default TTL for approval-bound sandbox execution tokens (also capped in broker). */
 export const SANDBOX_APPROVAL_TOKEN_TTL_MS = 60_000;
 export const SANDBOX_APPROVAL_TOKEN_MAX_TTL_MS = 10 * 60 * 1000;
@@ -22,6 +26,73 @@ export const WorkspaceSubdirSchema = z
   .refine((value) => !value.includes('..') && !value.includes('\0'), {
     message: 'workspace_subdir must stay cleanly under tasks/<run-id>',
   });
+
+/** ADR-0069 Phase 2 clean-room sandbox profiles (starting values; Probe B calibrates). */
+export const SandboxProfileSchema = z.enum(['light', 'build', 'browser']);
+export type SandboxProfile = z.infer<typeof SandboxProfileSchema>;
+
+export const BrokerNetworkProfileSchema = z.enum(['none', 'package', 'egress']);
+export type BrokerNetworkProfile = z.infer<typeof BrokerNetworkProfileSchema>;
+
+export const SANDBOX_PROFILE_PRESETS = {
+  light: { memory_mb: 256, cpus: 1.0, pids_limit: 64, scratch_mb: 64, timeout_ms: 60_000 },
+  // A 2 GiB cgroup can OOM when a Node writer fills a near-1 GiB tmpfs while Vite/esbuild runs.
+  build: { memory_mb: 3072, cpus: 2.0, pids_limit: 256, scratch_mb: 1024, timeout_ms: 600_000 },
+  browser: { memory_mb: 1024, cpus: 1.5, pids_limit: 192, scratch_mb: 256, timeout_ms: 300_000 },
+} as const satisfies Record<
+  SandboxProfile,
+  {
+    readonly memory_mb: number;
+    readonly cpus: number;
+    readonly pids_limit: number;
+    readonly scratch_mb: number;
+    readonly timeout_ms: number;
+  }
+>;
+
+const SandboxMountSubdirSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^(?:tasks\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)?|artifacts\/[a-zA-Z0-9_-]+)$/)
+  .refine((value) => !value.includes('..') && !value.includes('\0'), {
+    message: 'Sandbox mount subdir must stay cleanly under tasks/... or artifacts/...',
+  });
+
+const SandboxEvidenceSubdirSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^tasks\/[a-zA-Z0-9_-]+-evidence$/)
+  .refine((value) => !value.includes('..') && !value.includes('\0'), {
+    message: 'evidence_subdir must stay cleanly under tasks/<run-id>-evidence',
+  });
+
+export const SandboxMountsSchema = z
+  .object({
+    artifact_subdir: SandboxMountSubdirSchema.optional(),
+    scratch_mb: z.number().int().min(16).max(4096).optional(),
+    evidence_subdir: SandboxEvidenceSubdirSchema.optional(),
+  })
+  .strict();
+export type SandboxMounts = z.infer<typeof SandboxMountsSchema>;
+
+const EgressHostSchema = z
+  .string()
+  .min(1)
+  .max(253)
+  .regex(
+    /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/,
+  )
+  .refine(
+    (value) =>
+      !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(value.replace(/^\*\./, '')) &&
+      !value.includes(':') &&
+      !value.endsWith('.'),
+    'egress_allowlist entries must be normalized lowercase hostnames (no IP literals)',
+  );
+
+export const EgressAllowlistSchema = z.array(EgressHostSchema).min(1).max(32);
 
 /** ADR-0062: controlled plugin snapshot read-only mount + persistent plugin-data mount. */
 export const PluginMountSchema = z
@@ -83,16 +154,19 @@ export const BrokerExecRequestSchema = z
     image: z.string().min(1).max(200),
     command: z.array(z.string().min(1).max(4096)).min(1).max(64),
     env_safe: SafeSandboxEnvSchema.default({}),
-    timeout_ms: z.number().int().min(1000).max(600_000).default(60_000),
-    memory_mb: z.number().int().min(64).max(1024).default(256),
-    cpus: z.number().min(0.25).max(2.0).default(1.0),
-    pids_limit: z.number().int().min(16).max(256).default(64),
+    timeout_ms: z.number().int().min(1000).max(600_000).optional(),
+    memory_mb: z.number().int().min(64).max(4096).optional(),
+    cpus: z.number().min(0.25).max(4.0).optional(),
+    pids_limit: z.number().int().min(16).max(512).optional(),
     workspace_subdir: WorkspaceSubdirSchema,
     stdin_text: z
       .string()
       .max(512 * 1024)
       .optional(),
-    network_profile: z.enum(['none', 'package']).optional(),
+    sandbox_profile: SandboxProfileSchema.optional(),
+    mounts: SandboxMountsSchema.optional(),
+    network_profile: BrokerNetworkProfileSchema.optional(),
+    egress_allowlist: EgressAllowlistSchema.optional(),
     package_cache: z.boolean().optional(),
     plugin_mount: PluginMountSchema.optional(),
     ...BrokerApprovalEnvelopeSchema.shape,
@@ -100,6 +174,88 @@ export const BrokerExecRequestSchema = z
   .strict();
 
 export type BrokerExecRequest = z.infer<typeof BrokerExecRequestSchema>;
+
+export type ResolvedSandboxLimits = {
+  readonly memory_mb: number;
+  readonly cpus: number;
+  readonly pids_limit: number;
+  readonly timeout_ms: number;
+  readonly scratch_mb: number;
+  readonly network_profile: BrokerNetworkProfile;
+  readonly egress_allowlist?: readonly string[];
+};
+
+const LEGACY_EXEC_LIMITS = {
+  memory_mb: 256,
+  cpus: 1.0,
+  pids_limit: 64,
+  timeout_ms: 60_000,
+  scratch_mb: 64,
+} as const;
+const LEGACY_JOB_LIMITS = {
+  memory_mb: 512,
+  cpus: 1.0,
+  pids_limit: 128,
+  timeout_ms: 600_000,
+  scratch_mb: 64,
+} as const;
+
+function resolveSandboxLimits(
+  req: {
+    readonly sandbox_profile?: SandboxProfile | undefined;
+    readonly memory_mb?: number | undefined;
+    readonly cpus?: number | undefined;
+    readonly pids_limit?: number | undefined;
+    readonly timeout_ms?: number | undefined;
+    readonly mounts?: SandboxMounts | undefined;
+    readonly network_profile?: BrokerNetworkProfile | undefined;
+    readonly egress_allowlist?: readonly string[] | undefined;
+  },
+  legacy: typeof LEGACY_EXEC_LIMITS | typeof LEGACY_JOB_LIMITS,
+): ResolvedSandboxLimits {
+  const preset = req.sandbox_profile ? SANDBOX_PROFILE_PRESETS[req.sandbox_profile] : undefined;
+  return {
+    memory_mb: req.memory_mb ?? preset?.memory_mb ?? legacy.memory_mb,
+    cpus: req.cpus ?? preset?.cpus ?? legacy.cpus,
+    pids_limit: req.pids_limit ?? preset?.pids_limit ?? legacy.pids_limit,
+    timeout_ms: req.timeout_ms ?? preset?.timeout_ms ?? legacy.timeout_ms,
+    scratch_mb: req.mounts?.scratch_mb ?? preset?.scratch_mb ?? legacy.scratch_mb,
+    network_profile: req.network_profile ?? 'none',
+    ...(req.egress_allowlist ? { egress_allowlist: [...req.egress_allowlist] } : {}),
+  };
+}
+
+export type ResolvedBrokerExecRequest = Omit<
+  BrokerExecRequest,
+  'memory_mb' | 'cpus' | 'pids_limit' | 'timeout_ms' | 'network_profile' | 'mounts'
+> & {
+  readonly memory_mb: number;
+  readonly cpus: number;
+  readonly pids_limit: number;
+  readonly timeout_ms: number;
+  readonly network_profile: BrokerNetworkProfile;
+  readonly mounts: SandboxMounts & { readonly scratch_mb: number };
+};
+
+/** Resolves profile/legacy defaults and always materializes the tmpfs scratch quota. */
+export function resolveBrokerExecRequest(
+  req: Omit<BrokerExecRequest, 'approval_token'> | BrokerExecRequest,
+): ResolvedBrokerExecRequest {
+  const limits = resolveSandboxLimits(req, LEGACY_EXEC_LIMITS);
+  return {
+    ...req,
+    memory_mb: limits.memory_mb,
+    cpus: limits.cpus,
+    pids_limit: limits.pids_limit,
+    timeout_ms: limits.timeout_ms,
+    network_profile: limits.network_profile,
+    ...(limits.egress_allowlist ? { egress_allowlist: limits.egress_allowlist } : {}),
+    mounts: {
+      ...(req.mounts ?? {}),
+      scratch_mb: limits.scratch_mb,
+    },
+  } as ResolvedBrokerExecRequest;
+}
 
 export const BrokerExecInputSchema = BrokerExecRequestSchema.omit({
   use_case: true,
@@ -121,32 +277,42 @@ export function buildBrokerExecApprovalPayload(
   for (const key of Object.keys(req.env_safe).sort()) {
     envSafe[key] = req.env_safe[key]!;
   }
+  const resolved = resolveBrokerExecRequest(req);
   return JSON.stringify({
     v: 1,
     operation: 'exec',
-    job_id: req.job_id,
-    run_id: req.run_id,
-    image: req.image,
-    command: req.command,
+    job_id: resolved.job_id,
+    run_id: resolved.run_id,
+    image: resolved.image,
+    command: resolved.command,
     env_safe: envSafe,
-    timeout_ms: req.timeout_ms,
-    memory_mb: req.memory_mb,
-    cpus: req.cpus,
-    pids_limit: req.pids_limit,
-    workspace_subdir: req.workspace_subdir,
-    stdin_text: req.stdin_text ?? null,
-    network_profile: req.network_profile ?? 'none',
-    package_cache: req.package_cache === true,
-    plugin_mount: req.plugin_mount
+    timeout_ms: resolved.timeout_ms,
+    memory_mb: resolved.memory_mb,
+    cpus: resolved.cpus,
+    pids_limit: resolved.pids_limit,
+    workspace_subdir: resolved.workspace_subdir,
+    stdin_text: resolved.stdin_text ?? null,
+    sandbox_profile: resolved.sandbox_profile ?? null,
+    mounts: {
+      artifact_subdir: resolved.mounts.artifact_subdir ?? null,
+      scratch_mb: resolved.mounts.scratch_mb,
+      evidence_subdir: resolved.mounts.evidence_subdir ?? null,
+    },
+    network_profile: resolved.network_profile,
+    egress_allowlist: resolved.egress_allowlist
+      ? [...new Set(resolved.egress_allowlist)].sort()
+      : null,
+    package_cache: resolved.package_cache === true,
+    plugin_mount: resolved.plugin_mount
       ? {
-          name: req.plugin_mount.name,
-          cwd: req.plugin_mount.cwd ?? null,
-          data_quota_mb: req.plugin_mount.data_quota_mb ?? null,
+          name: resolved.plugin_mount.name,
+          cwd: resolved.plugin_mount.cwd ?? null,
+          data_quota_mb: resolved.plugin_mount.data_quota_mb ?? null,
         }
       : null,
-    use_case: req.use_case,
-    approval_id: req.approval_id,
-    approval_expires_at_ms: req.approval_expires_at_ms,
+    use_case: resolved.use_case,
+    approval_id: resolved.approval_id,
+    approval_expires_at_ms: resolved.approval_expires_at_ms,
   });
 }
 
@@ -173,15 +339,52 @@ export const BrokerJobStartRequestSchema = z
     image: z.string().min(1).max(200),
     command: z.array(z.string().min(1).max(4096)).min(1).max(64).default(['sh']),
     env_safe: SafeSandboxEnvSchema.default({}),
-    memory_mb: z.number().int().min(64).max(1024).default(512),
-    cpus: z.number().min(0.25).max(2.0).default(1.0),
-    pids_limit: z.number().int().min(16).max(256).default(128),
+    memory_mb: z.number().int().min(64).max(4096).optional(),
+    cpus: z.number().min(0.25).max(4.0).optional(),
+    pids_limit: z.number().int().min(16).max(512).optional(),
     workspace_subdir: WorkspaceSubdirSchema,
-    ttl_ms: z.number().int().min(1000).max(3_600_000).default(600_000),
+    ttl_ms: z.number().int().min(1000).max(3_600_000).optional(),
+    sandbox_profile: SandboxProfileSchema.optional(),
+    mounts: SandboxMountsSchema.optional(),
+    network_profile: BrokerNetworkProfileSchema.optional(),
+    egress_allowlist: EgressAllowlistSchema.optional(),
+    package_cache: z.boolean().optional(),
+    plugin_mount: PluginMountSchema.optional(),
     ...BrokerApprovalEnvelopeSchema.shape,
   })
   .strict();
 export type BrokerJobStartRequest = z.infer<typeof BrokerJobStartRequestSchema>;
+
+export type ResolvedBrokerJobStartRequest = Omit<
+  BrokerJobStartRequest,
+  'memory_mb' | 'cpus' | 'pids_limit' | 'ttl_ms' | 'network_profile' | 'mounts'
+> & {
+  readonly memory_mb: number;
+  readonly cpus: number;
+  readonly pids_limit: number;
+  readonly ttl_ms: number;
+  readonly network_profile: BrokerNetworkProfile;
+  readonly mounts: SandboxMounts & { readonly scratch_mb: number };
+};
+
+export function resolveBrokerJobStartRequest(
+  req: Omit<BrokerJobStartRequest, 'approval_token'> | BrokerJobStartRequest,
+): ResolvedBrokerJobStartRequest {
+  const limits = resolveSandboxLimits(req, LEGACY_JOB_LIMITS);
+  return {
+    ...req,
+    memory_mb: limits.memory_mb,
+    cpus: limits.cpus,
+    pids_limit: limits.pids_limit,
+    ttl_ms: req.ttl_ms ?? limits.timeout_ms,
+    network_profile: limits.network_profile,
+    ...(limits.egress_allowlist ? { egress_allowlist: limits.egress_allowlist } : {}),
+    mounts: {
+      ...(req.mounts ?? {}),
+      scratch_mb: limits.scratch_mb,
+    },
+  } as ResolvedBrokerJobStartRequest;
+}
 
 export const BrokerJobStartInputSchema = BrokerJobStartRequestSchema.omit({
   use_case: true,
@@ -198,22 +401,41 @@ export function buildBrokerJobStartApprovalPayload(
   for (const key of Object.keys(req.env_safe).sort()) {
     envSafe[key] = req.env_safe[key]!;
   }
+  const resolved = resolveBrokerJobStartRequest(req);
   return JSON.stringify({
     v: 1,
     operation: 'job_start',
-    job_id: req.job_id,
-    run_id: req.run_id,
-    image: req.image,
-    command: req.command,
+    job_id: resolved.job_id,
+    run_id: resolved.run_id,
+    image: resolved.image,
+    command: resolved.command,
     env_safe: envSafe,
-    memory_mb: req.memory_mb,
-    cpus: req.cpus,
-    pids_limit: req.pids_limit,
-    workspace_subdir: req.workspace_subdir,
-    ttl_ms: req.ttl_ms,
-    use_case: req.use_case,
-    approval_id: req.approval_id,
-    approval_expires_at_ms: req.approval_expires_at_ms,
+    memory_mb: resolved.memory_mb,
+    cpus: resolved.cpus,
+    pids_limit: resolved.pids_limit,
+    workspace_subdir: resolved.workspace_subdir,
+    ttl_ms: resolved.ttl_ms,
+    sandbox_profile: resolved.sandbox_profile ?? null,
+    mounts: {
+      artifact_subdir: resolved.mounts.artifact_subdir ?? null,
+      scratch_mb: resolved.mounts.scratch_mb,
+      evidence_subdir: resolved.mounts.evidence_subdir ?? null,
+    },
+    network_profile: resolved.network_profile,
+    egress_allowlist: resolved.egress_allowlist
+      ? [...new Set(resolved.egress_allowlist)].sort()
+      : null,
+    package_cache: resolved.package_cache === true,
+    plugin_mount: resolved.plugin_mount
+      ? {
+          name: resolved.plugin_mount.name,
+          cwd: resolved.plugin_mount.cwd ?? null,
+          data_quota_mb: resolved.plugin_mount.data_quota_mb ?? null,
+        }
+      : null,
+    use_case: resolved.use_case,
+    approval_id: resolved.approval_id,
+    approval_expires_at_ms: resolved.approval_expires_at_ms,
   });
 }
 
@@ -322,6 +544,7 @@ export const BrokerBrowserStateResponseSchema = z
   .object({
     active: z.boolean(),
     refs: z.number().int().nonnegative(),
+    max_sessions: z.number().int().positive(),
     idle_reap_ms: z.number().int().positive(),
   })
   .strict();
@@ -333,6 +556,7 @@ export const BrokerDegradedReasonSchema = z.enum([
   'sandbox_image_missing',
   'package_registry_missing',
   'package_registry_invalid',
+  'egress_proxy_unavailable',
 ]);
 export type BrokerDegradedReason = z.infer<typeof BrokerDegradedReasonSchema>;
 
@@ -345,6 +569,28 @@ export const BrokerPackageProfileSchema = z
   .strict();
 export type BrokerPackageProfile = z.infer<typeof BrokerPackageProfileSchema>;
 
+export const BrokerBrowserProfileSchema = z
+  .object({
+    enabled: z.boolean(),
+    active: z.boolean(),
+    refs: z.number().int().nonnegative(),
+    max_sessions: z.number().int().positive(),
+    idle_reap_ms: z.number().int().positive(),
+  })
+  .strict();
+export type BrokerBrowserProfile = z.infer<typeof BrokerBrowserProfileSchema>;
+
+export const BrokerEgressProfileSchema = z
+  .object({
+    enabled: z.boolean(),
+    network_name: z.string().nullable(),
+    proxy_container: z.string().nullable(),
+    proxy_running: z.boolean(),
+    active_tokens: z.number().int().nonnegative(),
+  })
+  .strict();
+export type BrokerEgressProfile = z.infer<typeof BrokerEgressProfileSchema>;
+
 export const BrokerHealthResponseSchema = z
   .object({
     status: z.enum(['ok', 'degraded']),
@@ -355,6 +601,8 @@ export const BrokerHealthResponseSchema = z
     sandbox_image_present: z.boolean(),
     degraded_reasons: z.array(BrokerDegradedReasonSchema),
     package_profile: BrokerPackageProfileSchema,
+    browser_profile: BrokerBrowserProfileSchema,
+    egress_profile: BrokerEgressProfileSchema,
   })
   .strict();
 

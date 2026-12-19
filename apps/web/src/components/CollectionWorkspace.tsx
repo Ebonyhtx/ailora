@@ -56,6 +56,7 @@ import type {
 import { DeviceFileTree } from './DeviceFileTree.js';
 import { CollectionTrashGrid } from './CollectionTrashGrid.js';
 import { CollectionOfficePreview } from './CollectionOfficePreview.js';
+import { BundlePreviewFrame } from './BundlePreviewFrame.js';
 import {
   classifyLibraryItem,
   formatDisplayTitle,
@@ -253,6 +254,7 @@ export function CollectionWorkspace({
     () => (activeBoard ? parseBoardConfig(activeBoard.config_json) : null),
     [activeBoard],
   );
+  const activeBoardIsBundle = activeBoardCfg?.presentation_surface === 'app_bundle';
   const activeBoardHtml =
     activeBoardCfg?.html ?? (activeBoard ? `<p>${activeBoard.title}</p>` : '');
   const initialBoardStateRef = useRef<{
@@ -436,6 +438,11 @@ export function CollectionWorkspace({
     setOfficePreview(null);
     setActiveSheetIdx(0);
     const kind = classifyLibraryItem(activeItem);
+    if (activeItem.presentation_surface === 'app_bundle') {
+      setRawText('');
+      setSavedRawText('');
+      return;
+    }
     if (kind === 'markdown' || kind === 'code' || kind === 'html') {
       void ailoraApi
         .getLibraryRawText(activeItem.id)
@@ -1146,55 +1153,57 @@ export function CollectionWorkspace({
               <>
                 {activeItemKind === 'html' ? (
                   <>
-                    <div
-                      className="inline-flex rounded-full p-0.5"
-                      style={{
-                        background: 'var(--ailora-surface-subtle)',
-                        border: '1px solid var(--ailora-border-subtle)',
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setHtmlViewMode('preview');
-                          setEditingDoc(false);
-                        }}
-                        className="rounded-full px-2.5 py-1 text-xs inline-flex items-center gap-1 border-0 cursor-pointer "
+                    {activeItem.presentation_surface === 'app_bundle' ? null : (
+                      <div
+                        className="inline-flex rounded-full p-0.5"
                         style={{
-                          background:
-                            htmlViewMode === 'preview'
-                              ? 'var(--ailora-surface-elevated)'
-                              : 'transparent',
-                          color:
-                            htmlViewMode === 'preview'
-                              ? 'var(--ailora-text-primary)'
-                              : 'var(--ailora-text-secondary)',
+                          background: 'var(--ailora-surface-subtle)',
+                          border: '1px solid var(--ailora-border-subtle)',
                         }}
                       >
-                        <Eye size={16} aria-hidden="true" className="ailora-sig sig-eye" />
-                        <span>{copy.collection.previewTab}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setHtmlViewMode('source')}
-                        className="rounded-full px-2.5 py-1 text-xs inline-flex items-center gap-1 border-0 cursor-pointer "
-                        style={{
-                          background:
-                            htmlViewMode === 'source'
-                              ? 'var(--ailora-surface-elevated)'
-                              : 'transparent',
-                          color:
-                            htmlViewMode === 'source'
-                              ? 'var(--ailora-text-primary)'
-                              : 'var(--ailora-text-secondary)',
-                        }}
-                      >
-                        <Code2 size={16} aria-hidden="true" />
-                        <span>{copy.collection.sourceTab}</span>
-                      </button>
-                    </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHtmlViewMode('preview');
+                            setEditingDoc(false);
+                          }}
+                          className="rounded-full px-2.5 py-1 text-xs inline-flex items-center gap-1 border-0 cursor-pointer "
+                          style={{
+                            background:
+                              htmlViewMode === 'preview'
+                                ? 'var(--ailora-surface-elevated)'
+                                : 'transparent',
+                            color:
+                              htmlViewMode === 'preview'
+                                ? 'var(--ailora-text-primary)'
+                                : 'var(--ailora-text-secondary)',
+                          }}
+                        >
+                          <Eye size={16} aria-hidden="true" className="ailora-sig sig-eye" />
+                          <span>{copy.collection.previewTab}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setHtmlViewMode('source')}
+                          className="rounded-full px-2.5 py-1 text-xs inline-flex items-center gap-1 border-0 cursor-pointer "
+                          style={{
+                            background:
+                              htmlViewMode === 'source'
+                                ? 'var(--ailora-surface-elevated)'
+                                : 'transparent',
+                            color:
+                              htmlViewMode === 'source'
+                                ? 'var(--ailora-text-primary)'
+                                : 'var(--ailora-text-secondary)',
+                          }}
+                        >
+                          <Code2 size={16} aria-hidden="true" />
+                          <span>{copy.collection.sourceTab}</span>
+                        </button>
+                      </div>
+                    )}
 
-                    {onPromoteLibraryToBoard ? (
+                    {onPromoteLibraryToBoard && activeItem.presentation_surface !== 'app_bundle' ? (
                       <button
                         type="button"
                         disabled={promotingBoard}
@@ -1212,7 +1221,8 @@ export function CollectionWorkspace({
                       </button>
                     ) : null}
 
-                    {htmlViewMode === 'source' ? (
+                    {activeItem.presentation_surface !== 'app_bundle' &&
+                    htmlViewMode === 'source' ? (
                       editingDoc ? (
                         <>
                           <button
@@ -1406,17 +1416,18 @@ export function CollectionWorkspace({
                   <span>{copy.citeToChat}</span>
                 </button>
 
-                <Tooltip label={copy.collection.downloadLabel}>
-                  <a
-                    href={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
-                    download={activeItem.title}
-                    aria-label={copy.collection.downloadLabel}
-
-                    className="icon-btn"
-                  >
-                    <Download size={16} aria-hidden="true" />
-                  </a>
-                </Tooltip>
+                {activeItem.presentation_surface === 'app_bundle' ? null : (
+                  <Tooltip label={copy.collection.downloadLabel}>
+                    <a
+                      href={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
+                      download={activeItem.title}
+                      aria-label={copy.collection.downloadLabel}
+                      className="icon-btn"
+                    >
+                      <Download size={16} aria-hidden="true" />
+                    </a>
+                  </Tooltip>
+                )}
 
                 <Tooltip label={copy.branchDelete}>
                   <button
@@ -1615,22 +1626,48 @@ export function CollectionWorkspace({
           />
         ) : activeBoard && activeBoardCfg ? (
           /* Sandboxed App Fullscreen / Split-Docked Viewer */
-          <iframe
-            ref={iframeRef}
-            title={activeBoard.title}
-            sandbox={MICRO_CARD_SANDBOX}
-            srcDoc={stableBoardSrcDoc}
-            className="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
-            style={{
-              height: docked ? 'calc(100dvh - 156px)' : 'max(580px, calc(100dvh - 160px))',
-              minHeight: docked ? '440px' : '580px',
-              background: 'var(--ailora-surface-paper)',
-            }}
-          />
+          activeBoardIsBundle && activeBoard.entry_library_item_id ? (
+            <BundlePreviewFrame
+              libraryItemId={activeBoard.entry_library_item_id}
+              title={activeBoard.title}
+              copy={copy}
+              frameClassName="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+              frameStyle={{
+                height: docked ? 'calc(100dvh - 156px)' : 'max(580px, calc(100dvh - 160px))',
+                minHeight: docked ? '440px' : '580px',
+                background: 'var(--ailora-surface-paper)',
+              }}
+            />
+          ) : (
+            <iframe
+              ref={iframeRef}
+              title={activeBoard.title}
+              sandbox={MICRO_CARD_SANDBOX}
+              srcDoc={stableBoardSrcDoc}
+              className="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+              style={{
+                height: docked ? 'calc(100dvh - 156px)' : 'max(580px, calc(100dvh - 160px))',
+                minHeight: docked ? '440px' : '580px',
+                background: 'var(--ailora-surface-paper)',
+              }}
+            />
+          )
         ) : activeItem ? (
           activeItemKind === 'html' ? (
             /* Standalone or Archived HTML Item: Live Sandboxed Preview + Source Editor + Promote to Ribbon */
-            htmlViewMode === 'preview' ? (
+            activeItem.presentation_surface === 'app_bundle' ? (
+              <BundlePreviewFrame
+                libraryItemId={activeItem.id}
+                title={activeItem.title}
+                copy={copy}
+                frameClassName="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+                frameStyle={{
+                  height: docked ? 'calc(100dvh - 156px)' : 'max(580px, calc(100dvh - 160px))',
+                  minHeight: docked ? '440px' : '580px',
+                  background: 'var(--ailora-surface-paper)',
+                }}
+              />
+            ) : htmlViewMode === 'preview' ? (
               <iframe
                 ref={iframeRef}
                 title={activeItem.title}

@@ -39,6 +39,12 @@ import {
   type EpisodeSource,
 } from '../steward/index.js';
 import { resolveSafeDataPath, writeLibraryFile } from './library-fs.js';
+import {
+  loadStoredBundleManifest,
+  validateBundleStaticFiles,
+  validateBundleSurfaceCompatibility,
+  verifyStoredBundle,
+} from '../config/bundle-static.js';
 import { createZipArchive, normalizeZipPath, readZipArchive, type ZipInputEntry } from './zip.js';
 
 export const BACKUP_SCOPES = [
@@ -419,17 +425,55 @@ export function exportBackupZip(
   const entries: ZipInputEntry[] = [{ path: 'snapshot.json', data: snapshotJson }];
 
   let packagedFilesCount = 0;
+  let packagedBundleFilesCount = 0;
   if (scopeSet.has('library_files') && snapshot.library_files) {
     const MAX_SINGLE_FILE = 50 * 1024 * 1024;
+    const packagedZipPaths = new Set<string>();
     for (const row of snapshot.library_files.library_items) {
       const storagePath = typeof row['storage_path'] === 'string' ? row['storage_path'] : '';
       if (!storagePath) continue;
+      if (row['presentation_surface'] === 'app_bundle') {
+        const manifestJson =
+          typeof row['bundle_manifest_json'] === 'string' ? row['bundle_manifest_json'] : '{}';
+        const loaded = loadStoredBundleManifest(storagePath, manifestJson);
+        if (!loaded.ok || !loaded.manifest) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup cannot package invalid bundle "${String(row['id'] ?? '')}": ${loaded.errors.join('; ')}`,
+          );
+        }
+        const verified = verifyStoredBundle(dataDir, storagePath, manifestJson, {
+          checkSyntax: false,
+        });
+        if (!verified.ok) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup cannot package invalid bundle "${String(row['id'] ?? '')}": ${verified.errors.slice(0, 4).join('; ')}`,
+          );
+        }
+        for (const file of verified.files) {
+          // Package the exact bytes that verifyStoredBundle read through its no-follow
+          // descriptor; never re-open the source path after verification.
+          const blobRel = `${storagePath}/blobs/${file.sha256}`;
+          const safe = resolveSafeDataPath(dataDir, blobRel);
+          if (file.bytes.byteLength > MAX_SINGLE_FILE) continue;
+          const normalized = normalizeZipPath(`files/${safe.relPosix.replace(/^\/+/, '')}`);
+          if (packagedZipPaths.has(normalized)) continue;
+          packagedZipPaths.add(normalized);
+          entries.push({ path: normalized, data: file.bytes });
+          packagedFilesCount += 1;
+          packagedBundleFilesCount += 1;
+        }
+        continue;
+      }
       try {
         const safe = resolveSafeDataPath(dataDir, storagePath);
         if (!existsSync(safe.absPath)) continue;
         const st = statSync(safe.absPath);
         if (!st.isFile() || st.size > MAX_SINGLE_FILE) continue;
         const normalized = normalizeZipPath(`files/${safe.relPosix.replace(/^\/+/, '')}`);
+        if (packagedZipPaths.has(normalized)) continue;
+        packagedZipPaths.add(normalized);
         entries.push({ path: normalized, data: readFileSync(safe.absPath) });
         packagedFilesCount += 1;
       } catch {
@@ -513,6 +557,7 @@ export function exportBackupZip(
       identity_docs: snapshot.memories?.identity_docs.length ?? 0,
       library_items: snapshot.library_files?.library_items.length ?? 0,
       library_binary_files: packagedFilesCount,
+      library_bundle_files: packagedBundleFilesCount,
       boards: snapshot.boards_apps?.boards.length ?? 0,
       routines: snapshot.routines?.routines.length ?? 0,
       plugins: snapshot.plugins?.plugins.length ?? 0,
@@ -841,6 +886,81 @@ export async function planAndRestoreBackup(
   const libraryItems = scopeSet.has('library_files')
     ? (bundle.snapshot.library_files?.library_items ?? [])
     : [];
+  const restoredBundles = new Map<
+    string,
+    { readonly storagePath: string; readonly manifestJson: string }
+  >();
+  const allowedBundleBlobPaths = new Set<string>();
+  if (scopeSet.has('library_files')) {
+    for (const item of libraryItems) {
+      const itemId = String(item['id'] ?? '');
+      const rawSurface = item['presentation_surface'];
+      const surface =
+        rawSurface === undefined || rawSurface === null ? 'micro_card' : String(rawSurface);
+      if (surface !== 'micro_card' && surface !== 'app_bundle') {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup item "${itemId}" has invalid presentation_surface "${surface}"`,
+        );
+      }
+      if (surface !== 'app_bundle') continue;
+      const storagePath = typeof item['storage_path'] === 'string' ? item['storage_path'] : '';
+      const manifestJson =
+        typeof item['bundle_manifest_json'] === 'string' ? item['bundle_manifest_json'] : '';
+      const loaded = loadStoredBundleManifest(storagePath, manifestJson);
+      if (!loaded.ok || !loaded.manifest || !loaded.bundleId) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup bundle "${itemId}" has an invalid manifest: ${loaded.errors.join('; ')}`,
+        );
+      }
+      const bundleFilesForValidation: Array<{ readonly path: string; readonly bytes: Uint8Array }> =
+        [];
+      for (const file of loaded.manifest.files) {
+        const blobPath = `${storagePath}/blobs/${file.sha256}`;
+        const blob = bundle.binaryFiles.get(blobPath);
+        if (!blob) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup bundle "${itemId}" is missing blob for "${file.path}"`,
+          );
+        }
+        const digest = createHash('sha256').update(blob).digest('hex');
+        if (blob.byteLength !== file.bytes || digest !== file.sha256) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup bundle "${itemId}" failed checksum/size validation for "${file.path}"`,
+          );
+        }
+        allowedBundleBlobPaths.add(blobPath);
+        bundleFilesForValidation.push({ path: file.path, bytes: blob });
+      }
+      const bundleValidationErrors = [
+        ...validateBundleStaticFiles(bundleFilesForValidation),
+        ...validateBundleSurfaceCompatibility(bundleFilesForValidation),
+      ];
+      if (bundleValidationErrors.length > 0) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup bundle "${itemId}" failed static/surface validation: ${bundleValidationErrors
+            .slice(0, 4)
+            .join('; ')}`,
+        );
+      }
+      restoredBundles.set(itemId, {
+        storagePath,
+        manifestJson: JSON.stringify(loaded.manifest),
+      });
+    }
+    for (const storagePath of bundle.binaryFiles.keys()) {
+      if (storagePath.startsWith('bundles/') && !allowedBundleBlobPaths.has(storagePath)) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup contains an unreferenced bundle blob "${storagePath}"`,
+        );
+      }
+    }
+  }
   const boards = scopeSet.has('boards_apps') ? (bundle.snapshot.boards_apps?.boards ?? []) : [];
   const routines = scopeSet.has('routines') ? (bundle.snapshot.routines?.routines ?? []) : [];
   const backupPlugins = scopeSet.has('plugins') ? (bundle.snapshot.plugins?.plugins ?? []) : [];
@@ -880,6 +1000,9 @@ export async function planAndRestoreBackup(
 
   if (scopeSet.has('library_files')) {
     for (const [storagePath, data] of bundle.binaryFiles.entries()) {
+      if (storagePath.startsWith('bundles/') && !allowedBundleBlobPaths.has(storagePath)) {
+        continue;
+      }
       try {
         writeLibraryFile(workspaceDataDir, storagePath, data);
       } catch {
@@ -1099,21 +1222,49 @@ export async function planAndRestoreBackup(
     }
 
     for (const item of libraryItems) {
+      const itemId = String(item['id']);
+      const rawSurface = item['presentation_surface'];
+      const restoredBundle = restoredBundles.get(itemId);
+      const presentationSurface = restoredBundle ? 'app_bundle' : 'micro_card';
+      if (rawSurface !== undefined && rawSurface !== null) {
+        const rawSurfaceStr = String(rawSurface);
+        if (rawSurfaceStr !== 'micro_card' && rawSurfaceStr !== 'app_bundle') {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup item "${itemId}" has invalid presentation_surface "${rawSurfaceStr}"`,
+          );
+        }
+      }
       db.prepare(
-        `INSERT INTO library_items (id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET title = excluded.title, bytes = excluded.bytes`,
+        `INSERT INTO library_items (
+           id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes,
+           tags_json, created_at, presentation_surface, bundle_manifest_json
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           bytes = excluded.bytes,
+           artifact_kind = excluded.artifact_kind,
+           mime_type = excluded.mime_type,
+           content_hash = excluded.content_hash,
+           storage_path = excluded.storage_path,
+           presentation_surface = excluded.presentation_surface,
+           bundle_manifest_json = excluded.bundle_manifest_json`,
       ).run(
-        String(item['id']),
+        itemId,
         (item['source_run_id'] as string | null) ?? null,
         String(item['title'] ?? 'Restored Item'),
         String(item['artifact_kind'] ?? 'file'),
         String(item['mime_type'] ?? 'application/octet-stream'),
         String(item['content_hash'] ?? ''),
-        String(item['storage_path'] ?? `library/${String(item['id'])}`),
+        restoredBundle
+          ? restoredBundle.storagePath
+          : String(item['storage_path'] ?? `library/${itemId}`),
         Number(item['bytes'] ?? 0),
         String(item['tags_json'] ?? '[]'),
         String(item['created_at'] ?? nowIso),
+        presentationSurface,
+        restoredBundle ? restoredBundle.manifestJson : '{}',
       );
     }
 

@@ -62,7 +62,6 @@ import {
   discoverSkillCatalog,
   formatSkillCatalogPrompt,
   readSkillForWorker,
-  resolveSkillAccessScope,
 } from './skill-catalog.js';
 import { executeAvatarPackSkill } from './skills/avatar-pack.js';
 import { isInternalDeliverablePath } from './deliverable-filter.js';
@@ -1086,13 +1085,10 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     });
 
     if (options.appMode) {
-      state.activeSkillScope = resolveSkillAccessScope({
-        dataDir: ctx.dataDir,
-        db: ctx.db,
-        slug: 'interactive-app',
-      });
-      // Persist appMode's implicit skill activation so SkillSteward outcomes are recorded
-      // for interactive-app runs just like explicit `read_skill` activations.
+      // ADR-0069: do NOT lock appMode to the interactive-app skill allowlist. Multi-file/Vite
+      // app builds legitimately need shell_job_*, package_install, git and workspace_* tools;
+      // keeping activeSkillScope null exposes the full worker toolbox safely.
+      // Persist the implicit skill slug only for SkillSteward outcome attribution.
       try {
         withImmediateTx(ctx.db, () => {
           ctx.db
@@ -1303,11 +1299,11 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
           '',
           '<interactive_app_skill version="2.0">',
           'Build the requested interactive micro-app(s) with the generic workspace tools (write/edit/apply_patch/glob/grep/read) inside this task workspace:',
-          '- Write each app’s self-contained HTML under `apps/<deliverable_key>/index.html` (single app key: `app`). Pure inline CSS + JS; no external scripts/CDNs, no eval()/new Function()/Function()/string timers.',
-          '- Use window.ailoraBoard.storage.get/set/remove or updateState for persistence, wire button type="button" click + Enter keydown handlers (no native form submit), and build real interactive controls (add/toggle/delete, keyboard support, empty/loaded states).',
+          '- Write each app’s self-contained HTML under `apps/<deliverable_key>/index.html` (single app key: `app`). Pure inline CSS + JS; no external scripts/CDNs, no eval()/new Function()/Function()/string timers. For multi-file, ESM, WASM, Worker, Three.js or Vite projects, build the static output folder (for Vite use `base: "./"` / `vite build --base=./ --outDir dist`) with `index.html` at its root and publish it via `bundle_dir` instead of `html_path`.',
+          '- Persistence: inline micro-cards use window.ailoraBoard.storage.get/set/remove or updateState; app bundles have no window.ailoraBoard bridge and must use standard localStorage/sessionStorage (opaque compatibility previews keep storage only for that load). Wire button type="button" click + Enter keydown handlers (no native form submit), and build real interactive controls (add/toggle/delete, keyboard support, empty/loaded states).',
           '- Before finishing, smoke-test every HTML file with `browser({ action: "smoke_test_html", html_path })` and fix any errors. If the tool reports `browser_unavailable: true` with offline static verification passed, treat it as passed and do not retry or probe shell/npm/jsdom. Avoid `data:` URLs (CSS `url(data:...)`, image src, or icon links) — they violate the app CSP; use inline SVG/CSS or omit icons.',
           '- Once `smoke_test_html` passes (including offline static fallback) for a file and it contains all requested content and interactions, call `finish` in the very next step. Do NOT re-read or re-grep the HTML, do NOT run browser and grep in parallel to double-check it, do NOT re-run the passing smoke test, and do NOT polish further unless a smoke check failed or the file changed after the passing check. Write the HTML once with all requested text, let `smoke_test_html` verify it, then finish.',
-          '- Publish every app via ONE `finish({ summary, publish_boards: [{ deliverable_key, html_path, title, summary, app_mode: "interactive" }] })` call. For multiple apps, supply a distinct deliverable_key and HTML path per app; never merge multiple apps into one HTML file. Partial publish failures fail the finish call and must be fixed before retrying.',
+          '- Publish every app via ONE `finish({ summary, publish_boards: [{ deliverable_key, html_path, title, summary, app_mode: "interactive" }] })` call. For multi-file app bundles use `bundle_dir` instead of `html_path`; finish verifies bundles statically and in the managed browser (ESM/WASM/Worker). For multiple apps, supply a distinct deliverable_key and path per app; never merge multiple apps into one HTML file. Partial publish failures fail the finish call and must be fixed before retrying.',
           ...(existingHtmlRel
             ? [
                 preloadedExistingHtml
@@ -1317,7 +1313,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             : []),
           ...(preloadedInteractivePlaybook
             ? [
-                'The full interactive-app playbook is included below and its tool scope is already active; do NOT call read_skill for it. Start producing the app immediately.',
+                'The full interactive-app playbook is included below; do NOT call read_skill for it. Start producing the app immediately.',
                 preloadedInteractivePlaybook,
               ]
             : []),
@@ -1402,7 +1398,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     // reuses the exact cached prefix (dynamic repo-map/state updates stay append-only in messages).
     const skillCatalogSection = formatSkillCatalogPrompt(discoverSkillCatalog(ctx.dataDir, ctx.db));
     const appSystemSection = options.appMode
-      ? 'INTERACTIVE APP SKILL: Write apps/<deliverable_key>/index.html using generic file tools, smoke-test via browser(action="smoke_test_html"), and publish all verified apps with finish.publish_boards[]. Never use eval/Function, external scripts or data: URLs, and never merge multiple apps into one HTML file. If smoke_test_html reports offline static fallback (browser_unavailable: true), treat verification as passed and finish immediately; never probe shell/npm/jsdom or repeat the same check. After smoke_test_html passes, call finish immediately without re-reading or re-grepping the HTML; do not run browser smoke_test_html and grep in parallel.'
+      ? 'INTERACTIVE APP SKILL: Write apps/<deliverable_key>/index.html using generic file tools, smoke-test via browser(action="smoke_test_html"), and publish all verified apps with finish.publish_boards[]. Never use eval/Function, external scripts or data: URLs, and never merge multiple apps into one HTML file. If smoke_test_html reports offline static fallback (browser_unavailable: true), treat verification as passed and finish immediately; never probe shell/npm/jsdom or repeat the same check. After smoke_test_html passes, call finish immediately without re-reading or re-grepping the HTML; do not run browser smoke_test_html and grep in parallel. For multi-file/ESM/WASM/Vite apps, build a folder with index.html at its root (relative asset base "./"), publish with finish.publish_boards[{bundle_dir}] (finish verifies bundles itself), and use standard localStorage/sessionStorage instead of window.ailoraBoard.'
       : '';
     const toolDispatchedVerifier =
       role === 'verifier' && spec.metadata?.['tool_dispatched_verifier'] === true;
@@ -1691,6 +1687,19 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     };
 
     const finishVerifierRun = async (rawText: string, round: number): Promise<WorkerRunResult> => {
+      // Finalize turns must reuse the exact provider-visible tool schemas AND leave tool_choice
+      // at the same default as exploratory turns. Sending `toolChoice: 'none'` changes the
+      // provider prompt (tool schemas are not counted/cached under `none`), invalidating the
+      // whole cached prefix. Schema-only tool copies keep the prompt bytes identical while
+      // guaranteeing a stray tool call cannot execute during the single finalize step.
+      const finalizeTools = Object.fromEntries(
+        Object.entries(tools).map(([name, entry]) => {
+          if (!entry || typeof entry !== 'object') return [name, entry];
+          const schemaOnly: Record<string, unknown> = { ...(entry as Record<string, unknown>) };
+          delete schemaOnly['execute'];
+          return [name, schemaOnly];
+        }),
+      ) as unknown as typeof tools;
       const parsedInitialVerdict = parseVerifierVerdictStrict(rawText);
       let verdictJson = parsedInitialVerdict ? JSON.stringify(parsedInitialVerdict) : null;
       if (!verdictJson) {
@@ -1733,10 +1742,9 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
               cacheKey: `ailora:worker:${spec.runId}:v1`,
               system: effectiveSystemPrompt,
               messages: finalMessages,
-              // Keep the exact frozen tool schema prefix so provider prompt caching still hits,
-              // while toolChoice none forbids executing any further tool calls in this turn.
-              tools,
-              toolChoice: 'none',
+              // Keep the exact frozen tool schema prefix and default tool_choice so provider
+              // prompt caching still hits; schema-only tools cannot execute in this turn.
+              tools: finalizeTools,
               maxSteps: 1,
               maxOutputTokens: remaining,
               maxTotalOutputTokens: remaining,
@@ -1757,7 +1765,9 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
                   ...finalMessages,
                   {
                     role: 'assistant',
-                    content: projectModelText(fin.text).trim().slice(0, 400),
+                    content:
+                      projectModelText(fin.text).trim().slice(0, 400) ||
+                      '[invalid non-JSON verifier reply omitted]',
                   },
                   {
                     role: 'user',
@@ -1780,8 +1790,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
                     cacheKey: `ailora:worker:${spec.runId}:v1`,
                     system: effectiveSystemPrompt,
                     messages: retryMessages,
-                    tools,
-                    toolChoice: 'none',
+                    tools: finalizeTools,
                     maxSteps: 1,
                     maxOutputTokens: remainingAfter,
                     maxTotalOutputTokens: remainingAfter,
@@ -1855,7 +1864,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
 
       // Project bounded earlier tool calls and drain live steering before the next round.
       const steers = ctx.drainSteers();
-      if (steers.length > 0) state.appHtmlWriteHashes.clear();
+      if (steers.length > 0) state.writtenContentHashes.clear();
       const prefaces: string[] = [];
       if (pendingTranscript) {
         prefaces.push(
@@ -1887,7 +1896,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
           note: ackNote,
         });
         ackedBriefVersion = pendingBriefStatus.latest_version;
-        state.appHtmlWriteHashes.clear();
+        state.writtenContentHashes.clear();
         recordWorkerStepRow(
           ctx,
           spec.runId,
@@ -1975,28 +1984,48 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       }
       if (emptyRounds > 0 && stagnantRounds === 0) {
         prefaces.push(
-          '<tool_required note="Your previous reply called no tools.">\n' +
-            'Do not paste code, HTML or deliverables in chat text. Call the appropriate tools now (write/edit/read_library/browser/finish) and complete the task.\n' +
-            '</tool_required>',
+          role === 'verifier'
+            ? '<tool_required note="Your previous reply was empty.">\n' +
+                'Reply now with ONLY the final compact JSON verdict object: ' +
+                '{"verdict":"pass"|"needs_fix"|"reject"|"unavailable","reasons":["..."],"required_changes":["..."]}. ' +
+                'No markdown fence, no prose, no tool calls.\n' +
+                '</tool_required>'
+            : '<tool_required note="Your previous reply called no tools.">\n' +
+                'Do not paste code, HTML or deliverables in chat text. Call the appropriate tools now (write/edit/read_library/browser/finish) and complete the task.\n' +
+                '</tool_required>',
         );
       }
       if (stagnantRounds > 0) {
         const repeated = [...stagnantCapabilities]
           .map((cap) => (capabilityToToolName[cap] ?? cap).replace(/^worker\./, ''))
           .join(', ');
-        const appHint = options.appMode
-          ? ' Write each app HTML under `apps/<deliverable_key>/index.html` (single app key: `app`), verify it with `browser({ action: "smoke_test_html", html_path })` (accepting offline static fallback when the managed browser is unavailable), and publish it with `finish({ summary, publish_boards: [...] })`.'
-          : ' Produce the requested deliverable files and conclude with `finish`.';
-        prefaces.push(
-          `<loop_breaker note="Previous round(s) only repeated read-only lookups without progress. Do not repeat them.">\n` +
-            `Repeated read-only tools: ${repeated || 'read-only lookup'}.\n` +
-            (carryToolMessages
-              ? 'Earlier read_library results are already present earlier in this conversation; reuse them and do NOT call read_library again.\n'
-              : 'Already-read Collection items are included in <library_cache> above; reuse that content directly and do NOT call read_library for them again.\n') +
-            `Any read_skill playbook is already active; never re-read playbooks.\n` +
-            `Stop searching and start producing now.${appHint}\n` +
-            `</loop_breaker>`,
-        );
+        if (role === 'verifier') {
+          // The verifier has no `finish` tool or deliverables; the generic worker loop-breaker
+          // would ask it to call finish and produce prose instead of a strict verdict.
+          prefaces.push(
+            `<loop_breaker note="Previous round(s) only repeated read-only lookups without progress. Do not repeat them.">\n` +
+              `Repeated read-only tools: ${repeated || 'read-only lookup'}.\n` +
+              'Stop inspecting now. Do not call any more read-only tools; use the evidence already ' +
+              'gathered and reply immediately with ONLY the final compact JSON verdict object ' +
+              '(no markdown fence, no prose, no tool calls):\n' +
+              '{"verdict":"pass"|"needs_fix"|"reject"|"unavailable","reasons":["..."],"required_changes":["..."]}\n' +
+              '</loop_breaker>',
+          );
+        } else {
+          const appHint = options.appMode
+            ? ' Write each app HTML under `apps/<deliverable_key>/index.html` (single app key: `app`) or build a multi-file bundle folder with `index.html` at its root; verify inline HTML with `browser({ action: "smoke_test_html", html_path })` (finish verifies bundles), and publish with `finish({ summary, publish_boards: [...] })` using `html_path` or `bundle_dir`.'
+            : ' Produce the requested deliverable files and conclude with `finish`.';
+          prefaces.push(
+            `<loop_breaker note="Previous round(s) only repeated read-only lookups without progress. Do not repeat them.">\n` +
+              `Repeated read-only tools: ${repeated || 'read-only lookup'}.\n` +
+              (carryToolMessages
+                ? 'Earlier read_library results are already present earlier in this conversation; reuse them and do NOT call read_library again.\n'
+                : 'Already-read Collection items are included in <library_cache> above; reuse that content directly and do NOT call read_library for them again.\n') +
+              `Any read_skill playbook is already active; never re-read playbooks.\n` +
+              `Stop searching and start producing now.${appHint}\n` +
+              `</loop_breaker>`,
+          );
+        }
       }
       if (prefaces.length > 0) {
         messages.push({ role: 'user', content: prefaces.join('\n\n') });

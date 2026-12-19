@@ -13,6 +13,7 @@ import {
   redactBrowserSnapshotSecret,
   type BrowserActionRequest,
   type BrowserActionResult,
+  type BrowserBundleVerificationInput,
   type BrowserFillCredentialRequest,
   type BrowserHtmlVerificationInput,
   type BrowserHtmlVerificationResult,
@@ -36,7 +37,11 @@ import {
   type ConnectorPolicyStore,
   type SpendPaymentContext,
 } from '../approval/index.js';
-import { PlaywrightCdpBrowserEngine, type ManagedBrowserEngine } from '../capabilities/index.js';
+import {
+  PlaywrightCdpBrowserEngine,
+  type BrowserHtmlEngineVerification,
+  type ManagedBrowserEngine,
+} from '../capabilities/index.js';
 import type { SandboxBrokerClient } from '../capabilities/index.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import { projectModelText } from '../llm/index.js';
@@ -89,6 +94,10 @@ export interface BrowserSessionManagerOptions {
   readonly managedEngine?: ManagedBrowserEngine | undefined;
   readonly sandboxClient?: SandboxBrokerClient | undefined;
   readonly cdpUrl?: string | undefined;
+  /** Shared control token for the browser sidecar CDP bridge, when configured. */
+  readonly cdpToken?: string | undefined;
+  /** ADR-0069 default-on managed browser; false yields honest verification-unavailable. */
+  readonly browserEnabled?: boolean | undefined;
   readonly bridge?: BrowserExtensionBridge | undefined;
   readonly liveCards?: BrowserLiveCardCallbacks | undefined;
   readonly defaultProvider?: BrowserProvider | undefined;
@@ -283,12 +292,11 @@ export class BrowserSessionManager implements BrowserSessionPort {
     return safe;
   }
 
-  /**
-   * Verifies self-contained micro-app HTML inside the managed browser sidecar over CDP.
-   * Uses a transient engine session (no persisted `browser_sessions` row, no live card,
-   * no network navigation and no approval) and fails closed when no browser is available.
-   */
-  async verifyHtml(input: BrowserHtmlVerificationInput): Promise<BrowserHtmlVerificationResult> {
+  private async runTransientVerification(input: {
+    readonly runId: string;
+    readonly capability: 'html' | 'bundle';
+    readonly invoke: (sessionId: string) => Promise<BrowserHtmlEngineVerification>;
+  }): Promise<BrowserHtmlVerificationResult> {
     const unavailable = (reason: string): BrowserHtmlVerificationResult => ({
       ok: false,
       verifiable: false,
@@ -296,8 +304,8 @@ export class BrowserSessionManager implements BrowserSessionPort {
       warnings: [],
       smoke_tested_in_browser: false,
     });
-    if (typeof this.engine.verifyHtml !== 'function') {
-      return unavailable('managed browser engine does not support HTML verification.');
+    if (this.options.browserEnabled === false) {
+      return unavailable('browser verification is disabled (AILORA_BROWSER_ENABLED=false).');
     }
     const cdpUrl = this.options.cdpUrl?.trim() ?? '';
     if (!cdpUrl) {
@@ -307,19 +315,26 @@ export class BrowserSessionManager implements BrowserSessionPort {
     const runId = sanitizeVerificationRunId(input.runId);
     let opened = false;
     let browserConnected = false;
+    let leaseAcquired = false;
+    const leaseOwner = `browser:${sessionId}`;
     try {
+      if (this.options.sandboxClient) {
+        await this.options.sandboxClient.acquireBrowser(leaseOwner);
+        leaseAcquired = true;
+      }
       await this.engine.open({
         sessionId,
         runId,
         dataDir: this.options.dataDir,
         cdpUrl,
+        ...(this.options.cdpToken ? { cdpToken: this.options.cdpToken } : {}),
         onConnected: () => {
           browserConnected = true;
         },
       });
       opened = true;
       browserConnected = true;
-      const result = await this.engine.verifyHtml(sessionId, input.html);
+      const result = await input.invoke(sessionId);
       const parsed = BrowserHtmlVerificationResultSchema.safeParse({
         ok: result.ok && result.errors.length === 0,
         verifiable: true,
@@ -356,7 +371,59 @@ export class BrowserSessionManager implements BrowserSessionPort {
       };
     } finally {
       await this.engine.close(sessionId).catch(() => undefined);
+      if (leaseAcquired) {
+        await this.options.sandboxClient?.releaseBrowser(leaseOwner).catch(() => undefined);
+      }
     }
+  }
+
+  /**
+   * Verifies self-contained micro-app HTML inside the managed browser sidecar over CDP.
+   * Uses a transient engine session (no persisted `browser_sessions` row, no live card,
+   * no network navigation and no approval) and fails closed when no browser is available.
+   */
+  async verifyHtml(input: BrowserHtmlVerificationInput): Promise<BrowserHtmlVerificationResult> {
+    if (typeof this.engine.verifyHtml !== 'function') {
+      return {
+        ok: false,
+        verifiable: false,
+        errors: [
+          'Browser verification unavailable: managed browser engine does not support HTML verification.',
+        ],
+        warnings: [],
+        smoke_tested_in_browser: false,
+      };
+    }
+    return this.runTransientVerification({
+      runId: input.runId,
+      capability: 'html',
+      invoke: (sessionId) => this.engine.verifyHtml!(sessionId, input.html),
+    });
+  }
+
+  /**
+   * Verifies an app bundle (multi-file ESM/WASM/Worker) through route interception in the
+   * managed browser; no core filesystem path or main-app origin is exposed to the sidecar.
+   */
+  async verifyBundle(
+    input: BrowserBundleVerificationInput,
+  ): Promise<BrowserHtmlVerificationResult> {
+    if (typeof this.engine.verifyBundle !== 'function') {
+      return {
+        ok: false,
+        verifiable: false,
+        errors: [
+          'Browser verification unavailable: managed browser engine does not support bundle verification.',
+        ],
+        warnings: [],
+        smoke_tested_in_browser: false,
+      };
+    }
+    return this.runTransientVerification({
+      runId: input.runId,
+      capability: 'bundle',
+      invoke: (sessionId) => this.engine.verifyBundle!(sessionId, input),
+    });
   }
 
   private getRow(sessionId: string): BrowserSessionRow | null {
@@ -513,6 +580,12 @@ export class BrowserSessionManager implements BrowserSessionPort {
 
   async openSession(input: BrowserSessionOpenInput): Promise<BrowserSessionRecord> {
     const policy = this.options.connectorPolicy.assertNotDenied('browser');
+    if (this.options.browserEnabled === false) {
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        'Managed browser is disabled (AILORA_BROWSER_ENABLED=false)',
+      );
+    }
     const provider: BrowserProvider =
       input.provider ?? this.options.defaultProvider ?? 'server-headless';
     const nowMs = this.nowMs();
@@ -583,6 +656,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
           runId: input.runId,
           dataDir: this.options.dataDir,
           cdpUrl: this.options.cdpUrl ?? '',
+          ...(this.options.cdpToken ? { cdpToken: this.options.cdpToken } : {}),
           ...(input.profileKey ? { profileKey: input.profileKey } : {}),
           ...(allowedDomains.length > 0 ? { allowedDomains } : {}),
           onDownload: (download) => {
@@ -1230,17 +1304,18 @@ export class BrowserSessionManager implements BrowserSessionPort {
       return rowToSession(row);
     }
     const nowIso = new Date(this.nowMs()).toISOString();
-    try {
-      if (row.provider !== 'extension-tab') {
+    if (row.provider !== 'extension-tab') {
+      try {
         await this.engine.close(sessionId);
+      } catch {
+        // Still mark session closed and release the broker lease idempotently.
+      } finally {
         if (this.options.sandboxClient) {
           await this.options.sandboxClient
             .releaseBrowser(`browser:${sessionId}`)
             .catch(() => undefined);
         }
       }
-    } catch {
-      // Still mark session closed and release lease idempotently.
     }
     const closed = this.updateSessionRow(
       sessionId,

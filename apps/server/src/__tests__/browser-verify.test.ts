@@ -16,6 +16,8 @@ import {
 } from '../worker/skills/interactive-app.js';
 
 type EngineVerify = NonNullable<ManagedBrowserEngine['verifyHtml']>;
+type EngineVerifyBundle = NonNullable<ManagedBrowserEngine['verifyBundle']>;
+type BrowserManagerOptions = ConstructorParameters<typeof BrowserSessionManager>[0];
 
 const VALID_APP_HTML =
   '<button type="button" id="go">Click me</button><script>document.getElementById("go").addEventListener("click", function () { console.log("ok"); });</script>';
@@ -34,8 +36,10 @@ function blankSnapshot(): BrowserSnapshot {
 function createFakeEngine(
   options: {
     readonly verify?: EngineVerify;
+    readonly verifyBundle?: EngineVerifyBundle;
     readonly openError?: string;
     readonly openErrorAfterConnect?: string;
+    readonly closeError?: string;
   } = {},
 ) {
   const opened: Array<Parameters<ManagedBrowserEngine['open']>[0]> = [];
@@ -72,15 +76,21 @@ function createFakeEngine(
     },
     async close(sessionId) {
       closed.push(sessionId);
+      if (options.closeError) throw new Error(options.closeError);
     },
   };
   if (options.verify) engine.verifyHtml = options.verify;
+  if (options.verifyBundle) engine.verifyBundle = options.verifyBundle;
   return { engine, opened, closed };
 }
 
 function createBrowserSessionHarness(
   engine: ManagedBrowserEngine,
-  options: { readonly cdpUrl?: string | undefined } = {},
+  options: {
+    readonly cdpUrl?: string | undefined;
+    readonly browserEnabled?: boolean | undefined;
+    readonly sandboxClient?: BrowserManagerOptions['sandboxClient'];
+  } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'ailora-browser-verify-'));
   const db = openAiloraDatabase({ dbPath: ':memory:' });
@@ -92,6 +102,8 @@ function createBrowserSessionHarness(
     connectorPolicy: new ConnectorPolicyStore(db),
     managedEngine: engine,
     ...(options.cdpUrl !== undefined ? { cdpUrl: options.cdpUrl } : {}),
+    ...(options.browserEnabled !== undefined ? { browserEnabled: options.browserEnabled } : {}),
+    ...(options.sandboxClient !== undefined ? { sandboxClient: options.sandboxClient } : {}),
   });
   return {
     sessionManager,
@@ -287,6 +299,154 @@ describe('BrowserSessionManager HTML verification', () => {
       expect(result.smoke_tested_in_browser).toBe(true);
       expect(result.errors[0]).toContain('Browser verification failed: Page crashed while loading');
       expect(closed).toHaveLength(1);
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
+describe('BrowserSessionManager app bundle verification', () => {
+  it('acquires a broker browser lease, verifies through route interception, and releases without DB rows', async () => {
+    const events: string[] = [];
+    const verifyBundle: EngineVerifyBundle = async (sessionId, input) => {
+      events.push(`verify:${sessionId}:${input.bundleId}:${input.entry}:${input.files.length}`);
+      return { ok: true, errors: [], warnings: [], interactive_count: 2 };
+    };
+    const { engine, opened, closed } = createFakeEngine({ verifyBundle });
+    const sandboxClient = {
+      acquireBrowser: async (owner: string) => {
+        events.push(`acquire:${owner}`);
+        return { active: true, refs: 1, max_sessions: 1, idle_reap_ms: 300000 };
+      },
+      releaseBrowser: async (owner: string) => {
+        events.push(`release:${owner}`);
+        return { active: false, refs: 0, max_sessions: 1, idle_reap_ms: 300000 };
+      },
+    } as unknown as NonNullable<BrowserManagerOptions['sandboxClient']>;
+    const h = createBrowserSessionHarness(engine, {
+      cdpUrl: 'http://127.0.0.1:9222',
+      sandboxClient,
+    });
+    try {
+      const result = await h.sessionManager.verifyBundle({
+        runId: 'run_bundle_1',
+        bundleId: 'bnd-0123456789abcdef01234567',
+        entry: 'index.html',
+        files: [
+          {
+            path: 'index.html',
+            mime_type: 'text/html',
+            bytes: Buffer.from('<!doctype html><button>Go</button>'),
+            sha256: 'a'.repeat(64),
+          },
+        ],
+      });
+      expect(result).toEqual({
+        ok: true,
+        verifiable: true,
+        errors: [],
+        warnings: [],
+        smoke_tested_in_browser: true,
+        interactive_count: 2,
+      });
+      expect(opened).toHaveLength(1);
+      const sessionId = opened[0]?.sessionId ?? '';
+      expect(events).toEqual([
+        `acquire:browser:${sessionId}`,
+        `verify:${sessionId}:bnd-0123456789abcdef01234567:index.html:1`,
+        `release:browser:${sessionId}`,
+      ]);
+      expect(closed).toEqual([sessionId]);
+      const count = h.db.prepare('SELECT COUNT(*) AS cnt FROM browser_sessions').get() as {
+        cnt: number;
+      };
+      expect(count.cnt).toBe(0);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('returns verifiable:false without opening or acquiring when browser is disabled', async () => {
+    const events: string[] = [];
+    const verifyBundle: EngineVerifyBundle = async () => {
+      events.push('verify');
+      return { ok: true, errors: [], warnings: [], interactive_count: 1 };
+    };
+    const { engine, opened } = createFakeEngine({ verifyBundle });
+    const sandboxClient = {
+      acquireBrowser: async () => {
+        events.push('acquire');
+        return { active: true, refs: 1, max_sessions: 1, idle_reap_ms: 300000 };
+      },
+      releaseBrowser: async () => {
+        events.push('release');
+        return { active: false, refs: 0, max_sessions: 1, idle_reap_ms: 300000 };
+      },
+    } as unknown as NonNullable<BrowserManagerOptions['sandboxClient']>;
+    const h = createBrowserSessionHarness(engine, {
+      cdpUrl: 'http://127.0.0.1:9222',
+      browserEnabled: false,
+      sandboxClient,
+    });
+    try {
+      const result = await h.sessionManager.verifyBundle({
+        runId: 'run_bundle_disabled',
+        bundleId: 'bnd-0123456789abcdef01234567',
+        entry: 'index.html',
+        files: [
+          {
+            path: 'index.html',
+            mime_type: 'text/html',
+            bytes: Buffer.from('<!doctype html>'),
+            sha256: 'b'.repeat(64),
+          },
+        ],
+      });
+      expect(result.ok).toBe(false);
+      expect(result.verifiable).toBe(false);
+      expect(result.errors[0]).toContain('browser verification is disabled');
+      expect(opened).toHaveLength(0);
+      expect(events).toEqual([]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('releases the broker browser lease even when engine.close throws', async () => {
+    const releases: string[] = [];
+    const { engine } = createFakeEngine({ closeError: 'CDP connection already closed' });
+    const sandboxClient = {
+      acquireBrowser: async () => ({
+        active: true,
+        refs: 1,
+        max_sessions: 1,
+        idle_reap_ms: 300000,
+      }),
+      releaseBrowser: async (owner: string) => {
+        releases.push(owner);
+        return { active: false, refs: 0, max_sessions: 1, idle_reap_ms: 300000 };
+      },
+    } as unknown as NonNullable<BrowserManagerOptions['sandboxClient']>;
+    const h = createBrowserSessionHarness(engine, {
+      cdpUrl: 'http://127.0.0.1:9222',
+      sandboxClient,
+    });
+    try {
+      const now = new Date().toISOString();
+      h.db
+        .prepare(
+          `INSERT INTO browser_sessions (
+             id, run_id, thread_id, provider, state, url, created_at, last_activity_at, updated_at
+           ) VALUES ('brs_lease_close_fail', NULL, NULL, 'server-headless', 'agent_control', 'about:blank', ?, ?, ?)`,
+        )
+        .run(now, now, now);
+      const closed = await h.sessionManager.closeSession(
+        'brs_lease_close_fail',
+        'user_stopped',
+        'user',
+      );
+      expect(closed.state).toBe('closed');
+      expect(releases).toEqual(['browser:brs_lease_close_fail']);
     } finally {
       h.cleanup();
     }

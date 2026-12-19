@@ -63,6 +63,7 @@ services:
       - NODE_ENV=production
       - AILORA_PORT=8080
       - AILORA_HOST=0.0.0.0
+      - AILORA_DOMAIN=${AILORA_DOMAIN:-localhost}
       - AILORA_DATA_DIR=/var/lib/ailora
       - AILORA_LOG_LEVEL=${AILORA_LOG_LEVEL:-info}
       - AILORA_MAX_CONCURRENT_RUNS=${AILORA_MAX_CONCURRENT_RUNS:-3}
@@ -71,6 +72,12 @@ services:
       - AILORA_SANDBOX_BROKER_URL=http://sandbox-broker:9000
       - AILORA_SANDBOX_IMAGE=${AILORA_SANDBOX_IMAGE:-ghcr.io/ebonyhtx/ailora-sandbox:latest}
       - AILORA_BROWSER_CDP_URL=http://ailora-browser:9222
+      - AILORA_BROWSER_CDP_TOKEN=${AILORA_BROWSER_CDP_TOKEN:?set AILORA_BROWSER_CDP_TOKEN}
+      - AILORA_BROWSER_ENABLED=${AILORA_BROWSER_ENABLED:-true}
+      - AILORA_PUBLIC_ORIGIN=${AILORA_PUBLIC_ORIGIN:-}
+      - AILORA_BUNDLE_ORIGIN=${AILORA_BUNDLE_ORIGIN:-}
+      - AILORA_BUNDLE_PREVIEW_MODE=${AILORA_BUNDLE_PREVIEW_MODE:-auto}
+      - AILORA_BUNDLE_PREVIEW_SECRET=${AILORA_BUNDLE_PREVIEW_SECRET:-}
       # Optional Litestream lag probe (set LITESTREAM_METRICS_URL=http://litestream:9090/metrics with --profile backup).
       - LITESTREAM_METRICS_URL=${LITESTREAM_METRICS_URL:-}
     volumes:
@@ -114,20 +121,32 @@ services:
       - BROKER_PORT=9000
       - AILORA_BROKER_SECRET=${AILORA_BROKER_SECRET:?set AILORA_BROKER_SECRET}
       - SANDBOX_IMAGE=${AILORA_SANDBOX_IMAGE:-ghcr.io/ebonyhtx/ailora-sandbox:latest}
+      - AILORA_BROKER_IMAGE=${AILORA_BROKER_IMAGE:-ghcr.io/ebonyhtx/ailora-sandbox-broker:${AILORA_IMAGE_TAG:-latest}}
       - AILORA_DATA_HOST_DIR=${AILORA_DATA_HOST_DIR:?set AILORA_DATA_HOST_DIR to an absolute host path}
       - AILORA_DATA_CONTAINER_DIR=/var/lib/ailora
       - AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=${AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK:-false}
       - AILORA_SANDBOX_PACKAGE_CACHE_DIR=${AILORA_SANDBOX_PACKAGE_CACHE_DIR:-/var/lib/ailora/cache/packages}
       - AILORA_SANDBOX_PACKAGE_REGISTRY=${AILORA_SANDBOX_PACKAGE_REGISTRY:-}
+      - AILORA_SANDBOX_EGRESS_MODE=unix
+      - AILORA_EGRESS_CONTROL_SOCKET=/var/lib/ailora/egress-control/egress.sock
+      - AILORA_EGRESS_CONTROL_VOLUME=ailora_egress_control
+      - AILORA_SANDBOX_EGRESS_NETWORK=ailora-egress-net
+      - AILORA_SANDBOX_EGRESS_OUTBOUND_NETWORK=${AILORA_SANDBOX_EGRESS_OUTBOUND_NETWORK:-bridge}
+      - AILORA_SANDBOX_EVIDENCE_QUOTA_MB=${AILORA_SANDBOX_EVIDENCE_QUOTA_MB:-64}
+      - AILORA_BROWSER_ENABLED=${AILORA_BROWSER_ENABLED:-true}
+      - AILORA_BROWSER_CDP_TOKEN=${AILORA_BROWSER_CDP_TOKEN:?set AILORA_BROWSER_CDP_TOKEN}
+      - AILORA_BROWSER_MAX_SESSIONS=${AILORA_BROWSER_MAX_SESSIONS:-1}
       - HOME=/tmp
       - DOCKER_CONFIG=/tmp/.docker
     volumes:
-      # Only sandbox-broker touches docker.sock; enforces --network=none & --cap-drop=ALL on spawns.
+      # Only sandbox-broker touches docker.sock; spawns hardened jobs and the singleton egress proxy.
       - /var/run/docker.sock:/var/run/docker.sock
       - ${AILORA_DATA_HOST_DIR:?set AILORA_DATA_HOST_DIR to an absolute host path}:/var/lib/ailora:ro
       # Dedicated writable subtrees for plugin data and the opt-in package cache only.
       - ${AILORA_DATA_HOST_DIR:?set AILORA_DATA_HOST_DIR to an absolute host path}/workspace/plugin-data:/var/lib/ailora/workspace/plugin-data:rw
       - ${AILORA_DATA_HOST_DIR:?set AILORA_DATA_HOST_DIR to an absolute host path}/cache/packages:/var/lib/ailora/cache/packages:rw
+      # Private control channel shared only by broker and the egress proxy container.
+      - ailora_egress_control:/var/lib/ailora/egress-control:rw
     networks:
       - internal
     healthcheck:
@@ -149,15 +168,34 @@ services:
           memory: 128M
     logging: *default-logging
 
-  # Lazy-activated sidecar on internal network; sleep/reap managed by Orchestrator capabilities
+  # Default-enabled single browser sidecar; broker starts/stops this one fixed container.
   ailora-browser:
-    image: mcr.microsoft.com/playwright:v1.52.0-noble
-    profiles: ['browser']
+    image: mcr.microsoft.com/playwright:v1.66.0-noble
+    container_name: ailora-browser
     restart: unless-stopped
     init: true
-    command: ['npx', 'playwright', 'run-server', '--port', '9222', '--host', '0.0.0.0']
+    # Runs real headless Chromium with a loopback CDP endpoint bridged to the internal network so
+    # core's Playwright connectOverCDP works without exposing DevTools to the host or a public
+    # port. The bridge requires the shared control token plus exact Host/Origin validation.
+    command: ['node', '/opt/ailora-browser/server.mjs']
+    user: '1001:1001'
+    read_only: true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=256m
     environment:
+      - HOME=/tmp
+      - AILORA_BROWSER_CDP_PORT=9222
+      - AILORA_BROWSER_INTERNAL_CDP_PORT=9223
+      - AILORA_BROWSER_ALLOWED_HOST=ailora-browser:9222
+      - AILORA_BROWSER_CDP_TOKEN=${AILORA_BROWSER_CDP_TOKEN:?set AILORA_BROWSER_CDP_TOKEN}
       - PLAYWRIGHT_SKIP_BROWSER_GC=1
+    volumes:
+      - ./browser-sidecar:/opt/ailora-browser:ro
+    labels:
+      - ailora.role=browser
+      - ailora.managed=true
     security_opt:
       - no-new-privileges:true
     shm_size: '512m'
@@ -222,3 +260,7 @@ networks:
 volumes:
   caddy_data:
   caddy_config:
+  ailora_egress_control:
+    # Pin the Docker volume name so the broker's AILORA_EGRESS_CONTROL_VOLUME matches the
+    # compose-mounted control channel instead of a compose-project-prefixed name.
+    name: ailora_egress_control

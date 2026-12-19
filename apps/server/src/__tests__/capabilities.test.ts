@@ -219,6 +219,20 @@ describe('apps/server HostHttpConnector & SandboxBrokerClient', () => {
               sandbox_image_present: true,
               degraded_reasons: [],
               package_profile: { enabled: false, registry_configured: false, cache_dir: null },
+              browser_profile: {
+                enabled: true,
+                active: false,
+                refs: 0,
+                max_sessions: 1,
+                idle_reap_ms: 300000,
+              },
+              egress_profile: {
+                enabled: false,
+                network_name: null,
+                proxy_container: null,
+                proxy_running: false,
+                active_tokens: 0,
+              },
             }),
             { status: 200 },
           );
@@ -432,6 +446,20 @@ describe('SandboxStatusProbe (ADR-0066)', () => {
       sandbox_image_present: true,
       degraded_reasons: [],
       package_profile: { enabled: false, registry_configured: false, cache_dir: null },
+      browser_profile: {
+        enabled: true,
+        active: false,
+        refs: 0,
+        max_sessions: 1,
+        idle_reap_ms: 300000,
+      },
+      egress_profile: {
+        enabled: false,
+        network_name: null,
+        proxy_container: null,
+        proxy_running: false,
+        active_tokens: 0,
+      },
     };
     const probe = new SandboxStatusProbe(
       fakeClient(async () => response),
@@ -460,12 +488,45 @@ describe('SandboxStatusProbe (ADR-0066)', () => {
       sandbox_image_present: false,
       degraded_reasons: ['sandbox_image_missing'],
       package_profile: { enabled: true, registry_configured: true, cache_dir: '/cache' },
+      browser_profile: {
+        enabled: true,
+        active: false,
+        refs: 0,
+        max_sessions: 1,
+        idle_reap_ms: 300000,
+      },
+      egress_profile: {
+        enabled: false,
+        network_name: null,
+        proxy_container: null,
+        proxy_running: false,
+        active_tokens: 0,
+      },
     };
     await probe.refresh();
     expect(probe.snapshot.sandbox_ready).toBe(false);
     expect(probe.snapshot.broker_status).toBe('degraded');
     expect(probe.snapshot.degraded_reasons).toEqual(['sandbox_image_missing']);
     expect(probe.snapshot.package_profile?.enabled).toBe(true);
+    expect(logs.at(-1)?.level).toBe('warn');
+
+    response = {
+      ...response,
+      status: 'degraded',
+      docker_ready: true,
+      sandbox_image_present: true,
+      degraded_reasons: ['egress_proxy_unavailable'],
+      egress_profile: {
+        ...response.egress_profile,
+        enabled: true,
+        proxy_container: 'ailora-egress-proxy',
+        proxy_running: false,
+      },
+    };
+    await probe.refresh();
+    expect(probe.snapshot.sandbox_ready).toBe(true);
+    expect(probe.snapshot.broker_status).toBe('ready');
+    expect(probe.snapshot.degraded_reasons).toEqual(['egress_proxy_unavailable']);
     expect(logs.at(-1)?.level).toBe('warn');
 
     const errorProbe = new SandboxStatusProbe(
@@ -493,6 +554,20 @@ describe('SandboxStatusProbe (ADR-0066)', () => {
       sandbox_image_present: true,
       degraded_reasons: [],
       package_profile: { enabled: false, registry_configured: false, cache_dir: null },
+      browser_profile: {
+        enabled: true,
+        active: false,
+        refs: 0,
+        max_sessions: 1,
+        idle_reap_ms: 300000,
+      },
+      egress_profile: {
+        enabled: false,
+        network_name: null,
+        proxy_container: null,
+        proxy_running: false,
+        active_tokens: 0,
+      },
     };
 
     let releaseHealthy!: (response: BrokerHealthResponse) => void;

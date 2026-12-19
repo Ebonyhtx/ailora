@@ -649,6 +649,9 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
     expect(Object.keys(finishSchema.shape)).toEqual(
       expect.arrayContaining(['summary', 'deliverable_paths', 'publish_boards']),
     );
+    const shellStart = getToolDefinition('shell_job_start')!.inputSchema;
+    expect(shellStart.safeParse({ command: 'x', ttl_sec: 600 }).success).toBe(true);
+    expect(shellStart.safeParse({ command: 'x', ttl_sec: 601 }).success).toBe(false);
   });
 
   it('authorizes every tool call against the caller role with a structured protocol error', () => {

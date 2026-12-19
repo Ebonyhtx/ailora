@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { createHmac } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { createHash, createHmac } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -78,5 +78,83 @@ describe('@ailora/sandbox-broker image integration', () => {
       }
     },
     60_000,
+  );
+
+  (integrationReady ? it : it.skip)(
+    'runs a real clean-room job: artifact read-only + SHA unchanged, scratch exec + quota, evidence persist, network none',
+    async () => {
+      const hostDataDir = mkdtempSync(join(tmpdir(), 'ailora-sbx-cleanroom-'));
+      const runDir = 'tasks/run_mounts';
+      mkdirSync(join(hostDataDir, 'artifacts', 'snap1'), { recursive: true });
+      const artifactPath = join(hostDataDir, 'artifacts', 'snap1', 'input.txt');
+      writeFileSync(artifactPath, 'artifact-once');
+      const hashBefore = createHash('sha256').update(readFileSync(artifactPath)).digest('hex');
+      const script = [
+        'echo READ=$(cat /artifact/input.txt)',
+        'echo workspace-ok > /workspace/ws.txt',
+        'if (echo x > /artifact/input.txt) 2>/tmp/a.err; then echo ARTIFACT_WRITE_OK; else echo ARTIFACT_WRITE_DENIED; fi',
+        'printf "#!/bin/sh\\necho SCRATCH_EXEC_OK\\n" > /scratch/run.sh',
+        'chmod +x /scratch/run.sh',
+        '/scratch/run.sh',
+        'if (dd if=/dev/zero of=/scratch/big.bin bs=1048576 count=24 2>/tmp/s.err); then echo SCRATCH_WRITE_OK; else echo SCRATCH_QUOTA_DENIED; fi',
+        'echo evidence-ok > /evidence/note.txt',
+        "node -e \"fetch('http://example.com/',{signal:AbortSignal.timeout(1500)}).then(()=>console.log('NET_OK')).catch(e=>console.log('NET_DENIED:'+(e.cause?.code||e.name)))\"",
+      ].join('\n');
+      const runtime = new SandboxBrokerRuntime({
+        dataHostDir: hostDataDir,
+        allowedImages: [DEFAULT_SANDBOX_IMAGE],
+        dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
+      });
+      try {
+        const unsigned = {
+          job_id: 'job_cleanroom_mounts',
+          run_id: 'run_mounts',
+          image: DEFAULT_SANDBOX_IMAGE,
+          command: ['sh', '-c', script],
+          env_safe: {},
+          timeout_ms: 45_000,
+          memory_mb: 256,
+          cpus: 0.5,
+          pids_limit: 64,
+          workspace_subdir: runDir,
+          mounts: {
+            artifact_subdir: 'artifacts/snap1',
+            scratch_mb: 16,
+            evidence_subdir: 'tasks/run_mounts-evidence',
+          },
+          use_case: 'worker_shell_exec',
+          approval_id: 'apr_integration_cleanroom_mounts',
+          approval_expires_at_ms: Date.now() + 60_000,
+        } satisfies Omit<BrokerExecRequest, 'approval_token'>;
+        const approvalToken = createHmac('sha256', INTEGRATION_BROKER_SECRET)
+          .update(buildBrokerExecApprovalPayload(unsigned), 'utf8')
+          .digest('hex');
+        const result = await runtime.execJob({ ...unsigned, approval_token: approvalToken });
+        expect(result.timed_out).toBe(false);
+        expect(result.oom_killed).toBe(false);
+        expect(result.exit_code).toBe(0);
+        expect(result.stdout).toContain('READ=artifact-once');
+        expect(result.stdout).toContain('ARTIFACT_WRITE_DENIED');
+        expect(result.stdout).toContain('SCRATCH_EXEC_OK');
+        expect(result.stdout).toContain('SCRATCH_QUOTA_DENIED');
+        expect(result.stdout).toContain('NET_DENIED');
+        expect(readFileSync(join(hostDataDir, runDir, 'ws.txt'), 'utf8').trim()).toBe(
+          'workspace-ok',
+        );
+        expect(
+          readFileSync(
+            join(hostDataDir, 'tasks', 'run_mounts-evidence', 'note.txt'),
+            'utf8',
+          ).trim(),
+        ).toBe('evidence-ok');
+        const hashAfter = createHash('sha256').update(readFileSync(artifactPath)).digest('hex');
+        expect(hashAfter).toBe(hashBefore);
+        expect(readFileSync(artifactPath, 'utf8')).toBe('artifact-once');
+      } finally {
+        runtime.shutdown();
+        rmSync(hostDataDir, { recursive: true, force: true });
+      }
+    },
+    90_000,
   );
 });

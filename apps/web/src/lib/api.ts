@@ -18,6 +18,7 @@ import type {
   BoardRecord,
   BrowserSessionEventRecord,
   BrowserSessionRecord,
+  BundlePreviewDescriptorRecord,
   BuiltInSopId,
   BuiltInSopSummary,
   BundledCatalogPayload,
@@ -625,6 +626,10 @@ export const ailoraApi = {
 
   getLibraryPreview(id: string): Promise<import('./types.js').OfficePreviewPayload> {
     return requestJson(`/api/library/${encodeURIComponent(id)}/preview`);
+  },
+
+  getBundlePreview(id: string): Promise<BundlePreviewDescriptorRecord> {
+    return requestJson(`/api/library/${encodeURIComponent(id)}/bundle-preview`);
   },
 
   updateLibraryItem(

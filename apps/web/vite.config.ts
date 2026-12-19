@@ -76,6 +76,8 @@ function swPrecachePlugin(): Plugin {
   };
 }
 
+const apiTarget = `http://127.0.0.1:${process.env['AILORA_PORT'] ?? '8080'}`;
+
 export default defineConfig({
   plugins: [react(), tailwindcss(), swPrecachePlugin()],
   resolve: {
@@ -87,10 +89,11 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     proxy: {
-      '/api': 'http://127.0.0.1:8080',
-      '/healthz': 'http://127.0.0.1:8080',
+      '/api': apiTarget,
+      '/healthz': apiTarget,
+      '/bundle-preview': apiTarget,
       '/ws': {
-        target: 'ws://127.0.0.1:8080',
+        target: apiTarget.replace(/^http/u, 'ws'),
         ws: true,
       },
     },

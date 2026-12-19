@@ -1,7 +1,8 @@
-import { existsSync, readdirSync, rmSync, statSync, unlinkSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
-import { join, resolve, sep } from 'node:path';
+import { join } from 'node:path';
 import { DISK_CRIT_PCT, DISK_WARN_PCT } from '@ailora/protocol';
+import { purgeUnreferencedLibraryStoragePath } from '../config/bundle-static.js';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import type { ClaimRow } from './claims.js';
 import { defaultDiskUsedRatio, workspaceDatabasePaths } from './disk-metrics.js';
@@ -82,12 +83,18 @@ function sumDirectoryBytes(dirPath: string): number {
   return total;
 }
 
+function isProtectedTaskEntry(name: string, activeRunIds: ReadonlySet<string>): boolean {
+  if (activeRunIds.has(name)) return true;
+  return name.endsWith('-evidence') && activeRunIds.has(name.slice(0, -'-evidence'.length));
+}
+
 export function getWorkspaceStorageStats(dataDir: string): WorkspaceStorageStats {
   const { dbPath, walPath } = workspaceDatabasePaths(dataDir);
   const databaseBytes =
     (existsSync(dbPath) ? statSync(dbPath).size : 0) +
     (existsSync(walPath) ? statSync(walPath).size : 0);
-  const libraryBytes = sumDirectoryBytes(join(dataDir, 'library'));
+  const libraryBytes =
+    sumDirectoryBytes(join(dataDir, 'library')) + sumDirectoryBytes(join(dataDir, 'bundles'));
   const tasksBytes = sumDirectoryBytes(join(dataDir, 'tasks'));
   const memoryBytes = sumDirectoryBytes(join(dataDir, 'memory'));
   return {
@@ -315,7 +322,7 @@ export function runNightlyHousekeeping(input: {
         activeRunIds.add(protectedRunId);
       }
       for (const entry of readdirSync(tasksRoot, { withFileTypes: true })) {
-        if (!entry.isDirectory() || activeRunIds.has(entry.name)) continue;
+        if (!entry.isDirectory() || isProtectedTaskEntry(entry.name, activeRunIds)) continue;
         if (nowMs - statSync(join(tasksRoot, entry.name)).mtimeMs > taskTtlMs) {
           deletedTaskDirs += 1;
         }
@@ -594,22 +601,10 @@ export function runNightlyHousekeeping(input: {
     };
   });
 
-  // Unlink expired trashed disk artifacts strictly inside `$DATA_DIR/library/`
-  const libRoot = resolve(input.dataDir, 'library');
+  // Reference-checked cleanup for expired trashed storage: legacy `library/` files and
+  // content-addressed `bundles/<id>` directories survive while another row still references them.
   for (const relPath of dbStats.expiredTrashStoragePaths) {
-    if (!relPath) continue;
-    try {
-      const candidate = resolve(input.dataDir, relPath.replace(/^\/+/, ''));
-      if (
-        candidate.startsWith(libRoot + sep) &&
-        existsSync(candidate) &&
-        statSync(candidate).isFile()
-      ) {
-        unlinkSync(candidate);
-      }
-    } catch {
-      // Ignore transient unlink failures cleanly
-    }
+    purgeUnreferencedLibraryStoragePath(input.db, input.dataDir, relPath);
   }
 
   // WAL truncate & query planner optimization outside transaction (`docs/13` Section 2)
@@ -633,7 +628,7 @@ export function runNightlyHousekeeping(input: {
 
     for (const entry of readdirSync(tasksRoot, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
-      if (activeRunIds.has(entry.name)) continue;
+      if (isProtectedTaskEntry(entry.name, activeRunIds)) continue;
       const fullPath = join(tasksRoot, entry.name);
       const st = statSync(fullPath);
       if (nowMs - st.mtimeMs > taskTtlMs) {

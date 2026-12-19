@@ -131,7 +131,7 @@ export interface RunAcceptancePipelineInput {
       }) => void)
     | undefined;
   readonly watchObserver: Pick<WatchObserver, 'inspectAcceptance'>;
-  readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml'> | undefined;
+  readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml' | 'verifyBundle'> | undefined;
   readonly workerRegistry?: import('../worker/index.js').WorkerRegistry | undefined;
   readonly approvalGate?: import('../approval/index.js').ApprovalGate | undefined;
   readonly onPresentation?: AcceptancePresentationCallback | undefined;
@@ -170,6 +170,8 @@ interface CollectedArtifact {
   readonly bytes: number;
   readonly sha256?: string | undefined;
   readonly storagePath?: string | undefined;
+  readonly presentationSurface?: 'micro_card' | 'app_bundle' | undefined;
+  readonly bundleManifestJson?: string | undefined;
 }
 
 interface BriefJson {
@@ -324,6 +326,8 @@ function collectArtifacts(params: {
     bytes: number;
     source_run_id: string | null;
     tags_json: string;
+    presentation_surface?: string;
+    bundle_manifest_json?: string;
   };
   const libRows = params.includeTree
     ? (db
@@ -333,7 +337,7 @@ function collectArtifacts(params: {
              UNION ALL
              SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
            )
-           SELECT li.id, li.title, li.artifact_kind, li.mime_type, li.storage_path, li.bytes, li.source_run_id, li.tags_json
+           SELECT li.id, li.title, li.artifact_kind, li.mime_type, li.storage_path, li.bytes, li.source_run_id, li.tags_json, li.presentation_surface, li.bundle_manifest_json
            FROM library_items li
            WHERE li.source_run_id IN (SELECT id FROM run_tree) AND li.deleted_at IS NULL
            ORDER BY li.created_at ASC, li.id ASC`,
@@ -341,7 +345,7 @@ function collectArtifacts(params: {
         .all(runId) as LibraryRow[])
     : (db
         .prepare(
-          `SELECT id, title, artifact_kind, mime_type, storage_path, bytes, source_run_id, tags_json
+          `SELECT id, title, artifact_kind, mime_type, storage_path, bytes, source_run_id, tags_json, presentation_surface, bundle_manifest_json
            FROM library_items WHERE source_run_id = ? AND deleted_at IS NULL ORDER BY created_at ASC, id ASC`,
         )
         .all(runId) as LibraryRow[]);
@@ -429,6 +433,8 @@ function collectArtifacts(params: {
       bytes: row.bytes,
       ...(sha ? { sha256: sha } : {}),
       storagePath: row.storage_path,
+      presentationSurface: row.presentation_surface === 'app_bundle' ? 'app_bundle' : 'micro_card',
+      bundleManifestJson: row.bundle_manifest_json ?? '{}',
     });
   }
   const artifactPathsAreWorkspaceRelative =
@@ -3006,6 +3012,10 @@ async function runWorkerAcceptancePipeline(
         kind: checkTargetKind(artifact, routeDecision),
         ...(artifact.storagePath ? { storagePath: artifact.storagePath } : {}),
         ...(artifact.mimeType ? { mimeType: artifact.mimeType } : {}),
+        ...(artifact.presentationSurface
+          ? { presentationSurface: artifact.presentationSurface }
+          : {}),
+        ...(artifact.bundleManifestJson ? { bundleManifestJson: artifact.bundleManifestJson } : {}),
       }));
       const manifest = validateExpectedManifest(brief, routeDecision, currentArtifacts);
       if (!manifest.valid) {

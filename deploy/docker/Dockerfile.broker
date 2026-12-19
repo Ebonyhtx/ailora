@@ -23,7 +23,8 @@ COPY services/sandbox-broker services/sandbox-broker
 RUN pnpm --filter @ailora/protocol build \
   && pnpm --filter @ailora/sandbox-broker build
 RUN pnpm --filter @ailora/sandbox-broker --prod --legacy deploy /out/broker \
-  && test -f /out/broker/dist/server.js
+  && test -f /out/broker/dist/server.js \
+  && mkdir -p /out/egress-control
 
 # Static Docker CLI used only to spawn hardened sibling containers through the mounted socket.
 FROM docker:27-cli AS dockercli
@@ -37,6 +38,9 @@ ENV DOCKER_CONFIG=/tmp/.docker
 
 COPY --from=builder /out/broker /app
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
+# Seed non-root-owned control mount points so a fresh named volume inherits uid/gid 65532.
+COPY --from=builder --chown=65532:65532 /out/egress-control /control
+COPY --from=builder --chown=65532:65532 /out/egress-control /var/lib/ailora/egress-control
 
 EXPOSE 9000
 USER nonroot

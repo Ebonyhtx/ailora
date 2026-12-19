@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
@@ -71,7 +71,18 @@ import {
   restoreWorkspaceSnapshot,
 } from './workspace-snapshots.js';
 import { isInternalDeliverablePath } from './deliverable-filter.js';
-import { sanitizeBoardHtml, verifyInteractiveAppHtml } from './skills/interactive-app.js';
+import {
+  sanitizeBoardHtml,
+  verifyInteractiveAppBundle,
+  verifyInteractiveAppHtml,
+} from './skills/interactive-app.js';
+import {
+  loadStoredBundleManifest,
+  purgeUnreferencedLibraryStoragePath,
+  readStoredBundleFile,
+  scanBundleDirectory,
+  storeBundleDirectory,
+} from '../config/bundle-static.js';
 import { normalizeWorkerCheckpointRequest } from './checkpoint-evidence.js';
 import {
   VERIFIER_TOOL_OUTPUT_MAX_CHARS,
@@ -128,8 +139,8 @@ export interface PendingPaymentReconfirmState {
 export interface WorkerToolsSessionState {
   readonly readHashes: Map<string, string>;
   readonly writtenPaths: Set<string>;
-  /** Interactive-app HTML written in this attempt; immediate reads reuse metadata instead of duplicating content. */
-  readonly appHtmlWriteHashes: Map<string, string>;
+  /** Files authored or edited in this attempt; broad unchanged re-reads reuse metadata instead of duplicating content. */
+  readonly writtenContentHashes: Map<string, string>;
   readonly deliverables: WorkerDeliverable[];
   finishSummary: string | null;
   finishAccepted: boolean;
@@ -196,7 +207,7 @@ export function createBuiltinWorkerTools(
   const state: WorkerToolsSessionState = {
     readHashes: loadReadHashes(ctx.db, spec.runId),
     writtenPaths: new Set<string>(),
-    appHtmlWriteHashes: new Map<string, string>(),
+    writtenContentHashes: new Map<string, string>(),
     deliverables: [],
     finishSummary: null,
     finishAccepted: false,
@@ -559,7 +570,7 @@ export function createBuiltinWorkerTools(
     meta?: Record<string, unknown>,
     keyInput?: unknown,
   ) => {
-    if (!ok) state.appHtmlWriteHashes.clear();
+    if (!ok) state.writtenContentHashes.clear();
     const toolHash =
       keyInput !== undefined
         ? sha256Hex(`${capability}:${JSON.stringify(keyInput)}`).slice(0, 16)
@@ -600,6 +611,7 @@ export function createBuiltinWorkerTools(
     readonly network_profile?: 'none' | 'package' | undefined;
     readonly package_cache?: boolean | undefined;
     readonly memoryMb?: number | undefined;
+    readonly sandboxProfile?: 'light' | 'build' | undefined;
   }): Promise<Record<string, unknown>> => {
     if (!ctx.sandboxClient) {
       return {
@@ -617,6 +629,7 @@ export function createBuiltinWorkerTools(
     );
     try {
       ensurePreMutationSnapshot();
+      const useBuildProfile = input.sandboxProfile === 'build';
       const job = await ctx.sandboxClient.execJob(
         {
           job_id: `${input.toolName.slice(0, 8)}_${randomUUID().slice(0, 12)}`,
@@ -625,9 +638,9 @@ export function createBuiltinWorkerTools(
           command: sandboxShellCommand(input.command),
           env_safe: input.env_safe ?? {},
           timeout_ms: input.timeoutMs,
-          memory_mb: input.memoryMb ?? 512,
-          cpus: 1,
-          pids_limit: 128,
+          ...(useBuildProfile
+            ? { sandbox_profile: 'build' as const }
+            : { memory_mb: input.memoryMb ?? 512, cpus: 1, pids_limit: 128 }),
           workspace_subdir: spec.workspaceSubdir,
           ...(input.network_profile ? { network_profile: input.network_profile } : {}),
           ...(input.package_cache ? { package_cache: true } : {}),
@@ -766,20 +779,29 @@ export function createBuiltinWorkerTools(
         persistReadHashes();
 
         const allLines = rawText.split(/\r?\n/);
-        // Any explicit line range is a targeted read (never collapse it to metadata-only reuse).
         const targetedRange = typeof start_line === 'number' || typeof end_line === 'number';
-        const appHtmlReuseHash =
-          spec.metadata?.['task_kind'] === 'interactive_app' &&
-          resolved.relPosix.toLowerCase().endsWith('.html')
-            ? state.appHtmlWriteHashes.get(resolved.relPosix)
-            : undefined;
-        if (appHtmlReuseHash && appHtmlReuseHash === hash && !targetedRange) {
+        const rangeStart = Math.max(1, start_line ?? 1);
+        const rangeEnd = Math.min(
+          allLines.length,
+          end_line ?? Math.min(allLines.length, rangeStart + 400),
+        );
+        const targetedSpan = Math.max(0, rangeEnd - rangeStart + 1);
+        // A file authored or edited by this run is authoritative; allow tiny targeted peeks
+        // (<=20 lines) for real edits/debugging but collapse whole-file / broad re-reads to
+        // metadata so a just-written payload is never duplicated into the prompt cache tail.
+        const broadTargetedRead = targetedRange && targetedSpan > 20;
+        const authoredReuseHash = state.writtenContentHashes.get(resolved.relPosix);
+        if (
+          authoredReuseHash &&
+          authoredReuseHash === hash &&
+          (!targetedRange || broadTargetedRead)
+        ) {
           endStep(
             sid,
             `读取 ${path}`,
             'worker.read',
             true,
-            `\`${resolved.relPosix}\` is the interactive-app HTML just written in this run and is unchanged; reusing its authoritative stats instead of duplicating content.`,
+            `\`${resolved.relPosix}\` was authored or edited by your own tool call in this run and is unchanged; reusing its authoritative stats instead of duplicating content.`,
             { path, reused_after_write: true },
             { path },
           );
@@ -791,11 +813,11 @@ export function createBuiltinWorkerTools(
             content_hash: hash,
             reused_after_write: true,
             content_omitted: true,
-            note: 'This HTML was authored and written by your own tool call in this run and is unchanged on disk. Its persisted content and hash are authoritative; it is not repeated to protect prompt cache. Proceed with browser(action="smoke_test_html") or finish instead of re-reading.',
+            note: 'This file was authored or edited by your own tool call in this run and is unchanged on disk. Its persisted content and hash are authoritative; it is not repeated to protect prompt cache. Proceed with the next step or finish instead of re-reading; use a small targeted range (<=20 lines) only if a concrete edit needs exact lines.',
           };
         }
-        const s = Math.max(1, start_line ?? 1);
-        const e = Math.min(allLines.length, end_line ?? Math.min(allLines.length, s + 400));
+        const s = rangeStart;
+        const e = rangeEnd;
         const sliced = allLines
           .slice(s - 1, e)
           .map((line, idx) => `${s + idx}| ${line}`)
@@ -841,7 +863,7 @@ export function createBuiltinWorkerTools(
 
     read_library: tool({
       description:
-        'Read a Collection (library) item explicitly by its library item id. Read-only; returns metadata plus bounded text content and source URI. Workers cannot access this directory through file paths.',
+        'Read a Collection (library) item explicitly by its library item id. Read-only; returns metadata plus bounded text content and source URI (app bundles return manifest metadata and bounded entry HTML). Workers cannot access this directory through file paths.',
       inputSchema: z.object({
         item_id: z.string().min(1).max(128),
         max_chars: z.number().int().min(200).max(120_000).default(24_000),
@@ -881,7 +903,8 @@ export function createBuiltinWorkerTools(
         }
         const row = ctx.db
           .prepare(
-            `SELECT id, title, artifact_kind, mime_type, storage_path, bytes, source_run_id, created_at
+            `SELECT id, title, artifact_kind, mime_type, storage_path, bytes, source_run_id, created_at,
+                    presentation_surface, bundle_manifest_json
              FROM library_items WHERE id = ? AND deleted_at IS NULL`,
           )
           .get(item_id) as
@@ -894,6 +917,8 @@ export function createBuiltinWorkerTools(
               bytes: number;
               source_run_id: string | null;
               created_at: string;
+              presentation_surface?: string;
+              bundle_manifest_json?: string;
             }
           | undefined;
         if (!row) return { ok: false, error: `Library item "${item_id}" not found.` };
@@ -902,6 +927,98 @@ export function createBuiltinWorkerTools(
           'worker.read_library',
           `读取收藏条目 \`${item_id}\`。`,
         );
+        const effectiveMaxChars =
+          spec.agentRole === 'verifier'
+            ? Math.min(max_chars, VERIFIER_TOOL_OUTPUT_MAX_CHARS)
+            : max_chars;
+        if (row.presentation_surface === 'app_bundle') {
+          try {
+            const loaded = loadStoredBundleManifest(
+              row.storage_path,
+              row.bundle_manifest_json ?? '{}',
+            );
+            if (!loaded.ok || !loaded.manifest) {
+              endStep(
+                sid,
+                `查阅收藏：${row.title}`,
+                'worker.read_library',
+                false,
+                '应用包清单无效。',
+                { item_id },
+                { item_id },
+              );
+              return {
+                ok: false,
+                error: loaded.errors.join('; ') || 'App bundle manifest is invalid.',
+              };
+            }
+            const entry = readStoredBundleFile(
+              ctx.dataDir,
+              row.storage_path,
+              loaded.manifest,
+              loaded.manifest.entry,
+            );
+            const raw = entry.bytes.toString('utf8');
+            const content = raw.slice(0, effectiveMaxChars);
+            rememberLibraryRead(ctx.db, spec.runId, {
+              item_id: row.id,
+              title: row.title,
+              artifact_kind: row.artifact_kind,
+              mime_type: row.mime_type,
+              content,
+              truncated: raw.length > content.length,
+            });
+            endStep(
+              sid,
+              `查阅收藏：${row.title}`,
+              'worker.read_library',
+              true,
+              `已读取应用包收藏条目 \`${row.title}\` 的入口文件（${loaded.manifest.files.length} 个文件）。`,
+              {
+                item_id,
+                truncated: raw.length > content.length,
+                presentation_surface: 'app_bundle',
+              },
+              { item_id },
+            );
+            return {
+              ok: true,
+              item_id: row.id,
+              title: wrapUntrustedArtifactText(row.title, 'library-title'),
+              artifact_kind: row.artifact_kind,
+              mime_type: row.mime_type,
+              bytes: row.bytes,
+              source_uri: `library://${row.id}`,
+              created_at: row.created_at,
+              presentation_surface: 'app_bundle',
+              bundle: {
+                bundle_id: loaded.bundleId,
+                entry: loaded.manifest.entry,
+                total_bytes: loaded.manifest.total_bytes,
+                file_count: loaded.manifest.files.length,
+                files: loaded.manifest.files.slice(0, 64).map((file) => ({
+                  path: wrapUntrustedArtifactText(file.path, 'bundle-path'),
+                  bytes: file.bytes,
+                  mime_type: file.mime_type,
+                })),
+              },
+              truncated: raw.length > content.length,
+              content: wrapUntrustedArtifactText(content, `library://${row.id}`),
+            };
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Unable to read app bundle.';
+            endStep(
+              sid,
+              `查阅收藏：${row.title}`,
+              'worker.read_library',
+              false,
+              msg,
+              { item_id },
+              { item_id },
+            );
+            return { ok: false, error: msg };
+          }
+        }
         const mime = row.mime_type.toLowerCase();
         const isText =
           mime.startsWith('text/') ||
@@ -947,10 +1064,6 @@ export function createBuiltinWorkerTools(
             return { ok: false, error: `Library item "${item_id}" file is missing.` };
           }
           const raw = readFileSync(safe.absPath, 'utf8');
-          const effectiveMaxChars =
-            spec.agentRole === 'verifier'
-              ? Math.min(max_chars, VERIFIER_TOOL_OUTPUT_MAX_CHARS)
-              : max_chars;
           const content = raw.slice(0, effectiveMaxChars);
           rememberLibraryRead(ctx.db, spec.runId, {
             item_id: row.id,
@@ -1207,12 +1320,7 @@ export function createBuiltinWorkerTools(
         atomicWriteUtf8(resolved.absPath, content, workspaceDir);
         state.readHashes.set(resolved.relPosix, newHash);
         state.writtenPaths.add(resolved.relPosix);
-        if (
-          spec.metadata?.['task_kind'] === 'interactive_app' &&
-          resolved.relPosix.toLowerCase().endsWith('.html')
-        ) {
-          state.appHtmlWriteHashes.set(resolved.relPosix, newHash);
-        }
+        state.writtenContentHashes.set(resolved.relPosix, newHash);
         persistReadHashes();
         bumpWorkspaceVersion(ctx.db, spec.runId);
 
@@ -1408,6 +1516,7 @@ export function createBuiltinWorkerTools(
         const newHash = sha256Hex(working);
         state.readHashes.set(resolved.relPosix, newHash);
         state.writtenPaths.add(resolved.relPosix);
+        state.writtenContentHashes.set(resolved.relPosix, newHash);
         persistReadHashes();
         bumpWorkspaceVersion(ctx.db, spec.runId);
         const publishedLibItemId = republishPublishedDeliverable({
@@ -1762,6 +1871,7 @@ export function createBuiltinWorkerTools(
             snapshotId: snapshot_id,
           });
           bumpWorkspaceVersion(ctx.db, spec.runId);
+          state.writtenContentHashes.clear();
           endStep(
             sid,
             '恢复工作区快照',
@@ -2014,6 +2124,7 @@ export function createBuiltinWorkerTools(
           const hash = sha256Hex(target.nextText);
           state.readHashes.set(target.relPosix, hash);
           state.writtenPaths.add(target.relPosix);
+          state.writtenContentHashes.set(target.relPosix, hash);
         }
         persistReadHashes();
         bumpWorkspaceVersion(ctx.db, spec.runId);
@@ -2265,6 +2376,7 @@ export function createBuiltinWorkerTools(
         );
         try {
           ensurePreMutationSnapshot();
+          const appBuildProfile = spec.metadata?.['task_kind'] === 'interactive_app';
           const job = await ctx.sandboxClient.execJob(
             {
               job_id: `job_${randomUUID().slice(0, 12)}`,
@@ -2273,9 +2385,9 @@ export function createBuiltinWorkerTools(
               command: sandboxShellCommand(command),
               env_safe: {},
               timeout_ms: timeout_sec * 1000,
-              memory_mb: 512,
-              cpus: 1,
-              pids_limit: 64,
+              ...(appBuildProfile
+                ? { sandbox_profile: 'build' as const }
+                : { memory_mb: 512, cpus: 1, pids_limit: 64 }),
               workspace_subdir: spec.workspaceSubdir,
             },
             {
@@ -2350,7 +2462,7 @@ export function createBuiltinWorkerTools(
         'Start a persistent background shell job inside an isolated hardened sandbox container (survives multiple tool calls, supports stdin, log polling and port detection). Authorized with worker_shell_job.',
       inputSchema: z.object({
         command: z.string().max(4000).default(''),
-        ttl_sec: z.number().int().min(10).max(3600).default(600),
+        ttl_sec: z.number().int().min(10).max(600).default(600),
       }),
       execute: async ({ command, ttl_sec }) => {
         if (!ctx.sandboxClient) {
@@ -2402,6 +2514,7 @@ export function createBuiltinWorkerTools(
           { command },
         );
         try {
+          const appBuildProfile = spec.metadata?.['task_kind'] === 'interactive_app';
           const started = await sandbox.startJobWithReceipt(
             {
               job_id: brokerJobId,
@@ -2409,9 +2522,9 @@ export function createBuiltinWorkerTools(
               image: ctx.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
               command: ['sh'],
               env_safe: {},
-              memory_mb: 512,
-              cpus: 1,
-              pids_limit: 128,
+              ...(appBuildProfile
+                ? { sandbox_profile: 'build' as const }
+                : { memory_mb: 512, cpus: 1, pids_limit: 128 }),
               workspace_subdir: spec.workspaceSubdir,
               ttl_ms: ttl_sec * 1000,
             },
@@ -2762,7 +2875,7 @@ export function createBuiltinWorkerTools(
           },
           network_profile: 'package',
           package_cache: true,
-          memoryMb: 1024,
+          sandboxProfile: 'build',
         });
       },
     }),
@@ -2841,7 +2954,7 @@ export function createBuiltinWorkerTools(
           stepName: `运行测试：${tc.package_manager}`,
           ...(approval_id ? { approval_id } : {}),
           env_safe: { CI: '1' },
-          memoryMb: 1024,
+          sandboxProfile: 'build',
         });
         return { ...res, command: fullCmd, toolchain: tc };
       },
@@ -2852,7 +2965,7 @@ export function createBuiltinWorkerTools(
         'Run the project build inside the isolated sandbox with the detected toolchain, optional sub-workspace path and timeout; returns structured exit code/output/timeout fields. Requires worker_build_run approval.',
       inputSchema: z.object({
         workspace_path: z.string().max(200).optional(),
-        timeout_sec: z.number().int().min(5).max(300).default(120),
+        timeout_sec: z.number().int().min(5).max(600).default(600),
         approval_id: z.string().optional(),
       }),
       execute: async ({ workspace_path, timeout_sec, approval_id }) => {
@@ -2908,7 +3021,7 @@ export function createBuiltinWorkerTools(
           stepName: `构建项目：${tc.package_manager}`,
           ...(approval_id ? { approval_id } : {}),
           env_safe: { CI: '1' },
-          memoryMb: 1024,
+          sandboxProfile: 'build',
         });
         return { ...res, command: fullCmd, toolchain: tc };
       },
@@ -3897,16 +4010,26 @@ export function createBuiltinWorkerTools(
         deliverable_paths: z.array(z.string().min(1)).max(24).optional(),
         publish_boards: z
           .array(
-            z.object({
-              deliverable_key: z
-                .string()
-                .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/)
-                .optional(),
-              html_path: z.string().min(1),
-              title: z.string().min(1).max(60),
-              summary: z.string().max(300),
-              app_mode: z.enum(['static', 'interactive']).default('interactive'),
-            }),
+            z
+              .object({
+                deliverable_key: z
+                  .string()
+                  .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/)
+                  .optional(),
+                html_path: z.string().min(1).optional(),
+                bundle_dir: z.string().min(1).optional(),
+                title: z.string().min(1).max(60),
+                summary: z.string().max(300),
+                app_mode: z.enum(['static', 'interactive']).default('interactive'),
+              })
+              .refine(
+                (value) =>
+                  Number(Boolean(value.html_path)) + Number(Boolean(value.bundle_dir)) === 1,
+                {
+                  message:
+                    'publish_boards items require exactly one of html_path (micro_card) or bundle_dir (app_bundle)',
+                },
+              ),
           )
           .min(1)
           .max(8)
@@ -3938,6 +4061,8 @@ export function createBuiltinWorkerTools(
           library_item_id: string;
           title: string;
           html_path: string;
+          presentation_surface?: 'micro_card' | 'app_bundle';
+          warnings?: string[];
         }> = [];
         const failedBoards: Array<{
           deliverable_key: string;
@@ -3982,17 +4107,139 @@ export function createBuiltinWorkerTools(
           for (let i = 0; i < boardRequests.length; i += 1) {
             const req = boardRequests[i]!;
             const key = desiredKeys[i]!;
+            const sourcePath = req.html_path ?? req.bundle_dir ?? '';
             if (seenKeys.has(key)) {
               failedBoards.push({
                 deliverable_key: key,
                 title: req.title,
-                html_path: req.html_path,
+                html_path: sourcePath,
                 error: `Duplicate deliverable_key "${key}" in publish_boards.`,
               });
               continue;
             }
             seenKeys.add(key);
+            let pendingBundleStoragePath: string | null = null;
             try {
+              const existingBoardId =
+                typeof spec.metadata?.['existing_board_id'] === 'string' &&
+                key === 'app' &&
+                boardRequests.length === 1
+                  ? spec.metadata['existing_board_id']
+                  : undefined;
+              if (req.bundle_dir) {
+                const dirRes = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, req.bundle_dir);
+                let bundleStat;
+                try {
+                  bundleStat = lstatSync(dirRes.absPath);
+                } catch {
+                  failedBoards.push({
+                    deliverable_key: key,
+                    title: req.title,
+                    html_path: req.bundle_dir,
+                    error: `Bundle directory "${req.bundle_dir}" not found.`,
+                  });
+                  continue;
+                }
+                if (bundleStat.isSymbolicLink() || !bundleStat.isDirectory()) {
+                  failedBoards.push({
+                    deliverable_key: key,
+                    title: req.title,
+                    html_path: req.bundle_dir,
+                    error: `Bundle path "${req.bundle_dir}" must be a real directory (no symlink).`,
+                  });
+                  continue;
+                }
+                const scan = scanBundleDirectory(dirRes.absPath);
+                if (!scan.ok || !scan.manifest || !scan.manifestJson) {
+                  failedBoards.push({
+                    deliverable_key: key,
+                    title: req.title,
+                    html_path: req.bundle_dir,
+                    error: scan.errors.slice(0, 8).join('; ') || 'Bundle static validation failed.',
+                  });
+                  continue;
+                }
+                const stored = storeBundleDirectory(ctx.dataDir, dirRes.absPath, { scan });
+                pendingBundleStoragePath = stored.storagePath;
+                const verification = await verifyInteractiveAppBundle({
+                  dataDir: ctx.dataDir,
+                  storagePath: stored.storagePath,
+                  manifestJson: stored.manifestJson,
+                  runBrowserSmoke: true,
+                  browserPort: ctx.browserSessionManager,
+                  runId: spec.runId,
+                });
+                if (!verification.ok || !verification.verifiable) {
+                  purgeUnreferencedLibraryStoragePath(
+                    ctx.db,
+                    ctx.dataDir,
+                    pendingBundleStoragePath,
+                  );
+                  pendingBundleStoragePath = null;
+                  failedBoards.push({
+                    deliverable_key: key,
+                    title: req.title,
+                    html_path: req.bundle_dir,
+                    error:
+                      verification.errors.join('; ') ||
+                      'Bundle verification unavailable or failed.',
+                  });
+                  continue;
+                }
+                const published = ctx.deskBridge.publishBoard({
+                  runId: spec.runId,
+                  ...(existingBoardId ? { boardId: existingBoardId } : {}),
+                  deliverableKey: key,
+                  title: req.title,
+                  summary: req.summary,
+                  appMode: req.app_mode,
+                  presentationSurface: 'app_bundle',
+                  html: '',
+                  bundleStoragePath: stored.storagePath,
+                  bundleManifestJson: stored.manifestJson,
+                });
+                pendingBundleStoragePath = null;
+                const normPath = dirRes.relPosix.replace(/^\//, '');
+                publishedBoardPaths.add(req.bundle_dir);
+                publishedBoardPaths.add(normPath);
+                const existingIdx = state.deliverables.findIndex(
+                  (d) => d.boardId === published.boardId,
+                );
+                const deliverable: WorkerDeliverable = {
+                  path: normPath,
+                  title: req.title,
+                  artifactKind: 'html_preview',
+                  mimeType: 'text/html',
+                  bytes: stored.manifest.total_bytes,
+                  isBoard: true,
+                  boardId: published.boardId,
+                  libraryItemId: published.libraryItemId,
+                  presentationSurface: 'app_bundle',
+                };
+                if (existingIdx >= 0) state.deliverables[existingIdx] = deliverable;
+                else state.deliverables.push(deliverable);
+                publishedBoards.push({
+                  deliverable_key: key,
+                  board_id: published.boardId,
+                  library_item_id: published.libraryItemId,
+                  title: req.title,
+                  html_path: req.bundle_dir,
+                  presentation_surface: 'app_bundle',
+                  ...(verification.warnings.length > 0
+                    ? { warnings: [...verification.warnings] }
+                    : {}),
+                });
+                continue;
+              }
+              if (!req.html_path) {
+                failedBoards.push({
+                  deliverable_key: key,
+                  title: req.title,
+                  html_path: sourcePath,
+                  error: 'publish_boards item requires html_path or bundle_dir.',
+                });
+                continue;
+              }
               const htmlRes = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, req.html_path);
               if (!existsSync(htmlRes.absPath)) {
                 failedBoards.push({
@@ -4019,12 +4266,6 @@ export function createBuiltinWorkerTools(
                 });
                 continue;
               }
-              const existingBoardId =
-                typeof spec.metadata?.['existing_board_id'] === 'string' &&
-                key === 'app' &&
-                boardRequests.length === 1
-                  ? spec.metadata['existing_board_id']
-                  : undefined;
               const published = ctx.deskBridge.publishBoard({
                 runId: spec.runId,
                 ...(existingBoardId ? { boardId: existingBoardId } : {}),
@@ -4032,6 +4273,7 @@ export function createBuiltinWorkerTools(
                 title: req.title,
                 summary: req.summary,
                 appMode: req.app_mode,
+                presentationSurface: 'micro_card',
                 html: sanitizeBoardHtml(rawHtml),
               });
               const normPath = htmlRes.relPosix.replace(/^\//, '');
@@ -4049,6 +4291,7 @@ export function createBuiltinWorkerTools(
                 isBoard: true,
                 boardId: published.boardId,
                 libraryItemId: published.libraryItemId,
+                presentationSurface: 'micro_card',
               };
               if (existingIdx >= 0) state.deliverables[existingIdx] = deliverable;
               else state.deliverables.push(deliverable);
@@ -4058,12 +4301,17 @@ export function createBuiltinWorkerTools(
                 library_item_id: published.libraryItemId,
                 title: req.title,
                 html_path: req.html_path,
+                presentation_surface: 'micro_card',
+                ...(verification.warnings.length > 0
+                  ? { warnings: [...verification.warnings] }
+                  : {}),
               });
             } catch (err) {
+              purgeUnreferencedLibraryStoragePath(ctx.db, ctx.dataDir, pendingBundleStoragePath);
               failedBoards.push({
                 deliverable_key: key,
                 title: req.title,
-                html_path: req.html_path,
+                html_path: sourcePath,
                 error: err instanceof Error ? err.message : 'Publish failed.',
               });
             }

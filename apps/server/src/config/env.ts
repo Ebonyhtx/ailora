@@ -1,6 +1,28 @@
 import { resolve } from 'node:path';
 import { z } from 'zod';
-import { AiloraError, DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
+import { AiloraError, BundlePreviewModeSchema, DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
+import {
+  isBundleHostNamespace,
+  parseBundleBaseOrigin,
+  validateBundleBaseOriginForMain,
+  type ParsedBundleOrigin,
+} from './bundle-origin.js';
+
+const BooleanEnvSchema = z
+  .string()
+  .optional()
+  .transform((value) => {
+    if (value === undefined) return undefined;
+    const lower = value.trim().toLowerCase();
+    if (lower === '1') return true;
+    if (lower === '0') return false;
+    if (lower === 'true') return true;
+    if (lower === 'false') return false;
+    return value;
+  })
+  .refine((value) => value === undefined || typeof value === 'boolean', {
+    message: 'Expected a boolean value (true/false/1/0)',
+  });
 
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -17,6 +39,12 @@ const EnvSchema = z.object({
   AILORA_SANDBOX_IMAGE: z.string().min(1).max(200).optional(),
   LITESTREAM_METRICS_URL: z.string().url().optional(),
   AILORA_BROWSER_CDP_URL: z.string().url().optional(),
+  AILORA_BROWSER_CDP_TOKEN: z.string().min(16).max(256).optional(),
+  AILORA_BROWSER_ENABLED: BooleanEnvSchema,
+  AILORA_BUNDLE_ORIGIN: z.string().optional(),
+  AILORA_BUNDLE_PREVIEW_MODE: BundlePreviewModeSchema.default('auto'),
+  AILORA_BUNDLE_PREVIEW_SECRET: z.string().optional(),
+  AILORA_PUBLIC_ORIGIN: z.string().url().optional(),
   AILORA_ALLOW_PRIVATE_EGRESS_HOSTS: z.string().optional(),
   AILORA_PUBLIC_DIR: z.string().optional(),
 });
@@ -38,6 +66,17 @@ export interface ServerConfig {
   /** Optional Litestream Prometheus/JSON status endpoint for `litestream_lag_sec` (ADR-0068). */
   readonly litestreamMetricsUrl: string | undefined;
   readonly browserCdpUrl: string | undefined;
+  /** Shared control token for the browser sidecar CDP bridge (compose-generated secret). */
+  readonly browserCdpToken: string | undefined;
+  /** ADR-0069: browser sidecar verification is enabled by default; false yields honest unavailable. */
+  readonly browserEnabled: boolean;
+  /** Parsed per-bundle base origin (`AILORA_BUNDLE_ORIGIN` or local `*.bundle.localhost`). */
+  readonly bundleOrigin: ParsedBundleOrigin | undefined;
+  readonly bundlePreviewMode: 'per_bundle' | 'opaque_fallback' | 'auto';
+  /** Optional HMAC secret for opaque fallback tokens; derived from master key/random when absent. */
+  readonly bundlePreviewSecret: string | undefined;
+  /** Origin of the main web app (used for bundle CSP `frame-ancestors`). */
+  readonly publicOrigin: string;
   readonly allowPrivateEgressHosts: readonly string[];
   readonly publicDir: string | undefined;
 }
@@ -67,6 +106,12 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     AILORA_SANDBOX_IMAGE: emptyToUndefined(rawEnv['AILORA_SANDBOX_IMAGE']),
     LITESTREAM_METRICS_URL: emptyToUndefined(rawEnv['LITESTREAM_METRICS_URL']),
     AILORA_BROWSER_CDP_URL: emptyToUndefined(rawEnv['AILORA_BROWSER_CDP_URL']),
+    AILORA_BROWSER_CDP_TOKEN: emptyToUndefined(rawEnv['AILORA_BROWSER_CDP_TOKEN']),
+    AILORA_BROWSER_ENABLED: emptyToUndefined(rawEnv['AILORA_BROWSER_ENABLED']),
+    AILORA_BUNDLE_ORIGIN: emptyToUndefined(rawEnv['AILORA_BUNDLE_ORIGIN']),
+    AILORA_BUNDLE_PREVIEW_MODE: emptyToUndefined(rawEnv['AILORA_BUNDLE_PREVIEW_MODE']),
+    AILORA_BUNDLE_PREVIEW_SECRET: emptyToUndefined(rawEnv['AILORA_BUNDLE_PREVIEW_SECRET']),
+    AILORA_PUBLIC_ORIGIN: emptyToUndefined(rawEnv['AILORA_PUBLIC_ORIGIN']),
     AILORA_ALLOW_PRIVATE_EGRESS_HOSTS: emptyToUndefined(
       rawEnv['AILORA_ALLOW_PRIVATE_EGRESS_HOSTS'],
     ),
@@ -101,6 +146,59 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     .map((item) => item.trim().toLowerCase())
     .filter((item) => item.length > 0);
 
+  let bundleOrigin: ParsedBundleOrigin | undefined;
+  if (data.AILORA_BUNDLE_ORIGIN) {
+    bundleOrigin = validateBundleBaseOriginForMain(data.AILORA_BUNDLE_ORIGIN, data.AILORA_DOMAIN);
+    if (data.NODE_ENV === 'production' && bundleOrigin.protocol !== 'https:') {
+      throw new AiloraError('ERR_VALIDATION', 'Production AILORA_BUNDLE_ORIGIN must use https');
+    }
+  } else if (
+    data.NODE_ENV === 'production' &&
+    data.AILORA_DOMAIN !== 'localhost' &&
+    !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(data.AILORA_DOMAIN) &&
+    data.AILORA_DOMAIN.includes('.')
+  ) {
+    try {
+      bundleOrigin = validateBundleBaseOriginForMain(
+        `https://bundle.${data.AILORA_DOMAIN}`,
+        data.AILORA_DOMAIN,
+      );
+    } catch {
+      bundleOrigin = undefined;
+    }
+  } else if (data.NODE_ENV !== 'production') {
+    bundleOrigin = parseBundleBaseOrigin(`http://bundle.localhost:${data.AILORA_PORT}`);
+  }
+
+  if (
+    data.AILORA_BUNDLE_PREVIEW_SECRET !== undefined &&
+    data.NODE_ENV === 'production' &&
+    data.AILORA_BUNDLE_PREVIEW_SECRET.length < 32
+  ) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'Production AILORA_BUNDLE_PREVIEW_SECRET must be at least 32 characters',
+    );
+  }
+
+  const defaultHost =
+    data.AILORA_DOMAIN === 'localhost' && data.NODE_ENV !== 'production'
+      ? `localhost:${data.AILORA_PORT}`
+      : data.AILORA_DOMAIN;
+  const defaultScheme = data.NODE_ENV === 'production' ? 'https' : 'http';
+  const publicOrigin = data.AILORA_PUBLIC_ORIGIN
+    ? parseHttpOrigin(data.AILORA_PUBLIC_ORIGIN, 'AILORA_PUBLIC_ORIGIN')
+    : new URL(`${defaultScheme}://${defaultHost}`).origin;
+  if (
+    bundleOrigin &&
+    isBundleHostNamespace(new URL(publicOrigin).hostname.toLowerCase(), bundleOrigin.hostname)
+  ) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'Public main origin host must differ from and not be under AILORA_BUNDLE_ORIGIN host',
+    );
+  }
+
   return {
     nodeEnv: data.NODE_ENV,
     port: data.AILORA_PORT,
@@ -116,7 +214,29 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     sandboxImage: data.AILORA_SANDBOX_IMAGE ?? DEFAULT_SANDBOX_IMAGE,
     litestreamMetricsUrl: data.LITESTREAM_METRICS_URL,
     browserCdpUrl: data.AILORA_BROWSER_CDP_URL,
+    browserCdpToken: data.AILORA_BROWSER_CDP_TOKEN,
+    browserEnabled: data.AILORA_BROWSER_ENABLED ?? true,
+    bundleOrigin,
+    bundlePreviewMode: data.AILORA_BUNDLE_PREVIEW_MODE,
+    bundlePreviewSecret: data.AILORA_BUNDLE_PREVIEW_SECRET,
+    publicOrigin,
     allowPrivateEgressHosts,
     publicDir: data.AILORA_PUBLIC_DIR ? resolve(data.AILORA_PUBLIC_DIR) : undefined,
   };
+}
+
+function parseHttpOrigin(raw: string, name: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new AiloraError('ERR_VALIDATION', `${name} must be a valid http(s) origin`);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new AiloraError('ERR_VALIDATION', `${name} must use http or https`);
+  }
+  if (url.username || url.password) {
+    throw new AiloraError('ERR_VALIDATION', `${name} must not include credentials`);
+  }
+  return url.origin;
 }

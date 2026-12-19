@@ -1,4 +1,7 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { storeBundleDirectory } from '../config/bundle-static.js';
+import { parseBundleBaseOrigin, type ParsedBundleOrigin } from '../config/bundle-origin.js';
 import { createZipArchive, readZipArchive } from '../config/zip.js';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -45,7 +48,16 @@ import {
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import { runAttentionMaintenance } from '../main.js';
 
-function createTestServer(options: { readonly runControl?: RunControlFn | undefined } = {}) {
+function createTestServer(
+  options: {
+    readonly runControl?: RunControlFn | undefined;
+    readonly bundleOrigin?: ParsedBundleOrigin | undefined;
+    readonly bundlePreviewMode?: 'per_bundle' | 'opaque_fallback' | 'auto' | undefined;
+    readonly bundlePreviewSecret?: string | undefined;
+    readonly bundleMainOrigin?: string | undefined;
+    readonly secureCookies?: boolean | undefined;
+  } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), 'ailora-http-'));
   const db = openAiloraDatabase({ dbPath: ':memory:' });
   runMigrations(db);
@@ -144,6 +156,11 @@ function createTestServer(options: { readonly runControl?: RunControlFn | undefi
     gateway,
     dataDir: dir,
     ...(options.runControl ? { runControl: options.runControl } : {}),
+    ...(options.bundleOrigin ? { bundleOrigin: options.bundleOrigin } : {}),
+    ...(options.bundlePreviewMode ? { bundlePreviewMode: options.bundlePreviewMode } : {}),
+    ...(options.bundlePreviewSecret ? { bundlePreviewSecret: options.bundlePreviewSecret } : {}),
+    ...(options.bundleMainOrigin ? { bundleMainOrigin: options.bundleMainOrigin } : {}),
+    ...(options.secureCookies !== undefined ? { secureCookies: options.secureCookies } : {}),
   });
 
   return {
@@ -166,6 +183,63 @@ function createTestServer(options: { readonly runControl?: RunControlFn | undefi
 }
 
 describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync)', () => {
+  it('uses a __Host- session cookie in secure mode so bundle subdomains cannot toss session cookies', async () => {
+    const ctx = createTestServer({ secureCookies: true });
+    try {
+      const inviteRes = await ctx.app.request('/api/pairing/invites', {
+        method: 'POST',
+        body: '{}',
+      });
+      const invite = (await inviteRes.json()) as { invite_id: string; one_time_secret: string };
+      const redeemRes = await ctx.app.request('/api/pairing/redeem', {
+        method: 'POST',
+        body: JSON.stringify({
+          invite_id: invite.invite_id,
+          one_time_secret: invite.one_time_secret,
+          platform: 'web',
+        }),
+      });
+      expect(redeemRes.status).toBe(200);
+      const setCookieHeader = redeemRes.headers.get('set-cookie') ?? '';
+      expect(setCookieHeader.startsWith('__Host-ailora_session=')).toBe(true);
+      expect(setCookieHeader).toContain('Secure');
+      expect(setCookieHeader).toContain('HttpOnly');
+      expect(setCookieHeader).toContain('SameSite=Strict');
+      expect(setCookieHeader).toContain('Path=/');
+      expect(setCookieHeader).not.toMatch(/;\s*Domain=/i);
+      const hostCookie = setCookieHeader.split(';')[0]!;
+
+      // A sibling bundle can set a legacy-name Domain cookie, but it cannot shadow the __Host- cookie.
+      const withTossed = await ctx.app.request('/api/threads', {
+        headers: {
+          cookie: `${hostCookie}; ailora_session=forged-by-bundle`,
+          host: 'ailora.local',
+          origin: 'https://ailora.local',
+        },
+      });
+      expect(withTossed.status).toBe(200);
+      const legacyOnly = await ctx.app.request('/api/threads', {
+        headers: {
+          cookie: 'ailora_session=forged-by-bundle',
+          host: 'ailora.local',
+          origin: 'https://ailora.local',
+        },
+      });
+      expect(legacyOnly.status).toBe(401);
+      // Secure mode never falls back to the legacy cookie name, even if its value is valid.
+      const legacyValid = await ctx.app.request('/api/threads', {
+        headers: {
+          cookie: `ailora_session=${hostCookie.slice(hostCookie.indexOf('=') + 1)}`,
+          host: 'ailora.local',
+          origin: 'https://ailora.local',
+        },
+      });
+      expect(legacyValid.status).toBe(401);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it('enforces QR pairing 3-strike revoke, cookie Origin CSRF check, and dual-mode routing', async () => {
     const ctx = createTestServer();
     try {
@@ -6401,6 +6475,268 @@ describe('ADR-0067 routine source prompt', () => {
       ).toBeUndefined();
     } finally {
       ctx.cleanup();
+    }
+  });
+});
+
+describe('ADR-0069 app bundle HTTP preview surfaces', () => {
+  it('serves authenticated descriptors, isolated bundle hosts and tokenized fallback without cookies', async () => {
+    const ctx = createTestServer({
+      bundleOrigin: parseBundleBaseOrigin('http://bundle.localhost:8080'),
+      bundlePreviewMode: 'auto',
+      bundlePreviewSecret: 'bundle-http-test-secret-32-bytes',
+      bundleMainOrigin: 'https://app.ailora.example',
+    });
+    try {
+      const sourceDir = join(ctx.dir, 'bundle-src');
+      mkdirSync(join(sourceDir, 'assets'), { recursive: true });
+      writeFileSync(
+        join(sourceDir, 'index.html'),
+        '<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"></head><body><button>Go</button><script type="module" src="/assets/app.js"></script></body></html>',
+      );
+      writeFileSync(join(sourceDir, 'assets', 'app.js'), 'export const ready = true;\n');
+      writeFileSync(join(sourceDir, 'assets', 'app.css'), 'button { color: #111; }\n');
+      writeFileSync(join(sourceDir, 'healthz'), 'never-serve-healthz-file');
+      const stored = storeBundleDirectory(ctx.dir, sourceDir);
+      ctx.db
+        .prepare(
+          `INSERT INTO library_items (
+             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes,
+             tags_json, created_at, presentation_surface, bundle_manifest_json
+           ) VALUES ('lib_bundle_route', NULL, 'Route Bundle', 'html_preview', 'text/html', ?, ?, ?, '["board"]', ?, 'app_bundle', ?)`,
+        )
+        .run(
+          createHash('sha256').update(stored.manifestJson, 'utf8').digest('hex'),
+          stored.storagePath,
+          stored.manifest.total_bytes,
+          '2026-12-19T00:00:00.000Z',
+          stored.manifestJson,
+        );
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Bundle Test', platform: 'cli' });
+      const authHeaders = { authorization: `Bearer ${creds.deviceToken}` };
+
+      const infoRes = await ctx.app.request('/api/bundle-preview/info', { headers: authHeaders });
+      expect(infoRes.status).toBe(200);
+      expect(await infoRes.json()).toEqual({
+        mode: 'auto',
+        primary_origin_template: 'http://<bundle-id>.bundle.localhost:8080',
+        opaque_fallback_available: true,
+      });
+
+      expect((await ctx.app.request(`/api/library/lib_bundle_route/bundle-preview`)).status).toBe(
+        401,
+      );
+      const descRes = await ctx.app.request('/api/library/lib_bundle_route/bundle-preview', {
+        headers: authHeaders,
+      });
+      expect(descRes.status).toBe(200);
+      const descriptor = (await descRes.json()) as {
+        mode: string;
+        primary?: { entry_url: string; probe_url?: string; sandbox: string };
+        fallback?: { entry_url: string; sandbox: string };
+      };
+      expect(descriptor.mode).toBe('auto');
+      expect(descriptor.primary?.entry_url).toBe(
+        `http://${stored.bundleId}.bundle.localhost:8080/index.html`,
+      );
+      expect(descriptor.fallback?.entry_url).toContain('/bundle-preview/');
+
+      // Unknown API route on a bundle host is 404 (never 401 / main app auth).
+      const bundleHost = `${stored.bundleId}.bundle.localhost:8080`;
+      const bundleApi = await ctx.app.request(`http://${bundleHost}/api/threads`, {
+        headers: { host: bundleHost },
+      });
+      expect(bundleApi.status).toBe(404);
+      expect(bundleApi.headers.get('x-frame-options')).toBeNull();
+      expect(bundleApi.headers.get('cache-control')).toBe('no-store');
+      expect(bundleApi.headers.get('content-security-policy')).toContain(
+        'frame-ancestors https://app.ailora.example;',
+      );
+
+      const primaryEntry = await ctx.app.request(`http://${bundleHost}/index.html`, {
+        headers: { host: bundleHost },
+      });
+      expect(primaryEntry.status).toBe(200);
+      expect(primaryEntry.headers.get('x-frame-options')).toBeNull();
+      expect(primaryEntry.headers.get('content-security-policy')).toContain(
+        'frame-ancestors https://app.ailora.example;',
+      );
+      expect(primaryEntry.headers.get('set-cookie')).toBeNull();
+
+      const bareBundleHost = await ctx.app.request('http://bundle.localhost:8080/', {
+        headers: { host: 'bundle.localhost:8080' },
+      });
+      expect(bareBundleHost.status).toBe(404);
+      expect(bareBundleHost.headers.get('cache-control')).toBe('no-store');
+      expect(bareBundleHost.headers.get('content-security-policy')).toContain(
+        'frame-ancestors https://app.ailora.example;',
+      );
+
+      const bundleHealth = await ctx.app.request(`http://${bundleHost}/healthz`, {
+        headers: { host: bundleHost },
+      });
+      expect(bundleHealth.status).toBe(404);
+      expect(bundleHealth.headers.get('cache-control')).toBe('no-store');
+      expect(bundleHealth.headers.get('content-security-policy')).toContain(
+        'frame-ancestors https://app.ailora.example;',
+      );
+      expect(await bundleHealth.text()).not.toContain('never-serve-healthz-file');
+      const siblingHost = await ctx.app.request('http://www.bundle.localhost:8080/', {
+        headers: { host: 'www.bundle.localhost:8080' },
+      });
+      expect(siblingHost.status).toBe(404);
+      expect(siblingHost.headers.get('cache-control')).toBe('no-store');
+      expect(siblingHost.headers.get('content-security-policy')).toContain(
+        'frame-ancestors https://app.ailora.example;',
+      );
+
+      const fallbackUrl = new URL(descriptor.fallback!.entry_url);
+      const fallbackRes = await ctx.app.request(`${fallbackUrl.pathname}`, {
+        headers: { cookie: 'ailora_session=forged' },
+      });
+      expect(fallbackRes.status).toBe(200);
+      expect(fallbackRes.headers.get('x-frame-options')).toBeNull();
+      expect(fallbackRes.headers.get('set-cookie')).toBeNull();
+      expect(fallbackRes.headers.get('access-control-allow-origin')).toBe('*');
+      expect(fallbackRes.headers.get('cache-control')).toBe('no-store');
+      const fallbackToken = fallbackUrl.pathname.split('/')[2]!;
+      expect(fallbackRes.headers.get('content-security-policy')).toContain(
+        `connect-src https://app.ailora.example/bundle-preview/${fallbackToken}/;`,
+      );
+      expect(await fallbackRes.text()).toContain('__ailora_storage_shim.js');
+      const fallbackAsset = await ctx.app.request(
+        `/bundle-preview/${fallbackToken}/assets/app.css`,
+      );
+      expect(fallbackAsset.status).toBe(200);
+      expect(fallbackAsset.headers.get('cache-control')).toBe('no-store');
+      expect(fallbackAsset.headers.get('content-security-policy')).toContain(
+        `connect-src https://app.ailora.example/bundle-preview/${fallbackToken}/;`,
+      );
+      const fallbackMissing = await ctx.app.request(`/bundle-preview/${fallbackToken}/missing.js`);
+      expect(fallbackMissing.status).toBe(404);
+      expect(fallbackMissing.headers.get('cache-control')).toBe('no-store');
+      expect(fallbackMissing.headers.get('content-security-policy')).toContain(
+        `connect-src https://app.ailora.example/bundle-preview/${fallbackToken}/;`,
+      );
+      const fallbackMethod = await ctx.app.request(`/bundle-preview/${fallbackToken}/index.html`, {
+        method: 'POST',
+      });
+      expect(fallbackMethod.status).toBe(405);
+      expect(fallbackMethod.headers.get('cache-control')).toBe('no-store');
+      expect(fallbackMethod.headers.get('content-security-policy')).toContain(
+        `connect-src https://app.ailora.example/bundle-preview/${fallbackToken}/;`,
+      );
+      const fallbackEtag = fallbackAsset.headers.get('etag');
+      expect(fallbackEtag).toBeTruthy();
+      const fallbackNotModified = await ctx.app.request(
+        `/bundle-preview/${fallbackToken}/assets/app.css`,
+        { headers: { 'if-none-match': fallbackEtag! } },
+      );
+      expect(fallbackNotModified.status).toBe(304);
+      expect(fallbackNotModified.headers.get('cache-control')).toBe('no-store');
+      expect(fallbackNotModified.headers.get('content-security-policy')).toContain(
+        `connect-src https://app.ailora.example/bundle-preview/${fallbackToken}/;`,
+      );
+      for (const missPath of [
+        '/bundle-preview',
+        '/bundle-preview/not-a-token',
+        '/bundle-preview/not-a-token/any',
+      ]) {
+        const miss = await ctx.app.request(missPath);
+        expect(miss.status, missPath).toBe(404);
+        expect(miss.headers.get('cache-control'), missPath).toBe('no-store');
+        expect(miss.headers.get('content-security-policy'), missPath).toContain(
+          "default-src 'none'",
+        );
+      }
+
+      const rawRes = await ctx.app.request('/api/library/lib_bundle_route/raw', {
+        headers: authHeaders,
+      });
+      expect(rawRes.status).toBe(409);
+      expect(((await rawRes.json()) as { error: { code: string } }).error.code).toBe(
+        'ERR_VALIDATION',
+      );
+      const previewRes = await ctx.app.request('/api/library/lib_bundle_route/preview', {
+        headers: authHeaders,
+      });
+      expect(previewRes.status).toBe(409);
+      const putRes = await ctx.app.request('/api/library/lib_bundle_route', {
+        method: 'PUT',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({ content_text: 'replacement' }),
+      });
+      expect(putRes.status).toBe(409);
+      const promoteRes = await ctx.app.request('/api/library/lib_bundle_route/promote-board', {
+        method: 'POST',
+        headers: authHeaders,
+      });
+      expect(promoteRes.status).toBe(409);
+      expect(((await promoteRes.json()) as { error: { code: string } }).error.code).toBe(
+        'ERR_VALIDATION',
+      );
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('degrades auto preview to opaque fallback without a bundle base and rejects forced per_bundle', async () => {
+    const makeContext = (mode: 'auto' | 'per_bundle') =>
+      createTestServer({
+        bundlePreviewMode: mode,
+        bundlePreviewSecret: 'bundle-no-base-test-secret-32-bytes',
+        bundleMainOrigin: 'https://app.ailora.example',
+      });
+    for (const mode of ['auto', 'per_bundle'] as const) {
+      const ctx = makeContext(mode);
+      try {
+        const sourceDir = join(ctx.dir, 'bundle-src');
+        mkdirSync(sourceDir, { recursive: true });
+        writeFileSync(
+          join(sourceDir, 'index.html'),
+          '<!doctype html><html><body><script type="module" src="./app.js"></script></body></html>',
+        );
+        writeFileSync(join(sourceDir, 'app.js'), 'export const ready = true;\n');
+        const stored = storeBundleDirectory(ctx.dir, sourceDir);
+        ctx.db
+          .prepare(
+            `INSERT INTO library_items (
+               id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes,
+               tags_json, created_at, presentation_surface, bundle_manifest_json
+             ) VALUES ('lib_no_base', NULL, 'No Base Bundle', 'html_preview', 'text/html', ?, ?, ?, '["board"]', ?, 'app_bundle', ?)`,
+          )
+          .run(
+            createHash('sha256').update(stored.manifestJson, 'utf8').digest('hex'),
+            stored.storagePath,
+            stored.manifest.total_bytes,
+            '2026-12-19T00:00:00.000Z',
+            stored.manifestJson,
+          );
+        const creds = ctx.auth.issueDeviceCredentials({ name: 'No Base', platform: 'cli' });
+        const res = await ctx.app.request('/api/library/lib_no_base/bundle-preview', {
+          headers: { authorization: `Bearer ${creds.deviceToken}` },
+        });
+        if (mode === 'auto') {
+          expect(res.status).toBe(200);
+          const body = (await res.json()) as {
+            mode: string;
+            primary?: unknown;
+            fallback?: { entry_url: string };
+          };
+          expect(body.mode).toBe('opaque_fallback');
+          expect(body.primary).toBeUndefined();
+          expect(body.fallback?.entry_url).toMatch(
+            /^https:\/\/app\.ailora\.example\/bundle-preview\//,
+          );
+        } else {
+          expect(res.status).toBe(400);
+          expect(((await res.json()) as { error: { code: string } }).error.code).toBe(
+            'ERR_VALIDATION',
+          );
+        }
+      } finally {
+        ctx.cleanup();
+      }
     }
   });
 });

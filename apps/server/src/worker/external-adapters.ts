@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { AiloraError, DEFAULT_SANDBOX_IMAGE, type WorkerAdapterKind } from '@ailora/protocol';
-import { guessMimeType, resolveSafeDataPath } from '../config/workspace-fs.js';
+import {
+  guessMimeType,
+  prepareSandboxWorkspaceDir,
+  resolveSafeDataPath,
+} from '../config/workspace-fs.js';
 import {
   findDeclaredWorkspaceChecks,
   runWorkspaceChecks,
@@ -169,6 +173,7 @@ export class ExternalCliWorkerAdapter implements WorkerAdapter {
       };
     }
 
+    prepareSandboxWorkspaceDir(ctx.dataDir, spec.workspaceSubdir);
     const workspaceAbs = resolveSafeDataPath(ctx.dataDir, spec.workspaceSubdir).absPath;
     const before = scanWorkspaceFiles(workspaceAbs);
     const steers = ctx.drainSteers();

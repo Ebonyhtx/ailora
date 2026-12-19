@@ -363,6 +363,8 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(rig.execRequests).toHaveLength(1);
       const req = rig.execRequests[0]!;
       expect(req.use_case).toBe('worker_shell_exec');
+      expect(req.sandbox_profile).toBeUndefined();
+      expect(req.memory_mb).toBe(512);
       expect(req.approval_id).toMatch(/^auto:own_workspace:worker_shell_exec:/);
       expect(req.workspace_subdir).toBe(`tasks/${runId}`);
       expect(req.approval_token).toMatch(/^[0-9a-f]{64}$/);
@@ -377,6 +379,32 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       const again = await exec(second.tools.shell!, { command: 'echo again', timeout_sec: 5 });
       expect(again['ok']).toBe(true);
       expect(rig.execRequests).toHaveLength(2);
+
+      // Interactive-app shell commands use the build resource preset instead of legacy caps.
+      const appTools = makeWorkerTools(
+        h,
+        runId,
+        { sandboxClient: rig.client },
+        { task_kind: 'interactive_app' },
+      );
+      const appShell = await exec(appTools.tools.shell!, { command: 'vite build', timeout_sec: 5 });
+      expect(appShell['ok']).toBe(true);
+      const appReq = rig.execRequests.at(-1)!;
+      expect(appReq.sandbox_profile).toBe('build');
+      expect(appReq.memory_mb).toBeUndefined();
+      expect(appReq.cpus).toBeUndefined();
+      expect(appReq.pids_limit).toBeUndefined();
+      const appStarted = await exec(appTools.tools.shell_job_start!, {
+        command: 'node server.js',
+        ttl_sec: 60,
+      });
+      expect(appStarted['ok']).toBe(true);
+      const appStartRoute = rig.routes.filter((r) => r.route.endsWith('/v1/jobs/start')).at(-1)!;
+      expect(appStartRoute.body['sandbox_profile']).toBe('build');
+      expect(appStartRoute.body['memory_mb']).toBeUndefined();
+      expect(appStartRoute.body['cpus']).toBeUndefined();
+      expect(appStartRoute.body['pids_limit']).toBeUndefined();
+      await exec(appTools.tools.shell_job_kill!, { job_id: String(appStarted['job_id']) });
     } finally {
       h.cleanup();
     }
@@ -409,6 +437,8 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       const startRoute = rig.routes.find((r) => r.route.endsWith('/v1/jobs/start'))!;
       expect(String(startRoute.body['approval_token'])).toMatch(/^[0-9a-f]{64}$/);
       expect(startRoute.body['use_case']).toBe('worker_shell_job');
+      expect(startRoute.body['sandbox_profile']).toBeUndefined();
+      expect(startRoute.body['memory_mb']).toBe(512);
 
       const polled = await exec(startTools.tools.shell_job_poll!, {
         job_id: jobId,
@@ -457,6 +487,8 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(String(testRes['command'])).toContain('pnpm run --silent test -- smoke');
       const testReq = rig.execRequests.at(-1)!;
       expect(testReq.use_case).toBe('worker_test_run');
+      expect(testReq.sandbox_profile).toBe('build');
+      expect(testReq.memory_mb).toBeUndefined();
       expect(testReq.approval_id).toMatch(/^auto:own_workspace:worker_test_run:/);
       expect(verifyExecToken(testReq)).toBe(true);
 
@@ -465,6 +497,11 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(buildRes['ok']).toBe(true);
       expect(buildRes['needs_approval']).toBeUndefined();
       expect(String(buildRes['command'])).toContain('pnpm run --silent build');
+      const buildReq = rig.execRequests.at(-1)!;
+      expect(buildReq.sandbox_profile).toBe('build');
+      expect(buildReq.memory_mb).toBeUndefined();
+      expect(buildReq.cpus).toBeUndefined();
+      expect(buildReq.pids_limit).toBeUndefined();
 
       // ADR-0046: package install is no longer own-workspace default-allow; it suspends with
       // a package-scoped approval request, then executes after out-of-band approval.
@@ -509,6 +546,8 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(installed['needs_approval']).toBeUndefined();
       const installReq = rig.execRequests.at(-1)!;
       expect(installReq.use_case).toBe('worker_package_install');
+      expect(installReq.sandbox_profile).toBe('build');
+      expect(installReq.memory_mb).toBeUndefined();
       expect(installReq.network_profile).toBe('package');
       expect(installReq.package_cache).toBe(true);
       expect(installReq.env_safe['NPM_CONFIG_CACHE']).toBe('/cache/npm');
@@ -600,7 +639,6 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
     const h = createHarness();
     const runId = h.spawnRun({ title: 'External CLI Task' });
     const workspace = join(h.dir, `tasks/${runId}`);
-    mkdirSync(workspace, { recursive: true });
     const rig = createSandboxRig(h, {
       onExec: (req) => {
         if (req.use_case === 'worker_external_agent') {
@@ -657,6 +695,8 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(completed.status).toBe('completed');
       expect(completed.acceptancePassed).toBe(true);
       expect(completed.artifacts.map((a) => a.path)).toContain('report.md');
+      expect(existsSync(workspace)).toBe(true);
+      expect(existsSync(join(h.dir, `tasks/${runId}-evidence`))).toBe(true);
       expect(rig.execRequests).toHaveLength(1);
       const req = rig.execRequests[0]!;
       expect(req.command[0]).toBe('codex');

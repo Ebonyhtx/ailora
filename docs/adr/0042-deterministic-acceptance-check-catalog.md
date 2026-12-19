@@ -1,6 +1,6 @@
 # ADR-0042: Closed Deterministic Acceptance Check Catalog & Check-Only Delivery Gate
 
-- **Status**: Accepted (2026-12-16); **amended by ADR-0051 (2026-12-17)** — catalog v2 adds `image`/`pdf`/`media` families and 12 binary checks (`CHECK_CATALOG_VERSION = '2026-12-17.v1'`)
+- **Status**: Accepted (2026-12-16); **amended by ADR-0051 (2026-12-17)** — catalog v2 adds `image`/`pdf`/`media` families and 12 binary checks (`CHECK_CATALOG_VERSION = '2026-12-17.v1'`); **amended by ADR-0069 (2026-12-20)** — catalog ID list/version unchanged; existing `web.*` checks are surface-aware for `app_bundle` targets (manifest/blob verification and `verifyBundle` browser smoke)
 - **Date**: 2026-12-16
 - **Domain**: Watch / Orchestrator / Worker / Interaction / Protocol / Testing
 - **Amends**: ADR-0024 (acceptance gate), ADR-0028 (runtime eval), ADR-0037 (resilient app delivery), ADR-0041 (graded verification & route mapping)
@@ -270,3 +270,7 @@ corrupt magic/dimensions/size/structure, duration bounds, missing files, malform
 family empty-set bypass, default derivation, and observer route persistence; runtime tests for
 media floor → human checkpoint approval; corrupt-media repair/degrade never reaching verifier
 or human.
+
+### Revision 2026-12-20 — ADR-0069 Phase 2 (surface-aware `web.*` checks)
+
+No check IDs are added and `CHECK_CATALOG_VERSION` remains `2026-12-17.v1`. For targets declaring `presentation_surface='app_bundle'`, `loadTarget` verifies the stored manifest, content-addressed bundle id, every blob's existence/type/size/SHA-256 and static JavaScript syntax; `web.file_exists_readable` reports `bundle_readable:<bytes>`, `web.size_within_limit` enforces 64 MiB total/16 MiB per file/500 files, `web.syntax_parse` reports `bundle_static_syntax_ok` or bundle errors, `web.static_self_contained_csp` reports `bundle_surface_compatible` or bundle errors, and `web.browser_render_smoke` calls `verifyBundle` with the verified manifest files (never `verifyHtml`). Tampered/missing blobs fail closed before browser verification; unavailable browser keeps the existing explicit static-floor/unavailable semantics with `WARN_BROWSER_SMOKE_UNAVAILABLE`. `micro_card` targets keep the exact prior checks and limits.

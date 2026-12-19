@@ -879,11 +879,26 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       );
       const checks = findDeclaredWorkspaceChecks(workspace);
       expect(checks.map((c) => c.name)).toEqual(['test', 'build']);
-      const timeouts: Array<{ command: string; timeout_ms: number }> = [];
+      const timeouts: Array<{
+        command: string;
+        timeout_ms: number;
+        profile: string | null;
+        memory_mb: number | null;
+      }> = [];
       const fakeSandbox = {
-        async execJob(request: { command: string[]; timeout_ms: number }) {
+        async execJob(request: {
+          command: string[];
+          timeout_ms: number;
+          sandbox_profile?: string;
+          memory_mb?: number;
+        }) {
           const normalized = request.command.join(' ').split('\n').at(-1)?.trim() ?? '';
-          timeouts.push({ command: normalized, timeout_ms: request.timeout_ms });
+          timeouts.push({
+            command: normalized,
+            timeout_ms: request.timeout_ms,
+            profile: request.sandbox_profile ?? null,
+            memory_mb: request.memory_mb ?? null,
+          });
           const isBuild = normalized.includes('build');
           return {
             job_id: 'job_build_timeout',
@@ -906,8 +921,18 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
         mode: 'hard',
       });
       expect(timeouts).toEqual([
-        { command: 'npm run --silent test', timeout_ms: 45_000 },
-        { command: 'npm run --silent build', timeout_ms: 120_000 },
+        {
+          command: 'npm run --silent test',
+          timeout_ms: 45_000,
+          profile: null,
+          memory_mb: 512,
+        },
+        {
+          command: 'npm run --silent build',
+          timeout_ms: 120_000,
+          profile: 'build',
+          memory_mb: null,
+        },
       ]);
       expect(result.passed).toBe(false);
       expect(result.checks.map((c) => c.name)).toEqual(['test', 'build']);
@@ -917,14 +942,16 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
 
       // Explicit per-check overrides still apply to build and clamp to the 5..180 s bounds.
       const overrideTimeouts: number[] = [];
+      const overrideProfiles: Array<string | null> = [];
       await runWorkspaceChecks({
         dataDir: h.dir,
         workspaceSubdir: `tasks/${run.id}`,
         runId: run.id,
         checks: checks.filter((c) => c.name === 'build'),
         sandboxClient: {
-          async execJob(request: { timeout_ms: number }) {
+          async execJob(request: { timeout_ms: number; sandbox_profile?: string }) {
             overrideTimeouts.push(request.timeout_ms);
+            overrideProfiles.push(request.sandbox_profile ?? null);
             return {
               job_id: 'job_override',
               exit_code: 0,
@@ -941,6 +968,7 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
         mode: 'hard',
       });
       expect(overrideTimeouts).toEqual([180_000]);
+      expect(overrideProfiles).toEqual(['build']);
     } finally {
       h.cleanup();
     }

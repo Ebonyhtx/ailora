@@ -1,9 +1,12 @@
 import { execFile, spawn } from 'node:child_process';
-import { chmodSync, mkdirSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import {
   AiloraError,
+  BrokerExecRequestSchema,
+  BrokerJobStartRequestSchema,
   DEFAULT_SANDBOX_IMAGE,
+  resolveBrokerExecRequest,
+  resolveBrokerJobStartRequest,
   type BrokerBrowserStateResponse,
   type BrokerDegradedReason,
   type BrokerExecRequest,
@@ -17,18 +20,24 @@ import {
   type BrokerJobStartResponse,
   type BrokerJobStatus,
   type BrokerPackageProfile,
+  type SandboxProfile,
 } from '@ailora/protocol';
 import {
   BROWSER_IDLE_REAP_MS,
+  MAX_CONCURRENT_BUILD_JOBS,
   MAX_CONCURRENT_PERSISTENT_SANDBOX_JOBS,
   MAX_CONCURRENT_SANDBOX_JOBS,
   MAX_SANDBOX_OUTPUT_BYTES,
   PERSISTENT_JOB_EXPIRED_RETENTION_MS,
+  artifactManifestSha256,
   buildHardenedDockerArgs,
   buildHardenedPersistentDockerArgs,
   directoryBytes,
   isValidPackageRegistryUrl,
+  prepareSandboxWritableDir,
+  validatePackageRegistryUrl,
 } from './policy.js';
+import { DisabledEgressManager, type EgressProxyManager } from './egress-manager.js';
 
 export interface SandboxProcessRunner {
   runContainer(input: {
@@ -403,11 +412,17 @@ export interface BrokerRuntimeOptions {
   readonly allowedImages?: readonly string[] | undefined;
   readonly maxConcurrentJobs?: number | undefined;
   readonly maxConcurrentPersistentJobs?: number | undefined;
+  readonly maxConcurrentBuildJobs?: number | undefined;
   readonly allowPackageNetwork?: boolean | undefined;
   readonly packageCacheHostDir?: string | undefined;
   readonly packageCacheBindHostDir?: string | undefined;
   readonly packageRegistryUrl?: string | undefined;
+  readonly evidenceQuotaMb?: number | undefined;
+  readonly egressManager?: EgressProxyManager | undefined;
   readonly browserIdleReapMs?: number | undefined;
+  readonly browserEnabled?: boolean | undefined;
+  readonly maxConcurrentBrowserSessions?: number | undefined;
+  readonly browserQueueTimeoutMs?: number | undefined;
   readonly runner?: SandboxProcessRunner | undefined;
   readonly persistentRunner?: PersistentSandboxProcessRunner | undefined;
   readonly browserDriver?: BrowserLifecycleDriver | undefined;
@@ -416,10 +431,17 @@ export interface BrokerRuntimeOptions {
   readonly now?: (() => number) | undefined;
 }
 
+interface QuotaGuardSpec {
+  readonly dir: string;
+  readonly quotaBytes: number;
+  readonly label: string;
+}
+
 interface PersistentJobRecord {
   readonly jobId: string;
   readonly runId: string;
   readonly workspaceSubdir: string;
+  readonly profile: SandboxProfile;
   readonly containerName: string;
   readonly startedAtMs: number;
   readonly expiresAtMs: number;
@@ -432,6 +454,12 @@ interface PersistentJobRecord {
   ports: number[];
   handle: PersistentContainerHandle | null;
   expiryTimer: ReturnType<typeof setTimeout> | null;
+  egressTokenId: string | null;
+  quotaGuards: readonly QuotaGuardSpec[];
+  quotaTimer: ReturnType<typeof setInterval> | null;
+  quotaExceeded: boolean;
+  readonly artifactGuard?:
+    { readonly localDir: string; readonly manifestSha256: string } | undefined;
 }
 
 function isActivePersistentStatus(status: BrokerJobStatus): boolean {
@@ -481,7 +509,13 @@ export class SandboxBrokerRuntime {
   private readonly packageCacheBindHostDir: string | undefined;
   private readonly maxConcurrentJobs: number;
   private readonly maxConcurrentPersistentJobs: number;
+  private readonly maxConcurrentBuildJobs: number;
+  private readonly evidenceQuotaMb: number | undefined;
+  private readonly egressManager: EgressProxyManager;
   private readonly browserIdleReapMs: number;
+  private readonly browserEnabled: boolean;
+  private readonly maxBrowserSessions: number;
+  private readonly browserQueueTimeoutMs: number;
   private readonly runner: SandboxProcessRunner;
   private readonly persistentRunner: PersistentSandboxProcessRunner;
   private readonly browserDriver: BrowserLifecycleDriver | undefined;
@@ -496,12 +530,24 @@ export class SandboxBrokerRuntime {
 
   private readonly activeJobs = new Map<
     string,
-    { readonly containerName: string; readonly abortController: AbortController }
+    {
+      readonly containerName: string;
+      readonly abortController: AbortController;
+      readonly profile: SandboxProfile;
+    }
   >();
   private readonly persistentJobs = new Map<string, PersistentJobRecord>();
   private readonly browserLeases = new Map<string, number>();
   private browserActive = false;
   private browserIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  private browserStartInFlight: Promise<void> | null = null;
+  private browserStopInFlight: Promise<void> | null = null;
+  private readonly browserWaiters: Array<{
+    readonly owner: string;
+    readonly resolve: (state: BrokerBrowserStateResponse) => void;
+    readonly reject: (error: Error) => void;
+    readonly timer: ReturnType<typeof setTimeout>;
+  }> = [];
 
   constructor(private readonly options: BrokerRuntimeOptions) {
     this.allowedImages = options.allowedImages ?? [DEFAULT_SANDBOX_IMAGE];
@@ -516,14 +562,19 @@ export class SandboxBrokerRuntime {
     this.maxConcurrentJobs = options.maxConcurrentJobs ?? MAX_CONCURRENT_SANDBOX_JOBS;
     this.maxConcurrentPersistentJobs =
       options.maxConcurrentPersistentJobs ?? MAX_CONCURRENT_PERSISTENT_SANDBOX_JOBS;
+    this.maxConcurrentBuildJobs = options.maxConcurrentBuildJobs ?? MAX_CONCURRENT_BUILD_JOBS;
+    this.evidenceQuotaMb = options.evidenceQuotaMb;
+    this.egressManager = options.egressManager ?? new DisabledEgressManager();
     this.browserIdleReapMs = options.browserIdleReapMs ?? BROWSER_IDLE_REAP_MS;
+    this.browserEnabled = options.browserEnabled !== false;
+    this.maxBrowserSessions = Math.min(2, Math.max(1, options.maxConcurrentBrowserSessions ?? 1));
+    this.browserQueueTimeoutMs = options.browserQueueTimeoutMs ?? 30_000;
     this.now = options.now ?? Date.now;
     this.dockerHealthProbe = options.dockerHealthProbe ?? defaultDockerHealthProbe;
     this.healthProbeCacheMs = options.healthProbeCacheMs ?? DOCKER_HEALTH_CACHE_MS;
     if (options.packageCacheHostDir) {
       try {
-        mkdirSync(options.packageCacheHostDir, { recursive: true });
-        chmodSync(options.packageCacheHostDir, 0o777);
+        prepareSandboxWritableDir(options.packageCacheHostDir);
       } catch {
         // Cache directory creation is best-effort; package jobs fail closed if bind is unavailable.
       }
@@ -533,6 +584,207 @@ export class SandboxBrokerRuntime {
     this.persistentRunner =
       options.persistentRunner ?? (hasPersistentRunner(runner) ? runner : new DockerCliRunner());
     this.browserDriver = options.browserDriver;
+  }
+
+  private activeBuildJobCount(): number {
+    let count = 0;
+    for (const job of this.activeJobs.values()) {
+      if (job.profile === 'build') count += 1;
+    }
+    for (const job of this.persistentJobs.values()) {
+      if (job.profile === 'build' && isActivePersistentStatus(job.status)) count += 1;
+    }
+    return count;
+  }
+
+  private policyOptions(egressProxyUrl?: string): {
+    readonly dataHostDir: string;
+    readonly dataContainerDir: string;
+    readonly allowedImages: readonly string[];
+    readonly allowPackageNetwork: boolean;
+    readonly packageCacheHostDir?: string | undefined;
+    readonly packageCacheBindHostDir?: string | undefined;
+    readonly packageRegistryUrl?: string | undefined;
+    readonly evidenceQuotaMb?: number | undefined;
+    readonly egressNetworkName?: string | undefined;
+    readonly egressProxyUrl?: string | undefined;
+  } {
+    return {
+      dataHostDir: this.dataHostDir,
+      dataContainerDir: this.dataContainerDir,
+      allowedImages: this.allowedImages,
+      allowPackageNetwork: this.options.allowPackageNetwork === true,
+      ...(this.options.packageCacheHostDir
+        ? { packageCacheHostDir: this.options.packageCacheHostDir }
+        : {}),
+      ...(this.packageCacheBindHostDir
+        ? { packageCacheBindHostDir: this.packageCacheBindHostDir }
+        : {}),
+      ...(this.options.packageRegistryUrl
+        ? { packageRegistryUrl: this.options.packageRegistryUrl }
+        : {}),
+      ...(this.evidenceQuotaMb !== undefined ? { evidenceQuotaMb: this.evidenceQuotaMb } : {}),
+      ...(egressProxyUrl
+        ? {
+            egressNetworkName: this.egressManager.getNetworkName(),
+            egressProxyUrl,
+          }
+        : {}),
+    };
+  }
+
+  private async issueEgressForJob(input: {
+    readonly jobId: string;
+    readonly runId: string;
+    readonly networkProfile: 'none' | 'package' | 'egress';
+    readonly egressAllowlist?: readonly string[] | undefined;
+    readonly ttlMs: number;
+  }): Promise<{ readonly tokenId: string; readonly proxyUrl: string } | null> {
+    if (input.networkProfile === 'none') return null;
+    const egress = this.egressManager;
+    if (!egress.enabled) {
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        'Egress proxy is unavailable; package/egress network profile is fail-closed',
+      );
+    }
+    await egress.ensureReady();
+    let allowlist: string[];
+    let allowedPorts: number[] | undefined;
+    if (input.networkProfile === 'package') {
+      const registryUrl = validatePackageRegistryUrl(this.options.packageRegistryUrl);
+      const parsed = new URL(registryUrl);
+      const host = parsed.hostname.toLowerCase();
+      if (!host || host.startsWith('[') || host === 'localhost' || host.endsWith('.localhost')) {
+        throw new AiloraError(
+          'ERR_SANDBOX_BROKER_UNAVAILABLE',
+          'Package registry hostname is not eligible for controlled egress',
+        );
+      }
+      allowlist = [host];
+      const port = parsed.port
+        ? Number.parseInt(parsed.port, 10)
+        : parsed.protocol === 'http:'
+          ? 80
+          : 443;
+      allowedPorts = [port];
+    } else {
+      allowlist = [...(input.egressAllowlist ?? [])];
+    }
+    if (allowlist.length === 0) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'network_profile "egress" requires a non-empty egress_allowlist',
+      );
+    }
+    const token = await egress.issueToken({
+      jobId: input.jobId,
+      runId: input.runId,
+      allowlist,
+      ...(allowedPorts ? { allowedPorts } : {}),
+      ttlMs: input.ttlMs,
+    });
+    return { tokenId: token.tokenId, proxyUrl: token.proxyUrl };
+  }
+
+  private async revokeEgressToken(tokenId: string | null): Promise<void> {
+    if (!tokenId) return;
+    try {
+      await this.egressManager.revokeToken(tokenId);
+    } catch {
+      // Revocation failures are bounded by token expiry; the job is already terminated.
+    }
+  }
+
+  private startQuotaGuards(
+    guards: readonly QuotaGuardSpec[],
+    onExceeded: () => void,
+  ): ReturnType<typeof setInterval> | null {
+    if (guards.length === 0) return null;
+    const timer = setInterval(() => {
+      for (const guard of guards) {
+        try {
+          if (directoryBytes(guard.dir) > guard.quotaBytes) {
+            onExceeded();
+            return;
+          }
+        } catch {
+          // Directory may disappear during cleanup; keep running.
+        }
+      }
+    }, 100);
+    timer.unref?.();
+    return timer;
+  }
+
+  private quotaExceededMessage(guards: readonly QuotaGuardSpec[]): string | null {
+    for (const guard of guards) {
+      try {
+        if (directoryBytes(guard.dir) > guard.quotaBytes) {
+          return `${guard.label} exceeded its ${Math.round(guard.quotaBytes / (1024 * 1024))} MB quota and the job was stopped`;
+        }
+      } catch {
+        // ignore unreadable dirs
+      }
+    }
+    return null;
+  }
+
+  private checkArtifactUnchanged(
+    guard: { readonly localDir: string; readonly manifestSha256: string } | undefined,
+  ): void {
+    if (!guard) return;
+    const after = artifactManifestSha256(guard.localDir);
+    if (after !== guard.manifestSha256) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        'Read-only artifact snapshot changed during job execution',
+      );
+    }
+  }
+
+  private appendPersistentOutput(job: PersistentJobRecord, message: string): void {
+    const nextOutput = `${job.output}${job.output ? '\n' : ''}${message}`;
+    job.output = nextOutput.slice(0, MAX_SANDBOX_OUTPUT_BYTES);
+    job.outputBytes = Buffer.byteLength(job.output, 'utf8');
+    job.outputTruncated = job.outputTruncated || nextOutput.length > job.output.length;
+  }
+
+  private persistentGuardViolation(job: PersistentJobRecord): string | null {
+    const quotaMessage = job.quotaExceeded
+      ? (this.quotaExceededMessage(job.quotaGuards) ??
+        `${job.quotaGuards[0]?.label ?? 'Sandbox directory'} exceeded its quota and the job was stopped`)
+      : this.quotaExceededMessage(job.quotaGuards);
+    if (quotaMessage) return quotaMessage;
+    try {
+      this.checkArtifactUnchanged(job.artifactGuard);
+      return null;
+    } catch (error) {
+      return error instanceof Error
+        ? error.message
+        : 'Read-only artifact snapshot changed during job execution';
+    }
+  }
+
+  private failActivePersistentJob(
+    job: PersistentJobRecord,
+    message: string,
+    nowMs: number,
+    killHandle: boolean,
+  ): void {
+    const handle = job.handle;
+    job.handle = null;
+    if (killHandle && handle) {
+      try {
+        void Promise.resolve(handle.kill()).catch(() => undefined);
+      } catch {
+        // ignore kill failure during guard enforcement
+      }
+    }
+    job.status = 'failed';
+    job.endedAtMs = nowMs;
+    this.appendPersistentOutput(job, message);
+    this.releasePersistentResources(job);
   }
 
   private async probeDockerHealth(
@@ -599,6 +851,18 @@ export class SandboxBrokerRuntime {
       registry_configured: registryConfigured,
       cache_dir: this.options.packageCacheHostDir ?? null,
     };
+    let egressProfile: BrokerHealthResponse['egress_profile'];
+    try {
+      egressProfile = await this.egressManager.health();
+    } catch {
+      egressProfile = {
+        enabled: this.egressManager.enabled,
+        network_name: this.egressManager.enabled ? this.egressManager.getNetworkName() : null,
+        proxy_container: null,
+        proxy_running: false,
+        active_tokens: 0,
+      };
+    }
     const degradedReasons: BrokerDegradedReason[] = [];
     if (!probe.dockerReady) {
       degradedReasons.push('docker_unavailable');
@@ -609,44 +873,46 @@ export class SandboxBrokerRuntime {
       if (!registryRaw) degradedReasons.push('package_registry_missing');
       else if (!registryConfigured) degradedReasons.push('package_registry_invalid');
     }
+    if (egressProfile.enabled && !egressProfile.proxy_running) {
+      degradedReasons.push('egress_proxy_unavailable');
+    }
+    const browserProfile: BrokerHealthResponse['browser_profile'] = {
+      enabled: this.browserEnabled,
+      active: this.browserActive,
+      refs: this.totalBrowserRefs(),
+      max_sessions: this.maxBrowserSessions,
+      idle_reap_ms: this.browserIdleReapMs,
+    };
     return {
       status: degradedReasons.length === 0 ? 'ok' : 'degraded',
       active_jobs: this.activeJobs.size,
       max_concurrent_jobs: this.maxConcurrentJobs,
-      browser_active: this.browserActive,
+      browser_active: this.browserActive && this.browserEnabled,
       docker_ready: probe.dockerReady,
       sandbox_image_present: probe.sandboxImagePresent,
       degraded_reasons: degradedReasons,
       package_profile: packageProfile,
+      browser_profile: browserProfile,
+      egress_profile: egressProfile,
     };
   }
 
   async execJob(rawRequest: BrokerExecRequest): Promise<BrokerExecResponse> {
-    const { request, containerName, dockerArgs, pluginDataGuard } = buildHardenedDockerArgs(
-      rawRequest,
-      {
-        dataHostDir: this.dataHostDir,
-        dataContainerDir: this.dataContainerDir,
-        allowedImages: this.allowedImages,
-        allowPackageNetwork: this.options.allowPackageNetwork === true,
-        ...(this.options.packageCacheHostDir
-          ? { packageCacheHostDir: this.options.packageCacheHostDir }
-          : {}),
-        ...(this.packageCacheBindHostDir
-          ? { packageCacheBindHostDir: this.packageCacheBindHostDir }
-          : {}),
-        ...(this.options.packageRegistryUrl
-          ? { packageRegistryUrl: this.options.packageRegistryUrl }
-          : {}),
-      },
-    );
-
-    await this.ensureSandboxReady(request.image);
-
-    if (this.activeJobs.has(request.job_id)) {
-      throw new AiloraError('ERR_CONFLICT', `Sandbox job "${request.job_id}" is already executing`);
+    const parsed = BrokerExecRequestSchema.safeParse(rawRequest);
+    if (!parsed.success) {
+      throw new AiloraError('ERR_VALIDATION', 'Invalid sandbox job execution request', {
+        details: { issues: parsed.error.issues },
+      });
     }
+    const preflight = resolveBrokerExecRequest(parsed.data);
+    const profile: SandboxProfile = preflight.sandbox_profile ?? 'light';
 
+    if (this.activeJobs.has(preflight.job_id)) {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        `Sandbox job "${preflight.job_id}" is already executing`,
+      );
+    }
     if (this.activeJobs.size >= this.maxConcurrentJobs) {
       throw new AiloraError(
         'ERR_CONFLICT',
@@ -654,25 +920,95 @@ export class SandboxBrokerRuntime {
         { httpStatus: 429 },
       );
     }
+    if (profile === 'build' && this.activeBuildJobCount() >= this.maxConcurrentBuildJobs) {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        `Build concurrency cap reached (${this.maxConcurrentBuildJobs} active build jobs)`,
+        { httpStatus: 429 },
+      );
+    }
 
+    let egressToken: { readonly tokenId: string; readonly proxyUrl: string } | null = null;
+    let built: ReturnType<typeof buildHardenedDockerArgs>;
+    try {
+      egressToken = await this.issueEgressForJob({
+        jobId: preflight.job_id,
+        runId: preflight.run_id,
+        networkProfile: preflight.network_profile,
+        ...(preflight.egress_allowlist ? { egressAllowlist: preflight.egress_allowlist } : {}),
+        ttlMs: preflight.timeout_ms,
+      });
+      built = buildHardenedDockerArgs(parsed.data, this.policyOptions(egressToken?.proxyUrl));
+    } catch (error) {
+      await this.revokeEgressToken(egressToken?.tokenId ?? null);
+      throw error;
+    }
+
+    const { request, containerName, dockerArgs, pluginDataGuard, evidenceGuard, artifactGuard } =
+      built;
+    try {
+      await this.ensureSandboxReady(request.image);
+    } catch (error) {
+      await this.revokeEgressToken(egressToken?.tokenId ?? null);
+      throw error;
+    }
+
+    if (this.activeJobs.has(request.job_id)) {
+      await this.revokeEgressToken(egressToken?.tokenId ?? null);
+      throw new AiloraError('ERR_CONFLICT', `Sandbox job "${request.job_id}" is already executing`);
+    }
+    if (this.activeJobs.size >= this.maxConcurrentJobs) {
+      await this.revokeEgressToken(egressToken?.tokenId ?? null);
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        `Sandbox concurrency cap reached (${this.maxConcurrentJobs} active jobs)`,
+        { httpStatus: 429 },
+      );
+    }
+    if (
+      (request.sandbox_profile ?? 'light') === 'build' &&
+      this.activeBuildJobCount() >= this.maxConcurrentBuildJobs
+    ) {
+      await this.revokeEgressToken(egressToken?.tokenId ?? null);
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        `Build concurrency cap reached (${this.maxConcurrentBuildJobs} active build jobs)`,
+        { httpStatus: 429 },
+      );
+    }
+
+    const quotaGuards: QuotaGuardSpec[] = [
+      ...(pluginDataGuard
+        ? [
+            {
+              dir: pluginDataGuard.localDir,
+              quotaBytes: pluginDataGuard.quotaBytes,
+              label: 'Plugin data directory',
+            },
+          ]
+        : []),
+      ...(evidenceGuard
+        ? [
+            {
+              dir: evidenceGuard.localDir,
+              quotaBytes: evidenceGuard.quotaBytes,
+              label: 'Evidence directory',
+            },
+          ]
+        : []),
+    ];
     const abortController = new AbortController();
-    this.activeJobs.set(request.job_id, { containerName, abortController });
+    this.activeJobs.set(request.job_id, {
+      containerName,
+      abortController,
+      profile: request.sandbox_profile ?? 'light',
+    });
     const startedAt = Date.now();
     let quotaExceeded = false;
-    let quotaTimer: ReturnType<typeof setInterval> | null = null;
-    if (pluginDataGuard) {
-      quotaTimer = setInterval(() => {
-        try {
-          if (directoryBytes(pluginDataGuard.hostDir) > pluginDataGuard.quotaBytes) {
-            quotaExceeded = true;
-            abortController.abort();
-          }
-        } catch {
-          // Directory may disappear during cleanup; keep running.
-        }
-      }, 100);
-      quotaTimer.unref?.();
-    }
+    const quotaTimer = this.startQuotaGuards(quotaGuards, () => {
+      quotaExceeded = true;
+      abortController.abort();
+    });
 
     try {
       const res = await this.runner.runContainer({
@@ -684,14 +1020,13 @@ export class SandboxBrokerRuntime {
         ...(request.stdin_text !== undefined ? { stdinText: request.stdin_text } : {}),
       });
 
-      if (
-        quotaExceeded ||
-        (pluginDataGuard && directoryBytes(pluginDataGuard.hostDir) > pluginDataGuard.quotaBytes)
-      ) {
-        throw new AiloraError(
-          'ERR_SANDBOX_PATH_VIOLATION',
-          `Plugin data directory exceeded its ${Math.round((pluginDataGuard?.quotaBytes ?? 0) / (1024 * 1024))} MB quota and the job was stopped`,
-        );
+      this.checkArtifactUnchanged(artifactGuard);
+      const quotaError = quotaExceeded
+        ? (this.quotaExceededMessage(quotaGuards) ??
+          `${quotaGuards[0]?.label ?? 'Sandbox directory'} exceeded its quota and the job was stopped`)
+        : this.quotaExceededMessage(quotaGuards);
+      if (quotaError) {
+        throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', quotaError);
       }
 
       return {
@@ -707,6 +1042,7 @@ export class SandboxBrokerRuntime {
     } finally {
       if (quotaTimer) clearInterval(quotaTimer);
       this.activeJobs.delete(request.job_id);
+      await this.revokeEgressToken(egressToken?.tokenId ?? null);
     }
   }
 
@@ -720,36 +1056,131 @@ export class SandboxBrokerRuntime {
     return { killed: true, job_id: jobId };
   }
 
+  private releasePersistentResources(job: PersistentJobRecord): void {
+    if (job.quotaTimer !== null) {
+      clearInterval(job.quotaTimer);
+      job.quotaTimer = null;
+    }
+    const tokenId = job.egressTokenId;
+    job.egressTokenId = null;
+    if (tokenId) {
+      void this.revokeEgressToken(tokenId);
+    }
+  }
+
   async startJob(rawRequest: BrokerJobStartRequest): Promise<BrokerJobStartResponse> {
-    const { request, containerName, dockerArgs } = buildHardenedPersistentDockerArgs(rawRequest, {
-      dataHostDir: this.dataHostDir,
-      allowedImages: this.allowedImages,
-    });
+    const parsed = BrokerJobStartRequestSchema.safeParse(rawRequest);
+    if (!parsed.success) {
+      throw new AiloraError('ERR_VALIDATION', 'Invalid persistent sandbox job request', {
+        details: { issues: parsed.error.issues },
+      });
+    }
+    const preflight = resolveBrokerJobStartRequest(parsed.data);
+    const profile: SandboxProfile = preflight.sandbox_profile ?? 'light';
 
     this.cleanupExpiredPersistentJobs();
-    await this.ensureSandboxReady(request.image);
-
-    if (this.persistentJobs.has(request.job_id)) {
+    if (this.persistentJobs.has(preflight.job_id)) {
       throw new AiloraError(
         'ERR_CONFLICT',
-        `Persistent sandbox job "${request.job_id}" already exists`,
+        `Persistent sandbox job "${preflight.job_id}" already exists`,
       );
     }
-
-    const activePersistentCount = this.countActivePersistentJobs();
-    if (activePersistentCount >= this.maxConcurrentPersistentJobs) {
+    if (this.countActivePersistentJobs() >= this.maxConcurrentPersistentJobs) {
       throw new AiloraError(
         'ERR_CONFLICT',
         `Persistent sandbox concurrency cap reached (${this.maxConcurrentPersistentJobs} active jobs)`,
         { httpStatus: 429 },
       );
     }
+    if (profile === 'build' && this.activeBuildJobCount() >= this.maxConcurrentBuildJobs) {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        `Build concurrency cap reached (${this.maxConcurrentBuildJobs} active build jobs)`,
+        { httpStatus: 429 },
+      );
+    }
 
+    let egressToken: { readonly tokenId: string; readonly proxyUrl: string } | null = null;
+    let built: ReturnType<typeof buildHardenedPersistentDockerArgs>;
+    try {
+      egressToken = await this.issueEgressForJob({
+        jobId: preflight.job_id,
+        runId: preflight.run_id,
+        networkProfile: preflight.network_profile,
+        ...(preflight.egress_allowlist ? { egressAllowlist: preflight.egress_allowlist } : {}),
+        ttlMs: preflight.ttl_ms,
+      });
+      built = buildHardenedPersistentDockerArgs(
+        parsed.data,
+        this.policyOptions(egressToken?.proxyUrl),
+      );
+    } catch (error) {
+      await this.revokeEgressToken(egressToken?.tokenId ?? null);
+      throw error;
+    }
+
+    const { request, containerName, dockerArgs, pluginDataGuard, evidenceGuard, artifactGuard } =
+      built;
+    try {
+      await this.ensureSandboxReady(request.image);
+    } catch (error) {
+      await this.revokeEgressToken(egressToken?.tokenId ?? null);
+      throw error;
+    }
+
+    if (this.persistentJobs.has(request.job_id)) {
+      await this.revokeEgressToken(egressToken?.tokenId ?? null);
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        `Persistent sandbox job "${request.job_id}" already exists`,
+      );
+    }
+    if (this.countActivePersistentJobs() >= this.maxConcurrentPersistentJobs) {
+      await this.revokeEgressToken(egressToken?.tokenId ?? null);
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        `Persistent sandbox concurrency cap reached (${this.maxConcurrentPersistentJobs} active jobs)`,
+        { httpStatus: 429 },
+      );
+    }
+    if (
+      (request.sandbox_profile ?? 'light') === 'build' &&
+      this.activeBuildJobCount() >= this.maxConcurrentBuildJobs
+    ) {
+      await this.revokeEgressToken(egressToken?.tokenId ?? null);
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        `Build concurrency cap reached (${this.maxConcurrentBuildJobs} active build jobs)`,
+        { httpStatus: 429 },
+      );
+    }
+
+    const quotaGuards: QuotaGuardSpec[] = [
+      ...(pluginDataGuard
+        ? [
+            {
+              dir: pluginDataGuard.localDir,
+              quotaBytes: pluginDataGuard.quotaBytes,
+              label: 'Plugin data directory',
+            },
+          ]
+        : []),
+      ...(evidenceGuard
+        ? [
+            {
+              dir: evidenceGuard.localDir,
+              quotaBytes: evidenceGuard.quotaBytes,
+              label: 'Evidence directory',
+            },
+          ]
+        : []),
+    ];
     const nowMs = this.now();
     const record: PersistentJobRecord = {
       jobId: request.job_id,
       runId: request.run_id,
       workspaceSubdir: request.workspace_subdir,
+      profile: request.sandbox_profile ?? 'light',
       containerName,
       startedAtMs: nowMs,
       expiresAtMs: nowMs + request.ttl_ms,
@@ -762,6 +1193,11 @@ export class SandboxBrokerRuntime {
       ports: [],
       handle: null,
       expiryTimer: null,
+      egressTokenId: egressToken?.tokenId ?? null,
+      quotaGuards,
+      quotaTimer: null,
+      quotaExceeded: false,
+      ...(artifactGuard ? { artifactGuard } : {}),
     };
 
     const expiryTimer = setTimeout(() => {
@@ -772,6 +1208,30 @@ export class SandboxBrokerRuntime {
     }, request.ttl_ms);
     expiryTimer.unref?.();
     record.expiryTimer = expiryTimer;
+    record.quotaTimer = this.startQuotaGuards(quotaGuards, () => {
+      record.quotaExceeded = true;
+      const message =
+        this.quotaExceededMessage(quotaGuards) ??
+        `${quotaGuards[0]?.label ?? 'Sandbox directory'} exceeded its quota`;
+      const nextOutput = `${record.output}${record.output ? '\n' : ''}${message}`;
+      record.output = nextOutput.slice(0, MAX_SANDBOX_OUTPUT_BYTES);
+      record.outputBytes = Buffer.byteLength(record.output, 'utf8');
+      record.outputTruncated = record.outputTruncated || nextOutput.length > record.output.length;
+      const handle = record.handle;
+      record.handle = null;
+      if (handle) {
+        try {
+          void Promise.resolve(handle.kill()).catch(() => undefined);
+        } catch {
+          // ignore kill failure during quota enforcement
+        }
+      }
+      if (isActivePersistentStatus(record.status)) {
+        record.status = 'failed';
+        record.endedAtMs = this.now();
+      }
+      this.releasePersistentResources(record);
+    });
     this.persistentJobs.set(request.job_id, record);
 
     try {
@@ -808,8 +1268,13 @@ export class SandboxBrokerRuntime {
           clearTimeout(record.expiryTimer);
           record.expiryTimer = null;
         }
+        if (record.quotaTimer !== null) {
+          clearInterval(record.quotaTimer);
+          record.quotaTimer = null;
+        }
         this.persistentJobs.delete(request.job_id);
       }
+      this.releasePersistentResources(record);
       if (error instanceof AiloraError) throw error;
       throw new AiloraError(
         'ERR_SANDBOX_BROKER_UNAVAILABLE',
@@ -896,9 +1361,12 @@ export class SandboxBrokerRuntime {
         // termination is best-effort; the record is still marked killed
       }
     }
-    job.status = 'killed';
+    const violation = this.persistentGuardViolation(job);
+    job.status = violation ? 'failed' : 'killed';
     job.endedAtMs = this.now();
-    return { job_id: job.jobId, killed: true, status: 'killed' };
+    if (violation) this.appendPersistentOutput(job, violation);
+    this.releasePersistentResources(job);
+    return { job_id: job.jobId, killed: true, status: job.status };
   }
 
   async listPersistentJobs(rawRequest: BrokerJobControlRequest): Promise<BrokerJobListResponse> {
@@ -923,21 +1391,129 @@ export class SandboxBrokerRuntime {
     return { jobs };
   }
 
+  private async ensureBrowserStarted(): Promise<void> {
+    if (this.browserActive) return;
+    if (this.browserStopInFlight) {
+      await this.browserStopInFlight;
+    }
+    if (this.browserActive) return;
+    if (this.browserStartInFlight) {
+      await this.browserStartInFlight;
+      return;
+    }
+    const driver = this.browserDriver;
+    if (!driver) {
+      this.browserActive = true;
+      return;
+    }
+    const pending = Promise.resolve()
+      .then(() => driver.start())
+      .then(() => {
+        this.browserActive = true;
+      })
+      .finally(() => {
+        if (this.browserStartInFlight === pending) this.browserStartInFlight = null;
+      });
+    this.browserStartInFlight = pending;
+    await pending;
+  }
+
+  private grantBrowserWaiters(): void {
+    if (!this.browserEnabled) return;
+    while (this.browserWaiters.length > 0 && this.browserLeases.size < this.maxBrowserSessions) {
+      const waiter = this.browserWaiters.shift()!;
+      clearTimeout(waiter.timer);
+      if (this.browserIdleTimer !== null) {
+        clearTimeout(this.browserIdleTimer);
+        this.browserIdleTimer = null;
+      }
+      const existing = this.browserLeases.get(waiter.owner) ?? 0;
+      this.browserLeases.set(waiter.owner, existing + 1);
+      void this.ensureBrowserStarted()
+        .then(() => {
+          waiter.resolve(this.getBrowserState());
+        })
+        .catch((error: unknown) => {
+          const current = this.browserLeases.get(waiter.owner) ?? 0;
+          if (current <= 1) this.browserLeases.delete(waiter.owner);
+          else this.browserLeases.set(waiter.owner, current - 1);
+          const wrapped =
+            error instanceof AiloraError
+              ? error
+              : new AiloraError('ERR_SANDBOX_BROKER_UNAVAILABLE', 'Browser sidecar unavailable', {
+                  cause: error,
+                });
+          waiter.reject(wrapped);
+          this.grantBrowserWaiters();
+        });
+    }
+  }
+
   async acquireBrowser(leaseOwner: string): Promise<BrokerBrowserStateResponse> {
+    if (!this.browserEnabled) {
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        'Browser sidecar is disabled on this broker',
+        { httpStatus: 503 },
+      );
+    }
     if (this.browserIdleTimer !== null) {
       clearTimeout(this.browserIdleTimer);
       this.browserIdleTimer = null;
     }
 
-    const prevCount = this.browserLeases.get(leaseOwner) ?? 0;
-    this.browserLeases.set(leaseOwner, prevCount + 1);
-
-    if (!this.browserActive) {
-      await this.browserDriver?.start();
-      this.browserActive = true;
+    const existing = this.browserLeases.get(leaseOwner) ?? 0;
+    if (existing > 0) {
+      this.browserLeases.set(leaseOwner, existing + 1);
+      try {
+        await this.ensureBrowserStarted();
+      } catch (error) {
+        this.rollbackBrowserLeaseRef(leaseOwner);
+        this.grantBrowserWaiters();
+        if (error instanceof AiloraError) throw error;
+        throw new AiloraError('ERR_SANDBOX_BROKER_UNAVAILABLE', 'Browser sidecar unavailable', {
+          cause: error,
+        });
+      }
+      return this.getBrowserState();
+    }
+    if (this.browserLeases.size >= this.maxBrowserSessions) {
+      return await new Promise<BrokerBrowserStateResponse>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const index = this.browserWaiters.findIndex((entry) => entry.timer === timer);
+          if (index >= 0) this.browserWaiters.splice(index, 1);
+          reject(
+            new AiloraError(
+              'ERR_CONFLICT',
+              `Browser concurrency cap reached (${this.maxBrowserSessions} active sessions)`,
+              { httpStatus: 429 },
+            ),
+          );
+        }, this.browserQueueTimeoutMs);
+        // Keep this timer referenced while a caller awaits the queued lease so the timeout
+        // cannot be lost to an idle worker/event loop.
+        this.browserWaiters.push({ owner: leaseOwner, resolve, reject, timer });
+      });
     }
 
+    this.browserLeases.set(leaseOwner, 1);
+    try {
+      await this.ensureBrowserStarted();
+    } catch (error) {
+      this.rollbackBrowserLeaseRef(leaseOwner);
+      this.grantBrowserWaiters();
+      if (error instanceof AiloraError) throw error;
+      throw new AiloraError('ERR_SANDBOX_BROKER_UNAVAILABLE', 'Browser sidecar unavailable', {
+        cause: error,
+      });
+    }
     return this.getBrowserState();
+  }
+
+  private rollbackBrowserLeaseRef(leaseOwner: string): void {
+    const current = this.browserLeases.get(leaseOwner) ?? 0;
+    if (current <= 1) this.browserLeases.delete(leaseOwner);
+    else this.browserLeases.set(leaseOwner, current - 1);
   }
 
   async releaseBrowser(leaseOwner: string): Promise<BrokerBrowserStateResponse> {
@@ -948,12 +1524,34 @@ export class SandboxBrokerRuntime {
       this.browserLeases.set(leaseOwner, current - 1);
     }
 
-    if (this.totalBrowserRefs() === 0 && this.browserActive && this.browserIdleTimer === null) {
+    if (this.browserWaiters.length > 0 && this.browserLeases.size < this.maxBrowserSessions) {
+      this.grantBrowserWaiters();
+    }
+
+    if (
+      this.browserLeases.size === 0 &&
+      this.browserWaiters.length === 0 &&
+      this.browserActive &&
+      this.browserIdleTimer === null
+    ) {
       const timer = setTimeout(() => {
         this.browserIdleTimer = null;
-        if (this.totalBrowserRefs() === 0 && this.browserActive) {
+        if (
+          this.browserLeases.size === 0 &&
+          this.browserWaiters.length === 0 &&
+          this.browserActive
+        ) {
           this.browserActive = false;
-          void this.browserDriver?.stop().catch(() => undefined);
+          const driver = this.browserDriver;
+          if (driver) {
+            const stopping = Promise.resolve()
+              .then(() => driver.stop())
+              .catch(() => undefined)
+              .finally(() => {
+                if (this.browserStopInFlight === stopping) this.browserStopInFlight = null;
+              });
+            this.browserStopInFlight = stopping;
+          }
         }
       }, this.browserIdleReapMs);
       timer.unref?.();
@@ -967,6 +1565,7 @@ export class SandboxBrokerRuntime {
     return {
       active: this.browserActive,
       refs: this.totalBrowserRefs(),
+      max_sessions: this.maxBrowserSessions,
       idle_reap_ms: this.browserIdleReapMs,
     };
   }
@@ -975,6 +1574,10 @@ export class SandboxBrokerRuntime {
     if (this.browserIdleTimer !== null) {
       clearTimeout(this.browserIdleTimer);
       this.browserIdleTimer = null;
+    }
+    for (const waiter of this.browserWaiters.splice(0)) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new AiloraError('ERR_SANDBOX_BROKER_UNAVAILABLE', 'Broker is shutting down'));
     }
     for (const active of this.activeJobs.values()) {
       active.abortController.abort();
@@ -994,12 +1597,20 @@ export class SandboxBrokerRuntime {
           // ignore kill failures during shutdown
         }
       }
+      this.releasePersistentResources(job);
     }
     this.persistentJobs.clear();
+    this.browserLeases.clear();
     if (this.browserActive) {
       this.browserActive = false;
       void this.browserDriver?.stop().catch(() => undefined);
     }
+    void this.egressManager.shutdown().catch(() => undefined);
+  }
+
+  async shutdownAsync(): Promise<void> {
+    this.shutdown();
+    await this.egressManager.shutdown().catch(() => undefined);
   }
 
   private countActivePersistentJobs(): number {
@@ -1059,16 +1670,27 @@ export class SandboxBrokerRuntime {
 
     const snapshot = handle.poll();
     this.applySnapshot(job, snapshot);
+    const violation = this.persistentGuardViolation(job);
     if (snapshot.failed === true) {
-      job.status = 'failed';
-      job.endedAtMs = nowMs;
       job.handle = null;
+      if (violation) {
+        this.failActivePersistentJob(job, violation, nowMs, false);
+      } else {
+        job.status = 'failed';
+        job.endedAtMs = nowMs;
+        this.releasePersistentResources(job);
+      }
+      return;
+    }
+    if (violation) {
+      this.failActivePersistentJob(job, violation, nowMs, snapshot.exitCode === null);
       return;
     }
     if (snapshot.exitCode !== null) {
       job.status = 'exited';
       job.endedAtMs = nowMs;
       job.handle = null;
+      this.releasePersistentResources(job);
     }
   }
 
@@ -1091,8 +1713,10 @@ export class SandboxBrokerRuntime {
       job.handle = null;
     }
     if (wasActive) {
-      job.status = 'killed';
+      const violation = this.persistentGuardViolation(job);
+      job.status = violation ? 'failed' : 'killed';
       job.endedAtMs = nowMs;
+      if (violation) this.appendPersistentOutput(job, violation);
     }
     if (handle) {
       try {
@@ -1101,6 +1725,7 @@ export class SandboxBrokerRuntime {
         // ignore kill failures during expiry
       }
     }
+    this.releasePersistentResources(job);
   }
 
   private cleanupExpiredPersistentJobs(): void {
@@ -1119,6 +1744,7 @@ export class SandboxBrokerRuntime {
           clearTimeout(current.expiryTimer);
           current.expiryTimer = null;
         }
+        this.releasePersistentResources(current);
         this.persistentJobs.delete(job.jobId);
       }
     }

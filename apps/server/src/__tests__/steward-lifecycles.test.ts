@@ -952,6 +952,50 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
     }
   });
 
+  it('deletes expired-trash bundles only after the last library_items reference is gone', async () => {
+    const h = createHarness();
+    try {
+      const sharedPath = 'bundles/bnd-sharedbundle';
+      const onlyPath = 'bundles/bnd-onlybundle';
+      mkdirSync(join(h.dir, sharedPath, 'blobs'), { recursive: true });
+      mkdirSync(join(h.dir, onlyPath, 'blobs'), { recursive: true });
+      writeFileSync(join(h.dir, sharedPath, 'blobs', 'a.txt'), 'shared', 'utf8');
+      writeFileSync(join(h.dir, onlyPath, 'blobs', 'b.txt'), 'only', 'utf8');
+      mkdirSync(join(h.dir, 'library'), { recursive: true });
+      writeFileSync(join(h.dir, 'library', 'legacy.txt'), 'legacy', 'utf8');
+      const oldTrashIso = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+      const insert = h.db.prepare(
+        `INSERT INTO library_items (id, title, artifact_kind, mime_type, storage_path, content_hash, bytes, tags_json, created_at, deleted_at)
+         VALUES (?, ?, 'file', 'text/plain', ?, 'h', 1, '[]', ?, ?)`,
+      );
+      withImmediateTx(h.db, () => {
+        insert.run('lib_shared_active', '仍被引用', sharedPath, oldTrashIso, null);
+        insert.run('lib_shared_trash', '已过期共享', sharedPath, oldTrashIso, oldTrashIso);
+        insert.run('lib_only_trash', '仅剩过期', onlyPath, oldTrashIso, oldTrashIso);
+        insert.run('lib_legacy_trash', '旧文件', 'library/legacy.txt', oldTrashIso, oldTrashIso);
+      });
+      const report = runNightlyHousekeeping({
+        db: h.db,
+        dataDir: h.dir,
+        diskUsedRatioFn: () => 0.1,
+      });
+      expect(report.purgedTrashItems).toBe(3);
+      expect(existsSync(join(h.dir, sharedPath))).toBe(true);
+      expect(existsSync(join(h.dir, onlyPath))).toBe(false);
+      expect(existsSync(join(h.dir, 'library', 'legacy.txt'))).toBe(false);
+
+      // Removing the remaining reference lets a later pass delete the shared bundle directory.
+      withImmediateTx(h.db, () => {
+        h.db.prepare("DELETE FROM library_items WHERE id = 'lib_shared_active'").run();
+        insert.run('lib_shared_trash_2', '已过期共享2', sharedPath, oldTrashIso, oldTrashIso);
+      });
+      runNightlyHousekeeping({ db: h.db, dataDir: h.dir, diskUsedRatioFn: () => 0.1 });
+      expect(existsSync(join(h.dir, sharedPath))).toBe(false);
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('creates recycle-bin expiry reminders in 请示 before permanent deletion and handles restore/mute', async () => {
     const h = createHarness();
     try {

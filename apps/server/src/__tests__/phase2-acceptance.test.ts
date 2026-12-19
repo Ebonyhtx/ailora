@@ -1630,7 +1630,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(seenMaxOutputTokens).toEqual([1200, 96]);
       expect(seenMaxTotalOutputTokens).toEqual([1104, 96]);
       expect(seenToolChoices[0]).toBeUndefined();
-      expect(seenToolChoices[1]).toBe('none');
+      expect(seenToolChoices[1]).toBeUndefined();
       expect(result.status).toBe('completed');
       expect(result.summary).toContain('"verdict":"pass"');
     } finally {
@@ -1639,7 +1639,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
     }
   });
 
-  it('recovers a verifier verdict through one tool-free finalize turn and never stores prose as a verdict', async () => {
+  it('recovers a verifier verdict through one cache-preserving schema-only finalize turn and never stores prose as a verdict', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ailora-verifier-finalize-'));
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
@@ -1729,7 +1729,20 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(recoveryRequests).toHaveLength(2);
       expect(recoveryRequests[0]?.tools).toBeDefined();
       expect(recoveryRequests[1]?.tools).toBeDefined();
-      expect(recoveryRequests[1]?.toolChoice).toBe('none');
+      const exploratoryTools = recoveryRequests[0]?.tools as Record<
+        string,
+        Record<string, unknown>
+      >;
+      const finalizeTools = recoveryRequests[1]?.tools as Record<string, Record<string, unknown>>;
+      expect(Object.keys(finalizeTools).sort()).toEqual(Object.keys(exploratoryTools).sort());
+      for (const name of Object.keys(exploratoryTools)) {
+        expect(finalizeTools[name]?.['description']).toBe(exploratoryTools[name]?.['description']);
+        expect(finalizeTools[name]?.['inputSchema']).toBe(exploratoryTools[name]?.['inputSchema']);
+        expect(finalizeTools[name]?.['execute']).toBeUndefined();
+      }
+      // Finalize must keep the provider prompt prefix identical: same tool schemas, default
+      // tool_choice (not 'none', which drops tool schemas from the provider cache prefix).
+      expect(recoveryRequests[1]?.toolChoice).toBeUndefined();
       expect(recoveryRequests[1]?.maxSteps).toBe(1);
       expect(JSON.stringify(recoveryRequests[1]?.messages ?? [])).toContain('verifier_final_json');
       expect(recovered.status).toBe('completed');
@@ -1843,14 +1856,15 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
     }
   });
 
-  it('forces a tool-free JSON verdict when the verifier exhausts its 12-call tool budget', async () => {
+  it('forces a schema-only tool-free JSON verdict when the verifier exhausts its 12-call tool budget', async () => {
     let modelCalls = 0;
     let finalizeSawNoTools = false;
     const h = createPhase2Harness((options) => {
       modelCalls += 1;
-      const toolChoice = (options as { toolChoice?: { type?: string } }).toolChoice;
-      if (toolChoice?.type === 'none') {
-        finalizeSawNoTools = true;
+      const rawOptions = JSON.stringify(options);
+      const modelTools = (options as { tools?: unknown }).tools;
+      if (rawOptions.includes('verifier_final_json')) {
+        finalizeSawNoTools = Array.isArray(modelTools) && modelTools.length > 0;
         return textResponse(
           '{"verdict":"pass","reasons":["预算耗尽前已完成核验"],"required_changes":[]}',
         );
@@ -1925,8 +1939,11 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
   it('allows the verifier to keep inspecting past six sequential tool calls up to the 12-call cap', async () => {
     let readCalls = 0;
     let modelCalls = 0;
-    const h = createPhase2Harness(() => {
+    let roundTwoPrompt = '';
+    const h = createPhase2Harness((options) => {
       modelCalls += 1;
+      // Model call 7 is the first provider step after the initial six-step read-only round.
+      if (modelCalls === 7) roundTwoPrompt = JSON.stringify(options);
       if (readCalls < 7) {
         readCalls += 1;
         return toolResponse(
@@ -1976,6 +1993,8 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(result.status).toBe('completed');
       expect(readCalls).toBe(7);
       expect(modelCalls).toBeGreaterThanOrEqual(8);
+      expect(roundTwoPrompt).toContain('final compact JSON verdict object');
+      expect(roundTwoPrompt).not.toContain('conclude with `finish`');
       expect(JSON.parse(result.summary)).toMatchObject({
         verdict: 'pass',
         reasons: ['七次顺序读取后核验完成'],

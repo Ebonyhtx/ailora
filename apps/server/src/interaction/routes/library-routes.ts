@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { AiloraError, MICRO_CARD_CSP } from '@ailora/protocol';
@@ -8,6 +8,7 @@ import { appendEventLog, withImmediateTx } from '../../db/index.js';
 import {
   buildRangedFileResponse,
   resolveSafeDataPath,
+  purgeUnreferencedLibraryPaths,
   resolveUploadExt,
   writeLibraryFile,
 } from '../library-fs.js';
@@ -295,16 +296,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
       }
     });
 
-    for (const relPath of purgePaths) {
-      try {
-        const safe = resolveSafeDataPath(workspaceDataDir, relPath);
-        if (existsSync(safe.absPath) && statSync(safe.absPath).isFile()) {
-          unlinkSync(safe.absPath);
-        }
-      } catch {
-        // Ignore transient cleanup failure; URL is already gone from DB.
-      }
-    }
+    purgeUnreferencedLibraryPaths(deps.db, workspaceDataDir, purgePaths);
 
     deps.wsHub.flushPendingEvents();
     const succeeded =
@@ -429,16 +421,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
       purgedCount = libRows.length + boardRows.length;
     });
 
-    for (const relPath of purgePaths) {
-      try {
-        const safe = resolveSafeDataPath(workspaceDataDir, relPath);
-        if (existsSync(safe.absPath) && statSync(safe.absPath).isFile()) {
-          unlinkSync(safe.absPath);
-        }
-      } catch {
-        // Ignore transient cleanup failure
-      }
-    }
+    purgeUnreferencedLibraryPaths(deps.db, workspaceDataDir, purgePaths);
 
     deps.wsHub.flushPendingEvents();
     return c.json({ ok: true, purged: purgedCount });
@@ -557,9 +540,22 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     const item = deps.db
       .prepare('SELECT * FROM library_items WHERE id = ? AND deleted_at IS NULL')
       .get(id) as
-      | { id: string; mime_type: string; storage_path: string; source_run_id: string | null }
+      | {
+          id: string;
+          mime_type: string;
+          storage_path: string;
+          source_run_id: string | null;
+          presentation_surface?: string;
+        }
       | undefined;
     if (!item) throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
+    if (item.presentation_surface === 'app_bundle') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'App bundle items contain multiple files; open the app preview instead of downloading a single raw file',
+        { httpStatus: 409 },
+      );
+    }
 
     const isHtmlMime = /^(?:text\/html|application\/xhtml\+xml)\b/i.test(
       (item.mime_type ?? '').trim(),
@@ -634,11 +630,25 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     const id = c.req.param('id');
     const item = deps.db
       .prepare(
-        'SELECT id, title, mime_type, storage_path FROM library_items WHERE id = ? AND deleted_at IS NULL',
+        'SELECT id, title, mime_type, storage_path, presentation_surface FROM library_items WHERE id = ? AND deleted_at IS NULL',
       )
       .get(id) as
-      { id: string; title: string; mime_type: string; storage_path: string } | undefined;
+      | {
+          id: string;
+          title: string;
+          mime_type: string;
+          storage_path: string;
+          presentation_surface: string;
+        }
+      | undefined;
     if (!item) throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
+    if (item.presentation_surface === 'app_bundle') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'App bundle items contain multiple files; open the app bundle preview instead',
+        { httpStatus: 409 },
+      );
+    }
 
     const safe = resolveSafeDataPath(workspaceDataDir, item.storage_path);
     if (!existsSync(safe.absPath) || !statSync(safe.absPath).isFile()) {
@@ -668,9 +678,23 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     const existing = deps.db
       .prepare('SELECT * FROM library_items WHERE id = ? AND deleted_at IS NULL')
       .get(id) as
-      | { id: string; title: string; storage_path: string; bytes: number; content_hash: string }
+      | {
+          id: string;
+          title: string;
+          storage_path: string;
+          bytes: number;
+          content_hash: string;
+          presentation_surface: string;
+        }
       | undefined;
     if (!existing) throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
+    if (existing.presentation_surface === 'app_bundle' && body.content_text !== undefined) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'App bundle items contain multiple files and cannot be edited as inline text',
+        { httpStatus: 409 },
+      );
+    }
 
     const nowIso = new Date().toISOString();
     let nextBytes = existing.bytes;
@@ -764,14 +788,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     });
 
     if (purgePath) {
-      try {
-        const safe = resolveSafeDataPath(workspaceDataDir, purgePath);
-        if (existsSync(safe.absPath) && statSync(safe.absPath).isFile()) {
-          unlinkSync(safe.absPath);
-        }
-      } catch {
-        // Ignore transient cleanup failure
-      }
+      purgeUnreferencedLibraryPaths(deps.db, workspaceDataDir, [purgePath]);
     }
 
     deps.wsHub.flushPendingEvents();
@@ -835,9 +852,17 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
           artifact_kind: string;
           mime_type: string;
           storage_path: string;
+          presentation_surface?: string;
         }
       | undefined;
     if (!item) throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
+    if (item.presentation_surface === 'app_bundle') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'App bundle items are already installed apps and cannot be promoted as micro-cards',
+        { httpStatus: 409 },
+      );
+    }
 
     const isHtml =
       item.artifact_kind === 'html_preview' ||

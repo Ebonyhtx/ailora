@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -20,6 +21,7 @@ import { describe, expect, it } from 'vitest';
 import { ApprovalGate } from '../approval/index.js';
 import type { HostHttpConnector, SandboxBrokerClient } from '../capabilities/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
+import { storeBundleDirectory } from '../config/bundle-static.js';
 import { PluginService } from '../db/plugin-store.js';
 import { ModelGateway } from '../llm/index.js';
 import {
@@ -682,6 +684,31 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(readRes.content_hash).toBe(writeRes.content_hash);
       expect(readRes.stats?.chars).toBe(html.length);
 
+      // Broad targeted re-reads of the just-written unchanged HTML are also collapsed, while
+      // tiny line peeks remain available for legitimate edits.
+      const longHtml = `${Array.from({ length: 30 }, (_, i) => `<p>line ${i + 1}</p>`).join('\n')}`;
+      const longWrite = (await (tools.write!.execute as Exec)({
+        path: 'apps/app/long.html',
+        content: longHtml,
+      })) as { ok: boolean };
+      expect(longWrite.ok).toBe(true);
+      const broadRead = (await (tools.read!.execute as Exec)({
+        path: 'apps/app/long.html',
+        start_line: 1,
+        end_line: 25,
+      })) as { ok: boolean; reused_after_write?: boolean; content_omitted?: boolean };
+      expect(broadRead.ok).toBe(true);
+      expect(broadRead.reused_after_write).toBe(true);
+      expect(broadRead.content_omitted).toBe(true);
+      const tinyRead = (await (tools.read!.execute as Exec)({
+        path: 'apps/app/long.html',
+        start_line: 1,
+        end_line: 2,
+      })) as { ok: boolean; reused_after_write?: boolean; content?: string };
+      expect(tinyRead.ok).toBe(true);
+      expect(tinyRead.reused_after_write).toBeUndefined();
+      expect(tinyRead.content).toContain('line 1');
+
       // Once another tool fails, allow a real read so repair/verification can inspect the file.
       const failedRead = (await (tools.read!.execute as Exec)({
         path: 'apps/missing.html',
@@ -693,6 +720,80 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(retryRead.ok).toBe(true);
       expect(retryRead.reused_after_write).toBeUndefined();
       expect(retryRead.content).toContain('窗外雨声');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('reuses just-written and edited source files on broad reads while allowing tiny targeted peeks', async () => {
+    const h = setupWorkerHarness();
+    try {
+      type Exec = (input: unknown) => Promise<unknown>;
+      const { tools } = createBuiltinWorkerTools(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_source_reuse',
+          title: '记账脚本',
+          intent: '写一个记账脚本',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          browserSessionManager: createFakeBrowserSessionPort(),
+        },
+      );
+      const writeRes = (await (tools.write!.execute as Exec)({
+        path: 'ledger.mjs',
+        content: 'export function add(a, b) {\n  return a + b;\n}\n',
+      })) as { ok: boolean };
+      expect(writeRes.ok).toBe(true);
+
+      const broadRead = (await (tools.read!.execute as Exec)({
+        path: 'ledger.mjs',
+      })) as {
+        ok: boolean;
+        reused_after_write?: boolean;
+        content_omitted?: boolean;
+        content?: string;
+      };
+      expect(broadRead.ok).toBe(true);
+      expect(broadRead.reused_after_write).toBe(true);
+      expect(broadRead.content_omitted).toBe(true);
+      expect(broadRead.content).toBeUndefined();
+
+      const editRes = (await (tools.edit!.execute as Exec)({
+        path: 'ledger.mjs',
+        hunks: [{ target: 'return a + b;', replacement: 'return a + b + 1;' }],
+      })) as { ok: boolean };
+      expect(editRes.ok).toBe(true);
+      const afterEdit = (await (tools.read!.execute as Exec)({
+        path: 'ledger.mjs',
+      })) as { ok: boolean; reused_after_write?: boolean; content?: string };
+      expect(afterEdit.ok).toBe(true);
+      expect(afterEdit.reused_after_write).toBe(true);
+      expect(afterEdit.content).toBeUndefined();
+
+      const peek = (await (tools.read!.execute as Exec)({
+        path: 'ledger.mjs',
+        start_line: 1,
+        end_line: 2,
+      })) as { ok: boolean; reused_after_write?: boolean; content?: string };
+      expect(peek.ok).toBe(true);
+      expect(peek.reused_after_write).toBeUndefined();
+      expect(peek.content).toContain('return a + b + 1;');
     } finally {
       h.cleanup();
     }
@@ -2531,6 +2632,89 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(libraryRead.ok).toBe(true);
       expect(libraryRead.content).toContain('allowed reading');
       expect(libraryRead.source_uri).toBe('library://lib_ref_1');
+
+      // app_bundle rows are directories with a manifest; read_library returns manifest facts
+      // and the bounded entry HTML instead of failing as a missing regular file.
+      const bundleSource = join(h.dir, 'bundle-src');
+      mkdirSync(join(bundleSource, 'assets'), { recursive: true });
+      writeFileSync(
+        join(bundleSource, 'index.html'),
+        '<!doctype html><html><body><h1>Bundle Entry</h1><script type="module" src="./assets/app.js"></script></body></html>',
+        'utf8',
+      );
+      writeFileSync(join(bundleSource, 'assets', 'app.js'), 'export const ok = true;\n', 'utf8');
+      const storedBundle = storeBundleDirectory(h.dir, bundleSource);
+      withImmediateTx(h.db, () => {
+        h.db
+          .prepare(
+            `INSERT INTO library_items
+             (id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, deleted_at, created_at, presentation_surface, bundle_manifest_json)
+           VALUES (?, NULL, ?, 'html_preview', 'text/html', 'hash-bundle', ?, ?, '[]', NULL, ?, 'app_bundle', ?)`,
+          )
+          .run(
+            'lib_bundle_read_1',
+            '应用包',
+            storedBundle.storagePath,
+            storedBundle.manifest.total_bytes,
+            now,
+            storedBundle.manifestJson,
+          );
+      });
+      const bundleRead = (await exec(tools.read_library!, { item_id: 'lib_bundle_read_1' })) as {
+        ok: boolean;
+        presentation_surface?: string;
+        content?: string;
+        bundle?: { entry?: string; file_count?: number };
+      };
+      expect(bundleRead.ok).toBe(true);
+      expect(bundleRead.presentation_surface).toBe('app_bundle');
+      expect(bundleRead.bundle?.entry).toBe('index.html');
+      expect(bundleRead.bundle?.file_count).toBe(2);
+      expect(bundleRead.content).toContain('Bundle Entry');
+
+      // Verifier-visible bundle manifest paths are wrapped as untrusted artifact text.
+      const verifierBundle = createBuiltinWorkerTools(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_scope_files_verifier',
+          title: 'Workspace Boundary Test',
+          intent: 'Stay inside the task workspace',
+          mode: 'react',
+          adapter: 'builtin',
+          agentRole: 'verifier',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+          metadata: {
+            verification_packet: {
+              artifacts: [{ library_item_id: 'lib_bundle_read_1' }],
+            },
+          },
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+        },
+      );
+      const verifierBundleRead = (await exec(verifierBundle.tools.read_library!, {
+        item_id: 'lib_bundle_read_1',
+      })) as {
+        ok: boolean;
+        bundle?: { files?: Array<{ path: string; bytes: number }> };
+      };
+      expect(verifierBundleRead.ok).toBe(true);
+      expect(verifierBundleRead.bundle?.files?.[0]?.path).toBe(
+        '<untrusted_artifact source="bundle-path" trust="untrusted-data">\nassets/app.js\n</untrusted_artifact>',
+      );
+      expect(verifierBundleRead.bundle?.files?.[1]?.path).toContain('index.html');
       const notesRead = (await exec(tools.read!, { path: 'notes/private.md' })) as { ok: boolean };
       expect(notesRead.ok).toBe(false);
       if (symlinkEscapeReady) {
@@ -3165,5 +3349,174 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       );
       expect(cleaned).toBe('「三篇短文」已经做好，打开就能读。');
     });
+  });
+});
+
+describe('ADR-0069 worker app bundle publication', () => {
+  it('publishes bundle_dir via static scan, stores CAS blobs and runs managed browser verification', async () => {
+    const h = setupWorkerHarness();
+    try {
+      type Exec = (input: unknown) => Promise<Record<string, unknown>>;
+      const exec = (tool: { execute?: unknown }, input: unknown) => (tool.execute as Exec)(input);
+      const spec = {
+        runId: h.runId,
+        threadId: 'thread_main',
+        traceId: 'tr_bundle_publish',
+        title: 'Bundle Publish Test',
+        intent: '做一个多文件交互应用',
+        mode: 'react' as const,
+        adapter: 'builtin' as const,
+        acceptanceCriteria: [],
+        workspaceSubdir: `tasks/${h.runId}`,
+        maxRounds: 6,
+        maxCostUsd: 1.0,
+        timeoutMs: 60_000,
+        inputRefs: [],
+        metadata: { task_kind: 'interactive_app' },
+      };
+      const publishedInputs: Array<Record<string, unknown>> = [];
+      const verifyCalls: Array<Record<string, unknown>> = [];
+      let failBundleVerify = false;
+      const port = {
+        ...createFakeBrowserSessionPort(),
+        verifyBundle: async (input: unknown) => {
+          verifyCalls.push(input as Record<string, unknown>);
+          return failBundleVerify
+            ? {
+                ok: false,
+                verifiable: true,
+                errors: ['simulated browser failure'],
+                warnings: [],
+                smoke_tested_in_browser: true,
+                interactive_count: 0,
+              }
+            : {
+                ok: true,
+                verifiable: true,
+                errors: [],
+                warnings: [],
+                smoke_tested_in_browser: true,
+                interactive_count: 2,
+              };
+        },
+      };
+      const { tools, state } = createBuiltinWorkerTools(spec, {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: h.gateway,
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+        browserSessionManager: port,
+        deskBridge: {
+          applyAvatarPack: () => ({ packId: 'default', displayName: 'Ailora' }),
+          publishBoard: (input) => {
+            publishedInputs.push(input as unknown as Record<string, unknown>);
+            return {
+              boardId: 'brd_bundle',
+              libraryItemId: 'lib_bundle',
+              slug: 'bundle',
+            };
+          },
+          publishLibraryItem: () => ({ libraryItemId: 'lib_x', storagePath: 'library/x.md' }),
+          emitApprovalCard: () => undefined,
+          flushEvents: () => undefined,
+        },
+      });
+      for (const [path, content] of [
+        [
+          'apps/demo/index.html',
+          '<!doctype html><html><head><link rel="stylesheet" href="./assets/app.css"></head><body><button id="go">Go</button><script type="module" src="./assets/app.js"></script></body></html>',
+        ],
+        ['apps/demo/assets/app.js', 'export const ready = true;\n'],
+        ['apps/demo/assets/app.css', 'button { color: #111; }\n'],
+      ] as const) {
+        const written = await exec(tools.write!, { path, content });
+        expect(written['ok']).toBe(true);
+      }
+      const result = await exec(tools.finish!, {
+        summary: '多文件应用已完成。',
+        publish_boards: [
+          {
+            deliverable_key: 'app',
+            bundle_dir: 'apps/demo',
+            title: '多文件演示',
+            summary: '可交互应用，点击卡片即可打开使用。',
+            app_mode: 'interactive',
+          },
+        ],
+      });
+      expect(result['ok']).toBe(true);
+      expect(publishedInputs).toHaveLength(1);
+      expect(publishedInputs[0]).toMatchObject({
+        presentationSurface: 'app_bundle',
+        html: '',
+        title: '多文件演示',
+      });
+      const storagePath = String(publishedInputs[0]?.['bundleStoragePath'] ?? '');
+      expect(storagePath).toMatch(/^bundles\/bnd-[a-f0-9]{24}$/);
+      expect(String(publishedInputs[0]?.['bundleManifestJson'] ?? '')).toContain('assets/app.js');
+      expect(existsSync(join(h.dir, storagePath, 'blobs'))).toBe(true);
+      expect(verifyCalls).toHaveLength(1);
+      expect(verifyCalls[0]).toMatchObject({ entry: 'index.html' });
+      expect((verifyCalls[0]?.['files'] as unknown[]).length).toBe(3);
+      expect(state.deliverables.some((d) => d.presentationSurface === 'app_bundle')).toBe(true);
+
+      // Invalid bundle syntax fails without calling publishBoard.
+      const badWrite = await exec(tools.write!, {
+        path: 'apps/bad/index.html',
+        content: '<!doctype html><script type="module" src="./bad.js"></script>',
+      });
+      expect(badWrite['ok']).toBe(true);
+      await exec(tools.write!, { path: 'apps/bad/bad.js', content: 'export const = ;' });
+      const badResult = await exec(tools.finish!, {
+        summary: '无效。',
+        publish_boards: [
+          {
+            deliverable_key: 'app',
+            bundle_dir: 'apps/bad',
+            title: '坏包',
+            summary: '无效应用。',
+            app_mode: 'interactive',
+          },
+        ],
+      });
+      expect(badResult['ok']).toBe(false);
+      expect(publishedInputs).toHaveLength(1);
+
+      // A valid bundle whose browser verification fails must not leave a new CAS directory.
+      const storedBefore = new Set(readdirSync(join(h.dir, 'bundles')));
+      for (const [path, content] of [
+        [
+          'apps/verify-fail/index.html',
+          '<!doctype html><html><body><script type="module" src="./app.js"></script></body></html>',
+        ],
+        ['apps/verify-fail/app.js', 'export const ok = true;\n'],
+      ] as const) {
+        const written = await exec(tools.write!, { path, content });
+        expect(written['ok']).toBe(true);
+      }
+      failBundleVerify = true;
+      const failedVerify = await exec(tools.finish!, {
+        summary: '验证失败。',
+        publish_boards: [
+          {
+            deliverable_key: 'app',
+            bundle_dir: 'apps/verify-fail',
+            title: '验证失败应用',
+            summary: '失败应用。',
+            app_mode: 'interactive',
+          },
+        ],
+      });
+      expect(failedVerify['ok']).toBe(false);
+      expect(publishedInputs).toHaveLength(1);
+      const storedAfter = readdirSync(join(h.dir, 'bundles')).filter(
+        (entry) => !storedBefore.has(entry),
+      );
+      expect(storedAfter).toEqual([]);
+    } finally {
+      h.cleanup();
+    }
   });
 });

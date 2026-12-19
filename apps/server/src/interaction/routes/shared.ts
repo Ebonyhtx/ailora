@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { Context } from 'hono';
+import { getCookie } from 'hono/cookie';
 import type { z } from 'zod';
 import { AiloraError, safeJsonParse } from '@ailora/protocol';
 import type { ConnectorPolicyStore, PreapprovalStore } from '../../approval/index.js';
@@ -6,6 +8,7 @@ import type { AuthenticatedSession } from '../auth.js';
 import type { CreateInteractionAppDeps } from '../app.js';
 
 export const SESSION_COOKIE_NAME = 'ailora_session';
+export const HOST_SESSION_COOKIE_NAME = '__Host-ailora_session';
 
 export type HonoEnv = {
   Variables: {
@@ -13,6 +16,22 @@ export type HonoEnv = {
     traceId: string;
   };
 };
+
+/**
+ * Secure (HTTPS) deployments use the `__Host-` cookie prefix so a sibling bundle subdomain
+ * cannot toss a `Domain=<parent>` session cookie into the main origin. Insecure local/dev
+ * browsers (which reject `__Host-` without Secure) keep the legacy name explicitly.
+ */
+export function sessionCookieName(secureCookies: boolean | undefined): string {
+  return secureCookies === true ? HOST_SESSION_COOKIE_NAME : SESSION_COOKIE_NAME;
+}
+
+export function readSessionCookieToken(
+  c: Context<HonoEnv>,
+  secureCookies: boolean | undefined,
+): string | undefined {
+  return getCookie(c, sessionCookieName(secureCookies));
+}
 
 export type InteractionRouteDeps = CreateInteractionAppDeps & {
   readonly workspaceDataDir: string;

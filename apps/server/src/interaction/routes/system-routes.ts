@@ -443,7 +443,7 @@ export function registerSystemRoutes(
       }
     }
 
-    for (const subdir of ['library', 'tasks', 'memory', 'workspace', 'cache', 'logs']) {
+    for (const subdir of ['library', 'bundles', 'tasks', 'memory', 'workspace', 'cache', 'logs']) {
       const target = join(workspaceDataDir, subdir);
       if (existsSync(target)) {
         rmSync(target, { recursive: true, force: true });

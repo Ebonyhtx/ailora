@@ -1,5 +1,6 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import {
+  APP_BUNDLE_MAX_BYTES,
   MAX_BOARD_HTML_BYTES,
   WARN_BROWSER_SMOKE_UNAVAILABLE,
   allowedCheckIdsForArtifactKind,
@@ -14,6 +15,7 @@ import {
 import { validateExternalHtmlResources } from '../config/board-static.js';
 import { isModuleScriptOpenTag, parseScriptSyntax } from '../config/script-syntax.js';
 import { resolveSafeDataPath } from '../config/workspace-fs.js';
+import { verifyStoredBundle, type VerifiedBundle } from '../config/bundle-static.js';
 import {
   runImageBinaryCheck,
   runMediaBinaryCheck,
@@ -40,6 +42,9 @@ export interface AcceptanceCheckTarget {
   readonly mimeType?: string | undefined;
   /** Optional explicit structured predicates for this target. */
   readonly checks?: readonly unknown[] | undefined;
+  /** ADR-0069 presentation surface; app_bundle routes to bundle manifest/blob checks. */
+  readonly presentationSurface?: 'micro_card' | 'app_bundle' | undefined;
+  readonly bundleManifestJson?: string | undefined;
 }
 
 export interface LinkCheckResult {
@@ -80,7 +85,7 @@ export interface DeterministicCheckOptions {
   readonly targets: readonly AcceptanceCheckTarget[];
   readonly expectedArtifactKind?: string | undefined;
   readonly checkCriteria?: readonly unknown[] | undefined;
-  readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml'> | undefined;
+  readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml' | 'verifyBundle'> | undefined;
   readonly linkChecker?: LinkChecker | undefined;
 }
 
@@ -109,6 +114,7 @@ interface LoadedTarget {
   readonly rawBytes: number;
   readonly truncated: boolean;
   readonly absolutePath?: string | undefined;
+  readonly bundleVerification?: VerifiedBundle | undefined;
 }
 
 const BINARY_SCAN_LIMIT_BYTES = 16 * 1024 * 1024;
@@ -165,6 +171,55 @@ function loadTarget(target: AcceptanceCheckTarget, dataDir: string | undefined):
       rawBytes: 0,
       truncated: false,
     };
+  }
+  if (target.presentationSurface === 'app_bundle') {
+    try {
+      const resolved = resolveSafeDataPath(dataDir, target.storagePath);
+      if (!existsSync(resolved.absPath) || !statSync(resolved.absPath).isDirectory()) {
+        return {
+          target,
+          exists: false,
+          rawBuffer: Buffer.alloc(0),
+          rawText: '',
+          tailBuffer: Buffer.alloc(0),
+          rawBytes: 0,
+          truncated: false,
+          absolutePath: resolved.absPath,
+        };
+      }
+      const verification = verifyStoredBundle(
+        dataDir,
+        target.storagePath,
+        target.bundleManifestJson ?? '{}',
+        { checkSyntax: true },
+      );
+      const entry = verification.files.find((file) => file.path === verification.manifest.entry);
+      const entryBytes = entry?.bytes ?? Buffer.alloc(0);
+      return {
+        target,
+        exists: true,
+        rawBuffer: entryBytes,
+        rawText: entryBytes.toString('utf8'),
+        tailBuffer:
+          entryBytes.length > BINARY_TAIL_BYTES
+            ? entryBytes.subarray(entryBytes.length - BINARY_TAIL_BYTES)
+            : entryBytes,
+        rawBytes: verification.manifest.total_bytes,
+        truncated: false,
+        absolutePath: resolved.absPath,
+        bundleVerification: verification,
+      };
+    } catch {
+      return {
+        target,
+        exists: false,
+        rawBuffer: Buffer.alloc(0),
+        rawText: '',
+        tailBuffer: Buffer.alloc(0),
+        rawBytes: 0,
+        truncated: false,
+      };
+    }
   }
   try {
     const resolved = resolveSafeDataPath(dataDir, target.storagePath);
@@ -773,40 +828,91 @@ export async function runDeterministicAcceptance(
       const evidenceRef = target.artifactId ?? target.storagePath ?? target.title;
       try {
         if (checkId.startsWith('web.')) {
+          const isBundleTarget = target.presentationSurface === 'app_bundle';
+          const bundleVerification = loaded.bundleVerification;
+          const bundleErrors =
+            isBundleTarget && bundleVerification && !bundleVerification.ok
+              ? [...bundleVerification.errors]
+              : isBundleTarget && !bundleVerification
+                ? ['Bundle manifest verification unavailable']
+                : [];
           if (checkId === 'web.file_exists_readable') {
-            checks.push(
-              result(checkId, 'deterministic', 'passed', `readable:${loaded.rawBytes}bytes`, {
-                evidence_ref: evidenceRef,
-              }),
-            );
-          } else if (checkId === 'web.size_within_limit') {
-            const sanitizedBytes = Buffer.byteLength(sanitizeBoardHtml(content), 'utf8');
-            const ok =
-              loaded.rawBytes <= MAX_BOARD_HTML_BYTES && sanitizedBytes <= MAX_BOARD_HTML_BYTES;
-            checks.push(
-              result(
-                checkId,
-                'deterministic',
-                ok ? 'passed' : 'failed',
-                ok
-                  ? `size_ok:${loaded.rawBytes}/${sanitizedBytes}`
-                  : `size_exceeded:${loaded.rawBytes}/${sanitizedBytes}`,
-                {
+            if (isBundleTarget) {
+              const ok = bundleErrors.length === 0;
+              checks.push(
+                result(
+                  checkId,
+                  'deterministic',
+                  ok ? 'passed' : 'failed',
+                  ok
+                    ? `bundle_readable:${loaded.rawBytes}bytes`
+                    : `bundle_invalid:${bundleErrors.join('; ').slice(0, 300)}`,
+                  {
+                    evidence_ref: evidenceRef,
+                    ...(ok ? {} : { failure_class: 'deliverable_defect' as const }),
+                  },
+                ),
+              );
+            } else {
+              checks.push(
+                result(checkId, 'deterministic', 'passed', `readable:${loaded.rawBytes}bytes`, {
                   evidence_ref: evidenceRef,
-                  ...(ok ? {} : { failure_class: 'deliverable_defect' as const }),
-                },
-              ),
-            );
+                }),
+              );
+            }
+          } else if (checkId === 'web.size_within_limit') {
+            if (isBundleTarget) {
+              const manifest = bundleVerification?.manifest;
+              const ok =
+                bundleErrors.length === 0 &&
+                manifest !== undefined &&
+                manifest.total_bytes <= APP_BUNDLE_MAX_BYTES &&
+                manifest.files.length > 0;
+              checks.push(
+                result(
+                  checkId,
+                  'deterministic',
+                  ok ? 'passed' : 'failed',
+                  ok && manifest
+                    ? `bundle_size_ok:${manifest.total_bytes}/${manifest.files.length}files`
+                    : `bundle_invalid:${bundleErrors.join('; ').slice(0, 300) || 'bundle_limit_exceeded'}`,
+                  {
+                    evidence_ref: evidenceRef,
+                    ...(ok ? {} : { failure_class: 'deliverable_defect' as const }),
+                  },
+                ),
+              );
+            } else {
+              const sanitizedBytes = Buffer.byteLength(sanitizeBoardHtml(content), 'utf8');
+              const ok =
+                loaded.rawBytes <= MAX_BOARD_HTML_BYTES && sanitizedBytes <= MAX_BOARD_HTML_BYTES;
+              checks.push(
+                result(
+                  checkId,
+                  'deterministic',
+                  ok ? 'passed' : 'failed',
+                  ok
+                    ? `size_ok:${loaded.rawBytes}/${sanitizedBytes}`
+                    : `size_exceeded:${loaded.rawBytes}/${sanitizedBytes}`,
+                  {
+                    evidence_ref: evidenceRef,
+                    ...(ok ? {} : { failure_class: 'deliverable_defect' as const }),
+                  },
+                ),
+              );
+            }
           } else if (checkId === 'web.syntax_parse') {
-            webSyntaxErrors = validateWebSyntax(content);
+            webSyntaxErrors = isBundleTarget ? [...bundleErrors] : validateWebSyntax(content);
             checks.push(
               result(
                 checkId,
                 'deterministic',
                 webSyntaxErrors.length === 0 ? 'passed' : 'failed',
                 webSyntaxErrors.length === 0
-                  ? 'html_js_syntax_ok'
-                  : `html_js_syntax_failed:${webSyntaxErrors.join('; ').slice(0, 300)}`,
+                  ? isBundleTarget
+                    ? 'bundle_static_syntax_ok'
+                    : 'html_js_syntax_ok'
+                  : `${isBundleTarget ? 'bundle_invalid' : 'html_js_syntax_failed'}:${webSyntaxErrors.join('; ').slice(0, 300)}`,
                 {
                   evidence_ref: evidenceRef,
                   ...(webSyntaxErrors.length === 0
@@ -816,15 +922,19 @@ export async function runDeterministicAcceptance(
               ),
             );
           } else if (checkId === 'web.static_self_contained_csp') {
-            webStaticErrors = validateStaticSelfContainedCsp(content);
+            webStaticErrors = isBundleTarget
+              ? [...bundleErrors]
+              : validateStaticSelfContainedCsp(content);
             checks.push(
               result(
                 checkId,
                 'deterministic',
                 webStaticErrors.length === 0 ? 'passed' : 'failed',
                 webStaticErrors.length === 0
-                  ? 'static_self_contained_csp_ok'
-                  : `static_csp_failed:${webStaticErrors.join('; ').slice(0, 300)}`,
+                  ? isBundleTarget
+                    ? 'bundle_surface_compatible'
+                    : 'static_self_contained_csp_ok'
+                  : `${isBundleTarget ? 'bundle_invalid' : 'static_csp_failed'}:${webStaticErrors.join('; ').slice(0, 300)}`,
                 {
                   evidence_ref: evidenceRef,
                   ...(webStaticErrors.length === 0
@@ -834,6 +944,101 @@ export async function runDeterministicAcceptance(
               ),
             );
           } else if (checkId === 'web.browser_render_smoke') {
+            if (isBundleTarget) {
+              if (
+                !bundleVerification ||
+                !bundleVerification.ok ||
+                bundleErrors.length > 0 ||
+                webSyntaxErrors.length > 0 ||
+                webStaticErrors.length > 0
+              ) {
+                checks.push(
+                  result(
+                    checkId,
+                    'deterministic',
+                    'failed',
+                    'browser_smoke_not_run_static_checks_failed',
+                    {
+                      evidence_ref: evidenceRef,
+                      failure_class: 'deliverable_defect',
+                      smoke_tested_in_browser: false,
+                    },
+                  ),
+                );
+                continue;
+              }
+              if (typeof options.browserPort?.verifyBundle === 'function') {
+                let browserResult;
+                try {
+                  browserResult = await options.browserPort.verifyBundle({
+                    runId: options.runId,
+                    bundleId: bundleVerification.bundleId,
+                    entry: bundleVerification.manifest.entry,
+                    files: bundleVerification.files.map((file) => ({
+                      path: file.path,
+                      mime_type: file.mime_type,
+                      bytes: file.bytes,
+                      sha256: file.sha256,
+                    })),
+                  });
+                } catch (err) {
+                  checks.push(
+                    result(
+                      checkId,
+                      'browser',
+                      'failed',
+                      `browser_verification_threw:${
+                        err instanceof Error ? err.message.slice(0, 240) : 'error'
+                      }`,
+                      {
+                        evidence_ref: evidenceRef,
+                        failure_class: 'deliverable_defect',
+                        smoke_tested_in_browser: true,
+                      },
+                    ),
+                  );
+                  continue;
+                }
+                if (!browserResult.verifiable) {
+                  staticFloorUsed = true;
+                  checks.push(
+                    result(checkId, 'static', 'unavailable', 'browser_smoke_unavailable', {
+                      evidence_ref: evidenceRef,
+                      warning_code: WARN_BROWSER_SMOKE_UNAVAILABLE,
+                      smoke_tested_in_browser: false,
+                    }),
+                  );
+                } else {
+                  browserSmokeTested = browserResult.smoke_tested_in_browser;
+                  const ok = browserResult.ok && browserResult.errors.length === 0;
+                  checks.push(
+                    result(
+                      checkId,
+                      'browser',
+                      ok ? 'passed' : 'failed',
+                      ok
+                        ? 'browser_smoke_passed'
+                        : `browser_smoke_failed:${browserResult.errors.join('; ').slice(0, 300)}`,
+                      {
+                        evidence_ref: evidenceRef,
+                        smoke_tested_in_browser: browserResult.smoke_tested_in_browser,
+                        ...(ok ? {} : { failure_class: 'deliverable_defect' as const }),
+                      },
+                    ),
+                  );
+                }
+              } else {
+                staticFloorUsed = true;
+                checks.push(
+                  result(checkId, 'static', 'unavailable', 'browser_smoke_unavailable', {
+                    evidence_ref: evidenceRef,
+                    warning_code: WARN_BROWSER_SMOKE_UNAVAILABLE,
+                    smoke_tested_in_browser: false,
+                  }),
+                );
+              }
+              continue;
+            }
             if (webSyntaxErrors.length > 0 || webStaticErrors.length > 0) {
               checks.push(
                 result(

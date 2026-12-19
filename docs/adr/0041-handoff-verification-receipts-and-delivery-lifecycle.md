@@ -1,6 +1,6 @@
 # ADR-0041: Structured Handoffs, Graded Verification, Action Receipts, Streaming & Delivery Lifecycle
 
-- **Status**: Accepted (2026-12-16); **amended by ADR-0047 (2026-12-17)** — coordinator acceptance ownership removed; single worker pipeline; pipeline verifier runs are root runs; **amended by ADR-0051 (2026-12-17)** — verifier boundary narrowed, `human_checkpoint` route/`R-HUMAN-01` + mapping version `2026-12-17.v1`, human evidence kind; **amended by ADR-0061 (2026-12-18)** — runtime-appended confirmation/fallback prose removed, model answers from real receipts, error states no assistant bubble
+- **Status**: Accepted (2026-12-16); **amended by ADR-0047 (2026-12-17)** — coordinator acceptance ownership removed; single worker pipeline; pipeline verifier runs are root runs; **amended by ADR-0051 (2026-12-17)** — verifier boundary narrowed, `human_checkpoint` route/`R-HUMAN-01` + mapping version `2026-12-17.v1`, human evidence kind; **amended by ADR-0061 (2026-12-18)** — runtime-appended confirmation/fallback prose removed, model answers from real receipts, error states no assistant bubble; **amended by ADR-0069 (2026-12-20)** — `app_bundle` presentation surface added; bundle verification uses the existing deterministic → repair → verifier → main presentation lifecycle with route-intercepted managed-browser checks
 - **Date**: 2026-12-16
 - **Domain**: Interaction / Orchestrator / Worker / Watch / LLM Gateway / Protocol / DB / Testing
 - **Amends**: ADR-0017 (runtime), ADR-0021 (one Agent Core), ADR-0027 (delivery), ADR-0028/0029 (runtime contract), ADR-0036 (model acceptance), ADR-0037/0038/0039 (presentation, permissions, hands-off delivery)
@@ -673,3 +673,7 @@ verification sections).
   and `'2026-12-17.v1'` (new derivations); omitted human fields default to `false` / `[]`.
   `stricterVerificationRoute` ranks `none < check_only < check_plus_verifier < human_checkpoint
   < external_commitment` so reconciliation never downgrades a human route.
+
+### Revision 2026-12-20 — ADR-0069 Phase 2 (app_bundle surface)
+
+Routes, verifier boundary, human routing mapping, and `AcceptanceDecision` states are unchanged. Deliverables may now carry `presentation_surface='app_bundle'` (library/board records + `board_preview` blocks + worker deliverables). Deterministic web checks inspect verified stored-bundle manifests/blobs, and `web.browser_render_smoke` delegates to `BrowserSessionPort.verifyBundle` (managed browser route interception against a synthetic origin); real browser failures still fail closed and never upgrade to verified. Worker `finish.publish_boards[{bundle_dir}]` is the only bundle publish path; board publication stores `presentation_surface='app_bundle'`, `bundle_id`, `entry_path` and no inline HTML. Legacy `micro_card` behavior and routes are untouched.

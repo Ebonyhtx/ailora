@@ -1,10 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
-import { getCookie } from 'hono/cookie';
 import { createNodeWebSocket, type NodeWebSocket } from '@hono/node-ws';
 import type { Logger } from 'pino';
 
@@ -15,6 +14,7 @@ import {
   type DiskHealth,
   type LitestreamHealth,
   type McpOAuthStartResponse,
+  type BundlePreviewMode,
   type SandboxRuntimeStatus,
 } from '@ailora/protocol';
 import { ConnectorPolicyStore, PreapprovalStore, type ApprovalGate } from '../approval/index.js';
@@ -38,13 +38,20 @@ import type { AuthAndPairingService } from './auth.js';
 
 import { createAiloraLogger } from './logger.js';
 import { registerCheckpointRoutes } from './checkpoint-routes.js';
+import { registerBundleRoutes } from './routes/bundle-routes.js';
+import { BundlePreviewService, redactBundlePreviewPath } from './bundle-preview.js';
+import {
+  isBundleHostNamespace,
+  matchBundleHost,
+  type ParsedBundleOrigin,
+} from '../config/bundle-origin.js';
 
 import type { MainTurnRouter } from './main-turn-router.js';
 import type { RunControlFn } from './tools.js';
 import type { RealtimeWsHub, WsSendSink } from './ws-hub.js';
 import {
-  SESSION_COOKIE_NAME,
   getBearerToken,
+  readSessionCookieToken,
   type HonoEnv,
   type InteractionRouteDeps,
 } from './routes/shared.js';
@@ -133,6 +140,11 @@ export interface CreateInteractionAppDeps {
   readonly progress?: ThreadProgressCoordinator | undefined;
   readonly pluginFetchArchive?:
     ((input: { readonly url: string; readonly sha256: string }) => Promise<Buffer>) | undefined;
+  /** ADR-0069: parsed per-bundle base origin; absent means honest opaque-fallback degradation. */
+  readonly bundleOrigin?: ParsedBundleOrigin | undefined;
+  readonly bundlePreviewMode?: BundlePreviewMode | undefined;
+  readonly bundlePreviewSecret?: string | undefined;
+  readonly bundleMainOrigin?: string | undefined;
 }
 
 export function createInteractionApp(deps: CreateInteractionAppDeps): {
@@ -161,6 +173,14 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   deps.router.setRuntimeContext({ dataDir: workspaceDataDir, projector: deps.projector });
   const app = new Hono<HonoEnv>();
   const { upgradeWebSocket, injectWebSocket } = createNodeWebSocket({ app });
+  const bundlePreview = new BundlePreviewService({
+    db: deps.db,
+    dataDir: workspaceDataDir,
+    ...(deps.bundleOrigin !== undefined ? { baseOrigin: deps.bundleOrigin } : {}),
+    mode: deps.bundlePreviewMode ?? 'auto',
+    secret: deps.bundlePreviewSecret ?? randomBytes(32).toString('hex'),
+    ...(deps.bundleMainOrigin !== undefined ? { configuredMainOrigin: deps.bundleMainOrigin } : {}),
+  });
 
   app.use('*', async (c, next) => {
     const traceId = c.req.header('x-trace-id') ?? `tr_${randomUUID()}`;
@@ -168,15 +188,25 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const start = performance.now();
     await next();
     const resHeaders = c.res.headers;
-    resHeaders.set('X-Content-Type-Options', 'nosniff');
-    resHeaders.set('Referrer-Policy', 'strict-origin-when-cross-origin');
-    resHeaders.set('Permissions-Policy', 'camera=(), geolocation=(), microphone=()');
-    resHeaders.set('X-Frame-Options', 'DENY');
-    resHeaders.set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    const bundleBaseHost = bundlePreview.primaryBaseHost;
+    const isBundleSurface =
+      (bundleBaseHost ? isBundleHostNamespace(c.req.header('host'), bundleBaseHost) : false) ||
+      c.req.path === '/bundle-preview' ||
+      c.req.path.startsWith('/bundle-preview/');
+    if (isBundleSurface) {
+      // Bundle preview responses own their CSP/frame headers; never apply main-app X-Frame-Options.
+      resHeaders.delete('X-Frame-Options');
+    } else {
+      resHeaders.set('X-Content-Type-Options', 'nosniff');
+      resHeaders.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+      resHeaders.set('Permissions-Policy', 'camera=(), geolocation=(), microphone=()');
+      resHeaders.set('X-Frame-Options', 'DENY');
+      resHeaders.set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    }
     logger.info({
       trace_id: traceId,
       method: c.req.method,
-      path: c.req.path,
+      path: redactBundlePreviewPath(c.req.path),
       status: c.res.status,
       duration_ms: Math.max(0, Math.round(performance.now() - start)),
     });
@@ -196,7 +226,25 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     return c.json(wrapped.toEnvelope(traceId), 500);
   });
 
-  // Public healthz liveness check
+  // ADR-0069 per-bundle isolated origin: match `<bundle-id>.<base-host>` before any main
+  // route (including /healthz) or session auth, never read/set cookies, never expose /api.
+  // Malformed or unknown sibling hosts under the bundle base also fail closed with 404.
+  app.use('*', async (c, next) => {
+    const baseHost = bundlePreview.primaryBaseHost;
+    if (baseHost) {
+      const hostHeader = c.req.header('host');
+      if (isBundleHostNamespace(hostHeader, baseHost)) {
+        const matchedBundleId = matchBundleHost(hostHeader, baseHost);
+        if (!matchedBundleId) {
+          return bundlePreview.handleUnknownBundleHost(c);
+        }
+        return bundlePreview.handleHostRequest(c, matchedBundleId, deps.bundleMainOrigin);
+      }
+    }
+    await next();
+  });
+
+  // Public healthz liveness check (main origin only; registered after bundle-host isolation)
   app.get('/healthz', (c) => {
     const activeRuns = deps.db
       .prepare(
@@ -228,7 +276,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const session = deps.auth.authenticateHttp({
       method: c.req.method,
       bearerToken: getBearerToken(c.req.header('authorization')),
-      cookieSessionToken: getCookie(c, SESSION_COOKIE_NAME),
+      cookieSessionToken: readSessionCookieToken(c, deps.secureCookies),
       originHeader: c.req.header('origin'),
       hostHeader: c.req.header('host'),
       allowedOrigins: deps.allowedOrigins,
@@ -263,6 +311,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   registerGoalsRoutinesRoutes(app, routeDeps);
   registerBoardsRoutes(app, routeDeps);
   registerLibraryRoutes(app, routeDeps);
+  registerBundleRoutes(app, routeDeps, bundlePreview);
   registerIdentityMemoryRoutes(app, routeDeps);
   registerSearchRoutes(app, routeDeps);
 
@@ -280,7 +329,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     const session = deps.auth.authenticateWsUpgrade({
       url: reqUrl,
       bearerToken: getBearerToken(c.req.header('authorization')),
-      cookieSessionToken: getCookie(c, SESSION_COOKIE_NAME),
+      cookieSessionToken: readSessionCookieToken(c, deps.secureCookies),
       originHeader: c.req.header('origin'),
       hostHeader: c.req.header('host'),
       allowedOrigins: deps.allowedOrigins,

@@ -401,9 +401,9 @@ export async function runWorkspaceChecks(params: {
         command: sandboxShellCommand(check.command),
         env_safe: { CI: '1' },
         timeout_ms: timeoutMs,
-        memory_mb: 512,
-        cpus: 1,
-        pids_limit: 64,
+        ...(check.name === 'build'
+          ? { sandbox_profile: 'build' as const }
+          : { memory_mb: 512, cpus: 1, pids_limit: 64 }),
         workspace_subdir: params.workspaceSubdir,
       };
       const job =

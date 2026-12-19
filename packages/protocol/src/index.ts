@@ -1,4 +1,5 @@
 export * from './errors.js';
+export * from './net-guard.js';
 export * from './origin.js';
 export * from './runs.js';
 export * from './approvals.js';
@@ -8,6 +9,7 @@ export * from './sync.js';
 export * from './broker.js';
 export * from './health.js';
 export * from './content.js';
+export * from './presentation.js';
 export * from './agent.js';
 export * from './verification.js';
 export * from './action-receipts.js';

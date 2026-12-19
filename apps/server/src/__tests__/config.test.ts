@@ -16,6 +16,51 @@ describe('apps/server loadServerConfig', () => {
     expect(cfg.allowPrivateEgressHosts).toEqual(['localhost', 'ollama.local']);
   });
 
+  it('derives public origin from environment/domain and honors explicit override', () => {
+    expect(loadServerConfig({ NODE_ENV: 'test' }).publicOrigin).toBe('http://localhost:8080');
+    const productionLocal = loadServerConfig({
+      NODE_ENV: 'production',
+      AILORA_MASTER_KEY: 'm'.repeat(32),
+      AILORA_BROKER_SECRET: 'b'.repeat(32),
+    });
+    expect(productionLocal.publicOrigin).toBe('https://localhost');
+    const productionDomain = loadServerConfig({
+      NODE_ENV: 'production',
+      AILORA_DOMAIN: 'ailora.example',
+      AILORA_MASTER_KEY: 'm'.repeat(32),
+      AILORA_BROKER_SECRET: 'b'.repeat(32),
+    });
+    expect(productionDomain.publicOrigin).toBe('https://ailora.example');
+    expect(
+      loadServerConfig({
+        NODE_ENV: 'test',
+        AILORA_PUBLIC_ORIGIN: 'http://127.0.0.1:5173',
+      }).publicOrigin,
+    ).toBe('http://127.0.0.1:5173');
+  });
+
+  it('rejects a public main origin under the bundle preview host namespace', () => {
+    expect(() =>
+      loadServerConfig({
+        NODE_ENV: 'production',
+        AILORA_DOMAIN: 'ailora.example',
+        AILORA_BUNDLE_ORIGIN: 'https://bundle.ailora.example',
+        AILORA_PUBLIC_ORIGIN: 'https://x.bundle.ailora.example',
+        AILORA_MASTER_KEY: 'm'.repeat(32),
+        AILORA_BROKER_SECRET: 'b'.repeat(32),
+      }),
+    ).toThrowError(/under AILORA_BUNDLE_ORIGIN/);
+    const cfg = loadServerConfig({
+      NODE_ENV: 'production',
+      AILORA_DOMAIN: 'ailora.example',
+      AILORA_PUBLIC_ORIGIN: 'https://app.ailora.example',
+      AILORA_MASTER_KEY: 'm'.repeat(32),
+      AILORA_BROKER_SECRET: 'b'.repeat(32),
+    });
+    expect(cfg.bundleOrigin?.hostname).toBe('bundle.ailora.example');
+    expect(cfg.publicOrigin).toBe('https://app.ailora.example');
+  });
+
   it('rejects weak or missing production keys and invalid ports', () => {
     expect(() =>
       loadServerConfig({

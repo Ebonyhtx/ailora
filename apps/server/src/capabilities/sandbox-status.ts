@@ -116,10 +116,16 @@ export class SandboxStatusProbe {
     this.refreshing = (async (): Promise<SandboxRuntimeStatus> => {
       try {
         const health = await client.health(AbortSignal.timeout(timeoutMs));
+        // Egress proxy degradation only affects optional network jobs; Docker + sandbox image are
+        // enough for read-only / `--network=none` sandbox tools, so keep it as a surfaced warning
+        // instead of hiding the whole sandbox (and falling back to a no-sandbox worker prompt).
+        const blockingReasons = health.degraded_reasons.filter(
+          (reason) => reason !== 'egress_proxy_unavailable',
+        );
         const ready =
-          health.status === 'ok' &&
           health.docker_ready === true &&
-          health.sandbox_image_present === true;
+          health.sandbox_image_present === true &&
+          blockingReasons.length === 0;
         const next: SandboxRuntimeStatus = {
           configured: true,
           sandbox_ready: ready,
@@ -132,7 +138,7 @@ export class SandboxStatusProbe {
         };
         this.snapshotValue = next;
         this.options.onLog?.(
-          ready ? 'info' : 'warn',
+          ready && health.degraded_reasons.length === 0 ? 'info' : 'warn',
           {
             sandbox_ready: ready,
             docker_ready: health.docker_ready,

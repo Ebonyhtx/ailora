@@ -834,6 +834,9 @@ export interface BoardConfig {
   readonly summary?: string | undefined;
   readonly app_mode?: 'static' | 'interactive' | undefined;
   readonly state?: Record<string, unknown> | undefined;
+  readonly presentation_surface?: 'micro_card' | 'app_bundle' | undefined;
+  readonly bundle_id?: string | undefined;
+  readonly entry_path?: string | undefined;
 }
 
 export interface FsEntryRecord {
@@ -870,6 +873,24 @@ export interface BoardRecord {
   readonly updated_at: string;
 }
 
+export type PresentationSurface = 'micro_card' | 'app_bundle';
+
+export interface BundlePreviewTargetRecord {
+  readonly entry_url: string;
+  readonly sandbox: 'allow-scripts allow-same-origin' | 'allow-scripts';
+  readonly probe_url?: string | undefined;
+}
+
+export interface BundlePreviewDescriptorRecord {
+  readonly library_item_id: string;
+  readonly presentation_surface: PresentationSurface;
+  readonly bundle_id?: string | undefined;
+  readonly entry_path: string;
+  readonly mode: 'per_bundle' | 'opaque_fallback' | 'auto';
+  readonly primary?: BundlePreviewTargetRecord | undefined;
+  readonly fallback?: BundlePreviewTargetRecord | undefined;
+}
+
 export interface LibraryItemRecord {
   readonly id: string;
   readonly source_run_id: string | null;
@@ -879,6 +900,8 @@ export interface LibraryItemRecord {
   readonly mime_type: string;
   readonly bytes: number;
   readonly tags_json?: string | undefined;
+  readonly presentation_surface?: PresentationSurface | undefined;
+  readonly bundle_manifest_json?: string | undefined;
   readonly created_at: string;
 }
 

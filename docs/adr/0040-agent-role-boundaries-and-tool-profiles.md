@@ -1,6 +1,6 @@
 # ADR-0040: Agent Role Boundaries, Two-Level Subagent Depth, Tool Profiles & Single Presentation Exit
 
-- **Status**: Accepted (2026-12-16); **amended by ADR-0047 (2026-12-17)** — coordinator role retired, two layers (`main`/`worker`/`verifier`), `MAX_SUBAGENT_DEPTH = 1`, coordinator tools/profile/acceptance deleted
+- **Status**: Accepted (2026-12-16); **amended by ADR-0047 (2026-12-17)** — coordinator role retired, two layers (`main`/`worker`/`verifier`), `MAX_SUBAGENT_DEPTH = 1`, coordinator tools/profile/acceptance deleted; **amended by ADR-0069 (2026-12-20)** — role profile counts unchanged (main 15 / worker 31 / verifier 4); app-mode skills no longer force an active skill scope; bundle publish flows through the worker `finish` tool
 - **Date**: 2026-12-16
 - **Domain**: Interaction / Orchestrator / Worker / Watch / Protocol / Testing
 - **Amends**: ADR-0017 (five-layer runtime), ADR-0021 (one Agent Core Turn/Task), ADR-0024 (acceptance gate), ADR-0039 (presentation isolation)
@@ -182,3 +182,7 @@ Hard registry rules (enforced structurally in Phase 1):
 - Some existing worker capabilities (`spawn_subagent`, memory writes, direct cards) are removed
   or re-homed; tests and prompts that assumed them are updated in Phase 1 rather than preserved,
   and the removal is reported in the Phase 1 deletion ledger.
+
+### Revision 2026-12-20 — ADR-0069 Phase 2 (presentation surfaces & app bundles)
+
+The two-layer role matrix, depth cap, tool profile counts, and sole-presentation exit are unchanged. App-mode workers no longer receive a forced `state.activeSkillScope` for `interactive-app` (the skill slug is retained only for outcome attribution), so the worker tool set remains the canonical 31-tool profile. `finish.publish_boards[]` accepts either `html_path` (`micro_card`, 1 MiB inline HTML) or `bundle_dir` (`app_bundle`, multi-file bundle) — exactly one per item. Bundle publication performs static scan/CAS store/browser verification inside the worker tool under the same main-only presentation and acceptance ownership.

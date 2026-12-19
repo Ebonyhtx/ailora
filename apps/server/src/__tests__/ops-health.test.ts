@@ -135,6 +135,14 @@ describe('Phase 5 operational health metrics (ADR-0068)', () => {
       expect(getSqliteFileMetrics(dir)).toEqual({ database_bytes: 123, wal_bytes: 7 });
       expect(getEntropyMetrics(db, dir).walBytes).toBe(7);
 
+      mkdirSync(join(dir, 'library'), { recursive: true });
+      writeFileSync(join(dir, 'library', 'legacy.html'), Buffer.alloc(5));
+      mkdirSync(join(dir, 'bundles', 'bnd-test', 'blobs'), { recursive: true });
+      writeFileSync(join(dir, 'bundles', 'bnd-test', 'blobs', 'abc'), Buffer.alloc(11));
+      expect(getWorkspaceStorageStats(dir).libraryBytes).toBe(16);
+      expect(getEntropyMetrics(db, dir).libraryBytes).toBe(16);
+      expect(getEntropyMetrics(db, dir).trashBytes).toBe(16);
+
       mkdirSync(join(dir, 'cache', 'packages'), { recursive: true });
       writeFileSync(join(dir, 'cache', 'packages', 'keep.tgz'), 'keep');
       mkdirSync(join(dir, 'cache', 'web'), { recursive: true });

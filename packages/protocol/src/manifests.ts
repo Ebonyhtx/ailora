@@ -237,7 +237,7 @@ export const BoardManifestSchema = z
     icon: z.string().min(1).max(32),
     kind: z.literal('html_app'),
     pinned_to_rail: z.boolean().default(true),
-    entry_path: z.string().regex(/^library\/[a-zA-Z0-9._/-]+$/),
+    entry_path: z.string().regex(/^(?:library|bundles)\/[a-zA-Z0-9._/-]+$/),
   })
   .strict();
 

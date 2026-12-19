@@ -1,0 +1,15 @@
+# Optional ADR-0069 per-bundle preview origin template.
+# Merge this site block into deploy/Caddyfile only when wildcard DNS and a
+# DNS-01-capable TLS certificate for *.bundle.<AILORA_DOMAIN> are configured.
+# No X-Frame-Options here: bundle responses carry their own CSP frame-ancestors.
+*.bundle.{$AILORA_DOMAIN:example.com} {
+  encode zstd gzip
+
+  header {
+    X-Content-Type-Options "nosniff"
+    Referrer-Policy "no-referrer"
+    -Server
+  }
+
+  reverse_proxy ailora-core:8080
+}

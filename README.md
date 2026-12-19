@@ -119,7 +119,7 @@ pnpm e2e:agent      # 真实模型连续验收 A01–A17（密钥仅放 gitignor
 
 - **产品展示页**：[`docs/ailora-landing.html`](docs/ailora-landing.html)（含亮暗纸墨徽标切换与四端简介）
 - **历史交互原型**：[`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html)（早期四端/四主题预览；文案以 [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md) 为准）
-- **工程宪法与设计系统**：[`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md)（架构文档 `01`–`19`、迁移 `0001`–`0037`、Schema 与 ADR `0001`–`0070`）
+- **工程宪法与设计系统**：[`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md)（架构文档 `01`–`19`、迁移 `0001`–`0038`、Schema 与 ADR `0001`–`0070`）
 
 ## 参与贡献与许可
 

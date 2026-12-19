@@ -105,6 +105,7 @@ export const ContentBlockSchema = z.discriminatedUnion('type', [
       title: z.string().min(1).max(120),
       summary: z.string().max(320).optional(),
       library_item_id: z.string().min(1).max(128).optional(),
+      presentation_surface: z.enum(['micro_card', 'app_bundle']).optional(),
     })
     .strict(),
   z

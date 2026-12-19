@@ -1,32 +1,54 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import {
   chmodSync,
+  chownSync,
   existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   statSync,
 } from 'node:fs';
-import { join, posix, relative, sep } from 'node:path';
+import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import {
   AiloraError,
   BrokerExecRequestSchema,
   BrokerJobStartRequestSchema,
   DEFAULT_SANDBOX_IMAGE,
   SANDBOX_APPROVAL_TOKEN_MAX_TTL_MS,
+  SANDBOX_PROFILE_PRESETS,
+  resolveBrokerExecRequest,
+  resolveBrokerJobStartRequest,
   type BrokerExecRequest,
   type BrokerJobStartRequest,
+  type ResolvedBrokerExecRequest,
+  type ResolvedBrokerJobStartRequest,
+  type SandboxProfile,
 } from '@ailora/protocol';
 
 export { DEFAULT_SANDBOX_IMAGE };
 export const MAX_SANDBOX_OUTPUT_BYTES = 512 * 1024;
 export const MAX_CONCURRENT_SANDBOX_JOBS = 2;
 export const MAX_CONCURRENT_PERSISTENT_SANDBOX_JOBS = 4;
+export const MAX_CONCURRENT_BUILD_JOBS = 1;
 export const BROWSER_IDLE_REAP_MS = 5 * 60 * 1000;
 export const PERSISTENT_JOB_EXPIRED_RETENTION_MS = 60 * 1000;
+export const DEFAULT_EVIDENCE_QUOTA_MB = 64;
+export const SANDBOX_UID = 10001;
+export const SANDBOX_GID = 10001;
 
 const APPROVAL_TOKEN_HEX_PATTERN = /^[0-9a-f]{64}$/;
+const RESERVED_PROXY_ENV_KEYS = new Set([
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'all_proxy',
+  'no_proxy',
+]);
 
 /**
  * Constant-time SHA-256 digest comparison preventing secret length/content timing leaks.
@@ -148,65 +170,411 @@ export function validatePackageRegistryUrl(raw: string | undefined): string {
   }
 }
 
+const MAX_DIRECTORY_BYTES_ENTRIES = 20_000;
+const MAX_DIRECTORY_BYTES_DEPTH = 256;
+
 export function directoryBytes(dir: string): number {
+  let rootStat;
+  try {
+    rootStat = lstatSync(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    return Number.POSITIVE_INFINITY;
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    return Number.POSITIVE_INFINITY;
+  }
   let total = 0;
-  const walk = (current: string): void => {
+  let visitedEntries = 0;
+  const stack: Array<{ readonly dir: string; readonly depth: number }> = [{ dir, depth: 0 }];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current.depth > MAX_DIRECTORY_BYTES_DEPTH) return Number.POSITIVE_INFINITY;
     let entries;
     try {
-      entries = readdirSync(current, { withFileTypes: true });
-    } catch {
-      return;
+      entries = readdirSync(current.dir, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      return Number.POSITIVE_INFINITY;
     }
     for (const entry of entries) {
-      const abs = join(current, entry.name);
+      visitedEntries += 1;
+      if (visitedEntries > MAX_DIRECTORY_BYTES_ENTRIES) return Number.POSITIVE_INFINITY;
+      const abs = join(current.dir, entry.name);
       let st;
       try {
         st = lstatSync(abs);
-      } catch {
-        continue;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        return Number.POSITIVE_INFINITY;
       }
       if (st.isSymbolicLink()) continue;
       if (st.isDirectory()) {
-        walk(abs);
+        stack.push({ dir: abs, depth: current.depth + 1 });
       } else if (st.isFile()) {
         total += st.size;
       }
     }
-  };
-  walk(dir);
+  }
   return total;
 }
 
+/** Returns sorted relative file descriptors; rejects symlinks/special files in read-only artifacts. */
+function buildDirectoryManifest(dir: string): string {
+  const rows: string[] = [];
+  const walk = (current: string, relPrefix: string): void => {
+    const entries = readdirSync(current, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    );
+    for (const entry of entries) {
+      const abs = join(current, entry.name);
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      const st = lstatSync(abs);
+      if (st.isSymbolicLink()) {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `Artifact snapshot contains a symbolic link at "${rel}"`,
+        );
+      }
+      if (st.isDirectory()) {
+        walk(abs, rel);
+        continue;
+      }
+      if (!st.isFile()) {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `Artifact snapshot contains an unsupported special file at "${rel}"`,
+        );
+      }
+      const digest = createHash('sha256').update(readFileSync(abs)).digest('hex');
+      rows.push(`${rel}\0${st.size}\0${digest}\n`);
+    }
+  };
+  walk(dir, '');
+  return createHash('sha256').update(rows.join(''), 'utf8').digest('hex');
+}
+
+export function artifactManifestSha256(dir: string): string {
+  return buildDirectoryManifest(dir);
+}
+
+function mapResolvedToHost(
+  realContainerRoot: string,
+  hostDirClean: string,
+  resolvedPath: string,
+): string {
+  if (resolvedPath === realContainerRoot) return hostDirClean;
+  if (!resolvedPath.startsWith(realContainerRoot + sep)) {
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      'Resolved sandbox mount path escapes the data root',
+    );
+  }
+  const relPath = relative(realContainerRoot, resolvedPath);
+  // Preserve POSIX host paths verbatim when a container-local tree maps onto a POSIX host root;
+  // path.join on Windows would rewrite '/' into '\'.
+  if (hostDirClean.startsWith('/')) {
+    return posix.join(hostDirClean, relPath.split(sep).join('/'));
+  }
+  return join(hostDirClean, relPath);
+}
+
 /**
- * Validates and builds immutable, privilege-dropped Docker CLI flags for untrusted execution.
+ * Prepares a broker-owned writable directory with least-privilege modes (no world-writable
+ * 0777). The sandbox runs as uid 10001 and is granted the broker's primary gid via
+ * `--group-add`, so dirs owned by the broker with 0770 remain writable inside the sandbox while
+ * staying unreadable to unrelated host users. On Windows Docker Desktop bind ownership is mapped
+ * by the engine.
  */
-export function buildHardenedDockerArgs(
-  rawRequest: BrokerExecRequest,
-  options: {
-    readonly dataHostDir: string;
-    /** Container-local view of the same data tree (defaults to dataHostDir outside compose). */
-    readonly dataContainerDir?: string | undefined;
-    readonly allowedImages: readonly string[];
-    readonly allowPackageNetwork?: boolean | undefined;
-    readonly packageCacheHostDir?: string | undefined;
-    /** Host path Docker daemon resolves for the package cache bind (defaults to the local dir). */
-    readonly packageCacheBindHostDir?: string | undefined;
-    readonly packageRegistryUrl?: string | undefined;
-  },
-): {
-  readonly request: BrokerExecRequest;
+export function prepareSandboxWritableDir(dirPath: string): void {
+  const created: string[] = [];
+  let cursor = resolve(dirPath);
+  while (!existsSync(cursor)) {
+    created.push(cursor);
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  mkdirSync(dirPath, { recursive: true });
+  if (process.platform === 'win32') return;
+  const targets = [...created.reverse(), dirPath];
+  const seen = new Set<string>();
+  for (const target of targets) {
+    const key = resolve(target);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      const st = statSync(target);
+      if (typeof process.getuid === 'function' && process.getuid() === 0) {
+        chownSync(target, SANDBOX_UID, SANDBOX_GID);
+        chmodSync(target, 0o750);
+        continue;
+      }
+      // Prefer shared group if the broker process can assign group records.
+      try {
+        if (typeof process.getuid === 'function' && st.uid === process.getuid()) {
+          chownSync(target, st.uid, SANDBOX_GID);
+        }
+      } catch {
+        // Group handoff is deployment-specific; fall through to broker-owned group mode.
+      }
+      chmodSync(target, 0o770);
+    } catch {
+      // Best-effort; Docker bind mounts on Windows do not expose POSIX modes.
+    }
+  }
+}
+
+interface ContainedDirResult {
+  readonly localDir: string;
+  readonly hostDir: string;
+}
+
+function assertSafeRelativeMountPath(relPath: string, label: string): string[] {
+  if (
+    relPath.length === 0 ||
+    relPath.startsWith('/') ||
+    relPath.includes('\\') ||
+    relPath.includes('\0')
+  ) {
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      `${label} mount path "${relPath}" is invalid`,
+    );
+  }
+  const segments = relPath.split('/');
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      `${label} mount path "${relPath}" is invalid`,
+    );
+  }
+  return segments;
+}
+
+/**
+ * Walks every existing component with lstat (never following symlinks) so dangling symlinks
+ * cannot hide behind existsSync's false result and be handed to Docker as a bind source.
+ */
+function inspectContainedDirPath(
+  containerRoot: string,
+  relPath: string,
+  label: string,
+): { readonly exists: boolean; readonly localPath: string } {
+  const segments = assertSafeRelativeMountPath(relPath, label);
+  let current = containerRoot;
+  for (const segment of segments) {
+    current = join(current, segment);
+    let st;
+    try {
+      st = lstatSync(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return { exists: false, localPath: join(containerRoot, relPath) };
+      }
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        `${label} mount "${relPath}" could not be inspected safely`,
+      );
+    }
+    if (st.isSymbolicLink()) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        `${label} mount "${relPath}" cannot be or traverse a symbolic link`,
+      );
+    }
+    if (!st.isDirectory()) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        `${label} mount "${relPath}" must be a directory`,
+      );
+    }
+  }
+  return { exists: true, localPath: join(containerRoot, relPath) };
+}
+
+function resolveContainedMountDir(input: {
+  readonly containerRoot: string;
+  readonly realContainerRoot: string;
+  readonly hostRoot: string;
+  readonly relPath: string;
+  readonly mustExist: boolean;
+  readonly create: boolean;
+  readonly label: string;
+}): ContainedDirResult {
+  const inspected = inspectContainedDirPath(input.containerRoot, input.relPath, input.label);
+  if (inspected.exists) {
+    const realPath = realpathSync(inspected.localPath);
+    if (
+      realPath !== input.realContainerRoot &&
+      !realPath.startsWith(input.realContainerRoot + sep)
+    ) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        `${input.label} mount "${input.relPath}" escapes the data root`,
+      );
+    }
+    if (!statSync(realPath).isDirectory()) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        `${input.label} mount "${input.relPath}" must be a directory`,
+      );
+    }
+    return {
+      localDir: realPath,
+      hostDir: mapResolvedToHost(input.realContainerRoot, input.hostRoot, realPath),
+    };
+  }
+  if (input.mustExist) {
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      `${input.label} snapshot "${input.relPath}" is not present on the broker host`,
+    );
+  }
+  if (!input.create) {
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      `${input.label} mount "${input.relPath}" is not present on the broker host`,
+    );
+  }
+  try {
+    prepareSandboxWritableDir(inspected.localPath);
+  } catch {
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      `${input.label} mount "${input.relPath}" could not be created safely`,
+    );
+  }
+  const created = inspectContainedDirPath(input.containerRoot, input.relPath, input.label);
+  if (!created.exists) {
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      `${input.label} mount "${input.relPath}" could not be prepared on the broker host`,
+    );
+  }
+  const realPath = realpathSync(created.localPath);
+  if (realPath !== input.realContainerRoot && !realPath.startsWith(input.realContainerRoot + sep)) {
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      `${input.label} mount "${input.relPath}" escapes the data root`,
+    );
+  }
+  if (!statSync(realPath).isDirectory()) {
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      `${input.label} mount "${input.relPath}" must be a directory`,
+    );
+  }
+  return {
+    localDir: realPath,
+    hostDir: mapResolvedToHost(input.realContainerRoot, input.hostRoot, realPath),
+  };
+}
+
+function assertProfileCaps(input: {
+  readonly profile: SandboxProfile | undefined;
+  readonly memory_mb: number;
+  readonly cpus: number;
+  readonly pids_limit: number;
+  readonly scratch_mb: number;
+  readonly timeout_ms: number;
+  readonly timeoutLabel: string;
+}): void {
+  const exceeds = (message: string): never => {
+    throw new AiloraError('ERR_VALIDATION', message);
+  };
+  if (input.profile) {
+    const preset = SANDBOX_PROFILE_PRESETS[input.profile];
+    if (input.memory_mb > preset.memory_mb) {
+      exceeds(`memory_mb ${input.memory_mb} exceeds sandbox_profile "${input.profile}" cap`);
+    }
+    if (input.cpus > preset.cpus) {
+      exceeds(`cpus ${input.cpus} exceeds sandbox_profile "${input.profile}" cap`);
+    }
+    if (input.pids_limit > preset.pids_limit) {
+      exceeds(`pids_limit ${input.pids_limit} exceeds sandbox_profile "${input.profile}" cap`);
+    }
+    if (input.scratch_mb > preset.scratch_mb) {
+      exceeds(`scratch_mb ${input.scratch_mb} exceeds sandbox_profile "${input.profile}" cap`);
+    }
+    if (input.timeout_ms > preset.timeout_ms) {
+      exceeds(
+        `${input.timeoutLabel} ${input.timeout_ms} exceeds sandbox_profile "${input.profile}" cap`,
+      );
+    }
+    return;
+  }
+  // Legacy requests without a profile retain the historical upper bounds.
+  if (input.memory_mb > 1024) {
+    exceeds('memory_mb exceeds the legacy 1024 MB cap without sandbox_profile');
+  }
+  if (input.cpus > 2) {
+    exceeds('cpus exceeds the legacy 2 CPU cap without sandbox_profile');
+  }
+  if (input.pids_limit > 256) {
+    exceeds('pids_limit exceeds the legacy 256 PID cap without sandbox_profile');
+  }
+  if (input.scratch_mb > 1024) {
+    exceeds('scratch_mb exceeds the 1024 MB cap without sandbox_profile');
+  }
+}
+
+export interface SandboxPolicyOptions {
+  readonly dataHostDir: string;
+  /** Container-local view of the same data tree (defaults to dataHostDir outside compose). */
+  readonly dataContainerDir?: string | undefined;
+  readonly allowedImages: readonly string[];
+  readonly allowPackageNetwork?: boolean | undefined;
+  readonly packageCacheHostDir?: string | undefined;
+  /** Host path Docker daemon resolves for the package cache bind (defaults to the local dir). */
+  readonly packageCacheBindHostDir?: string | undefined;
+  readonly packageRegistryUrl?: string | undefined;
+  /** Singleton internal network jobs attach to for package/egress profiles. */
+  readonly egressNetworkName?: string | undefined;
+  /** Per-job proxy URL (includes one-time credentials) when network_profile is package/egress. */
+  readonly egressProxyUrl?: string | undefined;
+  /** Evidence directory quota in MB (default 64, range 1..512). */
+  readonly evidenceQuotaMb?: number | undefined;
+}
+
+export interface BuiltExecContainer {
+  readonly request: ResolvedBrokerExecRequest;
   readonly containerName: string;
   readonly dockerArgs: readonly string[];
-  readonly pluginDataGuard?: { readonly hostDir: string; readonly quotaBytes: number } | undefined;
-} {
-  const parsed = BrokerExecRequestSchema.safeParse(rawRequest);
-  if (!parsed.success) {
-    throw new AiloraError('ERR_VALIDATION', 'Invalid sandbox job execution request', {
-      details: { issues: parsed.error.issues },
-    });
-  }
-  const req = parsed.data;
+  readonly pluginDataGuard?: { readonly localDir: string; readonly quotaBytes: number } | undefined;
+  readonly evidenceGuard?: { readonly localDir: string; readonly quotaBytes: number } | undefined;
+  readonly artifactGuard?:
+    { readonly localDir: string; readonly manifestSha256: string } | undefined;
+}
 
+export interface BuiltPersistentContainer {
+  readonly request: ResolvedBrokerJobStartRequest;
+  readonly containerName: string;
+  readonly dockerArgs: readonly string[];
+  readonly pluginDataGuard?: { readonly localDir: string; readonly quotaBytes: number } | undefined;
+  readonly evidenceGuard?: { readonly localDir: string; readonly quotaBytes: number } | undefined;
+  readonly artifactGuard?:
+    { readonly localDir: string; readonly manifestSha256: string } | undefined;
+}
+
+interface DockerSpecOptions {
+  readonly dataHostDir: string;
+  readonly dataContainerDir?: string | undefined;
+  readonly allowedImages: readonly string[];
+  readonly allowPackageNetwork?: boolean | undefined;
+  readonly packageCacheHostDir?: string | undefined;
+  readonly packageCacheBindHostDir?: string | undefined;
+  readonly packageRegistryUrl?: string | undefined;
+  readonly egressNetworkName?: string | undefined;
+  readonly egressProxyUrl?: string | undefined;
+  readonly evidenceQuotaMb?: number | undefined;
+}
+
+function buildSandboxContainerSpec(
+  req: ResolvedBrokerExecRequest | ResolvedBrokerJobStartRequest,
+  options: DockerSpecOptions,
+  kind: 'exec' | 'persistent',
+): BuiltExecContainer | BuiltPersistentContainer {
   if (!options.allowedImages.includes(req.image)) {
     throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', `Disallowed sandbox image "${req.image}"`);
   }
@@ -222,29 +590,45 @@ export function buildHardenedDockerArgs(
     );
   }
 
+  const timeoutMs =
+    kind === 'exec'
+      ? (req as ResolvedBrokerExecRequest).timeout_ms
+      : (req as ResolvedBrokerJobStartRequest).ttl_ms;
+  assertProfileCaps({
+    profile: req.sandbox_profile,
+    memory_mb: req.memory_mb,
+    cpus: req.cpus,
+    pids_limit: req.pids_limit,
+    scratch_mb: req.mounts.scratch_mb,
+    timeout_ms: timeoutMs,
+    timeoutLabel: kind === 'exec' ? 'timeout_ms' : 'ttl_ms',
+  });
+
   const hostDirClean = options.dataHostDir.replace(/\/+$/, '') || '/var/lib/ailora';
   const containerDir =
     (options.dataContainerDir ?? options.dataHostDir).replace(/\/+$/, '') || '/var/lib/ailora';
-  const hostWorkspaceBind = `${hostDirClean}/${normalizedSubdir}:/workspace:rw`;
-  const containerName = `ailora-sbx-${req.job_id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  if (!existsSync(containerDir)) {
+    mkdirSync(containerDir, { recursive: true });
+  }
+  const realContainerRoot = realpathSync(containerDir);
 
-  const wantsPackageNetwork = req.network_profile === 'package';
-  if (wantsPackageNetwork && options.allowPackageNetwork !== true) {
+  const containerName =
+    kind === 'exec'
+      ? `ailora-sbx-${req.job_id.replace(/[^a-zA-Z0-9_-]/g, '')}`
+      : `ailora-job-${req.job_id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+
+  const networkProfile = req.network_profile;
+  const egressAllowlist = req.egress_allowlist ?? [];
+  if (networkProfile === 'egress' && egressAllowlist.length === 0) {
     throw new AiloraError(
-      'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
-      'Package network profile is disabled by broker configuration',
+      'ERR_VALIDATION',
+      'network_profile "egress" requires a non-empty egress_allowlist',
     );
   }
-  let packageRegistryUrl: string | undefined;
-  if (wantsPackageNetwork) {
-    // The package network profile is fail-closed unless the broker has a pinned controlled
-    // package mirror; managers are steered to that mirror inside the container.
-    packageRegistryUrl = validatePackageRegistryUrl(options.packageRegistryUrl);
-  }
-  if (req.package_cache === true && !options.packageCacheHostDir) {
+  if (networkProfile !== 'egress' && egressAllowlist.length > 0) {
     throw new AiloraError(
-      'ERR_SANDBOX_PACKAGE_CACHE_MISSING',
-      'Package cache volume is not configured on this broker',
+      'ERR_VALIDATION',
+      'egress_allowlist is only permitted with network_profile "egress"',
     );
   }
 
@@ -255,9 +639,76 @@ export function buildHardenedDockerArgs(
       envFlags.push('-e', `${key}=${val}`);
     }
   }
-  const volumeFlags: string[] = ['-v', hostWorkspaceBind];
+
+  const workspace = resolveContainedMountDir({
+    containerRoot: containerDir,
+    realContainerRoot,
+    hostRoot: hostDirClean,
+    relPath: normalizedSubdir,
+    mustExist: false,
+    create: true,
+    label: 'Workspace',
+  });
+  const volumeFlags: string[] = [`-v`, `${workspace.hostDir}:/workspace:rw`];
   let containerWorkdir = '/workspace';
-  let pluginDataGuard: { readonly hostDir: string; readonly quotaBytes: number } | undefined;
+
+  // /artifact — read-only snapshot with pre/post manifest verification.
+  let artifactGuard: BuiltExecContainer['artifactGuard'];
+  if (req.mounts.artifact_subdir) {
+    const artifact = resolveContainedMountDir({
+      containerRoot: containerDir,
+      realContainerRoot,
+      hostRoot: hostDirClean,
+      relPath: req.mounts.artifact_subdir,
+      mustExist: true,
+      create: false,
+      label: 'Artifact',
+    });
+    const manifestSha256 = buildDirectoryManifest(artifact.localDir);
+    artifactGuard = { localDir: artifact.localDir, manifestSha256 };
+    volumeFlags.push('-v', `${artifact.hostDir}:/artifact:ro`);
+    envFlags.push('-e', 'AILORA_ARTIFACT_DIR=/artifact');
+  }
+
+  // /scratch — tmpfs hard quota, no noexec (esbuild/Vite need exec).
+  const scratchMb = req.mounts.scratch_mb;
+  const scratchFlag = `--tmpfs=/scratch:rw,nosuid,nodev,exec,size=${scratchMb}m`;
+
+  // /evidence — persistent sibling directory outside the sandbox-writable workspace tree,
+  // with broker-side quota guard. Keeping it outside /workspace removes the mount-source
+  // TOCTOU where a sandbox job could swap its own evidence directory for a symlink.
+  const evidenceRel = req.mounts.evidence_subdir ?? `${normalizedSubdir}-evidence`;
+  if (
+    req.mounts.evidence_subdir !== undefined &&
+    evidenceRel !== `${normalizedSubdir}-evidence` &&
+    evidenceRel !== `tasks/${req.run_id}-evidence`
+  ) {
+    throw new AiloraError(
+      'ERR_SANDBOX_PATH_VIOLATION',
+      `Evidence mount "${evidenceRel}" must match the request workspace or run evidence path`,
+    );
+  }
+  const evidence = resolveContainedMountDir({
+    containerRoot: containerDir,
+    realContainerRoot,
+    hostRoot: hostDirClean,
+    relPath: evidenceRel,
+    mustExist: false,
+    create: true,
+    label: 'Evidence',
+  });
+  const evidenceQuotaMb = Math.min(
+    512,
+    Math.max(1, Math.trunc(options.evidenceQuotaMb ?? DEFAULT_EVIDENCE_QUOTA_MB)),
+  );
+  const evidenceGuard = {
+    localDir: evidence.localDir,
+    quotaBytes: evidenceQuotaMb * 1024 * 1024,
+  };
+  volumeFlags.push('-v', `${evidence.hostDir}:/evidence:rw`);
+  envFlags.push('-e', 'AILORA_EVIDENCE_DIR=/evidence');
+
+  let pluginDataGuard: BuiltExecContainer['pluginDataGuard'];
   if (req.plugin_mount) {
     if (req.network_profile === 'package') {
       throw new AiloraError(
@@ -266,20 +717,6 @@ export function buildHardenedDockerArgs(
       );
     }
     const pluginName = req.plugin_mount.name;
-    // Validate containment against the broker's container-local view of the data tree; bind
-    // sources use the resolved real paths mapped back onto the host tree so a symlink swap
-    // cannot redirect the Docker daemon to a different host directory.
-    const realContainerRoot = realpathSync(containerDir);
-    const mapResolvedToHost = (resolvedPath: string): string => {
-      if (resolvedPath === realContainerRoot) return hostDirClean;
-      if (!resolvedPath.startsWith(realContainerRoot + sep)) {
-        throw new AiloraError(
-          'ERR_SANDBOX_PATH_VIOLATION',
-          `Resolved plugin mount path escapes the data root`,
-        );
-      }
-      return join(hostDirClean, relative(realContainerRoot, resolvedPath));
-    };
     const localPluginsRoot = join(containerDir, 'workspace', 'plugins');
     const localPluginRoot = join(localPluginsRoot, pluginName);
     if (!existsSync(localPluginRoot) || !statSync(localPluginRoot).isDirectory()) {
@@ -300,21 +737,16 @@ export function buildHardenedDockerArgs(
         `Plugin snapshot "${pluginName}" escapes the plugin root`,
       );
     }
-    const hostPluginRoot = mapResolvedToHost(realPluginRoot);
+    const hostPluginRoot = mapResolvedToHost(realContainerRoot, hostDirClean, realPluginRoot);
+
     const localPluginData = join(containerDir, 'workspace', 'plugin-data', pluginName);
-    mkdirSync(localPluginData, { recursive: true });
-    try {
-      // Sandbox jobs run as uid 10001 while the broker runs as uid 65532; keep this dedicated
-      // plugin-data bind writable for the sandbox process without exposing the rest of the tree.
-      chmodSync(localPluginData, 0o777);
-    } catch {
-      // Best-effort; jobs fail closed if the bind is not writable.
-    }
+    prepareSandboxWritableDir(localPluginData);
     const realDataRoot = realpathSync(localPluginData);
     const localPluginDataBase = join(containerDir, 'workspace', 'plugin-data');
-    const realDataBase = existsSync(localPluginDataBase)
-      ? realpathSync(localPluginDataBase)
-      : realDataRoot;
+    if (!existsSync(localPluginDataBase)) {
+      mkdirSync(localPluginDataBase, { recursive: true });
+    }
+    const realDataBase = realpathSync(localPluginDataBase);
     if (
       (realDataBase !== realContainerRoot && !realDataBase.startsWith(realContainerRoot + sep)) ||
       (realDataRoot !== realDataBase && !realDataRoot.startsWith(realDataBase + sep))
@@ -332,8 +764,8 @@ export function buildHardenedDockerArgs(
         `Plugin data directory "${pluginName}" already exceeds its ${quotaMb} MB quota`,
       );
     }
-    pluginDataGuard = { hostDir: realDataRoot, quotaBytes };
-    const hostPluginData = mapResolvedToHost(realDataRoot);
+    pluginDataGuard = { localDir: realDataRoot, quotaBytes };
+    const hostPluginData = mapResolvedToHost(realContainerRoot, hostDirClean, realDataRoot);
     volumeFlags.push(
       '-v',
       `${hostPluginRoot}:/plugin-root:ro`,
@@ -350,12 +782,76 @@ export function buildHardenedDockerArgs(
     );
     containerWorkdir = `/plugin-root${req.plugin_mount.cwd ? `/${req.plugin_mount.cwd.replace(/\\/g, '/')}` : ''}`;
   }
-  if (req.package_cache === true && options.packageCacheHostDir) {
+
+  const networkArgs: string[] = [];
+  let packageRegistryUrl: string | undefined;
+  if (req.network_profile === 'package') {
+    if (options.allowPackageNetwork !== true) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
+        'Package network profile is disabled by broker configuration',
+      );
+    }
+    packageRegistryUrl = validatePackageRegistryUrl(options.packageRegistryUrl);
+  }
+
+  if (req.package_cache === true) {
+    if (!options.packageCacheHostDir) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PACKAGE_CACHE_MISSING',
+        'Package cache volume is not configured on this broker',
+      );
+    }
     const bindDir = options.packageCacheBindHostDir ?? options.packageCacheHostDir;
-    volumeFlags.push('-v', `${bindDir}:/cache:rw`);
+    try {
+      mkdirSync(options.packageCacheHostDir, { recursive: true });
+      if (req.network_profile === 'package') {
+        prepareSandboxWritableDir(options.packageCacheHostDir);
+      }
+    } catch {
+      // Cache directory creation is best-effort; jobs fail closed if bind is unavailable.
+    }
+    // Package installs need a writable cache; evaluation/prewarmed reads mount it read-only.
+    const cacheMode = req.network_profile === 'package' ? 'rw' : 'ro';
+    volumeFlags.push('-v', `${bindDir}:/cache:${cacheMode}`);
     envFlags.push('-e', 'AILORA_PACKAGE_CACHE=/cache');
   }
-  if (wantsPackageNetwork && packageRegistryUrl) {
+
+  if (req.network_profile === 'none') {
+    networkArgs.push('--network=none');
+  } else {
+    if (!options.egressNetworkName || !options.egressProxyUrl) {
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        'Egress proxy is unavailable; package/egress network profile is fail-closed',
+      );
+    }
+    if (!/^[a-zA-Z0-9_.-]+$/.test(options.egressNetworkName)) {
+      throw new AiloraError('ERR_VALIDATION', 'Invalid egress network name');
+    }
+    networkArgs.push(`--network=${options.egressNetworkName}`);
+    const proxyUrl = options.egressProxyUrl;
+    for (const key of Object.keys(req.env_safe)) {
+      if (RESERVED_PROXY_ENV_KEYS.has(key)) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `env_safe cannot override proxy variable "${key}" with a controlled network profile`,
+        );
+      }
+    }
+    envFlags.push(
+      '-e',
+      `HTTP_PROXY=${proxyUrl}`,
+      '-e',
+      `HTTPS_PROXY=${proxyUrl}`,
+      '-e',
+      `http_proxy=${proxyUrl}`,
+      '-e',
+      `https_proxy=${proxyUrl}`,
+    );
+  }
+
+  if (req.network_profile === 'package' && packageRegistryUrl) {
     envFlags.push('-e', `AILORA_PACKAGE_REGISTRY=${packageRegistryUrl}`);
     envFlags.push('-e', `NPM_CONFIG_REGISTRY=${packageRegistryUrl}`);
     envFlags.push('-e', `PIP_INDEX_URL=${packageRegistryUrl}`);
@@ -363,18 +859,26 @@ export function buildHardenedDockerArgs(
     envFlags.push('-e', `GOPROXY=${packageRegistryUrl}`);
   }
 
+  const brokerGid = typeof process.getgid === 'function' ? process.getgid() : undefined;
+  // Use the broker/core group as the sandbox primary gid so files created in shared
+  // workspaces inherit the host group (0660/0770) instead of requiring world-writable modes.
+  const sandboxPrimaryGid = brokerGid !== undefined && brokerGid > 0 ? brokerGid : SANDBOX_GID;
+  const keepStdinOpen =
+    kind === 'persistent' || (req as ResolvedBrokerExecRequest).stdin_text !== undefined;
   const dockerArgs: string[] = [
     'run',
-    ...(req.stdin_text !== undefined ? ['-i'] : []),
+    ...(keepStdinOpen ? ['-i'] : []),
     '--rm',
     '--init',
     '--pull=never',
-    wantsPackageNetwork ? '--network=bridge' : '--network=none',
+    ...networkArgs,
     '--read-only',
     '--cap-drop=ALL',
     '--security-opt=no-new-privileges:true',
-    '--user=10001:10001',
+    `--user=${SANDBOX_UID}:${sandboxPrimaryGid}`,
+    ...(sandboxPrimaryGid !== SANDBOX_GID ? ['--group-add', String(SANDBOX_GID)] : []),
     '--tmpfs=/tmp:rw,noexec,nosuid,size=64m',
+    scratchFlag,
     '--memory',
     `${req.memory_mb}m`,
     '--cpus',
@@ -387,6 +891,12 @@ export function buildHardenedDockerArgs(
     '--name',
     containerName,
     ...envFlags,
+    '--label',
+    'ailora.role=sandbox-job',
+    '--label',
+    `ailora.job_id=${req.job_id}`,
+    '--label',
+    `ailora.run_id=${req.run_id}`,
     req.image,
     ...req.command,
   ];
@@ -396,91 +906,42 @@ export function buildHardenedDockerArgs(
     containerName,
     dockerArgs,
     ...(pluginDataGuard ? { pluginDataGuard } : {}),
-  };
+    evidenceGuard,
+    ...(artifactGuard ? { artifactGuard } : {}),
+  } as BuiltExecContainer | BuiltPersistentContainer;
+}
+
+/**
+ * Validates and builds immutable, privilege-dropped Docker CLI flags for untrusted execution.
+ */
+export function buildHardenedDockerArgs(
+  rawRequest: BrokerExecRequest,
+  options: SandboxPolicyOptions,
+): BuiltExecContainer {
+  const parsed = BrokerExecRequestSchema.safeParse(rawRequest);
+  if (!parsed.success) {
+    throw new AiloraError('ERR_VALIDATION', 'Invalid sandbox job execution request', {
+      details: { issues: parsed.error.issues },
+    });
+  }
+  const resolved = resolveBrokerExecRequest(parsed.data);
+  return buildSandboxContainerSpec(resolved, options, 'exec') as BuiltExecContainer;
 }
 
 /**
  * Validates and builds hardened Docker flags for a long-lived interactive sandbox container.
- * The isolation flags are identical to one-shot exec jobs; only `-i` (stdin kept open) differs.
+ * Uses the same mounts/profile/network/plugin/package assembly as one-shot exec jobs.
  */
 export function buildHardenedPersistentDockerArgs(
   rawRequest: BrokerJobStartRequest,
-  options: {
-    readonly dataHostDir: string;
-    readonly allowedImages: readonly string[];
-  },
-): {
-  readonly request: BrokerJobStartRequest;
-  readonly containerName: string;
-  readonly dockerArgs: readonly string[];
-} {
+  options: SandboxPolicyOptions,
+): BuiltPersistentContainer {
   const parsed = BrokerJobStartRequestSchema.safeParse(rawRequest);
   if (!parsed.success) {
     throw new AiloraError('ERR_VALIDATION', 'Invalid persistent sandbox job request', {
       details: { issues: parsed.error.issues },
     });
   }
-  const req = parsed.data;
-
-  if (!options.allowedImages.includes(req.image)) {
-    throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', `Disallowed sandbox image "${req.image}"`);
-  }
-
-  const normalizedSubdir = posix.normalize(req.workspace_subdir);
-  if (
-    normalizedSubdir !== req.workspace_subdir ||
-    !/^tasks\/[a-zA-Z0-9_-]+$/.test(normalizedSubdir)
-  ) {
-    throw new AiloraError(
-      'ERR_SANDBOX_PATH_VIOLATION',
-      `Invalid workspace_subdir "${req.workspace_subdir}"`,
-    );
-  }
-
-  const hostDirClean = options.dataHostDir.replace(/\/+$/, '') || '/var/lib/ailora';
-  const hostWorkspaceBind = `${hostDirClean}/${normalizedSubdir}:/workspace:rw`;
-  const containerName = `ailora-job-${req.job_id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
-
-  const envFlags: string[] = [];
-  for (const key of Object.keys(req.env_safe).sort()) {
-    const val = req.env_safe[key];
-    if (val !== undefined) {
-      envFlags.push('-e', `${key}=${val}`);
-    }
-  }
-
-  const dockerArgs: string[] = [
-    'run',
-    '-i',
-    '--rm',
-    '--init',
-    '--pull=never',
-    '--network=none',
-    '--read-only',
-    '--cap-drop=ALL',
-    '--security-opt=no-new-privileges:true',
-    '--user=10001:10001',
-    '--tmpfs=/tmp:rw,noexec,nosuid,size=64m',
-    '--memory',
-    `${req.memory_mb}m`,
-    '--cpus',
-    String(req.cpus),
-    '--pids-limit',
-    String(req.pids_limit),
-    '-v',
-    hostWorkspaceBind,
-    '-w',
-    '/workspace',
-    '--name',
-    containerName,
-    ...envFlags,
-    req.image,
-    ...req.command,
-  ];
-
-  return {
-    request: req,
-    containerName,
-    dockerArgs,
-  };
+  const resolved = resolveBrokerJobStartRequest(parsed.data);
+  return buildSandboxContainerSpec(resolved, options, 'persistent') as BuiltPersistentContainer;
 }

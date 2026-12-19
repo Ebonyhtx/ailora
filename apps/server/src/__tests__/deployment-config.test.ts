@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
+import { DEFAULT_MANAGED_BROWSER_IMAGE, DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const read = (rel: string): string => readFileSync(resolve(ROOT, rel), 'utf8');
@@ -191,18 +191,55 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
     );
     expect(compose).toContain('AILORA_DATA_CONTAINER_DIR=/var/lib/ailora');
     expect(compose).toContain('DOCKER_GID');
+    expect(compose).toContain('AILORA_EGRESS_CONTROL_VOLUME=ailora_egress_control');
+    expect(compose).toMatch(
+      /ailora_egress_control:\s*\n\s*# Pin the Docker volume name[\s\S]*?\n\s*name: ailora_egress_control/,
+    );
 
     const brokerSlice = compose.slice(
       compose.indexOf('\n  sandbox-broker:\n'),
-      compose.indexOf('  # Lazy-activated'),
+      compose.indexOf('\n  # Default-enabled single browser sidecar;'),
     );
     expect(brokerSlice).toContain('networks:\n      - internal');
-    expect(brokerSlice).not.toContain('egress');
+    expect(brokerSlice).not.toContain('      - egress\n');
+    expect(brokerSlice).toContain('AILORA_SANDBOX_EGRESS_MODE=unix');
+    expect(brokerSlice).toContain('ailora_egress_control:/var/lib/ailora/egress-control:rw');
     expect(brokerSlice).toContain("cpus: '0.5'");
     expect(brokerSlice).toContain('/var/lib/ailora/workspace/plugin-data');
     expect(brokerSlice).toContain('/var/lib/ailora/cache/packages:rw');
     expect(brokerSlice).toContain('/var/run/docker.sock:/var/run/docker.sock');
     expect(brokerSlice).toContain("group_add:\n      - '${DOCKER_GID:-0}'");
+    expect(brokerSlice).toContain(
+      'AILORA_BROWSER_CDP_TOKEN=${AILORA_BROWSER_CDP_TOKEN:?set AILORA_BROWSER_CDP_TOKEN}',
+    );
+
+    const browserSlice = compose.slice(
+      compose.indexOf('\n  ailora-browser:\n'),
+      compose.indexOf('\n  litestream:\n'),
+    );
+    expect(browserSlice).toContain(`image: ${DEFAULT_MANAGED_BROWSER_IMAGE}`);
+    expect(browserSlice).toContain("command: ['node', '/opt/ailora-browser/server.mjs']");
+    expect(browserSlice).not.toContain('run-server');
+    expect(browserSlice).toContain('./browser-sidecar:/opt/ailora-browser:ro');
+    expect(browserSlice).toContain('AILORA_BROWSER_CDP_PORT=9222');
+    expect(browserSlice).toContain('AILORA_BROWSER_ALLOWED_HOST=ailora-browser:9222');
+    expect(browserSlice).toContain(
+      'AILORA_BROWSER_CDP_TOKEN=${AILORA_BROWSER_CDP_TOKEN:?set AILORA_BROWSER_CDP_TOKEN}',
+    );
+    expect(browserSlice).toContain("user: '1001:1001'");
+    expect(browserSlice).toContain('read_only: true');
+    expect(browserSlice).toContain(`cap_drop:
+      - ALL`);
+    expect(browserSlice).toContain('/tmp:rw,nosuid,nodev,size=256m');
+    const sidecarSource = read('deploy/browser-sidecar/server.mjs');
+    expect(sidecarSource).toContain('timingSafeEqual');
+    expect(sidecarSource).toContain('x-ailora-browser-token');
+    expect(sidecarSource).toContain('AILORA_BROWSER_ALLOWED_HOST');
+    expect(sidecarSource).toContain('AILORA_BROWSER_CDP_TOKEN');
+    expect(sidecarSource).toContain('--remote-allow-origins=');
+    expect(sidecarSource).not.toContain('--remote-allow-origins=*');
+    expect(sidecarSource).not.toContain('Origin: http://127.0.0.1:${internalPort}');
+    expect(existsSync(resolve(ROOT, 'deploy/browser-sidecar/server.mjs'))).toBe(true);
 
     const coreSlice = compose.slice(
       compose.indexOf('\n  ailora-core:\n'),
@@ -210,6 +247,43 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
     );
     expect(coreSlice).toContain("cpus: '1.5'");
     expect(coreSlice).toContain("'/nodejs/bin/node'");
+    expect(coreSlice).toContain('AILORA_DOMAIN=${AILORA_DOMAIN:-localhost}');
+    expect(coreSlice).toContain(
+      'AILORA_BROWSER_CDP_TOKEN=${AILORA_BROWSER_CDP_TOKEN:?set AILORA_BROWSER_CDP_TOKEN}',
+    );
+
+    const caddy = read('deploy/Caddyfile');
+    expect(caddy).toContain('@mainApp not path /bundle-preview /bundle-preview/*');
+    expect(caddy).toContain('header @mainApp X-Frame-Options "DENY"');
+    expect(caddy).not.toMatch(/header\s*\{[^}]*X-Frame-Options/m);
+    const bundleCaddy = read('deploy/Caddyfile.bundle.example');
+    expect(bundleCaddy).toContain('*.bundle.{$AILORA_DOMAIN:example.com}');
+    expect(bundleCaddy).toContain('reverse_proxy ailora-core:8080');
+    expect(bundleCaddy).not.toMatch(/^\s*X-Frame-Options\b/im);
+  });
+
+  it('aligns local HMR/prod-preview public origins and proxies fallback previews', () => {
+    const devScript = read('scripts/dev.mjs');
+    expect(devScript).toContain('const uiOrigin = opts.prodPreview');
+    expect(devScript).toContain(
+      "AILORA_PUBLIC_ORIGIN: process.env['AILORA_PUBLIC_ORIGIN']?.trim() || uiOrigin,",
+    );
+    expect(devScript).toContain('? `http://127.0.0.1:${opts.serverPort}`');
+    expect(devScript).toContain(': `http://127.0.0.1:${opts.webPort}`;');
+    const viteConfig = read('apps/web/vite.config.ts');
+    expect(viteConfig).toContain(
+      "const apiTarget = `http://127.0.0.1:${process.env['AILORA_PORT'] ?? '8080'}`;",
+    );
+    expect(viteConfig).toContain("'/bundle-preview': apiTarget,");
+    expect(viteConfig).toContain("target: apiTarget.replace(/^http/u, 'ws'),");
+    for (const script of [
+      'scripts/e2e-agent.mjs',
+      'scripts/e2e-live.mjs',
+      'scripts/audit-ui.mjs',
+      'scripts/e2e-extension.mjs',
+    ]) {
+      expect(read(script), script).toContain("process.env['AILORA_PUBLIC_ORIGIN']?.trim() ||");
+    }
   });
 
   it('fixes Dockerfiles and unifies release image paths and tags', () => {
@@ -224,6 +298,13 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
     expect(core).toContain('COPY scripts/generate-theme-css.mjs scripts/');
     expect(broker).toContain('FROM docker:27-cli AS dockercli');
     expect(broker).toContain('COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker');
+    expect(broker).toContain('mkdir -p /out/egress-control');
+    expect(broker).toContain(
+      'COPY --from=builder --chown=65532:65532 /out/egress-control /control',
+    );
+    expect(broker).toContain(
+      'COPY --from=builder --chown=65532:65532 /out/egress-control /var/lib/ailora/egress-control',
+    );
 
     const release = read('.github/workflows/release.yml');
     expect(release).toContain('- component: sandbox-broker');
@@ -250,6 +331,8 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
 
     expect(existsSync(resolve(ROOT, 'deploy/bootstrap.ps1'))).toBe(true);
     const ps1 = read('deploy/bootstrap.ps1');
+    expect(sh).toContain('AILORA_BROWSER_CDP_TOKEN');
+    expect(ps1).toContain('AILORA_BROWSER_CDP_TOKEN');
     expect(ps1).toContain('RandomNumberGenerator');
     expect(ps1).toContain('docker compose version');
     expect(ps1).toContain('workspace/custom-skills');
@@ -265,6 +348,8 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
     const preserved = runBootstrapWithFakeDocker({});
     expect(preserved.envFile).toContain('DOCKER_GID=1234');
     expect(preserved.envFile.match(/^DOCKER_GID=/gm)?.length).toBe(1);
+    expect(preserved.envFile).toMatch(/^AILORA_BROWSER_CDP_TOKEN=[0-9a-f]{64}$/mu);
+    expect(preserved.envFile.match(/^AILORA_BROWSER_CDP_TOKEN=/gm)?.length).toBe(1);
     expect(preserved.dockerLog.split('\n').some((line) => line.trim() === '1234')).toBe(true);
 
     const overridden = runBootstrapWithFakeDocker({ DOCKER_GID: '9999' });
@@ -283,6 +368,20 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
     expect(coreDegraded.status).not.toBe(0);
     expect(coreDegraded.stderr).toContain('ailora-core /healthz check failed');
   }, 60_000);
+
+  it('refuses to start the browser sidecar bridge without a control token', () => {
+    const result = spawnSync(
+      process.execPath,
+      [resolve(ROOT, 'deploy/browser-sidecar/server.mjs')],
+      {
+        env: { ...process.env, AILORA_BROWSER_CDP_TOKEN: '' },
+        encoding: 'utf8',
+        timeout: 5_000,
+      },
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('AILORA_BROWSER_CDP_TOKEN');
+  });
 
   (POWERSHELL_RUNTIME ? it : it.skip)(
     'bootstrap.ps1 parses cleanly with the system PowerShell parser',

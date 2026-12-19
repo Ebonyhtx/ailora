@@ -143,8 +143,10 @@ function buildLibraryItemBlock(db: DatabaseSync, row: LibraryBlockRow): ContentB
       .get(row.id) as { id: string; slug: string; title: string; config_json: string } | undefined;
     if (board) {
       let summary: string | undefined;
+      let presentationSurface: 'app_bundle' | undefined;
       try {
         const cfg = JSON.parse(board.config_json) as Record<string, unknown>;
+        if (cfg['presentation_surface'] === 'app_bundle') presentationSurface = 'app_bundle';
         if (typeof cfg['summary'] === 'string' && cfg['summary'].trim()) {
           summary = cfg['summary'].trim().slice(0, 220);
         }
@@ -158,6 +160,7 @@ function buildLibraryItemBlock(db: DatabaseSync, row: LibraryBlockRow): ContentB
         title: board.title,
         library_item_id: row.id,
         ...(summary ? { summary } : {}),
+        ...(presentationSurface ? { presentation_surface: presentationSurface } : {}),
       };
     }
     return {

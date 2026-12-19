@@ -29,6 +29,10 @@ import type {
 } from '../capabilities/index.js';
 import { resolveSafeDataPath } from '../config/workspace-fs.js';
 import {
+  purgeUnreferencedLibraryStoragePath,
+  verifyStoredBundle,
+} from '../config/bundle-static.js';
+import {
   appendAuditLog,
   appendEventLog,
   getRunBriefVersion,
@@ -358,13 +362,6 @@ export function createSqliteFallbackDeskBridge(
     applyAvatarPack: () => ({ packId: 'fallback', displayName: 'Ailora' }),
     publishBoard: (input) => {
       const nowIso = new Date().toISOString();
-      const boardHtmlBytes = Buffer.byteLength(input.html, 'utf8');
-      if (boardHtmlBytes > MAX_BOARD_HTML_BYTES) {
-        throw new AiloraError(
-          'ERR_VALIDATION',
-          `Board HTML exceeds the 1 MiB limit (${boardHtmlBytes} bytes).`,
-        );
-      }
       type ExistingBoardRow = {
         id: string;
         slug: string;
@@ -403,7 +400,6 @@ export function createSqliteFallbackDeskBridge(
       const boardId = existing?.id ?? input.boardId ?? `brd_${randomUUID().slice(0, 12)}`;
       const slug = existing?.slug ?? `board-${boardId.replace(/^brd_/, '')}`;
       const targetTitle = (input.title || existing?.title || '桌面应用').trim().slice(0, 60);
-      const storagePath = `library/${boardId}.html`;
 
       let preservedState: Record<string, unknown> = {};
       if (existing) {
@@ -421,6 +417,56 @@ export function createSqliteFallbackDeskBridge(
         }
       }
 
+      const surface = input.presentationSurface ?? 'micro_card';
+      let storagePath: string;
+      let contentHash: string;
+      let byteCount: number;
+      let bundleManifestJson = '{}';
+      let bundleId: string | undefined;
+      let bundleEntry: string | undefined;
+      let normalizedHtml: string | undefined;
+      if (surface === 'app_bundle') {
+        if (!input.bundleStoragePath || !input.bundleManifestJson) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            'App bundle publication requires bundleStoragePath and bundleManifestJson',
+          );
+        }
+        const verified = verifyStoredBundle(
+          dataDir,
+          input.bundleStoragePath,
+          input.bundleManifestJson,
+          { checkSyntax: false },
+        );
+        if (!verified.ok) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Invalid app bundle: ${verified.errors.slice(0, 6).join('; ')}`,
+          );
+        }
+        storagePath = verified.storagePath;
+        bundleManifestJson = verified.manifestJson;
+        bundleId = verified.bundleId;
+        bundleEntry = verified.manifest.entry;
+        contentHash = sha256Hex(bundleManifestJson);
+        byteCount = verified.manifest.total_bytes;
+      } else {
+        if (typeof input.html !== 'string') {
+          throw new AiloraError('ERR_VALIDATION', 'Micro-card publication requires html');
+        }
+        normalizedHtml = input.html;
+        const boardHtmlBytes = Buffer.byteLength(normalizedHtml, 'utf8');
+        if (boardHtmlBytes > MAX_BOARD_HTML_BYTES) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Board HTML exceeds the 1 MiB limit (${boardHtmlBytes} bytes).`,
+          );
+        }
+        storagePath = `library/${boardId}.html`;
+        contentHash = sha256Hex(normalizedHtml);
+        byteCount = boardHtmlBytes;
+      }
+
       BoardManifestSchema.parse({
         schema_version: '1.0',
         id: boardId,
@@ -431,41 +477,75 @@ export function createSqliteFallbackDeskBridge(
         pinned_to_rail: true,
         entry_path: storagePath,
       });
-      const safeFile = resolveSafeDataPath(dataDir, storagePath);
-      mkdirSync(dirname(safeFile.absPath), { recursive: true });
-      writeFileSync(safeFile.absPath, input.html, 'utf8');
+      if (surface === 'micro_card') {
+        const safeFile = resolveSafeDataPath(dataDir, storagePath);
+        mkdirSync(dirname(safeFile.absPath), { recursive: true });
+        writeFileSync(safeFile.absPath, normalizedHtml!, 'utf8');
+      }
 
       let libId = existing?.entry_library_item_id ?? `lib_${randomUUID()}`;
       const resolvedSourceRunId = input.runId ?? existing?.source_run_id;
       const resolvedDeliverableKey = existing?.deliverable_key || deliverableKey;
-      const nextConfigJson = JSON.stringify({
-        html: input.html,
-        summary: input.summary,
-        app_mode: input.appMode ?? 'interactive',
-        state: preservedState,
-      });
-      const htmlBytes = Buffer.byteLength(input.html, 'utf8');
-      const htmlHash = sha256Hex(input.html);
+      const nextConfigJson =
+        surface === 'app_bundle'
+          ? JSON.stringify({
+              summary: input.summary,
+              app_mode: input.appMode ?? 'interactive',
+              state: preservedState,
+              presentation_surface: 'app_bundle',
+              bundle_id: bundleId,
+              entry_path: bundleEntry,
+            })
+          : JSON.stringify({
+              html: normalizedHtml,
+              summary: input.summary,
+              app_mode: input.appMode ?? 'interactive',
+              state: preservedState,
+            });
 
+      let previousStoragePath: string | null = null;
       withImmediateTx(db, () => {
         const existingLib = existing?.entry_library_item_id
           ? (db
-              .prepare('SELECT id FROM library_items WHERE id = ?')
-              .get(existing.entry_library_item_id) as { id: string } | undefined)
+              .prepare('SELECT id, storage_path FROM library_items WHERE id = ?')
+              .get(existing.entry_library_item_id) as
+              { id: string; storage_path: string } | undefined)
           : undefined;
         if (existingLib) {
           libId = existingLib.id;
+          previousStoragePath = existingLib.storage_path;
           db.prepare(
             `UPDATE library_items
-             SET title = ?, content_hash = ?, bytes = ?, deleted_at = NULL
+             SET title = ?, artifact_kind = 'html_preview', mime_type = 'text/html',
+                 content_hash = ?, storage_path = ?, bytes = ?,
+                 presentation_surface = ?, bundle_manifest_json = ?, deleted_at = NULL
              WHERE id = ?`,
-          ).run(targetTitle, htmlHash, htmlBytes, libId);
+          ).run(
+            targetTitle,
+            contentHash,
+            storagePath,
+            byteCount,
+            surface,
+            bundleManifestJson,
+            libId,
+          );
         } else {
           db.prepare(
             `INSERT INTO library_items (
-               id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
-             ) VALUES (?, ?, ?, 'html_preview', 'text/html', ?, ?, ?, '["board"]', ?)`,
-          ).run(libId, input.runId ?? null, targetTitle, htmlHash, storagePath, htmlBytes, nowIso);
+               id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes,
+               tags_json, presentation_surface, bundle_manifest_json, created_at
+             ) VALUES (?, ?, ?, 'html_preview', 'text/html', ?, ?, ?, '["board"]', ?, ?, ?)`,
+          ).run(
+            libId,
+            input.runId ?? null,
+            targetTitle,
+            contentHash,
+            storagePath,
+            byteCount,
+            surface,
+            bundleManifestJson,
+            nowIso,
+          );
         }
 
         if (existing) {
@@ -506,7 +586,12 @@ export function createSqliteFallbackDeskBridge(
           eventType: 'board.updated',
           entityType: 'board',
           entityId: boardId,
-          payload: { board_id: boardId, slug, title: targetTitle },
+          payload: {
+            board_id: boardId,
+            slug,
+            title: targetTitle,
+            presentation_surface: surface,
+          },
           createdAt: nowIso,
         });
         appendAuditLog(db, {
@@ -514,10 +599,17 @@ export function createSqliteFallbackDeskBridge(
           plane: 'orchestrator',
           action: existing ? 'board.updated' : 'board.created',
           targetRef: boardId,
-          metadata: { title: targetTitle, run_id: input.runId ?? null },
+          metadata: {
+            title: targetTitle,
+            run_id: input.runId ?? null,
+            presentation_surface: surface,
+          },
           timestamp: nowIso,
         });
       });
+      if (previousStoragePath !== null && previousStoragePath !== storagePath) {
+        purgeUnreferencedLibraryStoragePath(db, dataDir, previousStoragePath);
+      }
       return { boardId, libraryItemId: libId, slug };
     },
     publishLibraryItem: (input) => {
@@ -2202,8 +2294,10 @@ export class RunWorker {
     const runIntents = runIntentRows.map((row) => row.title.trim()).filter(Boolean);
     const boardBlocks = boardRows.map((b) => {
       let summary: string | undefined;
+      let presentationSurface: 'app_bundle' | undefined;
       try {
         const cfg = JSON.parse(b.config_json) as Record<string, unknown>;
+        if (cfg['presentation_surface'] === 'app_bundle') presentationSurface = 'app_bundle';
         const rawSummary = typeof cfg['summary'] === 'string' ? cfg['summary'].trim() : '';
         const looksLikeTaskPrompt =
           rawSummary.length > 120 ||
@@ -2224,6 +2318,7 @@ export class RunWorker {
         title: b.title,
         ...(b.entry_library_item_id ? { library_item_id: b.entry_library_item_id } : {}),
         ...(summary ? { summary } : {}),
+        ...(presentationSurface ? { presentation_surface: presentationSurface } : {}),
       };
     });
     const deliveryGroup =

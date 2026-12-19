@@ -1,9 +1,8 @@
-import { existsSync, statSync, unlinkSync } from 'node:fs';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { AiloraError, BoardManifestSchema } from '@ailora/protocol';
 import { appendEventLog, withImmediateTx } from '../../db/index.js';
-import { resolveSafeDataPath } from '../library-fs.js';
+import { purgeUnreferencedLibraryPaths } from '../library-fs.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 const BoardCreateSchema = BoardManifestSchema.extend({
@@ -274,16 +273,7 @@ export function registerBoardsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       });
     });
 
-    for (const relPath of purgePaths) {
-      try {
-        const safe = resolveSafeDataPath(workspaceDataDir, relPath);
-        if (existsSync(safe.absPath) && statSync(safe.absPath).isFile()) {
-          unlinkSync(safe.absPath);
-        }
-      } catch {
-        // Ignore transient cleanup failure
-      }
-    }
+    purgeUnreferencedLibraryPaths(deps.db, workspaceDataDir, purgePaths);
 
     deps.wsHub.flushPendingEvents();
     return c.json({

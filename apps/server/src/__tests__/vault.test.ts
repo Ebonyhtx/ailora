@@ -89,10 +89,17 @@ describe('apps/server SSRF & DNS rebinding defense', () => {
       'fe80::1',
       '::ffff:127.0.0.1',
       '::ffff:7f00:1',
+      '::7f00:1',
+      '::10.2.3.4',
+      '64:ff9b::127.0.0.1',
+      '64:ff9b::7f00:1',
+      '64:ff9b::10.2.3.4',
     ]) {
       expect(isBlockedIpAddress(ip), `Expected ${ip} blocked`).toBe(true);
     }
     expect(isBlockedIpAddress('93.184.216.34')).toBe(false);
+    expect(isBlockedIpAddress('::8.8.8.8')).toBe(false);
+    expect(isBlockedIpAddress('64:ff9b::8.8.8.8')).toBe(false);
 
     await expect(validateOutboundUrl('file:///etc/passwd')).rejects.toThrowError(AiloraError);
     await expect(

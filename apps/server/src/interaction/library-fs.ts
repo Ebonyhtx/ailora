@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { AiloraError } from '@ailora/protocol';
 import {
@@ -190,4 +199,58 @@ export function buildRangedFileResponse(
       ...extraHeaders,
     },
   });
+}
+
+/**
+ * Purges permanently deleted Collection files after the DB transaction commits. Bundle
+ * directories are content-addressed and may be referenced by multiple `library_items` rows
+ * (for example a restored/duplicated item); physical deletion happens only when no row still
+ * references the same `storage_path`.
+ */
+export function purgeUnreferencedLibraryPaths(
+  db: import('node:sqlite').DatabaseSync,
+  dataDir: string,
+  relPaths: Iterable<string>,
+): void {
+  const unique = new Set<string>();
+  for (const raw of relPaths) {
+    const normalized = raw.trim().replaceAll(String.fromCharCode(92), '/').replace(/^\/+/, '');
+    if (normalized) unique.add(normalized);
+  }
+  for (const relPath of unique) {
+    try {
+      if (relPath.startsWith('bundles/')) {
+        const refs = db
+          .prepare('SELECT COUNT(*) AS cnt FROM library_items WHERE storage_path = ?')
+          .get(relPath) as { cnt: number };
+        if (refs.cnt > 0) continue;
+        const safe = resolveSafeDataPath(dataDir, relPath);
+        const bundlesRoot = resolve(dataDir, 'bundles');
+        if (
+          !safe.absPath.startsWith(bundlesRoot + '/') &&
+          !safe.absPath.startsWith(bundlesRoot + String.fromCharCode(92))
+        ) {
+          continue;
+        }
+        if (!existsSync(safe.absPath)) continue;
+        const st = lstatSync(safe.absPath);
+        if (st.isSymbolicLink()) continue;
+        if (st.isDirectory()) {
+          rmSync(safe.absPath, { recursive: true, force: true });
+        } else if (st.isFile()) {
+          rmSync(safe.absPath, { force: true });
+        }
+        continue;
+      }
+      const safe = resolveSafeDataPath(dataDir, relPath);
+      if (existsSync(safe.absPath)) {
+        const st = lstatSync(safe.absPath);
+        if (st.isFile() && !st.isSymbolicLink()) {
+          rmSync(safe.absPath, { force: true });
+        }
+      }
+    } catch {
+      // Ignore transient cleanup failure; the DB row is already gone.
+    }
+  }
 }

@@ -473,6 +473,8 @@ export function startAiloraServer(
     connectorPolicy,
     ...(sandboxClient ? { sandboxClient } : {}),
     ...(config.browserCdpUrl ? { cdpUrl: config.browserCdpUrl } : {}),
+    ...(config.browserCdpToken ? { cdpToken: config.browserCdpToken } : {}),
+    browserEnabled: config.browserEnabled,
     resolveCredentialSecret: (handle) => vault.getSecret(handle),
     registerSecret: (secret) => redactor.registerSecret(secret),
     liveCards: createBrowserCardCallbacks(db, () => wsHub.flushPendingEvents()),
@@ -955,7 +957,7 @@ export function startAiloraServer(
     attentionGate,
     gateway,
     logger,
-    secureCookies: config.nodeEnv === 'production',
+    secureCookies: config.publicOrigin.startsWith('https://'),
     dataDir: config.dataDir,
     staticDir: resolvedStaticDir,
     scheduler,
@@ -982,6 +984,14 @@ export function startAiloraServer(
         void runtimeHandle?.stop();
       });
     },
+    ...(config.bundleOrigin !== undefined ? { bundleOrigin: config.bundleOrigin } : {}),
+    bundlePreviewMode: config.bundlePreviewMode,
+    ...(config.bundlePreviewSecret !== undefined
+      ? { bundlePreviewSecret: config.bundlePreviewSecret }
+      : config.masterKey !== undefined
+        ? { bundlePreviewSecret: config.masterKey }
+        : {}),
+    bundleMainOrigin: config.publicOrigin,
   });
 
   const server = serve({

@@ -345,6 +345,20 @@ export interface BrowserHtmlVerificationInput {
   readonly html: string;
 }
 
+export interface BrowserBundleVerificationFile {
+  readonly path: string;
+  readonly mime_type: string;
+  readonly bytes: Uint8Array;
+  readonly sha256: string;
+}
+
+export interface BrowserBundleVerificationInput {
+  readonly runId: string;
+  readonly bundleId: string;
+  readonly entry: string;
+  readonly files: readonly BrowserBundleVerificationFile[];
+}
+
 /**
  * Structural bridge injected into the Worker runtime; implemented by the orchestrator's
  * `BrowserSessionManager` so the worker layer never imports orchestrator internals.
@@ -356,6 +370,7 @@ export interface BrowserSessionPort {
   ): Promise<BrowserActionResult>;
   closeSession(sessionId: string, reason?: string): Promise<BrowserSessionRecord>;
   verifyHtml?(input: BrowserHtmlVerificationInput): Promise<BrowserHtmlVerificationResult>;
+  verifyBundle?(input: BrowserBundleVerificationInput): Promise<BrowserHtmlVerificationResult>;
   fillCredential?(input: BrowserFillCredentialRequest): Promise<BrowserActionResult>;
 }
 

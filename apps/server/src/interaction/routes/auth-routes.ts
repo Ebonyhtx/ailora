@@ -1,12 +1,13 @@
 import { Hono } from 'hono';
-import { getCookie, setCookie } from 'hono/cookie';
+import { setCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { AiloraError } from '@ailora/protocol';
 import {
   parseJsonRequest,
   countActiveDevices,
   getBearerToken,
-  SESSION_COOKIE_NAME,
+  readSessionCookieToken,
+  sessionCookieName,
   type HonoEnv,
   type InteractionRouteDeps,
 } from './shared.js';
@@ -32,7 +33,7 @@ export function registerPublicAuthRoutes(app: Hono<HonoEnv>, deps: InteractionRo
   app.get('/api/auth/session', (c) => {
     const canBootstrap = countActiveDevices(deps.db) === 0;
     const bearerToken = getBearerToken(c.req.header('authorization'));
-    const cookieSessionToken = getCookie(c, SESSION_COOKIE_NAME);
+    const cookieSessionToken = readSessionCookieToken(c, deps.secureCookies);
     if (!bearerToken && !cookieSessionToken) {
       return c.json({ paired: false, can_bootstrap: canBootstrap });
     }
@@ -63,7 +64,7 @@ export function registerPublicAuthRoutes(app: Hono<HonoEnv>, deps: InteractionRo
       deps.auth.authenticateHttp({
         method: c.req.method,
         bearerToken: getBearerToken(c.req.header('authorization')),
-        cookieSessionToken: getCookie(c, SESSION_COOKIE_NAME),
+        cookieSessionToken: readSessionCookieToken(c, deps.secureCookies),
         originHeader: c.req.header('origin'),
         hostHeader: c.req.header('host'),
         allowedOrigins: deps.allowedOrigins,
@@ -90,7 +91,7 @@ export function registerPublicAuthRoutes(app: Hono<HonoEnv>, deps: InteractionRo
     });
 
     if (redeemed.sessionToken) {
-      setCookie(c, SESSION_COOKIE_NAME, redeemed.sessionToken, {
+      setCookie(c, sessionCookieName(deps.secureCookies), redeemed.sessionToken, {
         httpOnly: true,
         sameSite: 'Strict',
         secure: deps.secureCookies ?? false,

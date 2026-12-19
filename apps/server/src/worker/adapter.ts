@@ -28,6 +28,7 @@ export interface WorkerDeliverable {
   readonly isBoard?: boolean | undefined;
   readonly boardId?: string | undefined;
   readonly libraryItemId?: string | undefined;
+  readonly presentationSurface?: 'micro_card' | 'app_bundle' | undefined;
 }
 
 export interface WorkerApprovalRequest {
@@ -104,6 +105,9 @@ export interface WorkerDeskBridge {
     readonly summary: string;
     readonly appMode?: 'static' | 'interactive' | undefined;
     readonly html: string;
+    readonly presentationSurface?: 'micro_card' | 'app_bundle' | undefined;
+    readonly bundleStoragePath?: string | undefined;
+    readonly bundleManifestJson?: string | undefined;
   }) => { readonly boardId: string; readonly libraryItemId: string; readonly slug: string };
 
   readonly publishLibraryItem: (input: {

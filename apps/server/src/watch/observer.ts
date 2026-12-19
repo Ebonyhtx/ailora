@@ -39,7 +39,7 @@ export interface AcceptanceInspectOptions {
   readonly checkCriteria?: readonly unknown[] | undefined;
   readonly expectedArtifactKind?: string | undefined;
   readonly dataDir?: string | undefined;
-  readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml'> | undefined;
+  readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml' | 'verifyBundle'> | undefined;
   readonly linkChecker?: LinkChecker | undefined;
 }
 
@@ -59,7 +59,7 @@ export interface WatchObserverOptions {
   readonly stallThresholdMs?: number | undefined;
   readonly maxReopens?: number | undefined;
   readonly dataDir?: string | undefined;
-  readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml'> | undefined;
+  readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml' | 'verifyBundle'> | undefined;
   readonly linkChecker?: LinkChecker | undefined;
 }
 
@@ -118,7 +118,8 @@ export class WatchObserver {
   private readonly stallThresholdMs: number;
   private readonly maxReopens: number;
   private readonly dataDir?: string | undefined;
-  private readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml'> | undefined;
+  private readonly browserPort?:
+    Pick<BrowserSessionPort, 'verifyHtml' | 'verifyBundle'> | undefined;
   private readonly linkChecker?: LinkChecker | undefined;
 
   constructor(
@@ -297,7 +298,7 @@ export class WatchObserver {
              UNION ALL
              SELECT r.id FROM runs r JOIN run_tree t ON r.parent_run_id = t.id
            )
-           SELECT li.id, li.title, li.artifact_kind, li.mime_type, li.storage_path
+           SELECT li.id, li.title, li.artifact_kind, li.mime_type, li.storage_path, li.presentation_surface, li.bundle_manifest_json
            FROM library_items li
            WHERE li.source_run_id IN (SELECT id FROM run_tree) AND li.deleted_at IS NULL
            ORDER BY li.created_at ASC`,
@@ -308,6 +309,8 @@ export class WatchObserver {
         artifact_kind: string;
         mime_type: string;
         storage_path: string;
+        presentation_surface?: string;
+        bundle_manifest_json?: string;
       }>;
       targets = rows.map((row) => {
         const inferredKind = inferCanonicalKind({
@@ -328,6 +331,9 @@ export class WatchObserver {
           kind,
           storagePath: row.storage_path,
           mimeType: row.mime_type,
+          presentationSurface:
+            row.presentation_surface === 'app_bundle' ? 'app_bundle' : 'micro_card',
+          bundleManifestJson: row.bundle_manifest_json ?? '{}',
         };
       });
     }

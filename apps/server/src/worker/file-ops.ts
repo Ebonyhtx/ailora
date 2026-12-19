@@ -98,7 +98,7 @@ export function atomicWriteUtf8(
   writeFileSync(tmpPath, content, 'utf8');
   if (sharedWorkspaceRoot) {
     try {
-      chmodSync(tmpPath, 0o666);
+      chmodSync(tmpPath, 0o660);
     } catch {
       // Non-POSIX platforms ignore mode bits.
     }

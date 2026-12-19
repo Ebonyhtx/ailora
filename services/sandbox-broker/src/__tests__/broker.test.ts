@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AiloraError,
   DEFAULT_SANDBOX_IMAGE,
@@ -34,6 +34,11 @@ import {
 } from '../index.js';
 
 const BROKER_SECRET = 'broker_shared_secret_32_bytes_min';
+const TEST_DATA_ROOT = mkdtempSync(join(tmpdir(), 'ailora-broker-data-'));
+
+afterAll(() => {
+  rmSync(TEST_DATA_ROOT, { recursive: true, force: true });
+});
 
 function sign(secret: string, payload: string): string {
   return createHmac('sha256', secret).update(payload, 'utf8').digest('hex');
@@ -309,7 +314,7 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
   it('enforces immutable Docker security flags and rejects path traversal or secret env injection', () => {
     const validReq = makeExecRequest();
     const built = buildHardenedDockerArgs(validReq, {
-      dataHostDir: '/var/lib/ailora',
+      dataHostDir: TEST_DATA_ROOT,
       allowedImages: [DEFAULT_SANDBOX_IMAGE],
     });
     expect(built.dockerArgs).toContain('--pull=never');
@@ -318,7 +323,7 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     expect(built.dockerArgs).toContain('--cap-drop=ALL');
     expect(built.dockerArgs).toContain('--security-opt=no-new-privileges:true');
     expect(built.dockerArgs).toContain('--user=10001:10001');
-    expect(built.dockerArgs).toContain('/var/lib/ailora/tasks/run_001:/workspace:rw');
+    expect(built.dockerArgs).toContain(`${join(TEST_DATA_ROOT, 'tasks', 'run_001')}:/workspace:rw`);
     expect(built.dockerArgs.at(-1)).toBe('script.js');
     expect(built.dockerArgs).toContain(DEFAULT_SANDBOX_IMAGE);
     expect(DEFAULT_SANDBOX_IMAGE).toBe('ghcr.io/ebonyhtx/ailora-sandbox:latest');
@@ -327,28 +332,28 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     expect(() =>
       buildHardenedDockerArgs(
         { ...validReq, image: 'alpine:3.20' },
-        { dataHostDir: '/var/lib/ailora', allowedImages: [DEFAULT_SANDBOX_IMAGE] },
+        { dataHostDir: TEST_DATA_ROOT, allowedImages: [DEFAULT_SANDBOX_IMAGE] },
       ),
     ).toThrowError();
 
     expect(() =>
       buildHardenedDockerArgs(
         { ...validReq, workspace_subdir: 'tasks/../vault' },
-        { dataHostDir: '/var/lib/ailora', allowedImages: [DEFAULT_SANDBOX_IMAGE] },
+        { dataHostDir: TEST_DATA_ROOT, allowedImages: [DEFAULT_SANDBOX_IMAGE] },
       ),
     ).toThrowError();
 
     expect(() =>
       buildHardenedDockerArgs(
         { ...validReq, env_safe: { AILORA_MASTER_KEY: 'leak' } },
-        { dataHostDir: '/var/lib/ailora', allowedImages: [DEFAULT_SANDBOX_IMAGE] },
+        { dataHostDir: TEST_DATA_ROOT, allowedImages: [DEFAULT_SANDBOX_IMAGE] },
       ),
     ).toThrowError();
 
     expect(() =>
       buildHardenedDockerArgs(
         { ...validReq, image: 'evil/untrusted:latest' },
-        { dataHostDir: '/var/lib/ailora', allowedImages: [DEFAULT_SANDBOX_IMAGE] },
+        { dataHostDir: TEST_DATA_ROOT, allowedImages: [DEFAULT_SANDBOX_IMAGE] },
       ),
     ).toThrowError();
   });
@@ -363,16 +368,16 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     expect(
       captureError(() =>
         buildHardenedDockerArgs(packageReq, {
-          dataHostDir: '/var/lib/ailora',
+          dataHostDir: TEST_DATA_ROOT,
           allowedImages: [DEFAULT_SANDBOX_IMAGE],
-          packageCacheHostDir: '/var/lib/ailora/cache/packages',
+          packageCacheHostDir: join(TEST_DATA_ROOT, 'cache', 'packages'),
         }),
       ).code,
     ).toBe('ERR_SANDBOX_PACKAGE_NETWORK_DISABLED');
     expect(
       captureError(() =>
         buildHardenedDockerArgs(packageReq, {
-          dataHostDir: '/var/lib/ailora',
+          dataHostDir: TEST_DATA_ROOT,
           allowedImages: [DEFAULT_SANDBOX_IMAGE],
           allowPackageNetwork: true,
         }),
@@ -381,10 +386,10 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     expect(
       captureError(() =>
         buildHardenedDockerArgs(packageReq, {
-          dataHostDir: '/var/lib/ailora',
+          dataHostDir: TEST_DATA_ROOT,
           allowedImages: [DEFAULT_SANDBOX_IMAGE],
           allowPackageNetwork: true,
-          packageCacheHostDir: '/var/lib/ailora/cache/packages',
+          packageCacheHostDir: join(TEST_DATA_ROOT, 'cache', 'packages'),
           packageRegistryUrl: 'file:///tmp/not-http',
         }),
       ).code,
@@ -394,7 +399,7 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
         buildHardenedDockerArgs(
           { ...validReq, package_cache: true },
           {
-            dataHostDir: '/var/lib/ailora',
+            dataHostDir: TEST_DATA_ROOT,
             allowedImages: [DEFAULT_SANDBOX_IMAGE],
           },
         ),
@@ -402,16 +407,19 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     ).toBe('ERR_SANDBOX_PACKAGE_CACHE_MISSING');
 
     const built = buildHardenedDockerArgs(packageReq, {
-      dataHostDir: '/var/lib/ailora',
+      dataHostDir: TEST_DATA_ROOT,
       allowedImages: [DEFAULT_SANDBOX_IMAGE],
       allowPackageNetwork: true,
-      packageCacheHostDir: '/var/lib/ailora/cache/packages',
+      packageCacheHostDir: join(TEST_DATA_ROOT, 'cache', 'packages'),
       packageRegistryUrl: 'https://mirror.example.test/npm/',
+      egressNetworkName: 'ailora-egress-net',
+      egressProxyUrl: 'http://token:x@ailora-egress-proxy:3128',
     });
-    expect(built.dockerArgs).toContain('--network=bridge');
+    expect(built.dockerArgs).toContain('--network=ailora-egress-net');
+    expect(built.dockerArgs).toContain('HTTP_PROXY=http://token:x@ailora-egress-proxy:3128');
     expect(built.dockerArgs).toContain('--read-only');
     expect(built.dockerArgs).toContain('--cap-drop=ALL');
-    expect(built.dockerArgs).toContain('/var/lib/ailora/cache/packages:/cache:rw');
+    expect(built.dockerArgs).toContain(`${join(TEST_DATA_ROOT, 'cache', 'packages')}:/cache:rw`);
     expect(built.dockerArgs).toContain('NPM_CONFIG_REGISTRY=https://mirror.example.test/npm/');
     expect(built.dockerArgs).toContain('PIP_INDEX_URL=https://mirror.example.test/npm/');
     expect(built.dockerArgs).toContain('AILORA_PACKAGE_CACHE=/cache');
@@ -433,10 +441,8 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
         },
       );
       const joined = built.dockerArgs.join(' ');
-      expect(joined).toContain(`${join(hostDir, 'workspace', 'plugins', 'demo')}:/plugin-root:ro`);
-      expect(joined).toContain(
-        `${join(hostDir, 'workspace', 'plugin-data', 'demo')}:/plugin-data:rw`,
-      );
+      expect(joined).toContain(`${hostDir}/workspace/plugins/demo:/plugin-root:ro`);
+      expect(joined).toContain(`${hostDir}/workspace/plugin-data/demo:/plugin-data:rw`);
       expect(joined).toContain(`${hostDir}/tasks/run_001:/workspace:rw`);
       expect(joined).not.toContain(containerDir);
 
@@ -444,12 +450,14 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
         makeExecRequest({ overrides: { network_profile: 'package', package_cache: true } }),
         {
           dataHostDir: hostDir,
-          dataContainerDir: '/var/lib/ailora',
+          dataContainerDir: TEST_DATA_ROOT,
           allowedImages: [DEFAULT_SANDBOX_IMAGE],
           allowPackageNetwork: true,
-          packageCacheHostDir: '/var/lib/ailora/cache/packages',
+          packageCacheHostDir: join(TEST_DATA_ROOT, 'cache', 'packages'),
           packageCacheBindHostDir: `${hostDir}/cache/packages`,
           packageRegistryUrl: 'https://mirror.example.test/npm/',
+          egressNetworkName: 'ailora-egress-net',
+          egressProxyUrl: 'http://token:x@ailora-egress-proxy:3128',
         },
       );
       expect(packageBuilt.dockerArgs.join(' ')).toContain(`${hostDir}/cache/packages:/cache:rw`);
@@ -511,15 +519,9 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
           },
         );
         const joined = built.dockerArgs.join(' ');
-        expect(joined).toContain(
-          `${join(hostDir, 'workspace', 'plugins', 'real-demo')}:/plugin-root:ro`,
-        );
-        expect(joined).toContain(
-          `${join(hostDir, 'workspace', 'plugin-data', 'real-data')}:/plugin-data:rw`,
-        );
-        expect(joined).not.toContain(
-          `${join(hostDir, 'workspace', 'plugins', 'demo')}:/plugin-root`,
-        );
+        expect(joined).toContain(`${hostDir}/workspace/plugins/real-demo:/plugin-root:ro`);
+        expect(joined).toContain(`${hostDir}/workspace/plugin-data/real-data:/plugin-data:rw`);
+        expect(joined).not.toContain(`${hostDir}/workspace/plugins/demo:/plugin-root`);
       } else {
         expect(process.platform).toBe('win32');
       }
@@ -655,6 +657,20 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
         sandbox_image_present: true,
         degraded_reasons: [],
         package_profile: { enabled: false, registry_configured: false, cache_dir: null },
+        browser_profile: {
+          enabled: true,
+          active: false,
+          refs: 0,
+          max_sessions: 1,
+          idle_reap_ms: 300000,
+        },
+        egress_profile: {
+          enabled: false,
+          network_name: null,
+          proxy_container: null,
+          proxy_running: false,
+          active_tokens: 0,
+        },
       });
       expect(probeCalls).toBe(1);
       // Cached within the probe window.
@@ -709,7 +725,7 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
 
   it('builds persistent job Docker args with identical isolation flags and open stdin', () => {
     const built = buildHardenedPersistentDockerArgs(makeJobStartRequest(), {
-      dataHostDir: '/var/lib/ailora',
+      dataHostDir: TEST_DATA_ROOT,
       allowedImages: [DEFAULT_SANDBOX_IMAGE],
     });
     expect(built.containerName).toBe('ailora-job-job_persist_1');
@@ -722,7 +738,7 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     expect(built.dockerArgs).toContain('--cap-drop=ALL');
     expect(built.dockerArgs).toContain('--security-opt=no-new-privileges:true');
     expect(built.dockerArgs).toContain('--user=10001:10001');
-    expect(built.dockerArgs).toContain('/var/lib/ailora/tasks/run_001:/workspace:rw');
+    expect(built.dockerArgs).toContain(`${join(TEST_DATA_ROOT, 'tasks', 'run_001')}:/workspace:rw`);
     expect(built.dockerArgs).toContain('512m');
     expect(built.dockerArgs).toContain('128');
     expect(built.dockerArgs).toContain('TERM=dumb');
@@ -824,7 +840,7 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     };
 
     const runtime = new SandboxBrokerRuntime({
-      dataHostDir: '/var/lib/ailora',
+      dataHostDir: TEST_DATA_ROOT,
       runner,
       dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
     });
@@ -867,6 +883,20 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
         sandbox_image_present: true,
         degraded_reasons: [],
         package_profile: { enabled: false, registry_configured: false, cache_dir: null },
+        browser_profile: {
+          enabled: true,
+          active: false,
+          refs: 0,
+          max_sessions: 1,
+          idle_reap_ms: 300000,
+        },
+        egress_profile: {
+          enabled: false,
+          network_name: null,
+          proxy_container: null,
+          proxy_running: false,
+          active_tokens: 0,
+        },
       });
 
       // Missing approval fields are rejected even with a valid broker token.
@@ -934,7 +964,7 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
   it('serves signed persistent job routes and rejects tampered or mismatched requests', async () => {
     const fakeRunner = new FakePersistentRunner();
     const runtime = new SandboxBrokerRuntime({
-      dataHostDir: '/var/lib/ailora',
+      dataHostDir: TEST_DATA_ROOT,
       dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
       runner: {
         async runContainer() {
@@ -1073,7 +1103,7 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
   it('starts, polls, writes, lists and kills persistent jobs via fake runner', async () => {
     const fakeRunner = new FakePersistentRunner();
     const runtime = new SandboxBrokerRuntime({
-      dataHostDir: '/var/lib/ailora',
+      dataHostDir: TEST_DATA_ROOT,
       dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
       persistentRunner: fakeRunner,
     });
@@ -1195,7 +1225,7 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     vi.setSystemTime(new Date('2026-12-15T00:00:00.000Z'));
     const fakeRunner = new FakePersistentRunner();
     const runtime = new SandboxBrokerRuntime({
-      dataHostDir: '/var/lib/ailora',
+      dataHostDir: TEST_DATA_ROOT,
       dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
       persistentRunner: fakeRunner,
     });
@@ -1236,7 +1266,7 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     vi.useFakeTimers();
     const fakeRunner = new FakePersistentRunner();
     const runtime = new SandboxBrokerRuntime({
-      dataHostDir: '/var/lib/ailora',
+      dataHostDir: TEST_DATA_ROOT,
       dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
       persistentRunner: fakeRunner,
       maxConcurrentPersistentJobs: 1,
@@ -1278,8 +1308,9 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     let starts = 0;
     let stops = 0;
     const runtime = new SandboxBrokerRuntime({
-      dataHostDir: '/var/lib/ailora',
+      dataHostDir: TEST_DATA_ROOT,
       browserIdleReapMs: 5 * 60 * 1000,
+      maxConcurrentBrowserSessions: 2,
       browserDriver: {
         async start() {
           starts += 1;

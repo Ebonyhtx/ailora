@@ -1,6 +1,6 @@
 # ADR-0051: Verifier Boundary, Human Delivery Routing & Media/PDF Deterministic Check Families
 
-- **Status**: Accepted and implemented (2026-12-17)
+- **Status**: Accepted and implemented (2026-12-17); **amended by ADR-0069 (2026-12-20)** — human routing/verifier boundary unchanged; `app_bundle` deterministic failures route through existing `deliverable_defect`/`missing_artifact` and cannot be overridden by verifier
 - **Date**: 2026-12-17
 - **Domains**: Protocol / Watch / Orchestrator / Worker / Interaction / Approval / Testing
 - **Amends**: ADR-0041 (route mapping, verifier role boundary, evidence/handoff), ADR-0042 (deterministic check catalog v2), ADR-0050 (human checkpoint kinds/evidence/runtime usage)
@@ -223,3 +223,7 @@ dependencies.
   old briefs stay compatible.
 - Regression coverage spans protocol, Watch binary checks, runtime checkpoint suspension and
   resume, pipeline routing, and the E2E invariant harness.
+
+### Revision 2026-12-20 — ADR-0069 Phase 2 (bundle verification boundary)
+
+Verifier scope, human routing table, and mapping version are unchanged. Bundle files are untrusted content; deterministic bundle/manifest/blob/syntax/browser checks run before any verifier and map failures to the existing repair/degrade paths. Verifier never overrides a failed bundle check, and bundle browser verification is read-only route interception with no core filesystem or main-origin exposure.

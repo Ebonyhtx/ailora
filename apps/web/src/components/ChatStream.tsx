@@ -75,6 +75,10 @@ const CheckpointCard = lazy(() =>
   import('./CheckpointCard.js').then((module) => ({ default: module.CheckpointCard })),
 );
 
+const BundlePreviewFrame = lazy(() =>
+  import('./BundlePreviewFrame.js').then((module) => ({ default: module.BundlePreviewFrame })),
+);
+
 export interface ChatStreamProps {
   readonly threadId: string;
   readonly messages: readonly MessageRecord[];
@@ -464,7 +468,9 @@ function BoardPreviewCard({
   readonly onOpenBoard?: ((boardId: string) => void) | undefined;
 }) {
   const copy = getCopy(locale);
+  const isBundle = block.presentation_surface === 'app_bundle';
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
+  const [resolvedLibId, setResolvedLibId] = useState<string | null>(block.library_item_id ?? null);
 
   useEffect(() => {
     let active = true;
@@ -481,6 +487,8 @@ function BoardPreviewCard({
         }
       }
       if (!libId) return;
+      if (active) setResolvedLibId(libId);
+      if (isBundle) return;
       const raw = await ailoraApi.getLibraryRawText(libId);
       if (active && raw.trim()) setPreviewHtml(raw);
     };
@@ -488,7 +496,7 @@ function BoardPreviewCard({
     return () => {
       active = false;
     };
-  }, [block.board_id, block.library_item_id]);
+  }, [block.board_id, block.library_item_id, isBundle]);
 
   const summary = block.summary?.trim() || copy.chat.boardSummaryFallback;
   const previewSrcDoc = previewHtml
@@ -517,7 +525,18 @@ function BoardPreviewCard({
       }}
     >
       <span className="board-preview-thumb" aria-hidden="true">
-        {previewHtml ? (
+        {isBundle && resolvedLibId ? (
+          <Suspense fallback={<span className="board-preview-placeholder" aria-hidden="true" />}>
+            <BundlePreviewFrame
+              libraryItemId={resolvedLibId}
+              title={block.title}
+              copy={copy}
+              frameClassName="board-preview-frame"
+              tabIndex={-1}
+              showNotice={false}
+            />
+          </Suspense>
+        ) : previewHtml ? (
           <iframe
             title=""
             srcDoc={previewSrcDoc}

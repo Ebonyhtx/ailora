@@ -1,6 +1,6 @@
 # ADR-0047: Two-Layer Agent Roles — Retire the Coordinator Role
 
-- **Status**: Accepted and implemented (2026-12-17)
+- **Status**: Accepted and implemented (2026-12-17); **amended by ADR-0069 (2026-12-20)** — two-layer roles unchanged; worker acceptance ownership extends `finish.publish_boards` with exactly one of `html_path` or `bundle_dir`
 - **Date**: 2026-12-17
 - **Domains**: Protocol / Orchestrator / Worker / Interaction / Testing
 - **Amends**: ADR-0040 (agent role boundaries, dispatch matrix, depth constant, tool profiles), ADR-0041 (coordinator acceptance ownership removed)
@@ -84,3 +84,7 @@ directly dispatched and tracked by `main` as one or more worker runs.
   (graded verification, deterministic checks, repair caps, main presentation) is unchanged.
 - Regression tests cover legacy coordinator handoff normalization, resume/redo rejection, and
   rejected `delegate_worker`/spawn coordinator input.
+
+### Revision 2026-12-20 — ADR-0069 Phase 2 (`finish.publish_boards` bundle_dir)
+
+Role matrix and acceptance ownership are unchanged. `finish.publish_boards[]` items now require exactly one of `html_path` (micro card) or `bundle_dir` (app bundle). The bundle path resolves a real non-symlink workspace directory, scans/validates files and limits statically, stores blobs in `data/bundles/<bundle-id>/blobs/<sha>`, runs stored-bundle verification plus managed-browser `verifyBundle`, records an `app_bundle` deliverable/board, and fails the item without publishing on any static/browser error. Only `main` presents the resulting delivery card.

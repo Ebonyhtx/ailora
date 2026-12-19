@@ -152,16 +152,22 @@ function workerTool(input: {
   });
 }
 
-const publishBoardTargetSchema = z.object({
-  deliverable_key: z
-    .string()
-    .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/)
-    .optional(),
-  html_path: z.string().min(1),
-  title: z.string().min(1).max(60),
-  summary: z.string().max(300),
-  app_mode: z.enum(['static', 'interactive']).default('interactive'),
-});
+const publishBoardTargetSchema = z
+  .object({
+    deliverable_key: z
+      .string()
+      .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/)
+      .optional(),
+    html_path: z.string().min(1).optional(),
+    bundle_dir: z.string().min(1).optional(),
+    title: z.string().min(1).max(60),
+    summary: z.string().max(300),
+    app_mode: z.enum(['static', 'interactive']).default('interactive'),
+  })
+  .refine((value) => Number(Boolean(value.html_path)) + Number(Boolean(value.bundle_dir)) === 1, {
+    message:
+      'publish_boards items require exactly one of html_path (micro_card) or bundle_dir (app_bundle)',
+  });
 
 export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   // ---------------------------------------------------------------------------
@@ -802,7 +808,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
       'Start a persistent background shell job inside an isolated hardened sandbox container (survives multiple tool calls, supports stdin, log polling and port detection). Authorized with worker_shell_job.',
     inputSchema: z.object({
       command: z.string().max(4000).default(''),
-      ttl_sec: z.number().int().min(10).max(3600).default(600),
+      ttl_sec: z.number().int().min(10).max(600).default(600),
     }),
     read_only: false,
     mutating: true,
@@ -943,7 +949,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
       'Run the project build inside the isolated sandbox with the detected toolchain, optional sub-workspace path and timeout; returns structured exit code/output/timeout fields. Requires worker_build_run approval.',
     inputSchema: z.object({
       workspace_path: z.string().max(200).optional(),
-      timeout_sec: z.number().int().min(5).max(300).default(120),
+      timeout_sec: z.number().int().min(5).max(600).default(600),
       approval_id: z.string().optional(),
     }),
     read_only: false,

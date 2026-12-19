@@ -20,6 +20,9 @@ export interface ChatCopy {
   readonly openApp: string;
   readonly boardSummaryFallback: string;
   readonly boardBadgeApp: string;
+  readonly bundlePreviewLoading: string;
+  readonly bundlePreviewUnavailable: string;
+  readonly bundleFallbackNotice: string;
   readonly themePrompt: string;
   readonly chooseOnePrompt: string;
   readonly audioNoteFallback: string;
@@ -349,6 +352,9 @@ export const CHAT_ZH: ChatCopy = {
   openApp: '打开应用',
   boardSummaryFallback: '可交互应用，点击打开使用。',
   boardBadgeApp: '应用',
+  bundlePreviewLoading: '正在准备应用预览…',
+  bundlePreviewUnavailable: '应用预览暂时无法加载。',
+  bundleFallbackNotice: '兼容预览：此模式下应用存储仅在本次预览有效，刷新后会清空。',
   themePrompt: '挑一张素笺底色',
   chooseOnePrompt: '选一个方向',
   audioNoteFallback: '语音片段',
@@ -690,6 +696,10 @@ export const CHAT_EN: ChatCopy = {
   openApp: 'Open app',
   boardSummaryFallback: 'Interactive app · click to open and use.',
   boardBadgeApp: 'App',
+  bundlePreviewLoading: 'Preparing app preview…',
+  bundlePreviewUnavailable: 'App preview is unavailable right now.',
+  bundleFallbackNotice:
+    'Compatibility preview: app storage only lasts for this view and clears on refresh.',
   themePrompt: 'Paper tone',
   chooseOnePrompt: 'Choose one',
   audioNoteFallback: 'Audio note',

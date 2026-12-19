@@ -4,6 +4,8 @@ import {
   MICRO_CARD_CSP,
   originFromUrl,
   redactBrowserSnapshotSecret,
+  buildPrimaryBundleCsp,
+  type BrowserBundleVerificationInput,
   type BrowserDownload,
   type BrowserSnapshot,
 } from '@ailora/protocol';
@@ -31,6 +33,10 @@ type PlaywrightPage = {
   on(event: 'download', listener: (download: PlaywrightDownload) => void): void;
   on(event: 'pageerror', listener: (error: Error) => void): void;
   on(event: 'console', listener: (message: PlaywrightConsoleMessage) => void): void;
+  on(
+    event: 'requestfailed',
+    listener: (request: { url(): string; failure(): { errorText?: string } | null }) => void,
+  ): void;
   setDefaultTimeout(timeout: number): void;
   close(): Promise<void>;
 };
@@ -54,9 +60,23 @@ type PlaywrightConsoleMessage = {
   text(): string;
 };
 
+type PlaywrightRoute = {
+  request(): { url(): string };
+  fulfill(options: {
+    readonly status?: number;
+    readonly headers?: Record<string, string>;
+    readonly body?: string | Buffer;
+  }): Promise<void>;
+  abort(errorCode?: string): Promise<void>;
+  continue(): Promise<void>;
+};
+
+type PlaywrightRouteHandler = (route: PlaywrightRoute) => Promise<void> | void;
+
 type PlaywrightContext = {
   newPage(): Promise<PlaywrightPage>;
   close(): Promise<void>;
+  route?(url: string, handler: PlaywrightRouteHandler): Promise<void>;
 };
 
 type PlaywrightBrowser = {
@@ -82,6 +102,8 @@ export interface ManagedBrowserEngine {
     readonly runId: string;
     readonly dataDir: string;
     readonly cdpUrl: string;
+    /** Shared control token sent as `x-ailora-browser-token` to the sidecar CDP bridge. */
+    readonly cdpToken?: string | undefined;
     readonly profileKey?: string | undefined;
     readonly allowedDomains?: readonly string[] | undefined;
     readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
@@ -101,6 +123,10 @@ export interface ManagedBrowserEngine {
   handback(sessionId: string): Promise<BrowserSnapshot>;
   close(sessionId: string): Promise<void>;
   verifyHtml?(sessionId: string, html: string): Promise<BrowserHtmlEngineVerification>;
+  verifyBundle?(
+    sessionId: string,
+    input: BrowserBundleVerificationInput,
+  ): Promise<BrowserHtmlEngineVerification>;
 }
 
 export interface BrowserHtmlEngineVerification {
@@ -148,6 +174,8 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     readonly runId: string;
     readonly dataDir: string;
     readonly cdpUrl: string;
+    /** Shared control token sent as `x-ailora-browser-token` to the sidecar CDP bridge. */
+    readonly cdpToken?: string | undefined;
     readonly profileKey?: string | undefined;
     readonly allowedDomains?: readonly string[] | undefined;
     readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
@@ -160,8 +188,10 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       );
     }
     const pw = await import('playwright-core');
+    const cdpHeaders = input.cdpToken ? { 'x-ailora-browser-token': input.cdpToken } : undefined;
     const browser = (await pw.chromium.connectOverCDP(
       input.cdpUrl,
+      cdpHeaders ? { headers: cdpHeaders } : undefined,
     )) as unknown as PlaywrightBrowser;
     // CDP is connected from here on: context/page crashes are real browser failures, not
     // sidecar unavailability.
@@ -501,6 +531,118 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
         warnings,
         interactive_count: interactiveCount,
       };
+    } finally {
+      await page.close().catch(() => undefined);
+    }
+  }
+
+  /**
+   * Verifies a multi-file app bundle in the managed browser without exposing core filesystem
+   * paths: a synthetic same-origin URL space is fulfilled by route interception so real ESM,
+   * relative fetch, WASM, and Worker execution all run under the primary bundle CSP.
+   */
+  async verifyBundle(
+    sessionId: string,
+    input: BrowserBundleVerificationInput,
+  ): Promise<BrowserHtmlEngineVerification> {
+    const active = this.requireSession(sessionId);
+    if (typeof active.context.route !== 'function') {
+      return {
+        ok: false,
+        errors: ['Bundle browser verification unavailable: route interception is unsupported'],
+        warnings: [],
+        interactive_count: 0,
+      };
+    }
+    const verifyOrigin = 'http://bundle.verify.ailora.invalid';
+    const filesByPath = new Map(
+      input.files.map((file) => [file.path.split('/').filter(Boolean).join('/'), file] as const),
+    );
+    const page = await active.context.newPage();
+    page.setDefaultTimeout(15_000);
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    page.on('pageerror', (error) => {
+      errors.push(error.message || 'Uncaught page error');
+    });
+    page.on('console', (message) => {
+      if (message.type() === 'error') errors.push(message.text());
+    });
+    page.on('requestfailed', (request) => {
+      const failure = request.failure();
+      errors.push(
+        `Request failed: ${request.url()}${failure?.errorText ? ` (${failure.errorText})` : ''}`,
+      );
+    });
+    const csp = buildPrimaryBundleCsp(verifyOrigin);
+    await active.context.route('**/*', async (route) => {
+      const rawUrl = route.request().url();
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        await route.abort('failed');
+        return;
+      }
+      if (parsed.origin !== verifyOrigin) {
+        await route.abort('blockedbyclient');
+        return;
+      }
+      if (parsed.pathname === '/api' || parsed.pathname.startsWith('/api/')) {
+        await route.abort('blockedbyclient');
+        return;
+      }
+      let relPath: string;
+      try {
+        relPath =
+          parsed.pathname === '/' ? input.entry : decodeURIComponent(parsed.pathname.slice(1));
+      } catch {
+        await route.fulfill({ status: 400, body: 'Bad Request' });
+        return;
+      }
+      const file = filesByPath.get(relPath);
+      if (!file) {
+        errors.push(`Missing bundle asset: /${relPath}`);
+        await route.fulfill({ status: 404, body: 'Not Found' });
+        return;
+      }
+      const mime =
+        file.mime_type.startsWith('text/javascript') ||
+        file.mime_type.startsWith('application/javascript')
+          ? 'text/javascript; charset=utf-8'
+          : file.mime_type;
+      await route.fulfill({
+        status: 200,
+        headers: {
+          'content-type': mime,
+          'content-security-policy': csp,
+          'x-content-type-options': 'nosniff',
+          'cache-control': 'no-store',
+        },
+        body: Buffer.from(file.bytes),
+      });
+    });
+    try {
+      await page.goto(`${verifyOrigin}/${encodeURI(input.entry).replace(/#/g, '%23')}`, {
+        waitUntil: 'load',
+        timeout: 20_000,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const interactiveCount = await page.locator('button, input, select').count();
+      if (interactiveCount === 0) {
+        warnings.push('No interactive button/input elements detected in DOM.');
+      }
+      return {
+        ok: errors.length === 0,
+        errors,
+        warnings,
+        interactive_count: interactiveCount,
+      };
+    } catch (err) {
+      errors.push(
+        `Bundle navigation failed: ${err instanceof Error && err.message ? err.message : 'unknown error'}`,
+      );
+      return { ok: false, errors, warnings, interactive_count: 0 };
     } finally {
       await page.close().catch(() => undefined);
     }

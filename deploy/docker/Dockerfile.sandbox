@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Ailora Ephemeral Untrusted Compute Sandbox Image
-# Invoked strictly by sandbox-broker with --network=none --read-only --cap-drop=ALL --pids-limit=128
+# Invoked strictly by sandbox-broker with hardened flags (--read-only, --cap-drop=ALL, internal or no network).
 
 FROM node:24-slim AS runtime
 
@@ -14,6 +14,5 @@ RUN groupadd -g 10001 sandbox \
 WORKDIR /workspace
 USER 10001:10001
 ENV HOME=/tmp
-ENV NODE_OPTIONS="--max-old-space-size=192"
 
 CMD ["node", "--version"]

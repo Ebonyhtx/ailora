@@ -69,6 +69,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (
+    url.pathname === '/bundle-preview' ||
+    url.pathname.startsWith('/bundle-preview/') ||
     url.pathname.startsWith('/api/') ||
     url.pathname === '/ws' ||
     url.pathname === '/ws-worker.js' ||

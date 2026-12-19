@@ -1093,6 +1093,8 @@ async function main() {
       AILORA_PORT: String(opts.port),
       AILORA_HOST: '127.0.0.1',
       AILORA_DOMAIN: 'localhost',
+      AILORA_PUBLIC_ORIGIN:
+        process.env['AILORA_PUBLIC_ORIGIN']?.trim() || `http://127.0.0.1:${opts.port}`,
       AILORA_DATA_DIR: dataDir,
       AILORA_PUBLIC_DIR: webDist,
       AILORA_MASTER_KEY: resolvedMasterKey,
