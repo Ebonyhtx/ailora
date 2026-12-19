@@ -79,11 +79,50 @@ export function localDreamDateKey(nowIso: string, timeZone?: string): string {
   return dateKey;
 }
 
+/** Deterministic SHA-256 of all inputs that affect dreaming generation (ADR-0070). */
+function computeDreamingInputHash(input: {
+  readonly mode: DreamStage;
+  readonly activeClaims: readonly ClaimRow[];
+  readonly alignmentBody: string;
+}): string {
+  const canonicalClaims = [...input.activeClaims]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((c) => ({
+      id: c.id,
+      topic: c.topic,
+      tier: c.tier,
+      text: c.text,
+      salience: c.salience,
+      sensitivity: c.sensitivity,
+      updated_at: c.updated_at,
+    }));
+  const sample = input.activeClaims.slice(0, 12);
+  const alignmentSource = sample.filter((c) => c.topic === 'preference' || c.topic === 'rule');
+  const alignmentInput = (alignmentSource.length > 0 ? alignmentSource : sample)
+    .slice(0, 4)
+    .map((c) => c.id);
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        schema: 'ailora.dream-input.v1',
+        mode: input.mode,
+        claims: canonicalClaims,
+        reflection_sample_ids: sample.map((c) => c.id),
+        alignment_input_ids: alignmentInput,
+        alignment_body: input.alignmentBody,
+      }),
+      'utf8',
+    )
+    .digest('hex');
+}
+
 /**
  * Sleep-time memory dreaming:
  * - `light` runs hourly/daily dedupe only (salience decay is owned solely by housekeeping).
  * - `rem` runs once per local night window: includes the archival→core promotion phase and
  *   writes inferred reflections/alignment.
+ * - Input-hash differential skip (ADR-0070): when the same stage already completed/skipped
+ *   with identical input, record status='skipped' without calling any LLM.
  * Legacy recorded `deep` rows remain readable in history; no separate dead stage is exposed.
  * Speculative cross-claim reflections are written strictly to `memory/reflections/*.md`
  * tagged `inferred`.
@@ -100,6 +139,76 @@ export async function runMemoryDreaming(input: {
   const mode: DreamStage = input.mode ?? 'light';
   const nowIso = input.nowIso ?? new Date().toISOString();
   const runId = `drm_${randomUUID().slice(0, 12)}`;
+
+  const activeClaims = input.db
+    .prepare("SELECT * FROM claims WHERE status = 'active' ORDER BY salience DESC, updated_at DESC")
+    .all() as unknown as ClaimRow[];
+  const alignmentBody = readAlignmentDocument(input.dataDir).body;
+  const inputHash = computeDreamingInputHash({ mode, activeClaims, alignmentBody });
+
+  const previousRun = input.db
+    .prepare(
+      `SELECT summary_json FROM memory_dream_runs
+       WHERE stage = ? AND status IN ('completed', 'skipped')
+       ORDER BY rowid DESC LIMIT 1`,
+    )
+    .get(mode) as { summary_json: string } | undefined;
+  let previousHash: string | null = null;
+  if (previousRun?.summary_json) {
+    try {
+      const parsed = JSON.parse(previousRun.summary_json) as { input_hash?: unknown };
+      previousHash = typeof parsed.input_hash === 'string' ? parsed.input_hash : null;
+    } catch {
+      previousHash = null;
+    }
+  }
+
+  if (previousHash === inputHash) {
+    const skippedIso = nowIso;
+    withImmediateTx(input.db, () => {
+      input.db
+        .prepare(
+          `INSERT INTO memory_dream_runs (
+             id, stage, status, scanned_count, promoted_count, pruned_count,
+             reflections_written, summary_json, started_at, finished_at
+           ) VALUES (?, ?, 'skipped', ?, 0, 0, 0, ?, ?, ?)`,
+        )
+        .run(
+          runId,
+          mode,
+          activeClaims.length,
+          JSON.stringify({
+            mode,
+            input_hash: inputHash,
+            skipped_reason: 'input_unchanged',
+          }),
+          skippedIso,
+          skippedIso,
+        );
+      appendAuditLog(input.db, {
+        actor: 'system:dreaming',
+        plane: 'steward',
+        action: 'steward.memory.dreaming',
+        targetRef: runId,
+        metadata: {
+          mode,
+          status: 'skipped',
+          skipped_reason: 'input_unchanged',
+          scanned_count: activeClaims.length,
+        },
+        timestamp: skippedIso,
+      });
+    });
+    return {
+      runId,
+      stage: mode,
+      status: 'skipped',
+      scannedCount: activeClaims.length,
+      promotedCount: 0,
+      prunedCount: 0,
+      reflectionsWritten: 0,
+    };
+  }
 
   withImmediateTx(input.db, () => {
     input.db
@@ -120,11 +229,6 @@ export async function runMemoryDreaming(input: {
   let alignmentWritten = false;
 
   try {
-    const activeClaims = input.db
-      .prepare(
-        "SELECT * FROM claims WHERE status = 'active' ORDER BY salience DESC, updated_at DESC",
-      )
-      .all() as unknown as ClaimRow[];
     scannedCount = activeClaims.length;
 
     const counts = withImmediateTx(input.db, () => {
@@ -350,7 +454,7 @@ export async function runMemoryDreaming(input: {
           promotedCount,
           prunedCount,
           reflectionsWritten,
-          JSON.stringify({ mode }),
+          JSON.stringify({ mode, input_hash: inputHash }),
           finishedIso,
           runId,
         );

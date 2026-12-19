@@ -4,41 +4,27 @@ import type { ModelMessage, UserContent } from 'ai';
 import { AILORA_WORKING_CHARTER, safeJsonParse } from '@ailora/protocol';
 import { buildPrefixStablePrompt, type ModelCapabilities } from '../llm/index.js';
 import {
+  buildContextBudgetBreakdown,
+  buildContextRefsTextBlock,
+  estimateTextTokens,
+  evaluateThreadLedger,
   loadCharacterState,
   readAlignmentDocument,
   readProactivePreferences,
   sanitizeIdentityDocContent,
+  type ComposerContextRef,
+  type ContextBudgetParts,
   type IdentityDocRow,
+  type MessageAttachmentRef,
+  type MessageQuote,
   type MemorySteward,
+  type ThreadContextBudgetBreakdown,
 } from '../steward/index.js';
 import { resolveSafeDataPath } from './library-fs.js';
 import { AILORA_SELF_HANDBOOK, buildSelfManifestText } from './self-handbook.js';
+import { serializeMainToolDefinitionsForBudget } from './tool-budget.js';
 
-export interface MessageAttachmentRef {
-  readonly library_item_id: string;
-  readonly title: string;
-  readonly mime_type: string;
-  readonly artifact_kind: string;
-  readonly bytes: number;
-}
-
-export interface MessageQuote {
-  readonly message_id?: string | undefined;
-  readonly role: 'user' | 'ailora';
-  readonly excerpt: string;
-}
-
-export interface ComposerContextRef {
-  readonly id: string;
-  readonly kind: 'library' | 'board' | 'goal' | 'commitment' | 'file' | 'snippet' | 'link';
-  readonly title: string;
-  readonly subtitle?: string | undefined;
-  readonly content?: string | undefined;
-  readonly url?: string | undefined;
-  readonly library_item_id?: string | undefined;
-  readonly board_id?: string | undefined;
-  readonly path?: string | undefined;
-}
+export type { ComposerContextRef, MessageAttachmentRef, MessageQuote } from '../steward/index.js';
 
 /**
  * The one identity and desk contract shared by every conversational Turn and every
@@ -129,25 +115,6 @@ export function formatUserLocalDate(timezoneRaw: string | undefined): string {
   } catch {
     return new Date().toISOString().slice(0, 10);
   }
-}
-
-function buildContextRefsTextBlock(refs: readonly ComposerContextRef[] | undefined): string {
-  if (!refs || refs.length === 0) return '';
-  return refs
-    .map((ref) => {
-      const attrs = [
-        `kind="${ref.kind}"`,
-        `title="${ref.title.replace(/["\r\n]/g, ' ').slice(0, 120)}"`,
-        ...(ref.subtitle ? [`meta="${ref.subtitle.replace(/["\r\n]/g, ' ').slice(0, 140)}"`] : []),
-        ...(ref.url ? [`url="${ref.url.replace(/["\r\n]/g, '')}"`] : []),
-        ...(ref.path ? [`path="${ref.path.replace(/["\r\n]/g, '')}"`] : []),
-        ...(ref.library_item_id ? [`library_item_id="${ref.library_item_id}"`] : []),
-        ...(ref.board_id ? [`board_id="${ref.board_id}"`] : []),
-      ].join(' ');
-      const body = ref.content ? `\n${ref.content.slice(0, 16_000)}\n` : '';
-      return `<attached_context_ref ${attrs}>${body}</attached_context_ref>`;
-    })
-    .join('\n');
 }
 
 export function buildQuotedMessageBlock(
@@ -408,6 +375,11 @@ interface TurnPromptBaseline {
   readonly memory_md: string;
   readonly preferences: string;
   readonly alignment: string;
+  /**
+   * Frozen core-claim fallback (used when MEMORY.md is empty). Optional so older
+   * turn_prompt_snapshot_v3 rows without this field load cleanly.
+   */
+  readonly core_claims_md?: string | undefined;
 }
 
 interface TurnPromptSnapshot {
@@ -425,6 +397,50 @@ interface LineDelta {
 const TURN_PROMPT_SNAPSHOT_PREFIX = 'turn_prompt_snapshot_v3:';
 const MAX_MEMORY_DELTA_CHANGES = 24;
 const MAX_MEMORY_DELTA_CHARS = 1800;
+const CORE_CLAIMS_TOKEN_BUDGET = 4000;
+
+interface CoreClaimPromptRow {
+  readonly id: string;
+  readonly topic: string;
+  readonly text: string;
+  readonly updated_at: string;
+}
+
+function renderCoreClaimLines(rows: readonly CoreClaimPromptRow[]): string {
+  return rows.map((row) => `- ${row.text}`).join('\n');
+}
+
+function loadCoreClaimsForPrompt(db: DatabaseSync): readonly CoreClaimPromptRow[] {
+  const rows = db
+    .prepare(
+      `SELECT id, topic, text, updated_at
+       FROM claims
+       WHERE status = 'active' AND tier = 'core'
+       ORDER BY salience DESC, updated_at DESC, rowid DESC`,
+    )
+    .all() as unknown as CoreClaimPromptRow[];
+  const selected: CoreClaimPromptRow[] = [];
+  let tokens = 0;
+  for (const row of rows) {
+    const lineTokens = estimateTextTokens(`- ${row.text}`) + 1;
+    if (tokens + lineTokens > CORE_CLAIMS_TOKEN_BUDGET) continue;
+    selected.push(row);
+    tokens += lineTokens;
+  }
+  return selected;
+}
+
+/** Legacy snapshot migration fallback: exact prior ordering so old prompts keep their prefix hash. */
+function loadLegacyCoreClaimsForPrompt(db: DatabaseSync): readonly CoreClaimPromptRow[] {
+  return db
+    .prepare(
+      `SELECT id, topic, text, updated_at
+       FROM claims
+       WHERE status = 'active' AND tier = 'core'
+       ORDER BY created_at ASC, rowid ASC LIMIT 40`,
+    )
+    .all() as unknown as CoreClaimPromptRow[];
+}
 
 function loadTurnPromptSnapshot(db: DatabaseSync, threadId: string): TurnPromptSnapshot | null {
   try {
@@ -441,7 +457,8 @@ function loadTurnPromptSnapshot(db: DatabaseSync, threadId: string): TurnPromptS
       typeof b.user_md !== 'string' ||
       typeof b.memory_md !== 'string' ||
       typeof b.preferences !== 'string' ||
-      typeof b.alignment !== 'string'
+      typeof b.alignment !== 'string' ||
+      (b.core_claims_md !== undefined && typeof b.core_claims_md !== 'string')
     ) {
       return null;
     }
@@ -492,12 +509,40 @@ function formatLineDelta(label: string, before: string, after: string): LineDelt
   return { lines, changes: added.length + removed.length, chars };
 }
 
+function measureUserContentForBudget(content: string | UserContent): {
+  readonly textTokens: number;
+  readonly attachmentTokens: number;
+} {
+  if (typeof content === 'string') {
+    return { textTokens: estimateTextTokens(content), attachmentTokens: 0 };
+  }
+  let textTokens = 0;
+  let attachmentTokens = 0;
+  for (const part of content) {
+    if (part.type === 'text') {
+      textTokens += estimateTextTokens(part.text);
+    } else if (part.type === 'image') {
+      attachmentTokens += 1000;
+    } else if (part.type === 'file') {
+      attachmentTokens += 1200;
+    } else {
+      attachmentTokens += 300;
+    }
+  }
+  return { textTokens, attachmentTokens };
+}
+
 export interface TurnAgentContext {
   readonly promptParts: ReturnType<typeof buildPrefixStablePrompt>;
   readonly modelMessages: ModelMessage[];
   readonly historyTextLines: string[];
   readonly prefixSha256: string;
   readonly recalledClaimIds: readonly string[];
+  readonly contextBudget: ThreadContextBudgetBreakdown;
+  /** Non-thread ledger parts (prefix/tools/contract/recall/memory/current turn) for compaction. */
+  readonly baseBudgetParts: ContextBudgetParts;
+  readonly episodeCount: number;
+  readonly pinnedFactCount: number;
 }
 
 /**
@@ -515,6 +560,8 @@ export function loadTurnAgentContext(
   toolSchemasJson: string,
   capabilities?: Required<ModelCapabilities> | undefined,
   excludeMessageId?: string | undefined,
+  contextWindow?: number | undefined,
+  toolDefinitionsText?: string | undefined,
 ): TurnAgentContext {
   const userState = db.prepare('SELECT locale, timezone FROM user_state WHERE id = 1').get() as
     { locale: string; timezone: string } | undefined;
@@ -530,102 +577,52 @@ export function loadTurnAgentContext(
   );
   const memoryDoc = identityDocs.find((d) => d.doc_key === 'MEMORY.md')?.content_md ?? '';
 
-  const coreClaims = db
-    .prepare(
-      `SELECT text FROM claims
-       WHERE status = 'active' AND tier = 'core'
-       ORDER BY created_at ASC, rowid ASC LIMIT 40`,
-    )
-    .all() as Array<{ text: string }>;
+  const coreClaims = loadCoreClaimsForPrompt(db);
+  const currentCoreClaimsMd = renderCoreClaimLines(coreClaims);
 
-  const summaryRow = db
-    .prepare(
-      `SELECT up_to_message_id, summary_md FROM thread_summaries
-       WHERE thread_id = ? ORDER BY rowid DESC LIMIT 1`,
-    )
-    .get(threadId) as { up_to_message_id: string; summary_md: string } | undefined;
-
-  const cutoffRow = summaryRow
-    ? (db.prepare('SELECT rowid FROM messages WHERE id = ?').get(summaryRow.up_to_message_id) as
-        { rowid: number } | undefined)
-    : undefined;
-
-  const chronologicalMsgs = cutoffRow
-    ? (db
-        .prepare(
-          `SELECT id, role, content_json FROM messages
-           WHERE thread_id = ? AND role IN ('user', 'ailora') AND rowid > ?
-           ORDER BY rowid ASC`,
-        )
-        .all(threadId, cutoffRow.rowid) as Array<{
-        id: string;
-        role: 'user' | 'ailora';
-        content_json: string;
-      }>)
-    : (db
-        .prepare(
-          `SELECT id, role, content_json FROM (
-             SELECT rowid AS _rid, id, role, content_json
-             FROM messages
-             WHERE thread_id = ? AND role IN ('user', 'ailora')
-             ORDER BY rowid DESC LIMIT 60
-           ) ORDER BY _rid ASC`,
-        )
-        .all(threadId) as Array<{
-        id: string;
-        role: 'user' | 'ailora';
-        content_json: string;
-      }>);
-
-  // Exclude only the active user turn because we pass it as the explicit final user ModelMessage
-  const historyRows = excludeMessageId
-    ? chronologicalMsgs.filter((row) => row.id !== excludeMessageId)
-    : chronologicalMsgs.slice(0, -1);
+  const nowIso = new Date().toISOString();
+  const ledger = evaluateThreadLedger(db, threadId, {
+    nowIso,
+    ...(excludeMessageId !== undefined
+      ? { historySelection: 'exclude-id' as const, excludeMessageId }
+      : { historySelection: 'drop-last' as const }),
+  });
+  const {
+    episodesChronological,
+    episodesText,
+    pinnedFacts,
+    pinnedFactsText,
+    historyEntries: parsedHistory,
+    observations,
+  } = ledger;
   const modelMessages: ModelMessage[] = [];
   const historyTextLines: string[] = [];
 
-  for (const row of historyRows) {
-    const parsed = safeJsonParse<{
-      text?: string;
-      quote?: MessageQuote;
-      attachments?: MessageAttachmentRef[];
-      refs?: ComposerContextRef[];
-    }>(row.content_json);
-    const txt = (parsed.text ?? '').trim();
-    const refsList = Array.isArray(parsed.refs) ? parsed.refs : undefined;
-    if (
-      !txt &&
-      (!parsed.attachments || parsed.attachments.length === 0) &&
-      (!refsList || refsList.length === 0)
-    ) {
-      continue;
-    }
-
-    let quoteLine = '';
-    if (parsed.quote) {
-      const roleLabel = parsed.quote.role === 'user' ? 'user' : 'Ailora';
-      quoteLine = `[reply-to ${roleLabel}: ${parsed.quote.excerpt.slice(0, 160)}]`;
-    }
-
+  for (let index = 0; index < parsedHistory.length; index += 1) {
+    const entry = parsedHistory[index];
+    const projection = observations[index];
+    if (!entry || !projection) continue;
+    const { row, refsList, quoteLine } = entry;
+    const displayText = projection.masked ? projection.text : entry.txt;
     const refSummary =
       refsList && refsList.length > 0
         ? `${refsList.map((r) => `[引用:${r.title}]`).join(' ')} `
         : '';
     historyTextLines.push(
-      `${row.role === 'user' ? 'User' : 'Ailora'}: ${quoteLine ? `${quoteLine} ` : ''}${refSummary}${txt}`,
+      `${row.role === 'user' ? 'User' : 'Ailora'}: ${quoteLine ? `${quoteLine} ` : ''}${refSummary}${displayText}`,
     );
     if (row.role === 'user') {
       const historyContent = buildUserContentParts(
         db,
         dataDir,
-        [quoteLine, txt].filter(Boolean).join('\n'),
-        parsed.attachments,
+        [quoteLine, displayText].filter(Boolean).join('\n'),
+        projection.attachments.length > 0 ? projection.attachments : undefined,
         capabilities,
         refsList,
       );
       modelMessages.push({ role: 'user', content: historyContent });
     } else {
-      modelMessages.push({ role: 'assistant', content: txt });
+      modelMessages.push({ role: 'assistant', content: displayText });
     }
   }
 
@@ -640,7 +637,6 @@ export function loadTurnAgentContext(
   // Freeze the identity/portrait/memory baseline per thread so steward's post-turn memory
   // updates never mutate the cached system prefix. New memory lines arrive as a compact
   // per-turn delta in the dynamic suffix instead of invalidating the whole conversation cache.
-  const nowIso = new Date().toISOString();
   const existingSnapshot = loadTurnPromptSnapshot(db, threadId);
   const currentBaseline: TurnPromptBaseline = {
     identity_md: identityDoc,
@@ -649,6 +645,7 @@ export function loadTurnAgentContext(
     memory_md: memoryDoc,
     preferences,
     alignment: alignBody,
+    core_claims_md: currentCoreClaimsMd,
   };
   const baselineEqual = (a: TurnPromptBaseline, b: TurnPromptBaseline): boolean =>
     a.identity_md === b.identity_md &&
@@ -656,7 +653,8 @@ export function loadTurnAgentContext(
     a.user_md === b.user_md &&
     a.memory_md === b.memory_md &&
     a.preferences === b.preferences &&
-    a.alignment === b.alignment;
+    a.alignment === b.alignment &&
+    (a.core_claims_md ?? '') === (b.core_claims_md ?? '');
   let baseline: TurnPromptBaseline;
   let memoryUpdate = '';
   if (!existingSnapshot) {
@@ -667,7 +665,22 @@ export function loadTurnAgentContext(
       updated_at: nowIso,
     });
   } else {
-    const prevBaseline = existingSnapshot.baseline;
+    const rawPrevBaseline = existingSnapshot.baseline;
+    let prevBaseline = rawPrevBaseline;
+    if (rawPrevBaseline.core_claims_md === undefined) {
+      // Older v3 snapshots lack core_claims_md. Migrate smoothly without changing the
+      // cached prefix: when MEMORY.md drove pinned memory, adopt current core claims as
+      // the baseline; when core claims were the fallback, preserve the prior ordering.
+      const migratedCore = rawPrevBaseline.memory_md.trim()
+        ? currentCoreClaimsMd
+        : renderCoreClaimLines(loadLegacyCoreClaimsForPrompt(db));
+      prevBaseline = { ...rawPrevBaseline, core_claims_md: migratedCore };
+      saveTurnPromptSnapshot(db, threadId, {
+        version: 3,
+        baseline: prevBaseline,
+        updated_at: nowIso,
+      });
+    }
     const identityChanged =
       prevBaseline.identity_md !== identityDoc || prevBaseline.soul_md !== soulDoc;
     const deltaParts = identityChanged
@@ -677,6 +690,11 @@ export function loadTurnAgentContext(
           formatLineDelta('MEMORY.md changes', prevBaseline.memory_md, memoryDoc),
           formatLineDelta('Contact preference changes', prevBaseline.preferences, preferences),
           formatLineDelta('Alignment notes changes', prevBaseline.alignment, alignBody),
+          formatLineDelta(
+            'Core memory changes',
+            prevBaseline.core_claims_md ?? '',
+            currentCoreClaimsMd,
+          ),
         ];
     const totalChanges = deltaParts.reduce((sum, part) => sum + part.changes, 0);
     const totalChars = deltaParts.reduce((sum, part) => sum + part.chars, 0);
@@ -719,7 +737,7 @@ export function loadTurnAgentContext(
     : '';
   const pinnedCoreMemory = baseline.memory_md.trim()
     ? baseline.memory_md.trim()
-    : coreClaims.map((c) => `- ${c.text}`).join('\n');
+    : (baseline.core_claims_md ?? currentCoreClaimsMd);
 
   const promptParts = buildPrefixStablePrompt({
     systemContract: `${AILORA_SELF_KNOWLEDGE_CONTRACT}${preferenceNote}`,
@@ -728,13 +746,44 @@ export function loadTurnAgentContext(
       'Ailora quiet desk companion.',
     toolSchemasJson,
     pinnedCoreMemory,
-    threadSummary: summaryRow?.summary_md ?? undefined,
+    pinnedFacts: pinnedFactsText || undefined,
+    threadSummary: episodesText || undefined,
     localDate: localDateStr,
     activeRunDelta: workspaceSnapshot,
     archivalClaims: recalled,
     recentTurnsText: '',
     memoryUpdate,
   });
+
+  const measuredCurrent = measureUserContentForBudget(currentPromptContent);
+  const promptToolSchemaTokens = estimateTextTokens(toolSchemasJson);
+  const toolSchemaTokens =
+    promptToolSchemaTokens +
+    estimateTextTokens(toolDefinitionsText ?? serializeMainToolDefinitionsForBudget());
+  const frozenPrefixTokens = Math.max(
+    0,
+    estimateTextTokens(promptParts.immutablePrefix) - promptToolSchemaTokens,
+  );
+  const baseBudgetParts: ContextBudgetParts = {
+    frozenPrefixTokens,
+    directContractTokens: estimateTextTokens(AILORA_DIRECT_TURN_RESPONSE_CONTRACT),
+    toolSchemaTokens,
+    episodeTokens: 0,
+    pinnedFactTokens: 0,
+    historyMessageTokens: 0,
+    recalledClaimTokens: estimateTextTokens(recalled.join('\n')) + (recalled.length ? 20 : 0),
+    memoryUpdateTokens: estimateTextTokens(memoryUpdate),
+    attachmentTokens: measuredCurrent.attachmentTokens,
+    currentUserTokens: measuredCurrent.textTokens + estimateTextTokens(workspaceSnapshot) + 8,
+  };
+  const budgetParts: ContextBudgetParts = {
+    ...baseBudgetParts,
+    episodeTokens: ledger.episodeTokens,
+    pinnedFactTokens: ledger.pinnedFactTokens,
+    historyMessageTokens: ledger.historyMessageTokens,
+    attachmentTokens: baseBudgetParts.attachmentTokens + ledger.historyAttachmentTokens,
+  };
+  const contextBudget = buildContextBudgetBreakdown(budgetParts, contextWindow);
 
   const currentMessagePayload: UserContent =
     typeof currentPromptContent === 'string'
@@ -753,5 +802,102 @@ export function loadTurnAgentContext(
     historyTextLines,
     prefixSha256: promptParts.prefixSha256,
     recalledClaimIds,
+    contextBudget,
+    baseBudgetParts,
+    episodeCount: episodesChronological.length,
+    pinnedFactCount: pinnedFacts.length,
+  };
+}
+
+/**
+ * Estimates the non-thread prompt baseline (frozen prefix, direct contract, tool schemas)
+ * using the same snapshot/current baseline and prompt builder as loadTurnAgentContext, so
+ * read-only status and compaction agree with full prompt pressure without mutating state.
+ */
+export function estimateThreadBaseBudgetParts(
+  db: DatabaseSync,
+  dataDir: string,
+  threadId: string,
+  toolSchemasJson: string,
+  toolDefinitionsText?: string,
+): Pick<ContextBudgetParts, 'frozenPrefixTokens' | 'directContractTokens' | 'toolSchemaTokens'> {
+  const identityDocs = db
+    .prepare('SELECT doc_key, content_md FROM identity_docs')
+    .all() as unknown as Array<Pick<IdentityDocRow, 'doc_key' | 'content_md'>>;
+  const identityDoc = identityDocs.find((d) => d.doc_key === 'IDENTITY.md')?.content_md ?? '';
+  const soulDoc = identityDocs.find((d) => d.doc_key === 'SOUL.md')?.content_md ?? '';
+  const userDoc = sanitizeIdentityDocContent(
+    'USER.md',
+    identityDocs.find((d) => d.doc_key === 'USER.md')?.content_md ?? '',
+  );
+  const memoryDoc = identityDocs.find((d) => d.doc_key === 'MEMORY.md')?.content_md ?? '';
+  const snapshot = loadTurnPromptSnapshot(db, threadId);
+  let baseline: TurnPromptBaseline;
+  if (snapshot) {
+    const raw = snapshot.baseline;
+    baseline =
+      raw.core_claims_md === undefined
+        ? {
+            ...raw,
+            core_claims_md: raw.memory_md.trim()
+              ? renderCoreClaimLines(loadCoreClaimsForPrompt(db))
+              : renderCoreClaimLines(loadLegacyCoreClaimsForPrompt(db)),
+          }
+        : raw;
+  } else {
+    baseline = {
+      identity_md: identityDoc,
+      soul_md: soulDoc,
+      user_md: userDoc,
+      memory_md: memoryDoc,
+      preferences: readProactivePreferences(dataDir, 3000),
+      alignment: readAlignmentDocument(dataDir).body,
+      core_claims_md: renderCoreClaimLines(loadCoreClaimsForPrompt(db)),
+    };
+  }
+  const alignNote = baseline.alignment
+    ? `
+
+## Alignment Notes (Inferred)
+${baseline.alignment}`
+    : '';
+  const userNote = baseline.user_md.trim()
+    ? `
+
+## About the User (USER.md)
+${baseline.user_md.trim()}`
+    : '';
+  const preferenceNote = baseline.preferences
+    ? `
+
+## User Contact Preferences
+${baseline.preferences}`
+    : '';
+  const currentCoreClaimsMd = renderCoreClaimLines(
+    baseline.memory_md.trim() ? loadCoreClaimsForPrompt(db) : loadLegacyCoreClaimsForPrompt(db),
+  );
+  const pinnedCoreMemory = baseline.memory_md.trim()
+    ? baseline.memory_md.trim()
+    : (baseline.core_claims_md ?? currentCoreClaimsMd);
+  const promptParts = buildPrefixStablePrompt({
+    systemContract: `${AILORA_SELF_KNOWLEDGE_CONTRACT}${preferenceNote}`,
+    characterPersona:
+      `${baseline.identity_md}
+${baseline.soul_md}${userNote}${alignNote}`.trim() || 'Ailora quiet desk companion.',
+    toolSchemasJson,
+    pinnedCoreMemory,
+    localDate: '',
+  });
+  const promptToolSchemaTokens = estimateTextTokens(toolSchemasJson);
+  const toolSchemaTokens =
+    promptToolSchemaTokens +
+    estimateTextTokens(toolDefinitionsText ?? serializeMainToolDefinitionsForBudget());
+  return {
+    frozenPrefixTokens: Math.max(
+      0,
+      estimateTextTokens(promptParts.immutablePrefix) - promptToolSchemaTokens,
+    ),
+    directContractTokens: estimateTextTokens(AILORA_DIRECT_TURN_RESPONSE_CONTRACT),
+    toolSchemaTokens,
   };
 }

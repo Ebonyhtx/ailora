@@ -21,3 +21,4 @@ export * from './untrusted-content.js';
 export * from './checkpoints.js';
 export * from './plugins.js';
 export * from './skill-vetting.js';
+export * from './decision-port.js';

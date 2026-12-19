@@ -52,11 +52,23 @@ function applyMigrationMetadata(db: DatabaseSync, version: string, appliedAt: st
   }
 }
 
+function registerMigrationFunctions(db: DatabaseSync): void {
+  // Migration-only deterministic helper for SQL backfills. Node's built-in SQLite has no
+  // sha3()/digest function, so 0037 computes episode_hash via this scalar function; the
+  // TypeScript writer uses the identical canonical preimage and UTF-8 byte lengths.
+  db.function('ailora_sha256_hex', { deterministic: true }, (value: unknown) => {
+    const text = value === null || value === undefined ? '' : String(value);
+    return createHash('sha256').update(text, 'utf8').digest('hex');
+  });
+}
+
 /**
  * Runs one migration atomically. Table-rebuild migrations that must temporarily disable foreign
  * keys (so DROP TABLE does not cascade-delete child rows) declare `-- @requires-foreign-keys-off`
  * in their SQL: the runner disables FKs outside the transaction, runs the migration and
- * `PRAGMA foreign_key_check` inside it, and restores FK enforcement afterwards.
+ * `PRAGMA foreign_key_check` inside it, and restores FK enforcement afterwards. Additive
+ * migrations that want the same check while keeping FK enforcement declare
+ * `-- @verify-foreign-keys`.
  */
 function applyMigrationSql(
   db: DatabaseSync,
@@ -68,13 +80,26 @@ function applyMigrationSql(
     readonly insertMigrationStmt: ReturnType<DatabaseSync['prepare']>;
   },
 ): void {
+  const requiresForeignKeysOff = input.sql.includes('@requires-foreign-keys-off');
+  const verifyForeignKeys = requiresForeignKeysOff || input.sql.includes('@verify-foreign-keys');
+
   const runStatements = (): void => {
     db.exec(input.sql);
+    if (verifyForeignKeys) {
+      const violations = db.prepare('PRAGMA foreign_key_check').all();
+      if (violations.length > 0) {
+        throw new AiloraError(
+          'ERR_TX_INVARIANT',
+          `Migration ${input.version} failed foreign_key_check`,
+          { details: { violations: violations.slice(0, 10) } },
+        );
+      }
+    }
     input.insertMigrationStmt.run(input.version, input.sha256, input.appliedAt);
     applyMigrationMetadata(db, input.version, input.appliedAt);
   };
 
-  if (!input.sql.includes('@requires-foreign-keys-off')) {
+  if (!requiresForeignKeysOff) {
     withImmediateTx(db, runStatements);
     return;
   }
@@ -84,14 +109,6 @@ function applyMigrationSql(
     db.exec('BEGIN IMMEDIATE;');
     try {
       runStatements();
-      const violations = db.prepare('PRAGMA foreign_key_check').all();
-      if (violations.length > 0) {
-        throw new AiloraError(
-          'ERR_TX_INVARIANT',
-          `Migration ${input.version} failed foreign_key_check`,
-          { details: { violations: violations.slice(0, 10) } },
-        );
-      }
       db.exec('COMMIT;');
     } catch (err) {
       try {
@@ -113,6 +130,7 @@ export function runMigrations(
   db: DatabaseSync,
   migrationsDir: string = resolveDefaultMigrationsDir(),
 ): readonly AppliedMigration[] {
+  registerMigrationFunctions(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version TEXT PRIMARY KEY,

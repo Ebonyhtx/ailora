@@ -1745,6 +1745,56 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             });
             const parsedFinalVerdict = parseVerifierVerdictStrict(fin.text);
             verdictJson = parsedFinalVerdict ? JSON.stringify(parsedFinalVerdict) : null;
+            if (!verdictJson) {
+              // One strict-format correction retry within the frozen cumulative output cap.
+              // The parser stays strict (bare JSON only); if the retry is still malformed the
+              // verifier fails closed with `unavailable`.
+              const remainingAfter =
+                remaining -
+                (typeof fin.outputTokens === 'number' ? Math.max(0, fin.outputTokens) : 0);
+              if (remainingAfter >= VERIFIER_FINALIZE_RESERVE_TOKENS) {
+                const retryMessages: ModelMessage[] = [
+                  ...finalMessages,
+                  {
+                    role: 'assistant',
+                    content: projectModelText(fin.text).trim().slice(0, 400),
+                  },
+                  {
+                    role: 'user',
+                    content:
+                      '<verifier_final_json required="true">\n' +
+                      'Previous reply was not a valid bare verdict object. Reply now with ONLY ' +
+                      '{"verdict":"pass"|"needs_fix"|"reject"|"unavailable","reasons":["..."],"required_changes":["..."]}. ' +
+                      'Exactly those three keys, no markdown fence, no prose, no tool calls.\n' +
+                      '</verifier_final_json>',
+                  },
+                ];
+                try {
+                  const retryFin = await ctx.gateway.generateText({
+                    tier: ctx.gateway.isTierReady('deep') ? 'deep' : 'balanced',
+                    scenario: 'creation',
+                    plane: 'capabilities',
+                    layer: role === 'verifier' ? 'verifier' : 'worker',
+                    traceId: spec.traceId,
+                    runId: spec.runId,
+                    cacheKey: `ailora:worker:${spec.runId}:v1`,
+                    system: effectiveSystemPrompt,
+                    messages: retryMessages,
+                    tools,
+                    toolChoice: 'none',
+                    maxSteps: 1,
+                    maxOutputTokens: remainingAfter,
+                    maxTotalOutputTokens: remainingAfter,
+                    disableReasoning: true,
+                    abortSignal: ctx.abortSignal,
+                  });
+                  const parsedRetry = parseVerifierVerdictStrict(retryFin.text);
+                  verdictJson = parsedRetry ? JSON.stringify(parsedRetry) : null;
+                } catch {
+                  // fall through to structured unavailable verdict
+                }
+              }
+            }
           } catch {
             // fall through to structured unavailable verdict
           }

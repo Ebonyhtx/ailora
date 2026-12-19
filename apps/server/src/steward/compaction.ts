@@ -1,8 +1,33 @@
-import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { safeJsonParse } from '@ailora/protocol';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
-import { projectModelText, type ModelGateway } from '../llm/index.js';
+import type { ModelGateway } from '../llm/index.js';
+import {
+  DEFAULT_KEEP_RECENT,
+  DEFAULT_MODEL_CONTEXT_WINDOW,
+  buildContextBudgetBreakdown,
+  estimateTextTokens,
+  type ContextBudgetParts,
+  type ContextLevel,
+  type ThreadContextBudgetBreakdown,
+} from './context-budget.js';
+import {
+  buildThreadBudgetParts,
+  estimateHistoryTokensForRows,
+  evaluateThreadLedger,
+} from './context-ledger.js';
+import {
+  buildEpisodeFromBlock,
+  getLatestEpisode,
+  insertEpisode,
+  loadRawMessagesAfterBoundary,
+  newEpisodeId,
+  resolveEpisodeCutoff,
+  syncPinnedFactsForThread,
+  type EpisodeBlockMessage,
+} from './episodes.js';
+
+export { DEFAULT_KEEP_RECENT, estimateTextTokens } from './context-budget.js';
 
 export interface CompactionMessageRow {
   readonly rowid: number;
@@ -12,86 +37,62 @@ export interface CompactionMessageRow {
   readonly created_at: string;
 }
 
+export interface AssessThreadBudgetOptions {
+  readonly contextWindow?: number | undefined;
+  readonly baseTokens?: number | undefined;
+  readonly baseParts?: Partial<ContextBudgetParts> | undefined;
+  /**
+   * Already-persisted current user row that is counted in `baseParts.currentUserTokens` /
+   * current attachment tokens; excluded from ledger history and compaction candidates so
+   * router pressure assessment matches the real prompt ledger exactly once.
+   */
+  readonly excludeMessageId?: string | undefined;
+  readonly nowIso?: string | undefined;
+}
+
 export interface ThreadBudgetAssessment {
   readonly uncompactedCount: number;
   readonly estimatedTokens: number;
+  readonly threadTokens: number;
+  readonly baseTokens: number;
   readonly softLimitTokens: number;
   readonly hardLimitTokens: number;
+  readonly highWaterTokens: number;
+  readonly lowWaterTokens: number;
+  readonly contextWindowTokens: number;
+  readonly pressureRatio: number;
+  readonly level: ContextLevel;
   readonly shouldCompactSoft: boolean;
   readonly shouldCompactHard: boolean;
+  readonly breakdown: ThreadContextBudgetBreakdown;
 }
 
 export interface CompactionResult {
   readonly compacted: boolean;
+  readonly episodeId?: string | undefined;
   readonly summaryId?: string | undefined;
+  readonly seq?: number | undefined;
   readonly compactedMessageCount: number;
+  readonly fromMessageId?: string | undefined;
   readonly upToMessageId?: string | undefined;
   readonly summaryTokenCount: number;
-}
-
-const DEFAULT_KEEP_RECENT = 8;
-
-/**
- * CJK/Latin-aware deterministic token estimator for thread budgeting without heavy tokenizer deps.
- */
-export function estimateTextTokens(text: string): number {
-  if (!text) return 0;
-  let nonAscii = 0;
-  let ascii = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    if (text.charCodeAt(i) > 0x7f) {
-      nonAscii += 1;
-    } else {
-      ascii += 1;
-    }
-  }
-  return Math.ceil(nonAscii * 1.15 + ascii / 3.8);
+  readonly source?: 'model' | 'extractive' | 'legacy_import' | undefined;
+  readonly assessmentAfter?: ThreadBudgetAssessment | undefined;
 }
 
 function extractReadableText(contentJson: string): string {
   const parsed = safeJsonParse<{ text?: string }>(contentJson);
-  return (parsed.text ?? '').replace(/\s+/g, ' ').trim();
-}
-
-function buildExtractiveFallbackSummary(
-  priorSummary: string,
-  entries: readonly {
-    readonly role: 'user' | 'ailora';
-    readonly text: string;
-    readonly createdAt: string;
-  }[],
-): string {
-  const lines: string[] = [];
-  if (priorSummary.trim()) {
-    lines.push(priorSummary.trim().slice(0, 2200));
-    lines.push('');
-    lines.push('### 后续对话要点');
-  } else {
-    lines.push('### 对话前情提要');
-  }
-  const sampled = entries.slice(-16);
-  const first = sampled[0];
-  const last = sampled.at(-1);
-  if (first && last) {
-    const fmt = (iso: string) => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
-    lines.push(`覆盖时间：${fmt(first.createdAt)} ~ ${fmt(last.createdAt)}`);
-    lines.push('');
-  }
-  for (const item of sampled) {
-    const label = item.role === 'user' ? '用户' : 'Ailora';
-    const snippet = item.text.length > 180 ? `${item.text.slice(0, 180)}…` : item.text;
-    const when = `${item.createdAt.slice(0, 10)} ${item.createdAt.slice(11, 16)} UTC`;
-    if (snippet) {
-      lines.push(`- [${when}] ${label}：${snippet}`);
-    }
-  }
-  return lines.join('\n').trim().slice(0, 3600);
+  return (parsed?.text ?? '').trim();
 }
 
 /**
- * Append-only automatic thread compaction (`ADR-0016`):
- * keeps the newest turns verbatim, merges earlier turns into `thread_summaries`
- * without ever deleting historical rows from `messages`, preserving KV prefix stability.
+ * Thread compaction with ADR-0070 immutable episodes.
+ *
+ * - Triggered only by the full context ledger crossing the high-water mark (75% of the
+ *   model's real context window), never by a fixed message count.
+ * - Every compacted block is summarized once from its complete original text into an
+ *   append-only `thread_episodes` row (chunked when long; never head/tail truncated).
+ * - `thread_summaries` is no longer written; it remains a read-only legacy archive.
  */
 export class ThreadCompactor {
   private readonly inFlightThreads = new Set<string>();
@@ -101,70 +102,72 @@ export class ThreadCompactor {
     private readonly gateway?: ModelGateway | undefined,
   ) {}
 
-  private loadUncompactedState(threadId: string): {
-    readonly priorSummary:
-      | { readonly id: string; readonly up_to_message_id: string; readonly summary_md: string }
-      | undefined;
+  private loadUncompactedState(
+    threadId: string,
+    excludeMessageId?: string,
+  ): {
+    readonly latestEpisode: ReturnType<typeof getLatestEpisode>;
     readonly rows: readonly CompactionMessageRow[];
   } {
-    const priorSummary = this.db
-      .prepare(
-        `SELECT id, up_to_message_id, summary_md
-         FROM thread_summaries
-         WHERE thread_id = ?
-         ORDER BY rowid DESC LIMIT 1`,
-      )
-      .get(threadId) as { id: string; up_to_message_id: string; summary_md: string } | undefined;
-
-    const cutoffRow = priorSummary
-      ? (this.db
-          .prepare('SELECT rowid FROM messages WHERE id = ?')
-          .get(priorSummary.up_to_message_id) as { rowid: number } | undefined)
-      : undefined;
-
-    const rows = (cutoffRow
-      ? this.db
-          .prepare(
-            `SELECT rowid, id, role, content_json, created_at
-               FROM messages
-               WHERE thread_id = ? AND role IN ('user', 'ailora') AND rowid > ?
-               ORDER BY rowid ASC`,
-          )
-          .all(threadId, cutoffRow.rowid)
-      : this.db
-          .prepare(
-            `SELECT rowid, id, role, content_json, created_at
-               FROM messages
-               WHERE thread_id = ? AND role IN ('user', 'ailora')
-               ORDER BY rowid ASC`,
-          )
-          .all(threadId)) as unknown as CompactionMessageRow[];
-
-    return { priorSummary, rows };
+    const latestEpisode = getLatestEpisode(this.db, threadId);
+    const boundary = latestEpisode
+      ? resolveEpisodeCutoff(this.db, threadId, latestEpisode)
+      : ({ kind: 'start' } as const);
+    const rows = loadRawMessagesAfterBoundary(this.db, threadId, boundary)
+      .map((row) => ({
+        rowid: Number(row.rowid),
+        id: row.id,
+        role: row.role,
+        content_json: row.content_json,
+        created_at: row.created_at,
+      }))
+      .filter((row) => row.id !== excludeMessageId);
+    return { latestEpisode, rows };
   }
 
-  assessThreadBudget(threadId: string, contextWindow = 128_000): ThreadBudgetAssessment {
-    const { priorSummary, rows } = this.loadUncompactedState(threadId);
-    let estimatedTokens = priorSummary?.summary_md
-      ? estimateTextTokens(projectModelText(priorSummary.summary_md)) + 12
-      : 0;
-    for (const row of rows) {
-      estimatedTokens += estimateTextTokens(extractReadableText(row.content_json)) + 6;
-    }
+  private ledgerForBudget(threadId: string, options: AssessThreadBudgetOptions) {
+    return evaluateThreadLedger(this.db, threadId, {
+      nowIso: options.nowIso,
+      ...(options.excludeMessageId !== undefined
+        ? { historySelection: 'exclude-id' as const, excludeMessageId: options.excludeMessageId }
+        : { historySelection: 'all' as const }),
+    });
+  }
 
-    const safeWindow = Math.max(8_192, contextWindow);
-    const softLimitTokens = Math.min(Math.floor(safeWindow * 0.65), 64_000);
-    const hardLimitTokens = Math.min(Math.floor(safeWindow * 0.9), 96_000);
+  assessThreadBudget(
+    threadId: string,
+    optionsOrWindow: number | AssessThreadBudgetOptions = DEFAULT_MODEL_CONTEXT_WINDOW,
+  ): ThreadBudgetAssessment {
+    const options: AssessThreadBudgetOptions =
+      typeof optionsOrWindow === 'number' ? { contextWindow: optionsOrWindow } : optionsOrWindow;
+    const { rows } = this.loadUncompactedState(threadId, options.excludeMessageId);
+    const ledger = this.ledgerForBudget(threadId, options);
+    const baseTokens = Math.max(0, Math.floor(options.baseTokens ?? 0));
+    const parts = buildThreadBudgetParts({
+      ledger,
+      baseParts: options.baseParts,
+      baseTokens,
+    });
+    const breakdown = buildContextBudgetBreakdown(
+      parts,
+      options.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW,
+    );
     const uncompactedCount = rows.length;
-
     return {
       uncompactedCount,
-      estimatedTokens,
-      softLimitTokens,
-      hardLimitTokens,
-      shouldCompactSoft:
-        uncompactedCount >= 28 || (uncompactedCount >= 14 && estimatedTokens >= softLimitTokens),
-      shouldCompactHard: uncompactedCount >= 14 && estimatedTokens >= hardLimitTokens,
+      estimatedTokens: breakdown.totalTokens,
+      threadTokens: ledger.threadTokens,
+      baseTokens,
+      softLimitTokens: breakdown.highWaterTokens,
+      hardLimitTokens: breakdown.hardLimitTokens,
+      highWaterTokens: breakdown.highWaterTokens,
+      lowWaterTokens: breakdown.lowWaterTokens,
+      contextWindowTokens: breakdown.contextWindowTokens,
+      pressureRatio: breakdown.pressureRatio,
+      level: breakdown.level,
+      shouldCompactSoft: breakdown.shouldCompactSoft,
+      shouldCompactHard: breakdown.shouldCompactHard,
+      breakdown,
     };
   }
 
@@ -172,124 +175,165 @@ export class ThreadCompactor {
     readonly threadId: string;
     readonly traceId: string;
     readonly contextWindow?: number | undefined;
+    readonly baseTokens?: number | undefined;
+    readonly baseParts?: Partial<ContextBudgetParts> | undefined;
+    readonly excludeMessageId?: string | undefined;
     readonly keepRecentCount?: number | undefined;
     readonly force?: boolean | undefined;
     readonly nowIso?: string | undefined;
   }): Promise<CompactionResult> {
-    const keepRecent = Math.max(2, input.keepRecentCount ?? DEFAULT_KEEP_RECENT);
-    const assessment = this.assessThreadBudget(input.threadId, input.contextWindow);
+    const requestedKeep = Math.max(2, input.keepRecentCount ?? DEFAULT_KEEP_RECENT);
+    const assessmentOptions: AssessThreadBudgetOptions = {
+      contextWindow: input.contextWindow,
+      baseTokens: input.baseTokens,
+      baseParts: input.baseParts,
+      excludeMessageId: input.excludeMessageId,
+      nowIso: input.nowIso,
+    };
+    const assessment = this.assessThreadBudget(input.threadId, assessmentOptions);
     if (!input.force && !assessment.shouldCompactSoft) {
       return { compacted: false, compactedMessageCount: 0, summaryTokenCount: 0 };
     }
 
-    const { priorSummary, rows } = this.loadUncompactedState(input.threadId);
-    const splitEnd = rows.length - keepRecent;
-    if (splitEnd < 2) {
+    const { latestEpisode, rows } = this.loadUncompactedState(
+      input.threadId,
+      input.excludeMessageId,
+    );
+    const minKeep = Math.min(2, rows.length);
+    if (rows.length <= minKeep) {
+      return { compacted: false, compactedMessageCount: 0, summaryTokenCount: 0 };
+    }
+
+    // Hysteresis cutoff: start from the requested recent window and compact older rows
+    // until the projected ledger falls at/below the low-water target, stopping at the
+    // minimum-recent floor when the fixed baseline alone exceeds low water.
+    const ledgerBefore = this.ledgerForBudget(input.threadId, assessmentOptions);
+    const gatewayReady = Boolean(this.gateway) && this.gateway?.isTierReady('fast_cheap') === true;
+    const estimateEpisodeTokens = (span: readonly CompactionMessageRow[]): number => {
+      if (gatewayReady) {
+        let spanTokens = 0;
+        for (const row of span) {
+          spanTokens += estimateTextTokens(extractReadableText(row.content_json));
+        }
+        const chunks = Math.max(1, Math.ceil(spanTokens / 12_000));
+        return 120 + chunks * 250;
+      }
+      // Deterministic extractive fallback emits head/mid/tail snippets per entry.
+      return span.length * 1_100;
+    };
+    const startKeep = Math.min(requestedKeep, rows.length - 1);
+    let splitEnd = 0;
+    for (let keep = startKeep; keep >= minKeep; keep -= 1) {
+      const candidateSplit = rows.length - keep;
+      if (candidateSplit < 1) continue;
+      const keptEstimate = estimateHistoryTokensForRows(rows.slice(candidateSplit));
+      const projectedParts = buildThreadBudgetParts({
+        ledger: {
+          episodeTokens: ledgerBefore.episodeTokens,
+          pinnedFactTokens: ledgerBefore.pinnedFactTokens,
+          historyMessageTokens: keptEstimate.historyMessageTokens,
+          historyAttachmentTokens: keptEstimate.historyAttachmentTokens,
+        },
+        baseParts: input.baseParts,
+        baseTokens: input.baseTokens,
+      });
+      const projected = buildContextBudgetBreakdown(
+        projectedParts,
+        input.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW,
+      );
+      splitEnd = candidateSplit;
+      if (
+        projected.totalTokens + estimateEpisodeTokens(rows.slice(0, candidateSplit)) <=
+        assessment.lowWaterTokens
+      ) {
+        break;
+      }
+    }
+    if (splitEnd < 1) {
       return { compacted: false, compactedMessageCount: 0, summaryTokenCount: 0 };
     }
 
     const spanToCompact = rows.slice(0, splitEnd);
-    const upToRow = spanToCompact.at(-1);
-    if (!upToRow) {
+    const firstRow = spanToCompact[0];
+    const upToRow = spanToCompact[spanToCompact.length - 1];
+    if (!firstRow || !upToRow) {
       return { compacted: false, compactedMessageCount: 0, summaryTokenCount: 0 };
     }
 
-    const normalizedSpan = spanToCompact
-      .map((r) => ({
-        role: r.role,
-        text: extractReadableText(r.content_json),
-        createdAt: r.created_at,
+    const block: EpisodeBlockMessage[] = spanToCompact
+      .map((row) => ({
+        rowid: row.rowid,
+        id: row.id,
+        role: row.role,
+        text: extractReadableText(row.content_json),
+        createdAt: row.created_at,
       }))
-      .filter((r) => r.text.length > 0);
-
-    const fullTranscript = normalizedSpan
-      .map(
-        (item) =>
-          `[${item.createdAt.slice(0, 10)} ${item.createdAt.slice(11, 16)} UTC] ${item.role === 'user' ? 'User' : 'Ailora'}: ${item.text.slice(0, 1200)}`,
-      )
-      .join('\n')
-      .slice(0, 28_000);
-
-    const priorMd = priorSummary?.summary_md
-      ? projectModelText(priorSummary.summary_md).trim()
-      : '';
-    let mergedSummary = buildExtractiveFallbackSummary(priorMd, normalizedSpan);
-
-    if (this.gateway && this.gateway.isTierReady('fast_cheap') && fullTranscript.length > 0) {
-      const shrinkFactors = [1.0, 0.85, 0.7, 0.5, 0.35];
-      for (const factor of shrinkFactors) {
-        const slicedTranscript =
-          factor >= 1
-            ? fullTranscript
-            : fullTranscript.slice(-Math.max(400, Math.floor(fullTranscript.length * factor)));
-        try {
-          const gen = await this.gateway.generateText({
-            tier: 'fast_cheap',
-            scenario: 'steward',
-            plane: 'steward',
-            layer: 'steward',
-            cacheKey: 'ailora:attention:compact:v1',
-            traceId: input.traceId,
-            disableReasoning: true,
-            maxOutputTokens: 1200,
-            system: [
-              'You are consolidating earlier turns of a personal dialogue into a concise, accurate continuity note in Markdown.',
-              'Preserve decisions, user preferences, active watch items, named documents/apps, constraints, and unresolved questions.',
-              'Keep concrete dates and times for events, commitments, and decisions; state the covered time range (UTC) when known.',
-              'Merge with any prior summary smoothly without inventing facts or repeating pleasantries.',
-            ].join(' '),
-            prompt: `${priorMd ? `Prior summary:\n${priorMd}\n\n` : ''}Newer turns to fold in:\n${slicedTranscript}`,
-          });
-          const cleaned = gen.text.trim();
-          if (cleaned.length >= 24) {
-            mergedSummary = cleaned.slice(0, 4800);
-          }
-          break;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          const isOverflow = /(?:context|token|length|too long|maximum|limit)/i.test(msg);
-          if (!isOverflow || factor === shrinkFactors.at(-1)) {
-            // Extractive fallback remains in place safely
-            break;
-          }
-        }
-      }
+      .filter((entry) => entry.text.length > 0);
+    if (block.length === 0) {
+      return { compacted: false, compactedMessageCount: 0, summaryTokenCount: 0 };
     }
 
-    const finalSummary = projectModelText(mergedSummary).trim();
-    const summaryId = `sum_${randomUUID()}`;
-    const summaryTokenCount = estimateTextTokens(finalSummary);
+    const seq = latestEpisode ? latestEpisode.seq + 1 : 0;
     const nowIso = input.nowIso ?? new Date().toISOString();
+    const built = await buildEpisodeFromBlock({
+      gateway: this.gateway,
+      threadId: input.threadId,
+      seq,
+      block,
+      traceId: input.traceId,
+      nowIso,
+    });
+    const episodeId = newEpisodeId();
 
     withImmediateTx(this.db, () => {
-      this.db
-        .prepare(
-          `INSERT INTO thread_summaries (id, thread_id, up_to_message_id, summary_md, token_count, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        )
-        .run(summaryId, input.threadId, upToRow.id, finalSummary, summaryTokenCount, nowIso);
-
+      insertEpisode(this.db, {
+        id: episodeId,
+        thread_id: input.threadId,
+        seq,
+        from_message_id: firstRow.id,
+        to_message_id: upToRow.id,
+        from_rowid: firstRow.rowid,
+        to_rowid: upToRow.rowid,
+        summary_md: built.summary_md,
+        summary_json: built.summary_json,
+        entities_json: built.entities_json,
+        source: built.source,
+        created_at: nowIso,
+      });
+      syncPinnedFactsForThread(this.db, input.threadId, nowIso);
       appendAuditLog(this.db, {
         actor: 'system:compactor',
         plane: 'steward',
         action: 'steward.thread.compacted',
         targetRef: input.threadId,
         metadata: {
-          summary_id: summaryId,
+          episode_id: episodeId,
+          summary_id: episodeId,
+          seq,
+          source: built.source,
           compacted_messages: spanToCompact.length,
+          from_message_id: firstRow.id,
+          to_message_id: upToRow.id,
           up_to_message_id: upToRow.id,
-          token_count: summaryTokenCount,
+          token_count: built.token_count,
+          low_water_target_tokens: assessment.lowWaterTokens,
         },
         timestamp: nowIso,
       });
     });
 
+    const assessmentAfter = this.assessThreadBudget(input.threadId, assessmentOptions);
     return {
       compacted: true,
-      summaryId,
+      episodeId,
+      summaryId: episodeId,
+      seq,
       compactedMessageCount: spanToCompact.length,
+      fromMessageId: firstRow.id,
       upToMessageId: upToRow.id,
-      summaryTokenCount,
+      summaryTokenCount: built.token_count,
+      source: built.source,
+      assessmentAfter,
     };
   }
 
@@ -297,6 +341,9 @@ export class ThreadCompactor {
     readonly threadId: string;
     readonly traceId: string;
     readonly contextWindow?: number | undefined;
+    readonly baseTokens?: number | undefined;
+    readonly baseParts?: Partial<ContextBudgetParts> | undefined;
+    readonly excludeMessageId?: string | undefined;
   }): Promise<CompactionResult> {
     if (this.inFlightThreads.has(input.threadId)) {
       return { compacted: false, compactedMessageCount: 0, summaryTokenCount: 0 };
@@ -307,6 +354,9 @@ export class ThreadCompactor {
         threadId: input.threadId,
         traceId: input.traceId,
         contextWindow: input.contextWindow,
+        baseTokens: input.baseTokens,
+        baseParts: input.baseParts,
+        excludeMessageId: input.excludeMessageId,
       });
     } finally {
       this.inFlightThreads.delete(input.threadId);

@@ -21,6 +21,7 @@ import {
   FilmStrip as Film,
   SquaresFour as LayoutGrid,
   PresentationChart as Presentation,
+  Quotes,
   ArrowBendUpLeft as Reply,
   SpeakerHigh as Volume2,
   X,
@@ -135,6 +136,7 @@ export interface ChatStreamProps {
   readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
   readonly onOpenBoard?: ((boardId: string) => void) | undefined;
   readonly onReplyToMessage?: ((quote: MessageQuote) => void) | undefined;
+  readonly onOpenReceipt?: ((messageId: string) => void) | undefined;
   readonly onInspectBrowserSession?: ((sessionId: string) => void) | undefined;
   readonly onBrowserSessionAction?:
     ((sessionId: string, action: 'takeover' | 'handback' | 'stop') => void) | undefined;
@@ -754,6 +756,7 @@ export function ChatStream({
   onOpenAttachment,
   onOpenBoard,
   onReplyToMessage,
+  onOpenReceipt,
   onInspectBrowserSession,
   onBrowserSessionAction,
 }: ChatStreamProps) {
@@ -1764,7 +1767,8 @@ export function ChatStream({
     const text = (parsed.text ?? '').trim();
     if ((!text && items.length === 0) || (msg.role !== 'user' && msg.role !== 'ailora')) return;
     const width = 180;
-    const height = items.length > 0 ? 148 : 100;
+    const hasReceipt = msg.role === 'ailora' && !msg.id.startsWith('local_');
+    const height = (items.length > 0 ? 148 : 100) + (hasReceipt ? 48 : 0);
     const x = Math.min(
       Math.max(8, anchor.left + anchor.width / 2 - width / 2),
       window.innerWidth - width - 8,
@@ -2938,6 +2942,17 @@ export function ChatStream({
                 >
                   <Reply size={16} aria-hidden="true" className="ailora-sig sig-reply" />
                 </button>
+                {msg.role === 'ailora' && !msg.id.startsWith('local_') && onOpenReceipt ? (
+                  <button
+                    type="button"
+                    className="bubble-action-btn"
+                    aria-label={copy.messageMenuReceipt}
+                    title={copy.messageMenuReceipt}
+                    onClick={() => onOpenReceipt(msg.id)}
+                  >
+                    <Quotes size={16} aria-hidden="true" />
+                  </button>
+                ) : null}
                 {deliveryItems.length > 0 ? (
                   <button
                     type="button"
@@ -3197,6 +3212,22 @@ export function ChatStream({
           >
             {copy.messageMenuReply}
           </button>
+          {messageMenu.role === 'ailora' &&
+          !messageMenu.messageId.startsWith('local_') &&
+          onOpenReceipt ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="message-menu-item"
+              onClick={() => {
+                const targetId = messageMenu.messageId;
+                setMessageMenu(null);
+                onOpenReceipt(targetId);
+              }}
+            >
+              {copy.messageMenuReceipt}
+            </button>
+          ) : null}
           {messageMenu.items.length > 0 ? (
             <button
               type="button"

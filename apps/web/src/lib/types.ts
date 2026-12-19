@@ -1,12 +1,21 @@
 import type {
   ContentBlock,
+  DecisionPortConfig,
   DeliveryIntent,
   InteractionQuestion,
+  MessageReceipt,
   PresenceState,
   WorkerAdapterKind,
 } from '@ailora/protocol';
 
-export type { ContentBlock, DeliveryIntent, InteractionQuestion, WorkerAdapterKind };
+export type {
+  ContentBlock,
+  DecisionPortConfig,
+  DeliveryIntent,
+  InteractionQuestion,
+  MessageReceipt,
+  WorkerAdapterKind,
+};
 
 export type LocaleCode = 'zh-CN' | 'en-US';
 export type WorkspaceView = 'dialogue' | 'watch' | 'collection';
@@ -1612,4 +1621,51 @@ export interface ResetPreviewPayload {
   readonly configured_handles: readonly string[];
   readonly note: string;
   readonly backup_endpoint: string;
+}
+
+export type ThreadContextLevel = 'relaxed' | 'normal' | 'crowded';
+
+export interface ThreadContextEpisodeSummary {
+  readonly id: string;
+  readonly seq: number;
+  readonly source: 'model' | 'extractive' | 'legacy_import';
+  readonly created_at: string;
+  readonly summary_md: string;
+}
+
+export interface ThreadContextStatus {
+  readonly thread_id: string;
+  readonly last_compacted_at: string | null;
+  readonly level: ThreadContextLevel;
+  readonly episode_count: number;
+  readonly pinned_count: number;
+  readonly latest_episode: {
+    readonly id: string;
+    readonly seq: number;
+    readonly source: 'model' | 'extractive' | 'legacy_import';
+    readonly created_at: string;
+    readonly summary_preview: string;
+  } | null;
+  readonly recent_episodes: readonly ThreadContextEpisodeSummary[];
+  readonly budget: {
+    readonly totalTokens: number;
+    readonly contextWindowTokens: number;
+    readonly highWaterTokens: number;
+    readonly lowWaterTokens: number;
+    readonly hardLimitTokens: number;
+    readonly pressureRatio: number;
+    readonly level: ThreadContextLevel;
+    readonly shouldCompactSoft: boolean;
+    readonly shouldCompactHard: boolean;
+    readonly frozenPrefixTokens: number;
+    readonly directContractTokens: number;
+    readonly toolSchemaTokens: number;
+    readonly episodeTokens: number;
+    readonly pinnedFactTokens: number;
+    readonly historyMessageTokens: number;
+    readonly recalledClaimTokens: number;
+    readonly memoryUpdateTokens: number;
+    readonly attachmentTokens: number;
+    readonly currentUserTokens: number;
+  };
 }

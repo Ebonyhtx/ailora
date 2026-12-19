@@ -153,6 +153,52 @@ export interface ModelsCopy {
   readonly pickerCustomDesc: string;
   readonly pickerCustomModelFallback: string;
 
+  // Decision port section
+  readonly decisionPortEyebrow: string;
+  readonly decisionPortTitle: string;
+  readonly decisionPortDesc: string;
+  readonly decisionPortSwitchTitle: string;
+  readonly decisionPortSwitchDesc: string;
+  readonly decisionPortBaseUrl: string;
+  readonly decisionPortBaseUrlPlaceholder: string;
+  readonly decisionPortModel: string;
+  readonly decisionPortModelPlaceholder: string;
+  readonly decisionPortCredentialRef: string;
+  readonly decisionPortCredentialRefPlaceholder: string;
+  readonly decisionPortTimeoutMs: string;
+  readonly decisionPortSave: string;
+  readonly decisionPortSaved: string;
+  readonly decisionPortInvalidUrl: string;
+  readonly decisionPortInvalidModel: string;
+  readonly decisionPortInvalidCredential: string;
+  readonly decisionPortInvalidTimeout: string;
+  readonly decisionPortLoadError: string;
+  readonly decisionPortVaultLocked: string;
+  readonly decisionPortIncompleteHint: string;
+  readonly decisionPortOnTitle: string;
+  readonly decisionPortOnBody: string;
+  readonly decisionPortOnConfirm: string;
+  readonly decisionPortOffTitle: string;
+  readonly decisionPortOffBody: string;
+  readonly decisionPortOffConfirm: string;
+
+  // Context status (read-only)
+  readonly contextStatusEyebrow: string;
+  readonly contextStatusTitle: string;
+  readonly contextStatusDesc: string;
+  readonly contextStatusLevel: string;
+  readonly contextStatusLevels: {
+    readonly relaxed: string;
+    readonly normal: string;
+    readonly crowded: string;
+  };
+  readonly contextStatusLastCompacted: string;
+  readonly contextStatusNever: string;
+  readonly contextStatusEpisodes: string;
+  readonly contextStatusPinned: string;
+  readonly contextStatusUnavailable: string;
+  readonly contextStatusLoading: string;
+
   // Memory rhythm section
   readonly familiarOnTitle: string;
   readonly familiarOnBody: string;
@@ -376,6 +422,50 @@ export const MODELS_ZH: ModelsCopy = {
   pickerSearchAria: '搜索提供方',
   pickerCustomDesc: '自由填写 OpenAI、Anthropic 或 Gemini 兼容地址与密钥',
   pickerCustomModelFallback: '自由填入模型',
+
+  // Decision port section
+  decisionPortEyebrow: '选择端口',
+  decisionPortTitle: '外部快速选择',
+  decisionPortDesc:
+    '默认关闭。开启后只把精简后的候选与任务句发给显式配置的 HTTPS 地址，请求与响应正文不会落盘或写入日志；如需凭据，请先在设置里保存凭据句柄。',
+  decisionPortSwitchTitle: '启用外部快速选择',
+  decisionPortSwitchDesc: '仅作为极薄的可选端口，不会自动接入对话或后台流程。',
+  decisionPortBaseUrl: 'HTTPS 地址',
+  decisionPortBaseUrlPlaceholder: 'https://example.com/select',
+  decisionPortModel: '模型名',
+  decisionPortModelPlaceholder: '填写模型名',
+  decisionPortCredentialRef: '凭据句柄（可选）',
+  decisionPortCredentialRefPlaceholder: 'cred://...',
+  decisionPortTimeoutMs: '超时（毫秒）',
+  decisionPortSave: '保存端口设置',
+  decisionPortSaved: '已自动保存',
+  decisionPortInvalidUrl: '请输入以 https:// 开头的地址。',
+  decisionPortInvalidModel: '请填写模型名。',
+  decisionPortInvalidCredential: '凭据只能填写 cred:// 开头的句柄。',
+  decisionPortInvalidTimeout: '超时需要在 500 到 30000 毫秒之间。',
+  decisionPortLoadError: '快速选择设置暂时无法读取。',
+  decisionPortVaultLocked: '保险箱尚未解锁；凭据句柄可先留空，解锁后再配置。',
+  decisionPortIncompleteHint: '填写有效的 HTTPS 地址与模型名后会自动保存。',
+  decisionPortOnTitle: '开启外部快速选择？',
+  decisionPortOnBody:
+    '开启后，只会在你配置好 HTTPS 地址与模型名后，把精简候选与任务句发往该地址；请求与响应正文不会写入数据库或日志。',
+  decisionPortOnConfirm: '确认开启',
+  decisionPortOffTitle: '关闭外部快速选择？',
+  decisionPortOffBody: '关闭后外部快速选择端口立即停用；已填写的地址、模型名与凭据句柄不会保留。',
+  decisionPortOffConfirm: '确认关闭',
+
+  // Context status (read-only)
+  contextStatusEyebrow: '上下文',
+  contextStatusTitle: '对话上下文',
+  contextStatusDesc: '只读显示当前主线对话的上下文占用状态与最近一次整理时间。',
+  contextStatusLevel: '当前状态',
+  contextStatusLevels: { relaxed: '宽松', normal: '正常', crowded: '拥挤' },
+  contextStatusLastCompacted: '最近整理',
+  contextStatusNever: '尚未整理',
+  contextStatusEpisodes: '已整理片段',
+  contextStatusPinned: '置顶引用',
+  contextStatusUnavailable: '暂时读不到上下文状态。',
+  contextStatusLoading: '正在读取上下文状态…',
 
   // Memory rhythm section
   familiarOnTitle: '让她慢慢熟悉你？',
@@ -608,6 +698,55 @@ export const MODELS_EN: ModelsCopy = {
   pickerSearchAria: 'Search providers',
   pickerCustomDesc: 'Any OpenAI, Anthropic, or Gemini compatible Base URL & key',
   pickerCustomModelFallback: 'Custom Model',
+
+  // Decision port section
+  decisionPortEyebrow: 'Decision port',
+  decisionPortTitle: 'External quick selection',
+  decisionPortDesc:
+    'Off by default. When on, only pruned candidates and the task sentence are sent to an explicit HTTPS endpoint; request and response bodies are never stored or logged. Save a credential handle in settings first if one is needed.',
+  decisionPortSwitchTitle: 'Enable external quick selection',
+  decisionPortSwitchDesc:
+    'A thin optional port only; it is not wired into dialogue or background flows automatically.',
+  decisionPortBaseUrl: 'HTTPS endpoint',
+  decisionPortBaseUrlPlaceholder: 'https://example.com/select',
+  decisionPortModel: 'Model name',
+  decisionPortModelPlaceholder: 'Enter a model name',
+  decisionPortCredentialRef: 'Credential handle (optional)',
+  decisionPortCredentialRefPlaceholder: 'cred://...',
+  decisionPortTimeoutMs: 'Timeout (ms)',
+  decisionPortSave: 'Save port settings',
+  decisionPortSaved: 'Saved automatically',
+  decisionPortInvalidUrl: 'Enter an address starting with https://.',
+  decisionPortInvalidModel: 'Enter a model name.',
+  decisionPortInvalidCredential: 'Use a credential handle starting with cred://.',
+  decisionPortInvalidTimeout: 'Timeout must be between 500 and 30000 milliseconds.',
+  decisionPortLoadError: 'Could not load decision port settings.',
+  decisionPortVaultLocked:
+    'The vault is locked; leave the credential handle empty for now and set it after unlocking.',
+  decisionPortIncompleteHint:
+    'Settings save automatically once a valid HTTPS endpoint and model name are filled in.',
+  decisionPortOnTitle: 'Turn on external quick selection?',
+  decisionPortOnBody:
+    'Once on, pruned candidates and the task sentence go only to the HTTPS endpoint you configure; request and response bodies are never written to the database or logs.',
+  decisionPortOnConfirm: 'Turn on',
+  decisionPortOffTitle: 'Turn off external quick selection?',
+  decisionPortOffBody:
+    'The external quick selection port stops immediately; the endpoint, model name, and credential handle are not retained.',
+  decisionPortOffConfirm: 'Turn off',
+
+  // Context status (read-only)
+  contextStatusEyebrow: 'Context',
+  contextStatusTitle: 'Conversation context',
+  contextStatusDesc:
+    'Read-only view of the main conversation context pressure and latest compaction time.',
+  contextStatusLevel: 'Current state',
+  contextStatusLevels: { relaxed: 'Relaxed', normal: 'Normal', crowded: 'Crowded' },
+  contextStatusLastCompacted: 'Last compacted',
+  contextStatusNever: 'Not yet compacted',
+  contextStatusEpisodes: 'Episodes',
+  contextStatusPinned: 'Pinned references',
+  contextStatusUnavailable: 'Context status is unavailable right now.',
+  contextStatusLoading: 'Loading context status...',
 
   // Memory rhythm section
   familiarOnTitle: 'Let Ailora know you over time?',

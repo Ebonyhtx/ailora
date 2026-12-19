@@ -265,12 +265,14 @@ export async function fetchWithSsrfGuard(
         return { response, finalTarget: target };
       }
       if (hops >= maxRedirects) {
+        await response.body?.cancel().catch(() => undefined);
         throw new AiloraError(
           'ERR_SSRF_BLOCKED',
           `Outbound redirect count exceeded max limit of ${maxRedirects}`,
         );
       }
       hops += 1;
+      await response.body?.cancel().catch(() => undefined);
       currentUrl = new URL(location, target.url).toString();
       continue;
     }

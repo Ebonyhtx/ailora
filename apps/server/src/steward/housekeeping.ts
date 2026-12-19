@@ -5,6 +5,7 @@ import { DISK_CRIT_PCT, DISK_WARN_PCT } from '@ailora/protocol';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import type { ClaimRow } from './claims.js';
 import { defaultDiskUsedRatio, workspaceDatabasePaths } from './disk-metrics.js';
+import { pruneInvalidPinnedFacts } from './episodes.js';
 
 export type StatFsRatioFn = (path: string) => number;
 
@@ -33,6 +34,7 @@ export interface HousekeepingReport {
   readonly prunedNoiseClaims: number;
   readonly deduplicatedClaims: number;
   readonly demotedCoreClaims: number;
+  readonly prunedPinnedFacts: number;
   readonly cleanedStreams: number;
   readonly cleanedInvites: number;
   readonly purgedTrashItems: number;
@@ -342,6 +344,7 @@ export function runNightlyHousekeeping(input: {
       prunedNoiseClaims: 0,
       deduplicatedClaims: wouldDedupe,
       demotedCoreClaims: Math.max(0, activeRows.length - maxCoreClaims),
+      prunedPinnedFacts: 0,
       cleanedStreams: (
         input.db
           .prepare(
@@ -500,6 +503,9 @@ export function runNightlyHousekeeping(input: {
       }
     }
 
+    // Drop pinned-fact references whose authoritative claim/routine no longer qualifies (ADR-0070).
+    const prunedPinnedFacts = pruneInvalidPinnedFacts(input.db, undefined, nowIso);
+
     // Recover orphaned streaming locks left behind by interrupted connections or crashes (>30m)
     const streamRes = input.db
       .prepare(
@@ -566,6 +572,7 @@ export function runNightlyHousekeeping(input: {
         pruned_noise: prunedNoiseClaims,
         deduplicated: deduplicatedClaims,
         demoted_core: demotedCoreClaims,
+        pruned_pinned_facts: prunedPinnedFacts,
         cleaned_streams: Number(streamRes.changes),
         cleaned_invites: Number(inviteExpireRes.changes) + Number(inviteDeleteRes.changes),
         purged_trash_items: purgedTrashItems,
@@ -579,6 +586,7 @@ export function runNightlyHousekeeping(input: {
       prunedNoiseClaims,
       deduplicatedClaims,
       demotedCoreClaims,
+      prunedPinnedFacts,
       cleanedStreams: Number(streamRes.changes),
       cleanedInvites: Number(inviteExpireRes.changes) + Number(inviteDeleteRes.changes),
       purgedTrashItems,
@@ -669,6 +677,7 @@ export function runNightlyHousekeeping(input: {
     prunedNoiseClaims: dbStats.prunedNoiseClaims,
     deduplicatedClaims: dbStats.deduplicatedClaims,
     demotedCoreClaims: dbStats.demotedCoreClaims,
+    prunedPinnedFacts: dbStats.prunedPinnedFacts,
     cleanedStreams: dbStats.cleanedStreams,
     cleanedInvites: dbStats.cleanedInvites,
     purgedTrashItems: dbStats.purgedTrashItems,

@@ -107,22 +107,27 @@ async function showIndicator(tabId, active) {
 }
 
 async function executeAction(tabId, frame) {
+  // Protocol frames carry tab ids as strings ("123"); Chrome tabs APIs require integer ids.
+  const tabIdNum = Number(tabId);
+  if (!Number.isInteger(tabIdNum) || tabIdNum < 0) {
+    throw new Error('Invalid tab id');
+  }
   const { action } = frame;
   if (action === 'navigate') {
     if (!frame.url) throw new Error('Missing URL');
-    await chrome.tabs.update(tabId, { url: frame.url });
-    await waitForTabComplete(tabId, 20000);
-    return snapshotTab(tabId);
+    await chrome.tabs.update(tabIdNum, { url: frame.url });
+    await waitForTabComplete(tabIdNum, 20000);
+    return snapshotTab(tabIdNum);
   }
   if (action === 'screenshot') {
     const dataUrl = await chrome.tabs.captureVisibleTab(undefined, { format: 'png' });
     const base64 = dataUrl.includes(',') ? dataUrl.slice(dataUrl.indexOf(',') + 1) : dataUrl;
     return { screenshot_b64: base64 };
   }
-  if (action === 'snapshot') return snapshotTab(tabId);
+  if (action === 'snapshot') return snapshotTab(tabIdNum);
   if (action === 'click') {
     const result = await runInTab(
-      tabId,
+      tabIdNum,
       (selector) => {
         const el = selector ? document.querySelector(selector) : null;
         if (!el) return { error: 'Element not found' };
@@ -134,11 +139,11 @@ async function executeAction(tabId, frame) {
       [frame.selector || ''],
     );
     if (result.error) throw new Error(result.error);
-    return snapshotTab(tabId);
+    return snapshotTab(tabIdNum);
   }
   if (action === 'type') {
     const result = await runInTab(
-      tabId,
+      tabIdNum,
       (text, selector) => {
         const el = selector ? document.querySelector(selector) : document.activeElement;
         if (
@@ -165,11 +170,11 @@ async function executeAction(tabId, frame) {
       [frame.text || '', frame.selector || ''],
     );
     if (result.error) throw new Error(result.error);
-    return snapshotTab(tabId);
+    return snapshotTab(tabIdNum);
   }
   if (action === 'scroll') {
     await runInTab(
-      tabId,
+      tabIdNum,
       (direction) => {
         if (direction === 'top') window.scrollTo(0, 0);
         else if (direction === 'bottom') window.scrollTo(0, document.body.scrollHeight);
@@ -177,11 +182,11 @@ async function executeAction(tabId, frame) {
       },
       [frame.direction || 'down'],
     );
-    return snapshotTab(tabId);
+    return snapshotTab(tabIdNum);
   }
   if (action === 'close' || action === 'handback' || action === 'takeover') {
-    await showIndicator(tabId, action === 'takeover');
-    return snapshotTab(tabId);
+    await showIndicator(tabIdNum, action === 'takeover');
+    return snapshotTab(tabIdNum);
   }
   throw new Error(`Unsupported action ${action}`);
 }
@@ -300,7 +305,7 @@ function connect() {
           if (frame.type === 'action') {
             try {
               const result = await executeAction(frame.tab_id, frame);
-              await showIndicator(frame.tab_id, true);
+              await showIndicator(Number(frame.tab_id), true);
               safeSend({
                 type: 'action_result',
                 request_id: frame.request_id,
@@ -445,10 +450,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     revoke_token: revokeToken,
     grant_tab: grantCurrentTab,
     revoke_tab: revokeCurrentTab,
-    status: async () => ({
-      connected: Boolean(socket && socket.readyState === WebSocket.OPEN),
-      hasToken: Boolean(connectedToken),
-    }),
+    status: async () => {
+      const config = await loadConfig();
+      return {
+        connected: Boolean(socket && socket.readyState === WebSocket.OPEN),
+        hasToken: Boolean(config.pairingToken || connectedToken),
+      };
+    },
   };
   const handler = handlers[message.type];
   if (!handler) return false;

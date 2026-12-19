@@ -848,7 +848,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       await worker.drainQueuedRuns(3);
 
       expect(adapterState.calls).toBe(1);
-      expect(calls.filter((c) => c.kind === 'verifier')).toHaveLength(2);
+      expect(calls.filter((c) => c.kind === 'verifier')).toHaveLength(3);
       expect(calls.find((c) => c.kind === 'verifier')?.maxOutputTokens).toBe(1104);
       const verificationRow = h.db
         .prepare(
@@ -1741,10 +1741,12 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       const runFallback = spawnVerifier('p2:verifier-finalize-fallback');
       mkdirSync(join(dir, `tasks/${runFallback.id}`), { recursive: true });
       let fallbackCalls = 0;
+      const fallbackRequests: Array<{ readonly messages?: readonly unknown[] }> = [];
       const fallbackGateway = {
         isTierReady: () => true,
-        generateText: async () => {
+        generateText: async (req: { readonly messages?: readonly unknown[] }) => {
           fallbackCalls += 1;
+          fallbackRequests.push(req);
           return { text: 'still not json', responseMessages: [] };
         },
       };
@@ -1775,13 +1777,66 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           drainSteers: () => [],
         },
       );
-      expect(fallbackCalls).toBe(2);
+      expect(fallbackCalls).toBe(3);
+      expect(JSON.stringify(fallbackRequests[2]?.messages ?? [])).toContain(
+        'Previous reply was not a valid bare verdict object',
+      );
       expect(fallback.status).toBe('completed');
       expect(JSON.parse(fallback.summary)).toMatchObject({
         verdict: 'unavailable',
         reasons: ['unparseable_verifier_output'],
       });
       expect(fallback.summary).not.toContain('已完成「');
+
+      const runRetryRecover = spawnVerifier('p2:verifier-finalize-retry-recover');
+      mkdirSync(join(dir, `tasks/${runRetryRecover.id}`), { recursive: true });
+      let retryRecoverCalls = 0;
+      const retryRecoverGateway = {
+        isTierReady: () => true,
+        generateText: async () => {
+          retryRecoverCalls += 1;
+          if (retryRecoverCalls <= 2) {
+            return { text: 'not json yet', responseMessages: [] };
+          }
+          return {
+            text: '{"verdict":"pass","reasons":["核对通过"],"required_changes":[]}',
+            responseMessages: [],
+          };
+        },
+      };
+      const retryRecovered = await adapter.execute(
+        {
+          runId: runRetryRecover.id,
+          threadId: 'thread_main',
+          traceId: 'tr_verifier_finalize_retry_recover',
+          title: 'Verify finalize retry',
+          intent: 'verify finalize retry',
+          mode: 'react',
+          adapter: 'builtin',
+          agentRole: 'verifier',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${runRetryRecover.id}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+          metadata: { verification_packet: { goal: 'verify', criteria: [] } },
+        },
+        {
+          db,
+          dataDir: dir,
+          gateway: retryRecoverGateway as unknown as ModelGateway,
+          approvalGate: new ApprovalGate(db),
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+        },
+      );
+      expect(retryRecoverCalls).toBe(3);
+      expect(retryRecovered.status).toBe('completed');
+      expect(JSON.parse(retryRecovered.summary)).toMatchObject({
+        verdict: 'pass',
+        reasons: ['核对通过'],
+      });
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });

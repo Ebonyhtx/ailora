@@ -78,6 +78,10 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
       'pricing',
       'cache',
       'custom',
+      '外部快速选择',
+      '选择端口',
+      'decision port',
+      'fast selection',
     ],
   },
   {

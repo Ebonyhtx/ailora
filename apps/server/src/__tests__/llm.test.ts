@@ -11,6 +11,7 @@ import {
   ModelGateway,
   TransportTextProjector,
   completeMissingToolResults,
+  compactPromptCacheToolInputHistory,
   applyProviderCacheHints,
   buildPrefixStablePrompt,
   buildProviderOptionsForRoute,
@@ -2043,6 +2044,174 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
       expect(writePart.input?.content ?? '').not.toContain('x'.repeat(5000));
       expect(writePart.input?.content ?? '').not.toContain('use read or the workspace tools');
       expect(writePart.providerOptions?.['ailoraRawToolInput']).toBeUndefined();
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
+  });
+
+  it('compacts redundant update_plan inputs deterministically across steps and checkpoint resumes', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const tv = createTempVault();
+    try {
+      runMigrations(db);
+      tv.vault.setSecret('cred://plan-cache', 'sk-plan-cache-test');
+      const longSteps = (status: string) => [
+        {
+          id: 'search',
+          title: '在侧栏加入按标题搜索与筛选，支持清空与无结果提示',
+          acceptance_criterion: '输入关键词可筛选对应篇目并显示温和提示',
+          status,
+        },
+        {
+          id: 'marks',
+          title: '为每篇文章加入书签收藏并本地持久化，提供书签筛选入口',
+          acceptance_criterion: '刷新后书签仍保留并只显示收藏篇目',
+          status,
+        },
+        {
+          id: 'theme',
+          title: '调整为更温暖安静的米白暖棕琥珀配色，保留翻篇字号夜读',
+          acceptance_criterion: '三篇全文完整且配色温暖低饱和、对比度足够',
+          status,
+        },
+      ];
+      const rawLongPlan = JSON.stringify({ steps: longSteps('running') });
+      expect(rawLongPlan.length).toBeGreaterThan(320);
+      const model = new MockLanguageModelV4({
+        provider: 'ailoraCompatible',
+        modelId: 'plan-cache-model',
+        doGenerate: [
+          {
+            content: [
+              {
+                type: 'tool-call',
+                toolCallId: 'tc_plan_1',
+                toolName: 'update_plan',
+                input: rawLongPlan,
+              },
+            ],
+            finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+            usage: {
+              inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 20, text: 10, reasoning: 10 },
+            },
+            warnings: [],
+          },
+          {
+            content: [{ type: 'text', text: 'planned' }],
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: {
+              inputTokens: { total: 200, noCache: 50, cacheRead: 150, cacheWrite: 0 },
+              outputTokens: { total: 10, text: 10, reasoning: 0 },
+            },
+            warnings: [],
+          },
+          {
+            content: [{ type: 'text', text: 'resumed' }],
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: {
+              inputTokens: { total: 220, noCache: 20, cacheRead: 200, cacheWrite: 0 },
+              outputTokens: { total: 8, text: 8, reasoning: 0 },
+            },
+            warnings: [],
+          },
+        ],
+      });
+      const gateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai_compatible',
+              apiProtocol: 'openai_chat',
+              modelId: 'plan-cache-model',
+              credentialHandle: 'cred://plan-cache',
+              baseUrl: 'https://plan-cache.example.com/v1',
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+            },
+          ],
+        },
+        resolveLanguageModel: () => wrapOpenAICompatibleRawToolInput(model),
+      });
+      const tools = {
+        update_plan: tool({
+          description: 'Plan',
+          inputSchema: jsonSchema({
+            type: 'object',
+            properties: { steps: { type: 'array' } },
+            required: ['steps'],
+          }),
+          execute: async () => ({ ok: true, plan_version: 1 }),
+        }),
+      };
+      const first = await gateway.generateText({
+        tier: 'balanced',
+        scenario: 'creation',
+        plane: 'capabilities',
+        traceId: 'tr_plan_compaction',
+        prompt: 'plan the app',
+        maxSteps: 2,
+        tools,
+      });
+      expect(first.text).toBe('planned');
+      const stepTwoAssistant = model.doGenerateCalls[1]?.prompt.find(
+        (message) => message.role === 'assistant',
+      );
+      const stepTwoPart = stepTwoAssistant?.content.find(
+        (part) => part.type === 'tool-call' && part.toolName === 'update_plan',
+      ) as { input?: unknown; providerOptions?: Record<string, unknown> } | undefined;
+      expect(stepTwoPart?.input).toEqual({
+        steps: [
+          { id: 'search', title: 'search', status: 'running' },
+          { id: 'marks', title: 'marks', status: 'running' },
+          { id: 'theme', title: 'theme', status: 'running' },
+        ],
+      });
+      expect(JSON.stringify(stepTwoPart?.input)).not.toContain('acceptance_criterion');
+      expect(stepTwoPart?.providerOptions?.['ailoraRawToolInput']).toBeUndefined();
+      const stepTwoInputJson = JSON.stringify(stepTwoPart?.input);
+
+      // A resumed generateText call after a checkpoint reuses the persisted responseMessages;
+      // deterministic compaction must keep the assistant tool-call bytes identical so the
+      // provider prefix cache is preserved across the resume boundary.
+      const resumed = await gateway.generateText({
+        tier: 'balanced',
+        scenario: 'creation',
+        plane: 'capabilities',
+        traceId: 'tr_plan_compaction_resume',
+        messages: [...(first.responseMessages ?? [])],
+        maxSteps: 1,
+        tools,
+      });
+      expect(resumed.text).toBe('resumed');
+      const resumeAssistant = model.doGenerateCalls[2]?.prompt.find(
+        (message) => message.role === 'assistant',
+      );
+      const resumePart = resumeAssistant?.content.find(
+        (part) => part.type === 'tool-call' && part.toolName === 'update_plan',
+      ) as { input?: unknown } | undefined;
+      expect(JSON.stringify(resumePart?.input)).toBe(stepTwoInputJson);
+
+      // Small update_plan payloads and other tools stay byte-identical.
+      const smallRaw = '{"steps":[{"id":"s1","title":"build","status":"running"}]}';
+      const smallHistory = [
+        {
+          role: 'assistant' as const,
+          content: [
+            {
+              type: 'tool-call' as const,
+              toolCallId: 'tc_small',
+              toolName: 'update_plan',
+              input: smallRaw,
+              providerOptions: { ailoraRawToolInput: { raw: smallRaw } },
+            },
+          ],
+        },
+      ];
+      expect(compactPromptCacheToolInputHistory(smallHistory as never)).toBe(smallHistory);
     } finally {
       tv.cleanup();
       db.close();

@@ -106,6 +106,9 @@ const WatchWorkspace = lazy(() =>
 const SettingsDialog = lazy(() =>
   import('./components/SettingsDialog.js').then((module) => ({ default: module.SettingsDialog })),
 );
+const ReceiptDrawer = lazy(() =>
+  import('./components/ReceiptDrawer.js').then((module) => ({ default: module.ReceiptDrawer })),
+);
 
 interface SpeechRecognitionAlternativeLike {
   readonly transcript: string;
@@ -365,6 +368,21 @@ export function App() {
     readonly id: string;
     readonly seq: number;
   } | null>(null);
+  const [receiptMessageId, setReceiptMessageId] = useState<string | null>(null);
+  const latestReceiptEntry = useMemo(() => {
+    const msg = [...messages]
+      .reverse()
+      .find((m) => m.role === 'ailora' && !m.id.startsWith('local_'));
+    if (!msg) return null;
+    let excerpt = '';
+    try {
+      const parsed = JSON.parse(msg.content_json) as { text?: string };
+      excerpt = (parsed.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 64);
+    } catch {
+      excerpt = '';
+    }
+    return { messageId: msg.id, ...(excerpt ? { excerpt } : {}) };
+  }, [messages]);
 
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [routines, setRoutines] = useState<RoutineRecord[]>([]);
@@ -1134,6 +1152,28 @@ export function App() {
       const t = evt.event_type;
 
       if (t === 'message.created') {
+        // A later successful assistant delivery (run presentation or direct reply) supersedes an
+        // earlier turn error banner; dispatch-only cards without text/run_id do not.
+        const payload = evt.payload;
+        const eventThreadId =
+          typeof payload['thread_id'] === 'string' ? payload['thread_id'] : undefined;
+        const content = payload['content'];
+        const contentText =
+          content &&
+          typeof content === 'object' &&
+          !Array.isArray(content) &&
+          typeof (content as Record<string, unknown>)['text'] === 'string'
+            ? ((content as Record<string, unknown>)['text'] as string).trim()
+            : '';
+        const hasRunId = typeof payload['run_id'] === 'string' && payload['run_id'].length > 0;
+        if (payload['role'] === 'ailora' && eventThreadId && (hasRunId || contentText.length > 0)) {
+          setTurnErrorByThread((prev) => {
+            if (!(eventThreadId in prev)) return prev;
+            const next = { ...prev };
+            delete next[eventThreadId];
+            return next;
+          });
+        }
         scheduleCoalescedRefresh('messages:active', () => {
           void loadMessagesForThread(activeThreadIdRef.current);
         });
@@ -2631,6 +2671,8 @@ export function App() {
         capsuleItems={capsuleItems}
         digestItems={digestItems}
         identityDocs={identityDocs}
+        receiptEntry={latestReceiptEntry}
+        onOpenReceipt={(messageId) => setReceiptMessageId(messageId)}
         showBrowserTab={isMobileViewport}
         browserSessions={browserSessions}
         onChangeTab={setCompanionTab}
@@ -2721,6 +2763,7 @@ export function App() {
                   setReplyQuote(quote);
                   window.requestAnimationFrame(() => composerRef.current?.focus());
                 }}
+                onOpenReceipt={(messageId) => setReceiptMessageId(messageId)}
                 onInspectBrowserSession={handleInspectBrowserSession}
                 onBrowserSessionAction={(sessionId, action) => {
                   void handleBrowserSessionAction(sessionId, action);
@@ -3464,6 +3507,25 @@ export function App() {
               setSettingsOpen(false);
               await hydrateDeskData('thread_main');
             }}
+          />
+        </SurfaceBoundary>
+      ) : null}
+
+      {/* Receipt Drawer */}
+      {receiptMessageId ? (
+        <SurfaceBoundary
+          loadingLabel={copy.surfaceLoadingLabel}
+          errorLabel={copy.surfaceLoadFailed}
+          reloadLabel={copy.surfaceReloadBtn}
+          overlay
+        >
+          <ReceiptDrawer
+            open
+            messageId={receiptMessageId}
+            copy={copy}
+            locale={locale}
+            timezone={userState.timezone}
+            onClose={() => setReceiptMessageId(null)}
           />
         </SurfaceBoundary>
       ) : null}

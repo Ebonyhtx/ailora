@@ -42,10 +42,10 @@ The core never embeds Chromium directly; it talks to a browser sidecar or extens
 ### 3. Desktop browser extension (shipped artifact)
 
 - MV3 extension with a Side Panel; Chrome and Edge builds.
-- The user grants a specific tab; the extension uses `chrome.debugger` (CDP) for trusted input/screenshots or `chrome.scripting` for DOM actions, with a visible “Ailora is operating this tab” indicator.
+- The user grants a specific tab; the extension uses `chrome.scripting` for DOM actions and `chrome.tabs` for navigation/status, with a visible “Ailora is operating this tab” indicator. The originally proposed optional `debugger` permission was removed by ADR-0070 and is no longer requested or referenced.
 - No all-tabs control, no cookie export, no reading unrelated tabs.
 - Extension connects to local/remote Ailora over WebSocket with a pairing token; per-tab/site permission.
-- If store review rejects `debugger`, fall back to `scripting` plus user takeover.
+- If `scripting` is insufficient for a future action, fall back to explicit user takeover; do not reintroduce `debugger` without a new security review.
 
 ### 4. Mobile: two first-class modes
 
@@ -100,7 +100,7 @@ Ailora cannot inject into arbitrary system Safari/Chrome on iOS/Android. “Cont
 
 - **Shipped**: `orchestrator/browser-session-manager.ts` implements one action contract (`navigate`/`snapshot`/`click`/`type`/`scroll`/`screenshot`/`takeover`/`handback`/`close`), persisted `browser_sessions` + `browser_session_events`, restart recovery, live cards, SSRF/allowlist checks, CAPTCHA/login pauses, 429 hard stops, purchase pre-approval + fresh `once` approval, and Footprint evidence on close.
 - **Managed provider**: `capabilities/browser-engine.ts` (`PlaywrightCdpBrowserEngine`) connects over loopback/internal CDP to the `ailora-browser` sidecar acquired through `sandbox-broker`; downloads are validated and saved under `tasks/<run-id>/quarantine/`.
-- **Extension + WSL bridge**: `orchestrator/browser-extension-bridge.ts` provides hashed pairing tokens, per-tab grants, WebSocket `/browser-bridge`, and bounded action dispatch; `extensions/ailora-browser/` is an unpacked Chrome/Edge MV3 artifact with a Side Panel (`tabs`/`scripting`/`sidePanel`/`storage`; `debugger` is optional only). Store packaging/review is not done.
+- **Extension + WSL bridge**: `orchestrator/browser-extension-bridge.ts` provides hashed pairing tokens, per-tab grants, WebSocket `/browser-bridge`, and bounded action dispatch; `extensions/ailora-browser/` is an unpacked Chrome/Edge MV3 artifact with a Side Panel (`tabs`/`scripting`/`sidePanel`/`storage`; Phase 1/ADR-0070 removed the unused optional `debugger` permission). Store packaging/review is not done.
 - **Mobile viewer**: shipped as the narrow-viewport (`<= 640px`) PWA `浏览` tab + `BrowserSessionDialog` (status, screenshot, takeover/handback/stop) over the same BrowserSessionManager session; `mobile-viewer` reuses the managed engine. Native `apps/mobile` remote streaming/WebRTC and on-device WebView remain v1.1.
 - **Live card & Footprint**: a `browser_session` card collapses to `ended` on close; closing the card only hides the slip locally, while `停止` closes the session and writes a `run_steps` evidence row.
-- **Honest limits**: `local-headed` uses the same configured CDP URL; there is no browser-in-browser native shell yet; extension live UI was verified with unit/bridge tests, not a live browser E2E.
+- **Honest limits**: `local-headed` uses the same configured CDP URL; there is no browser-in-browser native shell yet; extension live UI is verified by the wiring-level loopback browser E2E (`scripts/e2e-extension.mjs`: real extension/server/pairing/tabs/storage; permission prompts and scripting injection stubbed) as documented in ADR-0070 §2.4.

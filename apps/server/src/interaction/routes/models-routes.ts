@@ -4,6 +4,8 @@ import { z } from 'zod';
 import {
   AiloraError,
   CredentialHandleSchema,
+  DECISION_PORT_META_KEY,
+  DecisionPortConfigSchema,
   normalizeOrigin,
   safeJsonParse,
 } from '@ailora/protocol';
@@ -13,7 +15,9 @@ import {
   ModelStudioConfigSchema,
   ProvidersConfigV2Schema,
   ReasoningEffortSchema,
+  computeDecisionPortConfigValue,
   inferModelCapabilities,
+  loadDecisionPortConfig,
   synthesizeProvidersV2FromStudio,
   synthesizeStudioFromCatalog,
   type ProvidersConfigV2,
@@ -526,5 +530,41 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       });
     });
     return c.json({ ok: true, id });
+  });
+
+  app.get('/api/settings/decision-port', (c) => {
+    const vaultStatus = deps.gateway.getVaultStatus();
+    return c.json({
+      config: loadDecisionPortConfig(deps.db),
+      vault_unlocked: vaultStatus.vault_unlocked,
+    });
+  });
+
+  app.put('/api/settings/decision-port', async (c) => {
+    const body = await parseJsonRequest(c, DecisionPortConfigSchema);
+    const config = DecisionPortConfigSchema.parse(body);
+    const nowIso = new Date().toISOString();
+    withImmediateTx(deps.db, () => {
+      deps.db
+        .prepare(
+          `INSERT INTO system_meta (key, value, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        )
+        .run(DECISION_PORT_META_KEY, computeDecisionPortConfigValue(config), nowIso);
+      appendAuditLog(deps.db, {
+        actor: c.get('session')?.deviceId ?? 'user',
+        plane: 'interaction',
+        action: 'settings.decision_port.updated',
+        targetRef: DECISION_PORT_META_KEY,
+        metadata: {
+          mode: config.mode,
+          has_api_key_ref: Boolean(config.api_key_ref),
+          timeout_ms: config.timeout_ms,
+        },
+        timestamp: nowIso,
+      });
+    });
+    const vaultStatus = deps.gateway.getVaultStatus();
+    return c.json({ config, vault_unlocked: vaultStatus.vault_unlocked });
   });
 }

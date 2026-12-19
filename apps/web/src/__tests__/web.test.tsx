@@ -2621,6 +2621,114 @@ describe('Ailora v9.0 Web App', () => {
     });
   });
 
+  it('clears a stale turn error once a later assistant delivery arrives', async () => {
+    const muxRef: { current: AiloraWsMultiplexer | null } = { current: null };
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(function (
+      this: AiloraWsMultiplexer,
+    ) {
+      muxRef.current = this;
+    });
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
+    const fixtures = makeDefaultApiFixtures();
+    let messages = [...(fixtures.messagesByThread.thread_main ?? [])];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/session') return jsonResponse(fixtures.session);
+      if (url === '/api/settings') return jsonResponse(fixtures.settings);
+      if (url === '/api/character') return jsonResponse(fixtures.character);
+      if (url.startsWith('/api/threads?')) return jsonResponse({ items: fixtures.threads });
+      if (url.startsWith('/api/threads/thread_main/messages')) {
+        return jsonResponse({ items: messages, next_cursor: null, active_stream: null });
+      }
+      if (url === '/api/runs') return jsonResponse({ items: fixtures.runs });
+      if (url === '/api/routines') return jsonResponse({ routines: fixtures.routines });
+      if (url === '/api/requests') return jsonResponse({ items: fixtures.requests });
+      if (url === '/api/goals') return jsonResponse({ items: fixtures.goals });
+      if (url === '/api/boards') return jsonResponse({ items: fixtures.boards });
+      if (url === '/api/library') return jsonResponse({ items: fixtures.library });
+      if (url === '/api/identity/files') return jsonResponse({ items: fixtures.identityDocs });
+      if (url === '/api/devices') return jsonResponse({ items: fixtures.devices });
+      if (url === '/api/models/config') return jsonResponse(fixtures.modelConfig);
+      if (url.startsWith('/api/sync/events')) return jsonResponse({ items: [], next_seq: 1 });
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
+    });
+    const mux = muxRef.current as unknown as { handleWsFrame: (frame: unknown) => void };
+    await act(async () => {
+      mux.handleWsFrame({
+        kind: 'chat.error',
+        thread_id: 'thread_main',
+        stream_id: 's_err',
+        error: { code: 'turn_response_invalid', retryable: true },
+      });
+    });
+    expect(screen.getByTestId('turn-error-state')).toBeTruthy();
+
+    // A card-only assistant message from run dispatch does not prove a usable reply arrived.
+    await act(async () => {
+      mux.handleWsFrame({
+        kind: 'event',
+        event: {
+          seq: 1,
+          event_type: 'message.created',
+          entity_type: 'message',
+          entity_id: 'msg_card_only',
+          payload: {
+            message_id: 'msg_card_only',
+            thread_id: 'thread_main',
+            role: 'ailora',
+            content: { text: '', blocks: [] },
+          },
+          is_tombstone: false,
+          created_at: '2026-12-19T10:00:01.000Z',
+        },
+      });
+    });
+    expect(screen.getByTestId('turn-error-state')).toBeTruthy();
+
+    messages = [
+      ...messages,
+      {
+        id: 'msg_final',
+        thread_id: 'thread_main',
+        role: 'ailora',
+        content_json: JSON.stringify({ text: '更新好了，可以打开看看。' }),
+        client_mutation_id: null,
+        run_id: 'run_1',
+        unread: 0,
+        created_at: '2026-12-19T10:00:02.000Z',
+      },
+    ];
+    await act(async () => {
+      mux.handleWsFrame({
+        kind: 'event',
+        event: {
+          seq: 2,
+          event_type: 'message.created',
+          entity_type: 'message',
+          entity_id: 'msg_final',
+          payload: {
+            message_id: 'msg_final',
+            thread_id: 'thread_main',
+            role: 'ailora',
+            run_id: 'run_1',
+          },
+          is_tombstone: false,
+          created_at: '2026-12-19T10:00:02.000Z',
+        },
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('turn-error-state')).toBeNull();
+      expect(screen.getByText('更新好了，可以打开看看。')).toBeTruthy();
+    });
+  });
+
   it('merges full HTML docs into buildSandboxedBoardDocument without nesting doctype or height seams', () => {
     const rawFullDoc = [
       '<!doctype html>',

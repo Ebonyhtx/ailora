@@ -42,6 +42,7 @@ import {
   withUpdatedProviderFields,
 } from './model-section-helpers.js';
 import { ModelProviderPicker } from './ModelProviderPicker.js';
+import { DecisionPortSection } from './DecisionPortSection.js';
 export interface ModelsSectionProps {
   readonly locale: LocaleCode;
   readonly modelConfig: ModelConfigState | null;
@@ -1298,6 +1299,8 @@ export function ModelsSection({
           </div>
         </section>
       ) : null}
+
+      <DecisionPortSection locale={locale} onNotify={onNotify} />
 
       <ModelProviderPicker
         open={pickerOpen}

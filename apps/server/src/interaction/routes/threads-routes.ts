@@ -6,9 +6,13 @@ import {
   CursorPageQuerySchema,
   DeliveryIntentSchema,
   MAX_USER_REQUEST_CHARS,
+  toolsForProfileNames,
 } from '@ailora/protocol';
 import { appendEventLog, withImmediateTx } from '../../db/index.js';
 import { reassignThreadOwnedGoalsAndRoutines } from '../../orchestrator/index.js';
+import { buildThreadContextStatus } from '../../steward/index.js';
+import { estimateThreadBaseBudgetParts } from '../agent-core.js';
+import { serializeMainToolDefinitionsForBudget } from '../tool-budget.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 const CreateThreadSchema = z
@@ -269,6 +273,30 @@ export function registerThreadsRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     });
     deps.wsHub.flushPendingEvents();
     return c.json({ ok: true, note: '删掉一段对话，不会抹掉我记住的事' });
+  });
+
+  app.get('/api/threads/:id/context-status', (c) => {
+    const id = c.req.param('id');
+    const threadRow = deps.db.prepare('SELECT id FROM threads WHERE id = ?').get(id) as
+      { id: string } | undefined;
+    if (!threadRow) {
+      throw new AiloraError('ERR_NOT_FOUND', `Thread "${id}" not found`);
+    }
+    const routeMeta = deps.gateway.getPrimaryRouteMeta('dialogue', 'balanced');
+    const baseParts = estimateThreadBaseBudgetParts(
+      deps.db,
+      deps.dataDir ?? deps.workspaceDataDir,
+      id,
+      JSON.stringify(toolsForProfileNames('main')),
+      serializeMainToolDefinitionsForBudget(),
+    );
+    const status = buildThreadContextStatus({
+      db: deps.db,
+      threadId: id,
+      contextWindow: routeMeta.inferred.contextWindow,
+      baseParts,
+    });
+    return c.json(status);
   });
 
   app.get('/api/threads/:id/messages', (c) => {

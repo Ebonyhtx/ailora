@@ -194,7 +194,7 @@ Deterministic check (not an Agent): watch/WatchObserver.inspectAcceptance
 
 - `sqlite-vec` / Drizzle are not installed; recall uses FTS5 BM25 + salience.
 - Native `apps/mobile` and `apps/desktop` do not exist yet (v1.1). Mobile browser support today is the narrow-screen PWA `浏览` tab + screenshot/state dialog, not native remote streaming/WebRTC or an on-device WebView; `mobile-viewer` reuses the managed engine.
-- The Chrome/Edge MV3 extension is an unpacked artifact (`extensions/ailora-browser/`) with unit/bridge tests only: not store-packaged, and `debugger` permission is optional/unused.
+- The Chrome/Edge MV3 extension is an unpacked artifact (`extensions/ailora-browser/`) with unit/bridge tests plus a wiring-level real loopback browser E2E (`pnpm e2e:extension`: real pairing/status/tab grants/revocation/tab navigation and mocked bridge action routing/disconnect cleanup using only `tabs`/`storage`/`sidePanel`/`scripting` and optional host permissions; OS permission prompts and `chrome.scripting.executeScript` are stubbed; `debugger` is not requested or referenced). Not store-packaged.
 - Stateful `stdio_sandbox` MCP servers remain unsupported; agent-plugin publisher signatures, marketplace discovery and auto-update are intentionally out of scope (ADR-0062).
 - Encrypted backup ships an `ailora-enc-v1` scrypt+AES-256-GCM envelope, but there is no 24-word recovery kit or client-side `.tar.zst.enc` archive; Litestream replication remains a deployment template.
 - Dreaming-to-skill proposal loop and sandbox trial runs of custom skills are not wired.

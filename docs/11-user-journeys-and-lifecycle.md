@@ -43,9 +43,10 @@ Every step ships with sensible defaults and a clear skip/continue path—users n
 - Later on phone (native App / mobile PWA), the user sees the **Attention Ember** dot, taps the Capsule, reads the plain-language summary (*What · Impact · Cost*, script collapsed behind `查看脚本`), completes **OS Biometric step-up (`FaceID / TouchID` on Mobile App)** for `risk_tier = 'high'`, and taps `本次允许`.
 - Execution finishes safely via Host Egress (`idempotency_key` guarded); the ephemeral `ApprovalCard` **dissolves cleanly out of the chat stream** (archiving into the **`请示`** ledger) as Ailora replies in pure prose.
 
-### 2.4 Evening Correction & Receipt Mode (API shipped; no dedicated UI page yet)
+### 2.4 Evening Correction & Receipt Mode (receipt drawer shipped, ADR-0070)
 - User notices a slight mistake in a reply's assumption and corrects it in chat (“不是周六，是周日，改过来”); Steward writes a new version linked via `supersedes_claim_id` + `claim_versions` (`actor = 'user'`).
-- **Shipped backend**: replies persist `messages.cited_claim_ids_json` from actually recalled claims; `GET /api/messages/:id/receipt` returns cited claims (`source_quote`, `source_uri`, status/version) plus provenance (run, steps, sources, attachments, approval ids). The UI does not render a per-message receipt chip or drawer yet; add one only with product approval, keeping the literary bubble surface clean.
+- **Shipped backend**: replies persist `messages.cited_claim_ids_json` from actually recalled claims; `GET /api/messages/:id/receipt` returns cited claims (`source_quote`, `source_uri`, status/version) plus provenance (run, steps, sources, attachments, approval ids).
+- **Shipped UI**: a lazy `ReceiptDrawer` opens from the Ailora-message ghost-action bar (`出处`), the touch long-press menu, or the Companion `性格` receipt entry. It shows cited claims with original quotes, provenance, safe `http(s)` source links, and a local privacy note — with no top-level Receipt page, no persistent chip, and no `[1][2]` inline markers, keeping the literary bubble surface clean.
 
 ---
 

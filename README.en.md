@@ -119,7 +119,7 @@ Design entry points:
 
 - **Product Landing Page**: [`docs/ailora-landing.html`](docs/ailora-landing.html) (light/dark mark switcher + editorial summary)
 - **Historical Prototype**: [`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html) (early 4-surface preview; labels superseded by [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md))
-- **Constitution & Design System**: [`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md) (full `01`–`19` specs, SQLite migrations through `0036`, JSON Schemas, and ADRs `0001`–`0068`)
+- **Constitution & Design System**: [`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md) (full `01`–`19` specs, SQLite migrations through `0037`, JSON Schemas, and ADRs `0001`–`0070`)
 
 ## Contributing & License
 

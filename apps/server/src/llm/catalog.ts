@@ -546,6 +546,13 @@ function attachRawToolInputMarker<T extends object>(part: T): T {
 // generated tool call and the model never feels prompted to re-read the file it just wrote.
 const OVERSIZED_HISTORICAL_TOOL_INPUT_CHARS = 16_000;
 const COMPACTED_HISTORICAL_TOOL_FIELD_CHARS = 1_200;
+// `update_plan` results already echo the canonical persisted plan (id/seq/title/status) on every
+// prompt. Replaying the full model-authored steps (including long criteria fields) in the
+// assistant tool call duplicates that payload on each step/resume, inflating the uncached tail.
+// Keeping only id/title-placeholder/status is schema-compatible, deterministic across replays
+// (so the KV-cache prefix stays byte-identical), and leaves the tool result authoritative.
+const COMPACTABLE_PLAN_TOOL_NAMES = new Set(['update_plan']);
+const PLAN_TOOL_INPUT_COMPACTION_MIN_CHARS = 320;
 
 function compactHistoricalToolInputValue(value: unknown): unknown {
   if (typeof value === 'string') {
@@ -565,15 +572,87 @@ function compactHistoricalToolInputValue(value: unknown): unknown {
   return value;
 }
 
+function parseHistoricalPlanToolInput(
+  rawMarker: string | undefined,
+  input: unknown,
+): Record<string, unknown> | null {
+  const candidates: unknown[] = [rawMarker, input];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      if (!isJsonText(candidate)) continue;
+      try {
+        const parsed = JSON.parse(candidate) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>;
+        }
+      } catch {
+        continue;
+      }
+    } else if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+      return candidate as Record<string, unknown>;
+    }
+  }
+  return null;
+}
+
+function compactHistoricalPlanToolInput(
+  rawMarker: string | undefined,
+  input: unknown,
+): unknown | null {
+  const record = parseHistoricalPlanToolInput(rawMarker, input);
+  if (!record) return null;
+  const steps = record['steps'];
+  if (!Array.isArray(steps) || steps.length === 0) return null;
+  let serializedLength = 0;
+  try {
+    serializedLength = Buffer.byteLength(JSON.stringify(record), 'utf8');
+  } catch {
+    return null;
+  }
+  if (serializedLength <= PLAN_TOOL_INPUT_COMPACTION_MIN_CHARS) return null;
+  const compactSteps = steps.map((step, index) => {
+    const fallback = `s${index + 1}`;
+    if (!step || typeof step !== 'object' || Array.isArray(step)) {
+      return { id: fallback, title: fallback };
+    }
+    const entry = step as Record<string, unknown>;
+    const rawId =
+      typeof entry['id'] === 'string' && entry['id'].trim()
+        ? entry['id'].trim().slice(0, 40)
+        : fallback;
+    const rawStatus = typeof entry['status'] === 'string' ? entry['status'] : '';
+    const status = rawStatus === 'in_progress' ? 'running' : rawStatus;
+    return { id: rawId, title: rawId, ...(status ? { status } : {}) };
+  });
+  const compacted = { steps: compactSteps };
+  try {
+    if (Buffer.byteLength(JSON.stringify(compacted), 'utf8') >= serializedLength) return null;
+  } catch {
+    return null;
+  }
+  return compacted;
+}
+
+function withoutRawToolInputMarker(
+  providerOptions: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!providerOptions || typeof providerOptions !== 'object') return undefined;
+  const rest = { ...providerOptions };
+  delete rest[RAW_TOOL_INPUT_METADATA_KEY];
+  return Object.keys(rest).length > 0 ? rest : undefined;
+}
+
 /**
  * Keeps historical OpenAI-compatible tool-call prompts cache-friendly across multi-step
- * runs. Only truly oversized tool payloads (>16KB, for example a full HTML app write) are
- * replaced by a compact deterministic placeholder; normal 8–12KB source/document writes stay
- * byte-identical so the model never feels nudged to re-read a file it just wrote. Historical
- * assistant reasoning is dropped separately by `wrapOpenAICompatibleRawToolInput`. Persisted
- * conversation records stay untouched.
+ * runs and checkpoint resumes. Truly oversized tool payloads (>16KB, for example a full HTML
+ * app write) are replaced by a compact deterministic placeholder; normal 8–12KB
+ * source/document writes stay byte-identical so the model never feels nudged to re-read a file
+ * it just wrote. Redundant `update_plan` arguments are reduced to the canonical step ids and
+ * statuses already echoed by the persisted tool result, without changing the prefix bytes
+ * across steps or resumed calls. Historical assistant reasoning is dropped separately by
+ * `wrapOpenAICompatibleRawToolInput`. Persisted conversation records stay untouched.
  */
-export function compactOversizedRawToolInputHistory(messages: ModelMessage[]): ModelMessage[] {
+export function compactPromptCacheToolInputHistory(messages: ModelMessage[]): ModelMessage[] {
   let changed = false;
   const nextMessages = messages.map((message) => {
     if (message.role !== 'assistant' || !Array.isArray(message.content)) return message;
@@ -589,10 +668,26 @@ export function compactOversizedRawToolInputHistory(messages: ModelMessage[]): M
         continue;
       }
       const record = part as unknown as {
+        readonly toolName?: unknown;
         readonly providerOptions?: Record<string, unknown> | undefined;
         readonly input?: unknown;
       };
       const rawMarker = readRawToolInputMarker(record.providerOptions);
+      if (typeof record.toolName === 'string' && COMPACTABLE_PLAN_TOOL_NAMES.has(record.toolName)) {
+        const compactedPlan = compactHistoricalPlanToolInput(rawMarker, record.input);
+        if (compactedPlan !== null) {
+          contentChanged = true;
+          const nextProviderOptions = withoutRawToolInputMarker(record.providerOptions);
+          const nextPart = { ...(part as unknown as Record<string, unknown>) };
+          delete nextPart['providerOptions'];
+          nextContent.push({
+            ...nextPart,
+            input: compactedPlan,
+            ...(nextProviderOptions ? { providerOptions: nextProviderOptions } : {}),
+          } as (typeof message.content)[number]);
+          continue;
+        }
+      }
       let serializedLength = 0;
       try {
         serializedLength = Buffer.byteLength(JSON.stringify(record.input ?? {}), 'utf8');
@@ -607,12 +702,7 @@ export function compactOversizedRawToolInputHistory(messages: ModelMessage[]): M
         continue;
       }
       contentChanged = true;
-      let nextProviderOptions: Record<string, unknown> | undefined;
-      if (record.providerOptions && typeof record.providerOptions === 'object') {
-        const rest = { ...record.providerOptions };
-        delete rest[RAW_TOOL_INPUT_METADATA_KEY];
-        if (Object.keys(rest).length > 0) nextProviderOptions = rest;
-      }
+      const nextProviderOptions = withoutRawToolInputMarker(record.providerOptions);
       const nextPart = { ...(part as unknown as Record<string, unknown>) };
       delete nextPart['providerOptions'];
       nextContent.push({

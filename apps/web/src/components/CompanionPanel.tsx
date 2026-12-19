@@ -10,6 +10,7 @@ import {
   Footprints,
   CircleNotch as Loader2,
   PencilSimple as Pencil,
+  Quotes,
   Sparkle as Sparkles,
   X,
 } from '@phosphor-icons/react';
@@ -60,6 +61,9 @@ export interface CompanionPanelProps {
   readonly capsuleItems?: readonly CapsuleItemRecord[] | undefined;
   readonly digestItems?: readonly CapsuleItemRecord[] | undefined;
   readonly identityDocs: readonly IdentityDocRecord[];
+  readonly receiptEntry?:
+    { readonly messageId: string; readonly excerpt?: string | undefined } | null | undefined;
+  readonly onOpenReceipt?: ((messageId: string) => void) | undefined;
   readonly showBrowserTab?: boolean | undefined;
   readonly browserSessions?: readonly BrowserSessionRecord[] | undefined;
   readonly onChangeTab: (tab: CompanionTab) => void;
@@ -136,6 +140,8 @@ export function CompanionPanel({
   capsuleItems = [],
   digestItems = [],
   identityDocs,
+  receiptEntry = null,
+  onOpenReceipt,
   showBrowserTab = false,
   browserSessions = [],
   onChangeTab,
@@ -790,6 +796,42 @@ export function CompanionPanel({
 
         {activeTab === 'personality' ? (
           <section className="space-y-2.5">
+            {receiptEntry && onOpenReceipt ? (
+              <button
+                type="button"
+                data-receipt-entry="true"
+                onClick={() => onOpenReceipt(receiptEntry.messageId)}
+                className="w-full text-left rounded-2xl px-4 py-3.5 cursor-pointer transition-[transform,opacity] hover:-translate-y-0.5 active:scale-[0.99]"
+                style={{
+                  background: 'var(--ailora-surface-elevated)',
+                  border: '1px solid var(--ailora-border-subtle)',
+                  boxShadow: '0 2px 10px rgba(0, 0, 0, 0.03)',
+                  color: 'var(--ailora-text-primary)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="ailora-serif text-base font-medium inline-flex items-center gap-2">
+                    <Quotes
+                      size={16}
+                      aria-hidden="true"
+                      style={{ color: 'var(--ailora-accent-seal)' }}
+                    />
+                    {copy.receiptEntryTitle}
+                  </span>
+                  <ChevronRight
+                    size={16}
+                    aria-hidden="true"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  />
+                </div>
+                <div
+                  className="mt-1.5 text-xs truncate"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {receiptEntry.excerpt?.trim() || copy.receiptEntryDesc}
+                </div>
+              </button>
+            ) : null}
             {(['IDENTITY.md', 'SOUL.md', 'USER.md', 'MEMORY.md'] as const).map((docKey) => {
               const doc = identityDocs.find((d) => d.doc_key === docKey);
               const excerpt = doc ? stripDocExcerpt(doc.content_md) : '';

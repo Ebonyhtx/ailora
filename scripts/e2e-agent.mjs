@@ -5290,7 +5290,10 @@ async function main() {
       await page.waitForTimeout(300);
       const selfLabels = ['自述', '心性', '关于你', '记忆'];
       for (const label of selfLabels) {
-        const cardBtn = selfAside.locator('section button').filter({ hasText: label }).first();
+        const cardBtn = selfAside
+          .locator('section button:not([data-receipt-entry])')
+          .filter({ hasText: label })
+          .first();
         if ((await cardBtn.count()) === 0) {
           throw new Error(`Personality tab missing card "${label}"`);
         }

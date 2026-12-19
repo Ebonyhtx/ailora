@@ -7,6 +7,8 @@ export interface PromptContextInput {
   readonly characterPersona: string;
   readonly toolSchemasJson: string;
   readonly pinnedCoreMemory: string;
+  /** Live hydrated pinned references (ADR-0070); placed in the non-immutable anchor. */
+  readonly pinnedFacts?: string | undefined;
   readonly threadSummary?: string | undefined;
   readonly localDate: string;
   readonly activeRunDelta?: string | undefined;
@@ -52,9 +54,14 @@ export function buildPrefixStablePrompt(input: PromptContextInput): ComposedProm
 
   const prefixSha256 = createHash('sha256').update(immutablePrefix, 'utf8').digest('hex');
 
-  const semiStaticAnchor = input.threadSummary?.trim()
-    ? `<thread_summary>\n${input.threadSummary.trim()}\n</thread_summary>`
-    : '';
+  const anchorParts: string[] = [];
+  if (input.pinnedFacts?.trim()) {
+    anchorParts.push(input.pinnedFacts.trim());
+  }
+  if (input.threadSummary?.trim()) {
+    anchorParts.push(`<thread_summary>\n${input.threadSummary.trim()}\n</thread_summary>`);
+  }
+  const semiStaticAnchor = anchorParts.join('\n');
 
   const dynamicParts: string[] = [`<turn_context date="${input.localDate}" />`];
 

@@ -48,6 +48,7 @@ import {
   projectReplyText,
 } from './reply-projection.js';
 import { toolMetadataFor, toolRequiresRecordedRun, toolsForProfile } from './tool-metadata.js';
+import { serializeToolDefinitionsForBudget } from './tool-budget.js';
 import { createInteractionAgentTools, type DeferredTurnCard, type RunControlFn } from './tools.js';
 import type { ThreadProgressCoordinator } from './progress.js';
 import { resolveTurnControl } from './turn-control.js';
@@ -953,19 +954,8 @@ export class MainTurnRouter {
     });
 
     const routeMeta = this.gateway.getPrimaryRouteMeta('dialogue', 'balanced');
-    const budget = this.compactor.assessThreadBudget(
-      input.threadId,
-      routeMeta.inferred.contextWindow,
-    );
-    if (budget.shouldCompactHard) {
-      await this.compactor.compactThread({
-        threadId: input.threadId,
-        traceId,
-        contextWindow: routeMeta.inferred.contextWindow,
-      });
-    }
-
     const toolSchemasJson = JSON.stringify(Object.keys(tools));
+    const toolDefinitionsText = serializeToolDefinitionsForBudget(tools);
     const currentUserContent = buildUserContentParts(
       this.db,
       this.runtimeDataDir,
@@ -974,34 +964,64 @@ export class MainTurnRouter {
       routeMeta.inferred.capabilities,
       resolvedRefs,
     );
-    const context = loadTurnAgentContext(
-      this.db,
-      this.steward,
-      this.runtimeDataDir,
-      displayFallbackText,
-      input.threadId,
-      currentUserContent,
-      toolSchemasJson,
-      routeMeta.inferred.capabilities,
-      userMsg.id,
-    );
-    const systemPrompt = [
-      context.promptParts.immutablePrefix,
-      AILORA_DIRECT_TURN_RESPONSE_CONTRACT,
-      context.promptParts.semiStaticAnchor,
-    ]
-      .filter(Boolean)
-      .join('\n\n');
-    const allowReplacementChar = requestMentionsReplacementChar(
-      context.modelMessages,
-      cleanText || displayFallbackText,
-    );
-
     let replyText = '';
     let chunkSeq = 0;
     let turnError: TurnErrorState | undefined;
 
     try {
+      // ADR-0070 Tier 0: assess the full context ledger (frozen prefix, tools, episodes,
+      // pinned facts, raw history, recalled claims, memory delta, attachments, current turn),
+      // compact at the 75% high-water mark toward the 40% low-water target, then re-check.
+      const loadCurrentContext = () =>
+        loadTurnAgentContext(
+          this.db,
+          this.steward,
+          this.runtimeDataDir,
+          displayFallbackText,
+          input.threadId,
+          currentUserContent,
+          toolSchemasJson,
+          routeMeta.inferred.capabilities,
+          userMsg.id,
+          routeMeta.inferred.contextWindow,
+          toolDefinitionsText,
+        );
+      let context = loadCurrentContext();
+      let compactionAttempts = 0;
+      while (
+        (context.contextBudget.shouldCompactSoft || context.contextBudget.shouldCompactHard) &&
+        compactionAttempts < 4
+      ) {
+        const compacted = await this.compactor.compactThread({
+          threadId: input.threadId,
+          traceId,
+          contextWindow: routeMeta.inferred.contextWindow,
+          baseParts: context.baseBudgetParts,
+          excludeMessageId: userMsg.id,
+        });
+        if (!compacted.compacted) break;
+        compactionAttempts += 1;
+        context = loadCurrentContext();
+      }
+      if (context.contextBudget.shouldCompactHard) {
+        // Fail closed instead of silently streaming an over-hard-limit prompt.
+        throw new AiloraError(
+          'ERR_INTERNAL',
+          'Context hard limit remains exceeded after compaction',
+        );
+      }
+      const systemPrompt = [
+        context.promptParts.immutablePrefix,
+        AILORA_DIRECT_TURN_RESPONSE_CONTRACT,
+        context.promptParts.semiStaticAnchor,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      const allowReplacementChar = requestMentionsReplacementChar(
+        context.modelMessages,
+        cleanText || displayFallbackText,
+      );
+
       const handle = await this.gateway.streamText({
         tier: 'balanced',
         scenario: 'dialogue',
@@ -1449,6 +1469,8 @@ export class MainTurnRouter {
             threadId: input.threadId,
             traceId,
             contextWindow: routeMeta.inferred.contextWindow,
+            baseParts: context.baseBudgetParts,
+            excludeMessageId: userMsg.id,
           })
           .catch(() => undefined);
       }

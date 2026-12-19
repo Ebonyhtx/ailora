@@ -176,9 +176,9 @@
     </div>
   </div>
 
-  <h2><span class="num">03</span>架构决策台账 (`ADR-0001` – `ADR-0068`)</h2>
+  <h2><span class="num">03</span>架构决策台账 (`ADR-0001` – `ADR-0070`)</h2>
   <div class="toolbar" style="margin-bottom: 14px;" id="adrFilters">
-    <button class="pill active" data-cat="all" type="button">全部 (68)</button>
+    <button class="pill active" data-cat="all" type="button">全部 (70)</button>
     <button class="pill" data-cat="Storage" type="button">存储与同步</button>
     <button class="pill" data-cat="Runtime" type="button">执行与协议</button>
     <button class="pill" data-cat="Security" type="button">安全与供应链</button>
@@ -732,6 +732,18 @@
     "cat": "Runtime",
     "href": "adr/0068-operations-health-restore-drill-and-i18n-guard.md",
     "desc": "Operations Health Surface, Restore Drill, Required Docker Integration & i18n Guard — Public /healthz stays lightweight (disk_state, litestream_conf…"
+  },
+  {
+    "id": "ADR-0069",
+    "cat": "Security",
+    "href": "adr/0069-open-evidence-acceptance-and-surface-separation.md",
+    "desc": "Open Evidence Acceptance, Presentation Surface Separation & Clean-Room Broker Mounts — Phase 0 hardening (biometric trust removal, shared CSP, acorn parser, fail-closed model config, docs split) with Phase 2/3 direction."
+  },
+  {
+    "id": "ADR-0070",
+    "cat": "Runtime",
+    "href": "adr/0070-immutable-episode-context-and-decision-port.md",
+    "desc": "Immutable Episode Context, Pinned Facts, Thin DecisionPort & Receipt Drawer — Full-ledger hysteresis budget, deterministic masking, append-only episodes, live pinned refs, default-off DecisionPort, Receipt drawer, extension cleanup."
   }
 ];
 

@@ -331,7 +331,12 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
                 content: [
                   {
                     type: 'text',
-                    text: '### 对话摘要\n- 确认保留全部历史消息\n- 茶席日程已对齐</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]',
+                    text: JSON.stringify({
+                      constraints: '- 确认保留全部历史消息',
+                      decisions: '- 茶席日程已对齐',
+                      facts: '- 2026-12-12 茶席安排已确认',
+                      timeline: '- [2026-12-12 10:01 UTC] 用户与 Ailora 对齐茶席日程',
+                    }),
                   },
                 ],
                 finishReason: { unified: 'stop', raw: 'stop' },
@@ -375,28 +380,26 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       const budgetAfter = compactor.assessThreadBudget('thread_main', 8_192);
       expect(budgetAfter.uncompactedCount).toBe(6);
 
-      const firstStoredSummary = db
+      const firstStoredEpisode = db
         .prepare(
-          "SELECT summary_md FROM thread_summaries WHERE thread_id = 'thread_main' ORDER BY rowid ASC LIMIT 1",
+          "SELECT id, seq, to_message_id, summary_md, source FROM thread_episodes WHERE thread_id = 'thread_main' ORDER BY seq ASC LIMIT 1",
         )
-        .get() as { summary_md: string };
-      expect(firstStoredSummary.summary_md).toContain('确认保留全部历史消息');
-      expect(firstStoredSummary.summary_md).not.toContain('</summary>');
-      expect(firstStoredSummary.summary_md).not.toContain('DSML');
+        .get() as {
+        id: string;
+        seq: number;
+        to_message_id: string;
+        summary_md: string;
+        source: string;
+      };
+      expect(firstStoredEpisode.seq).toBe(0);
+      expect(firstStoredEpisode.to_message_id).toBe('m_c_10');
+      expect(firstStoredEpisode.source).toBe('model');
+      expect(firstStoredEpisode.summary_md).toContain('确认保留全部历史消息');
+      expect(firstStoredEpisode.summary_md).toContain('茶席日程已对齐');
+      expect(firstStoredEpisode.summary_md).not.toContain('</summary>');
+      expect(firstStoredEpisode.summary_md).not.toContain('DSML');
 
-      // Simulate a legacy persisted summary carrying provider markup; the next compaction must
-      // project it before merging and persist only canonical text.
-      withImmediateTx(db, () => {
-        db.prepare(
-          `UPDATE thread_summaries
-           SET summary_md = ?
-           WHERE thread_id = 'thread_main'`,
-        ).run(
-          '### 对话摘要\n- 确认保留全部历史消息\n- 茶席日程已对齐</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]',
-        );
-      });
-
-      // Offline extractive fallback without gateway appends a second folded summary
+      // Offline extractive fallback without gateway appends a second immutable block episode
       withImmediateTx(db, () => {
         for (let i = 17; i <= 40; i += 1) {
           insertMsg.run(
@@ -409,28 +412,39 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       });
 
       const offlineCompactor = new ThreadCompactor(db);
-      const res2 = await offlineCompactor.maybeCompactThreadAsync({
+      const res2 = await offlineCompactor.compactThread({
         threadId: 'thread_main',
         traceId: 'tr_compact_2',
-        contextWindow: 128_000,
+        contextWindow: 8_192,
+        baseTokens: 7_000,
       });
       expect(res2.compacted).toBe(true);
 
-      const summaries = db
+      const episodes = db
         .prepare(
-          `SELECT id, up_to_message_id, summary_md FROM thread_summaries WHERE thread_id = 'thread_main' ORDER BY rowid ASC`,
+          `SELECT id, seq, to_message_id, summary_md, source FROM thread_episodes
+           WHERE thread_id = 'thread_main' ORDER BY seq ASC`,
         )
-        .all() as Array<{ id: string; up_to_message_id: string; summary_md: string }>;
-      expect(summaries).toHaveLength(2);
-      expect(summaries[1]?.summary_md).toContain('确认保留全部历史消息');
-      expect(summaries[1]?.summary_md).toContain('后续补充内容');
-      expect(summaries[1]?.summary_md).not.toContain('</summary>');
-      expect(summaries[1]?.summary_md).not.toContain('DSML');
-      // Extractive fallback keeps the covered time range plus per-turn dates.
-      expect(summaries[1]?.summary_md).toContain('覆盖时间');
-      expect(summaries[1]?.summary_md).toContain('2026-12-12');
-      // Legacy first-row markup is projected for budget/merge reads but never rewritten in place.
-      expect(summaries[0]?.summary_md).toContain('DSML');
+        .all() as Array<{
+        id: string;
+        seq: number;
+        to_message_id: string;
+        summary_md: string;
+        source: string;
+      }>;
+      expect(episodes).toHaveLength(2);
+      expect(episodes[0]?.summary_md).toContain('确认保留全部历史消息');
+      expect(episodes[1]?.summary_md).toContain('后续补充内容');
+      expect(episodes[1]?.summary_md).toContain('2026-12-12');
+      expect(episodes[1]?.source).toBe('extractive');
+      // thread_summaries is a read-only archive after 0037 and is never written by new code.
+      expect(
+        (
+          db
+            .prepare("SELECT COUNT(*) AS c FROM thread_summaries WHERE thread_id = 'thread_main'")
+            .get() as { c: number }
+        ).c,
+      ).toBe(0);
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
@@ -531,13 +545,20 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
           new MockLanguageModelV4({
             doGenerate: async (opts) => {
               const promptStr = JSON.stringify(opts.prompt);
-              if (promptStr.includes('Newer turns to fold in')) {
+              if (promptStr.includes('Covered block transcript')) {
                 compactAttempt += 1;
-                if (compactAttempt === 1) {
-                  throw new Error('Request exceeds context token limit');
-                }
                 return {
-                  content: [{ type: 'text', text: '### 渐进压缩摘要\n- 保留近期决定与习惯。' }],
+                  content: [
+                    {
+                      type: 'text',
+                      text: JSON.stringify({
+                        constraints: '- 保留近期决定与习惯。',
+                        decisions: '- 技术讨论按块完整归档。',
+                        facts: '- 长期技术讨论消息完整覆盖。',
+                        timeline: '- 2026-12-12 技术讨论。',
+                      }),
+                    },
+                  ],
                   finishReason: { unified: 'stop', raw: 'stop' },
                   usage: {
                     inputTokens: { total: 40, noCache: 40, cacheRead: 0, cacheWrite: 0 },
@@ -623,7 +644,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
         force: true,
       });
       expect(compactRes.compacted).toBe(true);
-      expect(compactAttempt).toBe(2);
+      expect(compactAttempt).toBe(1);
 
       // 4. Dreaming stages (deep promotion + rem reflection file)
       steward.upsertClaim({
@@ -646,7 +667,8 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       expect(readFileSync(remRes.reflectionPath!, 'utf8')).toContain(
         '<!-- provenance: inferred -->',
       );
-      // 23:30 and 00:30 local belong to the same night: same nightly key and reflection file.
+      // 23:30 local writes the nightly reflection; 00:30 with identical input hash is skipped
+      // (ADR-0070 Tier 3) and makes zero LLM calls.
       const nightBeforeMidnight = await runMemoryDreaming({
         db,
         dataDir,
@@ -661,13 +683,16 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
         nowIso: '2026-12-13T16:30:00.000Z',
         timeZone: 'Asia/Shanghai',
       });
-      expect(nightBeforeMidnight.reflectionPath).toBe(nightAfterMidnight.reflectionPath);
+      expect(nightBeforeMidnight.status).toBe('completed');
       expect(nightBeforeMidnight.reflectionPath).toContain('2026-12-13-dream.md');
+      expect(nightAfterMidnight.status).toBe('skipped');
+      expect(nightAfterMidnight.reflectionPath).toBeUndefined();
       const dreamRows = db.prepare('SELECT stage, status FROM memory_dream_runs').all() as Array<{
         stage: string;
         status: string;
       }>;
       expect(dreamRows.some((r) => r.stage === 'rem' && r.status === 'completed')).toBe(true);
+      expect(dreamRows.some((r) => r.stage === 'rem' && r.status === 'skipped')).toBe(true);
 
       // 5. Legacy quiet-hour/budget fields no longer suppress delivery (ADR-0060)
       withImmediateTx(db, () => {

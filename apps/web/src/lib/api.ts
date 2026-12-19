@@ -22,6 +22,7 @@ import type {
   BuiltInSopSummary,
   BundledCatalogPayload,
   CharacterViewState,
+  DecisionPortConfig,
   DeviceRecord,
   FontScale,
   FsEntryRecord,
@@ -33,6 +34,7 @@ import type {
   IdentityDocRecord,
   LibraryItemRecord,
   LocaleCode,
+  MessageReceipt,
   MessageRecord,
   ModelConfigState,
   PairingInvitePayload,
@@ -52,6 +54,7 @@ import type {
   RunRecord,
   SearchResultPayload,
   SystemResetResult,
+  ThreadContextStatus,
   ThreadRecord,
   UiPrefs,
   UsageBreakdownPayload,
@@ -217,6 +220,14 @@ export const ailoraApi = {
     const qs = new URLSearchParams({ limit: String(limit) });
     if (cursor) qs.set('cursor', cursor);
     return requestJson(`/api/threads/${encodeURIComponent(threadId)}/messages?${qs.toString()}`);
+  },
+
+  getMessageReceipt(messageId: string): Promise<MessageReceipt> {
+    return requestJson(`/api/messages/${encodeURIComponent(messageId)}/receipt`);
+  },
+
+  getThreadContextStatus(threadId: string): Promise<ThreadContextStatus> {
+    return requestJson(`/api/threads/${encodeURIComponent(threadId)}/context-status`);
   },
 
   postMessage(
@@ -788,6 +799,23 @@ export const ailoraApi = {
 
   getModelConfig(): Promise<ModelConfigState> {
     return requestJson('/api/models/config');
+  },
+
+  getDecisionPortSettings(): Promise<{
+    config: DecisionPortConfig;
+    vault_unlocked: boolean;
+  }> {
+    return requestJson('/api/settings/decision-port');
+  },
+
+  saveDecisionPortSettings(config: DecisionPortConfig): Promise<{
+    config: DecisionPortConfig;
+    vault_unlocked: boolean;
+  }> {
+    return requestJson('/api/settings/decision-port', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+    });
   },
 
   saveModelConfig(input: {

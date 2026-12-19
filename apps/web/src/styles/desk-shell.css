@@ -1281,8 +1281,8 @@
       padding-inline: 0;
     }
     .bubble-wrap {
-      /* Reserve room for three peer actions (copy / reply / download) sitting outside the bubble. */
-      max-width: min(590px, calc(100% - 96px));
+      /* Reserve room for four peer actions (copy / reply / receipt / download) outside the bubble. */
+      max-width: min(590px, calc(100% - 120px));
     }
     .bubble-actions {
       display: flex;

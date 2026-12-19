@@ -41,7 +41,7 @@ import {
 } from '../orchestrator/index.js';
 import { type IdentityAndMarkdownProjector } from '../steward/index.js';
 import type { CapabilityBridge } from './workspace-tools.js';
-import { recallMessages } from './message-recall.js';
+import { MAX_RECALL_MESSAGE_CHARS, recallMessages } from './message-recall.js';
 import { resolveAvatarAssetManifest } from './self-handbook.js';
 export interface DeferredTurnCard {
   readonly cardId: string;
@@ -2331,6 +2331,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           ...(before ? { before } : {}),
           limit,
           scope,
+          ...(message_id ? { maxTextChars: MAX_RECALL_MESSAGE_CHARS } : {}),
         });
         return { ok: true, time_zone: timeZone, count: messages.length, messages };
       },

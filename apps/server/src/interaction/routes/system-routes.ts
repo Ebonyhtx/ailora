@@ -337,6 +337,7 @@ export function registerSystemRoutes(
 
     withImmediateTx(deps.db, () => {
       deps.db.exec(`
+      DELETE FROM thread_pinned_facts;
       DELETE FROM thread_summaries;
       DELETE FROM messages_fts;
       DELETE FROM messages;
@@ -373,6 +374,8 @@ export function registerSystemRoutes(
       DELETE FROM mcp_servers;
       DELETE FROM skill_registry;
       DELETE FROM steward_jobs;
+      -- thread_episodes is immutable and its delete guard forbids direct DELETE while the
+      -- thread exists; deleting threads last cascades and clears thread_episodes.
       DELETE FROM threads;
     `);
       resetCompatCutoverState(deps.db, nowIso);
@@ -398,7 +401,7 @@ export function registerSystemRoutes(
 
       deps.db
         .prepare(
-          "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1', 'ui_prefs_v1', 'theme_id', 'trash_reminder_muted', 'last_rem_dream_date', 'approval_policy_v1')",
+          "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1', 'ui_prefs_v1', 'theme_id', 'trash_reminder_muted', 'last_rem_dream_date', 'approval_policy_v1', 'decision_port_v1')",
         )
         .run();
       deps.db.prepare("DELETE FROM system_meta WHERE key IN ('plugins_legacy_migration_v1')").run();

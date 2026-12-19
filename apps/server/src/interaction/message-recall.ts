@@ -2,6 +2,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { safeJsonParse } from '@ailora/protocol';
 import { formatMessageLocalTime } from './message-time.js';
 
+export const MAX_RECALL_MESSAGE_CHARS = 32_000;
+
 export interface RecallMessagesInput {
   readonly db: DatabaseSync;
   readonly threadId: string;
@@ -12,6 +14,8 @@ export interface RecallMessagesInput {
   readonly before?: string | undefined;
   readonly limit?: number | undefined;
   readonly scope?: 'thread' | 'all' | undefined;
+  /** Maximum returned characters per message (default 800; exact message recall can raise it). */
+  readonly maxTextChars?: number | undefined;
 }
 
 export interface RecalledMessage {
@@ -145,6 +149,10 @@ export function recallMessages(input: RecallMessagesInput): RecalledMessage[] {
 
   const seen = new Set<string>();
   const results: RecalledMessage[] = [];
+  const maxTextChars = Math.min(
+    MAX_RECALL_MESSAGE_CHARS,
+    Math.max(800, Math.floor(input.maxTextChars ?? 800)),
+  );
   for (const row of rows) {
     if (seen.has(row.id)) continue;
     seen.add(row.id);
@@ -157,7 +165,7 @@ export function recallMessages(input: RecallMessagesInput): RecalledMessage[] {
       role: row.role,
       created_at: row.created_at,
       local_time: formatMessageLocalTime(row.created_at, input.timeZone),
-      text: text.length > 800 ? `${text.slice(0, 800)}…` : text,
+      text: text.length > maxTextChars ? `${text.slice(0, maxTextChars)}…` : text,
     });
     if (results.length >= limit) break;
   }

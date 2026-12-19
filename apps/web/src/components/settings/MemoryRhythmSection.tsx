@@ -1,8 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Switch } from '../ui/Switch.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
-import type { LocaleCode, UiPrefs } from '../../lib/types.js';
+import { ailoraApi } from '../../lib/api.js';
+import { formatDeskDate } from '../../lib/i18n.js';
+import type { LocaleCode, ThreadContextStatus, UiPrefs } from '../../lib/types.js';
 import { SettingsConfirmDialog } from './SettingsConfirmDialog.js';
 
 export interface MemoryRhythmSectionProps {
@@ -13,6 +15,8 @@ export interface MemoryRhythmSectionProps {
   readonly uiPrefs: UiPrefs;
   readonly onPatchUiPrefs: (patch: Partial<UiPrefs>) => Promise<void>;
   readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
+  readonly contextThreadId?: string | undefined;
+  readonly timezone?: string | undefined;
 }
 
 type PendingToggle =
@@ -29,8 +33,34 @@ export function MemoryRhythmSection({
   uiPrefs,
   onPatchUiPrefs,
   onNotify,
+  contextThreadId = 'thread_main',
+  timezone = '',
 }: MemoryRhythmSectionProps) {
   const [pendingToggle, setPendingToggle] = useState<PendingToggle | null>(null);
+  const [contextStatus, setContextStatus] = useState<ThreadContextStatus | null>(null);
+  const [contextError, setContextError] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setContextStatus(null);
+    setContextError(false);
+    void ailoraApi
+      .getThreadContextStatus(contextThreadId)
+      .then((res) => {
+        if (cancelled) return;
+        if (res && typeof res === 'object' && typeof res.level === 'string') {
+          setContextStatus(res);
+        } else {
+          setContextError(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setContextError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [contextThreadId]);
 
   const confirmCopy = (() => {
     if (!pendingToggle) return null;
@@ -175,6 +205,60 @@ export function MemoryRhythmSection({
               onCheckedChange={(next) => setPendingToggle({ kind: 'heartbeat', nextValue: next })}
               ariaLabel={copy.heartbeatTitle}
             />
+          </div>
+        </div>
+      </section>
+
+      <section className="settings-card" data-testid="memory-context-status">
+        <div className="settings-card-head">
+          <div>
+            <div className="settings-eyebrow">{copy.models.contextStatusEyebrow}</div>
+            <h4 className="settings-card-title">{copy.models.contextStatusTitle}</h4>
+            <p className="settings-card-desc">{copy.models.contextStatusDesc}</p>
+          </div>
+        </div>
+        <div className="settings-row-list">
+          <div className="settings-row">
+            <div className="settings-row-copy">
+              <div className="settings-row-title">{copy.models.contextStatusLevel}</div>
+              <div className="settings-row-desc">
+                {contextStatus ? (
+                  <>
+                    {copy.models.contextStatusLevels[contextStatus.level]} ·{' '}
+                    {copy.models.contextStatusEpisodes} {contextStatus.episode_count} ·{' '}
+                    {copy.models.contextStatusPinned} {contextStatus.pinned_count} ·{' '}
+                    {copy.models.contextStatusLastCompacted}{' '}
+                    {contextStatus.last_compacted_at
+                      ? formatDeskDate(contextStatus.last_compacted_at, locale, timezone)
+                      : copy.models.contextStatusNever}
+                  </>
+                ) : contextError ? (
+                  copy.models.contextStatusUnavailable
+                ) : (
+                  copy.models.contextStatusLoading
+                )}
+              </div>
+            </div>
+            {contextStatus ? (
+              <span
+                className="rounded-full px-2.5 py-1 text-xs font-medium shrink-0"
+                data-context-level={contextStatus.level}
+                style={{
+                  background:
+                    contextStatus.level === 'crowded'
+                      ? 'color-mix(in srgb, var(--ailora-accent-amber) 18%, var(--ailora-surface-paper))'
+                      : contextStatus.level === 'normal'
+                        ? 'var(--ailora-surface-subtle)'
+                        : 'color-mix(in srgb, var(--ailora-accent-sage) 16%, var(--ailora-surface-paper))',
+                  color:
+                    contextStatus.level === 'crowded'
+                      ? 'var(--ailora-accent-amber)'
+                      : 'var(--ailora-text-secondary)',
+                }}
+              >
+                {copy.models.contextStatusLevels[contextStatus.level]}
+              </span>
+            ) : null}
           </div>
         </div>
       </section>

@@ -36,7 +36,14 @@ import {
 import { resolveTurnControl } from '../interaction/turn-control.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunStore, projectRunFootprint } from '../orchestrator/index.js';
-import { AttentionGate, IdentityAndMarkdownProjector, MemorySteward } from '../steward/index.js';
+import {
+  AttentionGate,
+  IdentityAndMarkdownProjector,
+  MemorySteward,
+  buildLegacyEpisodeFromSummary,
+  estimateTextTokens,
+  insertEpisode,
+} from '../steward/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 
 type StreamChunkList = Array<Record<string, unknown>>;
@@ -1382,6 +1389,19 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
              VALUES ('sum_legacy_projection', 'thread_main', 'msg_none', ?, 10, '2026-12-17T01:00:00.000Z')`,
           )
           .run(legacySummary);
+        insertEpisode(
+          ctx.db,
+          buildLegacyEpisodeFromSummary({
+            summaryId: 'sum_legacy_projection',
+            threadId: 'thread_main',
+            upToMessageId: 'msg_none',
+            toRowid: 0,
+            summaryMd: legacySummary,
+            createdAt: '2026-12-17T01:00:00.000Z',
+            fromCreatedAt: null,
+            toCreatedAt: null,
+          }),
+        );
       });
       runCompatCutover(ctx.db, { nowIso: '2026-12-17T01:05:00.000Z' });
       const projected = loadTurnAgentContext(
@@ -1394,8 +1414,9 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         '[]',
       );
       expect(projected.promptParts.semiStaticAnchor).toContain(
-        '<thread_summary>\n旧摘要。\n</thread_summary>',
+        '<thread_summary>\n<episode seq="0" source="legacy_import"',
       );
+      expect(projected.promptParts.semiStaticAnchor).toContain('旧摘要。');
       expect(projected.promptParts.semiStaticAnchor).not.toContain('DSML');
       expect(projected.promptParts.semiStaticAnchor).not.toContain('</summary>');
       const raw = ctx.db
@@ -3089,6 +3110,167 @@ describe('Interaction prompt cache stability across steward memory updates', () 
       expect(refreshed.promptParts.dynamicSuffix).not.toContain('<memory_update');
       expect(refreshed.promptParts.immutablePrefix).toContain('长记忆条目 35');
       expect(refreshed.promptParts.immutablePrefix).toContain('长记忆条目 0');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('loads legacy v3 prompt snapshots without core_claims_md and keeps the prefix stable', () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const docs = ctx.db.prepare('SELECT doc_key, content_md FROM identity_docs').all() as Array<{
+        doc_key: string;
+        content_md: string;
+      }>;
+      const doc = (key: string): string => docs.find((d) => d.doc_key === key)?.content_md ?? '';
+      const legacyBaseline = {
+        identity_md: doc('IDENTITY.md'),
+        soul_md: doc('SOUL.md'),
+        user_md: doc('USER.md'),
+        memory_md: '# 记忆\n\n- 旧版记忆基线标记',
+        preferences: '',
+        alignment: '',
+      };
+      ctx.db
+        .prepare(
+          `INSERT INTO system_meta (key, value, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        )
+        .run(
+          'turn_prompt_snapshot_v3:thread_main',
+          JSON.stringify({
+            version: 3,
+            baseline: legacyBaseline,
+            updated_at: '2026-12-19T00:00:00.000Z',
+          }),
+          '2026-12-19T00:00:00.000Z',
+        );
+      const args = [
+        ctx.db,
+        ctx.steward,
+        ctx.dir,
+        '继续聊',
+        'thread_main',
+        '继续聊',
+        '["delegate_worker"]',
+        undefined,
+        undefined,
+        undefined,
+      ] as const;
+      const first = loadTurnAgentContext(...args);
+      expect(first.promptParts.immutablePrefix).toContain('旧版记忆基线标记');
+      const stored = ctx.db
+        .prepare("SELECT value FROM system_meta WHERE key = 'turn_prompt_snapshot_v3:thread_main'")
+        .get() as { value: string };
+      const storedSnapshot = JSON.parse(stored.value) as {
+        version: number;
+        baseline: { core_claims_md?: string };
+      };
+      expect(storedSnapshot.version).toBe(3);
+      expect(typeof storedSnapshot.baseline.core_claims_md).toBe('string');
+      const second = loadTurnAgentContext(...args);
+      expect(second.prefixSha256).toBe(first.prefixSha256);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('keeps the newest core claim in context after core claims exceed forty', () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const args = [
+        ctx.db,
+        ctx.steward,
+        ctx.dir,
+        '继续聊',
+        'thread_main',
+        '继续聊',
+        '["delegate_worker"]',
+        undefined,
+        undefined,
+        undefined,
+      ] as const;
+      const initial = loadTurnAgentContext(...args);
+      for (let i = 0; i < 40; i += 1) {
+        ctx.steward.upsertClaim({
+          topic: 'fact',
+          tier: 'core',
+          text: `核心条目 ${String(i).padStart(2, '0')} 内容`,
+          sourceQuote: `来源 ${i}`,
+          actor: 'steward',
+        });
+      }
+      ctx.projector.syncIdentityDocs();
+      const withForty = loadTurnAgentContext(...args);
+      ctx.steward.upsertClaim({
+        topic: 'fact',
+        tier: 'core',
+        text: '核心条目 40 最新核心记忆',
+        sourceQuote: '来源 40',
+        actor: 'steward',
+      });
+      ctx.projector.syncIdentityDocs();
+      const withFortyOne = loadTurnAgentContext(...args);
+      const combined = `${withFortyOne.promptParts.immutablePrefix}\n${withFortyOne.promptParts.dynamicSuffix}`;
+      expect(combined).toContain('核心条目 40 最新核心记忆');
+      expect(combined).toContain('核心条目 00 内容');
+      expect(withFortyOne.prefixSha256).toBe(withForty.prefixSha256);
+      expect(initial.prefixSha256).not.toBe(withForty.prefixSha256);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('enforces the 4000-token core claims budget even when the first claim is oversized', () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      ctx.db.prepare("UPDATE identity_docs SET content_md = '' WHERE doc_key = 'MEMORY.md'").run();
+      const hugeMarker = 'HUGE_CORE_CLAIM_SENTINEL';
+      ctx.steward.upsertClaim({
+        topic: 'fact',
+        tier: 'core',
+        text: `${hugeMarker}${'超长核心记忆。'.repeat(1000)}`,
+        sourceQuote: '来源 巨大',
+        actor: 'steward',
+        salience: 1,
+      });
+      const normalText = '可保留的普通核心事实';
+      ctx.steward.upsertClaim({
+        topic: 'fact',
+        tier: 'core',
+        text: normalText,
+        sourceQuote: '来源 普通',
+        actor: 'steward',
+        salience: 0.1,
+      });
+      const loaded = loadTurnAgentContext(
+        ctx.db,
+        ctx.steward,
+        ctx.dir,
+        '继续聊',
+        'thread_main',
+        '继续聊',
+        '["delegate_worker"]',
+        undefined,
+        undefined,
+        undefined,
+      );
+      expect(loaded.promptParts.immutablePrefix).not.toContain(hugeMarker);
+      expect(loaded.promptParts.immutablePrefix).toContain(normalText);
+      const stored = ctx.db
+        .prepare("SELECT value FROM system_meta WHERE key = 'turn_prompt_snapshot_v3:thread_main'")
+        .get() as { value: string };
+      const coreClaimsMd = String(
+        (JSON.parse(stored.value) as { baseline: { core_claims_md?: string } }).baseline
+          .core_claims_md ?? '',
+      );
+      expect(coreClaimsMd).toContain(normalText);
+      expect(coreClaimsMd).not.toContain(hugeMarker);
+      const totalTokens = coreClaimsMd
+        .split('\n')
+        .filter((line) => line.length > 0)
+        .reduce((sum, line) => sum + estimateTextTokens(line) + 1, 0);
+      expect(totalTokens).toBeLessThanOrEqual(4000);
     } finally {
       ctx.cleanup();
     }

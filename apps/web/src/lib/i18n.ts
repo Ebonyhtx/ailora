@@ -123,6 +123,34 @@ export interface CopyBundle {
   readonly composerTokenCancel: string;
   readonly messageMenuCopy: string;
   readonly messageMenuReply: string;
+  readonly messageMenuReceipt: string;
+  readonly receiptTitle: string;
+  readonly receiptAria: string;
+  readonly receiptLoading: string;
+  readonly receiptLoadError: string;
+  readonly receiptClaimsHeading: string;
+  readonly receiptClaimsEmpty: string;
+  readonly receiptClaimStatus: {
+    readonly active: string;
+    readonly superseded: string;
+    readonly forgotten: string;
+    readonly other: string;
+  };
+  readonly receiptOriginalQuote: string;
+  readonly receiptSourceMessage: string;
+  readonly receiptSourceLink: string;
+  readonly receiptProvenanceHeading: string;
+  readonly receiptRunLabel: string;
+  readonly receiptRunStatus: string;
+  readonly receiptStepsLabel: string;
+  readonly receiptSourcesLabel: string;
+  readonly receiptAttachmentsLabel: string;
+  readonly receiptApprovalsLabel: string;
+  readonly receiptNone: string;
+  readonly receiptNoRun: string;
+  readonly receiptPrivacyNote: string;
+  readonly receiptEntryTitle: string;
+  readonly receiptEntryDesc: string;
   readonly scrollToBottom: string;
   readonly voiceUnsupported: string;
   readonly memoryHonesty: string;
@@ -411,6 +439,35 @@ const ZH: CopyBundle = {
   composerTokenCancel: '不改了',
   messageMenuCopy: '复制',
   messageMenuReply: '回复',
+  messageMenuReceipt: '出处',
+  receiptTitle: '回复出处',
+  receiptAria: '回复出处',
+  receiptLoading: '正在整理出处…',
+  receiptLoadError: '出处暂时无法读取。',
+  receiptClaimsHeading: '召回的已确认记忆',
+  receiptClaimsEmpty: '这条回复没有引用已确认的记忆。',
+  receiptClaimStatus: {
+    active: '有效',
+    superseded: '已替代',
+    forgotten: '已遗忘',
+    other: '其他',
+  },
+  receiptOriginalQuote: '原话',
+  receiptSourceMessage: '来自消息',
+  receiptSourceLink: '来源',
+  receiptProvenanceHeading: '生成足迹',
+  receiptRunLabel: '运行',
+  receiptRunStatus: '状态',
+  receiptStepsLabel: '步骤',
+  receiptSourcesLabel: '来源',
+  receiptAttachmentsLabel: '附件',
+  receiptApprovalsLabel: '审批',
+  receiptNone: '无',
+  receiptNoRun: '这条回复没有关联任务运行。',
+  receiptPrivacyNote:
+    '逐条回执展示生成这条回复时实际召回的已确认记忆及其来源；外部网页内容始终按不可信数据处理。',
+  receiptEntryTitle: '最近一条回复的出处',
+  receiptEntryDesc: '查看这条回复引用了哪些记忆与来源',
   scrollToBottom: '回到最新',
   voiceUnsupported: '当前浏览器暂不支持本地语音识别。',
   memoryHonesty: '删掉一段对话，不会抹掉我记住的事',
@@ -761,6 +818,35 @@ const EN: CopyBundle = {
   composerTokenCancel: 'Cancel',
   messageMenuCopy: 'Copy',
   messageMenuReply: 'Reply',
+  messageMenuReceipt: 'Receipt',
+  receiptTitle: 'Reply receipt',
+  receiptAria: 'Reply receipt',
+  receiptLoading: 'Gathering sources...',
+  receiptLoadError: 'Could not load this receipt.',
+  receiptClaimsHeading: 'Confirmed memories recalled',
+  receiptClaimsEmpty: 'This reply did not cite any confirmed memories.',
+  receiptClaimStatus: {
+    active: 'Active',
+    superseded: 'Superseded',
+    forgotten: 'Forgotten',
+    other: 'Other',
+  },
+  receiptOriginalQuote: 'Original quote',
+  receiptSourceMessage: 'From message',
+  receiptSourceLink: 'Source',
+  receiptProvenanceHeading: 'Provenance',
+  receiptRunLabel: 'Run',
+  receiptRunStatus: 'Status',
+  receiptStepsLabel: 'Steps',
+  receiptSourcesLabel: 'Sources',
+  receiptAttachmentsLabel: 'Attachments',
+  receiptApprovalsLabel: 'Approvals',
+  receiptNone: 'None',
+  receiptNoRun: 'This reply has no run attached.',
+  receiptPrivacyNote:
+    'Each receipt lists the confirmed memories and sources actually recalled for this reply; external web content is always treated as untrusted data.',
+  receiptEntryTitle: 'Receipt for the latest reply',
+  receiptEntryDesc: 'See which memories and sources this reply used',
   scrollToBottom: 'Back to latest',
   voiceUnsupported: 'Speech input is not enabled in this browser.',
   memoryHonesty: 'Deleting a conversation never erases what I remember.',

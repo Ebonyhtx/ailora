@@ -56,7 +56,7 @@ describe('0035 vault origin and browser hardening migration', () => {
         ).run(nowIso);
 
         const applied = runMigrations(db);
-        expect(applied.map((migration) => migration.version)).toEqual(['0035', '0036']);
+        expect(applied.map((migration) => migration.version)).toEqual(['0035', '0036', '0037']);
 
         const origins = new Map(
           (
@@ -88,7 +88,7 @@ describe('0035 vault origin and browser hardening migration', () => {
               value: string;
             }
           ).value,
-        ).toBe('0036');
+        ).toBe('0037');
       } finally {
         db.close();
       }

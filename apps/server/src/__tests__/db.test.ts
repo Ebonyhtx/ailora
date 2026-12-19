@@ -52,6 +52,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0034',
         '0035',
         '0036',
+        '0037',
       ]);
 
       const second = runMigrations(db);
@@ -61,7 +62,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0036');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0037');
       const userStateColumns = (
         db.prepare('PRAGMA table_info(user_state)').all() as Array<{ name: string }>
       ).map((c) => c.name);

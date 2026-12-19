@@ -23,7 +23,7 @@ import {
   buildProviderOptionsForRoute,
   classifyErrorDetails,
   classifyModelError,
-  compactOversizedRawToolInputHistory,
+  compactPromptCacheToolInputHistory,
   createEmbeddingModelForRoute,
   createLanguageModelForRoute,
   createLanguageModelWithSecret,
@@ -1071,7 +1071,7 @@ export class ModelGateway {
                       if (affordable <= 0) return { maxOutputTokens: 1 };
                       stepMaxOutputTokens = Math.min(stepMaxOutputTokens, affordable);
                     }
-                    const compactedMessages = compactOversizedRawToolInputHistory(
+                    const compactedMessages = compactPromptCacheToolInputHistory(
                       messages as ModelMessage[],
                     );
                     const messagesChanged = compactedMessages !== messages;

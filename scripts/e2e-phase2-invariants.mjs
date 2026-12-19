@@ -485,7 +485,7 @@ try {
     async () => {
       assert.equal(run.verification_route, 'check_plus_verifier');
       assert.equal(adapterState.calls, 1);
-      assert.equal(verifierCalls, 2);
+      assert.equal(verifierCalls, 3);
       const verification = unavailable.db
         .prepare(
           'SELECT verdict, reasons_json, verifier_run_id FROM verification_decisions WHERE run_id = ?',

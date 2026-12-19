@@ -1220,6 +1220,31 @@ async function main() {
           }
         }
 
+        const decisionPortTitle = settingsDialog.getByText('外部快速选择').first();
+        if ((await decisionPortTitle.count()) > 0) {
+          await decisionPortTitle.scrollIntoViewIfNeeded();
+          await page.waitForTimeout(220);
+          await page.screenshot({ path: join(screenshotsDir, 'S10-02d-decision-port.png') });
+          const decisionPortSwitch = settingsDialog.getByRole('switch', {
+            name: /启用外部快速选择|Enable external quick selection/,
+          });
+          if ((await decisionPortSwitch.count()) > 0) {
+            await decisionPortSwitch.scrollIntoViewIfNeeded();
+            await decisionPortSwitch.click();
+            const decisionPortConfirm = page.locator('dialog.ailora-dialog-switch-confirm[open]');
+            await decisionPortConfirm.waitFor({ state: 'visible', timeout: 4_000 });
+            await decisionPortConfirm
+              .getByText(/开启外部快速选择|Turn on external quick selection/)
+              .waitFor({ state: 'visible' });
+            await page.waitForTimeout(220);
+            await page.screenshot({
+              path: join(screenshotsDir, 'S10-02e-decision-port-confirm.png'),
+            });
+            await decisionPortConfirm.getByRole('button', { name: /取消|Cancel/ }).click();
+            await decisionPortConfirm.waitFor({ state: 'hidden', timeout: 4_000 });
+          }
+        }
+
         // 3. Memory & Rhythm
         await settingsDialog.getByRole('tab', { name: /分寸|Memory/ }).click();
         await settingsDialog
@@ -1242,6 +1267,12 @@ async function main() {
         }
         await page.waitForTimeout(350);
         await page.screenshot({ path: join(screenshotsDir, 'S10-03-memory.png') });
+        const contextStatusCard = settingsDialog.getByTestId('memory-context-status');
+        if ((await contextStatusCard.count()) > 0) {
+          await contextStatusCard.scrollIntoViewIfNeeded();
+          await page.waitForTimeout(220);
+          await page.screenshot({ path: join(screenshotsDir, 'S10-03c-context-status.png') });
+        }
         const proactiveToggle = settingsDialog.getByRole('switch', {
           name: /主动提醒|Proactive reminders/,
         });
@@ -1640,6 +1671,23 @@ async function main() {
           );
         }
         await page.screenshot({ path: join(screenshotsDir, 'S10-07a-rhythm-mobile.png') });
+        const mobileContextCard = mobileSettingsDialog.getByTestId('memory-context-status');
+        if ((await mobileContextCard.count()) > 0) {
+          await mobileContextCard.scrollIntoViewIfNeeded();
+          await page.waitForTimeout(220);
+          await page.screenshot({
+            path: join(screenshotsDir, 'S10-07d-context-status-mobile.png'),
+          });
+        }
+        await mobileSettingsDialog.getByRole('tab', { name: /模型|Models/ }).click();
+        const mobileDecisionPort = mobileSettingsDialog.getByText('外部快速选择').first();
+        if ((await mobileDecisionPort.count()) > 0) {
+          await mobileDecisionPort.scrollIntoViewIfNeeded();
+          await page.waitForTimeout(220);
+          await page.screenshot({
+            path: join(screenshotsDir, 'S10-07e-decision-port-mobile.png'),
+          });
+        }
 
         // Mobile security tab visual acceptance (changed Settings capability page).
         await mobileSettingsDialog.getByRole('tab', { name: /凭据|Security/ }).click();
@@ -1716,7 +1764,7 @@ async function main() {
             created_at: new Date(fixtureNow + (idx + 1) * 1000).toISOString(),
           })),
         ];
-        const openFixturePage = async (messages, viewport) => {
+        const openFixturePage = async (messages, viewport, setupRoutes) => {
           const fixturePage = await page.context().newPage();
           await fixturePage.setViewportSize(viewport);
           await fixturePage.route(/\/api\/threads\/[^/]+\/messages/, async (route) => {
@@ -1733,6 +1781,7 @@ async function main() {
               body: '<!doctype html><html><body><main style="font-family:serif;padding:18px;background:#f5efe2;color:#3b3128;height:100vh"><h1 style="font-size:22px;margin:0 0 8px">静心清单</h1><p style="margin:0;font-size:13px;color:#786a56">今日三件小事 · 完成 1 / 3</p><div style="margin-top:14px;display:grid;gap:8px"><div style="padding:10px 12px;border:1px solid #d8c9b2;border-radius:10px;background:#fffaf0">写下晨间三件事</div><div style="padding:10px 12px;border:1px solid #d8c9b2;border-radius:10px;background:#fffaf0">整理书桌一角</div></div></main></body></html>',
             });
           });
+          if (setupRoutes) await setupRoutes(fixturePage);
           await fixturePage.goto(baseHttpUrl, { waitUntil: 'domcontentloaded' });
           await fixturePage.locator('#chatScroll').waitFor({ state: 'visible', timeout: 10_000 });
           return fixturePage;
@@ -1898,6 +1947,135 @@ async function main() {
           });
         } finally {
           await deliveryPage.close();
+        }
+
+        // Receipt provenance drawer (desktop hover entry + mobile Companion entry), ADR-0070.
+        const receiptFixture = {
+          message_id: 'msg_fx_a_0',
+          thread_id: 'thread_main',
+          role: 'ailora',
+          created_at: new Date(fixtureNow + 1000).toISOString(),
+          text: '我已经按你的习惯把今天要做的三件事整理好了。',
+          cited_claim_ids: ['clm_fx_pref'],
+          cited_claims: [
+            {
+              claim_id: 'clm_fx_pref',
+              topic: 'preference',
+              text: '用户偏好清晨先整理三件事，不喝冰美式。',
+              source_quote: '我早上喜欢先列三件事，而且不喝冰美式。',
+              source_uri: null,
+              source_message_id: 'msg_fx_user',
+              status: 'active',
+              version: 2,
+            },
+          ],
+          provenance: {
+            run_id: 'run_fx',
+            run_status: 'completed',
+            steps_total: 3,
+            sources: ['收藏'],
+            attachments: [{ title: '晨间清单.md' }],
+            approval_ids: ['apr_fx_1'],
+          },
+          note: 'server note must not leak into localized UI',
+        };
+        const receiptPage = await openFixturePage(
+          fixtureMessages([
+            {
+              text: receiptFixture.text,
+              cited_claim_ids_json: ['clm_fx_pref'],
+            },
+          ]),
+          { width: 1360, height: 860 },
+          async (fixturePage) => {
+            await fixturePage.route(/\/api\/messages\/msg_fx_a_0\/receipt/, async (route) => {
+              await route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify(receiptFixture),
+              });
+            });
+          },
+        );
+        try {
+          const receiptRow = receiptPage
+            .locator('.bubble-row')
+            .filter({ hasText: receiptFixture.text });
+          await receiptRow.hover();
+          const receiptTrigger = receiptRow.getByRole('button', { name: /出处|Receipt/ }).first();
+          await receiptTrigger.click();
+          const receiptDialog = receiptPage.locator('dialog.ailora-dialog-receipt[open]');
+          await receiptDialog.waitFor({ state: 'visible', timeout: 5_000 });
+          await receiptDialog
+            .getByText('用户偏好清晨先整理三件事，不喝冰美式。')
+            .waitFor({ state: 'visible' });
+          await receiptDialog
+            .getByText('我早上喜欢先列三件事，而且不喝冰美式。')
+            .waitFor({ state: 'visible' });
+          const receiptText = await receiptDialog.innerText();
+          if (receiptText.includes('server note') || receiptText.includes('[1]')) {
+            throw new Error('Receipt drawer leaked server note or inline citation markers');
+          }
+          const privacyFontSize = await receiptDialog
+            .locator('.receipt-privacy-note')
+            .evaluate((el) => Number.parseFloat(window.getComputedStyle(el).fontSize));
+          if (!Number.isFinite(privacyFontSize) || privacyFontSize < 12) {
+            throw new Error(`Receipt privacy note font too small: ${privacyFontSize}px`);
+          }
+          await receiptPage.waitForTimeout(320);
+          await receiptPage.screenshot({
+            path: join(screenshotsDir, 'S10-12-receipt-drawer.png'),
+          });
+          await receiptDialog.locator('button[aria-label="收合"]').click();
+          await receiptDialog.waitFor({ state: 'hidden', timeout: 4_000 });
+
+          await receiptPage.setViewportSize({ width: 390, height: 844 });
+          await receiptPage.waitForTimeout(320);
+          const mobileReceiptIntegrity = await assertChatDomIntegrity(receiptPage);
+          if (mobileReceiptIntegrity.horizOverflow > 4) {
+            throw new Error(
+              `Receipt fixture mobile overflow: ${mobileReceiptIntegrity.horizOverflow}px`,
+            );
+          }
+          const trigger = receiptPage.locator('#topCompanionTrigger').first();
+          if (await trigger.isVisible().catch(() => false)) {
+            await trigger.click();
+            await receiptPage.waitForTimeout(260);
+            const aside = receiptPage.locator('aside[aria-label="Companion Panel"]');
+            if ((await aside.getAttribute('data-open')) !== 'true') {
+              await trigger.click();
+              await aside.waitFor({ state: 'visible', timeout: 3_000 });
+              await receiptPage.waitForTimeout(260);
+            }
+            const openAside = receiptPage.locator(
+              'aside[aria-label="Companion Panel"][data-open="true"]',
+            );
+            const personalityTab = openAside.getByRole('tab', { name: /性格|Nature/ }).first();
+            if (await personalityTab.isVisible().catch(() => false)) {
+              await personalityTab.click();
+              await receiptPage.waitForTimeout(220);
+            }
+            const entry = openAside.getByText('最近一条回复的出处').first();
+            await entry.waitFor({ state: 'visible', timeout: 5_000 });
+            await entry.click();
+            const mobileDialog = receiptPage.locator('dialog.ailora-dialog-receipt[open]');
+            await mobileDialog.waitFor({ state: 'visible', timeout: 5_000 });
+            await mobileDialog
+              .getByText('用户偏好清晨先整理三件事，不喝冰美式。')
+              .waitFor({ state: 'visible' });
+            await receiptPage.waitForTimeout(320);
+            const mobileDialogBox = await mobileDialog.boundingBox();
+            if (!mobileDialogBox || mobileDialogBox.width > 392) {
+              throw new Error(
+                `Receipt drawer mobile geometry invalid: ${JSON.stringify(mobileDialogBox)}`,
+              );
+            }
+            await receiptPage.screenshot({
+              path: join(screenshotsDir, 'S10-12-receipt-drawer-mobile.png'),
+            });
+          }
+        } finally {
+          await receiptPage.close();
         }
 
         const avatarStates = [

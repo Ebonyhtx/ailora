@@ -394,6 +394,107 @@
     max-height: min(720px, 86dvh);
   }
 
+  .ailora-dialog.ailora-dialog-receipt {
+    margin: 0 0 0 auto;
+    width: min(440px, calc(100vw - 24px));
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 22px 0 0 22px;
+    border-right: 0;
+  }
+  @media (max-width: 640px) {
+    .ailora-dialog.ailora-dialog-receipt {
+      margin: auto;
+      width: calc(100vw - 24px);
+      height: min(80dvh, 680px);
+      max-height: min(80dvh, 680px);
+      border-radius: 22px;
+      border-right: 1px solid var(--ailora-border-strong);
+    }
+  }
+  .receipt-drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+    padding: 16px 18px 14px 20px;
+    border-bottom: 1px solid var(--ailora-border-subtle);
+  }
+  .receipt-drawer-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 999px;
+    background: var(--ailora-surface-subtle);
+    color: var(--ailora-accent-seal);
+    flex-shrink: 0;
+  }
+  .receipt-drawer-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+  }
+  .receipt-drawer-body > .soft-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+  }
+  .receipt-drawer-scroll {
+    padding: 18px 20px 26px;
+  }
+  .receipt-reply-quote {
+    margin: 0;
+    padding: 4px 0 4px 14px;
+    border-left: 2px solid var(--ailora-border-strong);
+    color: var(--ailora-text-secondary);
+    font-size: 13.5px;
+    line-height: 1.75;
+  }
+  .receipt-section-heading {
+    margin: 0 0 8px;
+    font-size: var(--ailora-text-xs);
+    font-weight: 600;
+    letter-spacing: 0.015em;
+    color: var(--ailora-text-muted);
+  }
+  .receipt-empty-note {
+    font-size: var(--ailora-text-xs);
+    line-height: 1.65;
+    color: var(--ailora-text-muted);
+  }
+  .receipt-claim-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 13px 14px;
+    border-radius: 15px;
+    background: var(--ailora-surface-elevated);
+    border: 1px solid var(--ailora-border-subtle);
+  }
+  .receipt-claim-source {
+    padding: 8px 10px;
+    border-radius: 11px;
+    background: var(--ailora-surface-subtle);
+    color: var(--ailora-text-secondary);
+  }
+  .receipt-provenance-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 15px;
+    border-radius: 15px;
+    background: var(--ailora-surface-elevated);
+    border: 1px solid var(--ailora-border-subtle);
+  }
+  .receipt-privacy-note {
+    font-size: var(--ailora-text-xs, 12.5px);
+    line-height: 1.65;
+    color: var(--ailora-text-muted);
+  }
+
   .request-detail-scroll-shell {
     flex: 1 1 auto;
     min-height: 0;

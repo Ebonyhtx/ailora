@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   WarningCircle as AlertCircle,
   Check,
@@ -14,6 +14,7 @@ import {
 } from '@phosphor-icons/react';
 import { formatDeskDate, type CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
+import { ailoraApi } from '../lib/api.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import { CheckpointDetailSection, type CheckpointDecision } from './CheckpointCard.js';
 import { formatLongPendingHint } from '../lib/request-queue.js';
@@ -25,6 +26,7 @@ import type {
   RunDetailPayload,
   RunFootprintProjection,
   RunStepRecord,
+  ThreadContextStatus,
 } from '../lib/types.js';
 
 export interface FootprintDetailDialogProps {
@@ -365,6 +367,10 @@ export function FootprintDetailDialog({
   const [selectedKey, setSelectedKey] = useState<string>('summary');
   const [checkpointBusy, setCheckpointBusy] = useState(false);
   const [checkpointError, setCheckpointError] = useState<string | null>(null);
+  const [episodesOpen, setEpisodesOpen] = useState(false);
+  const [contextStatus, setContextStatus] = useState<ThreadContextStatus | null>(null);
+  const [contextLoading, setContextLoading] = useState(false);
+  const [contextError, setContextError] = useState(false);
   const effectiveNowMs = nowMs ?? Date.now();
   const runCheckpointDecision = async (
     checkpointId: string,
@@ -407,6 +413,40 @@ export function FootprintDetailDialog({
 
   const run = detail?.run ?? null;
   const steps = detail?.steps ?? [];
+  const threadIdForContext = run?.thread_id ?? null;
+  const contextRequestSeqRef = useRef(0);
+  useEffect(() => {
+    contextRequestSeqRef.current += 1;
+    setEpisodesOpen(false);
+    setContextStatus(null);
+    setContextLoading(false);
+    setContextError(false);
+  }, [run?.id]);
+  const toggleContextEpisodes = () => {
+    if (episodesOpen) {
+      setEpisodesOpen(false);
+      return;
+    }
+    setEpisodesOpen(true);
+    if (!threadIdForContext || contextStatus || contextLoading) return;
+    const requestSeq = ++contextRequestSeqRef.current;
+    setContextLoading(true);
+    setContextError(false);
+    void ailoraApi
+      .getThreadContextStatus(threadIdForContext)
+      .then((res) => {
+        if (contextRequestSeqRef.current !== requestSeq) return;
+        setContextStatus(res);
+      })
+      .catch(() => {
+        if (contextRequestSeqRef.current !== requestSeq) return;
+        setContextError(true);
+      })
+      .finally(() => {
+        if (contextRequestSeqRef.current !== requestSeq) return;
+        setContextLoading(false);
+      });
+  };
   const childRuns = detail?.child_runs ?? [];
   const deliverables = detail?.deliverables ?? [];
   const footprint: RunFootprintProjection | null =
@@ -1326,6 +1366,102 @@ export function FootprintDetailDialog({
                       );
                     })}
                   </ul>
+                </section>
+              ) : null}
+
+              {selectedKey === 'summary' && threadIdForContext ? (
+                <section
+                  className="rounded-2xl p-3.5 space-y-2.5"
+                  data-testid="footprint-context-episodes"
+                  style={{
+                    background: 'var(--ailora-surface-elevated)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    aria-expanded={episodesOpen}
+                    onClick={toggleContextEpisodes}
+                    className="w-full flex items-center justify-between gap-2 border-0 bg-transparent p-0 cursor-pointer text-left"
+                    style={{ color: 'var(--ailora-text-secondary)' }}
+                  >
+                    <span className="text-xs font-medium">
+                      {episodesOpen
+                        ? copy.footprint.contextEpisodesCollapse
+                        : copy.footprint.contextEpisodesExpand}
+                    </span>
+                    {episodesOpen ? (
+                      <ChevronDown size={16} aria-hidden="true" />
+                    ) : (
+                      <ChevronRight size={16} aria-hidden="true" />
+                    )}
+                  </button>
+                  {episodesOpen ? (
+                    contextLoading ? (
+                      <div
+                        className="text-xs"
+                        role="status"
+                        aria-busy="true"
+                        style={{ color: 'var(--ailora-text-muted)' }}
+                      >
+                        {copy.footprint.contextEpisodesLoading}
+                      </div>
+                    ) : contextError ? (
+                      <div
+                        className="text-xs"
+                        role="alert"
+                        style={{ color: 'var(--ailora-text-muted)' }}
+                      >
+                        {copy.footprint.contextEpisodesError}
+                      </div>
+                    ) : contextStatus ? (
+                      <div className="space-y-2">
+                        <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                          {copy.footprint.contextEpisodesLevel[contextStatus.level]} ·{' '}
+                          {copy.footprint.contextEpisodesCount(contextStatus.episode_count)} ·{' '}
+                          {copy.footprint.contextEpisodesPinned(contextStatus.pinned_count)}
+                        </div>
+                        {contextStatus.recent_episodes.length === 0 ? (
+                          <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                            {copy.footprint.contextEpisodesEmpty}
+                          </div>
+                        ) : (
+                          <ul className="space-y-2 list-none p-0 m-0">
+                            {contextStatus.recent_episodes.map((episode) => (
+                              <li
+                                key={episode.id}
+                                className="rounded-xl p-2.5 space-y-1.5"
+                                style={{ background: 'var(--ailora-surface-paper)' }}
+                              >
+                                <div
+                                  className="flex flex-wrap items-center justify-between gap-1.5 text-xs"
+                                  style={{ color: 'var(--ailora-text-muted)' }}
+                                >
+                                  <span>
+                                    #{episode.seq} ·{' '}
+                                    {copy.footprint.contextEpisodesSource[episode.source]}
+                                  </span>
+                                  <span>
+                                    {formatDeskDate(episode.created_at, locale, timezone)}
+                                  </span>
+                                </div>
+                                <div
+                                  className="ailora-serif text-xs leading-relaxed"
+                                  style={{ color: 'var(--ailora-text-secondary)' }}
+                                >
+                                  {renderLiteraryMarkdown(episode.summary_md)}
+                                </div>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                        {copy.footprint.contextEpisodesEmpty}
+                      </div>
+                    )
+                  ) : null}
                 </section>
               ) : null}
 

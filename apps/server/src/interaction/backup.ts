@@ -31,9 +31,12 @@ import {
 } from '../llm/index.js';
 import { RoutineConfigSchema } from '../orchestrator/index.js';
 import {
+  buildLegacyEpisodeFromSummary,
+  computeEpisodeHash,
   getWorkspaceStorageStats,
   loadCharacterState,
   workspaceDatabasePaths,
+  type EpisodeSource,
 } from '../steward/index.js';
 import { resolveSafeDataPath, writeLibraryFile } from './library-fs.js';
 import { createZipArchive, normalizeZipPath, readZipArchive, type ZipInputEntry } from './zip.js';
@@ -91,7 +94,10 @@ export interface ScopedSnapshotPayload {
     | {
         readonly threads: Array<Record<string, unknown>>;
         readonly messages: Array<Record<string, unknown>>;
+        /** Read-only legacy archive; new snapshots also carry thread_episodes. */
         readonly thread_summaries: Array<Record<string, unknown>>;
+        readonly thread_episodes?: Array<Record<string, unknown>> | undefined;
+        readonly thread_pinned_facts?: Array<Record<string, unknown>> | undefined;
       }
     | undefined;
   readonly memories?:
@@ -168,6 +174,14 @@ export function computeBackupPreview(db: DatabaseSync, dataDir: string): BackupP
       bytes: number;
     }
   ).bytes;
+  const episodeAgg = db
+    .prepare(
+      'SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(summary_md) + LENGTH(summary_json) + LENGTH(entities_json)), 0) AS bytes FROM thread_episodes',
+    )
+    .get() as { cnt: number; bytes: number };
+  const pinnedFactCnt = (
+    db.prepare('SELECT COUNT(*) AS cnt FROM thread_pinned_facts').get() as { cnt: number }
+  ).cnt;
 
   const claimsAgg = db
     .prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(text)), 0) AS bytes FROM claims')
@@ -227,8 +241,8 @@ export function computeBackupPreview(db: DatabaseSync, dataDir: string): BackupP
   const scopes: BackupScopeEstimate[] = [
     {
       scope: 'conversations',
-      count: threadCnt + msgAgg.cnt,
-      estimated_bytes: Math.max(0, msgAgg.bytes + sumBytes + threadCnt * 256),
+      count: threadCnt + msgAgg.cnt + episodeAgg.cnt + pinnedFactCnt,
+      estimated_bytes: Math.max(0, msgAgg.bytes + sumBytes + episodeAgg.bytes + threadCnt * 256),
     },
     {
       scope: 'memories',
@@ -292,6 +306,14 @@ export function buildScopedSnapshot(
       thread_summaries: db.prepare('SELECT * FROM thread_summaries').all() as Array<
         Record<string, unknown>
       >,
+      thread_episodes: db
+        .prepare('SELECT * FROM thread_episodes ORDER BY thread_id ASC, seq ASC')
+        .all() as Array<Record<string, unknown>>,
+      thread_pinned_facts: db
+        .prepare(
+          'SELECT * FROM thread_pinned_facts ORDER BY thread_id ASC, entity_kind ASC, entity_id ASC',
+        )
+        .all() as Array<Record<string, unknown>>,
     };
   }
 
@@ -483,6 +505,9 @@ export function exportBackupZip(
     counts: {
       threads: snapshot.conversations?.threads.length ?? 0,
       messages: snapshot.conversations?.messages.length ?? 0,
+      thread_summaries: snapshot.conversations?.thread_summaries.length ?? 0,
+      thread_episodes: snapshot.conversations?.thread_episodes?.length ?? 0,
+      thread_pinned_facts: snapshot.conversations?.thread_pinned_facts?.length ?? 0,
       goals: snapshot.memories?.goals.length ?? 0,
       claims: snapshot.memories?.claims.length ?? 0,
       identity_docs: snapshot.memories?.identity_docs.length ?? 0,
@@ -699,6 +724,8 @@ function parseLegacyJsonRestoreInput(
       threads: arr('threads'),
       messages: arr('messages'),
       thread_summaries: arr('thread_summaries'),
+      thread_episodes: arr('thread_episodes'),
+      thread_pinned_facts: arr('thread_pinned_facts'),
     },
     memories: {
       // Legacy backup JSON may still carry `sparks`; the retired table is ignored on restore.
@@ -800,6 +827,12 @@ export async function planAndRestoreBackup(
   const summaries = scopeSet.has('conversations')
     ? (bundle.snapshot.conversations?.thread_summaries ?? [])
     : [];
+  const episodes = scopeSet.has('conversations')
+    ? (bundle.snapshot.conversations?.thread_episodes ?? [])
+    : [];
+  const pinnedFacts = scopeSet.has('conversations')
+    ? (bundle.snapshot.conversations?.thread_pinned_facts ?? [])
+    : [];
   const goals = scopeSet.has('memories') ? (bundle.snapshot.memories?.goals ?? []) : [];
   const claims = scopeSet.has('memories') ? (bundle.snapshot.memories?.claims ?? []) : [];
   const identityDocs = scopeSet.has('memories')
@@ -819,6 +852,8 @@ export async function planAndRestoreBackup(
     threads: threads.length,
     messages: messages.length,
     thread_summaries: summaries.length,
+    thread_episodes: episodes.length,
+    thread_pinned_facts: pinnedFacts.length,
     goals: goals.length,
     claims: claims.length,
     identity_docs: identityDocs.length,
@@ -928,6 +963,138 @@ export async function planAndRestoreBackup(
         String(s['summary_md'] ?? ''),
         Number(s['token_count'] ?? 0),
         String(s['created_at'] ?? nowIso),
+      );
+    }
+
+    // Restore immutable episodes by merge/skip only. Never UPDATE rows and never issue a
+    // direct DELETE FROM thread_episodes while the parent thread exists (the immutability
+    // trigger forbids that); replacing a thread must use DELETE FROM threads cascade.
+    const insertEpisodeIgnore = db.prepare(
+      `INSERT OR IGNORE INTO thread_episodes (
+         id, thread_id, seq, from_message_id, to_message_id, from_rowid, to_rowid,
+         summary_md, summary_json, entities_json, source, episode_hash, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const e of episodes) {
+      const episodeThreadId = resolveRestoredThreadId(e['thread_id']);
+      const sourceRaw = String(e['source'] ?? 'extractive');
+      const source: EpisodeSource =
+        sourceRaw === 'model' || sourceRaw === 'legacy_import' ? sourceRaw : 'extractive';
+      const fromMessageId =
+        typeof e['from_message_id'] === 'string' && e['from_message_id'].length > 0
+          ? e['from_message_id']
+          : null;
+      const fromRowid = typeof e['from_rowid'] === 'number' ? e['from_rowid'] : null;
+      const input = {
+        id: String(e['id']),
+        thread_id: episodeThreadId,
+        seq: Number(e['seq'] ?? 0),
+        from_message_id: fromMessageId,
+        to_message_id: String(e['to_message_id'] ?? ''),
+        from_rowid: fromRowid,
+        to_rowid: Number(e['to_rowid'] ?? 0),
+        summary_md: String(e['summary_md'] ?? ''),
+        summary_json: String(e['summary_json'] ?? '{}'),
+        entities_json: String(e['entities_json'] ?? '{}'),
+        source,
+        created_at: String(e['created_at'] ?? nowIso),
+      };
+      if (!input.id || !input.to_message_id) continue;
+      if (input.from_rowid !== null && !input.from_message_id) continue;
+      let computed: string;
+      try {
+        computed = computeEpisodeHash(input);
+      } catch {
+        continue;
+      }
+      if (typeof e['episode_hash'] === 'string' && e['episode_hash'] !== computed) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup episode "${input.id}" failed immutable hash verification`,
+        );
+      }
+      insertEpisodeIgnore.run(
+        input.id,
+        input.thread_id,
+        input.seq,
+        input.from_message_id,
+        input.to_message_id,
+        input.from_rowid,
+        input.to_rowid,
+        input.summary_md,
+        input.summary_json,
+        input.entities_json,
+        input.source,
+        computed,
+        input.created_at,
+      );
+    }
+
+    // Legacy backups carry only thread_summaries. Convert each thread's latest summary to
+    // seq=0 legacy_import once (never rewrite an existing immutable episode).
+    if (episodes.length === 0 && summaries.length > 0) {
+      const latestByThread = new Map<string, Record<string, unknown>>();
+      for (const s of summaries) {
+        latestByThread.set(resolveRestoredThreadId(s['thread_id']), s);
+      }
+      const findMessage = db.prepare(
+        'SELECT rowid, created_at FROM messages WHERE thread_id = ? AND id = ? LIMIT 1',
+      );
+      const firstMessage = db.prepare(
+        'SELECT created_at FROM messages WHERE thread_id = ? ORDER BY rowid ASC LIMIT 1',
+      );
+      const episodeExists = db.prepare(
+        'SELECT 1 FROM thread_episodes WHERE thread_id = ? AND seq = 0 LIMIT 1',
+      );
+      for (const [threadId, s] of latestByThread.entries()) {
+        if (episodeExists.get(threadId)) continue;
+        const upToMessageId = String(s['up_to_message_id'] ?? '');
+        if (!upToMessageId) continue;
+        const messageRow = findMessage.get(threadId, upToMessageId) as
+          { rowid: number; created_at: string } | undefined;
+        const first = firstMessage.get(threadId) as { created_at: string } | undefined;
+        const legacy = buildLegacyEpisodeFromSummary({
+          summaryId: String(s['id']),
+          threadId,
+          upToMessageId,
+          toRowid: messageRow?.rowid ?? 0,
+          summaryMd: String(s['summary_md'] ?? ''),
+          createdAt: String(s['created_at'] ?? nowIso),
+          fromCreatedAt: first?.created_at ?? null,
+          toCreatedAt: messageRow?.created_at ?? null,
+        });
+        const legacyInsert = insertEpisodeIgnore.run(
+          legacy.id,
+          legacy.thread_id,
+          legacy.seq,
+          legacy.from_message_id,
+          legacy.to_message_id,
+          legacy.from_rowid,
+          legacy.to_rowid,
+          legacy.summary_md,
+          legacy.summary_json,
+          legacy.entities_json,
+          legacy.source,
+          computeEpisodeHash(legacy),
+          legacy.created_at,
+        );
+        if (Number(legacyInsert.changes) > 0)
+          counts['thread_episodes'] = (counts['thread_episodes'] ?? 0) + 1;
+      }
+    }
+
+    for (const p of pinnedFacts) {
+      const entityKind = p['entity_kind'];
+      const entityId = typeof p['entity_id'] === 'string' ? p['entity_id'].trim() : '';
+      if ((entityKind !== 'claim' && entityKind !== 'routine') || !entityId) continue;
+      db.prepare(
+        `INSERT OR IGNORE INTO thread_pinned_facts (thread_id, entity_kind, entity_id, created_at)
+         VALUES (?, ?, ?, ?)`,
+      ).run(
+        resolveRestoredThreadId(p['thread_id']),
+        entityKind,
+        entityId,
+        String(p['created_at'] ?? nowIso),
       );
     }
 
@@ -1356,6 +1523,13 @@ export async function planAndRestoreBackup(
         }
       }
       pluginService.ensureBuiltins(nowIso);
+    }
+
+    const fkViolations = db.prepare('PRAGMA foreign_key_check').all();
+    if (fkViolations.length > 0) {
+      throw new AiloraError('ERR_TX_INVARIANT', 'Backup restore failed foreign_key_check', {
+        details: { violations: fkViolations.slice(0, 10) },
+      });
     }
 
     appendAuditLog(db, {

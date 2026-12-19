@@ -5,7 +5,6 @@
   "description": "Let Ailora operate only the tab you explicitly grant, with a visible indicator and instant handback.",
   "minimum_chrome_version": "116",
   "permissions": ["tabs", "storage", "sidePanel", "scripting"],
-  "optional_permissions": ["debugger"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
   "background": {
     "service_worker": "background.js",

@@ -25,5 +25,18 @@ Microsoft Edge (`edge://extensions` → Load unpacked). Both browsers use the sa
 - Tabs are granted one at a time by explicit user gesture; there is no all-tabs control.
 - No cookie export, no unrelated-tab reading, and no background browsing.
 - The pairing token is stored in `chrome.storage.local`; tokens are hashed at rest on the server.
+- Permissions are limited to `tabs`, `storage`, `sidePanel`, and `scripting`; the extension no
+  longer requests or references `debugger`, and uses DOM scripting only inside a user-granted tab.
 - Page text/screenshots are treated as untrusted data by Ailora; payments still require a fresh
   per-action approval even when a tab is granted.
+
+## Verification
+
+Run `pnpm e2e:extension` after `pnpm build`. The loopback E2E launches Edge/Chromium with this
+unpacked extension, connects through the side panel to an isolated Ailora server, grants a local
+tab, verifies server-initiated token revoke cleanup, and round-trips snapshot/navigate/click/type/
+scroll/tab-revoke/disconnect/revoke-token flows against an in-process mock WebSocket bridge.
+This is a wiring-level E2E: it exercises the real extension service worker, storage, server pairing,
+tab grant/revoke and `chrome.tabs.update` navigation, while `chrome.permissions.request`/`remove`
+and `chrome.scripting.executeScript` are stubbed (snapshot/click/type/scroll validate action routing
+rather than real DOM mutation).

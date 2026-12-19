@@ -78,6 +78,24 @@ export interface FootprintCopy {
   readonly signalStatusFailed: string;
   readonly recordsHeading: (count: number) => string;
   readonly noStepRecords: string;
+  readonly contextEpisodesExpand: string;
+  readonly contextEpisodesCollapse: string;
+  readonly contextEpisodesHeading: string;
+  readonly contextEpisodesEmpty: string;
+  readonly contextEpisodesLoading: string;
+  readonly contextEpisodesError: string;
+  readonly contextEpisodesCount: (count: number) => string;
+  readonly contextEpisodesPinned: (count: number) => string;
+  readonly contextEpisodesLevel: {
+    readonly relaxed: string;
+    readonly normal: string;
+    readonly crowded: string;
+  };
+  readonly contextEpisodesSource: {
+    readonly model: string;
+    readonly extractive: string;
+    readonly legacy_import: string;
+  };
   readonly deliverablesHeading: string;
   readonly commitmentStatus: {
     readonly completed: string;
@@ -183,6 +201,20 @@ export const FOOTPRINT_ZH: FootprintCopy = {
   signalStatusFailed: '未完成',
   recordsHeading: (count) => `过程记录（${count}）`,
   noStepRecords: '这一步还没有留下详细记录。',
+  contextEpisodesExpand: '展开对话上下文片段',
+  contextEpisodesCollapse: '收起对话上下文片段',
+  contextEpisodesHeading: '对话上下文片段',
+  contextEpisodesEmpty: '还没有整理过对话上下文片段。',
+  contextEpisodesLoading: '正在读取上下文片段…',
+  contextEpisodesError: '暂时读不到上下文片段。',
+  contextEpisodesCount: (count) => `已整理 ${count} 段`,
+  contextEpisodesPinned: (count) => `置顶引用 ${count} 条`,
+  contextEpisodesLevel: { relaxed: '宽松', normal: '正常', crowded: '拥挤' },
+  contextEpisodesSource: {
+    model: '模型整理',
+    extractive: '摘录整理',
+    legacy_import: '旧摘要迁移',
+  },
   deliverablesHeading: '产出成果',
   commitmentStatus: {
     completed: '已送达',
@@ -289,6 +321,20 @@ export const FOOTPRINT_EN: FootprintCopy = {
   signalStatusFailed: 'not recorded',
   recordsHeading: (count) => `Records (${count})`,
   noStepRecords: 'No detailed records for this step yet.',
+  contextEpisodesExpand: 'Show conversation context episodes',
+  contextEpisodesCollapse: 'Hide conversation context episodes',
+  contextEpisodesHeading: 'Conversation context episodes',
+  contextEpisodesEmpty: 'No context episodes have been compacted yet.',
+  contextEpisodesLoading: 'Loading context episodes...',
+  contextEpisodesError: 'Could not load context episodes.',
+  contextEpisodesCount: (count) => `${count} episodes`,
+  contextEpisodesPinned: (count) => `${count} pinned references`,
+  contextEpisodesLevel: { relaxed: 'Relaxed', normal: 'Normal', crowded: 'Crowded' },
+  contextEpisodesSource: {
+    model: 'Model summary',
+    extractive: 'Extractive summary',
+    legacy_import: 'Legacy summary import',
+  },
   deliverablesHeading: 'Deliverables',
   commitmentStatus: {
     completed: 'Completed',

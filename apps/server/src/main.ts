@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
 import { SYSTEM_META_KEYS } from './config/system-meta.js';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
@@ -58,6 +59,7 @@ import {
   pruneStewardJobs,
   restoreDefaultCompanionAvatar,
   runMemoryDreaming,
+  type DreamRunResult,
   nextHeartbeatSchedulerDueMs,
   LitestreamStatusProbe,
   readProactivePreferences,
@@ -112,6 +114,67 @@ export function runAttentionMaintenance(input: {
   const expiredApprovals = input.approvalGate.expireStaleApprovals();
   const expiredAttention = input.attentionGate.expireStale(input.nowIso);
   return { expiredApprovals, expiredAttention };
+}
+
+export interface StewardDreamingStageResult {
+  readonly stage: 'light' | 'rem';
+  readonly result: DreamRunResult | null;
+  readonly remMarkerAdvanced: boolean;
+}
+
+/**
+ * Runs one hourly dreaming stage and records the once-per-night REM marker for both
+ * completed and deterministically skipped REM runs. Failed runs leave the marker unset so
+ * a later hourly cycle can retry; skipped runs must not repeat every hour all night.
+ * Exported so tests exercise the exact scheduler wiring used by `steward.hourly_cycle`.
+ */
+export async function runStewardDreamingStage(input: {
+  readonly db: DatabaseSync;
+  readonly dataDir: string;
+  readonly gateway?: ModelGateway | undefined;
+  readonly nowIso: string;
+  readonly userTz: string;
+}): Promise<StewardDreamingStageResult> {
+  const { db, dataDir, gateway, nowIso, userTz } = input;
+  const hourKey = nowIso.slice(0, 13);
+  const localDate = localDreamDateKey(nowIso, userTz);
+  const lastRemRow = db
+    .prepare('SELECT value FROM system_meta WHERE key = ?')
+    .get(SYSTEM_META_KEYS.lastRemDreamDate) as { value: string } | undefined;
+  const shouldRunRem =
+    isLocalNightWindow(nowIso, userTz) && (!lastRemRow || lastRemRow.value !== localDate);
+  const stage: 'light' | 'rem' = shouldRunRem ? 'rem' : 'light';
+  const dreamJob = await withStewardJob(
+    db,
+    {
+      jobType: 'dreaming',
+      idempotencyKey: `dreaming:${stage}:${localDate}:${hourKey}`,
+      leaseMs: 15 * 60 * 1000,
+      nowMs: Date.parse(nowIso),
+    },
+    () =>
+      runMemoryDreaming({
+        db,
+        dataDir,
+        gateway,
+        mode: stage,
+        nowIso,
+        timeZone: userTz,
+      }),
+  );
+  const result = dreamJob.result ?? null;
+  const status = result?.status;
+  const remMarkerAdvanced = shouldRunRem && (status === 'completed' || status === 'skipped');
+  if (remMarkerAdvanced) {
+    withImmediateTx(db, () => {
+      db.prepare(
+        `INSERT INTO system_meta (key, value, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      ).run(SYSTEM_META_KEYS.lastRemDreamDate, localDate, new Date().toISOString());
+    });
+  }
+  return { stage, result, remMarkerAdvanced };
 }
 
 /**
@@ -1004,43 +1067,14 @@ export function startAiloraServer(
     }
 
     try {
-      const lastRemRow = db
-        .prepare('SELECT value FROM system_meta WHERE key = ?')
-        .get(SYSTEM_META_KEYS.lastRemDreamDate) as { value: string } | undefined;
-      const shouldRunRem =
-        isLocalNightWindow(nowIso, userTz) && (!lastRemRow || lastRemRow.value !== localDate);
-      const dreamStage = shouldRunRem ? 'rem' : 'light';
-      const dreamJob = await withStewardJob(
+      const dreamStage = await runStewardDreamingStage({
         db,
-        {
-          jobType: 'dreaming',
-          idempotencyKey: `dreaming:${dreamStage}:${localDate}:${hourKey}`,
-          leaseMs: 15 * 60 * 1000,
-          nowMs: Date.parse(nowIso),
-        },
-        () =>
-          runMemoryDreaming({
-            db,
-            dataDir: config.dataDir,
-            gateway,
-            mode: dreamStage,
-            timeZone: userTz,
-          }),
-      );
-      dream = dreamJob.result ?? null;
-      const dreamStatus =
-        dream && typeof dream === 'object' && 'status' in dream
-          ? (dream as { status?: string }).status
-          : undefined;
-      if (shouldRunRem && dreamStatus === 'completed') {
-        withImmediateTx(db, () => {
-          db.prepare(
-            `INSERT INTO system_meta (key, value, updated_at)
-             VALUES (?, ?, ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-          ).run(SYSTEM_META_KEYS.lastRemDreamDate, localDate, new Date().toISOString());
-        });
-      }
+        dataDir: config.dataDir,
+        gateway,
+        nowIso,
+        userTz,
+      });
+      dream = dreamStage.result;
     } catch (err) {
       logger.warn({ err }, 'steward.dreaming.stage_failed');
     }
