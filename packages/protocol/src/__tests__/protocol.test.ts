@@ -8,6 +8,8 @@ import {
   CharacterConfigSchema,
   containsCspBlockedEval,
   sanitizeBoardHtml,
+  MICRO_CARD_CSP,
+  MICRO_CARD_SANDBOX,
   ContentBlockSchema,
   DelegateWorkerInputSchema,
   DeliveryIntentSchema,
@@ -2064,5 +2066,12 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
     expect(containsCspBlockedEval('<script>function evalExpr(x) { return x; }</script>')).toBe(
       false,
     );
+  });
+
+  it('exports the single-source micro-card CSP and sandbox constants', () => {
+    expect(MICRO_CARD_CSP).toBe(
+      "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:;",
+    );
+    expect(MICRO_CARD_SANDBOX).toBe('allow-scripts');
   });
 });

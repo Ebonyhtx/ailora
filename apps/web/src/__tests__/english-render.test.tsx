@@ -406,6 +406,7 @@ describe('English (en-US) rendering (ADR-0068)', () => {
       <ModelsSection
         locale="en-US"
         modelConfig={null}
+        modelConfigError="ERR_MODEL_CONFIG_CORRUPT"
         catalog={null}
         onSaveModelConfig={vi.fn(async () => undefined)}
         onTestModel={vi.fn(async () => ({ ok: true }))}
@@ -413,6 +414,8 @@ describe('English (en-US) rendering (ADR-0068)', () => {
       />,
     );
     expect(models.container.textContent).toContain(copy.models.emptyProvidersTitle);
+    expect(models.container.textContent).toContain(copy.models.configLoadErrorTitle);
+    expect(models.container.textContent).toContain(copy.models.configLoadErrorDesc);
     expect(models.container.textContent).not.toMatch(/[\u3400-\u9fff]/);
   });
 

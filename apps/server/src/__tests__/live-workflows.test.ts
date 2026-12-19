@@ -12,11 +12,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { APICallError, type ToolSet } from 'ai';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
-import type {
-  BrowserSessionPort,
-  DiskHealth,
-  LitestreamHealth,
-  SandboxRuntimeStatus,
+import {
+  MAX_BOARD_HTML_BYTES,
+  MICRO_CARD_CSP,
+  type BrowserSessionPort,
+  type DiskHealth,
+  type LitestreamHealth,
+  type SandboxRuntimeStatus,
 } from '@ailora/protocol';
 import { describe, expect, it } from 'vitest';
 import { ApprovalGate } from '../approval/index.js';
@@ -1772,7 +1774,14 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         }),
       });
       expect(htmlRes.status).toBe(201);
-      const htmlLib = (await htmlRes.json()) as { id: string };
+      const htmlLib = (await htmlRes.json()) as { id: string; storage_path: string };
+
+      const rawFileRes = await ctx.app.request(`/api/library/${htmlLib.id}/raw`, {
+        headers: ctx.headers,
+      });
+      expect(rawFileRes.status).toBe(200);
+      expect(rawFileRes.headers.get('content-security-policy')).toBe(MICRO_CARD_CSP);
+      expect(rawFileRes.headers.get('x-content-type-options')).toBe('nosniff');
 
       const promoteRes = await ctx.app.request(`/api/library/${htmlLib.id}/promote-board`, {
         method: 'POST',
@@ -1787,6 +1796,17 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       };
       expect(promotedBoard.entry_library_item_id).toBe(htmlLib.id);
       expect(promotedBoard.pinned_to_rail).toBe(1);
+
+      // Removing the stored file falls back to the linked board config, which must still
+      // carry the shared micro-card CSP and nosniff headers.
+      rmSync(join(ctx.dir, htmlLib.storage_path), { force: true });
+      const rawBoardRes = await ctx.app.request(`/api/library/${htmlLib.id}/raw`, {
+        headers: ctx.headers,
+      });
+      expect(rawBoardRes.status).toBe(200);
+      expect(rawBoardRes.headers.get('content-security-policy')).toBe(MICRO_CARD_CSP);
+      expect(rawBoardRes.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(await rawBoardRes.text()).toContain('Phone Spec');
 
       // Unpin board then delete it -> linked library_item MUST also be soft-deleted
       const unpinRes = await ctx.app.request(`/api/boards/${promotedBoard.id}`, {
@@ -1843,6 +1863,75 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         await ctx.app.request('/api/boards', { headers: ctx.headers })
       ).json()) as { items: Array<{ id: string }> };
       expect(boardsAfterLibDel.items.some((b) => b.id === board2.id)).toBe(false);
+
+      // Invalid HTML content is rejected instead of silently sanitized into a pinned board.
+      const uploadHtml = async (title: string, content: string): Promise<string> => {
+        const res = await ctx.app.request('/api/library/upload', {
+          method: 'POST',
+          headers: ctx.headers,
+          body: JSON.stringify({ title, mime_type: 'text/html', content_text: content }),
+        });
+        expect(res.status).toBe(201);
+        return ((await res.json()) as { id: string }).id;
+      };
+      const boardsBeforeInvalid = (
+        (await (await ctx.app.request('/api/boards', { headers: ctx.headers })).json()) as {
+          items: Array<{ id: string }>;
+        }
+      ).items.length;
+
+      for (const [title, content] of [
+        ['eval-app', '<button type="button">Go</button><script>eval("1 + 1")</script>'],
+        [
+          'external-script-app',
+          '<script src="https://cdn.example.com/x.js"></script><button type="button">Go</button>',
+        ],
+        [
+          'bad-module-app',
+          '<button type="button">Go</button><script type="module">export const = 1;</script>',
+        ],
+        [
+          'unquoted-external-app',
+          '<button type="button">Go</button><img src=https://evil.example/x.png>',
+        ],
+        [
+          'css-import-app',
+          '<button type="button">Go</button><style>@import url(https://evil.example/x.css);</style>',
+        ],
+        [
+          'meta-refresh-app',
+          '<button type="button">Go</button><meta http-equiv=refresh content="0;url=https://evil.example">',
+        ],
+        ['oversized-app', `<div>${'x'.repeat(MAX_BOARD_HTML_BYTES + 16)}</div>`],
+      ] as const) {
+        const id = await uploadHtml(title, content);
+        const res = await ctx.app.request(`/api/library/${id}/promote-board`, {
+          method: 'POST',
+          headers: ctx.headers,
+          body: '{}',
+        });
+        expect(res.status).toBe(400);
+        const body = (await res.json()) as { error?: { code?: string } };
+        expect(body.error?.code).toBe('ERR_VALIDATION');
+      }
+      const boardsAfterInvalid = (
+        (await (await ctx.app.request('/api/boards', { headers: ctx.headers })).json()) as {
+          items: Array<{ id: string }>;
+        }
+      ).items.length;
+      expect(boardsAfterInvalid).toBe(boardsBeforeInvalid);
+
+      // A valid ESM module script is accepted (classic vm.Script previously rejected it).
+      const moduleId = await uploadHtml(
+        'module-app',
+        '<button type="button">Go</button><script type="module">const value = await Promise.resolve(1); export default value;</script>',
+      );
+      const modulePromote = await ctx.app.request(`/api/library/${moduleId}/promote-board`, {
+        method: 'POST',
+        headers: ctx.headers,
+        body: '{}',
+      });
+      expect(modulePromote.status).toBe(201);
     } finally {
       ctx.cleanup();
     }
@@ -2447,12 +2536,46 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         disk,
         litestream,
         sandbox_ready: true,
+        model_config: { ok: true, error_code: null },
       });
       expect(ops.sqlite).toMatchObject({
         database_bytes: expect.any(Number),
         wal_bytes: expect.any(Number),
       });
       expect(JSON.stringify(ops)).not.toContain('cred://');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('surfaces corrupt llm_providers_v2 explicitly on model config and authenticated health without legacy fallback', async () => {
+    const ctx = setupLiveHarness();
+    try {
+      ctx.db
+        .prepare(
+          `INSERT OR REPLACE INTO system_meta (key, value, updated_at)
+           VALUES ('llm_providers_v2', '{corrupt-model-config-secret', ?)`,
+        )
+        .run(new Date().toISOString());
+      ctx.gateway.reloadModelConfig();
+      expect(ctx.gateway.getModelConfigError()?.code).toBe('ERR_MODEL_CONFIG_CORRUPT');
+
+      const cfgRes = await ctx.app.request('/api/models/config', { headers: ctx.headers });
+      expect(cfgRes.status).toBe(500);
+      const cfgBody = (await cfgRes.json()) as { error?: { code?: string; message?: string } };
+      expect(cfgBody.error?.code).toBe('ERR_MODEL_CONFIG_CORRUPT');
+      expect(cfgBody.error?.message ?? '').toMatch(/restore/i);
+      expect(JSON.stringify(cfgBody)).not.toContain('corrupt-model-config-secret');
+
+      const healthRes = await ctx.app.request('/api/system/health', { headers: ctx.headers });
+      expect(healthRes.status).toBe(200);
+      const healthBody = (await healthRes.json()) as Record<string, unknown>;
+      expect(healthBody['model_config']).toEqual({
+        ok: false,
+        error_code: 'ERR_MODEL_CONFIG_CORRUPT',
+      });
+      const healthText = JSON.stringify(healthBody);
+      expect(healthText).not.toContain('corrupt-model-config-secret');
     } finally {
       ctx.cleanup();
     }

@@ -203,6 +203,16 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
       expect(noBrowser.checks.find((c) => c.check_id === id)?.status).toBe('passed');
     }
 
+    const moduleHtml =
+      '<!doctype html><html><body><button id="b" type="button">Go</button>' +
+      '<script type="module">const value = await Promise.resolve(1); export default value;</script></body></html>';
+    const moduleAcc = await runDeterministicAcceptance({
+      runId: 'run_web_module',
+      targets: [{ title: 'module.html', kind: 'static_html', content: moduleHtml }],
+    });
+    expect(moduleAcc.passed).toBe(true);
+    expect(moduleAcc.checks.find((c) => c.check_id === 'web.syntax_parse')?.status).toBe('passed');
+
     const smokeOnly = await runDeterministicAcceptance({
       runId: 'run_web_smoke_only',
       targets: [{ title: 'app.html', kind: 'static_html', content: goodHtml }],

@@ -107,7 +107,7 @@ pnpm install
 pnpm build          # Build all workspace targets
 pnpm typecheck      # Strict TypeScript
 pnpm lint           # ESLint + Prettier
-pnpm test           # Vitest (server 52 suites / 478 tests + web 12 suites / 112 tests + protocol 34 + design-tokens 6 + model-option-map 10 + broker 18)
+pnpm test           # Vitest (server 55 suites / 496 tests + web 12 suites / 113 tests + protocol 35 + design-tokens 6 + model-option-map 10 + broker 18)
 pnpm eval           # 18-gate offline runtime-contract baseline (evals/run-evals.mjs)
 pnpm run verify     # Public-repo hygiene, boundary, schema, and UI checks
 pnpm e2e:smoke      # Playwright scenarios S01–S13 (incl. 390×844 mobile; live-only scenarios honestly reported as skipped)

@@ -73,6 +73,7 @@ export interface SettingsDialogProps {
   readonly currentDeviceId?: string | null | undefined;
   readonly latestInvite: PairingInvitePayload | null;
   readonly modelConfig: ModelConfigState | null;
+  readonly modelConfigError?: string | null | undefined;
   readonly catalog?: BundledCatalogPayload | null | undefined;
   readonly vaultCredentials?: VaultCredentialsPayload | null | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
@@ -217,6 +218,7 @@ export function SettingsDialog({
   currentDeviceId = null,
   latestInvite,
   modelConfig,
+  modelConfigError = null,
   catalog = null,
   personalVault = null,
   plugins = [],
@@ -378,6 +380,7 @@ export function SettingsDialog({
         <ModelsSection
           locale={locale}
           modelConfig={modelConfig}
+          modelConfigError={modelConfigError}
           catalog={catalog}
           onSaveModelConfig={onSaveModelConfig}
           onTestModel={onTestModel}

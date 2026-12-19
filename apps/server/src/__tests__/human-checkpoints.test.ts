@@ -1206,6 +1206,148 @@ describe('ADR-0050 D4/D11 approval expiry dismissal, reissue, and HTTP routes', 
       h.cleanup();
     }
   });
+
+  it('never trusts client biometric_verified and omits it from every approval response DTO', async () => {
+    const h = setup();
+    try {
+      const auth = new AuthAndPairingService(h.db);
+      const creds = auth.issueDeviceCredentials({ name: 'DTO CLI', platform: 'cli' });
+      const { app } = createInteractionApp({
+        db: h.db,
+        auth,
+        wsHub: { flushPendingEvents() {} } as never,
+        router: { setRuntimeContext() {} } as never,
+        runStore: h.runStore,
+        approvalGate: h.approvalGate,
+        steward: {} as never,
+        projector: {} as never,
+        attentionGate: {
+          getCapsuleItems: () => [],
+          getDigestItems: () => [],
+        } as never,
+        gateway: {} as never,
+        dataDir: h.dir,
+      });
+      const headers = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      const expectNoBiometricKey = (payload: unknown) => {
+        expect(JSON.stringify(payload)).not.toContain('biometric_verified');
+      };
+
+      insertRun(h.db, 'run_dto');
+      const nowMs = Date.now();
+      const pending = h.approvalGate.createPendingApproval({
+        runId: 'run_dto',
+        cardMessageId: 'msg_dto_decide',
+        connector: 'email',
+        destination: 'alice@example.com',
+        useCase: 'send_reply',
+        impactSummary: 'Send reply to Alice',
+        scope: 'once',
+        riskTier: 'high',
+        nowMs,
+      });
+      // Legacy pending row with 1: a client-supplied flag must neither be accepted nor trusted.
+      h.db.prepare('UPDATE approvals SET biometric_verified = 1 WHERE id = ?').run(pending.id);
+
+      const flaggedDecision = await app.request(`/api/approvals/${pending.id}/decide`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          decision: 'approve',
+          scope: 'once',
+          biometric_verified: true,
+        }),
+      });
+      expect(flaggedDecision.status).toBe(400);
+      const flaggedBody = (await flaggedDecision.json()) as {
+        error?: { code?: string };
+      };
+      expect(flaggedBody.error?.code).toBe('ERR_VALIDATION');
+      const stillPending = h.db
+        .prepare('SELECT status, biometric_verified FROM approvals WHERE id = ?')
+        .get(pending.id) as { status: string; biometric_verified: number };
+      expect(stillPending).toEqual({ status: 'pending', biometric_verified: 1 });
+
+      const decided = await app.request(`/api/approvals/${pending.id}/decide`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ decision: 'approve', scope: 'once' }),
+      });
+      expect(decided.status).toBe(200);
+      const decidedBody = (await decided.json()) as Record<string, unknown>;
+      expectNoBiometricKey(decidedBody);
+      const decidedRow = h.db
+        .prepare('SELECT status, biometric_verified FROM approvals WHERE id = ?')
+        .get(pending.id) as { status: string; biometric_verified: number };
+      expect(decidedRow).toEqual({ status: 'approved', biometric_verified: 0 });
+      const auditRow = h.db
+        .prepare(
+          "SELECT metadata_json FROM audit_logs WHERE action = 'approval.approved' AND target_ref = ?",
+        )
+        .get(pending.id) as { metadata_json: string };
+      expect(auditRow.metadata_json).not.toContain('biometric_verified');
+
+      const pending2 = h.approvalGate.createPendingApproval({
+        runId: 'run_dto',
+        cardMessageId: 'msg_dto_pending',
+        connector: 'email',
+        destination: 'bob@example.com',
+        useCase: 'send_reply',
+        impactSummary: 'Send reply to Bob',
+        scope: 'once',
+        riskTier: 'medium',
+        nowMs: nowMs + 1000,
+      });
+      // A legacy value of 1 must still be stripped from every response DTO.
+      h.db.prepare('UPDATE approvals SET biometric_verified = 1 WHERE id = ?').run(pending2.id);
+
+      const approvalsRes = await app.request('/api/approvals', { headers });
+      expect(approvalsRes.status).toBe(200);
+      const approvalsBody = (await approvalsRes.json()) as {
+        items: Array<Record<string, unknown>>;
+      };
+      expect(approvalsBody.items.some((item) => item['id'] === pending2.id)).toBe(true);
+      expectNoBiometricKey(approvalsBody);
+
+      const requestsRes = await app.request('/api/requests', { headers });
+      expect(requestsRes.status).toBe(200);
+      const requestsBody = (await requestsRes.json()) as {
+        items: Array<Record<string, unknown>>;
+      };
+      expect(requestsBody.items.some((item) => item['approval_id'] === pending2.id)).toBe(true);
+      expectNoBiometricKey(requestsBody);
+
+      const detailRes = await app.request(`/api/requests/${pending2.id}`, { headers });
+      expect(detailRes.status).toBe(200);
+      const detailBody = (await detailRes.json()) as Record<string, unknown>;
+      expect((detailBody['approval'] as Record<string, unknown>)['id']).toBe(pending2.id);
+      expectNoBiometricKey(detailBody);
+
+      const capsuleRes = await app.request('/api/attention/capsule', { headers });
+      expect(capsuleRes.status).toBe(200);
+      const capsuleBody = (await capsuleRes.json()) as Record<string, unknown>;
+      expect(
+        (capsuleBody['pending_approvals'] as Array<Record<string, unknown>>).some(
+          (item) => item['id'] === pending2.id,
+        ),
+      ).toBe(true);
+      expectNoBiometricKey(capsuleBody);
+
+      const interactRes = await app.request(`/api/cards/${pending2.id}/interact`, {
+        method: 'POST',
+        headers,
+      });
+      expect(interactRes.status).toBe(200);
+      const interactBody = (await interactRes.json()) as Record<string, unknown>;
+      expect((interactBody['approval'] as Record<string, unknown>)['id']).toBe(pending2.id);
+      expectNoBiometricKey(interactBody);
+    } finally {
+      h.cleanup();
+    }
+  });
 });
 
 describe('ADR-0050 evidence lifecycle protection', () => {

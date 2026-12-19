@@ -764,14 +764,23 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       writeFileSync(
         join(workspace, 'package.json'),
         JSON.stringify({
-          scripts: { test: 'node --test', typecheck: 'tsc --noEmit', lint: 'eslint .' },
+          scripts: {
+            test: 'node --test',
+            typecheck: 'tsc --noEmit',
+            lint: 'eslint .',
+            build: 'vite build',
+          },
         }),
         'utf8',
       );
-      const requests: Array<{ image: string; command: string[] }> = [];
+      const requests: Array<{ image: string; command: string[]; timeout_ms: number }> = [];
       const fakeSandbox = {
-        async execJob(request: { image: string; command: string[] }) {
-          requests.push({ image: request.image, command: request.command });
+        async execJob(request: { image: string; command: string[]; timeout_ms: number }) {
+          requests.push({
+            image: request.image,
+            command: request.command,
+            timeout_ms: request.timeout_ms,
+          });
           const cmd = request.command.join(' ');
           const isTest = cmd.includes('npm run --silent test');
           return {
@@ -799,18 +808,30 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       });
       expect(result.status).toBe('completed');
       expect(result.acceptancePassed).toBe(false);
-      expect(requests).toHaveLength(3);
+      expect(requests).toHaveLength(4);
+      expect(requests.map((r) => r.command.join(' ').split('\n').at(-1)?.trim() ?? '')).toEqual([
+        'npm run --silent test',
+        'npm run --silent typecheck',
+        'npm run --silent lint',
+        'npm run --silent build',
+      ]);
       expect(requests.every((r) => r.image === 'ghcr.io/ebonyhtx/ailora-sandbox:latest')).toBe(
         true,
       );
+      expect(requests[0]?.timeout_ms).toBe(45_000);
+      expect(requests[1]?.timeout_ms).toBe(45_000);
+      expect(requests[2]?.timeout_ms).toBe(45_000);
+      expect(requests[3]?.timeout_ms).toBe(120_000);
       const acceptance = readRunContextJson<{
         checks_run: number;
         passed: boolean;
-        checks: Array<{ name: string; ok: boolean }>;
+        checks: Array<{ name: string; ok: boolean; timed_out: boolean }>;
       }>(h.db, run.id, 'acceptance_result');
-      expect(acceptance?.checks_run).toBe(3);
+      expect(acceptance?.checks_run).toBe(4);
       expect(acceptance?.passed).toBe(false);
+      expect(acceptance?.checks.map((c) => c.name)).toEqual(['test', 'typecheck', 'lint', 'build']);
       expect(acceptance?.checks.find((c) => c.name === 'test')?.ok).toBe(false);
+      expect(acceptance?.checks.find((c) => c.name === 'build')?.ok).toBe(true);
       const failedEvidence = h.db
         .prepare(
           "SELECT name, status FROM run_steps WHERE run_id = ? AND capability = 'worker.acceptance'",
@@ -840,6 +861,86 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       });
       expect(failClosed.passed).toBe(false);
       expect(failClosed.note).toContain('沙箱不可用');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('runs declared build checks with an independent 120s timeout and reports build timeouts', async () => {
+    const h = createHarness();
+    try {
+      const run = h.spawnRun({ key: 'w3:build-timeout' });
+      const workspace = join(h.dir, `tasks/${run.id}`);
+      mkdirSync(workspace, { recursive: true });
+      writeFileSync(
+        join(workspace, 'package.json'),
+        JSON.stringify({ scripts: { test: 'node --test', build: 'vite build' } }),
+        'utf8',
+      );
+      const checks = findDeclaredWorkspaceChecks(workspace);
+      expect(checks.map((c) => c.name)).toEqual(['test', 'build']);
+      const timeouts: Array<{ command: string; timeout_ms: number }> = [];
+      const fakeSandbox = {
+        async execJob(request: { command: string[]; timeout_ms: number }) {
+          const normalized = request.command.join(' ').split('\n').at(-1)?.trim() ?? '';
+          timeouts.push({ command: normalized, timeout_ms: request.timeout_ms });
+          const isBuild = normalized.includes('build');
+          return {
+            job_id: 'job_build_timeout',
+            exit_code: isBuild ? null : 0,
+            timed_out: isBuild,
+            oom_killed: false,
+            stdout: isBuild ? '' : 'tests ok',
+            stderr: isBuild ? 'timed out after 120000ms' : '',
+            truncated: false,
+            duration_ms: isBuild ? 120_000 : 5,
+          };
+        },
+      } as unknown as SandboxBrokerClient;
+      const result = await runWorkspaceChecks({
+        dataDir: h.dir,
+        workspaceSubdir: `tasks/${run.id}`,
+        runId: run.id,
+        checks,
+        sandboxClient: fakeSandbox,
+        mode: 'hard',
+      });
+      expect(timeouts).toEqual([
+        { command: 'npm run --silent test', timeout_ms: 45_000 },
+        { command: 'npm run --silent build', timeout_ms: 120_000 },
+      ]);
+      expect(result.passed).toBe(false);
+      expect(result.checks.map((c) => c.name)).toEqual(['test', 'build']);
+      const buildCheck = result.checks.find((c) => c.name === 'build');
+      expect(buildCheck?.ok).toBe(false);
+      expect(buildCheck?.timed_out).toBe(true);
+
+      // Explicit per-check overrides still apply to build and clamp to the 5..180 s bounds.
+      const overrideTimeouts: number[] = [];
+      await runWorkspaceChecks({
+        dataDir: h.dir,
+        workspaceSubdir: `tasks/${run.id}`,
+        runId: run.id,
+        checks: checks.filter((c) => c.name === 'build'),
+        sandboxClient: {
+          async execJob(request: { timeout_ms: number }) {
+            overrideTimeouts.push(request.timeout_ms);
+            return {
+              job_id: 'job_override',
+              exit_code: 0,
+              timed_out: false,
+              oom_killed: false,
+              stdout: 'ok',
+              stderr: '',
+              truncated: false,
+              duration_ms: 5,
+            };
+          },
+        } as unknown as SandboxBrokerClient,
+        timeoutMsPerCheck: 300_000,
+        mode: 'hard',
+      });
+      expect(overrideTimeouts).toEqual([180_000]);
     } finally {
       h.cleanup();
     }

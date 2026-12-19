@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import {
   AiloraError,
+  MICRO_CARD_CSP,
   originFromUrl,
   redactBrowserSnapshotSecret,
   type BrowserDownload,
@@ -488,7 +489,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     page.on('pageerror', onPageError);
     page.on('console', onConsole);
     try {
-      const doc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"></head><body><script>window.__AILORA_BOARD_STATE__={};window.ailoraBoard={storage:{get:function(k,d){return d;},set:function(){},remove:function(){}},updateState:function(){},citeToChat:function(){}};</script>${html}</body></html>`;
+      const doc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${MICRO_CARD_CSP}"></head><body><script>window.__AILORA_BOARD_STATE__={};window.ailoraBoard={storage:{get:function(k,d){return d;},set:function(){},remove:function(){}},updateState:function(){},citeToChat:function(){}};</script>${html}</body></html>`;
       await page.setContent(doc, { waitUntil: 'domcontentloaded', timeout: 15_000 });
       const interactiveCount = await page.locator('button, input, select').count();
       if (interactiveCount === 0) {

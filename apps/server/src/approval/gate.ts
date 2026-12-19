@@ -96,7 +96,6 @@ export interface VerifyGrantRequest {
 }
 
 export interface DecideApprovalOptions {
-  readonly requireBiometricForHighRisk?: boolean | undefined;
   readonly nowMs?: number | undefined;
   /** Runs inside the decision's BEGIN IMMEDIATE transaction after status/audit/events update. */
   readonly afterDecisionInTx?:
@@ -393,35 +392,19 @@ export class ApprovalGate {
               'High-risk approvals strictly permit "once" scope only',
             );
           }
-          if (
-            options.requireBiometricForHighRisk &&
-            existing.risk_tier === 'high' &&
-            input.biometric_verified !== true
-          ) {
-            throw new AiloraError(
-              'ERR_AUTH_FORBIDDEN',
-              'High-risk approval requires verified biometric step-up',
-            );
-          }
         }
 
         const nextStatus: ApprovalStatus = input.decision === 'approve' ? 'approved' : 'denied';
-        const biometricFlag = input.biometric_verified === true ? 1 : 0;
 
+        // ADR-0069: the legacy biometric_verified column is read-only history. Client-supplied
+        // booleans are never trusted, and every new decision resets the column to 0.
         this.db
           .prepare(
             `UPDATE approvals
-             SET status = ?, scope = ?, biometric_verified = ?, granted_by_device_id = ?, decided_at = ?
+             SET status = ?, scope = ?, biometric_verified = 0, granted_by_device_id = ?, decided_at = ?
              WHERE id = ?`,
           )
-          .run(
-            nextStatus,
-            effectiveScope,
-            biometricFlag,
-            input.decided_by_device_id,
-            nowIso,
-            approvalId,
-          );
+          .run(nextStatus, effectiveScope, input.decided_by_device_id, nowIso, approvalId);
         this.syncApprovalCardMessage(existing.card_message_id, nextStatus, nowIso);
 
         appendAuditLog(this.db, {
@@ -433,7 +416,6 @@ export class ApprovalGate {
             run_id: existing.run_id,
             scope: effectiveScope,
             risk_tier: existing.risk_tier,
-            biometric_verified: input.biometric_verified === true,
           },
           timestamp: nowIso,
         });

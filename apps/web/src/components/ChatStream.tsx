@@ -29,7 +29,7 @@ import { Tooltip } from './ui/Tooltip.js';
 import { useModalOverlay } from './ui/useAiloraDialog.js';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
-import type { TurnErrorState } from '@ailora/protocol';
+import { MICRO_CARD_SANDBOX, type TurnErrorState } from '@ailora/protocol';
 import { ailoraApi, ApiRequestError } from '../lib/api.js';
 import { formatLocalizedError } from '../lib/errors.js';
 import {
@@ -519,7 +519,7 @@ function BoardPreviewCard({
           <iframe
             title=""
             srcDoc={previewSrcDoc}
-            sandbox="allow-scripts"
+            sandbox={MICRO_CARD_SANDBOX}
             tabIndex={-1}
             loading="lazy"
             className="board-preview-frame"

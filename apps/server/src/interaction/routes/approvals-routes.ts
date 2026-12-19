@@ -42,7 +42,6 @@ const ApprovalDecideRouteSchema = z
     decision: z.enum(['approve', 'deny', 'approved', 'denied']),
     scope: z.enum(['once', 'run', 'always']).optional(),
     decided_by_device_id: z.string().min(1).max(128).optional(),
-    biometric_verified: z.boolean().optional(),
     remember_for_routine: z.boolean().optional(),
     remember_scope: z.boolean().optional(),
     remember_browser_session: z.boolean().optional(),
@@ -71,7 +70,13 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
   const preapprovalStore = deps.preapprovalStore;
   app.get('/api/approvals', (c) => {
     const rows = deps.db
-      .prepare('SELECT * FROM approvals ORDER BY created_at DESC LIMIT 100')
+      .prepare(
+        `SELECT id, run_id, card_message_id, idempotency_key, connector, destination, use_case,
+                impact_summary, script_preview, scope, risk_tier, status, expires_at, consumed_at,
+                granted_by_device_id, decided_at, created_at, checkpoint_id, spend_fingerprint,
+                dismissed_at, dismissed_by_device_id, reissued_from_approval_id
+         FROM approvals ORDER BY created_at DESC LIMIT 100`,
+      )
       .all();
     return c.json({ items: rows });
   });
@@ -969,9 +974,6 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
         decision: normalizedDecision,
         ...(body.scope ? { scope: body.scope } : {}),
         decided_by_device_id: actorDeviceId,
-        ...(body.biometric_verified !== undefined
-          ? { biometric_verified: body.biometric_verified }
-          : {}),
       },
       {
         afterDecisionInTx: (record) => {

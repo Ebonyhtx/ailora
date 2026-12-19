@@ -67,6 +67,7 @@ import {
 import { executeAvatarPackSkill } from './skills/avatar-pack.js';
 import { isInternalDeliverablePath } from './deliverable-filter.js';
 import { sanitizeBoardHtml } from './skills/interactive-app.js';
+import { parseVerifierVerdictStrict } from './verifier-verdict.js';
 import { projectModelText } from '../llm/projection.js';
 
 function buildBuiltinWorkerSystemPrefix(sandboxTools: boolean): string {
@@ -1689,59 +1690,9 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       'worker.git': 'git',
     };
 
-    const parseVerifierJsonVerdict = (raw: string): string | null => {
-      const cleaned = projectModelText(raw)
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/i, '')
-        .trim();
-      if (!cleaned) return null;
-      const candidates = [cleaned];
-      const firstBrace = cleaned.indexOf('{');
-      const lastBrace = cleaned.lastIndexOf('}');
-      if (firstBrace >= 0 && lastBrace > firstBrace) {
-        candidates.push(cleaned.slice(firstBrace, lastBrace + 1));
-      }
-      for (const candidate of candidates) {
-        try {
-          const parsed = JSON.parse(candidate) as unknown;
-          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-          const obj = parsed as Record<string, unknown>;
-          const rawVerdict = String(obj['verdict'] ?? '')
-            .toLowerCase()
-            .replace(/[\s-]+/g, '_');
-          if (
-            rawVerdict !== 'pass' &&
-            rawVerdict !== 'needs_fix' &&
-            rawVerdict !== 'reject' &&
-            rawVerdict !== 'unavailable'
-          ) {
-            continue;
-          }
-          const reasons = Array.isArray(obj['reasons'])
-            ? obj['reasons'].map((entry) => String(entry))
-            : typeof obj['reasons'] === 'string'
-              ? [obj['reasons']]
-              : [];
-          const reqRaw = obj['required_changes'] ?? obj['requiredChanges'];
-          const requiredChanges = Array.isArray(reqRaw)
-            ? reqRaw.map((entry) => String(entry))
-            : typeof reqRaw === 'string'
-              ? [reqRaw]
-              : [];
-          return JSON.stringify({
-            verdict: rawVerdict,
-            reasons: reasons.slice(0, 16).map((entry) => entry.slice(0, 500)),
-            required_changes: requiredChanges.slice(0, 16).map((entry) => entry.slice(0, 500)),
-          });
-        } catch {
-          // try the next candidate
-        }
-      }
-      return null;
-    };
-
     const finishVerifierRun = async (rawText: string, round: number): Promise<WorkerRunResult> => {
-      let verdictJson = parseVerifierJsonVerdict(rawText);
+      const parsedInitialVerdict = parseVerifierVerdictStrict(rawText);
+      let verdictJson = parsedInitialVerdict ? JSON.stringify(parsedInitialVerdict) : null;
       if (!verdictJson) {
         const usedRow = ctx.db
           .prepare(
@@ -1792,7 +1743,8 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
               disableReasoning: true,
               abortSignal: ctx.abortSignal,
             });
-            verdictJson = parseVerifierJsonVerdict(fin.text);
+            const parsedFinalVerdict = parseVerifierVerdictStrict(fin.text);
+            verdictJson = parsedFinalVerdict ? JSON.stringify(parsedFinalVerdict) : null;
           } catch {
             // fall through to structured unavailable verdict
           }

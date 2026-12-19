@@ -1,5 +1,9 @@
 import { getThemeColors, getThemePolarity, type ThemeId } from '@ailora/design-tokens';
-import { BoardBridgeEnvelopeSchema, type BoardBridgeEnvelope } from '@ailora/protocol';
+import {
+  BoardBridgeEnvelopeSchema,
+  MICRO_CARD_CSP,
+  type BoardBridgeEnvelope,
+} from '@ailora/protocol';
 
 interface ModernOriginStatic {
   from(value: string): { opaque: boolean };
@@ -249,10 +253,7 @@ export function buildSandboxedBoardDocument(
   <head>
     <meta charset="UTF-8" />
     <meta name="color-scheme" content="${polarity}" />
-    <meta
-      http-equiv="Content-Security-Policy"
-      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:;"
-    />
+    <meta http-equiv="Content-Security-Policy" content="${MICRO_CARD_CSP}" />
     <title>${escapedTitle}</title>
     <style>
       :root {

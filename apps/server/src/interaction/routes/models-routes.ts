@@ -160,7 +160,16 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     deps.gateway.unlockOrInitializeVault(deps.ensureVaultMasterKey());
   };
 
+  const assertModelConfigReadable = () => {
+    const configError = deps.gateway.getModelConfigError();
+    if (!configError) return;
+    throw new AiloraError(configError.code, configError.message, {
+      details: { recovery: 'restore_config_snapshot_or_save_model_config' },
+    });
+  };
+
   const modelConfigPayload = () => {
+    assertModelConfigReadable();
     const vaultStatus = deps.gateway.getVaultStatus();
     return {
       vault_unlocked: vaultStatus.vault_unlocked,
@@ -243,6 +252,7 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
   });
 
   app.get('/api/vault/credentials', (c) => {
+    assertModelConfigReadable();
     const status = deps.gateway.getVaultStatus();
     const studio = deps.gateway.getStudioConfig();
     const studioHandles = new Set(studio.profiles.map((p) => p.credentialHandle));

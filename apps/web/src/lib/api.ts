@@ -362,7 +362,6 @@ export const ailoraApi = {
     input: {
       decision: 'approved' | 'denied';
       scope: 'once' | 'run' | 'always';
-      biometric_verified?: boolean;
       remember_for_routine?: boolean;
       remember_scope?: boolean;
       remember_browser_session?: boolean;
@@ -1252,7 +1251,6 @@ export const ailoraApi = {
             mutation.payload.scope === 'run' || mutation.payload.scope === 'always'
               ? mutation.payload.scope
               : 'once',
-          biometric_verified: mutation.payload.biometric_verified === true,
         });
         return { ok: true };
       }

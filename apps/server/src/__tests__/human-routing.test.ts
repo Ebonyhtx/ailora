@@ -694,4 +694,127 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
       h.cleanup();
     }
   });
+
+  it('preserves human routing fields when reconcileRoute upgrades a check_only run', async () => {
+    let workerCalls = 0;
+    let verifierCalls = 0;
+    const h = setupRuntime((options) => {
+      const raw = JSON.stringify(options);
+      if (raw.includes('Ailora Verifier')) {
+        verifierCalls += 1;
+        return textResponse('{"verdict":"pass","reasons":[],"required_changes":[]}');
+      }
+      workerCalls += 1;
+      if (workerCalls % 2 === 1) {
+        return toolResponse(
+          'finish',
+          { summary: '两篇短文写好了。', deliverable_paths: ['a.md', 'b.md'] },
+          `tc_finish_${workerCalls}`,
+        );
+      }
+      return textResponse('短文已完成。');
+    });
+    try {
+      const runId = spawnRun(
+        h.runStore,
+        'human:text:reconcile-check-only',
+        {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+          check_criteria: [{ check_id: 'doc.file_exists' }],
+        },
+        { title: '写两篇短文' },
+      );
+      expect(h.runStore.requireRun(runId).verification_route).toBe('check_only');
+      // Simulate a brief revision that added human criteria without yet recomputing the route:
+      // reconcileRoute must re-derive with human fields and upgrade instead of dropping them.
+      h.db.prepare('UPDATE runs SET verification_brief_json = ? WHERE id = ?').run(
+        JSON.stringify({
+          deliverable_count: 2,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document', 'markdown_document'],
+          check_criteria: [{ check_id: 'doc.file_exists' }],
+          human_judgment_criteria: ['文风温柔'],
+          human_checkpoints: [{ id: 'tone-review', kind: 'aesthetic', title: '确认文风' }],
+        }),
+        runId,
+      );
+      writeWorkspaceFile(h, runId, 'a.md', '# 第一篇\n\n温柔的文字。\n');
+      writeWorkspaceFile(h, runId, 'b.md', '# 第二篇\n\n克制的文字。\n');
+
+      const worker = makeWorker(h, []);
+      await worker.drainQueuedRuns(1);
+
+      const updated = h.runStore.requireRun(runId);
+      expect(updated.verification_route).toBe('human_checkpoint');
+      expect(updated.route_rule_id).toBe('R-HUMAN-01');
+      expect(updated.route_human_checkpoint_required).toBe(1);
+      const reasons = JSON.parse(updated.route_human_checkpoint_reasons_json ?? '[]') as string[];
+      expect(reasons).toContain('declared_human_criteria');
+      expect(reasons).toContain('declared_checkpoint');
+      expect(updated.status).toBe('awaiting_user');
+      expect(verifierCalls).toBe(0);
+      expect(h.checkpointStore.listRowsByRun(runId).some((row) => row.status === 'pending')).toBe(
+        true,
+      );
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('reconciles a valid-manifest check_only run when the brief adds human criteria', async () => {
+    let workerCalls = 0;
+    const h = setupRuntime((options) => {
+      const raw = JSON.stringify(options);
+      if (raw.includes('Ailora Verifier')) {
+        return textResponse('{"verdict":"pass","reasons":[],"required_changes":[]}');
+      }
+      workerCalls += 1;
+      if (workerCalls % 2 === 1) {
+        return toolResponse(
+          'finish',
+          { summary: '短文写好了。', deliverable_paths: ['a.md'] },
+          `tc_finish_valid_${workerCalls}`,
+        );
+      }
+      return textResponse('短文已完成。');
+    });
+    try {
+      const runId = spawnRun(h.runStore, 'human:text:reconcile-valid-manifest', {
+        deliverable_count: 1,
+        artifact_kind: 'markdown_document',
+        artifact_kinds: ['markdown_document'],
+        check_criteria: [{ check_id: 'doc.file_exists' }],
+      });
+      expect(h.runStore.requireRun(runId).verification_route).toBe('check_only');
+      h.db.prepare('UPDATE runs SET verification_brief_json = ? WHERE id = ?').run(
+        JSON.stringify({
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+          check_criteria: [{ check_id: 'doc.file_exists' }],
+          human_judgment_criteria: ['文风温柔'],
+        }),
+        runId,
+      );
+      writeWorkspaceFile(h, runId, 'a.md', '# 短文\n\n温柔的文字。\n');
+
+      const worker = makeWorker(h, []);
+      await worker.drainQueuedRuns(1);
+
+      const updated = h.runStore.requireRun(runId);
+      expect(updated.verification_route).toBe('human_checkpoint');
+      expect(updated.route_rule_id).toBe('R-HUMAN-01');
+      expect(updated.route_human_checkpoint_required).toBe(1);
+      const reasons = JSON.parse(updated.route_human_checkpoint_reasons_json ?? '[]') as string[];
+      expect(reasons).toContain('declared_human_criteria');
+      expect(updated.status).toBe('awaiting_user');
+      expect(h.checkpointStore.listRowsByRun(runId).some((row) => row.status === 'pending')).toBe(
+        true,
+      );
+    } finally {
+      h.cleanup();
+    }
+  });
 });

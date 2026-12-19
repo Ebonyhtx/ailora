@@ -769,7 +769,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       });
       h.approvalGate.decideApproval(
         pending.id,
-        { decision: 'approve', decided_by_device_id: h.deviceId, biometric_verified: true },
+        { decision: 'approve', decided_by_device_id: h.deviceId },
         { nowMs: h.clock.now },
       );
 

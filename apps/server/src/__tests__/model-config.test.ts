@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { AiloraError } from '@ailora/protocol';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import {
   CATALOG_META_KEY,
@@ -9,8 +10,10 @@ import {
   ModelGateway,
   PROVIDERS_V2_META_KEY,
   ProvidersConfigV2Schema,
+  loadModelConfigFromSingleSource,
   migrateLegacyModelConfig,
   synthesizeProvidersV2FromStudio,
+  synthesizeStudioFromCatalog,
   type ModelStudioConfig,
   type ProvidersConfigV2,
   type TierCatalog,
@@ -232,8 +235,12 @@ describe('Model configuration single-source migration and reload', () => {
         insertMeta(h2.db, CATALOG_META_KEY, '{also-not-json');
         expect(migrateLegacyModelConfig(h2.db)).toBe('none');
         expect(llmMetaKeys(h2.db)).toEqual([CATALOG_META_KEY]);
+        expect(() => loadModelConfigFromSingleSource(h2.db, fallbackCatalog)).toThrowError(
+          AiloraError,
+        );
         const gateway = new ModelGateway({ db: h2.db, vault: h2.vault, catalog: fallbackCatalog });
-        expect(gateway.getCatalog().balanced?.[0]?.modelId).toBe('fallback-chat');
+        expect(gateway.getModelConfigError()?.code).toBe('ERR_MODEL_CONFIG_CORRUPT');
+        expect(gateway.isTierReady('balanced')).toBe(false);
       } finally {
         h2.cleanup();
       }
@@ -845,12 +852,14 @@ describe('Model configuration single-source migration and reload', () => {
     }
   });
 
-  it('quarantines corrupt v2 without valid legacy and leaves invalid legacy untouched', () => {
+  it('quarantines corrupt v2 without valid legacy, keeps explicit corrupt state, and leaves invalid legacy untouched', async () => {
     const h = setup();
     try {
       insertMeta(h.db, PROVIDERS_V2_META_KEY, '{not-json');
       expect(migrateLegacyModelConfig(h.db)).toBe('quarantined');
-      expect(llmMetaKeys(h.db)).toEqual([]);
+      // ADR-0069: the corrupt v2 key stays in place so fail-closed readers cannot mistake
+      // this database for a fresh installation or fall back to legacy keys.
+      expect(llmMetaKeys(h.db)).toEqual([PROVIDERS_V2_META_KEY]);
       expect(
         (
           h.db
@@ -869,23 +878,84 @@ describe('Model configuration single-source migration and reload', () => {
             .get() as { cnt: number }
         ).cnt,
       ).toBe(1);
-      expect(migrateLegacyModelConfig(h.db)).toBe('none');
+      expect(migrateLegacyModelConfig(h.db)).toBe('quarantined');
+      expect(
+        (
+          h.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM config_snapshots WHERE reason = 'corrupt_model_config_quarantined'",
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+      expect(
+        (
+          h.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'llm.providers_v2.corrupt_quarantined'",
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+
+      const loadError = (() => {
+        try {
+          loadModelConfigFromSingleSource(h.db, fallbackCatalog);
+          return null;
+        } catch (err) {
+          return err as AiloraError;
+        }
+      })();
+      expect(loadError).toBeInstanceOf(AiloraError);
+      expect(loadError?.code).toBe('ERR_MODEL_CONFIG_CORRUPT');
+      expect(loadError?.message).toMatch(/restore/i);
+      expect(JSON.stringify(loadError?.details ?? {})).not.toContain('{not-json');
+
+      const gateway = new ModelGateway({ db: h.db, vault: h.vault, catalog: fallbackCatalog });
+      expect(gateway.getModelConfigError()?.code).toBe('ERR_MODEL_CONFIG_CORRUPT');
+      expect(gateway.isTierReady('balanced')).toBe(false);
+      await expect(gateway.generateText({} as never)).rejects.toMatchObject({
+        code: 'ERR_MODEL_CONFIG_CORRUPT',
+      });
+
+      // Saving a new valid model configuration overwrites the corrupt row and clears degraded state.
+      const recoveredV2 = synthesizeProvidersV2FromStudio(
+        synthesizeStudioFromCatalog(fallbackCatalog),
+      );
+      await gateway.updateProvidersV2Config(recoveredV2);
+      expect(gateway.getModelConfigError()).toBeNull();
+      expect(gateway.getProvidersV2Config().providers.length).toBeGreaterThan(0);
     } finally {
       h.cleanup();
     }
 
     const h2 = setup();
     try {
-      insertMeta(h2.db, PROVIDERS_V2_META_KEY, '{bad-v2');
+      insertMeta(h2.db, PROVIDERS_V2_META_KEY, '{"broken":"sk-corrupt-secret-never-echo"}');
       insertMeta(h2.db, CATALOG_META_KEY, '{bad-legacy');
       expect(migrateLegacyModelConfig(h2.db)).toBe('quarantined');
-      expect(llmMetaKeys(h2.db)).toEqual([CATALOG_META_KEY]);
+      expect(llmMetaKeys(h2.db)).toEqual([CATALOG_META_KEY, PROVIDERS_V2_META_KEY]);
+      const error = (() => {
+        try {
+          loadModelConfigFromSingleSource(h2.db, fallbackCatalog);
+          return null;
+        } catch (err) {
+          return err as AiloraError;
+        }
+      })();
+      expect(error?.code).toBe('ERR_MODEL_CONFIG_CORRUPT');
+      expect(JSON.stringify({ message: error?.message, details: error?.details })).not.toContain(
+        'sk-corrupt-secret-never-echo',
+      );
+      expect(JSON.stringify({ message: error?.message, details: error?.details })).not.toContain(
+        'broken',
+      );
       const gateway = new ModelGateway({
         db: h2.db,
         vault: h2.vault,
         catalog: fallbackCatalog,
       });
-      expect(gateway.getCatalog().balanced?.[0]?.modelId).toBe('fallback-chat');
+      expect(gateway.getModelConfigError()?.code).toBe('ERR_MODEL_CONFIG_CORRUPT');
     } finally {
       h2.cleanup();
     }

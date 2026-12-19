@@ -40,7 +40,7 @@ import {
 } from '@phosphor-icons/react';
 import { Tooltip } from './ui/Tooltip.js';
 import type { ThemeId } from '@ailora/design-tokens';
-import type { BoardBridgeEnvelope } from '@ailora/protocol';
+import { MICRO_CARD_SANDBOX, type BoardBridgeEnvelope } from '@ailora/protocol';
 import { ailoraApi } from '../lib/api.js';
 import { buildSandboxedBoardDocument, verifyBoardBridgeMessage } from '../lib/board-bridge.js';
 import { type CopyBundle } from '../lib/i18n.js';
@@ -1618,7 +1618,7 @@ export function CollectionWorkspace({
           <iframe
             ref={iframeRef}
             title={activeBoard.title}
-            sandbox="allow-scripts"
+            sandbox={MICRO_CARD_SANDBOX}
             srcDoc={stableBoardSrcDoc}
             className="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
             style={{
@@ -1634,7 +1634,7 @@ export function CollectionWorkspace({
               <iframe
                 ref={iframeRef}
                 title={activeItem.title}
-                sandbox="allow-scripts"
+                sandbox={MICRO_CARD_SANDBOX}
                 srcDoc={htmlItemSrcDoc}
                 className="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
                 style={{

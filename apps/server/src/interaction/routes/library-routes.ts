@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { AiloraError } from '@ailora/protocol';
+import { AiloraError, MICRO_CARD_CSP } from '@ailora/protocol';
+import { validateMicroCardHtml } from '../../config/board-static.js';
 import { appendEventLog, withImmediateTx } from '../../db/index.js';
 import {
   buildRangedFileResponse,
@@ -560,9 +561,21 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
       | undefined;
     if (!item) throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
 
+    const isHtmlMime = /^(?:text\/html|application\/xhtml\+xml)\b/i.test(
+      (item.mime_type ?? '').trim(),
+    );
+    const htmlSecurityHeaders = {
+      'content-security-policy': MICRO_CARD_CSP,
+      'x-content-type-options': 'nosniff',
+    };
     const safe = resolveSafeDataPath(workspaceDataDir, item.storage_path);
     if (existsSync(safe.absPath) && statSync(safe.absPath).isFile()) {
-      return buildRangedFileResponse(safe.absPath, item.mime_type, c.req.header('range'));
+      return buildRangedFileResponse(
+        safe.absPath,
+        item.mime_type,
+        c.req.header('range'),
+        isHtmlMime ? htmlSecurityHeaders : undefined,
+      );
     }
 
     // Fallback for deliverables created by SOP runs where content lives in a board or assistant message
@@ -577,7 +590,10 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
         if (typeof cfg.html === 'string') {
           return new Response(cfg.html, {
             status: 200,
-            headers: { 'content-type': 'text/html; charset=utf-8' },
+            headers: {
+              'content-type': 'text/html; charset=utf-8',
+              ...htmlSecurityHeaders,
+            },
           });
         }
       } catch {
@@ -608,7 +624,9 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
 
     return new Response('', {
       status: 200,
-      headers: { 'content-type': item.mime_type || 'text/plain; charset=utf-8' },
+      headers: isHtmlMime
+        ? { 'content-type': 'text/html; charset=utf-8', ...htmlSecurityHeaders }
+        : { 'content-type': item.mime_type || 'text/plain; charset=utf-8' },
     });
   });
 
@@ -858,12 +876,14 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
       existsSync(safe.absPath) && statSync(safe.absPath).isFile()
         ? readFileSync(safe.absPath, 'utf8')
         : '';
-    const cleanedHtml = rawHtml
-      .replace(/<script\b[^>]*\bsrc\s*=[^>]*>[\s\S]*?<\/script>/gi, '')
-      .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
-      .replace(/<object\b[^>]*>[\s\S]*?<\/object>/gi, '')
-      .replace(/<embed\b[^>]*>/gi, '')
-      .trim();
+    const validation = validateMicroCardHtml(rawHtml);
+    if (validation.errors.length > 0) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Invalid interactive HTML: ${validation.errors.join('; ')}`,
+      );
+    }
+    const cleanedHtml = validation.cleanedHtml;
 
     const boardId = `brd_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     const slug = `board-${boardId.slice(4)}`;

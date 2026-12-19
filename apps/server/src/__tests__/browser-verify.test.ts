@@ -327,6 +327,21 @@ describe('verifyInteractiveAppHtml', () => {
     expect(result.errors.some((error) => error.includes('1 MiB'))).toBe(true);
   });
 
+  it('accepts ESM module scripts and top-level await without classic-script false positives', async () => {
+    const moduleHtml =
+      '<button type="button" id="go">Go</button>' +
+      '<script type="module">const value = await Promise.resolve(1); export default value;</script>';
+    const result = await verifyInteractiveAppHtml(moduleHtml);
+    expect(result.ok).toBe(true);
+    expect(result.errors).toEqual([]);
+
+    const brokenModule = await verifyInteractiveAppHtml(
+      '<button type="button">Go</button><script type="module">export const = 1;</script>',
+    );
+    expect(brokenModule.ok).toBe(false);
+    expect(brokenModule.errors.some((error) => error.includes('syntax error'))).toBe(true);
+  });
+
   it('falls back to offline static verification when smoke verification is requested without a BrowserSessionManager', async () => {
     const result = await verifyInteractiveAppHtml(VALID_APP_HTML, { runBrowserSmoke: true });
     expect(result.ok).toBe(true);

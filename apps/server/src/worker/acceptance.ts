@@ -260,12 +260,27 @@ export interface AcceptanceResultRecord {
   readonly recorded_at: string;
 }
 
-const CHECK_ORDER: readonly DeclaredCheckName[] = ['test', 'typecheck', 'lint'];
+const CHECK_ORDER: readonly DeclaredCheckName[] = ['test', 'typecheck', 'lint', 'build'];
 const MAX_RECORDED_OUTPUT_CHARS = 4_000;
+const MIN_CHECK_TIMEOUT_MS = 5_000;
+const MAX_CHECK_TIMEOUT_MS = 180_000;
+const DEFAULT_CHECK_TIMEOUT_MS = 45_000;
+// Builds routinely take longer than test/typecheck/lint; give them an independent default
+// aligned with `run_build`'s 120 s expectation (still bounded by the 5..180 s sandbox range).
+const BUILD_CHECK_TIMEOUT_MS = 120_000;
+
+function resolveCheckTimeoutMs(
+  checkName: DeclaredCheckName,
+  overrideMs: number | undefined,
+): number {
+  const base =
+    overrideMs ?? (checkName === 'build' ? BUILD_CHECK_TIMEOUT_MS : DEFAULT_CHECK_TIMEOUT_MS);
+  return Math.max(MIN_CHECK_TIMEOUT_MS, Math.min(base, MAX_CHECK_TIMEOUT_MS));
+}
 
 /**
  * Reads declared project checks from the workspace root `package.json` scripts.
- * Only canonical script names (`test`, `typecheck`, `lint`) are executed.
+ * Only canonical script names (`test`, `typecheck`, `lint`, `build`) are executed.
  */
 export function findDeclaredWorkspaceChecks(workspaceAbs: string): DeclaredWorkspaceCheck[] {
   const pkgPath = join(workspaceAbs, 'package.json');
@@ -326,7 +341,7 @@ export async function runWorkspaceChecks(params: {
       passed: true,
       checks_run: 0,
       checks: [],
-      note: 'No declared test/typecheck/lint scripts in package.json.',
+      note: 'No declared test/typecheck/lint/build scripts in package.json.',
       recorded_at: recordedAt,
     };
   }
@@ -354,7 +369,6 @@ export async function runWorkspaceChecks(params: {
   }
 
   const image = params.sandboxImage ?? DEFAULT_SANDBOX_IMAGE;
-  const timeoutMs = Math.max(5_000, Math.min(params.timeoutMsPerCheck ?? 45_000, 180_000));
   const results: AcceptanceCheckResult[] = [];
   prepareSandboxWorkspaceDir(params.dataDir, params.workspaceSubdir);
   let receipt: SandboxAuthorizationReceipt | undefined;
@@ -378,6 +392,7 @@ export async function runWorkspaceChecks(params: {
   }
   for (const check of params.checks) {
     const startedAt = Date.now();
+    const timeoutMs = resolveCheckTimeoutMs(check.name, params.timeoutMsPerCheck);
     try {
       const request = {
         job_id: `chk_${randomUUID().slice(0, 12)}`,

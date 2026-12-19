@@ -381,6 +381,7 @@ export function App() {
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [latestInvite, setLatestInvite] = useState<PairingInvitePayload | null>(null);
   const [modelConfig, setModelConfig] = useState<ModelConfigState | null>(null);
+  const [modelConfigError, setModelConfigError] = useState<string | null>(null);
   const [vaultCredentials, setVaultCredentials] = useState<VaultCredentialsPayload | null>(null);
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicyState | null>(null);
   const [authorizations, setAuthorizations] = useState<AuthorizationEntry[]>([]);
@@ -1031,7 +1032,16 @@ export function App() {
         }
         if (docsRes.status === 'fulfilled') setIdentityDocs(docsRes.value.items);
         if (devicesRes.status === 'fulfilled') setDevices(devicesRes.value.items);
-        if (modelRes.status === 'fulfilled') setModelConfig(modelRes.value);
+        if (modelRes.status === 'fulfilled') {
+          setModelConfig(modelRes.value);
+          setModelConfigError(null);
+        } else if (
+          modelRes.reason instanceof ApiRequestError &&
+          modelRes.reason.code === 'ERR_MODEL_CONFIG_CORRUPT'
+        ) {
+          setModelConfig(null);
+          setModelConfigError(modelRes.reason.code);
+        }
         if (eventsRes.status === 'fulfilled') {
           sinceSeqRef.current = eventsRes.value.next_seq;
         }
@@ -1535,6 +1545,7 @@ export function App() {
       await ailoraApi.quickSetupModel(input);
       const cfg = await ailoraApi.getModelConfig();
       setModelConfig(cfg);
+      setModelConfigError(null);
     },
     [],
   );
@@ -3198,6 +3209,7 @@ export function App() {
             currentDeviceId={currentDeviceId}
             latestInvite={latestInvite}
             modelConfig={modelConfig}
+            modelConfigError={modelConfigError}
             catalog={bundledCatalog}
             vaultCredentials={vaultCredentials}
             personalVault={personalVault}
@@ -3291,6 +3303,7 @@ export function App() {
                 configured_handles: res.configured_handles,
                 providers_v2: res.providers_v2,
               });
+              setModelConfigError(null);
               void ailoraApi
                 .getVaultCredentials()
                 .then((v) => setVaultCredentials(v))

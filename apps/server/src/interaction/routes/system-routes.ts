@@ -33,6 +33,10 @@ export function registerSystemRoutes(
     const walRow = deps.db.prepare('PRAGMA journal_mode').get() as
       { journal_mode?: string } | undefined;
     const sandbox = deps.sandboxStatus?.();
+    const modelConfigError =
+      typeof deps.gateway.getModelConfigError === 'function'
+        ? deps.gateway.getModelConfigError()
+        : null;
     const payload = OpsHealthResponseSchema.parse({
       ok: true,
       brain: 'ok',
@@ -42,6 +46,10 @@ export function registerSystemRoutes(
       litestream: deps.litestreamStatus?.() ?? NOT_CONFIGURED_LITESTREAM,
       sqlite: getSqliteFileMetrics(workspaceDataDir),
       sandbox_ready: sandbox ? sandbox.sandbox_ready : deps.sandboxReady === true,
+      model_config: {
+        ok: modelConfigError === null,
+        error_code: modelConfigError?.code ?? null,
+      },
     });
     return c.json(payload);
   });

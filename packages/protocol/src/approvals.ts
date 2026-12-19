@@ -48,7 +48,6 @@ export const ApprovalDecisionInputSchema = z
     decision: z.enum(['approve', 'deny']),
     scope: ApprovalScopeSchema.optional(),
     decided_by_device_id: z.string().min(1).max(128),
-    biometric_verified: z.boolean().optional(),
     remember_for_routine: z.boolean().optional(),
     /** Persist a revocable capability-scope grant for this action tuple (ADR-0037/0046). */
     remember_scope: z.boolean().optional(),

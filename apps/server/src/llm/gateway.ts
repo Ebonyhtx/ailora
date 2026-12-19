@@ -45,6 +45,8 @@ import {
   loadModelConfigFromSingleSource,
   migrateLegacyModelConfig,
   profileToCandidate,
+  synthesizeProvidersV2FromStudio,
+  synthesizeStudioFromCatalog,
   validateAndPersistProvidersV2,
   validateProvidersV2Payload,
   type PersistedModelConfig,
@@ -261,10 +263,16 @@ export interface TestProfileInput {
  * - `unfitFields` HTTP-400 self-healing + provider cooldowns + 10-class error taxonomy
  * - Pre-call run cost gate + wire `prompt_cache_key` & Anthropic <=4 breakpoints
  */
+export interface ModelConfigErrorState {
+  readonly code: 'ERR_MODEL_CONFIG_CORRUPT';
+  readonly message: string;
+}
+
 export class ModelGateway {
   private readonly maxAttemptsPerRoute: number;
   private readonly baseBackoffMs: number;
   private modelConfig: PersistedModelConfig;
+  private modelConfigError: ModelConfigErrorState | null = null;
   private readonly unfitFieldsByRoute = new Map<string, Set<string>>();
   private readonly providerCooldownUntil = new Map<string, number>();
   private readonly lastPrefixShaByKey = new Map<string, string>();
@@ -273,7 +281,39 @@ export class ModelGateway {
     this.maxAttemptsPerRoute = options.maxAttemptsPerRoute ?? 2;
     this.baseBackoffMs = options.baseBackoffMs ?? 150;
     migrateLegacyModelConfig(options.db);
-    this.modelConfig = loadModelConfigFromSingleSource(options.db, options.catalog);
+    this.modelConfig = this.loadModelConfigOrDegrade();
+  }
+
+  private loadModelConfigOrDegrade(): PersistedModelConfig {
+    try {
+      this.modelConfigError = null;
+      return loadModelConfigFromSingleSource(this.options.db, this.options.catalog);
+    } catch (err) {
+      if (!(err instanceof AiloraError) || err.code !== 'ERR_MODEL_CONFIG_CORRUPT') throw err;
+      this.modelConfigError = { code: 'ERR_MODEL_CONFIG_CORRUPT', message: err.message };
+      // Keep the server bootable so health/model settings surfaces can report the corrupt
+      // state explicitly; model operations fail closed via assertModelConfigHealthy().
+      const studio = synthesizeStudioFromCatalog(this.options.catalog);
+      let providersV2: ProvidersConfigV2;
+      try {
+        providersV2 = synthesizeProvidersV2FromStudio(studio);
+      } catch {
+        throw err;
+      }
+      return { providersV2, studio, catalog: this.options.catalog };
+    }
+  }
+
+  private assertModelConfigHealthy(): void {
+    if (!this.modelConfigError) return;
+    throw new AiloraError(this.modelConfigError.code, this.modelConfigError.message, {
+      details: { recovery: 'restore_config_snapshot_or_save_model_config' },
+    });
+  }
+
+  /** Non-null when canonical llm_providers_v2 is corrupt/unmigrated (fail-closed state). */
+  getModelConfigError(): ModelConfigErrorState | null {
+    return this.modelConfigError;
   }
 
   getCatalog(): TierCatalog {
@@ -297,7 +337,7 @@ export class ModelGateway {
   /** Reload derived runtime projections after backup restore or external DB changes. */
   reloadModelConfig(): void {
     migrateLegacyModelConfig(this.options.db);
-    this.modelConfig = loadModelConfigFromSingleSource(this.options.db, this.options.catalog);
+    this.modelConfig = this.loadModelConfigOrDegrade();
     this.clearConfigDerivedCaches();
   }
 
@@ -324,6 +364,7 @@ export class ModelGateway {
   }
 
   isTierReady(tier: Exclude<ModelTier, 'embedding'>): boolean {
+    if (this.modelConfigError) return false;
     const candidates = this.modelConfig.catalog[tier];
     if (!candidates || candidates.length === 0) return false;
     if (this.options.resolveLanguageModel) return true;
@@ -458,6 +499,7 @@ export class ModelGateway {
       this.options.allowPrivateEgressHosts,
     );
     this.modelConfig = saved;
+    this.modelConfigError = null;
     this.clearConfigDerivedCaches();
     return saved;
   }
@@ -550,6 +592,7 @@ export class ModelGateway {
     readonly traceId: string;
     readonly runId?: string | undefined;
   }): Promise<{ readonly bytes: Buffer; readonly mimeType: string } | null> {
+    this.assertModelConfigHealthy();
     const media = this.modelConfig.studio.mediaGeneration;
     if (!media || !media.enabled) return null;
     if (!this.options.vault.isUnlocked) return null;
@@ -834,6 +877,7 @@ export class ModelGateway {
   }
 
   async generateText(req: GenerateChatRequest): Promise<GenerateChatResponse> {
+    this.assertModelConfigHealthy();
     this.assertRunBudgetAvailable(req.runId, req.traceId);
 
     const rawCandidates = req.scenario
@@ -1166,6 +1210,7 @@ export class ModelGateway {
   }
 
   async streamText(req: GenerateChatRequest): Promise<StreamChatHandle> {
+    this.assertModelConfigHealthy();
     this.assertRunBudgetAvailable(req.runId, req.traceId);
 
     const rawCandidates = req.scenario
@@ -1521,6 +1566,7 @@ export class ModelGateway {
   }
 
   async embed(req: EmbedRequest): Promise<EmbedResponse> {
+    this.assertModelConfigHealthy();
     const candidates = this.getCandidates('embedding');
     const primary = candidates[0];
     if (!primary) {

@@ -3878,6 +3878,102 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
     }
   });
 
+  it('uses the shared strict verifier parser in the worker loop (fences rejected, bounds applied)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-verifier-strict-'));
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const runVerifier = async (key: string, reply: string) => {
+        const run = store.spawnRun({
+          schema_version: '1.0',
+          idempotency_key: key,
+          trace_id: `tr_${key}`,
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:thread_main',
+          title: '严格解析核验',
+          intent: '核验',
+          acceptance_criteria: [],
+          mode: 'react',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 4,
+            max_cost_usd: 1.0,
+            timeout_ms: 60_000,
+            durability: 'async',
+          },
+          input_refs: [],
+          agent_role: 'verifier',
+        }).run;
+        mkdirSync(join(dir, `tasks/${run.id}`), { recursive: true });
+        const fakeGateway = {
+          isTierReady: () => true,
+          generateText: async () => ({ text: reply, responseMessages: [] }),
+        };
+        return new BuiltinGeneralWorkerAdapter().execute(
+          {
+            runId: run.id,
+            threadId: 'thread_main',
+            traceId: `tr_${key}`,
+            title: '严格解析核验',
+            intent: '核验',
+            mode: 'react',
+            adapter: 'builtin',
+            agentRole: 'verifier',
+            acceptanceCriteria: [],
+            workspaceSubdir: `tasks/${run.id}`,
+            maxRounds: 4,
+            maxCostUsd: 1.0,
+            timeoutMs: 60_000,
+            inputRefs: [],
+            metadata: { verification_packet: { goal: 'verify', criteria: [] } },
+          },
+          {
+            db,
+            dataDir: dir,
+            gateway: fakeGateway as unknown as ModelGateway,
+            approvalGate: new ApprovalGate(db),
+            abortSignal: new AbortController().signal,
+            drainSteers: () => [],
+          },
+        );
+      };
+
+      const fenced = await runVerifier(
+        'p2:worker-strict-fence',
+        '```json\n{"verdict":"pass","reasons":["ok"],"required_changes":[]}\n```',
+      );
+      expect(fenced.status).toBe('completed');
+      expect(JSON.parse(fenced.summary)).toMatchObject({
+        verdict: 'unavailable',
+        reasons: ['unparseable_verifier_output'],
+      });
+
+      const bounded = await runVerifier(
+        'p2:worker-strict-bounded',
+        JSON.stringify({
+          verdict: 'needs_fix',
+          reasons: Array.from({ length: 20 }, () => 'r'.repeat(600)),
+          required_changes: Array.from({ length: 20 }, () => 'c'.repeat(600)),
+        }),
+      );
+      expect(bounded.status).toBe('completed');
+      const boundedSummary = JSON.parse(bounded.summary) as {
+        verdict: string;
+        reasons: string[];
+        required_changes: string[];
+      };
+      expect(boundedSummary.verdict).toBe('needs_fix');
+      expect(boundedSummary.reasons).toHaveLength(16);
+      expect(boundedSummary.reasons.every((entry) => entry.length === 500)).toBe(true);
+      expect(boundedSummary.required_changes).toHaveLength(16);
+      expect(boundedSummary.required_changes.every((entry) => entry.length === 500)).toBe(true);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('parses persisted verifier verdicts strictly as JSON without prose prefixes or result aliases', () => {
     const h = createPhase2Harness(() => textResponse('unexpected'));
     try {
@@ -3918,6 +4014,23 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         summary: '{"result":"pass","reasons":[]}',
       });
       expect(alias.verdict).toBe('unavailable');
+      const fencedRun = makeVerifierRun('p2:strict-fence');
+      const fenced = recordToolDispatchedVerifierDecision({
+        db: h.db,
+        verifierRun: h.store.requireRun(fencedRun.id),
+        status: 'completed',
+        summary: '```json\n{"verdict":"pass","reasons":["ok"],"required_changes":[]}\n```',
+      });
+      expect(fenced.verdict).toBe('unavailable');
+      expect(fenced.reasons.join(' ')).toContain('unparseable_verifier_output');
+      const extraRun = makeVerifierRun('p2:strict-extra');
+      const extra = recordToolDispatchedVerifierDecision({
+        db: h.db,
+        verifierRun: h.store.requireRun(extraRun.id),
+        status: 'completed',
+        summary: '{"verdict":"pass","reasons":["ok"],"required_changes":[],"confidence":0.9}',
+      });
+      expect(extra.verdict).toBe('unavailable');
       const validRun = makeVerifierRun('p2:strict-valid');
       const valid = recordToolDispatchedVerifierDecision({
         db: h.db,
@@ -3926,6 +4039,22 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         summary: '{"verdict":"pass","reasons":["ok"],"required_changes":[]}',
       });
       expect(valid.verdict).toBe('pass');
+      const boundedRun = makeVerifierRun('p2:strict-bounded');
+      const bounded = recordToolDispatchedVerifierDecision({
+        db: h.db,
+        verifierRun: h.store.requireRun(boundedRun.id),
+        status: 'completed',
+        summary: JSON.stringify({
+          verdict: 'needs_fix',
+          reasons: Array.from({ length: 20 }, () => 'r'.repeat(600)),
+          required_changes: Array.from({ length: 20 }, () => 'c'.repeat(600)),
+        }),
+      });
+      expect(bounded.verdict).toBe('needs_fix');
+      expect(bounded.reasons).toHaveLength(16);
+      expect(bounded.reasons.every((entry) => entry.length === 500)).toBe(true);
+      expect(bounded.required_changes).toHaveLength(16);
+      expect(bounded.required_changes.every((entry) => entry.length === 500)).toBe(true);
     } finally {
       h.cleanup();
     }

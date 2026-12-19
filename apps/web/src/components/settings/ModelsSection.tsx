@@ -45,6 +45,7 @@ import { ModelProviderPicker } from './ModelProviderPicker.js';
 export interface ModelsSectionProps {
   readonly locale: LocaleCode;
   readonly modelConfig: ModelConfigState | null;
+  readonly modelConfigError?: string | null | undefined;
   readonly catalog?: BundledCatalogPayload | null | undefined;
   readonly onSaveModelConfig: (payload: {
     providers_v2: ProvidersConfigV2;
@@ -72,6 +73,7 @@ export interface ModelsSectionProps {
 export function ModelsSection({
   locale,
   modelConfig,
+  modelConfigError = null,
   catalog,
   onSaveModelConfig,
   onTestModel,
@@ -568,6 +570,23 @@ export function ModelsSection({
 
   return (
     <div className="space-y-4">
+      {modelConfigError ? (
+        <section
+          role="alert"
+          className="rounded-2xl px-4 py-3 space-y-1"
+          style={{
+            background: 'var(--ailora-surface-elevated)',
+            border: '1px solid var(--ailora-accent-amber)',
+          }}
+        >
+          <div className="text-sm font-medium" style={{ color: 'var(--ailora-text-primary)' }}>
+            {copy.models.configLoadErrorTitle}
+          </div>
+          <p className="text-xs leading-relaxed m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+            {copy.models.configLoadErrorDesc}
+          </p>
+        </section>
+      ) : null}
       {/* Header action + silent auto-save indicator */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">

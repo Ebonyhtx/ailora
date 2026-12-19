@@ -251,6 +251,8 @@ export function registerSettingsCharRoutes(app: Hono<HonoEnv>, deps: Interaction
         headers: {
           'content-type': 'image/svg+xml; charset=utf-8',
           'cache-control': 'no-cache',
+          // Non-micro_card CSP: this is a settings/character SVG asset response, not the
+          // interactive board policy. Keep separate from the micro_card source of truth (ADR-0069).
           'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'",
           'x-content-type-options': 'nosniff',
         },

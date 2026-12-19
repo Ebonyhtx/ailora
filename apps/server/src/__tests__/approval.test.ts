@@ -72,21 +72,30 @@ describe('apps/server ApprovalGate', () => {
         nowMs: t0,
       });
 
-      // Missing biometric rejection when required
+      // ADR-0069: client-supplied biometric booleans are untrusted input and rejected by the
+      // strict decision schema; high-risk approval no longer depends on the flag.
+      const clientBiometricInput = {
+        decision: 'approve',
+        decided_by_device_id: 'dev-1',
+        biometric_verified: true,
+      };
       expect(() =>
-        gate.decideApproval(
-          pending.id,
-          { decision: 'approve', decided_by_device_id: 'dev-1', biometric_verified: false },
-          { requireBiometricForHighRisk: true, nowMs: t0 + 1000 },
-        ),
+        gate.decideApproval(pending.id, clientBiometricInput as never, { nowMs: t0 + 1000 }),
       ).toThrowError(AiloraError);
+      expect(gate.getById(pending.id)?.status).toBe('pending');
 
+      // Simulate a legacy pending row that still stores 1; the new decision resets it to 0.
+      db.prepare('UPDATE approvals SET biometric_verified = 1 WHERE id = ?').run(pending.id);
       const approved = gate.decideApproval(
         pending.id,
-        { decision: 'approve', decided_by_device_id: 'dev-1', biometric_verified: true },
-        { requireBiometricForHighRisk: true, nowMs: t0 + 2000 },
+        { decision: 'approve', decided_by_device_id: 'dev-1' },
+        { nowMs: t0 + 2000 },
       );
       expect(approved.status).toBe('approved');
+      const decidedRow = db
+        .prepare('SELECT status, biometric_verified FROM approvals WHERE id = ?')
+        .get(pending.id) as { status: string; biometric_verified: number };
+      expect(decidedRow).toEqual({ status: 'approved', biometric_verified: 0 });
 
       // Mismatched destination fails closed without consuming
       expect(() =>

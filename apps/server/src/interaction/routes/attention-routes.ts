@@ -14,7 +14,13 @@ export function registerAttentionRoutes(app: Hono<HonoEnv>, deps: InteractionRou
         }
       | undefined;
     const pendingApprovals = deps.db
-      .prepare("SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at DESC LIMIT 20")
+      .prepare(
+        `SELECT id, run_id, card_message_id, idempotency_key, connector, destination, use_case,
+                impact_summary, script_preview, scope, risk_tier, status, expires_at, consumed_at,
+                granted_by_device_id, decided_at, created_at, checkpoint_id, spend_fingerprint,
+                dismissed_at, dismissed_by_device_id, reissued_from_approval_id
+         FROM approvals WHERE status = 'pending' ORDER BY created_at DESC LIMIT 20`,
+      )
       .all();
 
     // Rows tied to a request card/reminder are already rendered in the 请示 ledger; keep a

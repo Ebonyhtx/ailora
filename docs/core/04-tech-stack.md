@@ -1,0 +1,27 @@
+# 04 · Tech Stack & Dependency Discipline
+
+> Migrated verbatim from the 2026-12-19 `AGENTS.md` split (C2 / ADR-0069). All rules remain mandatory; `AGENTS.md` is the compact index.
+
+## 4. Tech Stack & Dependency Discipline
+
+### 4.1 Locked Stack
+- **Runtime**: TypeScript (strict ESM) on **Node.js 24 LTS / 26 Active LTS**.
+- **Database**: Built-in **`node:sqlite`** (`DatabaseSync`, `allowExtension: true`) + **FTS5** (live). **`sqlite-vec`** semantic recall and **`drizzle-orm/node-sqlite`** are *planned but not yet installed* (`docs/09` Phase 2); until then recall runs on FTS5 BM25 + salience fallback. Do not add an ORM or external vector store without updating that ADR/roadmap entry.
+- **HTTP/Realtime**: **`hono`** + `@hono/node-server` + `ws` (`@hono/node-ws`) + `streamSSE`, validated with **`zod`** at every boundary.
+- **Model Gateway**: `apps/server/src/llm/` built over **`ai` (Vercel AI SDK Core)** + `@ai-sdk/openai` / `@ai-sdk/anthropic` / `@ai-sdk/google` / `@ai-sdk/openai-compatible`. **`ModelGateway` is the sole write authority for `model_usage`.**
+- **Tool Standard**: **`@modelcontextprotocol/sdk`** for pinned MCP servers behind `sandbox-broker` + `approval/`.
+- **Logging**: Structured JSON via `pino` with mandatory **secret-redaction serializer**.
+- **Web UI (`apps/web`)**: Vite + React 19 + TypeScript + Tailwind CSS v4 + Base UI (`@base-ui/react`) + Phosphor icons + Motion (`transform`/`opacity` only) + `@tanstack/react-virtual` + self-hosted `@fontsource-variable/*` fonts + PWA manifest/outbox + **`HttpOnly; Secure; SameSite=Strict` session cookies** (never `localStorage` bearer tokens).
+- **Mobile (`apps/mobile`, v1.1)**: Expo CNG + **Uniwind** (Tailwind v4) + `react-native-reusables` + `@legendapp/list` + `react-native-reanimated` + `expo-sqlite` + `expo-secure-store` + `expo-local-authentication` (optional local device unlock only; high-risk approval step-up must be verified server-side via WebAuthn over HTTPS with a registered passkey—client biometric booleans are never trusted, ADR-0069).
+- **Desktop (`apps/desktop`, v1.1)**: Tauri 2 wrapping `apps/web` build.
+
+### 4.2 Explicitly Forbidden Tech (Unless Approved via New ADR)
+- **NO** LiteLLM proxy.
+- **NO** Postgres, MongoDB, Redis, Temporal Server, or external vector DBs (Qdrant/Pinecone/Milvus).
+- **NO** `better-sqlite3` (unless an ADR documents a blocking `node:sqlite` bug).
+- **NO** PowerSync, ElectricSQL, Turso Sync, or full-document CRDTs (Automerge/Yjs).
+- **NO** React Native Web shared JSX (`packages/protocol`, `packages/design-tokens`, and `packages/model-option-map` MUST contain **zero JSX** and zero DOM/RN UI imports; former `packages/core` lives in `apps/web/src/lib/core/`).
+- **NO** `AsyncStorage` for outbox, messages, or device tokens.
+- **NO** Firecracker in single-user default deployment.
+- **NO** Litestream `age:` YAML encryption blocks (rejected by v0.5.1+).
+- **NO** telemetry, analytics beacons, or silent cloud voice fallback.

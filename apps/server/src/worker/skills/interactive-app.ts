@@ -1,10 +1,11 @@
-import { Script } from 'node:vm';
 import {
   MAX_BOARD_HTML_BYTES,
   containsCspBlockedEval,
   sanitizeBoardHtml,
   type BrowserSessionPort,
 } from '@ailora/protocol';
+import { validateExternalHtmlResources } from '../../config/board-static.js';
+import { isModuleScriptOpenTag, parseScriptSyntax } from '../../config/script-syntax.js';
 import type { ModelGateway } from '../../llm/index.js';
 import { projectModelText } from '../../llm/projection.js';
 
@@ -117,17 +118,17 @@ export async function verifyInteractiveAppHtml(
   if (containsCspBlockedEval(sanitized)) {
     errors.push('CSP violation: eval(), Function(), or string timers are forbidden.');
   }
+  errors.push(...validateExternalHtmlResources(html));
 
-  const scripts = [...sanitized.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+  const scripts = [...sanitized.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
   scripts.forEach((m, idx) => {
-    const code = m[1]?.trim() ?? '';
+    const code = m[2]?.trim() ?? '';
     if (!code) return;
-    try {
-      // Parse JS syntax safely without executing code
-      new Script(code);
-    } catch (err) {
+    const module = isModuleScriptOpenTag(`<script${m[1] ?? ''}>`);
+    const diagnostics = parseScriptSyntax(code, { module });
+    if (diagnostics.length > 0) {
       errors.push(
-        `Script block #${idx + 1} syntax error: ${err instanceof Error ? err.message : 'invalid JS'}`,
+        `Script block #${idx + 1} syntax error: ${diagnostics[0]?.message ?? 'invalid JS'}`,
       );
     }
   });
@@ -237,7 +238,7 @@ export async function generateBoardHtmlDetailed(params: {
     'Keep CSS clean and concise (under 40 compact CSS rules, total HTML under 220 lines) so full HTML markup and complete <script> always fit well inside output limits.',
     'Never include external CDN links, external scripts, or external URLs, and NEVER call .focus() on initial page load (sandboxed iframes block unactivated autofocus).',
     'CRITICAL CSP RULE: Sandboxed micro-apps forbid eval(), new Function(), Function(...), and string setTimeout/setInterval. ALWAYS write pure JavaScript parsers and functions directly — NEVER use eval or Function constructors.',
-    'Design with calm warm paper aesthetics using injected CSS vars --surface-canvas, --surface-paper, --surface-elevated, --text-primary, --text-secondary, --text-muted, --accent-seal, --accent-indigo, --border-subtle; never hard-code a white/black palette. Keep focus-visible styles and text contrast >= 4.5:1, use inline SVG with currentColor instead of emoji UI icons, and avoid inline base64 media.',
+    'Design with calm warm paper aesthetics using injected CSS vars --surface-canvas, --surface-paper, --surface-elevated, --text-primary, --text-secondary, --text-muted, --accent-seal, --accent-indigo, --border-subtle; never hard-code a white/black palette. Keep focus-visible styles and text contrast >= 4.5:1, use inline SVG with currentColor instead of emoji UI icons. Small inline images via data: or blob: URLs are allowed by the micro-card CSP (img-src data: blob:), but avoid large base64 media and never use external image URLs.',
     'Persist interactive data automatically using window.ailoraBoard.storage.get(key, fallback) / .set(key, val) / .remove(key) (or window.ailoraBoard.updateState(obj) / standard localStorage, which is transparently bridged to persistent server storage), and allow citing results into dialogue via window.ailoraBoard.citeToChat(text).',
     'Do NOT rely on native <form> submission (sandboxed iframes omit allow-forms); wire button type="button" click handlers and Enter keydown listeners directly.',
     'For calculators/evaluators, typing a fresh digit immediately after = starts a new entry cleanly rather than concatenating onto the previous result.',

@@ -152,6 +152,7 @@ export function buildRangedFileResponse(
   absPath: string,
   mimeType: string,
   rangeHeader?: string | undefined,
+  extraHeaders?: Readonly<Record<string, string>> | undefined,
 ): Response {
   const bytes = readFileSync(absPath);
   const total = bytes.byteLength;
@@ -172,6 +173,7 @@ export function buildRangedFileResponse(
             'content-range': `bytes ${start}-${end}/${total}`,
             'content-length': String(chunk.byteLength),
             'cache-control': 'no-cache',
+            ...extraHeaders,
           },
         });
       }
@@ -185,6 +187,7 @@ export function buildRangedFileResponse(
       'accept-ranges': 'bytes',
       'content-length': String(total),
       'cache-control': 'no-cache',
+      ...extraHeaders,
     },
   });
 }

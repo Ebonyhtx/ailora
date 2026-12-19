@@ -5,6 +5,8 @@
 export interface ModelsCopy {
   // Model providers section
   readonly providersHeading: string;
+  readonly configLoadErrorTitle: string;
+  readonly configLoadErrorDesc: string;
   readonly saving: string;
   readonly saved: string;
   readonly providersDescription: string;
@@ -224,6 +226,9 @@ export interface ModelsCopy {
 export const MODELS_ZH: ModelsCopy = {
   // Model providers section
   providersHeading: '模型提供方与密钥',
+  configLoadErrorTitle: '模型配置暂时无法读取',
+  configLoadErrorDesc:
+    '保存的模型配置已损坏，未能载入。你可以从备份恢复，或重新添加提供方并保存，以覆盖损坏的配置。',
   saving: '保存中…',
   saved: '已自动保存',
   providersDescription:
@@ -451,6 +456,9 @@ export const MODELS_ZH: ModelsCopy = {
 export const MODELS_EN: ModelsCopy = {
   // Model providers section
   providersHeading: 'Model Providers',
+  configLoadErrorTitle: 'Model configuration could not be loaded',
+  configLoadErrorDesc:
+    'The saved model configuration appears to be corrupt. Restore a backup, or add a provider and save to replace it.',
   saving: 'Saving...',
   saved: 'Saved',
   providersDescription:

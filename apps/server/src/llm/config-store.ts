@@ -1048,21 +1048,32 @@ function quarantineCorruptV2(
   nowIso: string,
 ): void {
   const archive = JSON.stringify({ llm_providers_v2: v2Raw });
+  const archiveSha = createHash('sha256').update(archive, 'utf8').digest('hex');
   withImmediateTx(db, () => {
-    const rawSha = insertConfigSnapshot(
+    const existing = db
+      .prepare(
+        `SELECT id FROM config_snapshots
+         WHERE target_path = ? AND sha256 = ? AND reason = 'corrupt_model_config_quarantined'
+         LIMIT 1`,
+      )
+      .get(`${PROVIDERS_V2_META_KEY}.corrupt`, archiveSha) as { id: string } | undefined;
+    if (existing) return;
+    insertConfigSnapshot(
       db,
       `${PROVIDERS_V2_META_KEY}.corrupt`,
       archive,
       'corrupt_model_config_quarantined',
       nowIso,
     );
-    db.prepare('DELETE FROM system_meta WHERE key = ?').run(PROVIDERS_V2_META_KEY);
+    // ADR-0069: keep the corrupt v2 row in place so fail-closed runtime readers continue to
+    // report ERR_MODEL_CONFIG_CORRUPT instead of silently falling back to legacy/defaults.
+    // A valid PUT /api/models/config overwrites it and clears the degraded state.
     appendAuditLog(db, {
       actor: 'system',
       plane: 'capabilities',
       action: 'llm.providers_v2.corrupt_quarantined',
       targetRef: PROVIDERS_V2_META_KEY,
-      metadata: { raw_sha256: rawSha, had_legacy_keys: hadLegacyKeys },
+      metadata: { raw_sha256: archiveSha, had_legacy_keys: hadLegacyKeys },
       timestamp: nowIso,
     });
   });
@@ -1075,9 +1086,9 @@ function quarantineCorruptV2(
  *   valid, it is converted losslessly to v2 (embedding kind, per-tier overrides, media
  *   generation and field overrides preserved), the raw legacy payload is archived in
  *   `config_snapshots`, then v2 is persisted and the legacy keys are deleted.
- * - Corrupt v2 without a valid legacy migration is quarantined (raw payload snapshotted)
- *   and deleted so startup does not keep re-parsing it; invalid legacy payloads are left
- *   untouched and the read fallback keeps existing fallback semantics.
+ * - Corrupt v2 without a valid legacy migration is archived (snapshot + audit, idempotently)
+ *   and kept in place so fail-closed readers surface ERR_MODEL_CONFIG_CORRUPT instead of
+ *   falling back; invalid legacy payloads are left untouched.
  */
 export function migrateLegacyModelConfig(
   db: DatabaseSync,
@@ -1276,45 +1287,68 @@ export function migrateLegacyModelConfig(
   return 'none';
 }
 
+function modelConfigCorruptError(message: string, details: Record<string, unknown>): AiloraError {
+  return new AiloraError('ERR_MODEL_CONFIG_CORRUPT', message, { details });
+}
+
 /**
- * ADR-0054/0057: `system_meta.llm_providers_v2` is the single persisted source of truth.
+ * ADR-0054/0057/0069: `system_meta.llm_providers_v2` is the single runtime source of truth.
  * Studio and tier catalog are pure projections of v2 (no runtime state carried over).
- * Legacy `llm_profiles_v1` / `llm_catalog_v1` keys are read only as a one-way fallback
- * when v2 is absent; invalid legacy payloads retain the previous fallback-catalog semantics.
+ * Startup migration is the ONLY path that converts legacy `llm_profiles_v1` /
+ * `llm_catalog_v1` data. The runtime read path accepts only valid v2 or a truly fresh
+ * installation (neither v2 nor legacy keys) and fails closed with ERR_MODEL_CONFIG_CORRUPT
+ * on corrupt v2 or unconverted legacy data (no legacy fallback).
  */
 export function loadModelConfigFromSingleSource(
   db: DatabaseSync,
   fallbackCatalog: TierCatalog,
 ): PersistedModelConfig {
-  const v2Row = db
-    .prepare('SELECT value FROM system_meta WHERE key = ?')
-    .get(PROVIDERS_V2_META_KEY) as { value: string } | undefined;
-  if (v2Row) {
+  const v2Raw = readMetaValue(db, PROVIDERS_V2_META_KEY);
+  if (v2Raw !== undefined) {
+    let providersV2: ProvidersConfigV2;
     try {
-      const providersV2 = ProvidersConfigV2Schema.parse(
-        safeJsonParse(v2Row.value, ProvidersConfigV2Schema),
-      );
-      const studio = compileProvidersV2ToStudio(providersV2);
-      const catalog = compileStudioToCatalog(studio);
-      return { providersV2, studio, catalog };
+      providersV2 = ProvidersConfigV2Schema.parse(safeJsonParse(v2Raw, ProvidersConfigV2Schema));
     } catch {
-      // Corrupt v2 payload falls through to the legacy projection below.
+      throw modelConfigCorruptError(
+        'Stored model configuration llm_providers_v2 is corrupt; runtime reads refuse legacy fallback. Restore the quarantined configuration snapshot or a backup, or save a new model configuration.',
+        {
+          key: PROVIDERS_V2_META_KEY,
+          recovery: 'restore_config_snapshot_or_save_model_config',
+        },
+      );
     }
+    const studio = compileProvidersV2ToStudio(providersV2);
+    const catalog = compileStudioToCatalog(studio);
+    return { providersV2, studio, catalog };
   }
-  // Legacy/no persisted v2: the active tier catalog keeps its exact ordered route
-  // lists (fallback semantics) while studio and v2 are derived projections.
-  const activeCatalog = loadPersistedTierCatalog(db) ?? fallbackCatalog;
-  let studio = loadModelStudioConfig(db, activeCatalog);
+
+  const legacyStudioRaw = readMetaValue(db, MODEL_PROFILES_META_KEY);
+  const legacyCatalogRaw = readMetaValue(db, CATALOG_META_KEY);
+  if (legacyStudioRaw !== undefined || legacyCatalogRaw !== undefined) {
+    throw modelConfigCorruptError(
+      'Legacy model configuration keys remain without a valid llm_providers_v2; startup migration could not convert them and runtime reads refuse legacy fallback. Repair or remove the legacy keys via backup restore or save a new model configuration.',
+      {
+        keys: [MODEL_PROFILES_META_KEY, CATALOG_META_KEY].filter(
+          (key) => readMetaValue(db, key) !== undefined,
+        ),
+        recovery: 'repair_legacy_model_config_or_save_new_config',
+      },
+    );
+  }
+
+  // Fresh installation with no model configuration keys at all: project the injected default
+  // catalog into studio/v2 without persisting legacy-compatible keys.
+  const studio = synthesizeStudioFromCatalog(fallbackCatalog);
   let providersV2: ProvidersConfigV2;
   try {
     providersV2 = synthesizeProvidersV2FromStudio(studio);
   } catch {
-    // Defensive fallback: an unrepresentable legacy studio must never crash gateway
-    // startup; degrade to the canonical catalog projection.
-    studio = synthesizeStudioFromCatalog(activeCatalog);
-    providersV2 = synthesizeProvidersV2FromStudio(studio);
+    throw modelConfigCorruptError(
+      'Default model catalog cannot be projected into a valid model configuration; check the server default catalog.',
+      { recovery: 'fix_default_model_catalog' },
+    );
   }
-  return { providersV2, studio, catalog: activeCatalog };
+  return { providersV2, studio, catalog: fallbackCatalog };
 }
 
 export async function validateProvidersV2Payload(

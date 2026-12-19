@@ -55,6 +55,7 @@ import {
   type WorkerTaskSpec,
 } from '../worker/index.js';
 import { setAcceptanceFeedback } from '../worker/run-state.js';
+import { parseVerifierVerdictStrict } from '../worker/verifier-verdict.js';
 import { CheckpointStore } from '../approval/index.js';
 import type { WatchObserver } from '../watch/index.js';
 import type { AcceptanceCheckTarget } from '../watch/acceptance-catalog.js';
@@ -697,7 +698,26 @@ function reconcileRoute(params: {
     });
   } else if (persisted.route === 'check_only') {
     const manifest = validateCheckOnlyManifest(persisted, artifacts);
-    if (!manifest.valid && manifest.reason !== 'missing_artifact') {
+    const hasHumanRouting =
+      (brief.human_judgment_criteria ?? []).some(
+        (item) => typeof item === 'string' && item.trim().length > 0,
+      ) ||
+      (brief.human_checkpoints ?? []).some(
+        (cp) =>
+          cp &&
+          typeof cp === 'object' &&
+          typeof cp.id === 'string' &&
+          cp.id.trim().length > 0 &&
+          typeof cp.title === 'string' &&
+          cp.title.trim().length > 0 &&
+          cp.required !== false,
+      );
+    // Re-derive not only when the persisted check_only manifest fails, but also when a
+    // brief revision added human-routing requirements while the manifest is still valid.
+    const shouldRederive =
+      (!manifest.valid && manifest.reason !== 'missing_artifact') ||
+      (manifest.valid && hasHumanRouting);
+    if (shouldRederive) {
       candidate = deriveRouteDecision({
         deliverable_count: artifacts.length > 0 ? artifacts.length : (brief.deliverable_count ?? 1),
         artifact_kinds:
@@ -710,26 +730,50 @@ function reconcileRoute(params: {
           ? { external_commitment: brief.external_commitment }
           : {}),
         ...(brief.flags !== undefined ? { flags: brief.flags } : {}),
+        ...(brief.human_judgment_criteria !== undefined
+          ? { human_judgment_criteria: brief.human_judgment_criteria }
+          : {}),
+        ...(brief.human_checkpoints !== undefined
+          ? { human_checkpoints: brief.human_checkpoints }
+          : {}),
       });
       if (candidate.route === 'check_only') {
-        // Fail closed when the check_only manifest cannot be proven.
-        candidate = {
-          route: 'check_plus_verifier',
-          matched_rule_id: 'R-COMPLEX-FC-01',
-          ...(persisted.artifact_kind ? { artifact_kind: persisted.artifact_kind } : {}),
-          criterion_check_ids: candidate.criterion_check_ids,
-          reason_codes: [
-            manifest.reason === 'multi_artifact' ? 'incomplete_manifest' : 'unmapped_criterion',
-          ],
-          mapping_version: persisted.mapping_version,
-          human_checkpoint_required: false,
-          human_checkpoint_reasons: [],
-        };
+        if (!manifest.valid) {
+          // Fail closed when the check_only manifest cannot be proven.
+          candidate = {
+            route: 'check_plus_verifier',
+            matched_rule_id: 'R-COMPLEX-FC-01',
+            ...(persisted.artifact_kind ? { artifact_kind: persisted.artifact_kind } : {}),
+            criterion_check_ids: candidate.criterion_check_ids,
+            reason_codes: [
+              manifest.reason === 'multi_artifact' ? 'incomplete_manifest' : 'unmapped_criterion',
+            ],
+            mapping_version: persisted.mapping_version,
+            human_checkpoint_required: false,
+            human_checkpoint_reasons: [],
+          };
+        } else {
+          candidate = null;
+        }
       }
     }
   }
 
   if (!candidate) return persisted;
+  // Route upgrades must preserve/merge human-checkpoint markers from both the persisted route
+  // and the newly derived candidate.
+  const mergedHumanReasons = Array.from(
+    new Set([...persisted.human_checkpoint_reasons, ...candidate.human_checkpoint_reasons]),
+  );
+  const mergedHumanRequired =
+    persisted.human_checkpoint_required ||
+    candidate.human_checkpoint_required ||
+    mergedHumanReasons.length > 0;
+  candidate = {
+    ...candidate,
+    human_checkpoint_required: mergedHumanRequired,
+    human_checkpoint_reasons: mergedHumanReasons,
+  };
   // Never downgrade a persisted stricter route; only persist genuine upgrades.
   if (
     candidate.route === persisted.route ||
@@ -1602,60 +1646,28 @@ function normalizeInspectionResult(raw: unknown): {
   };
 }
 
-function parseVerifierVerdictFromText(raw: string): {
+function verifierVerdictOrUnavailable(raw: string): {
   readonly verdict: VerificationVerdict;
   readonly reasons: string[];
   readonly requiredChanges: string[];
 } {
-  const stripped = projectModelText(raw)
-    .replace(/^```(?:json)?\s*|\s*```$/gi, '')
-    .trim();
-  if (!stripped)
-    return { verdict: 'unavailable', reasons: ['empty_verifier_output'], requiredChanges: [] };
-  if (!stripped.startsWith('{')) {
+  const parsed = parseVerifierVerdictStrict(raw);
+  if (parsed) {
     return {
-      verdict: 'unavailable',
-      reasons: [`unparseable_verifier_output:${stripped.slice(0, 200)}`],
-      requiredChanges: [],
+      verdict: parsed.verdict,
+      reasons: [...parsed.reasons],
+      requiredChanges: [...parsed.required_changes],
     };
   }
-  let parsed: Record<string, unknown>;
-  try {
-    const value = JSON.parse(stripped) as unknown;
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      return {
-        verdict: 'unavailable',
-        reasons: [`unparseable_verifier_output:${stripped.slice(0, 200)}`],
-        requiredChanges: [],
-      };
-    }
-    parsed = value as Record<string, unknown>;
-  } catch {
-    return {
-      verdict: 'unavailable',
-      reasons: [`unparseable_verifier_output:${stripped.slice(0, 200)}`],
-      requiredChanges: [],
-    };
-  }
-  const rawVerdict = String(parsed['verdict'] ?? '')
-    .toLowerCase()
-    .replace(/[\s-]+/g, '_');
-  const verdict: VerificationVerdict =
-    rawVerdict === 'pass' ||
-    rawVerdict === 'needs_fix' ||
-    rawVerdict === 'reject' ||
-    rawVerdict === 'unavailable'
-      ? rawVerdict
-      : 'unavailable';
-  const reasons = Array.isArray(parsed['reasons'])
-    ? parsed['reasons'].map((item) => String(item))
-    : [];
-  const reqRaw = parsed['required_changes'];
-  const requiredChanges = Array.isArray(reqRaw) ? reqRaw.map((item) => String(item)) : [];
+  const projected = projectModelText(raw).trim();
   return {
-    verdict,
-    reasons: reasons.slice(0, 16).map((r) => r.slice(0, 500)),
-    requiredChanges: requiredChanges.slice(0, 16).map((r) => r.slice(0, 500)),
+    verdict: 'unavailable',
+    reasons: [
+      projected
+        ? `unparseable_verifier_output:${projected.slice(0, 200)}`
+        : 'empty_verifier_output',
+    ],
+    requiredChanges: [],
   };
 }
 
@@ -1951,7 +1963,7 @@ async function runVerifierSubagent(params: {
     verifierSummary = verifierRes.summary ?? '';
     const latestVerifier = params.store.getRunById(verifierRunId);
     if (latestVerifier && latestVerifier.status === 'running') {
-      const parsed = parseVerifierVerdictFromText(verifierSummary);
+      const parsed = verifierVerdictOrUnavailable(verifierSummary);
       if (verifierRes.status === 'completed' && parsed.verdict !== 'unavailable') {
         params.store.transitionRun(verifierRunId, 'completed', {
           reason: 'verifier_completed',
@@ -1973,7 +1985,7 @@ async function runVerifierSubagent(params: {
       }
     }
     if (verifierSummary) {
-      const verdictLabel = parseVerifierVerdictFromText(verifierSummary).verdict;
+      const verdictLabel = verifierVerdictOrUnavailable(verifierSummary).verdict;
       // Verifier reasons are internal decision input; never persist raw verdict JSON in the
       // user-visible run summary field (the full decision lives in verification_decisions).
       withImmediateTx(params.db, () => {
@@ -1992,7 +2004,7 @@ async function runVerifierSubagent(params: {
         reasons: [`verifier_unavailable:${failureReason}`],
         requiredChanges: [] as string[],
       }
-    : parseVerifierVerdictFromText(verifierSummary);
+    : verifierVerdictOrUnavailable(verifierSummary);
   const decision: VerificationDecision = {
     verification_id: verificationId,
     run_id: params.subjectRun.id,
@@ -4135,7 +4147,7 @@ export function recordToolDispatchedVerifierDecision(params: {
       : params.verifierRun.id;
   const completed = params.status === 'completed';
   const parsed = completed
-    ? parseVerifierVerdictFromText(params.summary ?? '')
+    ? verifierVerdictOrUnavailable(params.summary ?? '')
     : {
         verdict: 'unavailable' as VerificationVerdict,
         reasons: [`verifier_unavailable:${params.errorCode ?? params.status}`] as string[],

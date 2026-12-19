@@ -1,6 +1,6 @@
 # Ailora Engineering Documentation (v9.0)
 
-> **Status**: Authoritative Full-Lifecycle Architecture, Security & Literary Companion Design (2026-12-18)  
+> **Status**: Authoritative Full-Lifecycle Architecture, Security & Literary Companion Design (2026-12-19)  
 > **Runtime**: two-layer agent roles (`main` → `worker`/`verifier`) + background maintenance (`steward`/Attention/Watch/heartbeat) over 11 import-bounded server elements (`config`, `db`, `llm`, `vault`, `approval`, `capabilities`, `worker`, `watch`, `orchestrator`, `steward`, `interaction`) and shared protocol/design packages.  
 > **Visual Explorers**: [`ailora-architecture-overview.html`](ailora-architecture-overview.html) for the architecture & ADR explorer; [`prototype/ailora-ui-v4-preview.html`](prototype/ailora-ui-v4-preview.html) is a **historical** UI explorer (labels superseded by `docs/06`).  
 > **Governance & Design**: [`../AGENTS.md`](../AGENTS.md) for hard invariants and [`../DESIGN.md`](../DESIGN.md) for UI craft rules.
@@ -33,10 +33,11 @@ This directory (`docs/`) is the **sole authoritative engineering & product desig
 | [`16-product-glossary.md`](16-product-glossary.md) | **Product Glossary** | Authoritative names for 对话/约定/关注/足迹/收藏/请示/性格/应用; forbidden legacy labels |
 | [`17-implementation-status.md`](17-implementation-status.md) | **Shipped/Partial/Planned Ledger** | Honest runtime matrix, coding-toolchain assessment, and unshipped claims |
 | [`18-ailora-self-handbook.md`](18-ailora-self-handbook.md) | **Versioned Self-Handbook** | Kernel operating handbook, generated `<self_manifest>`, presentation contract, recovery matrix, and maintenance gates |
+| [`core/`](core/) | **AGENTS.md Topic Detail Index** | Verbatim normative detail for agent boundaries, 11 server elements, security/privacy, tech stack, UI/UX, and verification gates referenced by the compact root [`AGENTS.md`](../AGENTS.md) |
 | [`19-frontend-refinement-plan.md`](19-frontend-refinement-plan.md) | **Frontend Refinement Plan (Completed)** | UI/UX, typography, icons, tokens, primitives, motion and performance audit + phased W0–W4 plan with acceptance gates; W0–W4 landed per ADR-0044 |
 | [`ailora-landing.html`](ailora-landing.html) | Product Landing Showcase | Editorial literary landing with Character-as-Mark and ambient video loops |
 | [`ailora-architecture-overview.html`](ailora-architecture-overview.html) | Visual Overview | Self-contained architecture explorer, security cards, filterable ADR table |
 | [`prototype/ailora-ui-v4-preview.html`](prototype/ailora-ui-v4-preview.html) | Historical Prototype | Early 4-platform / 4-theme preview; labels superseded by `docs/06` |
 | [`../evals/run-evals.mjs`](../evals/run-evals.mjs) | Runtime Contract Eval Baseline | 18 offline deterministic gates on real built modules + [`local-harness.mjs`](../evals/local-harness.mjs) (no external runner dependency) |
 | [`../deploy/docker/Dockerfile.core`](../deploy/docker/Dockerfile.core) | Container Templates | Distroless core/broker + `--network=none` sandbox images |
-| [`adr/ADR-INDEX.md`](adr/ADR-INDEX.md) | Decision Records | Indexed ADRs (`0001`–`0068`) |
+| [`adr/ADR-INDEX.md`](adr/ADR-INDEX.md) | Decision Records | Indexed ADRs (`0001`–`0069`) |

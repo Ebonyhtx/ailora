@@ -37,6 +37,14 @@ export type SqliteHealth = z.infer<typeof SqliteHealthSchema>;
  * Authenticated operational diagnostics (`GET /api/system/health`). Public `/healthz` intentionally
  * exposes only lightweight state (`disk_state`, `litestream_configured`, `sandbox_ready`).
  */
+export const ModelConfigHealthSchema = z
+  .object({
+    ok: z.boolean(),
+    error_code: z.enum(['ERR_MODEL_CONFIG_CORRUPT']).nullable(),
+  })
+  .strict();
+export type ModelConfigHealth = z.infer<typeof ModelConfigHealthSchema>;
+
 export const OpsHealthResponseSchema = z
   .object({
     ok: z.literal(true),
@@ -47,6 +55,7 @@ export const OpsHealthResponseSchema = z
     litestream: LitestreamHealthSchema,
     sqlite: SqliteHealthSchema,
     sandbox_ready: z.boolean(),
+    model_config: ModelConfigHealthSchema,
   })
   .strict();
 export type OpsHealthResponse = z.infer<typeof OpsHealthResponseSchema>;

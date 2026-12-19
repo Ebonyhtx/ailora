@@ -16,9 +16,11 @@ import { ComposerDock } from '../components/ComposerDock.js';
 import { CompanionVisual } from '../components/PortraitFrame.js';
 import { WatchWorkspace } from '../components/WatchWorkspace.js';
 import { CommitmentDetailDialog } from '../components/CommitmentDetailDialog.js';
+import { MICRO_CARD_CSP, MICRO_CARD_SANDBOX } from '@ailora/protocol';
 import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
 import { isFinishedOneShot } from '../lib/routine-status.js';
 import { getCopy } from '../lib/i18n.js';
+import { getSettingsCopy } from '../lib/copy/settings-bundle.js';
 import { filterSettingsTabs } from '../components/settings/search-index.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { FootprintDetailDialog } from '../components/FootprintDetailDialog.js';
@@ -4004,6 +4006,88 @@ describe('Ailora v9.0 Web App', () => {
       excerpt: '这周六去看展',
     });
   });
+
+  it('surfaces corrupt model configuration in Settings and recovers after saving a new provider', async () => {
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
+    const fixtures = makeDefaultApiFixtures();
+    const settingsCopy = getSettingsCopy('zh-CN');
+    let putPayload: { providers_v2: unknown } | null = null;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/session') return jsonResponse(fixtures.session);
+      if (url === '/api/settings') return jsonResponse(fixtures.settings);
+      if (url === '/api/character') return jsonResponse(fixtures.character);
+      if (url.startsWith('/api/threads?')) return jsonResponse({ items: fixtures.threads });
+      if (url.startsWith('/api/threads/thread_main/messages')) {
+        return jsonResponse({
+          items: fixtures.messagesByThread.thread_main,
+          next_cursor: null,
+          active_stream: null,
+        });
+      }
+      if (url === '/api/runs') return jsonResponse({ items: fixtures.runs });
+      if (url === '/api/routines') return jsonResponse({ routines: fixtures.routines });
+      if (url === '/api/requests') return jsonResponse({ items: fixtures.requests });
+      if (url === '/api/goals') return jsonResponse({ items: fixtures.goals });
+      if (url === '/api/boards') return jsonResponse({ items: fixtures.boards });
+      if (url === '/api/library') return jsonResponse({ items: fixtures.library });
+      if (url === '/api/identity/files') return jsonResponse({ items: fixtures.identityDocs });
+      if (url === '/api/devices') return jsonResponse({ items: fixtures.devices });
+      if (url === '/api/models/config') {
+        if ((init?.method ?? 'GET').toUpperCase() === 'PUT') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { providers_v2: unknown };
+          putPayload = body;
+          return jsonResponse({
+            ok: true,
+            vault_unlocked: true,
+            configured_handles: [],
+            providers_v2: body.providers_v2,
+          });
+        }
+        return jsonResponse(
+          {
+            error: {
+              code: 'ERR_MODEL_CONFIG_CORRUPT',
+              message: 'corrupted model config',
+              retryable: false,
+              trace_id: 'tr_corrupt_model_config',
+            },
+          },
+          500,
+        );
+      }
+      if (url.startsWith('/api/sync/events')) return jsonResponse({ items: [], next_seq: 1 });
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    await waitFor(() => {
+      expect(document.querySelector('dialog.ailora-dialog-settings')).toBeTruthy();
+    });
+    const dlg = document.querySelector('dialog.ailora-dialog-settings') as HTMLElement;
+    fireEvent.click(within(dlg).getByRole('tab', { name: '模型' }));
+    await waitFor(() => {
+      expect(within(dlg).getByText(settingsCopy.models.configLoadErrorTitle)).toBeTruthy();
+    });
+    expect(within(dlg).getByText(settingsCopy.models.configLoadErrorDesc)).toBeTruthy();
+
+    // Saving a replacement provider overwrites the corrupt config and clears the error banner.
+    fireEvent.click(
+      within(dlg).getByRole('button', { name: settingsCopy.models.addCustomProvider }),
+    );
+    await waitFor(() => {
+      expect(putPayload).not.toBeNull();
+    });
+    await waitFor(() => {
+      expect(within(dlg).queryByText(settingsCopy.models.configLoadErrorTitle)).toBeNull();
+    });
+  });
 });
 
 describe('Wave 2 UI — delivery groups, plan checklist footprint & request detail', () => {
@@ -4360,9 +4444,10 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     const iframe = rendered.container.querySelector(
       'iframe.board-preview-frame',
     ) as HTMLIFrameElement;
-    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(iframe.getAttribute('sandbox')).toBe(MICRO_CARD_SANDBOX);
     expect(iframe.getAttribute('srcdoc')).toContain('Calm Planner');
     expect(iframe.getAttribute('srcdoc')).toContain('Content-Security-Policy');
+    expect(iframe.getAttribute('srcdoc')).toContain(`content="${MICRO_CARD_CSP}"`);
     expect(getRawSpy).toHaveBeenCalledWith('lib_app_1');
     const card = rendered.container.querySelector('.board-preview-card') as HTMLElement;
     expect(card.textContent).toContain('应用');

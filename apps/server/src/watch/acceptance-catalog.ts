@@ -1,4 +1,3 @@
-import { Script } from 'node:vm';
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import {
   MAX_BOARD_HTML_BYTES,
@@ -12,6 +11,8 @@ import {
   type BrowserSessionPort,
   type CheckStatus,
 } from '@ailora/protocol';
+import { validateExternalHtmlResources } from '../config/board-static.js';
+import { isModuleScriptOpenTag, parseScriptSyntax } from '../config/script-syntax.js';
 import { resolveSafeDataPath } from '../config/workspace-fs.js';
 import {
   runImageBinaryCheck,
@@ -305,17 +306,16 @@ function validateWebSyntax(content: string): string[] {
   if (/^(?:<!doctype|<html\b)/i.test(content.trim()) && !/<\/html\s*>/i.test(content)) {
     errors.push('Missing </html> closing tag');
   }
-  const scripts = [...sanitized.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+  const scripts = [...sanitized.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
   scripts.forEach((match, index) => {
-    const code = match[1]?.trim() ?? '';
+    const code = match[2]?.trim() ?? '';
     if (!code) return;
-    try {
-      // Parse JS syntax safely without executing any code.
-      new Script(code);
-    } catch (err) {
+    const module = isModuleScriptOpenTag(`<script${match[1] ?? ''}>`);
+    const diagnostics = parseScriptSyntax(code, { module });
+    if (diagnostics.length > 0) {
       errors.push(
         `Script block #${index + 1} syntax error: ${
-          err instanceof Error ? err.message : 'invalid JavaScript'
+          diagnostics[0]?.message ?? 'invalid JavaScript'
         }`,
       );
     }
@@ -329,18 +329,7 @@ function validateStaticSelfContainedCsp(content: string): string[] {
   if (containsCspBlockedEval(sanitized)) {
     errors.push('CSP violation: eval(), Function(), or string timers are forbidden');
   }
-  if (/<script\b[^>]*\bsrc\s*=/i.test(content)) {
-    errors.push('External or referenced <script src> is not self-contained');
-  }
-  if (/<(?:iframe|object|embed)\b/i.test(content)) {
-    errors.push('Embedded frames/objects are not allowed');
-  }
-  if (/<link\b[^>]*\bhref\s*=\s*["'](?:https?:)?\/\//i.test(content)) {
-    errors.push('External <link> resource is not self-contained');
-  }
-  if (/<(?:img|source|video|audio)\b[^>]*\bsrc\s*=\s*["'](?:https?:)?\/\//i.test(content)) {
-    errors.push('External media resource is not self-contained');
-  }
+  errors.push(...validateExternalHtmlResources(content));
   return errors;
 }
 
