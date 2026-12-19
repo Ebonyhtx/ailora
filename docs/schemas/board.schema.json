@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ailora.cloud/schemas/board.schema.json",
-  "title": "Ailora Custom Board Manifest (画板)",
+  "title": "Ailora Custom App Manifest (应用)",
   "description": "Schema for user-grown Left-Rail Custom Boards (html_app, gallery, collection, dashboard, note).",
   "type": "object",
   "properties": {

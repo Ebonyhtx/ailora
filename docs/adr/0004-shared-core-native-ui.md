@@ -1,7 +1,8 @@
 # ADR 0004: Shared Non-JSX Core + Platform-Native UI (`Web PWA` → `Uniwind` / `Tauri 2`)
 
-- **Status**: Accepted (Updated v3.1)
+- **Status**: Accepted (Updated v3.1; shared-package layout amended by ADR-0054)
 - **Date**: 2026-12-11
+- **Amendment (2026-12-19)**: ADR-0054 D8 merged the former non-JSX `packages/core` into `apps/web/src/lib/core/`; the shared non-JSX packages are now `packages/protocol`, `packages/design-tokens`, and `packages/model-option-map`. The platform-native UI decision below remains in force.
 
 ## Context
 Chat experiences live or die on IME/keyboard behavior, bottom-anchored streaming virtualization, smooth scroll physics, and GPU-composited motion across Web, iOS/Android, and Desktop.

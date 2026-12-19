@@ -174,7 +174,7 @@
         <article class="principle-cell">
           <span class="principle-num">03</span>
           <h3 data-i18n="p3Title">记忆与数据完全归你所有</h3>
-          <p data-i18n="p3Body">单机友好的本地 SQLite 事务真源搭配明文三份 Markdown 身份与记忆手稿，附带可追溯的原始依据，随时可整体打包带走。</p>
+          <p data-i18n="p3Body">单机友好的本地 SQLite 事务真源搭配明文四份 Markdown 身份与记忆手稿，附带可追溯的原始依据，随时可整体打包带走。</p>
         </article>
         <article class="principle-cell">
           <span class="principle-num">04</span>
@@ -188,33 +188,33 @@
       <div class="band-head">
         <div>
           <span class="band-kicker" data-i18n="archKicker">03 · 内核边界</span>
-          <h2 class="band-title" id="heading-arch" data-i18n="archTitle">四平面单向依赖 + 双执行闸门</h2>
+          <h2 class="band-title" id="heading-arch" data-i18n="archTitle">两层 Agent 角色 + 11 个受边界约束的 server elements</h2>
         </div>
         <p class="band-lead" data-i18n="archLead">
-          从设计第一天起用边界检查守住结构清晰度，保证单台个人主机或轻量 VPS 也能稳妥长期运转。
+          由边界检查和 TypeScript 引用共同守住结构清晰度，保证单台个人主机或轻量 VPS 也能稳妥长期运转。
         </p>
       </div>
 
       <div class="planes-grid">
         <article class="plane-card">
-          <span class="plane-tag" data-i18n="pl1Tag">PLANE 01 · INTERACTION</span>
-          <h3 data-i18n="pl1Title">对话交互平面</h3>
-          <p data-i18n="pl1Body">唯一面向用户的自然对话入口，简单问答即时响应，复杂长任务立刻转交持久编排，不卡住当下对话。</p>
+          <span class="plane-tag" data-i18n="pl1Tag">ROLE · MAIN</span>
+          <h3 data-i18n="pl1Title">主 Agent 与对话交互</h3>
+          <p data-i18n="pl1Body">唯一面向用户的呈现出口；简单问答即时回应，复杂任务通过 delegate_worker 交给耐久 Run，不阻塞当下对话。</p>
         </article>
         <article class="plane-card">
-          <span class="plane-tag" data-i18n="pl2Tag">PLANE 02 · ORCHESTRATOR</span>
-          <h3 data-i18n="pl2Title">持久编排与巡检</h3>
-          <p data-i18n="pl2Body">依托 SQLite 检查点、定时调度、预算上限与只读看门狗，断网重启后仍能稳健续跑，杜绝无限循环。</p>
+          <span class="plane-tag" data-i18n="pl2Tag">ROLE · WORKER / VERIFIER</span>
+          <h3 data-i18n="pl2Title">执行与只读复核</h3>
+          <p data-i18n="pl2Body">Worker 在隔离工作区执行并交付，复杂或对外任务由只读 verifier 复核；确定性检查门先跑，失败不能被 verifier 覆盖。</p>
         </article>
         <article class="plane-card">
-          <span class="plane-tag" data-i18n="pl3Tag">PLANE 03 · CAPABILITIES</span>
-          <h3 data-i18n="pl3Title">沙箱化外部能力</h3>
-          <p data-i18n="pl3Body">外部内容一律按不可信数据加界定框处理，幂等键防重复执行，计算与浏览器自动化均经严格隔离代理。</p>
+          <span class="plane-tag" data-i18n="pl3Tag">ELEMENTS · CAPABILITIES / WATCH</span>
+          <h3 data-i18n="pl3Title">沙箱能力与只读观察</h3>
+          <p data-i18n="pl3Body">外部内容按不可信数据包裹，计算经 sandbox-broker 隔离，浏览器懒启动；WATCH 只读投影验收与足迹。</p>
         </article>
         <article class="plane-card">
-          <span class="plane-tag" data-i18n="pl4Tag">PLANE 04 · STEWARD</span>
-          <h3 data-i18n="pl4Title">后台记忆与节制管家</h3>
-          <p data-i18n="pl4Body">异步整理双时态事实与反思笔记，把嘈杂信号收敛在专注节律之内，从不以第二个人格冒失插话。</p>
+          <span class="plane-tag" data-i18n="pl4Tag">BACKGROUND · STEWARD / APPROVAL / VAULT / DB</span>
+          <h3 data-i18n="pl4Title">后台维护与横切安全</h3>
+          <p data-i18n="pl4Body">STEWARD 静默整理记忆、心跳与清理；审批、密钥、模型与数据库独立成层，不直接以第二人格打扰你。</p>
         </article>
       </div>
 
@@ -229,9 +229,9 @@
     <section class="band" aria-labelledby="heading-stage">
       <div class="status-card">
         <div>
-          <span class="band-kicker" id="heading-stage" data-i18n="stageKicker">v0.3 · 当前进度</span>
-          <h2 data-i18n="stageTitle">地基规范已开源，客户端交互正在打磨</h2>
-          <p data-i18n="stageBody">目前已完成四平面架构、SQLite 双时态模型、安全红线门禁与多套纸墨主题体系；代码仓库全面采用 Apache-2.0 协议开放，欢迎 Star 或关注后续里程碑发布。</p>
+          <span class="band-kicker" id="heading-stage" data-i18n="stageKicker">v0.2.0 · 当前进度</span>
+          <h2 data-i18n="stageTitle">可运行的本地优先内核与网页案头已就绪</h2>
+          <p data-i18n="stageBody">两层角色运行时、11 个 server elements、SQLite 事务真源、安全审批门禁与四套纸墨主题已落地；代码以 Apache-2.0 开放，欢迎 Star 或关注后续 v1.1 里程碑。</p>
         </div>
         <a class="cta-btn solid" href="https://github.com/Ebonyhtx/ailora" target="_blank" rel="noopener noreferrer" data-i18n="stageCta">查看 GitHub 仓库与文档</a>
       </div>

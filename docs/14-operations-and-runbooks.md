@@ -106,7 +106,7 @@ The JSON summary must report `"ok": true`, `"integrity": "ok"`, `"foreign_keys":
 - Existing Web cookies/Native Bearer hashes immediately fail verification; review recent `audit_logs` entries tied to that `granted_by_device_id`.
 
 ### 4.4 Secret Rotation (`AILORA_MASTER_KEY` / `AILORA_BROKER_SECRET`)
-- **`AILORA_MASTER_KEY`**: Re-wrap DEK inside `vault/vault.enc` atomically via Host Vault admin utility (plaintext secrets in `payload` stay untouched); update `.env` (or rotate the external per-user seal file at `AILORA_SEAL_KEY_PATH` / platform config dir) and restart `ailora-core`.
+- **`AILORA_MASTER_KEY`**: There is currently no built-in admin CLI or HTTP endpoint for master-key rotation; `SealedVault.rotateMasterKey(current, new)` is a code/test-level method (`apps/server/src/vault/crypto.ts`). To rotate, stop `ailora-core`, back up `vault/vault.enc` and the database, and run a controlled local operator script against the compiled server module to re-wrap the existing DEK atomically (the encrypted `payload` stays untouched), then update `.env` (or the external per-user seal file at `AILORA_SEAL_KEY_PATH` / platform config dir) and restart/verify unlock. Never edit `vault.enc` by hand.
 - **`AILORA_BROKER_SECRET`**: Drain active runs, update `.env`, and recreate `ailora-core` + `sandbox-broker` together so constant-time header checks and HMAC sandbox approval-token signing/verification stay synchronized; in-flight approval tokens (60s default TTL) become invalid.
 
 ### 4.5 Stuck or Circuit-Broken Runs (`escalated`)

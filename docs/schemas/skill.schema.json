@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ailora.cloud/schemas/skill.schema.json",
   "title": "Ailora Vetted SKILL.md Manifest",
-  "description": "Schema for vetted SKILL.md frontmatter & runtime skill registry entries under $AILORA_DATA_DIR/config/skills/. Enforces least-privilege tool allowlists and pre-install static vetting.",
+  "description": "Schema for vetted SKILL.md frontmatter & plugin skill component manifests (Agent Plugins 1.0.0 packages and legacy workspace/custom-skills import). Enforces least-privilege tool allowlists and pre-install static vetting.",
   "type": "object",
   "properties": {
     "schema_version": { "type": "string", "const": "1.0" },

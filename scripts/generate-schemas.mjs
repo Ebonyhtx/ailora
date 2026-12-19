@@ -28,7 +28,7 @@ const schemas = [
     schema: BoardManifestSchema,
     meta: {
       $id: 'https://ailora.cloud/schemas/board.schema.json',
-      title: 'Ailora Custom Board Manifest (画板)',
+      title: 'Ailora Custom App Manifest (应用)',
       description:
         'Schema for user-grown Left-Rail Custom Boards (html_app, gallery, collection, dashboard, note).',
     },
@@ -40,7 +40,7 @@ const schemas = [
       $id: 'https://ailora.cloud/schemas/character.schema.json',
       title: 'Ailora Character & Persona Configuration',
       description:
-        'Schema for $AILORA_DATA_DIR/config/character.json (Tier-1 declarative configuration).',
+        'Schema for the companion persona & tone configuration payload (legacy $AILORA_DATA_DIR/config/character.json path is retired).',
     },
     patch(json) {
       // zod `.superRefine` enforces kind-specific required fields; JSON Schema mirrors it
@@ -64,7 +64,7 @@ const schemas = [
       $id: 'https://ailora.cloud/schemas/mcp.schema.json',
       title: 'Ailora Pinned MCP Server Registry',
       description:
-        'Schema for $AILORA_DATA_DIR/config/mcp.json enforcing manifest pinning and egress allowlists.',
+        'Schema for pinned MCP server registry entries (now represented in Agent Plugins 1.0.0 mcp.json; legacy $AILORA_DATA_DIR/config/mcp.json path is retired) enforcing manifest pinning and egress allowlists.',
     },
     patch(json) {
       // zod `.superRefine` requires `oauth` for oauth2_pkce; mirror it with conditional if/then.
@@ -86,7 +86,7 @@ const schemas = [
       $id: 'https://ailora.cloud/schemas/skill.schema.json',
       title: 'Ailora Vetted SKILL.md Manifest',
       description:
-        'Schema for vetted SKILL.md frontmatter & runtime skill registry entries under $AILORA_DATA_DIR/config/skills/. Enforces least-privilege tool allowlists and pre-install static vetting.',
+        'Schema for vetted SKILL.md frontmatter & plugin skill component manifests (Agent Plugins 1.0.0 packages and legacy workspace/custom-skills import). Enforces least-privilege tool allowlists and pre-install static vetting.',
     },
   },
 ];

@@ -436,7 +436,7 @@ All internal broker calls originate solely from `apps/server/src/capabilities/` 
 - **`POST /v1/jobs/exec`**:
   - Request: `{ job_id, run_id, image, command[], env_safe{}, timeout_ms, memory_mb, cpus, pids_limit, workspace_subdir, stdin_text?, network_profile?, package_cache?, use_case, approval_id, approval_expires_at_ms, approval_token }`.
   - `DEFAULT_SANDBOX_IMAGE` (`ghcr.io/ebonyhtx/ailora-sandbox:latest`) is defined once in `@ailora/protocol`; server `AILORA_SANDBOX_IMAGE` defaults to it and broker `SANDBOX_IMAGE` defaults to it. The broker allowlist is the only execution authority and rejects any non-allowlisted image (including `alpine:3.20`).
-  - Broker enforces: `workspace_subdir` MUST match `^tasks/[a-zA-Z0-9_-]+$` (zero `..` traversal, clean host bind only); container MUST launch with `--network=none`, `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--user=10001:10001`; captured `stdout`/`stderr` truncated cleanly at `512 KB`. Package profile: `network_profile: 'package'` requires `AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=true` on the broker (default false; otherwise `ERR_SANDBOX_PATH_VIOLATION`), and `package_cache: true` mounts `AILORA_SANDBOX_PACKAGE_CACHE_DIR` (default `/var/lib/ailora/cache/packages`) at `/cache:rw` with optional `AILORA_SANDBOX_PACKAGE_REGISTRY` exported as `AILORA_PACKAGE_REGISTRY`.
+  - Broker enforces: `workspace_subdir` MUST match `^tasks/[a-zA-Z0-9_-]+$` (zero `..` traversal, clean host bind only); container MUST launch with `--network=none`, `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--user=10001:10001`; captured `stdout`/`stderr` truncated cleanly at `512 KB`. Package profile: `network_profile: 'package'` requires `AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=true` on the broker (default false; otherwise `ERR_SANDBOX_PACKAGE_NETWORK_DISABLED`) and a valid `AILORA_SANDBOX_PACKAGE_REGISTRY` (`ERR_SANDBOX_PACKAGE_REGISTRY_MISSING` / `ERR_SANDBOX_PACKAGE_REGISTRY_INVALID`); `package_cache: true` additionally requires a writable cache dir (`ERR_SANDBOX_PACKAGE_CACHE_MISSING`) and mounts `AILORA_SANDBOX_PACKAGE_CACHE_DIR` (default `/var/lib/ailora/cache/packages`) at `/cache:rw` with the validated registry exported as `AILORA_PACKAGE_REGISTRY`.
 - **Persistent sandbox jobs (ADR-0034)**:
   - `POST /v1/jobs/start` accepts `{ job_id, run_id, image, command[]?, env_safe?, memory_mb?, cpus?, pids_limit?, workspace_subdir, ttl_ms?, use_case, approval_id, approval_expires_at_ms, approval_token }` and starts a long-lived hardened container (`-i`, `--network=none`, `--read-only`, `--cap-drop=ALL`, `--user=10001:10001`, workspace-only mount).
   - `POST /v1/jobs/:job_id/poll|write|terminate` and `POST /v1/jobs/list` accept `BrokerJobControlRequest` (`{ job_id, run_id, use_case, approval_id, approval_expires_at_ms, approval_token, input_text?, timeout_ms? }`); `poll` returns status/log tail, `write` feeds stdin, `terminate` kills the container; one-shot job cancellation is driven by the core-side abort/timeout path. Core persists job metadata in `sandbox_jobs`.
@@ -453,17 +453,37 @@ All internal broker calls originate solely from `apps/server/src/capabilities/` 
 Portable ZIP archives embed a top-level `manifest.json` verified prior to restore:
 ```json
 {
-  "format_version": "1.0",
-  "schema_version": "0001",
-  "created_at": "2026-12-12T00:00:00Z",
-  "embedding_model": "default-local",
-  "embedding_dim": 768,
-  "includes_vault": false,
-  "files": [
-    { "path": "data/ailora.db", "bytes": 0, "sha256": "<64-hex>" }
-  ]
+  "schema_version": "2.0",
+  "format": "ailora-zip",
+  "exported_at": "2026-12-19T00:00:00.000Z",
+  "scopes": [
+    "conversations",
+    "memories",
+    "settings",
+    "library_files",
+    "boards_apps",
+    "routines",
+    "plugins"
+  ],
+  "snapshot_sha256": "<64-hex>",
+  "counts": {
+    "threads": 1,
+    "messages": 12,
+    "goals": 0,
+    "claims": 0,
+    "identity_docs": 4,
+    "library_items": 0,
+    "library_binary_files": 0,
+    "boards": 0,
+    "routines": 0,
+    "plugins": 1,
+    "plugin_components": 2,
+    "plugin_files": 0
+  },
+  "note": "Vault encryption keys and raw API secrets reside solely in vault/vault.enc and are excluded cleanly."
 }
 ```
+The archive also contains `snapshot.json`, selected `files/...` binary payloads, and the transaction-consistent SQLite snapshot at `snapshot/ailora-backup.sqlite`.
 - `GET /api/steward/jobs?limit=` — 只读 steward 作业列表（保留清理 30 天，运行中租约保留；ADR-0054 §1.8）。
 
 - **Heartbeat steward (ADR-0060, amends ADR-0055)**: `ui_prefs_v1` keeps `heartbeat_enabled` (default true); legacy `heartbeat_checks_per_day` is accepted/ignored as compatibility data. Fixed local windows `09:00`/`13:00`/`20:00` run a model judge returning `notify`/`digest`/`silent`; a 15-minute quiet reflection after user/root-run activity adds a bounded recent-conversation summary and preference list; reflection is postponed while root runs are active; approval/checkpoint candidates bypass disabled/proactive switches; event short wakes have a 30-minute cooldown and no daily cap; look candidates refresh only from goal-linked routine runs before wake; wake audits are `steward.heartbeat.wake` / `steward.heartbeat.silent`.

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ailora.cloud/schemas/character.schema.json",
   "title": "Ailora Character & Persona Configuration",
-  "description": "Schema for $AILORA_DATA_DIR/config/character.json (Tier-1 declarative configuration).",
+  "description": "Schema for the companion persona & tone configuration payload (legacy $AILORA_DATA_DIR/config/character.json path is retired).",
   "type": "object",
   "properties": {
     "schema_version": { "type": "string", "const": "1.0" },

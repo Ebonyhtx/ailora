@@ -24,11 +24,10 @@ $AILORA_DATA_DIR/
 │   ├── groups/<slug>.md       # Per-group relation pages + INDEX.md
 │   ├── dreams/YYYY-MM-DD.md   # Dreaming synthesis snapshots
 │   └── reflections/           # Isolated Steward inferences (frontmatter: inferred=true)
-├── config/
-│   ├── character.json         # Versioned companion persona & tone
-│   ├── theme.tokens.json      # Validated W3C DTCG design tokens
-│   ├── mcp.json               # Pinned MCP server allowlist & hashes
-│   └── skills/                # Pure-text SKILL.md playbooks
+├── workspace/
+│   ├── plugins/               # Installed Agent Plugins 1.0.0 packages (skills + MCP manifests)
+│   ├── custom-skills/         # Legacy custom-skills import source (migrated into plugins)
+│   └── plugin-data/           # Quota-limited writable ${PLUGIN_DATA} for stdio MCP components
 ├── library/                   # Content-addressed finished user deliverables & soft-delete trash
 ├── tasks/<run-id>/            # Ephemeral isolated run workspaces (artifacts/)
 ├── cache/                     # Rebuildable caches (first purged at >=80% disk)

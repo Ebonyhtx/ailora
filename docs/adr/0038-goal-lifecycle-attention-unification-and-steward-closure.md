@@ -1,7 +1,8 @@
 # ADR-0038: Goal Lifecycle, Attention Unification & Background Steward Closure
 
-- **Status**: Accepted (2026-12-16; §1 goal lifecycle amended 2026-12-17 by ADR-0048)
+- **Status**: Accepted (2026-12-16; §1 goal lifecycle amended 2026-12-17 by ADR-0048; delivery/steward gating simplified 2026-12-18 by ADR-0060 and retired fields removed 2026-12-19 by migration 0036)
 - **Date**: 2026-12-16
+- **Amendment (2026-12-19)**: ADR-0060 removed the daily interruption budget, semantic preference gate, quiet hours, focus mode, feedback debt, and attention score; fixed local heartbeat windows + 15-minute quiet reflection + model `notify/digest/silent` now drive proactive delivery. Migration `0036` dropped the retired focus/sparks/feedback/evolution columns/tables/APIs while retaining dreaming, alignment, Capsule/Digest, personality proposals, and `trash_reminder_muted`.
 - **Domain**: Interaction / Orchestrator / Steward / Watch / DB / Web UI / Protocol / Testing
 - **Amends**: ADR-0021 (one agent core/handoff), ADR-0022 (attention gate/handoff/steward),
   ADR-0027/0028 (living Watch/Footprint), ADR-0031 (routine linkage)

@@ -1,9 +1,10 @@
 # ADR-0039: Presentation-Layer Isolation & Model-Route Degradation
 
-- **Status**: Accepted (2026-12-16)
+- **Status**: Superseded/amended for presentation isolation by ADR-0041 Phase 2 and ADR-0043; model-route degradation remains accepted (2026-12-16)
 - **Date**: 2026-12-16
 - **Domain**: Interaction / Orchestrator / LLM Gateway / Testing
 - **Amends**: ADR-0021 (one Agent Core), ADR-0036 (model gateway & real E2E), ADR-0037 (resilient delivery & failure voice)
+- **Supersession (2026-12-19)**: The `composeAiloraRunReply` presenter, legacy excerpt helpers, and live `run_handoffs` persistence described below were retired by ADR-0041 Phase 2 and release N+1 (ADR-0043; archive-only `legacy_run_handoffs_archive`). Current non-reminder outcomes use structured handoff → closed deterministic checks → graded read-only verifier → single `main` acceptance/presentation with private-report delimiters and leak guards. The `ModelGateway` route failover and billing-error classification section remains in force.
 
 ## Context
 

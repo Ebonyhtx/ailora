@@ -29,7 +29,7 @@
    - Each card is the clickable **`.deliverable-doc-card`** (title, excerpt, format badge, size, `查看` / `预览` action) in addition to the prose summary.
    - The composer keeps long passages and Collection citations as compact tokens **inside** the input frame, never as a floating strip above it. Plain URLs stay plain text and become clickable only in the message stream.
 6. **Four Paper-and-Ink Themes, Self-Hosted Fonts & GPU Motion**  
-   Four WCAG-AA themes (`cotton-paper`, `celadon-mist`, `midnight-study`, `ink-slate`) + `system` live as DTCG tokens in [`packages/design-tokens/theme.tokens.json`](../packages/design-tokens/theme.tokens.json). `>= 44×44px` hit targets, `2.6%–3.2%` paper grain, self-hosted `@fontsource-variable/*` typography, `transform`/`opacity`-only motion (`150ms / 300ms / 480ms`), and View Transitions only when reduced motion is not requested.
+   Four WCAG-AA themes (`cotton-paper`, `celadon-mist`, `midnight-study`, `ink-slate`) + `system` live as DTCG tokens in [`packages/design-tokens/theme.tokens.json`](../packages/design-tokens/theme.tokens.json). `>= 44×44px` hit targets, `2.6%–3.2%` paper grain, self-hosted `@fontsource-variable/*` typography, `transform`/`opacity`-only motion (`100ms micro / 160ms fast / 240ms base / 360ms gentle / 480ms panel`), and View Transitions only when reduced motion is not requested.
 
 ---
 

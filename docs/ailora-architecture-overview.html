@@ -176,9 +176,9 @@
     </div>
   </div>
 
-  <h2><span class="num">03</span>架构决策台账 (`ADR-0001` – `ADR-0014`)</h2>
+  <h2><span class="num">03</span>架构决策台账 (`ADR-0001` – `ADR-0068`)</h2>
   <div class="toolbar" style="margin-bottom: 14px;" id="adrFilters">
-    <button class="pill active" data-cat="all" type="button">全部 (14)</button>
+    <button class="pill active" data-cat="all" type="button">全部 (68)</button>
     <button class="pill" data-cat="Storage" type="button">存储与同步</button>
     <button class="pill" data-cat="Runtime" type="button">执行与协议</button>
     <button class="pill" data-cat="Security" type="button">安全与供应链</button>
@@ -201,62 +201,541 @@
   'use strict';
 
   var ELEMENTS = [
-    {
-      id: 'p1', badge: 'ELEMENT · SERVER-INTERACTION', title: 'Interaction (`interaction/`)',
-      summary: '唯一对话声音、HttpOnly 会话鉴权、Prefix-Cache 组装与 Direct Turn / Durable Handoff 分流。',
-      bullets: [
-        '纯衬线书信体验唯一入口：绝不阻塞于长任务，简单问答与 Spark <5s 直答。',
-        'Prefix-Stable Context Composer：静态人格 + 工具 Schema + 核心记忆前置，最大化 Prompt Cache 命中。',
-        '严禁导入 `capabilities/` 沙箱驱动、Playwright 内部细节或 `vault/` 原始解密接口。'
-      ]
-    },
-    {
-      id: 'p2', badge: 'ELEMENT · SERVER-ORCHESTRATOR', title: 'Orchestrator (`orchestrator/`)',
-      summary: 'SQLite 持久化状态机、内置固定例行流程（ADR-0056）、步级 Checkpoint、Cron 调度与只读 Watchdog。',
-      bullets: [
-        '每个 Run 强制携带 `max_rounds`、`max_cost_usd`、`timeout_ms` 与 3 次异常熔断（`escalated`）。',
-        '状态变更与 `event_log` 增量写入严格包裹在 `BEGIN IMMEDIATE ... COMMIT` 单事务中。',
-        'Watchdog 保持严格只读，绝不主动修改模型提示词或绕过 Interaction 直接联系用户。'
-      ]
-    },
-    {
-      id: 'p3', badge: 'ELEMENT · SERVER-CAPABILITIES', title: 'Capabilities (`capabilities/`)',
-      summary: 'Host Connectors、Pinned MCP、--network=none 计算沙箱代理与懒启动隔离浏览器。',
-      bullets: [
-        '`sandbox-broker` 强制执行 `--network=none --read-only --cap-drop=ALL`，核心容器永不挂载 `docker.sock`。',
-        '所有外部写副作用必须声明幂等键 `idempotency_key` 与 Vault 替身作用域 `cred://`。',
-        'MCP 2026 支持 OAuth 2.1 + PKCE (`S256`) + RFC 8707，并忽略服务端不可信工具 hints。'
-      ]
-    },
-    {
-      id: 'p4', badge: 'ELEMENTS · STEWARD + APPROVAL/VAULT', title: 'Steward + Approval & Vault',
-      summary: '后台双时态记忆归拢、注意力分诊、夜间 Dreaming，以及独立审批网关与 Argon2id 加密库。',
-      bullets: [
-        '`steward/` 静默对账并投射为四份手稿 (`IDENTITY/SOUL/USER/MEMORY.md`)，绝不制造第二人格或未许可打扰。',
-        '`approval/` 带外四元组失败即闭锁（fail-closed），支付与高危操作强制单次 + 移动端 FaceID 确认。',
-        '`vault/vault.enc` 采用 KEK/DEK 双层信封，原始秘钥永不触及模型上下文或数据库文件。'
-      ]
-    }
-  ];
+  {
+    "id": "e1",
+    "badge": "ELEMENT · SERVER-INTERACTION",
+    "title": "Interaction (interaction/)",
+    "summary": "主 Agent 唯一用户呈现出口、Direct Turn、ActionReceipt 与验收呈现；前缀稳定上下文组装。",
+    "bullets": [
+      "唯一面向用户的对话出口：简单问答 inline 完成，复杂任务通过 delegate_worker 创建耐久 Run，绝不阻塞对话。",
+      "Direct Turn 由结构化 MainTurnResponse + 同轮 ActionReceipt 约束（无句式黑名单/猜句 validator）；卡片、审批、提醒、delivery_group 是允许的确定性内容。",
+      "不导入 capabilities 沙箱驱动、MCP 子进程或 vault 原始解密接口；ADR-0040/0041/0042/0047/0061。"
+    ]
+  },
+  {
+    "id": "e2",
+    "badge": "ELEMENT · SERVER-ORCHESTRATOR",
+    "title": "Orchestrator (orchestrator/)",
+    "summary": "SQLite 持久化状态机、固定内置流程（ADR-0056）、调度/恢复、验收流水线与只读 Watchdog。",
+    "bullets": [
+      "每个 Run 强制 max_rounds、max_cost_usd、timeout_ms 与 3 次熔断（escalated）；多表变更包在 BEGIN IMMEDIATE 事务中。",
+      "两层角色边 main→worker/verifier，直接子 Run 深度上限 1；worker 不能派发，verifier 只由验收流水线派发。",
+      "Watchdog 严格只读；验收先跑封闭确定性检查，再按需派只读 verifier，失败不自动放行、不可被 verifier 覆盖。"
+    ]
+  },
+  {
+    "id": "e3",
+    "badge": "ELEMENT · SERVER-WORKER",
+    "title": "Worker (worker/)",
+    "summary": "worker 31 / verifier 4 工具 profile、内置工具会话、外部适配器与按需 SKILL 目录。",
+    "bullets": [
+      "write/edit/apply_patch 强制读后写与预期 hash；shell 只经 sandbox-broker（没有 host shell 回退），无 broker 立即 fail-closed。",
+      "worker 不拥有呈现工具、记忆写入或子代理派发；verifier 只读（read/read_library/glob/grep）且产物按不可信数据处理。",
+      "已实现 Agent Plugins 1.0.0 插件会话：内容更新仅下个新 worker Run 生效，disable/remove 立即阻断活跃 MCP 调用。"
+    ]
+  },
+  {
+    "id": "e4",
+    "badge": "ELEMENT · SERVER-WATCH",
+    "title": "Watch (watch/)",
+    "summary": "只读验收确定性检查目录、足迹/计划投影与目标进度观察。",
+    "bullets": [
+      "acceptance 是只读、无 LLM、无修复的事实门：状态仅 passed/failed/unavailable/not_applicable，check 目录版本 2026-12-17.v1。",
+      "只 import db/llm/config/protocol；绝不修改 Run/产物、不提示用户、不添加语义判断规则。",
+      "向 Footprint 提供只读 watch findings/signals；旧 LLM 语义验收块已删除。"
+    ]
+  },
+  {
+    "id": "e5",
+    "badge": "ELEMENT · SERVER-CAPABILITIES",
+    "title": "Capabilities (capabilities/)",
+    "summary": "Host Connectors、MCP、隔离 sandbox-broker 与懒启动浏览器 sidecar。",
+    "bullets": [
+      "外部内容先经 packages/protocol/untrusted-content 统一不可信包裹/转义/裁剪；所有副作用必须带确定性 idempotency_key。",
+      "MCP HTTP 使用 StreamableHTTPClientTransport + OAuth 2.1 PKCE + RFC 8707；stdio 以无状态 JSON-RPC 经 broker /v1/jobs/exec stdin_text 执行，不宿主 spawn。",
+      "sandbox-broker 以 --network=none --read-only --cap-drop=ALL 运行并预检镜像（--pull=never）；包网络默认关闭需显式环境开启；ailora-core 永不挂载 docker.sock。"
+    ]
+  },
+  {
+    "id": "e6",
+    "badge": "ELEMENT · SERVER-STEWARD",
+    "title": "Steward (steward/)",
+    "summary": "后台记忆维护、Heartbeat 判断、Attention Gate 安全过滤、Dreaming、反熵 GC 与插件 vetting。",
+    "bullets": [
+      "严格后台维护，永不作为第二人格直接给用户发消息；需要呈现的提醒/候选只写队列，由 main 唯一出口呈现。",
+      "Heartbeat 固定本地 09:00/13:00/20:00 + 15 分钟安静回望，模型输出 notify/digest/silent；日预算/静谧/焦点/评分/反馈债已删除。",
+      "四份手稿 IDENTITY/SOUL/USER/MEMORY 与 inferred reflections 隔离；Phase 2 迁移 0036 保留 dreaming/alignment/Capsule/Digest/personality proposals。"
+    ]
+  },
+  {
+    "id": "e7",
+    "badge": "ELEMENT · SERVER-APPROVAL",
+    "title": "Approval (approval/)",
+    "summary": "带外审批网关、范围化预授权、浏览器分级审批与会话/包身份授权。",
+    "bullets": [
+      "决定只来自已鉴权 POST /api/approvals/:id/decide，不接受聊天文本或工具输出；离线/过期 fail-closed。",
+      "支付、永久删除、对外发送是不可委托红线；支付 ≤15 分钟范围预授权 + 每次 fresh once，浏览器 send/delete/payment 亦强制 fresh high-risk once。",
+      "自己 tasks/&lt;run-id&gt;/ 内可逆写/构建默认放行；Settings 仅展示合并后的 已允许的能力 列表与恢复默认权限。"
+    ]
+  },
+  {
+    "id": "e8",
+    "badge": "ELEMENT · SERVER-VAULT",
+    "title": "Vault (vault/)",
+    "summary": "AES-256-GCM + Argon2id 加密库、主密钥外部保管与 cred:// 替身注入。",
+    "bullets": [
+      "原始密钥只存 vault/vault.enc；主密钥按 AILORA_MASTER_KEY → AILORA_SEAL_KEY_PATH/每用户配置目录解析，绝不在数据目录生成。",
+      "模型与沙箱只见 inert cred:// 句柄；真实秘密只在通过审批的宿主边界注入（出站连接器或 managed-CDP 代填）。",
+      "个人凭据代填需要 fresh high-risk once 审批绑定精确 origin，执行前检查 engine/origin/CAPTCHA，并在会话内全链路脱敏。"
+    ]
+  },
+  {
+    "id": "e9",
+    "badge": "ELEMENT · SERVER-LLM",
+    "title": "LLM Gateway (llm/)",
+    "summary": "Vercel AI SDK Core 模型网关、故障切换、提示缓存与单一 model_usage 账本。",
+    "bullets": [
+      "ModelGateway 是 model_usage 唯一写权限；auth/billing/quota/invalid/network 故障按凭据冷却切换候选路线。",
+      "llm/projection.ts 是流式/生成/持久化/读取的唯一 canonical 文本投影边界；旧 text-hygiene/reply-hygiene/turn-validator 已删除。",
+      "前缀稳定上下文（ADR-0036）：冻结 system/工具 schema/pinned memory 基线，动态记忆用 suffix 增量；长任务暖缓存 ≥97%。"
+    ]
+  },
+  {
+    "id": "e10",
+    "badge": "ELEMENT · SERVER-DB",
+    "title": "Database (db/)",
+    "summary": "node:sqlite DatabaseSync + FTS5、forward-only 迁移与事务原子性。",
+    "bullets": [
+      "单一 WAL SQLite 文件 data/ailora.db 为事务真源；49 张表由 forward-only 迁移维护至 0036_phase2_concept_cleanup.sql。",
+      "多表写入（含 event_log 与审计）必须包裹 BEGIN IMMEDIATE ... COMMIT；不使用 Postgres/Redis/外部向量库。",
+      "audit_logs 只追加；claims 双时态与来源血缘保留，删除对话不会抹掉记忆。"
+    ]
+  },
+  {
+    "id": "e11",
+    "badge": "ELEMENT · SERVER-CONFIG",
+    "title": "Config (config/)",
+    "summary": "环境配置校验、插件格式/边界约定与配置安全默认值。",
+    "bullets": [
+      "环境变量集中校验（如生产必须 AILORA_MASTER_KEY 与 ≥32 字符 AILORA_BROKER_SECRET；数据目录与模型/沙箱配置边界）。",
+      "Agent Plugins 1.0.0 格式与路径 containment 校验；不把密钥/令牌写入 SQLite、Markdown、日志或沙箱环境。",
+      "公开仓门禁禁止内部私有文档与内部来源；部署配置（compose/bootstrap/CI）有独立校验测试。"
+    ]
+  }
+];
 
   var ADRS = [
-    { id: 'ADR-0001', cat: 'Storage', href: 'adr/0001-sqlite-and-node-sqlite.md', desc: '内置 `node:sqlite` + `sqlite-vec` + FTS5 + Drizzle 作为唯一事务真源。' },
-    { id: 'ADR-0002', cat: 'Runtime', href: 'adr/0002-custom-model-client-over-litellm.md', desc: '嵌入式 `ModelGateway`（Vercel AI SDK Core）替代独立 LiteLLM 代理。' },
-    { id: 'ADR-0003', cat: 'Storage', href: 'adr/0003-outbox-sync-over-crdt.md', desc: '客户端 Outbox + 单调 `event_log` 增量同步替代整文档 CRDT。' },
-    { id: 'ADR-0004', cat: 'UI', href: 'adr/0004-shared-core-native-ui.md', desc: '零 JSX 纯 TS 共享核心 + Web PWA / Uniwind Mobile / Tauri 2 原生 UI。' },
-    { id: 'ADR-0005', cat: 'Security', href: 'adr/0005-brokered-sandbox-and-vault-egress.md', desc: 'Broker 隔离子容器 + 懒启动 `ailora-browser` + Vault 替身出口代理。' },
-    { id: 'ADR-0006', cat: 'Runtime', href: 'adr/0006-connectivity-and-tls-model.md', desc: 'Caddy TLS / 局域网 QR 固定 SPKI / `cloudflared` 三级零配置星型组网。' },
-    { id: 'ADR-0007', cat: 'Runtime', href: 'adr/0007-four-plane-durable-kernel.md', desc: '四正交平面持久化内核替代多层链式 Agent。' },
-    { id: 'ADR-0008', cat: 'Runtime', href: 'adr/0008-mcp-and-prefix-cache.md', desc: 'Pinned MCP 集成与前缀缓存稳定态上下文组装。' },
-    { id: 'ADR-0009', cat: 'UI', href: 'adr/0009-ailora-attention-ui-paradigm.md', desc: '「素笺案头 · 开卷双翼」人文交互范式：纯衬线、案头小像与瞬态纸条。' },
-    { id: 'ADR-0010', cat: 'UI', href: 'adr/0010-cross-platform-ergonomics-and-auth.md', desc: '四端原生人机工学 + Web `HttpOnly` Cookie + 移动端生物识别步进。' },
-    { id: 'ADR-0011', cat: 'Security', href: 'adr/0011-broker-rpc-vault-crypto-and-db-invariants.md', desc: 'Broker 恒定时间鉴权、Argon2id+AES-256-GCM 双层信封与触发器防篡改。' },
-    { id: 'ADR-0012', cat: 'UI', href: 'adr/0012-whisper-seeded-ux-boards-and-three-file-identity.md', desc: '借图标起笔引导、空源沙箱「画板」(`BoardBridge`) 与手稿身份面（四文件于 ADR-0022 Wave 4 扩展）。' },
-    { id: 'ADR-0013', cat: 'Security', href: 'adr/0013-bitemporal-memory-mcp-oauth-skill-vetting-and-otel.md', desc: '双时态 `claims`、MCP OAuth 2.1 PKCE、`SKILL.md` 静态准入与脱敏 OTel。' },
-    { id: 'ADR-0014', cat: 'Security', href: 'adr/0014-resumable-streams-local-voice-browser-quarantine-and-supply-chain.md', desc: 'SQLite 可恢复流 + `SharedWorker`、端侧三段语音、浏览器下载隔离区与 Cosign/SLSA。' }
-  ];
+  {
+    "id": "ADR-0001",
+    "cat": "Storage",
+    "href": "adr/0001-sqlite-and-node-sqlite.md",
+    "desc": "SQLite (node:sqlite + sqlite-vec) as Sole Truth — Built-in node:sqlite + FTS5 live; sqlite-vec + Drizzle are accepted targets but not yet installed…"
+  },
+  {
+    "id": "ADR-0002",
+    "cat": "Runtime",
+    "href": "adr/0002-custom-model-client-over-litellm.md",
+    "desc": "Embedded ModelGateway Over LiteLLM — Direct Vercel AI SDK Core (ai) inside core Brain with atomic model_usage ledger; rejects LiteLLM proxy."
+  },
+  {
+    "id": "ADR-0003",
+    "cat": "Storage",
+    "href": "adr/0003-outbox-sync-over-crdt.md",
+    "desc": "Client Outbox + Monotonic event_log Over CRDTs — Server-authoritative SQLite event_log cursor sync + client IndexedDB/expo-sqlite Outbox; rejects C…"
+  },
+  {
+    "id": "ADR-0004",
+    "cat": "UI",
+    "href": "adr/0004-shared-core-native-ui.md",
+    "desc": "Shared Non-JSX Core + Platform-Native UI — Zero-JSX packages/{protocol,design-tokens,model-option-map} and apps/web/src/lib/core/ (former packages/…"
+  },
+  {
+    "id": "ADR-0005",
+    "cat": "Security",
+    "href": "adr/0005-brokered-sandbox-and-vault-egress.md",
+    "desc": "Brokered Sandbox, Lazy Browser & Vault Egress — sandbox-broker isolation (--network=none), lazy Playwright CDP, zero docker.sock in core."
+  },
+  {
+    "id": "ADR-0006",
+    "cat": "Runtime",
+    "href": "adr/0006-connectivity-and-tls-model.md",
+    "desc": "Tiered Zero-Config Connectivity & QR-Pinned LAN TLS — Star topology via Caddy TLS, mDNS + QR-pinned local TLS, or cloudflared/Tailscale tunnel."
+  },
+  {
+    "id": "ADR-0007",
+    "cat": "Runtime",
+    "href": "adr/0007-four-plane-durable-kernel.md",
+    "desc": "4-Plane Durable Execution Kernel — Unidirectional Interaction → Orchestrator → Capabilities + async Steward + Approval/Vault enforcers (historical;…"
+  },
+  {
+    "id": "ADR-0008",
+    "cat": "Runtime",
+    "href": "adr/0008-mcp-and-prefix-cache.md",
+    "desc": "Pinned MCP Integration & Prefix-Cache Assembly — Sandboxed @modelcontextprotocol/sdk + immutable prompt-prefix composition for 80%+ cache hits."
+  },
+  {
+    "id": "ADR-0009",
+    "cat": "UI",
+    "href": "adr/0009-ailora-attention-ui-paradigm.md",
+    "desc": "Quiet Folio & Top-Center Companion UI — Literary cotton-paper dialogue, pure zero-avatar/zero-timestamp stream, top-center companion, ephemeral slips."
+  },
+  {
+    "id": "ADR-0010",
+    "cat": "UI",
+    "href": "adr/0010-cross-platform-ergonomics-and-auth.md",
+    "desc": "Cross-Platform Ergonomics, HttpOnly Auth & Biometrics — HttpOnly; SameSite=Strict Web cookies, Mobile hardware keystore + FaceID step-up, desktop S…"
+  },
+  {
+    "id": "ADR-0011",
+    "cat": "Security",
+    "href": "adr/0011-broker-rpc-vault-crypto-and-db-invariants.md",
+    "desc": "Broker RPC, Vault KEK/DEK & DB Invariants — Argon2id + AES-256-GCM 2-layer KEK/DEK envelope, SSRF socket pinning, trigger-enforced DB immutability."
+  },
+  {
+    "id": "ADR-0012",
+    "cat": "UI",
+    "href": "adr/0012-whisper-seeded-ux-boards-and-three-file-identity.md",
+    "desc": "Whisper-Seeded Affordances, 应用 & 3-File Identity — Composer prefill icons, sandboxed HTML apps (BoardBridge), serene IDENTITY/SOUL/MEMORY.md. Four-…"
+  },
+  {
+    "id": "ADR-0013",
+    "cat": "Security",
+    "href": "adr/0013-bitemporal-memory-mcp-oauth-skill-vetting-and-otel.md",
+    "desc": "Bi-Temporal Memory, MCP OAuth, SKILL Vetting & OTel — Graphiti-style valid_at/invalid_at claims, MCP OAuth 2.1 + PKCE, vetted skills, redacted OTel…"
+  },
+  {
+    "id": "ADR-0014",
+    "cat": "Security",
+    "href": "adr/0014-resumable-streams-local-voice-browser-quarantine-and-supply-chain.md",
+    "desc": "Resumable Streams, Local Voice, Browser Quarantine & Supply Chain — Redis-free resumable streams + SharedWorker, Silero/Moonshine/Kokoro voice, Dow…"
+  },
+  {
+    "id": "ADR-0015",
+    "cat": "UI",
+    "href": "adr/0015-character-as-mark-and-video-companion.md",
+    "desc": "Character-as-Mark & Optional Loop Video — Monochrome sumi-ink Character-as-Mark + static-first with optional muted loop video + literary landing re…"
+  },
+  {
+    "id": "ADR-0016",
+    "cat": "Runtime",
+    "href": "adr/0016-gateway-protocols-compaction-and-board-kv.md",
+    "desc": "Model Gateway Protocols, Append-Only Compaction, Workspace Tools & Board KV — Wire protocol matrix & provider caching, append-only ThreadCompactor,…"
+  },
+  {
+    "id": "ADR-0017",
+    "cat": "Runtime",
+    "href": "adr/0017-unified-five-layer-runtime.md",
+    "desc": "Unified Five-Layer Runtime, Hybrid Router, Peer Worker Runtime & Data-Driven Model Gateway — Historical five-layer narrative and hybrid router supe…"
+  },
+  {
+    "id": "ADR-0018",
+    "cat": "Runtime",
+    "href": "adr/0018-rich-footprint-timeline.md",
+    "desc": "Rich Footprint Timeline & Live Step Visibility — Live running -> settled run_steps with Markdown details, silent child_runs sub-agent aggregation, …"
+  },
+  {
+    "id": "ADR-0019",
+    "cat": "Runtime",
+    "href": "adr/0019-trash-handoff-skills-and-composer-blocks.md",
+    "desc": "30-Day Trash Retention, Worker Handoff Gating, On-Demand Skills & Structured Composer Blocks — Soft-delete recycle bin for files & apps with 30-day…"
+  },
+  {
+    "id": "ADR-0020",
+    "cat": "Runtime",
+    "href": "adr/0020-composer-tokens-and-message-reply-quotes.md",
+    "desc": "In-Composer Tokens, Message Reply Quotes & Long-Press Menu — Long pastes/citations become in-pill tokens, reply quotes are a strict quote wire fiel…"
+  },
+  {
+    "id": "ADR-0021",
+    "cat": "Runtime",
+    "href": "adr/0021-one-agent-core-turn-task.md",
+    "desc": "One Agent Core with Turn/Task Execution Contracts — Replaces the semantic L0 router with one Agent Core, explicit Turn/Task contracts, delegate_wor…"
+  },
+  {
+    "id": "ADR-0022",
+    "cat": "Runtime",
+    "href": "adr/0022-attention-gate-handoff-and-steward-lifecycles.md",
+    "desc": "Attention Gate, Handoff & Steward Lifecycles — Main agent owns delivery decisions; standalone Attention Gate enforces focus/budget/dedupe/feedback;…"
+  },
+  {
+    "id": "ADR-0023",
+    "cat": "Runtime",
+    "href": "adr/0023-browser-matrix.md",
+    "desc": "Browser Matrix — Managed Chromium, Extension, Mobile Takeover & Local Bridge — One BrowserSessionManager across cloud sidecar, unpacked Chrome/Edge…"
+  },
+  {
+    "id": "ADR-0024",
+    "cat": "Runtime",
+    "href": "adr/0024-coding-quality-loop.md",
+    "desc": "Coding Quality Loop — Unified Sandbox Image, Tool Transcript, Acceptance Gate & Structured Code Operations — Shared DEFAULT_SANDBOX_IMAGE, durable …"
+  },
+  {
+    "id": "ADR-0025",
+    "cat": "Runtime",
+    "href": "adr/0025-memory-autonomy-and-proposal-slips.md",
+    "desc": "Consent-Bounded Memory Autonomy & Inline Proposal Slips — Migration 0009 adds the proposal card kind and links proposals to inline card messages; m…"
+  },
+  {
+    "id": "ADR-0026",
+    "cat": "Runtime",
+    "href": "adr/0026-conversational-presence-and-unified-slips.md",
+    "desc": "Conversational Presence, Recall-Only Timestamps & Unified Slip Cards — Voice & Presence contract removes mechanical tool/UI narration and bracketed…"
+  },
+  {
+    "id": "ADR-0027",
+    "cat": "Runtime",
+    "href": "adr/0027-delivery-plan-voice-and-ui-refinement.md",
+    "desc": "Delivery Bubbles, Stable Planned Work, Shared Working Charter & Reading-Surface Refinements — Prose and delivery_group post as separate bubbles wit…"
+  },
+  {
+    "id": "ADR-0028",
+    "cat": "Runtime",
+    "href": "adr/0028-living-plans-charter-v2-and-runtime-eval.md",
+    "desc": "Living Plans, Working Charter v2, Quiet Hover Actions, Shell Root-Cause Fix & Runtime-Contract Eval Baseline — read returns deterministic text stat…"
+  },
+  {
+    "id": "ADR-0029",
+    "cat": "Runtime",
+    "href": "adr/0029-settings-audit-permissions-and-quiet-feedback.md",
+    "desc": "Settings Audit, Effective Permission Boundaries & Quiet Click Feedback — Removes dead workspace_write and host-fallback sandbox_exec policy fields;…"
+  },
+  {
+    "id": "ADR-0030",
+    "cat": "Runtime",
+    "href": "adr/0030-design-system-v2-tokens-icons-primitives-and-motion.md",
+    "desc": "Design System v2 — Complete Theme Tokens, Typography, Icons, Base UI Primitives & Motion — Complete semantic theme variables and real Appearance pr…"
+  },
+  {
+    "id": "ADR-0031",
+    "cat": "Security",
+    "href": "adr/0031-scoped-preauthorization-and-unattended-routines.md",
+    "desc": "Scoped Preauthorization & Unattended Routine Permissions — Migration 0011 adds routine-bound, action-capped pre-approvals; creation-time routine_se…"
+  },
+  {
+    "id": "ADR-0032",
+    "cat": "Runtime",
+    "href": "adr/0032-settings-autosave-delivery-resilience-and-sandbox-workspace-access.md",
+    "desc": "Settings Autosave, Delivery Resilience & Shared Sandbox Workspace Access — Serialized optimistic ui_prefs autosave + styled Base UI TimeField + fiv…"
+  },
+  {
+    "id": "ADR-0033",
+    "cat": "Runtime",
+    "href": "adr/0033-settings-chat-native-self-handbook-and-app-delivery-integrity.md",
+    "desc": "Chat-Native Settings, Self-Handbook & Rich Media Contract, Adaptive Delivery & App Integrity — Removes conversation-owned/non-editable Settings ent…"
+  },
+  {
+    "id": "ADR-0034",
+    "cat": "Runtime",
+    "href": "adr/0034-toolchain-hardening-unified-registry-and-long-horizon-runtime.md",
+    "desc": "Toolchain Hardening, Unified Tool Registry, 1:N App Delivery & Long-Horizon Runtime — Mandatory broker-signed approval tokens for every sandbox job…"
+  },
+  {
+    "id": "ADR-0035",
+    "cat": "Runtime",
+    "href": "adr/0035-task-control-search-bulk-collection-and-app-guardrails.md",
+    "desc": "Task Control Clarity, Unified Search, Collection Bulk Actions & Generated-App Guardrails — Multi-active steer_worker ambiguity guard; pause/resume …"
+  },
+  {
+    "id": "ADR-0036",
+    "cat": "Runtime",
+    "href": "adr/0036-token-cache-root-cause-and-real-model-acceptance.md",
+    "desc": "Token-Cache Root-Cause Optimization & Continuous Real-Model Acceptance — Worker carries provider tool messages across rounds (no re-read loops); fr…"
+  },
+  {
+    "id": "ADR-0037",
+    "cat": "Security",
+    "href": "adr/0037-capability-scoped-permissions-and-resilient-app-delivery.md",
+    "desc": "Capability-Scoped Permissions, Own-Workspace Auto-Allow & Resilient App Delivery — Migration 0014 capability_grants (merged/revocable by exact tupl…"
+  },
+  {
+    "id": "ADR-0038",
+    "cat": "Runtime",
+    "href": "adr/0038-goal-lifecycle-attention-unification-and-steward-closure.md",
+    "desc": "Goal Lifecycle, Attention Unification & Background Steward Closure — Goal done/archive hides and disables linked routines preserving the routines.g…"
+  },
+  {
+    "id": "ADR-0039",
+    "cat": "Runtime",
+    "href": "adr/0039-presentation-isolation-and-model-route-degradation.md",
+    "desc": "Presentation-Layer Isolation & Model-Route Degradation — Historical composeAiloraRunReply presenter replaced by structured handoff → deterministic …"
+  },
+  {
+    "id": "ADR-0040",
+    "cat": "Runtime",
+    "href": "adr/0040-agent-role-boundaries-and-tool-profiles.md",
+    "desc": "Agent Role Boundaries, Two-Level Subagent Depth, Tool Profiles & Single Presentation Exit — Four roles main / coordinator / worker / verifier; hard…"
+  },
+  {
+    "id": "ADR-0041",
+    "cat": "Runtime",
+    "href": "adr/0041-handoff-verification-receipts-and-delivery-lifecycle.md",
+    "desc": "Structured Handoffs, Graded Verification, Action Receipts, Streaming & Delivery Lifecycle — Frozen SubagentHandoff/VerificationDecision/RouteDecisi…"
+  },
+  {
+    "id": "ADR-0042",
+    "cat": "Runtime",
+    "href": "adr/0042-deterministic-acceptance-check-catalog.md",
+    "desc": "Closed Deterministic Acceptance Check Catalog & Check-Only Delivery Gate — WatchObserver.inspectAcceptance is a read-only fact-only hard gate (no L…"
+  },
+  {
+    "id": "ADR-0043",
+    "cat": "Runtime",
+    "href": "adr/0043-release-n-to-n-plus-1-compatibility-cutover.md",
+    "desc": "Release N → N+1 Compatibility Cutover & Release Gate — Makes the one-release compatibility window machine-enforced: root compat-release.json manife…"
+  },
+  {
+    "id": "ADR-0044",
+    "cat": "Runtime",
+    "href": "adr/0044-design-system-v2-1-calm-palette-tokens-fonts-and-motion-icons.md",
+    "desc": "Design System v2.1 — Calm Paper-Ink Palette, Single-Source Theme CSS, Variable Serif & Signature Icon Motion — Low-chroma retuned four themes with …"
+  },
+  {
+    "id": "ADR-0045",
+    "cat": "Security",
+    "href": "adr/0045-untrusted-external-content-delimiter-boundary.md",
+    "desc": "Unified Untrusted External Content Delimiter Boundary — Single protocol helper defangs case/whitespace delimiter-tag variants, escapes provenance a…"
+  },
+  {
+    "id": "ADR-0046",
+    "cat": "Security",
+    "href": "adr/0046-tiered-browser-approval-session-grants-and-package-install-approval.md",
+    "desc": "Tiered Browser Approval, Session Grants & Package-Install Approval — Browser click/type default-allow under allow; detected send/delete/payment int…"
+  },
+  {
+    "id": "ADR-0047",
+    "cat": "Runtime",
+    "href": "adr/0047-two-layer-roles-remove-coordinator.md",
+    "desc": "Two-Layer Agent Roles — Retire the Coordinator Role — Amends ADR-0040/0041: roles main/worker/verifier only, MAX_SUBAGENT_DEPTH = 1, matrix main→wo…"
+  },
+  {
+    "id": "ADR-0048",
+    "cat": "Runtime",
+    "href": "adr/0048-goal-routine-lifecycle-and-canonical-link-convergence.md",
+    "desc": "Goal-Routine Lifecycle Coupling & Canonical Link Convergence — Amends ADR-0038 section 1: done/archive hides linked routines (paused_by=goal_lifecy…"
+  },
+  {
+    "id": "ADR-0049",
+    "cat": "Security",
+    "href": "adr/0049-vault-master-key-custody-separation.md",
+    "desc": "Vault Master-Key Custody Separation from the Data Directory — Vault master key resolved through one helper: env AILORA_MASTER_KEY first, then exter…"
+  },
+  {
+    "id": "ADR-0050",
+    "cat": "Runtime",
+    "href": "adr/0050-human-checkpoints-evidence-and-bounded-waiting.md",
+    "desc": "Human Checkpoints, Evidence Attachments, Spend Gate & Bounded Waiting UI — Adds awaiting_user, human_checkpoints (migration 0025) and non-expiring …"
+  },
+  {
+    "id": "ADR-0051",
+    "cat": "Runtime",
+    "href": "adr/0051-verifier-boundary-human-routing-and-media-pdf-checks.md",
+    "desc": "Verifier Boundary, Human Delivery Routing & Media/PDF Deterministic Check Families — Verifier judges only objective correctness/consistency/complet…"
+  },
+  {
+    "id": "ADR-0052",
+    "cat": "Runtime",
+    "href": "adr/0052-run-brief-versioning-and-steer-sync.md",
+    "desc": "Run Brief Versioning & Steer Acceptance Sync — Adds runs.brief_version and immutable run_brief_revisions (migration 0028, initial row on spawn, bac…"
+  },
+  {
+    "id": "ADR-0053",
+    "cat": "Security",
+    "href": "adr/0053-authorization-model-convergence.md",
+    "desc": "Authorization Model Convergence — Makes connector policy semantics honest per connector (browser keeps allow/ask/deny; HTTP/MCP/others deny-only, l…"
+  },
+  {
+    "id": "ADR-0054",
+    "cat": "Runtime",
+    "href": "adr/0054-concept-and-data-convergence.md",
+    "desc": "Concept and Data Convergence (Phase 3) — Boards converge on html_app with migration 0029 + dead manifest field removal; removes spark_review/attent…"
+  },
+  {
+    "id": "ADR-0055",
+    "cat": "Runtime",
+    "href": "adr/0055-heartbeat-steward-and-role-attributed-model-usage.md",
+    "desc": "Low-Frequency Heartbeat Steward & Role-Attributed Model Usage — Heartbeat (5.4-H) runs on the single system timer with local windows (1–4/day), mis…"
+  },
+  {
+    "id": "ADR-0056",
+    "cat": "Runtime",
+    "href": "adr/0056-sop-retirement-and-run-worker.md",
+    "desc": "SOP DAG Retirement, Nullable Routines sop_id & RunWorker Naming — Deletes generic SopSpec/SopDagRunner/DAG validation/human_gate/SOP schema; four f…"
+  },
+  {
+    "id": "ADR-0057",
+    "cat": "Runtime",
+    "href": "adr/0057-model-config-single-source-api.md",
+    "desc": "Model Configuration Single Source, API Convergence & One-Time Legacy Migration — llm_providers_v2 is the sole persisted model config and GET/PUT /a…"
+  },
+  {
+    "id": "ADR-0058",
+    "cat": "Runtime",
+    "href": "adr/0058-browser-layer-naming-schema-generation-and-adapter-registry.md",
+    "desc": "Browser Layer Naming, Generated JSON Schemas & External Adapter Registry — Browser layers get one name each: BrowserProvider surface enum, BrowserS…"
+  },
+  {
+    "id": "ADR-0059",
+    "cat": "Runtime",
+    "href": "adr/0059-steering-watch-and-attention-convergence.md",
+    "desc": "Steering, Watch & Attention Convergence — router_signals (worker.steer) is the sole durable steering transport via enqueueSteer/RouterSignalBus (en…"
+  },
+  {
+    "id": "ADR-0060",
+    "cat": "Runtime",
+    "href": "adr/0060-proactive-delivery-and-heartbeat-alignment.md",
+    "desc": "Proactive Delivery & Heartbeat Alignment — Removes daily budget, quiet hours, focus threshold, attention score, feedback debt and fast preference g…"
+  },
+  {
+    "id": "ADR-0061",
+    "cat": "Runtime",
+    "href": "adr/0061-direct-turn-and-acceptance-voice.md",
+    "desc": "Direct-Turn & Acceptance Presentation Voice — Backend fixed receipt confirmations, formatFinalTurnReply, buildSafeTurnFallback and acceptance fallb…"
+  },
+  {
+    "id": "ADR-0062",
+    "cat": "Runtime",
+    "href": "adr/0062-agent-plugins-unified-abstraction.md",
+    "desc": "Agent Plugins 1.0.0 — Unified Plugin Abstraction — Adopts Agent Plugins 1.0.0 (plugin.json + skills/ + mcp.json + reverse-domain extensions) as pac…"
+  },
+  {
+    "id": "ADR-0063",
+    "cat": "Runtime",
+    "href": "adr/0063-mcp-elicitation-host-ui-and-policy.md",
+    "desc": "MCP Elicitation Host UI & Policy — Implements durable elicit → suspend → approve → retry: schema projection, approval/card content field, out-of-ba…"
+  },
+  {
+    "id": "ADR-0064",
+    "cat": "Security",
+    "href": "adr/0064-personal-vault-autofill.md",
+    "desc": "Personal Vault Autofill — Managed-CDP-only credential autofill with normalized origin matching, exact-origin destination binding, host-side secret …"
+  },
+  {
+    "id": "ADR-0065",
+    "cat": "Runtime",
+    "href": "adr/0065-browser-login-state-reuse.md",
+    "desc": "Browser Login-State Reuse (Second Wave) — Records second-wave encrypted managed-CDP site-scoped storageState design constraints and prerequisite or…"
+  },
+  {
+    "id": "ADR-0066",
+    "cat": "Runtime",
+    "href": "adr/0066-sandbox-deployment-and-package-network.md",
+    "desc": "Sandbox Deployment & Package Network — Broker stays default with healthcheck/depends_on/CPU target, unified GHCR paths/tags, image pre-pull/build, …"
+  },
+  {
+    "id": "ADR-0067",
+    "cat": "Runtime",
+    "href": "adr/0067-routine-source-prompt-and-legacy-cleanup.md",
+    "desc": "Routine Source Prompt, Legacy Concepts & Operations Readiness — Migration 0033 stores source_text + source_message_id alongside model notes, remove…"
+  },
+  {
+    "id": "ADR-0068",
+    "cat": "Runtime",
+    "href": "adr/0068-operations-health-restore-drill-and-i18n-guard.md",
+    "desc": "Operations Health Surface, Restore Drill, Required Docker Integration & i18n Guard — Public /healthz stays lightweight (disk_state, litestream_conf…"
+  }
+];
 
-  var activePlane = 'p1';
+  var activePlane = 'e1';
   var activeCat = 'all';
 
   function renderPlanes() {
