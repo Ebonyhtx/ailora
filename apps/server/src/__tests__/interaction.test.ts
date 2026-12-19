@@ -1751,6 +1751,17 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(patched.enabled).toBe(0);
       expect(patched.permission_mode).toBe('auto');
 
+      const listAfterPauseRes = await ctx.app.request('/api/routines', {
+        headers: { authorization: `Bearer ${creds.deviceToken}` },
+      });
+      expect(listAfterPauseRes.status).toBe(200);
+      const listAfterPause = (await listAfterPauseRes.json()) as {
+        routines: Array<{ id: string; enabled: number; paused_by?: string | null }>;
+      };
+      const pausedListed = listAfterPause.routines.find((item) => item.id === created.id);
+      expect(pausedListed?.enabled).toBe(0);
+      expect(pausedListed?.paused_by).toBeNull();
+
       const trigRes = await ctx.app.request(`/api/routines/${created.id}/trigger`, {
         method: 'POST',
         headers: { authorization: `Bearer ${creds.deviceToken}` },

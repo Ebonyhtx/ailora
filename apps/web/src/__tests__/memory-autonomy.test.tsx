@@ -75,6 +75,65 @@ describe('memory autonomy settings and proposal slips', () => {
     expect(document.body.textContent).not.toMatch(/SQLite|Vault|prompt cache/i);
   });
 
+  it('requires a second confirmation for proactive reminders and check-ins in both directions', () => {
+    const onPatchUiPrefs = vi.fn();
+    const copy = getSettingsCopy('zh-CN');
+    const renderSection = (prefs: UiPrefs) => (
+      <MemoryRhythmSection
+        copy={copy}
+        locale="zh-CN"
+        memoryPaused={false}
+        onToggleMemoryPaused={vi.fn()}
+        uiPrefs={prefs}
+        onPatchUiPrefs={onPatchUiPrefs}
+        onNotify={vi.fn()}
+      />
+    );
+    const { rerender } = render(renderSection(makePrefs()));
+
+    const reminders = screen.getByRole('switch', { name: '主动提醒' });
+    fireEvent.click(reminders);
+    expect(onPatchUiPrefs).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(/普通的主动提醒、定时任务结果和到期提示不再主动递到对话里/),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onPatchUiPrefs).not.toHaveBeenCalled();
+    fireEvent.click(reminders);
+    fireEvent.click(screen.getByRole('button', { name: '确认关闭' }));
+    expect(onPatchUiPrefs).toHaveBeenCalledWith({ proactive_reminders_enabled: false });
+    onPatchUiPrefs.mockClear();
+
+    rerender(
+      renderSection(makePrefs({ proactive_reminders_enabled: false, heartbeat_enabled: false })),
+    );
+    fireEvent.click(screen.getByRole('switch', { name: '主动提醒' }));
+    expect(onPatchUiPrefs).not.toHaveBeenCalled();
+    expect(screen.getByText(/审批和等你确认的卡片本来就会照常出现/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '确认开启' }));
+    expect(onPatchUiPrefs).toHaveBeenCalledWith({ proactive_reminders_enabled: true });
+    onPatchUiPrefs.mockClear();
+
+    rerender(
+      renderSection(makePrefs({ proactive_reminders_enabled: true, heartbeat_enabled: false })),
+    );
+    fireEvent.click(screen.getByRole('switch', { name: '主动联系' }));
+    expect(onPatchUiPrefs).not.toHaveBeenCalled();
+    expect(screen.getByText(/每天早、中、晚三个时段会安静看一眼/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '确认开启' }));
+    expect(onPatchUiPrefs).toHaveBeenCalledWith({ heartbeat_enabled: true });
+    onPatchUiPrefs.mockClear();
+
+    rerender(
+      renderSection(makePrefs({ proactive_reminders_enabled: true, heartbeat_enabled: true })),
+    );
+    fireEvent.click(screen.getByRole('switch', { name: '主动联系' }));
+    expect(onPatchUiPrefs).not.toHaveBeenCalled();
+    expect(screen.getByText(/不再定时巡视或回望/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '确认关闭' }));
+    expect(onPatchUiPrefs).toHaveBeenCalledWith({ heartbeat_enabled: false });
+  });
+
   it('renders an inline proposal slip and reports approve/reject from the card', () => {
     const onDecideProposalSlip = vi.fn();
     const proposalMessage: MessageRecord = {

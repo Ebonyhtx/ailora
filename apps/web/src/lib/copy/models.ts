@@ -174,6 +174,18 @@ export interface ModelsCopy {
   readonly proactiveCardTitle: string;
   readonly proactiveRemindersTitle: string;
   readonly proactiveRemindersDesc: string;
+  readonly proactiveOnTitle: string;
+  readonly proactiveOnBody: string;
+  readonly proactiveOnConfirm: string;
+  readonly proactiveOffTitle: string;
+  readonly proactiveOffBody: string;
+  readonly proactiveOffConfirm: string;
+  readonly heartbeatOnTitle: string;
+  readonly heartbeatOnBody: string;
+  readonly heartbeatOnConfirm: string;
+  readonly heartbeatOffTitle: string;
+  readonly heartbeatOffBody: string;
+  readonly heartbeatOffConfirm: string;
 
   // Usage section
   readonly usageTitle: string;
@@ -381,10 +393,26 @@ export const MODELS_ZH: ModelsCopy = {
   familiarRowDesc: '相处里了解到的你，会直接写进手稿，不必次次先问。',
   familiarSwitchAria: '让 Ailora 慢慢熟悉你',
   memoryPauseRowDesc: '先不记下新的日常细节；删除对话不会抹掉已经记住的事。',
-  proactiveCardEyebrow: '主动联系',
-  proactiveCardTitle: '主动提醒与巡视',
+  proactiveCardEyebrow: '主动',
+  proactiveCardTitle: '主动提醒与主动联系',
   proactiveRemindersTitle: '主动提醒',
-  proactiveRemindersDesc: '允许她在有事需要你时主动开口；关闭后，只在你先开口时回应。',
+  proactiveRemindersDesc:
+    '需要你知道的进展、定时任务结果和到期提示，可以主动递到对话里；关闭后这些普通提醒不再推送，主动联系也不再做普通巡视与回望。',
+  proactiveOnTitle: '开启「主动提醒」？',
+  proactiveOnBody:
+    '开启后，需要你知道的进展、提醒和到期提示可以主动递到对话里。审批和等你确认的卡片本来就会照常出现。',
+  proactiveOnConfirm: '确认开启',
+  proactiveOffTitle: '关闭「主动提醒」？',
+  proactiveOffBody:
+    '关闭后，普通的主动提醒、定时任务结果和到期提示不再主动递到对话里；主动联系也不会再做普通的定时巡视与回望，只保留审批和等你确认卡片的兜底提醒。你亲口设的提醒、审批和等你确认的卡片仍会照常出现。',
+  proactiveOffConfirm: '确认关闭',
+  heartbeatOnTitle: '开启「主动联系」？',
+  heartbeatOnBody:
+    '开启且「主动提醒」也开启时，每天早、中、晚三个时段会安静看一眼，聊完安静十五分钟后也会回望一次；发现值得说的事才会递到对话里。',
+  heartbeatOnConfirm: '确认开启',
+  heartbeatOffTitle: '关闭「主动联系」？',
+  heartbeatOffBody: '关闭后，不再定时巡视或回望；审批和等你确认的卡片仍会照常提醒。',
+  heartbeatOffConfirm: '确认关闭',
 
   // Usage section
   usageTitle: '用量概览',
@@ -597,11 +625,27 @@ export const MODELS_EN: ModelsCopy = {
   familiarSwitchAria: 'Let Ailora get to know you',
   memoryPauseRowDesc:
     'Stop recording new daily details. Deleting a chat never erases saved memories.',
-  proactiveCardEyebrow: 'Reach out',
-  proactiveCardTitle: 'Proactive contact',
+  proactiveCardEyebrow: 'Proactive',
+  proactiveCardTitle: 'Reminders & check-ins',
   proactiveRemindersTitle: 'Proactive reminders',
   proactiveRemindersDesc:
-    'Let her reach out first when something needs you; off means she only replies when you speak.',
+    'Updates, scheduled results, and expiry notices that need you can be pushed into the conversation; off stops these routine pushes and pauses ordinary proactive check-ins and reflections.',
+  proactiveOnTitle: 'Turn on proactive reminders?',
+  proactiveOnBody:
+    'Updates, reminders, and expiry notices that need you can be brought into the conversation. Approval and confirmation cards appear either way.',
+  proactiveOnConfirm: 'Turn on',
+  proactiveOffTitle: 'Turn off proactive reminders?',
+  proactiveOffBody:
+    'Routine reminders, scheduled results, and expiry notices will no longer be pushed into the conversation; proactive check-ins also stops ordinary scheduled check-ins and reflections, keeping only fallback checks for approvals and confirmation cards. Reminders you asked for, approvals, and confirmation cards still appear.',
+  proactiveOffConfirm: 'Turn off',
+  heartbeatOnTitle: 'Turn on proactive check-ins?',
+  heartbeatOnBody:
+    'When this and Proactive reminders are both on, Ailora quietly looks in each morning, midday, and evening, and once fifteen minutes after a conversation settles; she speaks only when something worth raising turns up.',
+  heartbeatOnConfirm: 'Turn on',
+  heartbeatOffTitle: 'Turn off proactive check-ins?',
+  heartbeatOffBody:
+    'Scheduled check-ins and quiet reflections stop. Approvals and confirmation cards still appear as usual.',
+  heartbeatOffConfirm: 'Turn off',
 
   // Usage section
   usageTitle: 'Usage Overview',

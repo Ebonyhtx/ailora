@@ -3265,6 +3265,18 @@ async function main() {
       if (!commitmentText.includes('运行记录') || !commitmentText.includes('立即运行')) {
         throw new Error('Briefing routine dialog missing history or run-now controls');
       }
+      const commitmentDialogBox = await commitmentDialog.boundingBox();
+      const commitmentDeleteBox = await commitmentDialog
+        .getByRole('button', { name: '删除', exact: true })
+        .boundingBox();
+      if (
+        !commitmentDialogBox ||
+        !commitmentDeleteBox ||
+        commitmentDeleteBox.y + commitmentDeleteBox.height >
+          commitmentDialogBox.y + commitmentDialogBox.height + 1
+      ) {
+        throw new Error('Commitment detail delete action is clipped outside the dialog');
+      }
       // Switch permission auto -> ask -> auto and verify persisted.
       const permBtn = commitmentDialog.getByRole('button', { name: /按时自动执行|涉及动作先请示/ });
       await permBtn.click();
@@ -3438,7 +3450,7 @@ async function main() {
           )}`,
         );
       }
-      const completedToggle = watchSurface.getByRole('button', { name: /已完成 \(1\)/ });
+      const completedToggle = watchSurface.getByRole('button', { name: /已完成与归档 \(1\)/ });
       await completedToggle.waitFor({ state: 'visible', timeout: 5000 });
       await completedToggle.click();
       await page.waitForTimeout(450);

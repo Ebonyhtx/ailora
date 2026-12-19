@@ -262,15 +262,24 @@ export class RoutineScheduler {
     const cfg = parseRoutineConfig(routine.config_json);
     const nowMs = options.nowMs ?? Date.now();
     const nowIso = new Date(nowMs).toISOString();
+    const preserveFinishedOneShot =
+      routine.cron_expr.trim() === '@once' &&
+      routine.enabled === 0 &&
+      (routine.last_status === 'completed' || routine.last_status === 'skipped_misfire');
+    const nextStatus = preserveFinishedOneShot ? routine.last_status : 'manual';
     withImmediateTx(this.db, () => {
-      this.db
-        .prepare("UPDATE routines SET last_run_at = ?, last_status = 'manual' WHERE id = ?")
-        .run(nowIso, routine.id);
+      if (preserveFinishedOneShot) {
+        this.db.prepare('UPDATE routines SET last_run_at = ? WHERE id = ?').run(nowIso, routine.id);
+      } else {
+        this.db
+          .prepare("UPDATE routines SET last_run_at = ?, last_status = 'manual' WHERE id = ?")
+          .run(nowIso, routine.id);
+      }
       appendEventLog(this.db, {
         eventType: 'routine.updated',
         entityType: 'routine',
         entityId: routine.id,
-        payload: { routine_id: routine.id, status: 'manual' },
+        payload: { routine_id: routine.id, status: nextStatus },
         createdAt: nowIso,
       });
     });

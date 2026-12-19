@@ -17,6 +17,7 @@ import { CompanionVisual } from '../components/PortraitFrame.js';
 import { WatchWorkspace } from '../components/WatchWorkspace.js';
 import { CommitmentDetailDialog } from '../components/CommitmentDetailDialog.js';
 import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
+import { isFinishedOneShot } from '../lib/routine-status.js';
 import { getCopy } from '../lib/i18n.js';
 import { filterSettingsTabs } from '../components/settings/search-index.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
@@ -1582,6 +1583,8 @@ describe('Ailora v9.0 Web App', () => {
     const heartbeatSwitch = within(dlg).getByRole('switch', { name: '主动联系' });
     expect(heartbeatSwitch.getAttribute('aria-checked')).toBe('true');
     fireEvent.click(heartbeatSwitch);
+    expect(settingsPatchBodies.some((p) => p.heartbeat_enabled === false)).toBe(false);
+    fireEvent.click(await screen.findByRole('button', { name: '确认关闭' }));
     await waitFor(() => {
       expect(settingsPatchBodies.some((p) => p.heartbeat_enabled === false)).toBe(true);
     });
@@ -2508,8 +2511,18 @@ describe('Ailora v9.0 Web App', () => {
         sop_id: 'sop.reminder.deliver',
         enabled: 0,
         next_run_at: '2026-12-14T04:00:00.000Z',
+        last_run_at: '2026-12-14T04:00:00.000Z',
+        last_status: 'completed',
       },
-    ];
+      {
+        id: 'rtn_once_paused',
+        title: '暂歇的一次性提醒',
+        cron_expr: '@once',
+        sop_id: 'sop.reminder.deliver',
+        enabled: 0,
+        next_run_at: '2026-12-14T04:30:00.000Z',
+      },
+    ] as unknown as typeof fixtures.routines;
 
     let releasePost = (): void => {};
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -2575,12 +2588,14 @@ describe('Ailora v9.0 Web App', () => {
       expect(screen.getByText('昨夜案头归拢妥帖，只留一盏纸灯。')).toBeTruthy();
     });
 
-    // Check Footprints -> Commitments filters disabled @once routines & renders human "一次" label
+    // Check Footprints -> Commitments hides fired @once routines but keeps manually paused ones
     fireEvent.click(document.querySelector('#topCompanionTrigger')!);
     fireEvent.click(document.querySelector('#topCompanionTrigger')!);
     const panel = container.querySelector('.companion-panel') as HTMLElement;
     expect(within(panel).getByText('五分钟后喝水提醒')).toBeTruthy();
-    expect(within(panel).getByText(/一次/)).toBeTruthy();
+    expect(within(panel).getAllByText('仅一次').length).toBeGreaterThanOrEqual(2);
+    expect(within(panel).getByText('暂歇的一次性提醒')).toBeTruthy();
+    expect(within(panel).getByText('已暂停')).toBeTruthy();
     expect(within(panel).queryByText('已完成的一次性提醒')).toBeNull();
     fireEvent.click(within(panel).getByRole('button', { name: '收合' }));
 
@@ -2924,12 +2939,216 @@ describe('Ailora v9.0 Web App', () => {
     );
     expect(screen.getByText('需要你行动')).toBeTruthy();
     expect(screen.queryByText('旧书稿计划')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '已完成 (1)' }));
+    fireEvent.click(screen.getByRole('button', { name: '已完成与归档 (1)' }));
     expect(screen.getByText('旧书稿计划')).toBeTruthy();
     expect(screen.getByText('已归档')).toBeTruthy();
     fireEvent.click(screen.getAllByRole('button', { name: '更多操作' })[0]!);
     fireEvent.click(screen.getByRole('menuitem', { name: '取消归档' }));
     expect(onPatchGoal).toHaveBeenCalledWith('goal_archived', { status: 'active' });
+  });
+
+  it('hides only fired or skipped one-shot routines and keeps paused/manual rows visible', () => {
+    expect(
+      isFinishedOneShot({
+        cron_expr: '@once',
+        enabled: 0,
+        last_status: 'completed',
+        last_run_at: '2026-12-14T04:00:00.000Z',
+        next_run_at: '2026-12-14T04:00:00.000Z',
+      }),
+    ).toBe(true);
+    expect(
+      isFinishedOneShot({
+        cron_expr: '@once',
+        enabled: 0,
+        last_status: 'skipped_misfire',
+        last_run_at: '2026-12-14T04:00:00.000Z',
+        next_run_at: '2026-12-14T04:00:00.000Z',
+      }),
+    ).toBe(true);
+    // Legacy fired rows without last_status: scheduler stamped both timestamps together.
+    expect(
+      isFinishedOneShot({
+        cron_expr: '@once',
+        enabled: 0,
+        last_status: null,
+        last_run_at: '2026-12-14T04:00:00.000Z',
+        next_run_at: '2026-12-14T04:00:00.000Z',
+      }),
+    ).toBe(true);
+    expect(
+      isFinishedOneShot({
+        cron_expr: '@once',
+        enabled: 1,
+        last_status: 'completed',
+        last_run_at: '2026-12-14T04:00:00.000Z',
+        next_run_at: '2026-12-14T04:00:00.000Z',
+      }),
+    ).toBe(false);
+    expect(
+      isFinishedOneShot({
+        cron_expr: '@once',
+        enabled: 0,
+        last_status: null,
+        last_run_at: null,
+        next_run_at: '2099-01-01T04:00:00.000Z',
+      }),
+    ).toBe(false);
+    expect(
+      isFinishedOneShot({
+        cron_expr: '@once',
+        enabled: 0,
+        last_status: 'manual',
+        last_run_at: '2026-12-14T04:00:00.000Z',
+        next_run_at: '2099-01-01T04:00:00.000Z',
+      }),
+    ).toBe(false);
+    expect(
+      isFinishedOneShot({
+        cron_expr: '@once',
+        enabled: 0,
+        last_status: 'invalid_config',
+        last_run_at: null,
+        next_run_at: '2026-12-14T04:00:00.000Z',
+      }),
+    ).toBe(false);
+    expect(
+      isFinishedOneShot({
+        cron_expr: '@once',
+        enabled: 0,
+        last_status: 'dispatch_failed',
+        last_run_at: '2026-12-14T04:00:00.000Z',
+        next_run_at: '2026-12-14T04:00:00.000Z',
+      }),
+    ).toBe(false);
+    expect(
+      isFinishedOneShot({
+        cron_expr: '@once',
+        enabled: 0,
+        last_status: null,
+        last_run_at: '2026-12-14T04:05:00.000Z',
+        next_run_at: '2099-01-01T04:00:00.000Z',
+      }),
+    ).toBe(false);
+    expect(
+      isFinishedOneShot({
+        cron_expr: '0 9 * * *',
+        enabled: 0,
+        last_status: 'completed',
+        last_run_at: '2026-12-14T04:00:00.000Z',
+        next_run_at: '2026-12-14T04:00:00.000Z',
+      }),
+    ).toBe(false);
+  });
+
+  it('groups completed and archived goals in history and exposes matching lifecycle actions', async () => {
+    const nowIso = '2026-12-14T00:00:00.000Z';
+    const onPatchGoal = vi.fn(async () => undefined);
+    const doneGoal = {
+      id: 'goal_done',
+      kind: 'goal' as const,
+      parent_id: null,
+      title: '已完成目标',
+      subtitle: null,
+      status: 'done' as const,
+      updated_at: nowIso,
+      derived_status: 'done' as const,
+    };
+    const archivedGoal = {
+      id: 'goal_archived',
+      kind: 'goal' as const,
+      parent_id: null,
+      title: '已归档目标',
+      subtitle: null,
+      status: 'archived' as const,
+      updated_at: nowIso,
+      derived_status: 'archived' as const,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === '/api/goals/goal_done/detail') {
+          return jsonResponse({
+            goal: doneGoal,
+            subgoals: [],
+            routines: [],
+            activity: [],
+            events: [],
+            derived_status: 'done',
+          });
+        }
+        if (url === '/api/goals/goal_archived/detail') {
+          return jsonResponse({
+            goal: archivedGoal,
+            subgoals: [],
+            routines: [],
+            activity: [],
+            events: [],
+            derived_status: 'archived',
+          });
+        }
+        return jsonResponse({});
+      }),
+    );
+    render(
+      <WatchWorkspace
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        docked={false}
+        goals={[doneGoal, archivedGoal]}
+        onToggleDock={() => undefined}
+        onDiscussInChat={() => undefined}
+        onSelectStarterCategory={() => undefined}
+        onCreateGoal={async () => undefined}
+        onPatchGoal={onPatchGoal}
+        onDeleteGoal={async () => undefined}
+        onCreateRoutine={async () => undefined}
+      />,
+    );
+    expect(screen.queryByText('已完成目标')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '已完成与归档 (2)' }));
+    expect(screen.getByText('已完成 · 1')).toBeTruthy();
+    expect(screen.getByText('已归档 · 1')).toBeTruthy();
+    expect(screen.queryByText('追踪')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '恢复关注 已完成目标' }));
+    expect(onPatchGoal).toHaveBeenCalledWith('goal_done', { status: 'active' });
+    onPatchGoal.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: '恢复关注 已归档目标' }));
+    expect(onPatchGoal).toHaveBeenCalledWith('goal_archived', { status: 'active' });
+    onPatchGoal.mockClear();
+
+    const moreButtons = screen.getAllByRole('button', { name: '更多操作' });
+    fireEvent.click(moreButtons[0]!);
+    expect(screen.queryByRole('menuitem', { name: '归档' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '标为已完成' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: '恢复追踪' }));
+    expect(onPatchGoal).toHaveBeenCalledWith('goal_done', { status: 'active' });
+    onPatchGoal.mockClear();
+
+    fireEvent.click(screen.getAllByRole('button', { name: '更多操作' })[1]!);
+    expect(screen.queryByRole('menuitem', { name: '归档' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '标为已完成' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: '取消归档' }));
+    expect(onPatchGoal).toHaveBeenCalledWith('goal_archived', { status: 'active' });
+    onPatchGoal.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: /^已完成目标/ }));
+    const doneDialog = await waitFor(() => {
+      const el = document.querySelector('dialog[open]') as HTMLElement | null;
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    await waitFor(() => {
+      expect(within(doneDialog).getByText('已完成目标')).toBeTruthy();
+    });
+    expect(within(doneDialog).getByRole('button', { name: '恢复追踪' })).toBeTruthy();
+    expect(within(doneDialog).queryByRole('button', { name: '归档' })).toBeNull();
+    expect(within(doneDialog).queryByRole('button', { name: '标为已完成' })).toBeNull();
+    fireEvent.click(within(doneDialog).getByRole('button', { name: '恢复追踪' }));
+    expect(onPatchGoal).toHaveBeenCalledWith('goal_done', { status: 'active' });
   });
 
   it('renders Watch goal detail with status, linked routines, clickable activity, and goal-linked scheduling', async () => {
@@ -3008,6 +3227,7 @@ describe('Ailora v9.0 Web App', () => {
     vi.stubGlobal('fetch', fetchMock);
     const onCreateRoutine = vi.fn(async () => undefined);
     const onCreateGoal = vi.fn(async () => undefined);
+    const onPatchGoal = vi.fn(async () => undefined);
     const onInspectRoutine = vi.fn();
     const onInspectRun = vi.fn();
     render(
@@ -3023,7 +3243,7 @@ describe('Ailora v9.0 Web App', () => {
         onDiscussInChat={() => undefined}
         onSelectStarterCategory={() => undefined}
         onCreateGoal={onCreateGoal}
-        onPatchGoal={async () => undefined}
+        onPatchGoal={onPatchGoal}
         onDeleteGoal={async () => undefined}
         onCreateRoutine={onCreateRoutine}
         onInspectRoutine={onInspectRoutine}
@@ -3092,6 +3312,9 @@ describe('Ailora v9.0 Web App', () => {
         thread_id: 'thread_branch',
       });
     });
+    expect(within(detailDialog).getByRole('button', { name: '归档' })).toBeTruthy();
+    fireEvent.click(within(detailDialog).getByRole('button', { name: '标为已完成' }));
+    expect(onPatchGoal).toHaveBeenCalledWith('goal_brief', { status: 'done' });
   });
 
   it('renders one-level tracker subgoal detail with provenance and non-clickable event timeline', async () => {
@@ -3309,6 +3532,7 @@ describe('Ailora v9.0 Web App', () => {
         return jsonResponse({});
       }),
     );
+    const onPatchGoal = vi.fn(async () => undefined);
     render(
       <WatchWorkspace
         copy={getCopy('zh-CN')}
@@ -3322,12 +3546,12 @@ describe('Ailora v9.0 Web App', () => {
         onDiscussInChat={() => undefined}
         onSelectStarterCategory={() => undefined}
         onCreateGoal={async () => undefined}
-        onPatchGoal={async () => undefined}
+        onPatchGoal={onPatchGoal}
         onDeleteGoal={async () => undefined}
         onCreateRoutine={async () => undefined}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: /已完成 \(1\)/ }));
+    fireEvent.click(screen.getByRole('button', { name: /已完成与归档 \(1\)/ }));
     fireEvent.click(screen.getByRole('button', { name: /^收起的关注/ }));
     const detailDialog = await waitFor(() => {
       const el = document.querySelector('dialog[open]') as HTMLElement | null;
@@ -3338,11 +3562,13 @@ describe('Ailora v9.0 Web App', () => {
       expect(within(detailDialog).getByText('随关注收起的约定')).toBeTruthy();
     });
     expect(within(detailDialog).getByText('随关注收起')).toBeTruthy();
-    expect(
-      within(detailDialog).getByText('关注已收起，名下的约定会暂时隐藏；恢复关注后会自动打开。'),
-    ).toBeTruthy();
-    expect(within(detailDialog).getByText('恢复关注后可继续添加约定。')).toBeTruthy();
+    expect(within(detailDialog).getByText('约定已随关注收起，恢复关注后会自动打开。')).toBeTruthy();
     expect(within(detailDialog).queryByPlaceholderText('添一个每日约定…')).toBeNull();
+    expect(within(detailDialog).getByRole('button', { name: '取消归档' })).toBeTruthy();
+    expect(within(detailDialog).queryByRole('button', { name: '归档' })).toBeNull();
+    expect(within(detailDialog).queryByRole('button', { name: '标为已完成' })).toBeNull();
+    fireEvent.click(within(detailDialog).getByRole('button', { name: '取消归档' }));
+    expect(onPatchGoal).toHaveBeenCalledWith('goal_closed', { status: 'active' });
   });
 
   it('shows collapsed verbatim commitment source with expand/copy and separates model notes', async () => {
@@ -3475,9 +3701,7 @@ describe('Ailora v9.0 Web App', () => {
     );
     const dialog = renderResult.container.querySelector('dialog') as HTMLElement;
     expect(within(dialog).getByText('随关注收起')).toBeTruthy();
-    expect(
-      within(dialog).getByText('关注已收起，名下的约定会暂时隐藏；恢复关注后会自动打开。'),
-    ).toBeTruthy();
+    expect(within(dialog).getByText('约定已随关注收起，恢复关注后会自动打开。')).toBeTruthy();
     const toggle = within(dialog).getByRole('switch', { name: '已启用' });
     expect(toggle.getAttribute('data-disabled')).not.toBeNull();
     const runNow = within(dialog).getByRole('button', { name: '立即运行' }) as HTMLButtonElement;
@@ -3535,9 +3759,7 @@ describe('Ailora v9.0 Web App', () => {
     });
     await waitFor(() => {
       expect(within(detailDialog).getByText('还没有挂上的约定。')).toBeTruthy();
-      expect(
-        within(detailDialog).getByText('还没有运行记录，第一次约定到点后会记在这里。'),
-      ).toBeTruthy();
+      expect(within(detailDialog).getByText('还没有动态，第一次运行后会记在这里。')).toBeTruthy();
     });
   });
 

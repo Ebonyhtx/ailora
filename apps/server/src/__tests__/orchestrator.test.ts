@@ -993,4 +993,46 @@ describe('ADR-0040/0047 run-creation two-layer role and depth enforcement', () =
       db.close();
     }
   });
+
+  it('keeps a completed one-shot routine finished after a manual trigger', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const scheduler = new RoutineScheduler(db, store);
+      const tDue = Date.now() - 5_000;
+      const routine = scheduler.registerRoutine({
+        title: '已完成的一次性提醒',
+        cronExpr: '@once',
+        sopId: 'sop.reminder.deliver',
+        nextRunAtIso: new Date(tDue).toISOString(),
+        nowMs: tDue - 60_000,
+        config: {
+          kind: 'reminder',
+          one_shot: true,
+          target_thread_id: 'thread_main',
+          intent: '起来活动一下。',
+          remind_at: new Date(tDue).toISOString(),
+        },
+      });
+      scheduler.tickDueRoutines({ threadId: 'thread_main', nowMs: tDue + 1_000 });
+      const completed = db
+        .prepare('SELECT enabled, last_status FROM routines WHERE id = ?')
+        .get(routine.id) as { enabled: number; last_status: string };
+      expect(completed).toEqual({ enabled: 0, last_status: 'completed' });
+
+      const triggeredAt = new Date(tDue + 2_000).toISOString();
+      scheduler.triggerRoutineNow(routine.id, { nowMs: tDue + 2_000 });
+      const afterManual = db
+        .prepare('SELECT enabled, last_status, last_run_at FROM routines WHERE id = ?')
+        .get(routine.id) as { enabled: number; last_status: string; last_run_at: string };
+      expect(afterManual).toEqual({
+        enabled: 0,
+        last_status: 'completed',
+        last_run_at: triggeredAt,
+      });
+    } finally {
+      db.close();
+    }
+  });
 });

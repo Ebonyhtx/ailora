@@ -39,7 +39,6 @@ export interface WatchCopy {
   readonly attentionNewInfoShort: string;
   readonly attentionNeedsAction: string;
   readonly attentionNewInfo: string;
-  readonly attentionNothingNeeded: string;
   readonly subgoalsCount: (count: number) => string;
   readonly moreOptionsAria: string;
   readonly addSubgoal: string;
@@ -52,7 +51,6 @@ export interface WatchCopy {
   readonly nextRunPrefix: (label: string) => string;
   readonly ongoingNotes: string;
   readonly currentStateHeading: string;
-  readonly currentStatePrefix: string;
   readonly stateSourcePrefix: string;
   readonly stateRefreshNote: string;
   readonly planSubgoalsSeed: (title: string) => string;
@@ -124,7 +122,6 @@ export const WATCH_ZH: WatchCopy = {
   attentionNewInfoShort: '有新信息',
   attentionNeedsAction: '需要你行动',
   attentionNewInfo: '有新信息',
-  attentionNothingNeeded: '无需关注',
   subgoalsCount: (count) => `${count} 项子目标`,
   moreOptionsAria: '更多操作',
   addSubgoal: '新增子目标',
@@ -137,14 +134,13 @@ export const WATCH_ZH: WatchCopy = {
   nextRunPrefix: (label) => `下次 ${label}`,
   ongoingNotes: '关注札记',
   currentStateHeading: '当前状态',
-  currentStatePrefix: '当前：',
   stateSourcePrefix: '来源：',
   stateRefreshNote: '状态在打开这一页时汇总，不是实时刷新；下一次约定到点后会自动更新。',
   planSubgoalsSeed: (title) => `帮我给「${title}」拆几个可以逐项推进的子目标：`,
   planSubgoalsBtn: '一起拆子目标',
   addRoutineSeed: (title) => `帮我给「${title}」加一个定时约定：`,
   addRoutineBtn: '一起定约定',
-  subgoalsHeading: '拆分关注项',
+  subgoalsHeading: '子目标',
   subgoalsOneLevelNote: '子目标只有一层，需要新增时请挂到上一级目标下。',
   addSubgoalPlaceholder: '添一项子目标…',
   openRoutineAria: (title) => `查看约定 ${title}`,
@@ -153,7 +149,7 @@ export const WATCH_ZH: WatchCopy = {
   reminderTimeAria: '提醒时间',
   addDailyRoutineAria: '添加定时约定',
   recentActivityHeading: '最近动态',
-  recentActivityEmpty: '还没有运行记录，第一次约定到点后会记在这里。',
+  recentActivityEmpty: '还没有动态，第一次运行后会记在这里。',
   timelineEventLabel: '动态',
   timelineBoardLabel: '应用',
   timelineDeliverableLabel: '成果',
@@ -209,11 +205,10 @@ export const WATCH_EN: WatchCopy = {
   attentionNewInfoShort: 'New update',
   attentionNeedsAction: 'Needs your action',
   attentionNewInfo: 'New information',
-  attentionNothingNeeded: 'Nothing needed',
   subgoalsCount: (count) => `${count} sub-goals`,
   moreOptionsAria: 'More options',
   addSubgoal: 'Add sub-goal',
-  resumeWatching: 'Resume watching',
+  resumeWatching: 'Reopen',
   markDone: 'Mark done',
   archiveGoal: 'Archive',
   unarchiveGoal: 'Unarchive',
@@ -222,7 +217,6 @@ export const WATCH_EN: WatchCopy = {
   nextRunPrefix: (label) => `Next ${label}`,
   ongoingNotes: 'Ongoing Notes',
   currentStateHeading: 'Current state',
-  currentStatePrefix: 'Now: ',
   stateSourcePrefix: 'Source: ',
   stateRefreshNote:
     'Summarized when this panel is opened — not real-time polling. It refreshes on the next scheduled run.',
@@ -239,7 +233,7 @@ export const WATCH_EN: WatchCopy = {
   reminderTimeAria: 'Reminder time',
   addDailyRoutineAria: 'Add daily routine',
   recentActivityHeading: 'Recent activity',
-  recentActivityEmpty: 'No runs yet — the first scheduled run will appear here.',
+  recentActivityEmpty: 'Nothing yet — the first run will appear here.',
   timelineEventLabel: 'Update',
   timelineBoardLabel: 'App',
   timelineDeliverableLabel: 'Deliverable',

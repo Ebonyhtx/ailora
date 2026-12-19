@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Archive as ArchiveIcon,
   BookOpen,
   Briefcase,
   CalendarDot as CalendarClock,
@@ -33,6 +34,7 @@ import {
   type CopyBundle,
 } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
+import { isFinishedOneShot } from '../lib/routine-status.js';
 import { TimeField } from './ui/TimeField.js';
 import { ConfirmDialog } from './ui/ConfirmDialog.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
@@ -300,7 +302,7 @@ export function WatchWorkspace({
   const routineBadgeLabel = (rt: RoutineRecord): string => {
     if (rt.closed_by_goal) return copy.goalRoutineClosedBadge;
     if (rt.enabled === 1) return copy.watch.statusEnabled;
-    if (rt.cron_expr.trim() === '@once') return copy.watch.statusCompleted;
+    if (isFinishedOneShot(rt)) return copy.watch.statusCompleted;
     return copy.watch.statusPaused;
   };
 
@@ -359,6 +361,12 @@ export function WatchWorkspace({
   };
 
   const visibleList = showCompleted ? historyGoals : activeGoals;
+  const goalGroups = showCompleted
+    ? [
+        { key: 'done', label: copy.watch.statusDone, items: completedGoals },
+        { key: 'archived', label: copy.watch.statusArchived, items: archivedGoals },
+      ].filter((group) => group.items.length > 0)
+    : [{ key: 'active', label: copy.watch.trackingHeading, items: activeGoals }];
   const containerClass = docked ? 'space-y-6' : 'mx-auto max-w-[700px] space-y-6';
 
   return (
@@ -431,389 +439,406 @@ export function WatchWorkspace({
           </div>
         </header>
 
-        {/* Active or Completed Tracking Rows */}
-        <div className="space-y-2">
-          <div className="flex items-center gap-2 px-1">
-            <span
-              className="inline-block rounded-full shrink-0"
-              style={{
-                width: 6,
-                height: 6,
-                background: showCompleted
-                  ? 'var(--ailora-text-muted)'
-                  : 'var(--ailora-accent-sage)',
-              }}
-              aria-hidden="true"
-            />
-            <span
-              className="text-xs font-medium tracking-[0.02em]"
-              style={{ color: 'var(--ailora-text-muted)' }}
-            >
-              {showCompleted ? copy.watchCompletedTitle : copy.watch.trackingHeading}
-            </span>
-          </div>
-
+        {/* Active or Completed/Archived Tracking Rows */}
+        <div className="space-y-4">
           {visibleList.length === 0 ? (
             <p className="text-sm px-1 py-4 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
               {showCompleted ? copy.watch.emptyCompleted : copy.watchEmptyHint}
             </p>
           ) : (
-            <ul className="space-y-1 list-none p-0 m-0">
-              {visibleList.map((goal) => {
-                const subCount = subgoalsCountByParent[goal.id] ?? 0;
-                const isRenaming = renamingId === goal.id;
-                const isAddingSub = quickSubgoalParentId === goal.id;
-                const isMenuOpen = openMenuId === goal.id;
-                const isDone = goal.status === 'done';
-                const isArchived = goal.status === 'archived';
-                const isClosed = isDone || isArchived;
+            goalGroups.map((group) => (
+              <section key={group.key} className="space-y-2">
+                <div className="flex items-center gap-2 px-1">
+                  <span
+                    className="inline-block rounded-full shrink-0"
+                    style={{
+                      width: 6,
+                      height: 6,
+                      background:
+                        group.key === 'active'
+                          ? 'var(--ailora-accent-sage)'
+                          : 'var(--ailora-text-muted)',
+                    }}
+                    aria-hidden="true"
+                  />
+                  <span
+                    className="text-xs font-medium tracking-[0.02em]"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    {showCompleted ? `${group.label} · ${group.items.length}` : group.label}
+                  </span>
+                </div>
+                <ul className="space-y-1 list-none p-0 m-0">
+                  {group.items.map((goal) => {
+                    const subCount = subgoalsCountByParent[goal.id] ?? 0;
+                    const isRenaming = renamingId === goal.id;
+                    const isAddingSub = quickSubgoalParentId === goal.id;
+                    const isMenuOpen = openMenuId === goal.id;
+                    const isDone = goal.status === 'done';
+                    const isArchived = goal.status === 'archived';
+                    const isClosed = isDone || isArchived;
 
-                return (
-                  <li key={goal.id} className="space-y-1">
-                    {isRenaming ? (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const trimmed = renameText.trim();
-                          if (trimmed) {
-                            void onPatchGoal(goal.id, { title: trimmed });
-                          }
-                          setRenamingId(null);
-                        }}
-                        className="flex items-center gap-2 rounded-2xl px-3.5 py-2.5"
-                        style={{ background: 'var(--ailora-surface-elevated)' }}
-                      >
-                        <input
-                          type="text"
-                          value={renameText}
-                          aria-label={copy.fieldTitleLabel}
-                          onChange={(e) => setRenameText(e.target.value)}
-                          autoFocus
-                          className="flex-1 min-w-0 rounded-lg px-2.5 py-1.5 text-sm"
-                          style={{
-                            background: 'var(--ailora-surface-paper)',
-                            border: '1px solid var(--ailora-border-strong)',
-                            color: 'var(--ailora-text-primary)',
-                          }}
-                        />
-                        <button type="submit" aria-label={copy.saveAction} className="icon-btn">
-                          <Check size={16} aria-hidden="true" />
-                        </button>
-                      </form>
-                    ) : (
-                      <div
-                        className="group relative flex items-start gap-2.5 rounded-2xl px-3 py-2.5 "
-                        style={{
-                          background: isMenuOpen
-                            ? 'var(--ailora-surface-elevated)'
-                            : 'var(--ailora-surface-paper)',
-                        }}
-                      >
-                        {/* Tactile Square Check Toggle */}
-                        <button
-                          type="button"
-                          aria-label={
-                            isClosed
-                              ? copy.watch.reopenGoalAria(goal.title)
-                              : copy.watch.markGoalDoneAria(goal.title)
-                          }
-                          onClick={() =>
-                            void onPatchGoal(goal.id, {
-                              status: isClosed ? 'active' : 'done',
-                            })
-                          }
-                          className="mt-0.5 flex items-center justify-center rounded-md shrink-0 cursor-pointer border "
-                          style={{
-                            width: 20,
-                            height: 20,
-                            borderColor: isClosed
-                              ? 'var(--ailora-accent-indigo)'
-                              : 'var(--ailora-border-strong)',
-                            background: isClosed ? 'var(--ailora-accent-indigo)' : 'transparent',
-                            color: '#ffffff',
-                          }}
-                        >
-                          {isClosed ? <Check size={16} weight="bold" aria-hidden="true" /> : null}
-                        </button>
-
-                        {/* Clean Borderless Clickable Title + One-Line Summary */}
-                        <button
-                          type="button"
-                          onClick={() => openDetail(goal.id)}
-                          className="flex-1 min-w-0 text-left border-0 bg-transparent p-0 cursor-pointer space-y-0.5"
-                          style={{ color: 'var(--ailora-text-primary)' }}
-                        >
+                    return (
+                      <li key={goal.id} className="space-y-1">
+                        {isRenaming ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const trimmed = renameText.trim();
+                              if (trimmed) {
+                                void onPatchGoal(goal.id, { title: trimmed });
+                              }
+                              setRenamingId(null);
+                            }}
+                            className="flex items-center gap-2 rounded-2xl px-3.5 py-2.5"
+                            style={{ background: 'var(--ailora-surface-elevated)' }}
+                          >
+                            <input
+                              type="text"
+                              value={renameText}
+                              aria-label={copy.fieldTitleLabel}
+                              onChange={(e) => setRenameText(e.target.value)}
+                              autoFocus
+                              className="flex-1 min-w-0 rounded-lg px-2.5 py-1.5 text-sm"
+                              style={{
+                                background: 'var(--ailora-surface-paper)',
+                                border: '1px solid var(--ailora-border-strong)',
+                                color: 'var(--ailora-text-primary)',
+                              }}
+                            />
+                            <button type="submit" aria-label={copy.saveAction} className="icon-btn">
+                              <Check size={16} aria-hidden="true" />
+                            </button>
+                          </form>
+                        ) : (
                           <div
-                            className="text-[14.5px] font-medium leading-snug flex items-center gap-1.5 flex-wrap"
+                            className="group relative flex items-start gap-2.5 rounded-2xl px-3 py-2.5 "
                             style={{
-                              textDecoration: isDone ? 'line-through' : 'none',
-                              color: isClosed
-                                ? 'var(--ailora-text-muted)'
-                                : 'var(--ailora-text-primary)',
+                              background: isMenuOpen
+                                ? 'var(--ailora-surface-elevated)'
+                                : 'var(--ailora-surface-paper)',
                             }}
                           >
-                            <span>{goal.title}</span>
-                            {goal.kind === 'tracker' ? (
-                              <span
-                                className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
+                            {/* Tactile Square Check Toggle */}
+                            <button
+                              type="button"
+                              aria-label={
+                                isClosed
+                                  ? copy.watch.reopenGoalAria(goal.title)
+                                  : copy.watch.markGoalDoneAria(goal.title)
+                              }
+                              onClick={() =>
+                                void onPatchGoal(goal.id, {
+                                  status: isClosed ? 'active' : 'done',
+                                })
+                              }
+                              className="mt-0.5 flex items-center justify-center rounded-md shrink-0 cursor-pointer border "
+                              style={{
+                                width: 20,
+                                height: 20,
+                                borderColor: isClosed
+                                  ? 'var(--ailora-accent-indigo)'
+                                  : 'var(--ailora-border-strong)',
+                                background: isClosed
+                                  ? 'var(--ailora-accent-indigo)'
+                                  : 'transparent',
+                                color: '#ffffff',
+                              }}
+                            >
+                              {isArchived ? (
+                                <ArchiveIcon size={14} weight="bold" aria-hidden="true" />
+                              ) : isClosed ? (
+                                <Check size={16} weight="bold" aria-hidden="true" />
+                              ) : null}
+                            </button>
+
+                            {/* Clean Borderless Clickable Title + One-Line Summary */}
+                            <button
+                              type="button"
+                              onClick={() => openDetail(goal.id)}
+                              className="flex-1 min-w-0 text-left border-0 bg-transparent p-0 cursor-pointer space-y-0.5"
+                              style={{ color: 'var(--ailora-text-primary)' }}
+                            >
+                              <div
+                                className="text-[14.5px] font-medium leading-snug flex items-center gap-1.5 flex-wrap"
                                 style={{
-                                  background: 'var(--ailora-surface-paper)',
-                                  color: 'var(--ailora-text-muted)',
+                                  textDecoration: isDone ? 'line-through' : 'none',
+                                  color: isClosed
+                                    ? 'var(--ailora-text-muted)'
+                                    : 'var(--ailora-text-primary)',
                                 }}
                               >
-                                {copy.watch.trackerBadge}
-                              </span>
-                            ) : null}
-                            {isArchived ? (
-                              <span
-                                className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
-                                style={{
-                                  background: 'var(--ailora-surface-subtle)',
-                                  color: 'var(--ailora-text-muted)',
+                                <span>{goal.title}</span>
+                                {goal.kind === 'tracker' ? (
+                                  <span
+                                    className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
+                                    style={{
+                                      background: 'var(--ailora-surface-paper)',
+                                      color: 'var(--ailora-text-muted)',
+                                    }}
+                                  >
+                                    {copy.watch.trackerBadge}
+                                  </span>
+                                ) : null}
+                                {isArchived ? (
+                                  <span
+                                    className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
+                                    style={{
+                                      background: 'var(--ailora-surface-subtle)',
+                                      color: 'var(--ailora-text-muted)',
+                                    }}
+                                  >
+                                    {copy.watch.statusArchived}
+                                  </span>
+                                ) : null}
+                                {goal.current_state &&
+                                goal.current_state.attention !== 'none' &&
+                                !isClosed ? (
+                                  <span
+                                    className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
+                                    style={{
+                                      background: 'var(--ailora-surface-elevated)',
+                                      border: '1px solid var(--ailora-border-subtle)',
+                                      color:
+                                        goal.current_state.attention === 'needs_action'
+                                          ? 'var(--ailora-accent-amber)'
+                                          : 'var(--ailora-accent-sage)',
+                                    }}
+                                  >
+                                    {goal.current_state.attention === 'needs_action'
+                                      ? copy.watch.attentionNeedsActionShort
+                                      : copy.watch.attentionNewInfoShort}
+                                  </span>
+                                ) : null}
+                              </div>
+                              {goal.subtitle || subCount > 0 ? (
+                                <div
+                                  className="text-xs leading-relaxed line-clamp-2"
+                                  style={{ color: 'var(--ailora-text-secondary)' }}
+                                >
+                                  {goal.subtitle}
+                                  {goal.subtitle && subCount > 0 ? ' · ' : ''}
+                                  {subCount > 0 ? copy.watch.subgoalsCount(subCount) : ''}
+                                </div>
+                              ) : null}
+                              {goal.current_state && !isClosed ? (
+                                <div
+                                  className="text-[11px] leading-relaxed line-clamp-2"
+                                  style={{ color: 'var(--ailora-text-secondary)' }}
+                                >
+                                  <span style={{ color: 'var(--ailora-text-primary)' }}>
+                                    {goal.current_state[copy.watch.stateLabelField]}
+                                  </span>
+                                  {' · '}
+                                  {goal.current_state[copy.watch.stateReasonField]}
+                                  <span style={{ color: 'var(--ailora-text-muted)' }}>
+                                    {goal.current_state.provenance?.at
+                                      ? ` · ${stateSourceLabel(goal.current_state.provenance.source)} · ${formatDeskDate(goal.current_state.provenance.at, locale, timezone)}`
+                                      : ''}
+                                  </span>
+                                </div>
+                              ) : null}
+                            </button>
+
+                            {/* Subtle Contextual Overflow Popover (no cramped 5-icon strip) */}
+                            <div className="relative shrink-0" data-watch-menu>
+                              <button
+                                type="button"
+                                aria-label={copy.watch.moreOptionsAria}
+                                aria-expanded={isMenuOpen}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpenMenuId((cur) => (cur === goal.id ? null : goal.id));
                                 }}
+                                className="icon-btn opacity-70 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity"
+                                style={{ opacity: isMenuOpen ? 1 : undefined }}
                               >
-                                {copy.watch.statusArchived}
-                              </span>
-                            ) : null}
-                            {goal.current_state &&
-                            goal.current_state.attention !== 'none' &&
-                            !isClosed ? (
-                              <span
-                                className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
-                                style={{
-                                  background: 'var(--ailora-surface-elevated)',
-                                  border: '1px solid var(--ailora-border-subtle)',
-                                  color:
-                                    goal.current_state.attention === 'needs_action'
-                                      ? 'var(--ailora-accent-amber)'
-                                      : 'var(--ailora-accent-sage)',
-                                }}
-                              >
-                                {goal.current_state.attention === 'needs_action'
-                                  ? copy.watch.attentionNeedsActionShort
-                                  : copy.watch.attentionNewInfoShort}
-                              </span>
-                            ) : null}
+                                <MoreHorizontal size={16} aria-hidden="true" />
+                              </button>
+
+                              {isMenuOpen ? (
+                                <div
+                                  role="menu"
+                                  aria-label={goal.title}
+                                  className="absolute right-0 top-9 z-30 min-w-[164px] rounded-2xl p-1.5 shadow-lg space-y-0.5"
+                                  style={{
+                                    background: 'var(--ailora-surface-elevated)',
+                                    border: '1px solid var(--ailora-border-subtle)',
+                                  }}
+                                >
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      onDiscussInChat({
+                                        id: `goal:${goal.id}`,
+                                        kind: 'goal',
+                                        title: goal.title,
+                                        ...(goal.subtitle ? { subtitle: goal.subtitle } : {}),
+                                        ...(goal.notes_md
+                                          ? { content: goal.notes_md.slice(0, 4000) }
+                                          : {}),
+                                      });
+                                    }}
+                                    className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
+                                    style={{ color: 'var(--ailora-text-primary)' }}
+                                  >
+                                    <MessageCircle size={16} aria-hidden="true" />
+                                    <span>{copy.citeToChat}</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      setRenamingId(goal.id);
+                                      setRenameText(goal.title);
+                                    }}
+                                    className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
+                                    style={{ color: 'var(--ailora-text-primary)' }}
+                                  >
+                                    <Pencil size={16} aria-hidden="true" />
+                                    <span>{copy.branchRename}</span>
+                                  </button>
+
+                                  {!isClosed ? (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setOpenMenuId(null);
+                                        setQuickSubgoalParentId(goal.id);
+                                        setQuickSubgoalTitle('');
+                                      }}
+                                      className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
+                                      style={{ color: 'var(--ailora-text-primary)' }}
+                                    >
+                                      <ListPlus size={16} aria-hidden="true" />
+                                      <span>{copy.watch.addSubgoal}</span>
+                                    </button>
+                                  ) : null}
+
+                                  {!isClosed ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => {
+                                          setOpenMenuId(null);
+                                          void onPatchGoal(goal.id, { status: 'done' });
+                                        }}
+                                        className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
+                                        style={{ color: 'var(--ailora-text-primary)' }}
+                                      >
+                                        <Check size={16} aria-hidden="true" />
+                                        <span>{copy.watch.markDone}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => {
+                                          setOpenMenuId(null);
+                                          void onPatchGoal(goal.id, { status: 'archived' });
+                                        }}
+                                        className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
+                                        style={{ color: 'var(--ailora-text-primary)' }}
+                                      >
+                                        <ArchiveIcon size={16} aria-hidden="true" />
+                                        <span>{copy.watch.archiveGoal}</span>
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setOpenMenuId(null);
+                                        void onPatchGoal(goal.id, { status: 'active' });
+                                      }}
+                                      className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
+                                      style={{ color: 'var(--ailora-text-primary)' }}
+                                    >
+                                      <RotateCcw
+                                        size={16}
+                                        aria-hidden="true"
+                                        className="ailora-sig sig-refresh"
+                                      />
+                                      <span>
+                                        {isArchived
+                                          ? copy.watch.unarchiveGoal
+                                          : copy.watch.resumeWatching}
+                                      </span>
+                                    </button>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      beginDeleteGoal(goal.id);
+                                    }}
+                                    className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
+                                    style={{ color: 'var(--ailora-accent-danger)' }}
+                                  >
+                                    <Trash2
+                                      size={16}
+                                      aria-hidden="true"
+                                      className="ailora-sig sig-trash"
+                                    />
+                                    <span>{copy.branchDelete}</span>
+                                  </button>
+                                </div>
+                              ) : null}
+                            </div>
                           </div>
-                          {goal.subtitle || subCount > 0 ? (
-                            <div
-                              className="text-xs leading-relaxed line-clamp-2"
-                              style={{ color: 'var(--ailora-text-secondary)' }}
-                            >
-                              {goal.subtitle}
-                              {goal.subtitle && subCount > 0 ? ' · ' : ''}
-                              {subCount > 0 ? copy.watch.subgoalsCount(subCount) : ''}
-                            </div>
-                          ) : null}
-                          {goal.current_state && !isClosed ? (
-                            <div
-                              className="text-[11px] leading-relaxed line-clamp-2"
-                              style={{ color: 'var(--ailora-text-secondary)' }}
-                            >
-                              <span style={{ color: 'var(--ailora-text-primary)' }}>
-                                {goal.current_state[copy.watch.stateLabelField]}
-                              </span>
-                              {' · '}
-                              {goal.current_state[copy.watch.stateReasonField]}
-                              <span style={{ color: 'var(--ailora-text-muted)' }}>
-                                {goal.current_state.provenance?.at
-                                  ? ` · ${stateSourceLabel(goal.current_state.provenance.source)} · ${formatDeskDate(goal.current_state.provenance.at, locale, timezone)}`
-                                  : ''}
-                              </span>
-                            </div>
-                          ) : null}
-                        </button>
+                        )}
 
-                        {/* Subtle Contextual Overflow Popover (no cramped 5-icon strip) */}
-                        <div className="relative shrink-0" data-watch-menu>
-                          <button
-                            type="button"
-                            aria-label={copy.watch.moreOptionsAria}
-                            aria-expanded={isMenuOpen}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setOpenMenuId((cur) => (cur === goal.id ? null : goal.id));
+                        {isAddingSub ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              void handleAddSubgoal(goal.id, quickSubgoalTitle).then(() => {
+                                setQuickSubgoalParentId(null);
+                                setQuickSubgoalTitle('');
+                              });
                             }}
-                            className="icon-btn opacity-70 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity"
-                            style={{ opacity: isMenuOpen ? 1 : undefined }}
+                            className="flex items-center gap-2 pl-8 pr-2 py-1"
                           >
-                            <MoreHorizontal size={16} aria-hidden="true" />
-                          </button>
-
-                          {isMenuOpen ? (
-                            <div
-                              role="menu"
-                              aria-label={goal.title}
-                              className="absolute right-0 top-9 z-30 min-w-[164px] rounded-2xl p-1.5 shadow-lg space-y-0.5"
+                            <input
+                              type="text"
+                              value={quickSubgoalTitle}
+                              aria-label={copy.fieldSubgoalTitleLabel}
+                              onChange={(e) => setQuickSubgoalTitle(e.target.value)}
+                              placeholder={copy.watch.subgoalPlaceholder}
+                              autoFocus
+                              className="flex-1 min-w-0 rounded-xl px-3 py-1.5 text-xs"
                               style={{
                                 background: 'var(--ailora-surface-elevated)',
                                 border: '1px solid var(--ailora-border-subtle)',
+                                color: 'var(--ailora-text-primary)',
                               }}
+                            />
+                            <button type="submit" aria-label={copy.saveAction} className="icon-btn">
+                              <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQuickSubgoalParentId(null)}
+                              aria-label={copy.closeLabel}
+                              className="icon-btn"
                             >
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => {
-                                  setOpenMenuId(null);
-                                  onDiscussInChat({
-                                    id: `goal:${goal.id}`,
-                                    kind: 'goal',
-                                    title: goal.title,
-                                    ...(goal.subtitle ? { subtitle: goal.subtitle } : {}),
-                                    ...(goal.notes_md
-                                      ? { content: goal.notes_md.slice(0, 4000) }
-                                      : {}),
-                                  });
-                                }}
-                                className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
-                                style={{ color: 'var(--ailora-text-primary)' }}
-                              >
-                                <MessageCircle size={16} aria-hidden="true" />
-                                <span>{copy.citeToChat}</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => {
-                                  setOpenMenuId(null);
-                                  setRenamingId(goal.id);
-                                  setRenameText(goal.title);
-                                }}
-                                className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
-                                style={{ color: 'var(--ailora-text-primary)' }}
-                              >
-                                <Pencil size={16} aria-hidden="true" />
-                                <span>{copy.branchRename}</span>
-                              </button>
-
-                              {!isClosed ? (
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    setQuickSubgoalParentId(goal.id);
-                                    setQuickSubgoalTitle('');
-                                  }}
-                                  className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
-                                  style={{ color: 'var(--ailora-text-primary)' }}
-                                >
-                                  <ListPlus size={16} aria-hidden="true" />
-                                  <span>{copy.watch.addSubgoal}</span>
-                                </button>
-                              ) : null}
-
-                              {!isArchived ? (
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    void onPatchGoal(goal.id, {
-                                      status: isDone ? 'active' : 'done',
-                                    });
-                                  }}
-                                  className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
-                                  style={{ color: 'var(--ailora-text-primary)' }}
-                                >
-                                  {isDone ? (
-                                    <RotateCcw
-                                      size={16}
-                                      aria-hidden="true"
-                                      className="ailora-sig sig-refresh"
-                                    />
-                                  ) : (
-                                    <Check size={16} aria-hidden="true" />
-                                  )}
-                                  <span>
-                                    {isDone ? copy.watch.resumeWatching : copy.watch.markDone}
-                                  </span>
-                                </button>
-                              ) : null}
-
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => {
-                                  setOpenMenuId(null);
-                                  void onPatchGoal(goal.id, {
-                                    status: isArchived ? 'active' : 'archived',
-                                  });
-                                }}
-                                className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
-                                style={{ color: 'var(--ailora-text-primary)' }}
-                              >
-                                <ListPlus size={16} aria-hidden="true" />
-                                <span>
-                                  {isArchived ? copy.watch.unarchiveGoal : copy.watch.archiveGoal}
-                                </span>
-                              </button>
-
-                              <button
-                                type="button"
-                                role="menuitem"
-                                onClick={() => {
-                                  beginDeleteGoal(goal.id);
-                                }}
-                                className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
-                                style={{ color: 'var(--ailora-accent-danger)' }}
-                              >
-                                <Trash2
-                                  size={16}
-                                  aria-hidden="true"
-                                  className="ailora-sig sig-trash"
-                                />
-                                <span>{copy.branchDelete}</span>
-                              </button>
-                            </div>
-                          ) : null}
-                        </div>
-                      </div>
-                    )}
-
-                    {isAddingSub ? (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void handleAddSubgoal(goal.id, quickSubgoalTitle).then(() => {
-                            setQuickSubgoalParentId(null);
-                            setQuickSubgoalTitle('');
-                          });
-                        }}
-                        className="flex items-center gap-2 pl-8 pr-2 py-1"
-                      >
-                        <input
-                          type="text"
-                          value={quickSubgoalTitle}
-                          aria-label={copy.fieldSubgoalTitleLabel}
-                          onChange={(e) => setQuickSubgoalTitle(e.target.value)}
-                          placeholder={copy.watch.subgoalPlaceholder}
-                          autoFocus
-                          className="flex-1 min-w-0 rounded-xl px-3 py-1.5 text-xs"
-                          style={{
-                            background: 'var(--ailora-surface-elevated)',
-                            border: '1px solid var(--ailora-border-subtle)',
-                            color: 'var(--ailora-text-primary)',
-                          }}
-                        />
-                        <button type="submit" aria-label={copy.saveAction} className="icon-btn">
-                          <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setQuickSubgoalParentId(null)}
-                          aria-label={copy.closeLabel}
-                          className="icon-btn"
-                        >
-                          <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
-                        </button>
-                      </form>
-                    ) : null}
-                  </li>
-                );
-              })}
-            </ul>
+                              <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
+                            </button>
+                          </form>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ))
           )}
         </div>
 
@@ -936,6 +961,18 @@ export function WatchWorkspace({
                       )}
                     </span>
                   ) : null}
+                  {detailData.goal.kind === 'tracker' ? (
+                    <span
+                      className="inline-flex items-center rounded-full px-2 py-0.5 font-medium"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        border: '1px solid var(--ailora-border-subtle)',
+                        color: 'var(--ailora-text-muted)',
+                      }}
+                    >
+                      {copy.watch.trackerBadge}
+                    </span>
+                  ) : null}
                 </div>
               </div>
               <div className="flex items-center gap-1 shrink-0">
@@ -1027,7 +1064,7 @@ export function WatchWorkspace({
                 </section>
               ) : null}
 
-              {detailData.current_state ? (
+              {detailData.current_state && detailData.current_state.attention !== 'none' ? (
                 <section
                   aria-label={copy.watch.currentStateHeading}
                   className="rounded-2xl p-4 space-y-2"
@@ -1038,7 +1075,6 @@ export function WatchWorkspace({
                 >
                   <div className="flex items-center flex-wrap gap-1.5 text-xs">
                     <span className="font-medium" style={{ color: 'var(--ailora-text-primary)' }}>
-                      {copy.watch.currentStatePrefix}
                       {detailData.current_state[copy.watch.stateLabelField]}
                     </span>
                     <span
@@ -1048,20 +1084,20 @@ export function WatchWorkspace({
                         color:
                           detailData.current_state.attention === 'needs_action'
                             ? 'var(--ailora-accent-amber)'
-                            : detailData.current_state.attention === 'new_information'
-                              ? 'var(--ailora-accent-sage)'
-                              : 'var(--ailora-text-muted)',
+                            : 'var(--ailora-accent-sage)',
                       }}
                     >
                       {detailData.current_state.attention === 'needs_action'
                         ? copy.watch.attentionNeedsAction
-                        : detailData.current_state.attention === 'new_information'
-                          ? copy.watch.attentionNewInfo
-                          : copy.watch.attentionNothingNeeded}
+                        : copy.watch.attentionNewInfo}
                     </span>
-                    {detailData.goal.kind === 'tracker' ? (
-                      <span className="text-[10px]" style={{ color: 'var(--ailora-text-muted)' }}>
-                        {copy.watch.trackerBadge}
+                    {detailData.current_state.provenance ? (
+                      <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+                        {copy.watch.stateSourcePrefix}
+                        {stateSourceLabel(detailData.current_state.provenance.source)}
+                        {detailData.current_state.provenance.at
+                          ? ` · ${formatDeskDate(detailData.current_state.provenance.at, locale, timezone)}`
+                          : ''}
                       </span>
                     ) : null}
                   </div>
@@ -1071,103 +1107,32 @@ export function WatchWorkspace({
                   >
                     {detailData.current_state[copy.watch.stateReasonField]}
                   </p>
-                  {detailData.current_state.provenance ? (
-                    <p className="text-[11px] m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                      {copy.watch.stateSourcePrefix}
-                      {stateSourceLabel(detailData.current_state.provenance.source)}
-                      {detailData.current_state.provenance.at
-                        ? ` · ${formatDeskDate(detailData.current_state.provenance.at, locale, timezone)}`
-                        : ''}
-                    </p>
-                  ) : null}
-                  <p className="text-[11px] m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                    {copy.watch.stateRefreshNote}
-                  </p>
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {detailData.goal.parent_id ? null : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const g = detailData.goal;
-                          setDetailGoalId(null);
-                          onDiscussInChat(copy.watch.planSubgoalsSeed(g.title));
-                        }}
-                        className="rounded-full px-2.5 py-1 text-[11px] border cursor-pointer"
-                        style={{
-                          background: 'var(--ailora-surface-paper)',
-                          borderColor: 'var(--ailora-border-subtle)',
-                          color: 'var(--ailora-text-primary)',
-                        }}
-                      >
-                        {copy.watch.planSubgoalsBtn}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const g = detailData.goal;
-                        setDetailGoalId(null);
-                        onDiscussInChat(copy.watch.addRoutineSeed(g.title));
-                      }}
-                      className="rounded-full px-2.5 py-1 text-[11px] border cursor-pointer"
-                      style={{
-                        background: 'var(--ailora-surface-paper)',
-                        borderColor: 'var(--ailora-border-subtle)',
-                        color: 'var(--ailora-text-primary)',
-                      }}
-                    >
-                      {copy.watch.addRoutineBtn}
-                    </button>
-                    {detailData.goal.status !== 'done' ? (
-                      <button
-                        type="button"
-                        onClick={() => void onPatchGoal(detailData.goal.id, { status: 'done' })}
-                        className="rounded-full px-2.5 py-1 text-[11px] border cursor-pointer"
-                        style={{
-                          background: 'var(--ailora-surface-paper)',
-                          borderColor: 'var(--ailora-border-subtle)',
-                          color: 'var(--ailora-text-primary)',
-                        }}
-                      >
-                        {copy.watch.markDone}
-                      </button>
-                    ) : null}
-                    {detailData.goal.status === 'active' ? (
-                      <button
-                        type="button"
-                        onClick={() => void onPatchGoal(detailData.goal.id, { status: 'archived' })}
-                        className="rounded-full px-2.5 py-1 text-[11px] border cursor-pointer"
-                        style={{
-                          background: 'var(--ailora-surface-paper)',
-                          borderColor: 'var(--ailora-border-subtle)',
-                          color: 'var(--ailora-text-primary)',
-                        }}
-                      >
-                        {copy.watch.archiveGoal}
-                      </button>
-                    ) : null}
-                    {detailData.goal.status !== 'active' ? (
-                      <button
-                        type="button"
-                        onClick={() => void onPatchGoal(detailData.goal.id, { status: 'active' })}
-                        className="rounded-full px-2.5 py-1 text-[11px] border cursor-pointer"
-                        style={{
-                          background: 'var(--ailora-surface-paper)',
-                          borderColor: 'var(--ailora-border-subtle)',
-                          color: 'var(--ailora-text-primary)',
-                        }}
-                      >
-                        {copy.watch.reopenTracking}
-                      </button>
-                    ) : null}
-                  </div>
                 </section>
               ) : null}
 
               {/* Subgoals */}
               <section className="space-y-2">
-                <div className="text-xs font-medium" style={{ color: 'var(--ailora-text-muted)' }}>
-                  {copy.watch.subgoalsHeading}
+                <div className="flex items-center justify-between gap-2">
+                  <div
+                    className="text-xs font-medium"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    {copy.watch.subgoalsHeading}
+                  </div>
+                  {detailData.goal.parent_id ? null : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const g = detailData.goal;
+                        closeDetail();
+                        onDiscussInChat(copy.watch.planSubgoalsSeed(g.title));
+                      }}
+                      className="text-[11px] border-0 bg-transparent p-0 cursor-pointer"
+                      style={{ color: 'var(--ailora-text-secondary)' }}
+                    >
+                      {copy.watch.planSubgoalsBtn}
+                    </button>
+                  )}
                 </div>
                 {detailData.subgoals.length > 0 ? (
                   <ul className="space-y-1.5 list-none p-0 m-0">
@@ -1245,8 +1210,25 @@ export function WatchWorkspace({
 
               {/* Related Commitments / Routines */}
               <section className="space-y-2">
-                <div className="text-xs font-medium" style={{ color: 'var(--ailora-text-muted)' }}>
-                  {copy.companionCommitments}
+                <div className="flex items-center justify-between gap-2">
+                  <div
+                    className="text-xs font-medium"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    {copy.companionCommitments}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const g = detailData.goal;
+                      closeDetail();
+                      onDiscussInChat(copy.watch.addRoutineSeed(g.title));
+                    }}
+                    className="text-[11px] border-0 bg-transparent p-0 cursor-pointer"
+                    style={{ color: 'var(--ailora-text-secondary)' }}
+                  >
+                    {copy.watch.addRoutineBtn}
+                  </button>
                 </div>
                 {detailData.routines.length > 0 ? (
                   <ul className="space-y-1.5 list-none p-0 m-0">
@@ -1364,11 +1346,7 @@ export function WatchWorkspace({
                       <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
                     </button>
                   </form>
-                ) : (
-                  <p className="text-xs px-1 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                    {copy.goalClosedAddHint}
-                  </p>
-                )}
+                ) : null}
               </section>
 
               {/* Activity timeline: runs + deliverables + apps */}
@@ -1473,7 +1451,68 @@ export function WatchWorkspace({
                   </ul>
                 )}
               </section>
+              {detailData.goal.status === 'active' &&
+              detailData.routines.some((rt) => rt.cron_expr.trim() !== '@once') ? (
+                <p
+                  className="text-[11px] leading-relaxed m-0 px-1"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {copy.watch.stateRefreshNote}
+                </p>
+              ) : null}
             </div>
+            <footer
+              className="flex items-center justify-end gap-2 px-5 py-3 shrink-0"
+              style={{ borderTop: '1px solid var(--ailora-border-subtle)' }}
+            >
+              {detailData.goal.status === 'active' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void onPatchGoal(detailData.goal.id, { status: 'archived' })}
+                    className="inline-flex items-center gap-1.5 rounded-full px-3 min-h-[44px] text-xs font-medium border cursor-pointer"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      borderColor: 'var(--ailora-border-subtle)',
+                      color: 'var(--ailora-text-secondary)',
+                    }}
+                  >
+                    <ArchiveIcon size={16} aria-hidden="true" />
+                    <span>{copy.watch.archiveGoal}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onPatchGoal(detailData.goal.id, { status: 'done' })}
+                    className="inline-flex items-center gap-1.5 rounded-full px-4 min-h-[44px] text-xs font-medium border-0 cursor-pointer"
+                    style={{
+                      background: 'var(--ailora-accent-ink)',
+                      color: 'var(--ailora-user-bubble-ink)',
+                    }}
+                  >
+                    <Check size={16} aria-hidden="true" />
+                    <span>{copy.watch.markDone}</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void onPatchGoal(detailData.goal.id, { status: 'active' })}
+                  className="inline-flex items-center gap-1.5 rounded-full px-4 min-h-[44px] text-xs font-medium border cursor-pointer"
+                  style={{
+                    background: 'var(--ailora-surface-elevated)',
+                    borderColor: 'var(--ailora-border-subtle)',
+                    color: 'var(--ailora-text-primary)',
+                  }}
+                >
+                  <RotateCcw size={16} aria-hidden="true" className="ailora-sig sig-refresh" />
+                  <span>
+                    {detailData.goal.status === 'archived'
+                      ? copy.watch.unarchiveGoal
+                      : copy.watch.reopenTracking}
+                  </span>
+                </button>
+              )}
+            </footer>
           </div>
         ) : (
           <div className="flex flex-col max-h-[84dvh]">

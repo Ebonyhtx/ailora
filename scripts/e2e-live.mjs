@@ -1242,6 +1242,26 @@ async function main() {
         }
         await page.waitForTimeout(350);
         await page.screenshot({ path: join(screenshotsDir, 'S10-03-memory.png') });
+        const proactiveToggle = settingsDialog.getByRole('switch', {
+          name: /主动提醒|Proactive reminders/,
+        });
+        await proactiveToggle.click();
+        const proactiveConfirm = page.locator('dialog.ailora-dialog-switch-confirm[open]');
+        await proactiveConfirm.waitFor({ state: 'visible', timeout: 4_000 });
+        await proactiveConfirm
+          .getByText(
+            /普通的主动提醒、定时任务结果和到期提示不再主动递到对话里|Routine reminders, scheduled results, and expiry notices will no longer be pushed/,
+          )
+          .waitFor({ state: 'visible' });
+        await page.waitForTimeout(220);
+        await page.screenshot({ path: join(screenshotsDir, 'S10-03b-proactive-confirm.png') });
+        await proactiveConfirm.getByRole('button', { name: /^取消$|^Cancel$/ }).click();
+        await proactiveConfirm.waitFor({ state: 'hidden', timeout: 4_000 });
+        if ((await proactiveToggle.getAttribute('aria-checked')) !== 'true') {
+          throw new Error(
+            'Cancelling the proactive reminders confirmation must keep the switch unchanged',
+          );
+        }
 
         // 4. Security & Safe Storage List/Add Sub-View
         await settingsDialog.getByRole('tab', { name: /凭据|Security/ }).click();
@@ -1594,10 +1614,34 @@ async function main() {
         }
         await page.screenshot({ path: join(screenshotsDir, 'S10-07-mobile-390.png') });
 
-        // Mobile security tab visual acceptance (changed Settings capability page).
+        // Mobile rhythm tab visual acceptance (changed 分寸 switch copy/confirmation).
         await page.locator('button[aria-label="设置"]').click();
         const mobileSettingsDialog = page.locator('dialog.ailora-dialog-settings[open]');
         await mobileSettingsDialog.waitFor({ state: 'visible' });
+        await mobileSettingsDialog.getByRole('tab', { name: /分寸|Memory/ }).click();
+        await mobileSettingsDialog
+          .getByRole('switch', { name: /主动联系|Proactive check-ins/ })
+          .waitFor({ state: 'visible' });
+        await page.waitForTimeout(260);
+        const mobileRhythmOverflow = await mobileSettingsDialog.evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          return {
+            dialogRight: rect.right,
+            viewport: window.innerWidth,
+            contentOverflow: Math.max(0, el.scrollWidth - el.clientWidth),
+          };
+        });
+        if (
+          mobileRhythmOverflow.dialogRight > mobileRhythmOverflow.viewport + 2 ||
+          mobileRhythmOverflow.contentOverflow > 4
+        ) {
+          throw new Error(
+            `Mobile Settings rhythm overflow detected: ${JSON.stringify(mobileRhythmOverflow)}`,
+          );
+        }
+        await page.screenshot({ path: join(screenshotsDir, 'S10-07a-rhythm-mobile.png') });
+
+        // Mobile security tab visual acceptance (changed Settings capability page).
         await mobileSettingsDialog.getByRole('tab', { name: /凭据|Security/ }).click();
         await mobileSettingsDialog.getByText('默认策略').waitFor({ state: 'visible' });
         await page.waitForTimeout(320);
@@ -2450,9 +2494,11 @@ async function main() {
       await closedDetail
         .getByRole('button', { name: /查看约定 S13 归档自动提醒/ })
         .waitFor({ state: 'visible', timeout: 5000 });
-      await closedDetail.getByText('随关注收起').waitFor({ state: 'visible', timeout: 5000 });
-      if ((await closedDetail.getByText(/恢复关注后可继续添加约定/).count()) === 0) {
-        throw new Error('Closed goal detail missing reopen add-routine hint');
+      await closedDetail
+        .getByText('随关注收起', { exact: true })
+        .waitFor({ state: 'visible', timeout: 5000 });
+      if ((await closedDetail.getByText(/约定已随关注收起，恢复关注后会自动打开/).count()) === 0) {
+        throw new Error('Closed goal detail missing closed-routine reopen note');
       }
       if ((await closedDetail.locator('input[placeholder="添一个每日约定…"]').count()) !== 0) {
         throw new Error('Closed goal detail still offers the add-routine form');

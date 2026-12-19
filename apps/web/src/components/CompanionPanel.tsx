@@ -16,6 +16,7 @@ import {
 import { Tooltip } from './ui/Tooltip.js';
 import type { PresenceState, ProgressState } from '@ailora/protocol';
 import { formatWaitElapsed, formatLongPendingHint } from '../lib/request-queue.js';
+import { isFinishedOneShot } from '../lib/routine-status.js';
 import {
   formatCommitmentCadence,
   formatCommitmentNextRun,
@@ -214,9 +215,9 @@ export function CompanionPanel({
   const orderedRoutines = useMemo(
     () =>
       routines
-        // A fired one-shot commitment is finished: it leaves 约定 immediately.
-        // Paused recurring commitments stay visible so they can be resumed.
-        .filter((r) => r.enabled === 1 || r.cron_expr.trim() !== '@once')
+        // Only a one-shot commitment that actually fired or was skipped leaves 约定.
+        // Manually paused one-shots and recurring commitments stay visible so they can be resumed.
+        .filter((r) => !isFinishedOneShot(r))
         .sort((a, b) => Number(b.enabled === 1) - Number(a.enabled === 1)),
     [routines],
   );

@@ -17,7 +17,9 @@ export interface MemoryRhythmSectionProps {
 
 type PendingToggle =
   | { readonly kind: 'familiar'; readonly nextValue: boolean }
-  | { readonly kind: 'memoryPause'; readonly nextValue: boolean };
+  | { readonly kind: 'memoryPause'; readonly nextValue: boolean }
+  | { readonly kind: 'proactiveReminders'; readonly nextValue: boolean }
+  | { readonly kind: 'heartbeat'; readonly nextValue: boolean };
 
 export function MemoryRhythmSection({
   copy,
@@ -29,24 +31,6 @@ export function MemoryRhythmSection({
   onNotify,
 }: MemoryRhythmSectionProps) {
   const [pendingToggle, setPendingToggle] = useState<PendingToggle | null>(null);
-  const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
-
-  const isPending = (key: string) => pendingKeys.has(key);
-
-  const applyPrefs = async (key: string, patch: Partial<UiPrefs>) => {
-    setPendingKeys((prev) => new Set(prev).add(key));
-    try {
-      await onPatchUiPrefs(patch);
-    } catch (err) {
-      onNotify(formatLocalizedError(err, locale), 'error');
-    } finally {
-      setPendingKeys((prev) => {
-        const next = new Set(prev);
-        next.delete(key);
-        return next;
-      });
-    }
-  };
 
   const confirmCopy = (() => {
     if (!pendingToggle) return null;
@@ -64,17 +48,45 @@ export function MemoryRhythmSection({
         confirmLabel: copy.models.familiarOffConfirm,
       };
     }
+    if (pendingToggle.kind === 'memoryPause') {
+      if (pendingToggle.nextValue) {
+        return {
+          title: copy.models.memoryPauseOnTitle,
+          body: copy.models.memoryPauseOnBody,
+          confirmLabel: copy.models.memoryPauseOnConfirm,
+        };
+      }
+      return {
+        title: copy.models.memoryResumeTitle,
+        body: copy.models.memoryResumeBody,
+        confirmLabel: copy.models.memoryResumeConfirm,
+      };
+    }
+    if (pendingToggle.kind === 'proactiveReminders') {
+      if (pendingToggle.nextValue) {
+        return {
+          title: copy.models.proactiveOnTitle,
+          body: copy.models.proactiveOnBody,
+          confirmLabel: copy.models.proactiveOnConfirm,
+        };
+      }
+      return {
+        title: copy.models.proactiveOffTitle,
+        body: copy.models.proactiveOffBody,
+        confirmLabel: copy.models.proactiveOffConfirm,
+      };
+    }
     if (pendingToggle.nextValue) {
       return {
-        title: copy.models.memoryPauseOnTitle,
-        body: copy.models.memoryPauseOnBody,
-        confirmLabel: copy.models.memoryPauseOnConfirm,
+        title: copy.models.heartbeatOnTitle,
+        body: copy.models.heartbeatOnBody,
+        confirmLabel: copy.models.heartbeatOnConfirm,
       };
     }
     return {
-      title: copy.models.memoryResumeTitle,
-      body: copy.models.memoryResumeBody,
-      confirmLabel: copy.models.memoryResumeConfirm,
+      title: copy.models.heartbeatOffTitle,
+      body: copy.models.heartbeatOffBody,
+      confirmLabel: copy.models.heartbeatOffConfirm,
     };
   })();
 
@@ -85,7 +97,11 @@ export function MemoryRhythmSection({
     const task =
       toggle.kind === 'familiar'
         ? onPatchUiPrefs({ auto_approve_personality_edits: toggle.nextValue })
-        : onToggleMemoryPaused(toggle.nextValue);
+        : toggle.kind === 'memoryPause'
+          ? onToggleMemoryPaused(toggle.nextValue)
+          : toggle.kind === 'proactiveReminders'
+            ? onPatchUiPrefs({ proactive_reminders_enabled: toggle.nextValue })
+            : onPatchUiPrefs({ heartbeat_enabled: toggle.nextValue });
     void Promise.resolve(task).catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
   };
 
@@ -143,10 +159,9 @@ export function MemoryRhythmSection({
             <Switch
               checked={uiPrefs.proactive_reminders_enabled}
               onCheckedChange={(next) =>
-                void applyPrefs('proactive-on', { proactive_reminders_enabled: next })
+                setPendingToggle({ kind: 'proactiveReminders', nextValue: next })
               }
               ariaLabel={copy.models.proactiveRemindersTitle}
-              disabled={isPending('proactive-on')}
             />
           </div>
 
@@ -157,11 +172,8 @@ export function MemoryRhythmSection({
             </div>
             <Switch
               checked={uiPrefs.heartbeat_enabled}
-              onCheckedChange={(next) =>
-                void applyPrefs('heartbeat-on', { heartbeat_enabled: next })
-              }
+              onCheckedChange={(next) => setPendingToggle({ kind: 'heartbeat', nextValue: next })}
               ariaLabel={copy.heartbeatTitle}
-              disabled={isPending('heartbeat-on')}
             />
           </div>
         </div>

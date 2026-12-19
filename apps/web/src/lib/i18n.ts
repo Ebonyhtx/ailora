@@ -259,7 +259,6 @@ export interface CopyBundle {
   readonly goalRoutinesReopenedNote: string;
   readonly goalDeletedRoutinesNote: string;
   readonly goalRoutineClosedBadge: string;
-  readonly goalClosedAddHint: string;
   readonly confirmTrashTitle: string;
   readonly confirmTrashBody: string;
   readonly unknownLabel: string;
@@ -302,7 +301,7 @@ const ZH: CopyBundle = {
   memoryPauseTitle: '暂缓记下新的日常细节',
   heartbeatTitle: '主动联系',
   heartbeatDesc:
-    '每天在固定的早、中、晚三个时段安静看一眼，也会在聊完安静十五分钟后回望一次；没有值得说的事就保持安静，不会另发消息。',
+    '每天固定的早、中、晚三个时段安静看一眼，聊完安静十五分钟后回望一次；「主动提醒」也开着才会做普通巡视与回望。',
   turnErrorCopy: {
     turn_response_invalid: '这次回复没能整理成可用的内容，暂时没有写入对话。',
     model_unavailable: '模型暂时不可用，回复没有生成。',
@@ -428,7 +427,7 @@ const ZH: CopyBundle = {
   pinToRibbon: '放到书签栏',
   moveToCollection: '移回收藏',
   watchTitle: '关注',
-  watchCompletedTitle: '已完成',
+  watchCompletedTitle: '已完成与归档',
   watchEmptyHint: '眼下还没有挂起的长期关注，挑一个方向聊聊吧。',
   watchStarterHeading: '想让我替你关注什么',
   watchStarterSeedPrefix: '我想让你帮我关注',
@@ -589,11 +588,10 @@ const ZH: CopyBundle = {
   confirmDeleteGoalWithRoutines: '名下这些约定会一并删除，历史运行仍会保留：',
   confirmDeleteGoalLoading: '正在查看名下的约定…',
   confirmDeleteGoalLoadError: '没能确认名下约定，请稍后再试。',
-  goalRoutinesClosedNote: '关注已收起，名下的约定会暂时隐藏；恢复关注后会自动打开。',
+  goalRoutinesClosedNote: '约定已随关注收起，恢复关注后会自动打开。',
   goalRoutinesReopenedNote: '关注已恢复，之前打开的约定也恢复了。',
   goalDeletedRoutinesNote: '已删除关注和名下约定，历史运行仍保留。',
   goalRoutineClosedBadge: '随关注收起',
-  goalClosedAddHint: '恢复关注后可继续添加约定。',
   confirmTrashTitle: '移入回收站？',
   confirmTrashBody: '会先放进回收站，30 天内可以恢复。',
   unknownLabel: '未注明',
@@ -651,7 +649,7 @@ const EN: CopyBundle = {
   memoryPauseTitle: 'Pause recording new details',
   heartbeatTitle: 'Proactive check-ins',
   heartbeatDesc:
-    'Looks quietly three times a day and once fifteen minutes after a conversation settles; stays silent when nothing is worth raising.',
+    'Looks quietly each morning, midday, and evening, and reflects once fifteen minutes after a conversation settles; ordinary check-ins and reflections also require Proactive reminders to be on.',
   turnErrorCopy: {
     turn_response_invalid:
       'This reply could not be put together cleanly, so nothing was added to the conversation.',
@@ -779,7 +777,7 @@ const EN: CopyBundle = {
   pinToRibbon: 'Pin to Ribbon',
   moveToCollection: 'Move to Collection',
   watchTitle: 'Watch',
-  watchCompletedTitle: 'Completed',
+  watchCompletedTitle: 'Completed & archived',
   watchEmptyHint: 'Nothing active in Watch yet. Pick a focus area below to begin.',
   watchStarterHeading: 'What shall I keep watch on',
   watchStarterSeedPrefix: 'I would like you to help keep watch on ',
@@ -906,11 +904,10 @@ const EN: CopyBundle = {
   confirmDeleteGoalLoading: 'Checking linked routines…',
   confirmDeleteGoalLoadError: 'Could not check linked routines. Please try again.',
   goalRoutinesClosedNote:
-    'This Watch item is closed; linked routines stay hidden and reopen with it.',
+    'Linked routines are closed with this Watch item and reopen when it is reopened.',
   goalRoutinesReopenedNote: 'Watch item reopened; previously active routines are back.',
   goalDeletedRoutinesNote: 'Deleted the Watch item and its routines; past runs are kept.',
   goalRoutineClosedBadge: 'Closed with Watch item',
-  goalClosedAddHint: 'Reopen the Watch item to add routines again.',
   confirmTrashTitle: 'Move to Trash?',
   confirmTrashBody: 'It will move to Trash and can be restored within 30 days.',
   unknownLabel: 'Not specified',

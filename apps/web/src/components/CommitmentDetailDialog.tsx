@@ -140,7 +140,7 @@ export function CommitmentDetailDialog({
       {...dialogProps}
     >
       {routine ? (
-        <div className="flex flex-col h-full min-h-0">
+        <div className="flex flex-col min-h-0" style={{ maxHeight: 'min(640px, 86dvh)' }}>
           {/* Header */}
           <div className="flex items-start justify-between gap-3 px-6 pt-5 pb-3 shrink-0">
             <div className="min-w-0 space-y-2">
@@ -531,7 +531,7 @@ export function CommitmentDetailDialog({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col h-full min-h-0">
+        <div className="flex flex-col min-h-0" style={{ maxHeight: 'min(640px, 86dvh)' }}>
           <div className="flex items-center justify-end px-6 pt-5 pb-3 shrink-0">
             <button
               type="button"
