@@ -6317,6 +6317,82 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
     });
   });
 
+  it('keeps dry-run sample ids unique after removing a non-last sample and reports partial unavailable honestly', async () => {
+    const onNotify = vi.fn();
+    const captured: {
+      request: {
+        readonly samples: readonly {
+          readonly id: string;
+          readonly input: string;
+          readonly expected?: string | undefined;
+        }[];
+        readonly max_cost_usd?: number | undefined;
+      } | null;
+    } = { request: null };
+    const onDryRunPluginComponent = vi.fn(
+      async (
+        _name: string,
+        _type: string,
+        _key: string,
+        request: {
+          readonly samples: readonly {
+            readonly id: string;
+            readonly input: string;
+            readonly expected?: string | undefined;
+          }[];
+          readonly max_cost_usd?: number | undefined;
+        },
+      ) => {
+        captured.request = request;
+        return { ok: true, trial_status: 'unavailable' as const };
+      },
+    );
+    const skill: PluginComponentRecord = {
+      ...mcpComponent,
+      component_type: 'skill',
+      component_key: 'minimal',
+      source_path: 'skills/minimal/SKILL.md',
+      display_name: 'Minimal',
+      status: 'ready',
+      approval_state: 'not_required',
+      config: { broader_scope: false },
+      egress_domains: [],
+    };
+    render(
+      <PluginsSection
+        locale="zh-CN"
+        plugins={[{ ...demoPlugin, status: 'ready', components: [skill] }]}
+        onPluginComponentAction={vi.fn(async () => undefined)}
+        onDryRunPluginComponent={onDryRunPluginComponent}
+        onNotify={onNotify}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Demo 插件/ }));
+    await waitFor(() => {
+      expect(screen.getByText('插件详情')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '试跑' }));
+    fireEvent.change(screen.getByLabelText('试跑样本 1'), { target: { value: 'first' } });
+    fireEvent.click(screen.getByRole('button', { name: '添加样本' }));
+    fireEvent.change(screen.getByLabelText('试跑样本 2'), { target: { value: 'second' } });
+    fireEvent.click(screen.getAllByRole('button', { name: '移除样本' })[0]!);
+    fireEvent.change(screen.getByLabelText('试跑样本 1'), { target: { value: 'kept' } });
+    fireEvent.click(screen.getByRole('button', { name: '添加样本' }));
+    fireEvent.change(screen.getByLabelText('试跑样本 2'), { target: { value: 'added' } });
+    fireEvent.click(screen.getByRole('button', { name: '开始试跑' }));
+    await waitFor(() => {
+      expect(onDryRunPluginComponent).toHaveBeenCalledTimes(1);
+    });
+    expect(captured.request?.samples.map((sample) => sample.id)).toEqual(['sample-2', 'sample-1']);
+    expect(new Set(captured.request?.samples.map((sample) => sample.id)).size).toBe(2);
+    await waitFor(() => {
+      expect(onNotify).toHaveBeenCalledWith(
+        '试跑未完成：并非所有样本都能执行，详情已记录。',
+        'info',
+      );
+    });
+  });
+
   it('never offers restore for untrusted quarantine or rollback without history', async () => {
     const untrusted: PluginComponentRecord = {
       ...mcpComponent,

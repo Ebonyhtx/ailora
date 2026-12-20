@@ -330,7 +330,9 @@ describe('ADR-0069 Phase 3 plugin dry-run', () => {
       expect(req['workspace_subdir']).toMatch(/^tasks\/plugin_dryrun_/);
       expect(JSON.stringify(req)).not.toMatch(/cred:\/\/|vault|AILORA_/);
 
-      // Request-level budget cap: a sample that pushes spend above max_cost_usd is unavailable.
+      // Request-level budget cap: an over-budget sample's actual spend is counted in cost_usd
+      // and immediately stops subsequent samples from running.
+      let budgetEvaluatorCalls = 0;
       const budget = await runPluginComponentDryRun({
         dataDir: h.dir,
         pluginService: h.service,
@@ -341,16 +343,21 @@ describe('ADR-0069 Phase 3 plugin dry-run', () => {
           samples: [
             { id: 'b1', input: 'one' },
             { id: 'b2', input: 'two' },
+            { id: 'b3', input: 'three' },
           ],
           max_cost_usd: 0.3,
         },
         actor: 'dev_test',
-        evaluator: async () => ({
-          status: 'passed',
-          summary: 'ok',
-          cost_usd: 0.2,
-        }),
+        evaluator: async () => {
+          budgetEvaluatorCalls += 1;
+          return {
+            status: 'passed',
+            summary: 'ok',
+            cost_usd: 0.2,
+          };
+        },
       });
+      expect(budgetEvaluatorCalls).toBe(2);
       expect(budget.trial_status).toBe('unavailable');
       expect(
         (budget.trial_result['samples'] as Array<{ id: string; summary: string }>).map((s) => ({
@@ -360,8 +367,9 @@ describe('ADR-0069 Phase 3 plugin dry-run', () => {
       ).toEqual([
         { id: 'b1', summary: 'ok' },
         { id: 'b2', summary: 'budget_exhausted' },
+        { id: 'b3', summary: 'budget_exhausted' },
       ]);
-      expect(budget.trial_result['cost_usd']).toBe(0.2);
+      expect(budget.trial_result['cost_usd']).toBe(0.4);
     } finally {
       h.cleanup();
     }

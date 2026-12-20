@@ -722,7 +722,9 @@ export function PluginsSection({
                 onClick={() =>
                   setDryRunTarget((prev) => {
                     if (!prev || prev.samples.length >= 3) return prev;
-                    const nextIndex = prev.samples.length + 1;
+                    const usedIds = new Set(prev.samples.map((sample) => sample.id));
+                    let nextIndex = 1;
+                    while (usedIds.has(`sample-${nextIndex}`)) nextIndex += 1;
                     return {
                       ...prev,
                       samples: [

@@ -1168,6 +1168,7 @@ export async function runPluginComponentDryRun(params: {
           ? outcome.cost_usd
           : 0;
       if (costUsd + sampleCost > maxCostUsd + 1e-9) {
+        costUsd += sampleCost;
         results.push({
           id: sample.id,
           input_sha256: inputHash,
