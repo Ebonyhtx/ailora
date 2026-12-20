@@ -50,6 +50,19 @@ export interface CollectionCopy {
   readonly filterImages: string;
   readonly filterVideos: string;
   readonly filterFiles: string;
+  readonly sourceFilterLabel: string;
+  readonly sourceAll: string;
+  readonly sourceChat: string;
+  readonly sourceWatch: string;
+  readonly sourceApps: string;
+  readonly sourceFilterOptionAria: (label: string) => string;
+  readonly appActionsHeading: string;
+  readonly appActionsHint: string;
+  readonly appActionStarted: (label: string) => string;
+  readonly appActionConfirmPrompt: (label: string) => string;
+  readonly appActionConfirmBtn: string;
+  readonly askAppTitle: string;
+  readonly askAppHint: string;
   readonly gridViewLabel: string;
   readonly listViewLabel: string;
   readonly pinnedToRibbonTitle: string;
@@ -119,6 +132,19 @@ export const COLLECTION_ZH: CollectionCopy = {
   filterImages: '图片',
   filterVideos: '视频',
   filterFiles: '文件',
+  sourceFilterLabel: '来源',
+  sourceAll: '全部',
+  sourceChat: '对话',
+  sourceWatch: '关注',
+  sourceApps: '应用',
+  sourceFilterOptionAria: (label) => `来源：${label}`,
+  appActionsHeading: '应用动作',
+  appActionsHint: '应用只能执行自己声明的动作；外部动作仍会走审批。',
+  appActionStarted: (label) => `已交给 Ailora 执行「${label}」`,
+  appActionConfirmPrompt: (label) => `确认执行「${label}」？`,
+  appActionConfirmBtn: '确认执行',
+  askAppTitle: '对此应用提要求',
+  askAppHint: '在这个应用自己的工作区里继续提出修改要求。',
   gridViewLabel: '网格视图',
   listViewLabel: '列表视图',
   pinnedToRibbonTitle: '已置顶在书签栏',
@@ -188,6 +214,20 @@ export const COLLECTION_EN: CollectionCopy = {
   filterImages: 'Images',
   filterVideos: 'Videos',
   filterFiles: 'Files',
+  sourceFilterLabel: 'Source',
+  sourceAll: 'All',
+  sourceChat: 'Chat',
+  sourceWatch: 'Watch',
+  sourceApps: 'Apps',
+  sourceFilterOptionAria: (label) => `Source: ${label}`,
+  appActionsHeading: 'App actions',
+  appActionsHint:
+    'Apps can only run their declared actions; external actions still require approval.',
+  appActionStarted: (label) => `Started "${label}" with Ailora`,
+  appActionConfirmPrompt: (label) => `Run "${label}"?`,
+  appActionConfirmBtn: 'Run',
+  askAppTitle: 'Ask this app',
+  askAppHint: "Send a request to this app's own workspace.",
   gridViewLabel: 'Grid view',
   listViewLabel: 'List view',
   pinnedToRibbonTitle: 'Pinned to ribbon',

@@ -3,7 +3,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { DISK_CRIT_PCT, DISK_WARN_PCT } from '@ailora/protocol';
 import { purgeUnreferencedLibraryStoragePath } from '../config/bundle-static.js';
-import { appendAuditLog, withImmediateTx } from '../db/index.js';
+import {
+  appendAuditLog,
+  deleteBoardWorkspaceResources,
+  isActiveWorkspaceRunConflict,
+  runWorkspaceMaintenance,
+  withImmediateTx,
+} from '../db/index.js';
 import type { ClaimRow } from './claims.js';
 import { defaultDiskUsedRatio, workspaceDatabasePaths } from './disk-metrics.js';
 import { pruneInvalidPinnedFacts } from './episodes.js';
@@ -42,6 +48,10 @@ export interface HousekeepingReport {
   readonly deletedTaskDirs: number;
   readonly deletedLogFiles: number;
   readonly clearedCacheEntries: number;
+  readonly clearedWorkspaceCacheRows: number;
+  readonly compactedTelemetryRows: number;
+  readonly removedWorkspaceBlobs: number;
+  readonly removedGoalBlobs: number;
   readonly diskUsedRatio: number;
   readonly writeProtected: boolean;
   readonly dryRun: boolean;
@@ -296,16 +306,32 @@ export function runNightlyHousekeeping(input: {
         !dryRunProtection.libraryIds.has(item.id) &&
         !(item.source_run_id && dryRunProtection.runIds.has(item.source_run_id)),
     ).length;
-    const purgedTrashItems =
-      dryRunTrashItems +
-      (
-        input.db
-          .prepare(
-            'SELECT COUNT(*) AS cnt FROM boards WHERE deleted_at IS NOT NULL AND deleted_at <= ?',
-          )
-          .get(trashCutoffIso) as { cnt: number }
-      ).cnt;
+    const dryRunTrashBoards = (
+      input.db
+        .prepare(
+          `SELECT b.id, b.workspace_thread_id FROM boards b
+           WHERE b.deleted_at IS NOT NULL AND b.deleted_at <= ?`,
+        )
+        .all(trashCutoffIso) as Array<{ id: string; workspace_thread_id: string | null }>
+    ).filter((board) => {
+      if (!board.workspace_thread_id) return true;
+      const active = input.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM runs
+           WHERE thread_id = ? AND status IN ('queued','running','awaiting_approval','awaiting_user','paused')`,
+        )
+        .get(board.workspace_thread_id) as { cnt: number };
+      return active.cnt === 0;
+    }).length;
+    const purgedTrashItems = dryRunTrashItems + dryRunTrashBoards;
     const diskUsedRatio = ratioFn(input.dataDir);
+    const dryRunMaintenance = runWorkspaceMaintenance({
+      db: input.db,
+      dataDir: input.dataDir,
+      nowMs,
+      dryRun: true,
+      diskUsedRatioFn: () => diskUsedRatio,
+    });
     let deletedTaskDirs = 0;
     const tasksRoot = join(input.dataDir, 'tasks');
     if (existsSync(tasksRoot)) {
@@ -370,6 +396,10 @@ export function runNightlyHousekeeping(input: {
       deletedTaskDirs,
       deletedLogFiles,
       clearedCacheEntries,
+      clearedWorkspaceCacheRows: dryRunMaintenance.clearedCacheRows,
+      compactedTelemetryRows: dryRunMaintenance.compactedTelemetryRows,
+      removedWorkspaceBlobs: dryRunMaintenance.removedWorkspaceBlobs,
+      removedGoalBlobs: dryRunMaintenance.removedGoalBlobs,
       diskUsedRatio,
       writeProtected: diskUsedRatio * 100 >= DISK_CRIT_PCT,
       dryRun: true,
@@ -556,18 +586,44 @@ export function runNightlyHousekeeping(input: {
         !(item.source_run_id && pendingProtection.runIds.has(item.source_run_id)),
     );
     const expiredTrashBoards = input.db
-      .prepare('SELECT id FROM boards WHERE deleted_at IS NOT NULL AND deleted_at <= ?')
-      .all(trashCutoffIso) as Array<{ id: string }>;
-
-    if (expiredTrashBoards.length > 0) {
-      input.db
-        .prepare('DELETE FROM boards WHERE deleted_at IS NOT NULL AND deleted_at <= ?')
-        .run(trashCutoffIso);
+      .prepare(
+        'SELECT id, entry_library_item_id FROM boards WHERE deleted_at IS NOT NULL AND deleted_at <= ?',
+      )
+      .all(trashCutoffIso) as Array<{ id: string; entry_library_item_id: string | null }>;
+    let deletedTrashBoards = 0;
+    for (const board of expiredTrashBoards) {
+      try {
+        deleteBoardWorkspaceResources(input.db, {
+          boardId: board.id,
+          dataDir: input.dataDir,
+          nowIso,
+          actor: 'system:housekeeper',
+        });
+        input.db.prepare('DELETE FROM boards WHERE id = ?').run(board.id);
+        deletedTrashBoards += 1;
+      } catch (error) {
+        // Keep the trashed App if its hidden workspace still has active/paused runs; unexpected
+        // errors must roll back the housekeeping transaction rather than commit partial cleanup.
+        if (!isActiveWorkspaceRunConflict(error)) throw error;
+      }
     }
-    for (const item of expiredTrashItems) {
+    const protectedTrashLibIds = new Set<string>();
+    const protectedTrashStoragePaths = new Set<string>();
+    const retainedTrashBoards = input.db
+      .prepare('SELECT id, entry_library_item_id FROM boards WHERE deleted_at IS NOT NULL')
+      .all() as Array<{ id: string; entry_library_item_id: string | null }>;
+    for (const board of retainedTrashBoards) {
+      if (board.entry_library_item_id) protectedTrashLibIds.add(board.entry_library_item_id);
+      protectedTrashStoragePaths.add(`library/${board.id}.html`);
+    }
+    const purgeableTrashItems = expiredTrashItems.filter(
+      (item) =>
+        !protectedTrashLibIds.has(item.id) && !protectedTrashStoragePaths.has(item.storage_path),
+    );
+    for (const item of purgeableTrashItems) {
       input.db.prepare('DELETE FROM library_items WHERE id = ?').run(item.id);
     }
-    const purgedTrashItems = expiredTrashItems.length + expiredTrashBoards.length;
+    const purgedTrashItems = purgeableTrashItems.length + deletedTrashBoards;
 
     appendAuditLog(input.db, {
       actor: 'system:housekeeper',
@@ -597,8 +653,14 @@ export function runNightlyHousekeeping(input: {
       cleanedStreams: Number(streamRes.changes),
       cleanedInvites: Number(inviteExpireRes.changes) + Number(inviteDeleteRes.changes),
       purgedTrashItems,
-      expiredTrashStoragePaths: expiredTrashItems.map((row) => row.storage_path),
+      expiredTrashStoragePaths: purgeableTrashItems.map((row) => row.storage_path),
     };
+  });
+  const workspaceMaintenance = runWorkspaceMaintenance({
+    db: input.db,
+    dataDir: input.dataDir,
+    nowMs,
+    diskUsedRatioFn: () => ratioFn(input.dataDir),
   });
 
   // Reference-checked cleanup for expired trashed storage: legacy `library/` files and
@@ -679,6 +741,10 @@ export function runNightlyHousekeeping(input: {
     deletedTaskDirs,
     deletedLogFiles,
     clearedCacheEntries,
+    clearedWorkspaceCacheRows: workspaceMaintenance.clearedCacheRows,
+    compactedTelemetryRows: workspaceMaintenance.compactedTelemetryRows,
+    removedWorkspaceBlobs: workspaceMaintenance.removedWorkspaceBlobs,
+    removedGoalBlobs: workspaceMaintenance.removedGoalBlobs,
     diskUsedRatio,
     writeProtected: diskUsedRatio * 100 >= DISK_CRIT_PCT,
     dryRun: false,

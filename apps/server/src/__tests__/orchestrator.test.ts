@@ -538,6 +538,69 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
     }
   });
 
+  it('delivers Goal-linked built-in SOP reminders to routines.thread_id while executing inside the hidden workspace thread', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-reminder-goal-'));
+    try {
+      runMigrations(db);
+      db.prepare(
+        `INSERT INTO goals (id, kind, parent_id, title, subtitle, status, thread_id, created_at, updated_at)
+         VALUES ('gol_reminder', 'goal', NULL, '提醒目标', '按时喝水', 'active', 'thread_main', ?, ?)`,
+      ).run('2026-12-12T00:00:00.000Z', '2026-12-12T00:00:00.000Z');
+      const vault = new SealedVault(join(dir, 'vault.enc'));
+      vault.create('goal-reminder-test-key');
+      const gateway = new ModelGateway({ db, vault, catalog: {} });
+      const store = new RunStore(db);
+      const scheduler = new RoutineScheduler(db, store);
+      const tDue = Date.now() - 15_000;
+      const rtn = scheduler.registerRoutine({
+        threadId: 'thread_main',
+        goalId: 'gol_reminder',
+        title: '目标喝水提醒',
+        cronExpr: '@once',
+        sopId: 'sop.reminder.deliver',
+        nextRunAtIso: new Date(tDue).toISOString(),
+        nowMs: tDue - 5 * 60_000,
+        config: {
+          kind: 'reminder',
+          one_shot: true,
+          target_thread_id: 'thread_main',
+          intent: '喝口温水。',
+          remind_at: new Date(tDue).toISOString(),
+        },
+      });
+      expect(rtn.thread_id).toBe('thread_main');
+      const ticks = scheduler.tickDueRoutines({ threadId: 'thread_main', nowMs: tDue + 2000 });
+      const run = ticks[0]?.spawnedRun;
+      expect(run).toBeTruthy();
+      expect(run!.thread_id).toMatch(/^thr_ws_/);
+      const worker = new RunWorker(db, store, gateway, undefined, {
+        dataDir: dir,
+        onPresentation: async (request) => ({
+          deliverToChat: true,
+          action: request.runtimeAction,
+          safeSummaryKey: request.runtimeSafeSummaryKey,
+          includeDeliverables: false,
+          presentationText: `到点了，${request.handoff.presentation_context.title}`,
+        }),
+      });
+      expect(await worker.drainQueuedRuns(1)).toBe(1);
+      const mainMsgs = db
+        .prepare(
+          "SELECT content_json FROM messages WHERE thread_id = 'thread_main' AND role = 'ailora'",
+        )
+        .all() as Array<{ content_json: string }>;
+      expect(mainMsgs.some((m) => m.content_json.includes('目标喝水提醒'))).toBe(true);
+      const wsMsgs = db
+        .prepare('SELECT COUNT(*) AS cnt FROM messages WHERE thread_id = ?')
+        .get(run!.thread_id) as { cnt: number };
+      expect(wsMsgs.cnt).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      db.close();
+    }
+  });
+
   it('spawns general mode=react runs for kind=agent routines and triggers manual runs cleanly', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     const dir = mkdtempSync(join(tmpdir(), 'ailora-agent-rtn-'));
@@ -584,11 +647,20 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
         goal_id: string | null;
         thread_id: string;
       };
-      expect(spawnedLinkRow).toEqual({
-        routine_id: rtn.id,
-        goal_id: 'gol_watch_1',
-        thread_id: 'thread_main',
-      });
+      expect(spawnedLinkRow.routine_id).toBe(rtn.id);
+      expect(spawnedLinkRow.goal_id).toBe('gol_watch_1');
+      expect(spawnedLinkRow.thread_id).toMatch(/^thr_ws_/);
+      const spawnedWorkspaceThread = db
+        .prepare('SELECT kind FROM threads WHERE id = ?')
+        .get(spawnedLinkRow.thread_id) as { kind: string };
+      expect(spawnedWorkspaceThread.kind).toBe('workspace');
+      expect(
+        (
+          db.prepare('SELECT thread_id FROM routines WHERE id = ?').get(rtn.id) as {
+            thread_id: string;
+          }
+        ).thread_id,
+      ).toBe('thread_main');
       const taskMetaRow = db
         .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
         .get(spawned!.id) as { value_json: string } | undefined;

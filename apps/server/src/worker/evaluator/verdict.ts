@@ -135,6 +135,19 @@ function criterionKindRequirements(
   });
 }
 
+/**
+ * Evidence-kind groups accepted for a criterion by validateSubmitVerdict: each group requires at
+ * least one usable citation from any of its kinds; [] means any usable evidence_ref is accepted.
+ */
+export function evaluatorCriterionEvidenceGroups(
+  criterion: string,
+  uiArtifact = false,
+): readonly (readonly string[])[] {
+  return criterionKindRequirements(criterion, uiArtifact).map((requirement) =>
+    [...requirement.kinds].sort(),
+  );
+}
+
 function imageCriterionCoverage(criterion: string): ImageCriterionCoverage {
   const text = criterion.toLowerCase();
   const deterministic: InspectImageCheck[] = [];

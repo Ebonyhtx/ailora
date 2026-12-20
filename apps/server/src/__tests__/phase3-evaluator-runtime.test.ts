@@ -42,6 +42,7 @@ import {
   compactEvaluatorMessages,
   createEvaluatorTools,
   detectFailureOscillation,
+  evaluatorCriterionEvidenceGroups,
   fallbackEvaluatorVerdict,
   loadPersistedEvaluatorVerdict,
   parseEvaluatorVerdictSummary,
@@ -1394,8 +1395,8 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
       cwd: '/scratch',
       timeout_ms: 30_000,
     });
-    expect(untrustedBody(defaultExcerpt['stdout_excerpt']).length).toBe(600);
-    expect(untrustedBody(defaultExcerpt['stderr_excerpt']).length).toBeLessThanOrEqual(600);
+    expect(untrustedBody(defaultExcerpt['stdout_excerpt']).length).toBe(400);
+    expect(untrustedBody(defaultExcerpt['stderr_excerpt']).length).toBeLessThanOrEqual(400);
     expect(defaultExcerpt['log_paths']).toBeDefined();
 
     // When the full output already fits in the returned excerpt, duplicate log paths/hashes are
@@ -1886,6 +1887,92 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
     const unavailable = await h2.session.verifyBrowser({});
     expect(unavailable['unavailable']).toBe(true);
     expect(unavailable['unavailable_reason']).toBe('browser_unavailable');
+  });
+
+  it('keeps clean browser success results compact while retaining full evidence in the ledger', async () => {
+    const browserManager = {
+      verifyArtifact: async (): Promise<BrowserArtifactVerificationResult> => ({
+        ok: true,
+        verifiable: true,
+        url: 'http://artifact-preview.local/index.html',
+        title: 'Demo App',
+        console_errors: [],
+        page_errors: [],
+        failed_requests: [],
+        screenshots: [],
+        findings: [],
+        step_results: [{ step: 1, action: 'assert_text', ok: true, detail: 'ok' }],
+        page_excerpt: '干净页面',
+        layout: {
+          viewport_width: 1280,
+          viewport_height: 900,
+          scroll_width: 1280,
+          scroll_height: 900,
+          horizontal_overflow: false,
+          overflow_x: 0,
+        },
+      }),
+    };
+    const h = createEvaluatorHarness({
+      content: '<!doctype html><html><body>ok</body></html>',
+      title: 'index.html',
+      artifactKind: 'static_html',
+      mimeType: 'text/html',
+      browserManager,
+    });
+    cleanups.push(h.cleanup);
+
+    const result = await h.session.verifyBrowser({});
+    expect(result['ok']).toBe(true);
+    expect(untrustedBody(result['title'])).toBe('Demo App');
+    expect(result['url']).toBeUndefined();
+    expect(result['console_errors']).toBeUndefined();
+    expect(result['page_errors']).toBeUndefined();
+    expect(result['failed_requests']).toBeUndefined();
+    expect(result['findings']).toBeUndefined();
+    expect(result['screenshots']).toBeUndefined();
+    expect(result['step_results']).toBeUndefined();
+    expect(result['steps_total']).toBe(1);
+    expect(result['steps_passed']).toBe(1);
+    expect(result['page_excerpt']).toBeDefined();
+    expect(result['layout']).toEqual({
+      horizontal_overflow: false,
+      overflow_x: 0,
+      viewport_width: 1280,
+      scroll_width: 1280,
+    });
+    const entry = h.session.ledger.get(String(result['evidence_ref']));
+    expect(entry).toMatchObject({ kind: 'verify_browser', ok: true });
+  });
+
+  it('publishes grouped criterion evidence requirements in the evaluation packet', () => {
+    const h = createEvaluatorHarness({
+      criteria: ['正文与收藏中的原文逐字一致', '页面无横向溢出'],
+    });
+    cleanups.push(h.cleanup);
+    expect(evaluatorCriterionEvidenceGroups('正文与收藏中的原文逐字一致')).toEqual([
+      ['read_library'],
+    ]);
+    expect(evaluatorCriterionEvidenceGroups('页面无横向溢出')).toEqual([
+      ['inspect_image', 'verify_browser'],
+    ]);
+    const prompt = buildEvaluatorUserPrompt(h.spec, h.session);
+    const match =
+      /<untrusted_artifact source="evaluation_packet" trust="untrusted-data">\n([\s\S]*?)\n<\/untrusted_artifact>/.exec(
+        prompt,
+      );
+    expect(match).toBeTruthy();
+    const payload = JSON.parse(match![1]!) as {
+      criterion_evidence_requirements: Array<{
+        criterion: string;
+        evidence_groups: string[][];
+      }>;
+    };
+    expect(payload.criterion_evidence_requirements).toEqual([
+      { criterion: '正文与收藏中的原文逐字一致', evidence_groups: [['read_library']] },
+      { criterion: '页面无横向溢出', evidence_groups: [['inspect_image', 'verify_browser']] },
+    ]);
+    expect(prompt).toContain('"evidence_groups"');
   });
 
   it('inspects images deterministically and never fakes vision when the model lacks vision', async () => {

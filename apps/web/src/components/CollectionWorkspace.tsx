@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from './ui/ConfirmDialog.js';
 import {
   ArrowDown,
@@ -40,7 +40,11 @@ import {
 } from '@phosphor-icons/react';
 import { Tooltip } from './ui/Tooltip.js';
 import type { ThemeId } from '@ailora/design-tokens';
-import { MICRO_CARD_SANDBOX, type BoardBridgeEnvelope } from '@ailora/protocol';
+import {
+  MICRO_CARD_SANDBOX,
+  type AppDeclaredAction,
+  type BoardBridgeEnvelope,
+} from '@ailora/protocol';
 import { ailoraApi } from '../lib/api.js';
 import { buildSandboxedBoardDocument, verifyBoardBridgeMessage } from '../lib/board-bridge.js';
 import { type CopyBundle } from '../lib/i18n.js';
@@ -57,14 +61,18 @@ import { DeviceFileTree } from './DeviceFileTree.js';
 import { CollectionTrashGrid } from './CollectionTrashGrid.js';
 import { CollectionOfficePreview } from './CollectionOfficePreview.js';
 import { BundlePreviewFrame } from './BundlePreviewFrame.js';
+import { WorkspaceAskStrip } from './WorkspaceAskStrip.js';
 import {
   classifyLibraryItem,
+  classifyLibrarySource,
   formatDisplayTitle,
   formatSeconds,
   parseBoardConfig,
+  parseDeclaredActions,
   resolveCodeBadge,
   resolveCollectionBoardIcon,
   type CategoryFilter,
+  type CollectionSourceFilter,
   type LibraryItemKind,
 } from './collection-helpers.js';
 
@@ -136,6 +144,8 @@ export interface CollectionWorkspaceProps {
         readonly libraryItemIds: readonly string[];
       }) => Promise<void>)
     | undefined;
+  readonly goalRunIds?: readonly string[] | undefined;
+  readonly onEnsureBoardWorkspace?: ((boardId: string) => Promise<string | null>) | undefined;
 }
 
 export function CollectionWorkspace({
@@ -171,8 +181,15 @@ export function CollectionWorkspace({
   onBulkTrash,
   onBulkRestore,
   onBulkPermanentDelete,
+  goalRunIds,
+  onEnsureBoardWorkspace,
 }: CollectionWorkspaceProps) {
   const [filter, setFilter] = useState<CategoryFilter>('all');
+  const [sourceFilter, setSourceFilter] = useState<CollectionSourceFilter>('all');
+  const [pendingBoardActionId, setPendingBoardActionId] = useState<string | null>(null);
+  const [busyBoardActionId, setBusyBoardActionId] = useState<string | null>(null);
+  const pendingActionAckRef = useRef<((ok: boolean) => void) | null>(null);
+  const [boardActionNotice, setBoardActionNotice] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [viewingFilesTree, setViewingFilesTree] = useState(false);
   const [viewingTrash, setViewingTrash] = useState(false);
@@ -257,12 +274,17 @@ export function CollectionWorkspace({
   const activeBoardIsBundle = activeBoardCfg?.presentation_surface === 'app_bundle';
   const activeBoardHtml =
     activeBoardCfg?.html ?? (activeBoard ? `<p>${activeBoard.title}</p>` : '');
+  const activeBoardActions = useMemo(
+    () => (activeBoardCfg ? parseDeclaredActions(activeBoardCfg) : []),
+    [activeBoardCfg],
+  );
+  const boardActionsKey = useMemo(() => JSON.stringify(activeBoardActions), [activeBoardActions]);
   const initialBoardStateRef = useRef<{
     readonly key: string;
     readonly state: Record<string, unknown>;
   }>({ key: '', state: {} });
   const boardRenderKey = activeBoard
-    ? `${activeBoard.id}:${activeBoard.title}:${resolvedTheme}:${activeBoardHtml}`
+    ? `${activeBoard.id}:${activeBoard.title}:${resolvedTheme}:${activeBoardHtml}:${boardActionsKey}`
     : '';
   if (!activeBoard) {
     if (initialBoardStateRef.current.key !== '') {
@@ -282,8 +304,9 @@ export function CollectionWorkspace({
       activeBoardHtml,
       resolvedTheme,
       initialBoardStateRef.current.state,
+      activeBoardActions,
     );
-  }, [activeBoard?.id, activeBoard?.title, activeBoardHtml, resolvedTheme]);
+  }, [activeBoard?.id, activeBoard?.title, activeBoardHtml, resolvedTheme, activeBoardActions]);
 
   const activeItem = selectedItemId
     ? (libraryItems.find((i) => i.id === selectedItemId) ?? null)
@@ -303,14 +326,64 @@ export function CollectionWorkspace({
     );
   }, [activeItem?.id, activeItem?.title, activeItemKind, rawText, resolvedTheme]);
 
+  const resolvePendingActionAck = useCallback((ok: boolean) => {
+    const ack = pendingActionAckRef.current;
+    pendingActionAckRef.current = null;
+    ack?.(ok);
+  }, []);
+
+  useEffect(
+    () => () => {
+      resolvePendingActionAck(false);
+    },
+    [resolvePendingActionAck],
+  );
+
+  const requestBoardAction = useCallback(
+    async (action: AppDeclaredAction, skipConfirm = false): Promise<boolean> => {
+      if (!activeBoard) return false;
+      const needsConfirm = action.kind === 'external' || action.required_approval_class !== 'none';
+      if (needsConfirm && !skipConfirm) {
+        resolvePendingActionAck(false);
+        setPendingBoardActionId(action.id);
+        setBoardActionNotice(null);
+        setActionError(null);
+        return false;
+      }
+      // A direct/non-confirm action supersedes any older confirmation request; its bridge ack
+      // must settle as rejected instead of hanging forever. `skipConfirm` on a needsConfirm
+      // action is the active confirmation path, whose ack is resolved after the POST settles.
+      if (!needsConfirm) resolvePendingActionAck(false);
+      setPendingBoardActionId(null);
+      setActionError(null);
+      setBoardActionNotice(null);
+      setBusyBoardActionId(action.id);
+      try {
+        await ailoraApi.triggerBoardAction(activeBoard.id, action.id);
+        setBoardActionNotice(copy.collection.appActionStarted(action.label));
+        return true;
+      } catch {
+        setActionError(copy.collectionActionFailed);
+        return false;
+      } finally {
+        setBusyBoardActionId(null);
+      }
+    },
+    [activeBoard, copy, resolvePendingActionAck],
+  );
+
   useEffect(() => {
     if (selectedBoardId) {
+      resolvePendingActionAck(false);
       setViewingFilesTree(false);
       setViewingTrash(false);
       setSelectedItemId(null);
       setRenamingDetail(false);
+      setPendingBoardActionId(null);
+      setBusyBoardActionId(null);
+      setBoardActionNotice(null);
     }
-  }, [selectedBoardId]);
+  }, [selectedBoardId, resolvePendingActionAck]);
 
   useEffect(() => {
     if (activeItem) {
@@ -354,6 +427,14 @@ export function CollectionWorkspace({
   }, [filter]);
 
   useEffect(() => {
+    setSelectedBoardIds([]);
+    setSelectedItemIds([]);
+    setSelectMode(false);
+    setConfirmBulkDelete(false);
+    setBulkError(null);
+  }, [sourceFilter]);
+
+  useEffect(() => {
     if (selectedBoardId || activeItem || viewingFilesTree) {
       setSelectMode(false);
       setSelectedBoardIds([]);
@@ -386,6 +467,28 @@ export function CollectionWorkspace({
         return;
       }
       if (!activeBoard) return;
+      if (envelope.action === 'app_action') {
+        const actionId =
+          typeof envelope.payload?.action_id === 'string' ? envelope.payload.action_id : '';
+        const declared = activeBoardActions.find((action) => action.id === actionId);
+        if (!declared) {
+          ack(false);
+          return;
+        }
+        const needsConfirm =
+          declared.kind === 'external' || declared.required_approval_class !== 'none';
+        if (needsConfirm) {
+          // Keep the bridge request pending until the user confirms or cancels.
+          resolvePendingActionAck(false);
+          pendingActionAckRef.current = ack;
+          setPendingBoardActionId(declared.id);
+          setBoardActionNotice(null);
+          setActionError(null);
+          return;
+        }
+        void requestBoardAction(declared, true).then((accepted) => ack(accepted));
+        return;
+      }
       if (envelope.action === 'update_board_state') {
         void onPatchBoard(activeBoard.id, { state: envelope.payload ?? {} })
           .then(() => ack(true))
@@ -420,7 +523,14 @@ export function CollectionWorkspace({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [activeBoard, onCiteToChat, onPatchBoard]);
+  }, [
+    activeBoard,
+    activeBoardActions,
+    onCiteToChat,
+    onPatchBoard,
+    requestBoardAction,
+    resolvePendingActionAck,
+  ]);
 
   useEffect(() => {
     if (!activeItem) return;
@@ -570,13 +680,28 @@ export function CollectionWorkspace({
     [boardEntryLibIdSet, boardTitleSet, libraryItems],
   );
 
+  const goalRunIdSet = useMemo(() => new Set(goalRunIds ?? []), [goalRunIds]);
+  const sourcedItems = useMemo(
+    () =>
+      sourceFilter === 'all'
+        ? unlinkedLibraryItems
+        : unlinkedLibraryItems.filter(
+            (item) => classifyLibrarySource(item, goalRunIdSet) === sourceFilter,
+          ),
+    [goalRunIdSet, sourceFilter, unlinkedLibraryItems],
+  );
+  const sourcedBoards = useMemo(
+    () => (sourceFilter === 'all' || sourceFilter === 'apps' ? boards : []),
+    [boards, sourceFilter],
+  );
+
   const counts = useMemo(() => {
     let docs = 0;
     let images = 0;
     let videos = 0;
     let files = 0;
     let htmlItems = 0;
-    for (const item of unlinkedLibraryItems) {
+    for (const item of sourcedItems) {
       const k = classifyLibraryItem(item);
       if (k === 'image') images++;
       else if (k === 'video') videos++;
@@ -584,18 +709,18 @@ export function CollectionWorkspace({
       else if (k === 'markdown' || k === 'document') docs++;
       else files++;
     }
-    const apps = boards.length + htmlItems;
+    const apps = sourcedBoards.length + htmlItems;
     return {
-      all: unlinkedLibraryItems.length + boards.length,
+      all: sourcedItems.length + sourcedBoards.length,
       apps,
       docs,
       images,
       videos,
       files,
     };
-  }, [boards.length, unlinkedLibraryItems]);
+  }, [sourcedBoards.length, sourcedItems]);
 
-  const filteredItems = unlinkedLibraryItems.filter((item) => {
+  const filteredItems = sourcedItems.filter((item) => {
     const kind = classifyLibraryItem(item);
     if (filter === 'apps') return kind === 'html';
     if (filter === 'images') return kind === 'image';
@@ -612,7 +737,7 @@ export function CollectionWorkspace({
       );
     return true;
   });
-  const filteredBoards = filter === 'all' || filter === 'apps' ? boards : [];
+  const filteredBoards = filter === 'all' || filter === 'apps' ? sourcedBoards : [];
 
   const toggleBoardSelected = (id: string) => {
     setSelectedBoardIds((prev) =>
@@ -703,6 +828,10 @@ export function CollectionWorkspace({
   const docDirty = rawText !== savedRawText;
   const docCharCount = useMemo(() => rawText.replace(/\s/g, '').length, [rawText]);
   const docLineCount = useMemo(() => (rawText ? rawText.split(/\r\n|\r|\n/).length : 1), [rawText]);
+
+  const pendingBoardAction = pendingBoardActionId
+    ? (activeBoardActions.find((action) => action.id === pendingBoardActionId) ?? null)
+    : null;
 
   const activeHeaderTitle = activeBoard
     ? activeBoard.title
@@ -1626,32 +1755,149 @@ export function CollectionWorkspace({
           />
         ) : activeBoard && activeBoardCfg ? (
           /* Sandboxed App Fullscreen / Split-Docked Viewer */
-          activeBoardIsBundle && activeBoard.entry_library_item_id ? (
-            <BundlePreviewFrame
-              libraryItemId={activeBoard.entry_library_item_id}
-              title={activeBoard.title}
+          <div className="space-y-3">
+            {activeBoardActions.length > 0 ? (
+              <section
+                aria-label={copy.collection.appActionsHeading}
+                className="rounded-2xl px-3.5 py-2.5 space-y-2"
+                style={{
+                  background: 'var(--ailora-surface-elevated)',
+                  border: '1px solid var(--ailora-border-subtle)',
+                }}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className="text-[11px] font-medium shrink-0"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    {copy.collection.appActionsHeading}
+                  </span>
+                  {activeBoardActions.map((action) => {
+                    const needsConfirm =
+                      action.kind === 'external' || action.required_approval_class !== 'none';
+                    return (
+                      <button
+                        key={action.id}
+                        type="button"
+                        disabled={busyBoardActionId === action.id}
+                        onClick={() => void requestBoardAction(action)}
+                        className="rounded-full px-3 min-h-[44px] text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        style={{
+                          background: 'var(--ailora-surface-paper)',
+                          border: '1px solid var(--ailora-border-subtle)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                        title={needsConfirm ? copy.collection.appActionsHint : undefined}
+                      >
+                        <Sparkles size={14} aria-hidden="true" className="ailora-sig sig-sparkle" />
+                        <span>{action.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                  {copy.collection.appActionsHint}
+                </p>
+                {pendingBoardAction ? (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-border-subtle)',
+                    }}
+                  >
+                    <span className="text-xs" style={{ color: 'var(--ailora-text-primary)' }}>
+                      {copy.collection.appActionConfirmPrompt(pendingBoardAction.label)}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resolvePendingActionAck(false);
+                          setPendingBoardActionId(null);
+                        }}
+                        className="rounded-full px-3 min-h-[44px] text-xs border-0 cursor-pointer"
+                        style={{
+                          background: 'var(--ailora-surface-subtle)',
+                          color: 'var(--ailora-text-secondary)',
+                        }}
+                      >
+                        {copy.cancelAction}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          // Detach the bridge acknowledgement before the POST starts. A second
+                          // confirmation arriving while this request is in flight owns its own
+                          // ref entry and must not be settled by this older request's result.
+                          const pendingAck = pendingActionAckRef.current;
+                          pendingActionAckRef.current = null;
+                          void requestBoardAction(pendingBoardAction, true).then((accepted) =>
+                            pendingAck?.(accepted),
+                          );
+                        }}
+                        className="rounded-full px-3 min-h-[44px] text-xs border-0 cursor-pointer"
+                        style={{
+                          background: 'var(--ailora-accent-seal)',
+                          color: 'var(--ailora-accent-seal-ink)',
+                        }}
+                      >
+                        {copy.collection.appActionConfirmBtn}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+                {boardActionNotice ? (
+                  <p
+                    role="status"
+                    className="text-xs m-0"
+                    style={{ color: 'var(--ailora-text-secondary)' }}
+                  >
+                    {boardActionNotice}
+                  </p>
+                ) : null}
+              </section>
+            ) : null}
+            <WorkspaceAskStrip
+              key={`board-ask:${activeBoard.id}`}
               copy={copy}
-              frameClassName="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
-              frameStyle={{
-                height: docked ? 'calc(100dvh - 156px)' : 'max(580px, calc(100dvh - 160px))',
-                minHeight: docked ? '440px' : '580px',
-                background: 'var(--ailora-surface-paper)',
+              locale={locale}
+              title={copy.collection.askAppTitle}
+              hint={copy.collection.askAppHint}
+              threadId={activeBoard.workspace_thread_id ?? null}
+              onEnsureThread={async () => {
+                if (onEnsureBoardWorkspace) return onEnsureBoardWorkspace(activeBoard.id);
+                const res = await ailoraApi.ensureBoardWorkspace(activeBoard.id);
+                return res.workspace_thread_id;
               }}
             />
-          ) : (
-            <iframe
-              ref={iframeRef}
-              title={activeBoard.title}
-              sandbox={MICRO_CARD_SANDBOX}
-              srcDoc={stableBoardSrcDoc}
-              className="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
-              style={{
-                height: docked ? 'calc(100dvh - 156px)' : 'max(580px, calc(100dvh - 160px))',
-                minHeight: docked ? '440px' : '580px',
-                background: 'var(--ailora-surface-paper)',
-              }}
-            />
-          )
+            {activeBoardIsBundle && activeBoard.entry_library_item_id ? (
+              <BundlePreviewFrame
+                libraryItemId={activeBoard.entry_library_item_id}
+                title={activeBoard.title}
+                copy={copy}
+                frameClassName="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+                frameStyle={{
+                  height: docked ? 'calc(100dvh - 156px)' : 'max(580px, calc(100dvh - 160px))',
+                  minHeight: docked ? '440px' : '580px',
+                  background: 'var(--ailora-surface-paper)',
+                }}
+              />
+            ) : (
+              <iframe
+                ref={iframeRef}
+                title={activeBoard.title}
+                sandbox={MICRO_CARD_SANDBOX}
+                srcDoc={stableBoardSrcDoc}
+                className="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+                style={{
+                  height: docked ? 'calc(100dvh - 156px)' : 'max(580px, calc(100dvh - 160px))',
+                  minHeight: docked ? '440px' : '580px',
+                  background: 'var(--ailora-surface-paper)',
+                }}
+              />
+            )}
+          </div>
         ) : activeItem ? (
           activeItemKind === 'html' ? (
             /* Standalone or Archived HTML Item: Live Sandboxed Preview + Source Editor + Promote to Ribbon */
@@ -2278,6 +2524,51 @@ export function CollectionWorkspace({
                   <List size={16} aria-hidden="true" />
                 </button>
               </div>
+            </div>
+
+            {/* Lightweight source filter (all / chat / watch / apps) */}
+            <div
+              role="group"
+              aria-label={copy.collection.sourceFilterLabel}
+              className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+            >
+              <span
+                className="text-[11px] shrink-0 px-1"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                {copy.collection.sourceFilterLabel}
+              </span>
+              {(
+                [
+                  ['all', copy.collection.sourceAll],
+                  ['chat', copy.collection.sourceChat],
+                  ['watch', copy.collection.sourceWatch],
+                  ['apps', copy.collection.sourceApps],
+                ] as const
+              ).map(([key, label]) => {
+                const active = sourceFilter === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-label={copy.collection.sourceFilterOptionAria(label)}
+                    aria-pressed={active}
+                    onClick={() => setSourceFilter(key)}
+                    className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-full px-3 py-2 text-[11px] font-medium cursor-pointer"
+                    style={{
+                      background: active
+                        ? 'var(--ailora-surface-subtle)'
+                        : 'var(--ailora-surface-paper)',
+                      color: active ? 'var(--ailora-text-primary)' : 'var(--ailora-text-secondary)',
+                      border: active
+                        ? '1.5px solid var(--ailora-accent-seal)'
+                        : '1px solid var(--ailora-border-subtle)',
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
 
             {/* Apps Section */}

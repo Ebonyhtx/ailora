@@ -1373,7 +1373,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
     }
   });
 
-  it('enforces hash/safety guards on workspace tools and atomic KV ops + 512KB cap on PATCH /api/boards/:id', async () => {
+  it('enforces hash/safety guards on workspace tools and elastic app_kv state on PATCH /api/boards/:id', async () => {
     const h = setupLiveHarness();
     const runTool = async (
       toolObj: ToolSet[string] | undefined,
@@ -1517,7 +1517,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(unconfiguredCmd.ok).toBe(false);
       expect(unconfiguredCmd.error).toContain('AILORA_SANDBOX_BROKER_URL');
 
-      // Board KV persistence API: merge, delete_keys, state_replace, 512KB cap
+      // Board KV persistence API: merge, delete_keys, state_replace, >128KB spill
       const createBoard = await h.app.request('/api/boards', {
         method: 'POST',
         headers: h.headers,
@@ -1559,12 +1559,32 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       const replacedBoard = (await patchReplace.json()) as { config_json: string };
       expect(JSON.parse(replacedBoard.config_json).state).toEqual({ fresh: true });
 
-      const oversizedPatch = await h.app.request('/api/boards/board_kv_test', {
+      const hugeValue = 'x'.repeat(530 * 1024);
+      const largePatch = await h.app.request('/api/boards/board_kv_test', {
         method: 'PATCH',
         headers: h.headers,
-        body: JSON.stringify({ state: { huge: 'x'.repeat(530 * 1024) } }),
+        body: JSON.stringify({ state: { huge: hugeValue } }),
       });
-      expect(oversizedPatch.status).toBe(400);
+      expect(largePatch.status).toBe(200);
+      const kvGet = await h.app.request('/api/boards/board_kv_test/kv/huge', {
+        headers: h.headers,
+      });
+      expect(kvGet.status).toBe(200);
+      const kvRow = (
+        (await kvGet.json()) as {
+          item: { value: string; spilled: boolean; data_class: string };
+        }
+      ).item;
+      expect(kvRow.value).toBe(hugeValue);
+      expect(kvRow.spilled).toBe(true);
+      expect(kvRow.data_class).toBe('user_data');
+      const storedKv = h.db
+        .prepare(
+          "SELECT value_json, data_class FROM app_kv WHERE owner_kind = 'board' AND owner_id = 'board_kv_test' AND key = 'huge'",
+        )
+        .get() as { value_json: string; data_class: string };
+      expect(storedKv.data_class).toBe('user_data');
+      expect(JSON.parse(storedKv.value_json)).toMatchObject({ __ailora_app_kv_spill__: 1 });
     } finally {
       h.cleanup();
     }

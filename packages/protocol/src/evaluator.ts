@@ -177,7 +177,7 @@ export const VerifyExecInputSchema = z.object({
   argv: EvaluatorArgvSchema,
   cwd: z.string().min(1).max(512).optional(),
   timeout_ms: z.number().int().min(1000).max(600_000).default(120_000),
-  max_output_chars: z.number().int().min(200).max(16_000).default(600),
+  max_output_chars: z.number().int().min(200).max(16_000).default(400),
   stdin: z.string().max(65_536).optional(),
 });
 
@@ -234,7 +234,7 @@ export const EVALUATOR_TOOL_DESCRIPTIONS = {
   read_library:
     'Read a Collection (library) item explicitly by its library item id. Read-only; returns metadata plus bounded text content with stable cursor pagination and source URI. Workers cannot access this directory through file paths; app bundles return manifest metadata and bounded entry HTML; evaluator reads are restricted to the frozen verification manifest.',
   verify_exec:
-    'Execute a controlled argv command in the isolated clean-room sandbox (network_profile none; /artifact read-only, /scratch and /evidence writable; never mounts worker workspace). Large output spills to /scratch/logs. Read-only verification primitive for genuine CLI/runtime tests only — never use it to parse or re-check HTML/CSS/JS/Markdown already in the frozen preview.',
+    'Execute a controlled argv command in the isolated clean-room sandbox (network_profile none; /artifact read-only, /scratch and /evidence writable; never mounts worker workspace). Large output spills to /scratch/logs. Read-only verification primitive for genuine CLI/runtime tests only — never use it to parse or re-check HTML/CSS/JS/Markdown already in the frozen preview. Keep argv tiny (total argv <=1200 chars, each argument <=2000; one concise script without comments) and use the default 400-char excerpts unless more output is essential.',
   verify_job_start:
     'Start a persistent background verification job in the isolated clean-room sandbox. Output is captured under /scratch/jobs/<job_id>/ and evidence referenced.',
   verify_job_poll:

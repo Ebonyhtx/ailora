@@ -946,7 +946,11 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
     const nowIso = new Date().toISOString();
     let result: ReturnType<typeof deleteGoalTree> | undefined;
     withImmediateTx(deps.db, () => {
-      result = deleteGoalTree(deps.db, { goalId: id, nowIso });
+      result = deleteGoalTree(deps.db, {
+        goalId: id,
+        nowIso,
+        dataDir: deps.workspaceDataDir,
+      });
       appendAuditLog(deps.db, {
         actor: c.get('session')?.deviceId ?? 'user',
         plane: 'orchestrator',

@@ -113,6 +113,72 @@ export function applyFuzzyPatchHunk(
     };
   }
 
+  const tryFuzzyMatch = ():
+    | { readonly ok: true; readonly result: FuzzyMatchResult }
+    | { readonly ok: false; readonly kind: 'ambiguous' | 'not_found'; readonly error: string } => {
+    // Tier 3: Relative indentation-normalized match (also disambiguates multiple Tier-2 hits)
+    const normTarget = normalizeIndent(tgt.lines);
+    const tier3Hits: number[] = [];
+    for (let i = 0; i <= src.lines.length - n; i += 1) {
+      const slice = normalizeIndent(src.lines.slice(i, i + n));
+      if (slice.every((line, idx) => line === normTarget[idx])) {
+        tier3Hits.push(i);
+      }
+    }
+    if (tier3Hits.length === 1) {
+      const idx = tier3Hits[0]!;
+      const baseIndent = /^[\t ]*/.exec(src.lines[idx] ?? '')?.[0] ?? '';
+      const repNorm = normalizeIndent(repLines).map((l) => (l ? `${baseIndent}${l}` : l));
+      const nextLines = [...src.lines.slice(0, idx), ...repNorm, ...src.lines.slice(idx + n)];
+      return {
+        ok: true,
+        result: { content: nextLines.join(src.eol), matchTier: 3 },
+      };
+    }
+    if (tier3Hits.length > 1) {
+      return {
+        ok: false,
+        kind: 'ambiguous',
+        error: `Patch target matched ${tier3Hits.length} blocks after indent normalization.`,
+      };
+    }
+    if (tier2Hits.length > 1) {
+      return {
+        ok: false,
+        kind: 'ambiguous',
+        error: `Patch target matched ${tier2Hits.length} blocks after whitespace trimming.`,
+      };
+    }
+
+    // Tier 4: Anchored first/last line match for multi-line blocks (>= 3 lines)
+    if (n >= 3) {
+      const firstTrim = trimmedTarget[0]!;
+      const lastTrim = trimmedTarget[n - 1]!;
+      if (firstTrim && lastTrim) {
+        const tier4Hits: number[] = [];
+        for (let i = 0; i <= src.lines.length - n; i += 1) {
+          if (src.lines[i]!.trim() === firstTrim && src.lines[i + n - 1]!.trim() === lastTrim) {
+            tier4Hits.push(i);
+          }
+        }
+        if (tier4Hits.length === 1) {
+          const idx = tier4Hits[0]!;
+          const nextLines = [...src.lines.slice(0, idx), ...repLines, ...src.lines.slice(idx + n)];
+          return {
+            ok: true,
+            result: { content: nextLines.join(src.eol), matchTier: 4 },
+          };
+        }
+      }
+    }
+
+    return {
+      ok: false,
+      kind: 'not_found',
+      error: 'Patch target did not match any block in file.',
+    };
+  };
+
   if (options.allowFuzzy === false) {
     if (tier2Hits.length > 1) {
       return {
@@ -120,68 +186,29 @@ export function applyFuzzyPatchHunk(
         error: `Patch target matched ${tier2Hits.length} blocks after line-level trimming; include more surrounding context.`,
       };
     }
+    const fuzzyProbe = tryFuzzyMatch();
+    if (fuzzyProbe.ok) {
+      return {
+        ok: false,
+        error: `Patch target did not match exact or line-level text, but fuzzy matching found a unique tier ${fuzzyProbe.result.matchTier} match. Call edit again with fuzzy=true and the same hunks (returns a visible diff preview).`,
+      };
+    }
+    if (fuzzyProbe.kind === 'ambiguous') {
+      return {
+        ok: false,
+        error: `Patch target matched multiple blocks even with fuzzy matching (${fuzzyProbe.error}) Include more surrounding context.`,
+      };
+    }
     return {
       ok: false,
       error:
-        'Patch target did not match exact or line-level text. Set fuzzy=true to enable indentation-normalized/anchored fuzzy matching (returns a visible diff preview).',
+        'Patch target did not match exact, line-level or fuzzy text in the current file. Re-read the current relevant lines and correct this hunk; do not repeat the same hunks unchanged.',
     };
   }
 
-  // Tier 3: Relative indentation-normalized match (also disambiguates multiple Tier-2 hits)
-  const normTarget = normalizeIndent(tgt.lines);
-  const tier3Hits: number[] = [];
-  for (let i = 0; i <= src.lines.length - n; i += 1) {
-    const slice = normalizeIndent(src.lines.slice(i, i + n));
-    if (slice.every((line, idx) => line === normTarget[idx])) {
-      tier3Hits.push(i);
-    }
-  }
-  if (tier3Hits.length === 1) {
-    const idx = tier3Hits[0]!;
-    const baseIndent = /^[\t ]*/.exec(src.lines[idx] ?? '')?.[0] ?? '';
-    const repNorm = normalizeIndent(repLines).map((l) => (l ? `${baseIndent}${l}` : l));
-    const nextLines = [...src.lines.slice(0, idx), ...repNorm, ...src.lines.slice(idx + n)];
-    return {
-      ok: true,
-      result: { content: nextLines.join(src.eol), matchTier: 3 },
-    };
-  }
-  if (tier3Hits.length > 1) {
-    return {
-      ok: false,
-      error: `Patch target matched ${tier3Hits.length} blocks after indent normalization.`,
-    };
-  }
-  if (tier2Hits.length > 1) {
-    return {
-      ok: false,
-      error: `Patch target matched ${tier2Hits.length} blocks after whitespace trimming.`,
-    };
-  }
-
-  // Tier 4: Anchored first/last line match for multi-line blocks (>= 3 lines)
-  if (n >= 3) {
-    const firstTrim = trimmedTarget[0]!;
-    const lastTrim = trimmedTarget[n - 1]!;
-    if (firstTrim && lastTrim) {
-      const tier4Hits: number[] = [];
-      for (let i = 0; i <= src.lines.length - n; i += 1) {
-        if (src.lines[i]!.trim() === firstTrim && src.lines[i + n - 1]!.trim() === lastTrim) {
-          tier4Hits.push(i);
-        }
-      }
-      if (tier4Hits.length === 1) {
-        const idx = tier4Hits[0]!;
-        const nextLines = [...src.lines.slice(0, idx), ...repLines, ...src.lines.slice(idx + n)];
-        return {
-          ok: true,
-          result: { content: nextLines.join(src.eol), matchTier: 4 },
-        };
-      }
-    }
-  }
-
-  return { ok: false, error: 'Patch target did not match any block in file.' };
+  const fuzzyResult = tryFuzzyMatch();
+  if (fuzzyResult.ok) return { ok: true, result: fuzzyResult.result };
+  return { ok: false, error: fuzzyResult.error };
 }
 
 export interface WorkspaceTextStats {

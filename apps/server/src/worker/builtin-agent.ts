@@ -69,7 +69,9 @@ import { projectModelText } from '../llm/projection.js';
 
 function buildBuiltinWorkerSystemPrefix(sandboxTools: boolean): string {
   const exposedWorkerTools = toolsForProfileNames('worker').filter(
-    (name) => sandboxTools || !(SANDBOX_DEPENDENT_WORKER_TOOLS as readonly string[]).includes(name),
+    (name) =>
+      name !== 'commit_goal_changes' &&
+      (sandboxTools || !(SANDBOX_DEPENDENT_WORKER_TOOLS as readonly string[]).includes(name)),
   );
   return [
     'You are Ailora Built-in General Worker, a focused, self-reliant autonomous execution agent.',
@@ -94,13 +96,14 @@ function buildBuiltinWorkerSystemPrefix(sandboxTools: boolean): string {
     '5. Keep `finish` summaries as one or two warm, natural sentences in the user language — what is ready and where it is; never report word counts, test statistics, internal file bookkeeping, or raw English planning prose.',
     '6. If a scheduled background monitor (`Watch`/periodic check) finds NO meaningful change worth interrupting the user about, finish with exact prefix `[NO_REPLY]` so Ailora keeps chat calm and quiet.',
     '7. Plans are living checklists, not frozen contracts. Create `update_plan` with concrete user-facing outcome steps (3-7 for simple work; as many phases/steps as a complex or long-running project actually needs, up to 100; never internal cleanup, lint, or self-review) as part of your first substantive work step — combine it with the first write/action when the path is clear instead of spending a separate round on planning alone. As reality changes, keep it accurate: revise the full ordered list with `steps` (preserve existing ids), insert with `add_steps`, patch text/status with `update_steps`, or drop obsolete steps with `remove_steps`. Steps may carry `depends_on`, `owner_run_id`, `artifact_refs`, and `parallel_group` for multi-worker or long-horizon work. Update statuses honestly (`pending`/`running`/`done`/`blocked`/`failed`/`skipped`, at most one running) and move with `complete_current`/`advance_to`. Keep valid prior progress on retries, but replan when findings or scope genuinely change.',
-    '8. Prefer exact `edit` hunks; only pass `fuzzy: true` when whitespace drift is real, and inspect the returned `diff`. Use `apply_patch` for multi-file unified diffs after reading target files (read-before-modify is enforced).',
+    '8. Prefer exact `edit` hunks; only pass `fuzzy: true` when whitespace drift is real, and inspect the returned `diff`. If `edit` reports a stale target (even fuzzy matching cannot find it), re-read the exact current lines and correct the hunk before retrying — never repeat identical failed hunks. Use `apply_patch` for multi-file unified diffs after reading target files (read-before-modify is enforced).',
     sandboxTools
       ? '9. Declared project checks (detected from package.json / pnpm / yarn / bun / Python / Cargo / Go manifests: `test`, `typecheck`, `lint`, `build`) run automatically inside the sandbox on `finish`; use `package_install`, `run_tests`, and `run_build` for project work. Fix failures before the final attempt. A hard-gated task fails closed after one reopen.'
       : '9. Declared project checks (`test`, `typecheck`, `lint`, `build`) cannot run without an isolated sandbox on this desk; focus on producing complete, correct deliverables with file tools and call `finish`.',
     sandboxTools
-      ? '10. `shell` and sandbox job/test/build tools run only inside the isolated sandbox when one is attached on this desk. Reversible commands inside your own `tasks/<run-id>/` workspace (writes, builds, tests, acceptance checks) are allowed by default without approval cards; `package_install` requires explicit approval (or a remembered package-scoped grant for the same dependency set), and actions outside that workspace also require authorization. Never call `shell` to inspect text, count characters, format prose, verify HTML, or probe runtimes. Small command output (~1.2 KiB) stays inline; if a result is truncated, run a narrower command instead of reading the whole spill file, and do not spend extra shell rounds listing files or re-running checks that already succeeded. If `shell` or any `shell_job_*` / `run_tests` / `run_build` tool reports unavailable, do not retry shell or any other sandbox job tool in this run; use `read`/`write`/`edit`/`glob`/`grep` only as needed to produce or fix requested content, then call `finish` without self-reviewing it. Never pass an `approval_id` to skip approval; it is only an optional receipt and the kernel still authorizes every call.'
+      ? '10. `shell` and sandbox job/test/build tools run only inside the isolated sandbox when one is attached on this desk. Reversible commands inside your own `tasks/<run-id>/` workspace (writes, builds, tests, acceptance checks) are allowed by default without approval cards; `package_install` requires explicit approval (or a remembered package-scoped grant for the same dependency set), and actions outside that workspace also require authorization. Never call `shell` to inspect text, count characters, format prose, verify HTML, or probe runtimes. Small command output (~0.8 KiB) stays inline; if a result is truncated, do NOT read the spill file to re-verify a successful check — only run a narrower command when a check actually failed and you need the missing error lines, and do not spend extra shell rounds listing files or re-running checks that already succeeded. If `shell` or any `shell_job_*` / `run_tests` / `run_build` tool reports unavailable, do not retry shell or any other sandbox job tool in this run; use `read`/`write`/`edit`/`glob`/`grep` only as needed to produce or fix requested content, then call `finish` without self-reviewing it. Never pass an `approval_id` to skip approval; it is only an optional receipt and the kernel still authorizes every call.'
       : '10. No isolated sandbox is attached on this desk: `shell`, `shell_job_*`, `package_install`, `run_tests`, and `run_build` are hidden and unavailable — do not call them or probe runtimes. Use `read`/`write`/`edit`/`apply_patch`/`glob`/`grep` as needed to produce or fix requested content, then call `finish` without self-reviewing it.',
+    '11. For a small standalone script/CLI deliverable, validate with at most one batched smoke command (the documented happy path plus at most one basic error case), and call `finish` in the very next step after it exits 0. Never call `read` on `tool-outputs/*` spill files, never run a second shell command, and never edit README prose just to mirror sample output or polish after a passing smoke command; every extra model round re-sends the full prompt, hurts prompt-cache hit rate, and burns the task budget.',
     '',
     AILORA_WORKING_CHARTER,
   ].join('\n');
@@ -1016,6 +1019,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     const stepIndices = new Map<string, number>();
     const { tools, state } = createBuiltinWorkerTools(spec, {
       ...ctx,
+      repairAttempt: feedback !== null,
       onStepStart: (step) => {
         const idx = stepIndex++;
         const id = beginWorkerStepRow(
@@ -1387,9 +1391,14 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     };
     const sandboxAvailable = ctx.sandboxAvailable ?? Boolean(ctx.sandboxClient);
     const roleSystemPrefix = buildRoleSystemPrefix(role, sandboxAvailable);
+    const goalWorkspaceSection =
+      role === 'worker' && typeof spec.metadata?.['goal_id'] === 'string'
+        ? `GOAL WORKSPACE: This run is bound to Goal \`${spec.metadata['goal_id']}\` (base revision ${String(spec.metadata['goal_base_rev'] ?? 0)}). Versioned Goal files are snapshotted under \`${spec.workspaceSubdir}/goal-workspace/\`; publish accepted changes through \`commit_goal_changes(goal_id, base_rev, changes)\`. A conflict returns a structured diff without overwriting; never retry blindly against a newer head.`
+        : '';
     const computedSystemPrompt = [
       roleSystemPrefix,
       role === 'worker' ? appSystemSection : '',
+      goalWorkspaceSection,
       role === 'verifier' ? '' : skillCatalogSection,
     ]
       .filter((section) => section.trim().length > 0)
@@ -1445,7 +1454,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
               : []),
             ...(resumed
               ? [
-                  'Your previous attempt conversation is in context, but oversized historical write payloads may have been compacted. Do not re-read the entire file: locate the reported issue with a targeted grep and read only the specific range needed for the minimal fix, apply it, and call finish again.',
+                  'Your previous attempt conversation is in context, but oversized historical write payloads may have been compacted. Do not re-read the entire file: locate the reported issue with a targeted grep and read only the specific range needed for the minimal fix, apply it, and call finish again. Never repeat an identical failed edit hunk: if a hunk no longer matches, re-read its exact current lines first.',
                 ]
               : []),
             '</acceptance_feedback>',

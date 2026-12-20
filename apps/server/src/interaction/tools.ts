@@ -21,7 +21,12 @@ import {
 import { getThemeColors } from '@ailora/design-tokens';
 import { CheckpointStore, isWebFetchAllowed } from '../approval/index.js';
 import { projectModelText } from '../llm/index.js';
-import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  restoreBoardLifecycle,
+  withImmediateTx,
+} from '../db/index.js';
 import { PluginService } from '../db/index.js';
 import {
   createRoutineWithWatchGoal,
@@ -2416,6 +2421,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             ctx.db
               .prepare('UPDATE boards SET deleted_at = NULL, updated_at = ? WHERE id = ?')
               .run(nowIso, targetBoard.id);
+            restoreBoardLifecycle(ctx.db, { boardId: targetBoard.id, nowIso });
             if (targetBoard.entry_library_item_id) {
               ctx.db
                 .prepare('UPDATE library_items SET deleted_at = NULL WHERE id = ?')
@@ -2448,6 +2454,13 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
         if (targetItem) {
           withImmediateTx(ctx.db, () => {
+            const linkedBoardIds = (
+              ctx.db
+                .prepare(
+                  'SELECT id FROM boards WHERE entry_library_item_id = ? AND deleted_at IS NOT NULL',
+                )
+                .all(targetItem.id) as Array<{ id: string }>
+            ).map((row) => row.id);
             ctx.db
               .prepare('UPDATE library_items SET deleted_at = NULL WHERE id = ?')
               .run(targetItem.id);
@@ -2456,6 +2469,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 'UPDATE boards SET deleted_at = NULL, updated_at = ? WHERE entry_library_item_id = ? AND deleted_at IS NOT NULL',
               )
               .run(nowIso, targetItem.id);
+            for (const boardId of linkedBoardIds) {
+              restoreBoardLifecycle(ctx.db, { boardId, nowIso });
+            }
             appendEventLog(ctx.db, {
               eventType: 'library.updated',
               entityType: 'library_item',

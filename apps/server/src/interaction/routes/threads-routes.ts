@@ -62,12 +62,15 @@ const PostMessageSchema = z
 export function registerThreadsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
   app.get('/api/threads', (c) => {
     const includeArchived = c.req.query('include_archived') === '1';
-    const sql = includeArchived
-      ? `SELECT * FROM threads
-       ORDER BY CASE kind WHEN 'main' THEN 0 ELSE 1 END, (archived_at IS NOT NULL) ASC, pinned DESC, updated_at DESC`
-      : `SELECT * FROM threads
-       WHERE archived_at IS NULL
-       ORDER BY CASE kind WHEN 'main' THEN 0 ELSE 1 END, pinned DESC, updated_at DESC`;
+    const includeWorkspace = c.req.query('include_workspace') === '1';
+    const clauses: string[] = [];
+    if (!includeArchived) clauses.push('archived_at IS NULL');
+    if (!includeWorkspace) clauses.push("kind <> 'workspace'");
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const sql = `SELECT * FROM threads
+       ${where}
+       ORDER BY CASE kind WHEN 'main' THEN 0 WHEN 'branch' THEN 1 ELSE 2 END,
+                ${includeArchived ? '(archived_at IS NOT NULL) ASC,' : ''} pinned DESC, updated_at DESC`;
     const rows = deps.db.prepare(sql).all();
     return c.json({ items: rows });
   });
@@ -113,6 +116,12 @@ export function registerThreadsRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
       const existing = deps.db.prepare('SELECT id, kind FROM threads WHERE id = ?').get(id) as
         { id: string; kind: string } | undefined;
       if (!existing) throw new AiloraError('ERR_NOT_FOUND', `Thread "${id}" not found`);
+      if (existing.kind === 'workspace') {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          'Workspace threads are managed by their owning Goal or App lifecycle',
+        );
+      }
       if (body.archived !== undefined && existing.kind === 'main') {
         throw new AiloraError('ERR_CONFLICT', 'Main companion thread cannot be archived');
       }
@@ -142,6 +151,12 @@ export function registerThreadsRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     if (!row) throw new AiloraError('ERR_NOT_FOUND', `Thread "${id}" not found`);
     if (row.kind === 'main') {
       throw new AiloraError('ERR_CONFLICT', 'Main companion thread cannot be deleted');
+    }
+    if (row.kind === 'workspace') {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        'Workspace threads cannot be deleted directly; delete the owning Goal or App instead',
+      );
     }
     withImmediateTx(deps.db, () => {
       const nowIso = new Date().toISOString();

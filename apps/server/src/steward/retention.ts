@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  restoreBoardLifecycle,
+  withImmediateTx,
+} from '../db/index.js';
 import type { AttentionGate } from './attention-gate.js';
 
 export const TRASH_RETENTION_DAYS = 30;
@@ -290,11 +295,21 @@ export function applyTrashReminderDecision(params: {
             .run(params.targetId).changes,
         ) > 0;
       if (restored) {
+        const linkedBoardIds = (
+          params.db
+            .prepare(
+              'SELECT id FROM boards WHERE entry_library_item_id = ? AND deleted_at IS NOT NULL',
+            )
+            .all(params.targetId) as Array<{ id: string }>
+        ).map((row) => row.id);
         params.db
           .prepare(
             'UPDATE boards SET deleted_at = NULL, updated_at = ? WHERE entry_library_item_id = ? AND deleted_at IS NOT NULL',
           )
           .run(nowIso, params.targetId);
+        for (const boardId of linkedBoardIds) {
+          restoreBoardLifecycle(params.db, { boardId, nowIso });
+        }
         appendEventLog(params.db, {
           eventType: 'library.updated',
           entityType: 'library_item',
@@ -313,6 +328,7 @@ export function applyTrashReminderDecision(params: {
         params.db
           .prepare('UPDATE boards SET deleted_at = NULL, updated_at = ? WHERE id = ?')
           .run(nowIso, board.id);
+        restoreBoardLifecycle(params.db, { boardId: board.id, nowIso });
         if (board.entry_library_item_id) {
           params.db
             .prepare('UPDATE library_items SET deleted_at = NULL WHERE id = ?')

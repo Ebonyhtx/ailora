@@ -621,6 +621,10 @@ export class EvaluatorSession {
     return isRecord(packet) ? packet : undefined;
   }
 
+  isUiArtifact(): boolean {
+    return this.isUiArtifactForVerdict();
+  }
+
   artifactFiles(): readonly EvaluatorSnapshotFile[] {
     return this.snapshot.files;
   }
@@ -2320,7 +2324,7 @@ export class EvaluatorSession {
       return { ok: false, error_code: 'ERR_VALIDATION', error: 'argv must not be empty' };
     }
     const timeoutMs = Math.min(Math.max(input.timeout_ms ?? 120_000, 1000), 600_000);
-    const maxChars = Math.min(Math.max(input.max_output_chars ?? 600, 200), 16_000);
+    const maxChars = Math.min(Math.max(input.max_output_chars ?? 400, 200), 16_000);
     const id = `xe_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     const scriptName = `${id}.sh`;
     let scriptPath: string;
@@ -2421,22 +2425,23 @@ export class EvaluatorSession {
         exitCode,
         failureFlags: execFailureFlags,
       });
+      // Keep the model-facing tool result lean for multi-turn prompt-cache reuse: false
+      // timeout/OOM flags, zero stderr and byte counts for unclipped output add no information
+      // (the same fields stay in the evidence ledger result). Clipped logs retain paths/hashes.
       return {
         ok: execOk,
         exit_code: result.exit_code,
-        timed_out: result.timed_out,
-        oom_killed: result.oom_killed,
+        ...(result.timed_out ? { timed_out: true } : {}),
+        ...(result.oom_killed ? { oom_killed: true } : {}),
         stdout_excerpt: result.stdout_excerpt,
         ...(stderrBuf.byteLength > 0 ? { stderr_excerpt: result.stderr_excerpt } : {}),
-        stdout_bytes: result.stdout_bytes,
-        stderr_bytes: result.stderr_bytes,
-        // Full output that already fits in the returned excerpt needs no duplicate log refs in
-        // the prompt tail; spill paths/hashes are included only when a log was actually clipped.
         ...(logTruncated
           ? {
+              stdout_bytes: result.stdout_bytes,
+              ...(stderrBuf.byteLength > 0 ? { stderr_bytes: result.stderr_bytes } : {}),
               log_paths: {
                 stdout: result.log_paths.stdout,
-                stderr: result.log_paths.stderr,
+                ...(stderrBuf.byteLength > 0 ? { stderr: result.log_paths.stderr } : {}),
               },
               log_sha256: {
                 stdout: result.log_sha256.stdout,
@@ -2522,17 +2527,17 @@ export class EvaluatorSession {
           return {
             ok: false,
             exit_code: result.exit_code,
-            timed_out: result.timed_out,
-            oom_killed: result.oom_killed,
+            ...(result.timed_out ? { timed_out: true } : {}),
+            ...(result.oom_killed ? { oom_killed: true } : {}),
             stdout_excerpt: result.stdout_excerpt,
             ...(stderrBuf.byteLength > 0 ? { stderr_excerpt: result.stderr_excerpt } : {}),
-            stdout_bytes: result.stdout_bytes,
-            stderr_bytes: result.stderr_bytes,
             ...(logTruncated
               ? {
+                  stdout_bytes: result.stdout_bytes,
+                  ...(stderrBuf.byteLength > 0 ? { stderr_bytes: result.stderr_bytes } : {}),
                   log_paths: {
                     stdout: result.log_paths.stdout,
-                    stderr: result.log_paths.stderr,
+                    ...(stderrBuf.byteLength > 0 ? { stderr: result.log_paths.stderr } : {}),
                   },
                   log_sha256: {
                     stdout: result.log_sha256.stdout,
@@ -3064,49 +3069,6 @@ export class EvaluatorSession {
     }
     const allStepResults = result.step_results ?? [];
     const failedSteps = allStepResults.filter((item) => !item.ok);
-    const browserSource = `browser://${this.runId}/${callId}`;
-    const wrapBrowserText = (suffix: string, text: string, maxChars?: number): string =>
-      wrapUntrustedArtifact(
-        `${browserSource}/${suffix}`,
-        text,
-        maxChars !== undefined ? { maxContentChars: maxChars } : undefined,
-      );
-    const payload = {
-      url: wrapBrowserText('url', result.url),
-      title: wrapBrowserText('title', result.title),
-      console_errors: [...result.console_errors]
-        .slice(0, 64)
-        .map((line, index) => wrapBrowserText(`console/${index}`, line)),
-      page_errors: [...result.page_errors]
-        .slice(0, 64)
-        .map((line, index) => wrapBrowserText(`page-error/${index}`, line)),
-      failed_requests: result.failed_requests.slice(0, 64).map((item, index) => ({
-        url: wrapBrowserText(`request/${index}`, item.url),
-        ...(item.status !== undefined ? { status: item.status } : {}),
-      })),
-      screenshots: screenshotRecords.map((item) => ({ path: item.path })),
-      findings: [...result.findings]
-        .slice(0, 32)
-        .map((finding, index) => wrapBrowserText(`finding/${index}`, String(finding))),
-      // Successful per-step entries are summarized as counts to keep the cached prompt tail
-      // compact; failed steps keep their full diagnostic detail.
-      ...(allStepResults.length > 0
-        ? {
-            steps_total: allStepResults.length,
-            steps_passed: allStepResults.length - failedSteps.length,
-            step_results: failedSteps.map((item, index) => ({
-              step: item.step,
-              action: item.action,
-              ok: item.ok,
-              detail: wrapBrowserText(`step/${index}/detail`, item.detail),
-            })),
-          }
-        : {}),
-      ...(result.page_excerpt
-        ? { page_excerpt: wrapBrowserText('page_excerpt', result.page_excerpt, 160) }
-        : {}),
-      ...(result.layout ? { layout: result.layout } : {}),
-    };
     const browserFailureFlags = [
       ...(result.console_errors.length > 0 ? ['console_errors'] : []),
       ...(result.page_errors.length > 0 ? ['page_errors'] : []),
@@ -3114,6 +3076,83 @@ export class EvaluatorSession {
       ...(result.layout?.horizontal_overflow ? ['horizontal_overflow'] : []),
     ];
     const browserOk = result.ok && browserFailureFlags.length === 0;
+    const browserSource = `browser://${this.snapshot.snapshotId}/${callId}`;
+    const wrapBrowserText = (suffix: string, text: string, maxChars?: number): string =>
+      wrapUntrustedArtifact(
+        `${browserSource}/${suffix}`,
+        text,
+        maxChars !== undefined ? { maxContentChars: maxChars } : undefined,
+      );
+    // Clean successes omit empty diagnostic arrays, synthetic-origin URL/screenshot paths and
+    // settled step lists to keep the uncached evaluator tool-result tail tiny across turns.
+    // Failure results retain full diagnostics (URL, errors, failed requests, findings, steps).
+    const payload: Record<string, unknown> = {
+      ...(browserOk ? {} : { url: wrapBrowserText('url', result.url) }),
+      title: wrapBrowserText('title', result.title),
+      ...(result.console_errors.length > 0
+        ? {
+            console_errors: [...result.console_errors]
+              .slice(0, 64)
+              .map((line, index) => wrapBrowserText(`console/${index}`, line)),
+          }
+        : {}),
+      ...(result.page_errors.length > 0
+        ? {
+            page_errors: [...result.page_errors]
+              .slice(0, 64)
+              .map((line, index) => wrapBrowserText(`page-error/${index}`, line)),
+          }
+        : {}),
+      ...(result.failed_requests.length > 0
+        ? {
+            failed_requests: result.failed_requests.slice(0, 64).map((item, index) => ({
+              url: wrapBrowserText(`request/${index}`, item.url),
+              ...(item.status !== undefined ? { status: item.status } : {}),
+            })),
+          }
+        : {}),
+      ...(!browserOk && screenshotRecords.length > 0
+        ? { screenshots: screenshotRecords.map((item) => ({ path: item.path })) }
+        : {}),
+      ...(result.findings.length > 0
+        ? {
+            findings: [...result.findings]
+              .slice(0, 32)
+              .map((finding, index) => wrapBrowserText(`finding/${index}`, String(finding))),
+          }
+        : {}),
+      // Successful per-step entries are summarized as counts to keep the cached prompt tail
+      // compact; failed steps keep their full diagnostic detail.
+      ...(allStepResults.length > 0
+        ? {
+            steps_total: allStepResults.length,
+            steps_passed: allStepResults.length - failedSteps.length,
+            ...(failedSteps.length > 0
+              ? {
+                  step_results: failedSteps.map((item, index) => ({
+                    step: item.step,
+                    action: item.action,
+                    ok: item.ok,
+                    detail: wrapBrowserText(`step/${index}/detail`, item.detail),
+                  })),
+                }
+              : {}),
+          }
+        : {}),
+      ...(result.page_excerpt
+        ? { page_excerpt: wrapBrowserText('page_excerpt', result.page_excerpt, 160) }
+        : {}),
+      ...(result.layout
+        ? {
+            layout: {
+              horizontal_overflow: result.layout.horizontal_overflow,
+              overflow_x: result.layout.overflow_x,
+              viewport_width: result.layout.viewport_width,
+              scroll_width: result.layout.scroll_width,
+            },
+          }
+        : {}),
+    };
     const entry = this.addEvidence({
       kind: 'verify_browser',
       toolName: 'verify_browser',

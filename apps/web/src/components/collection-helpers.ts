@@ -8,10 +8,49 @@ import {
   DeviceMobile as Smartphone,
   Sparkle as Sparkles,
 } from '@phosphor-icons/react';
+import { AppDeclaredActionsSchema, type AppDeclaredAction } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
 import type { BoardConfig, LibraryItemRecord } from '../lib/types.js';
 
 export type CategoryFilter = 'all' | 'apps' | 'docs' | 'images' | 'videos' | 'files';
+export type CollectionSourceFilter = 'all' | 'chat' | 'watch' | 'apps';
+
+export function parseDeclaredActions(config: BoardConfig): AppDeclaredAction[] {
+  if (!config.actions) return [];
+  const parsed = AppDeclaredActionsSchema.safeParse(config.actions);
+  return parsed.success ? parsed.data : [];
+}
+
+export function classifyLibrarySource(
+  item: LibraryItemRecord,
+  goalRunIds: ReadonlySet<string>,
+): Exclude<CollectionSourceFilter, 'all'> {
+  let tags: string[] = [];
+  try {
+    const parsed = JSON.parse(item.tags_json ?? '[]') as unknown;
+    if (Array.isArray(parsed)) {
+      tags = parsed.filter((tag): tag is string => typeof tag === 'string');
+    }
+  } catch {
+    tags = [];
+  }
+  if (
+    tags.some(
+      (tag) =>
+        tag === 'goal_workspace' ||
+        tag === 'goal' ||
+        tag.startsWith('goal:') ||
+        tag.startsWith('source:goal:'),
+    )
+  ) {
+    return 'watch';
+  }
+  if (tags.some((tag) => tag === 'board' || tag === 'app' || tag.startsWith('board:'))) {
+    return 'apps';
+  }
+  if (item.source_run_id && goalRunIds.has(item.source_run_id)) return 'watch';
+  return 'chat';
+}
 export type LibraryItemKind =
   | 'image'
   | 'video'

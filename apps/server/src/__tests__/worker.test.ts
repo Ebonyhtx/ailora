@@ -38,6 +38,7 @@ import { SealedVault, SecretRedactor } from '../vault/index.js';
 import {
   BuiltinGeneralWorkerAdapter,
   HttpAgentWorkerAdapter,
+  WORKER_SANDBOX_OUTPUT_BUDGET,
   WorkerRegistry,
   applyFuzzyPatchHunk,
   containsCspBlockedEval,
@@ -307,6 +308,28 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(boundedCjk.text).toContain('第1行');
       expect(boundedCjk.text).toContain('第400行');
       expect(boundedCjk.text).not.toContain('\uFFFD');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the default worker shell/spill-read preview within the compact cache-tail budget', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-spill-budget-'));
+    try {
+      expect(WORKER_SANDBOX_OUTPUT_BUDGET).toEqual({ maxLines: 80, maxBytes: 800 });
+      const lines = Array.from({ length: 120 }, (_, index) => `line-${index + 1}`);
+      const bounded = spillLargeToolOutput({
+        dataDir: dir,
+        runId: 'run_s1',
+        toolName: 'shell',
+        content: lines.join('\n'),
+        budget: WORKER_SANDBOX_OUTPUT_BUDGET,
+      });
+      expect(bounded.spilled).toBe(true);
+      expect(Buffer.byteLength(bounded.text, 'utf8')).toBeLessThanOrEqual(800);
+      expect(bounded.text).toContain('inspect only to debug a failed check');
+      expect(bounded.text).toContain('line-1');
+      expect(bounded.text).toContain('line-120');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -620,7 +643,11 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         },
       );
 
-      expect(Object.keys(tools).sort()).toEqual(toolsForProfileNames('worker').sort());
+      expect(Object.keys(tools).sort()).toEqual(
+        toolsForProfileNames('worker')
+          .filter((name) => name !== 'commit_goal_changes')
+          .sort(),
+      );
       expect(Object.keys(tools)).not.toContain('spawn_subagent');
       expect(Object.keys(tools)).not.toContain('wait_subagent');
       expect(Object.keys(tools)).not.toContain('ask_user');
@@ -697,6 +724,104 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(fin.ok).toBe(true);
       expect(state.finishAccepted).toBe(true);
       expect(existsSync(join(h.dir, `tasks/${h.runId}/RESULT.md`))).toBe(false);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('exposes commit_goal_changes only to Goal-bound workers and commits through base_rev CAS', async () => {
+    const h = setupWorkerHarness();
+    try {
+      type Exec = (input: unknown) => Promise<unknown>;
+      const nowIso = '2026-12-20T12:00:00.000Z';
+      h.db
+        .prepare(
+          `INSERT INTO goals (id, kind, parent_id, title, status, thread_id, created_at, updated_at)
+           VALUES ('gol_worker', 'goal', NULL, 'Worker Goal', 'active', 'thread_main', ?, ?)`,
+        )
+        .run(nowIso, nowIso);
+      const createTools = (metadata: Record<string, unknown>) =>
+        createBuiltinWorkerTools(
+          {
+            runId: h.runId,
+            threadId: 'thread_main',
+            traceId: 'tr_goal_tool',
+            title: 'Goal Worker',
+            intent: 'Commit goal files',
+            mode: 'react',
+            adapter: 'builtin',
+            agentRole: 'worker',
+            acceptanceCriteria: [],
+            workspaceSubdir: `tasks/${h.runId}`,
+            maxRounds: 4,
+            maxCostUsd: 1.0,
+            timeoutMs: 60_000,
+            inputRefs: [],
+            metadata,
+          },
+          {
+            db: h.db,
+            dataDir: h.dir,
+            gateway: h.gateway,
+            approvalGate: h.approvalGate,
+            abortSignal: new AbortController().signal,
+            drainSteers: () => [],
+          },
+        ).tools;
+
+      const unbound = createTools({});
+      expect(unbound['commit_goal_changes']).toBeUndefined();
+
+      const bound = createTools({ goal_id: 'gol_worker', goal_base_rev: 0 });
+      const commitTool = bound['commit_goal_changes'];
+      expect(commitTool).toBeTruthy();
+      const wrongGoal = (await (commitTool!.execute as Exec)({
+        goal_id: 'gol_other',
+        base_rev: 0,
+        changes: [{ path: 'docs/a.md', op: 'write', content: 'nope' }],
+      })) as { ok: boolean };
+      expect(wrongGoal.ok).toBe(false);
+
+      const committed = (await (commitTool!.execute as Exec)({
+        goal_id: 'gol_worker',
+        base_rev: 0,
+        message_md: 'worker commit',
+        changes: [{ path: 'docs/a.md', op: 'write', content: 'hello' }],
+      })) as { ok: boolean; head_rev: number };
+      expect(committed).toMatchObject({ ok: true, head_rev: 1 });
+
+      // Even after the workspace advances to rev 1, a run snapshotted at rev 0 must not retry
+      // against the newer head supplied by the model.
+      const rebound = (await (commitTool!.execute as Exec)({
+        goal_id: 'gol_worker',
+        base_rev: 1,
+        changes: [{ path: 'docs/a.md', op: 'write', content: 'bypass' }],
+      })) as { ok: boolean; error_code?: string };
+      expect(rebound.ok).toBe(false);
+      expect(rebound.error_code).toBe('ERR_VALIDATION');
+      expect(
+        (
+          h.db
+            .prepare('SELECT COUNT(*) AS cnt FROM goal_workspace_revisions WHERE goal_id = ?')
+            .get('gol_worker') as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+      expect(
+        (
+          h.db
+            .prepare('SELECT head_rev FROM goal_workspaces WHERE goal_id = ?')
+            .get('gol_worker') as { head_rev: number }
+        ).head_rev,
+      ).toBe(1);
+
+      const stale = (await (commitTool!.execute as Exec)({
+        goal_id: 'gol_worker',
+        base_rev: 0,
+        changes: [{ path: 'docs/a.md', op: 'write', content: 'stale' }],
+      })) as { ok: boolean; code: string; diff: { entries: unknown[] } };
+      expect(stale.ok).toBe(false);
+      expect(stale.code).toBe('goal_commit_conflict');
+      expect(stale.diff.entries.length).toBeGreaterThan(0);
     } finally {
       h.cleanup();
     }
@@ -878,6 +1003,93 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
+  it('returns requested content on repair reads and hints regex queries used in literal mode', async () => {
+    const h = setupWorkerHarness();
+    try {
+      type Exec = (input: unknown) => Promise<unknown>;
+      const lines = Array.from({ length: 40 }, (_, i) => `line ${i + 1} alpha`).join('\n');
+      const { tools } = createBuiltinWorkerTools(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_repair_read',
+          title: '修复应用',
+          intent: '定位并修复验收未通过的问题',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          browserSessionManager: createFakeBrowserSessionPort(),
+          repairAttempt: true,
+        },
+      );
+      const writeRes = (await (tools.write!.execute as Exec)({
+        path: 'apps/app/long.html',
+        content: lines,
+      })) as { ok: boolean };
+      expect(writeRes.ok).toBe(true);
+      const editRes = (await (tools.edit!.execute as Exec)({
+        path: 'apps/app/long.html',
+        hunks: [{ target: 'line 1 alpha', replacement: 'line 1 beta' }],
+      })) as { ok: boolean };
+      expect(editRes.ok).toBe(true);
+      const broadRead = (await (tools.read!.execute as Exec)({
+        path: 'apps/app/long.html',
+        start_line: 1,
+        end_line: 25,
+      })) as {
+        ok: boolean;
+        reused_after_write?: boolean;
+        content_omitted?: boolean;
+        content?: string;
+      };
+      expect(broadRead.ok).toBe(true);
+      expect(broadRead.reused_after_write).toBeUndefined();
+      expect(broadRead.content_omitted).toBeUndefined();
+      expect(broadRead.content).toContain('line 25 alpha');
+
+      const literalGrep = (await (tools.grep!.execute as Exec)({
+        query: 'alpha|beta',
+        scope: 'task',
+        is_regex: false,
+        context_lines: 0,
+        multiline: false,
+        case_sensitive: false,
+        max_hits: 20,
+        symbols_only: false,
+      })) as { ok: boolean; count: number; hint?: string };
+      expect(literalGrep.ok).toBe(true);
+      expect(literalGrep.count).toBe(0);
+      expect(literalGrep.hint).toContain('is_regex=true');
+      const regexGrep = (await (tools.grep!.execute as Exec)({
+        query: 'alpha|beta',
+        scope: 'task',
+        is_regex: true,
+        context_lines: 0,
+        multiline: false,
+        case_sensitive: false,
+        max_hits: 20,
+        symbols_only: false,
+      })) as { ok: boolean; count: number };
+      expect(regexGrep.ok).toBe(true);
+      expect(regexGrep.count).toBeGreaterThan(0);
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('lists only normalized credential metadata and filters invalid legacy origins', async () => {
     const h = setupWorkerHarness();
     try {
@@ -1004,7 +1216,11 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           drainSteers: () => [],
         },
       );
-      expect(Object.keys(worker.tools).sort()).toEqual(toolsForProfileNames('worker').sort());
+      expect(Object.keys(worker.tools).sort()).toEqual(
+        toolsForProfileNames('worker')
+          .filter((name) => name !== 'commit_goal_changes')
+          .sort(),
+      );
       for (const denied of [
         'spawn_subagent',
         'list_children',

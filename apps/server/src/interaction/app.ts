@@ -68,6 +68,7 @@ import { registerBackupRoutes } from './routes/backup-routes.js';
 import { registerGoalsRoutinesRoutes } from './routes/goals-routines-routes.js';
 import { registerBoardsRoutes } from './routes/boards-routes.js';
 import { registerLibraryRoutes } from './routes/library-routes.js';
+import { registerWorkspaceRoutes } from './routes/workspace-routes.js';
 import { registerIdentityMemoryRoutes } from './routes/identity-memory-routes.js';
 import { registerSearchRoutes } from './routes/search-routes.js';
 import { registerThreadsRoutes } from './routes/threads-routes.js';
@@ -220,6 +221,13 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
   app.onError((err, c) => {
     const traceId = c.get('traceId') ?? `tr_${randomUUID()}`;
+    try {
+      // Rolled-back transactions may have persisted an out-of-band notice (e.g. disk guard)
+      // in their post-rollback hook; flush those events before responding with the error.
+      deps.wsHub.flushPendingEvents();
+    } catch {
+      // Best-effort broadcast; never mask the request error.
+    }
     if (err instanceof AiloraError) {
       return c.json(err.toEnvelope(traceId), err.httpStatus as 400);
     }
@@ -317,6 +325,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   registerGoalsRoutinesRoutes(app, routeDeps);
   registerBoardsRoutes(app, routeDeps);
   registerLibraryRoutes(app, routeDeps);
+  registerWorkspaceRoutes(app, routeDeps);
   registerBundleRoutes(app, routeDeps, bundlePreview);
   registerIdentityMemoryRoutes(app, routeDeps);
   registerSearchRoutes(app, routeDeps);

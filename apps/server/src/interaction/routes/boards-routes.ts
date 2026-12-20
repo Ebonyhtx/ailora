@@ -1,12 +1,24 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { AiloraError, BoardManifestSchema } from '@ailora/protocol';
-import { appendEventLog, withImmediateTx } from '../../db/index.js';
+import { AiloraError, AppDeclaredActionsSchema, BoardManifestSchema } from '@ailora/protocol';
+import {
+  appendEventLog,
+  archiveBoardLifecycle,
+  deleteBoardWorkspaceResources,
+  parseJsonPreservingOverflow,
+  replaceAppKvState,
+  restoreBoardLifecycle,
+  serializeBoardWithAppKv,
+  stringifyJsonPreservingOverflow,
+  withImmediateTx,
+} from '../../db/index.js';
+import { syncBoardActionRoutines } from '../../orchestrator/index.js';
 import { purgeUnreferencedLibraryPaths } from '../library-fs.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 const BoardCreateSchema = BoardManifestSchema.extend({
   sort_order: z.number().int().optional(),
+  actions: AppDeclaredActionsSchema.optional(),
 });
 
 const BoardPatchSchema = z
@@ -19,6 +31,7 @@ const BoardPatchSchema = z
     state: z.record(z.unknown()).optional(),
     state_replace: z.boolean().optional(),
     delete_keys: z.array(z.string().min(1).max(200)).max(100).optional(),
+    actions: AppDeclaredActionsSchema.optional(),
   })
   .strict();
 
@@ -29,8 +42,10 @@ export function registerBoardsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       .prepare(
         'SELECT * FROM boards WHERE deleted_at IS NULL ORDER BY pinned_to_rail DESC, sort_order ASC, created_at ASC',
       )
-      .all();
-    return c.json({ items: rows });
+      .all() as Array<{ id: string; config_json: string }>;
+    return c.json({
+      items: rows.map((row) => serializeBoardWithAppKv(deps.db, workspaceDataDir, row)),
+    });
   });
 
   app.post('/api/boards', async (c) => {
@@ -51,10 +66,18 @@ export function registerBoardsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
           body.kind,
           body.pinned_to_rail ? 1 : 0,
           body.sort_order ?? 0,
-          JSON.stringify({}),
+          JSON.stringify(body.actions && body.actions.length > 0 ? { actions: body.actions } : {}),
           nowIso,
           nowIso,
         );
+      if (body.actions && body.actions.length > 0) {
+        syncBoardActionRoutines(deps.db, {
+          boardId: body.id,
+          boardTitle: body.title,
+          actions: body.actions,
+          nowMs: Date.parse(nowIso),
+        });
+      }
       appendEventLog(deps.db, {
         eventType: 'board.updated',
         entityType: 'board',
@@ -64,7 +87,17 @@ export function registerBoardsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       });
     });
     deps.wsHub.flushPendingEvents();
-    return c.json(deps.db.prepare('SELECT * FROM boards WHERE id = ?').get(body.id), 201);
+    return c.json(
+      serializeBoardWithAppKv(
+        deps.db,
+        workspaceDataDir,
+        deps.db.prepare('SELECT * FROM boards WHERE id = ?').get(body.id) as {
+          id: string;
+          config_json: string;
+        },
+      ),
+      201,
+    );
   });
 
   app.patch('/api/boards/:id', async (c) => {
@@ -74,10 +107,16 @@ export function registerBoardsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     withImmediateTx(deps.db, () => {
       const row = deps.db
         .prepare(
-          'SELECT id, entry_library_item_id, config_json FROM boards WHERE id = ? AND deleted_at IS NULL',
+          'SELECT id, title, entry_library_item_id, config_json FROM boards WHERE id = ? AND deleted_at IS NULL',
         )
         .get(id) as
-        { id: string; entry_library_item_id: string | null; config_json: string } | undefined;
+        | {
+            id: string;
+            title: string;
+            entry_library_item_id: string | null;
+            config_json: string;
+          }
+        | undefined;
       if (!row) throw new AiloraError('ERR_NOT_FOUND', `Board "${id}" not found`);
       if (body.title !== undefined) {
         deps.db
@@ -123,36 +162,38 @@ export function registerBoardsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         body.state_replace !== undefined ||
         (body.delete_keys !== undefined && body.delete_keys.length > 0)
       ) {
+        replaceAppKvState(deps.db, workspaceDataDir, {
+          ownerKind: 'board',
+          ownerId: id,
+          state: body.state ?? {},
+          replace: body.state_replace === true,
+          ...(body.delete_keys ? { deleteKeys: body.delete_keys } : {}),
+          nowIso,
+          nowMs: Date.parse(nowIso),
+        });
+      }
+      if (body.actions !== undefined) {
         let prevCfg: Record<string, unknown> = {};
-        try {
-          prevCfg = JSON.parse(row.config_json) as Record<string, unknown>;
-        } catch {
-          prevCfg = {};
+        const parsed = parseJsonPreservingOverflow(row.config_json);
+        if (
+          parsed.ok &&
+          parsed.value &&
+          typeof parsed.value === 'object' &&
+          !Array.isArray(parsed.value)
+        ) {
+          prevCfg = parsed.value as Record<string, unknown>;
         }
-        const prevState =
-          prevCfg['state'] && typeof prevCfg['state'] === 'object'
-            ? (prevCfg['state'] as Record<string, unknown>)
-            : {};
-        const mergedState: Record<string, unknown> = body.state_replace ? {} : { ...prevState };
-        if (body.state) {
-          for (const [k, v] of Object.entries(body.state)) {
-            if (v !== undefined) {
-              mergedState[k] = v;
-            }
-          }
-        }
-        if (body.delete_keys) {
-          for (const k of body.delete_keys) {
-            delete mergedState[k];
-          }
-        }
-        if (Buffer.byteLength(JSON.stringify(mergedState), 'utf8') > 512 * 1024) {
-          throw new AiloraError('ERR_VALIDATION', 'Board state exceeds 512 KB storage budget');
-        }
-        const nextCfg = { ...prevCfg, state: mergedState };
+        if (body.actions.length > 0) prevCfg['actions'] = body.actions;
+        else delete prevCfg['actions'];
         deps.db
           .prepare('UPDATE boards SET config_json = ?, updated_at = ? WHERE id = ?')
-          .run(JSON.stringify(nextCfg), nowIso, id);
+          .run(stringifyJsonPreservingOverflow(prevCfg), nowIso, id);
+        syncBoardActionRoutines(deps.db, {
+          boardId: id,
+          boardTitle: body.title ?? row.title,
+          actions: body.actions,
+          nowMs: Date.parse(nowIso),
+        });
       }
       appendEventLog(deps.db, {
         eventType: 'board.updated',
@@ -163,7 +204,16 @@ export function registerBoardsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       });
     });
     deps.wsHub.flushPendingEvents();
-    return c.json(deps.db.prepare('SELECT * FROM boards WHERE id = ?').get(id));
+    return c.json(
+      serializeBoardWithAppKv(
+        deps.db,
+        workspaceDataDir,
+        deps.db.prepare('SELECT * FROM boards WHERE id = ?').get(id) as {
+          id: string;
+          config_json: string;
+        },
+      ),
+    );
   });
 
   app.post('/api/boards/reorder', async (c) => {
@@ -191,8 +241,10 @@ export function registerBoardsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       .prepare(
         'SELECT * FROM boards WHERE deleted_at IS NULL ORDER BY pinned_to_rail DESC, sort_order ASC, created_at ASC',
       )
-      .all();
-    return c.json({ items: rows });
+      .all() as Array<{ id: string; config_json: string }>;
+    return c.json({
+      items: rows.map((row) => serializeBoardWithAppKv(deps.db, workspaceDataDir, row)),
+    });
   });
 
   app.delete('/api/boards/:id', (c) => {
@@ -225,6 +277,12 @@ export function registerBoardsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       }>;
 
       if (permanent) {
+        deleteBoardWorkspaceResources(deps.db, {
+          boardId: id,
+          dataDir: workspaceDataDir,
+          nowIso,
+          actor: c.get('session')?.deviceId ?? 'user',
+        });
         deps.db.prepare('DELETE FROM boards WHERE id = ?').run(id);
         for (const libRow of linkedRows) {
           const libDel = deps.db.prepare('DELETE FROM library_items WHERE id = ?').run(libRow.id);
@@ -245,6 +303,7 @@ export function registerBoardsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         deps.db
           .prepare('UPDATE boards SET deleted_at = ?, updated_at = ? WHERE id = ?')
           .run(nowIso, nowIso, id);
+        archiveBoardLifecycle(deps.db, { boardId: id, nowIso });
         for (const libRow of linkedRows) {
           const libDel = deps.db
             .prepare('UPDATE library_items SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL')
@@ -300,6 +359,7 @@ export function registerBoardsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       deps.db
         .prepare('UPDATE boards SET deleted_at = NULL, updated_at = ? WHERE id = ?')
         .run(nowIso, id);
+      restoreBoardLifecycle(deps.db, { boardId: id, nowIso });
 
       const boardHtmlPath = `library/${id}.html`;
       const linkedRows = deps.db
@@ -330,7 +390,14 @@ export function registerBoardsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     deps.wsHub.flushPendingEvents();
     return c.json({
       ok: true,
-      board: deps.db.prepare('SELECT * FROM boards WHERE id = ?').get(id),
+      board: serializeBoardWithAppKv(
+        deps.db,
+        workspaceDataDir,
+        deps.db.prepare('SELECT * FROM boards WHERE id = ?').get(id) as {
+          id: string;
+          config_json: string;
+        },
+      ),
     });
   });
 }

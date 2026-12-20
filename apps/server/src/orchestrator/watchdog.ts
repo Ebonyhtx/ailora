@@ -51,7 +51,7 @@ export function inspectActiveRunsReadOnly(
     'SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM model_usage WHERE run_id = ?',
   );
   const stepsStmt = db.prepare(
-    `SELECT name, capability, status, error_code
+    `SELECT name, capability, status, error_code, detail_md
      FROM run_steps
      WHERE run_id = ?
      ORDER BY step_index DESC LIMIT 8`,
@@ -120,14 +120,17 @@ export function inspectActiveRunsReadOnly(
       capability: string;
       status: string;
       error_code: string | null;
+      detail_md: string | null;
     }>;
     if (recentSteps.length >= MAX_CONSECUTIVE_DUPLICATE_STEPS) {
       // Only repeated *failed* steps count as a loop. Successful repeated calls (e.g. several
       // MCP/browser actions or edits in one session) are legitimate work and are bounded by
-      // max_rounds/cost budgets instead of being escalated as a loop.
+      // max_rounds/cost budgets instead of being escalated as a loop. Include the failure
+      // detail so a worker correcting different patch mismatches under one generic error code
+      // is not mistaken for a loop while an identical failing operation still is.
       const signatures = recentSteps.map((step) =>
         step.status === 'failed'
-          ? `${step.capability}:${projectModelText(step.name)}:${step.error_code ?? 'failed'}`
+          ? `${step.capability}:${projectModelText(step.name)}:${step.error_code ?? 'failed'}:${projectModelText(step.detail_md ?? '')}`
           : null,
       );
       const lead = signatures[0];

@@ -553,6 +553,7 @@ export function startAiloraServer(
     {
       dataDir: config.dataDir,
       approvalGate,
+      attentionGate,
       preapprovalStore,
       httpConnector,
       githubConnector,

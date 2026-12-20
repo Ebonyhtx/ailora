@@ -3588,6 +3588,7 @@ describe('Ailora v9.0 Web App', () => {
     await waitFor(() => {
       expect(within(confirmDialog).getByText(/每日写作提醒/)).toBeTruthy();
       expect(within(confirmDialog).getByText(/夜间归档/)).toBeTruthy();
+      expect(within(confirmDialog).getByText(/已收入收藏的成品仍会保留/)).toBeTruthy();
     });
     const enabledConfirm = within(confirmDialog).getByRole('button', {
       name: '确认删除',

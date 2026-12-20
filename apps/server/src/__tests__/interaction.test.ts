@@ -2866,7 +2866,21 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       };
       expect(linkedRunRow.routine_id).toBe(apiRoutine.id);
       expect(linkedRunRow.goal_id).toBe(mainWatch.goal_id);
-      expect(linkedRunRow.thread_id).toBe('thread_main');
+      expect(linkedRunRow.thread_id).toMatch(/^thr_ws_/);
+      expect(
+        (
+          ctx.db.prepare('SELECT kind FROM threads WHERE id = ?').get(linkedRunRow.thread_id) as {
+            kind: string;
+          }
+        ).kind,
+      ).toBe('workspace');
+      expect(
+        (
+          ctx.db.prepare('SELECT thread_id FROM routines WHERE id = ?').get(apiRoutine.id) as {
+            thread_id: string;
+          }
+        ).thread_id,
+      ).toBe('thread_main');
 
       withImmediateTx(ctx.db, () => {
         ctx.db

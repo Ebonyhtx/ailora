@@ -676,4 +676,65 @@ describe('Watchdog loop detection precision', () => {
       db.close();
     }
   });
+
+  it('does not flag failed edit retries with different mismatch details as a loop', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const run = store.spawnRun(
+        {
+          schema_version: '1.0',
+          idempotency_key: 'watch-test-edit-retry-details',
+          trace_id: 'tr-watch-edit-retry-details',
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:thread_main',
+          title: 'Correcting patch mismatches',
+          intent: 'Edit an app with corrected hunks',
+          acceptance_criteria: [],
+          mode: 'react',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 20,
+            max_cost_usd: 1.0,
+            timeout_ms: 600_000,
+            durability: 'async',
+          },
+          input_refs: [],
+        },
+        '2026-12-18T10:00:00.000Z',
+      ).run;
+      store.transitionRun(run.id, 'running', { nowIso: '2026-12-18T10:00:01.000Z' });
+      const details = [
+        'hunk 14 did not match exact text',
+        'hunk 14 did not match exact text',
+        'hunk 14 did not match any block',
+      ];
+      withImmediateTx(db, () => {
+        for (let i = 0; i < details.length; i += 1) {
+          db.prepare(
+            `INSERT INTO run_steps (
+               id, run_id, step_index, name, capability, idempotency_key,
+               status, error_code, detail_md, started_at, finished_at
+             ) VALUES (?, ?, ?, '编辑 apps/app/index.html', 'edit', ?, 'failed', 'EDGE_PATCH_MISMATCH', ?, ?, ?)`,
+          ).run(
+            `step_edit_${i}`,
+            run.id,
+            i + 1,
+            `k_edit_${i}`,
+            details[i]!,
+            '2026-12-18T10:00:10.000Z',
+            '2026-12-18T10:00:11.000Z',
+          );
+        }
+      });
+      const findings = inspectActiveRunsReadOnly(db, Date.parse('2026-12-18T10:00:30.000Z'));
+      expect(findings.filter((f) => f.runId === run.id && f.reason === 'loop_detected')).toEqual(
+        [],
+      );
+      expect(store.requireRun(run.id).status).toBe('running');
+    } finally {
+      db.close();
+    }
+  });
 });

@@ -35,10 +35,17 @@ import {
 import {
   appendAuditLog,
   appendEventLog,
+  commitGoalChanges,
+  ensureGoalWorkspace,
   getBriefRevisionStatus,
   getRunBriefVersion,
+  materializeGoalWorkspace,
   parseAcceptanceCriteriaJson,
+  parseJsonPreservingOverflow,
+  stringifyJsonPreservingOverflow,
+  validateGoalWorkspacePath,
   withImmediateTx,
+  type CommitGoalChangesResult,
 } from '../db/index.js';
 import { projectModelText, type ModelGateway } from '../llm/index.js';
 import {
@@ -67,6 +74,11 @@ import {
   type AcceptancePresentationCallback,
 } from './acceptance/index.js';
 import { normalizeRunAgentRole } from './agent-roles.js';
+import {
+  boardSourceTagsForRun,
+  parseBoardDeclaredActions,
+  syncBoardActionRoutines,
+} from './app-actions-service.js';
 import { ConcurrentRunPool } from './pool.js';
 import type { RuntimeProgressCallback } from './progress-events.js';
 import { RouterSignalBus } from './signal-bus.js';
@@ -77,6 +89,11 @@ export {
   generateBoardHtmlDetailed,
   sanitizeBoardHtml,
 };
+
+function finalSummaryForCommit(text: string | null | undefined): string | undefined {
+  const projected = projectModelText(text ?? '').trim();
+  return projected ? projected.slice(0, 1000) : undefined;
+}
 
 export type BuiltInSopId =
   'sop.digest.daily' | 'sop.review.weekly' | 'sop.library.triage' | 'sop.reminder.deliver';
@@ -418,9 +435,26 @@ export async function resolveFrozenRunSandboxAvailableAsync(
   return resolveFrozenRunSandboxAvailable(db, runId, () => live);
 }
 
+export interface GoalCommitAttentionCandidate {
+  readonly kind: 'run_alert';
+  readonly refId: string;
+  readonly title: string;
+  readonly urgency: number;
+  readonly actionability: number;
+  readonly requiresExplicitApproval?: boolean | undefined;
+  readonly dedupeKey?: string | null | undefined;
+  readonly nowIso?: string | undefined;
+}
+
+export interface GoalCommitAttentionGate {
+  evaluateAndEnqueue(input: GoalCommitAttentionCandidate): { readonly id: string };
+}
+
 export interface RunWorkerOptions {
   readonly dataDir?: string | undefined;
   readonly approvalGate?: ApprovalGate | undefined;
+  /** Injected by the composition root so orchestrator code never imports server-steward. */
+  readonly attentionGate?: GoalCommitAttentionGate | undefined;
   readonly preapprovalStore?: PreapprovalStore | undefined;
   readonly httpConnector?: HostHttpConnector | undefined;
   readonly githubConnector?: GitHubConnector | undefined;
@@ -504,19 +538,16 @@ export function createSqliteFallbackDeskBridge(
       const slug = existing?.slug ?? `board-${boardId.replace(/^brd_/, '')}`;
       const targetTitle = (input.title || existing?.title || '桌面应用').trim().slice(0, 60);
 
-      let preservedState: Record<string, unknown> = {};
+      let existingConfig: Record<string, unknown> = {};
       if (existing) {
-        try {
-          const parsedCfg = JSON.parse(existing.config_json) as { state?: unknown };
-          if (
-            parsedCfg.state &&
-            typeof parsedCfg.state === 'object' &&
-            !Array.isArray(parsedCfg.state)
-          ) {
-            preservedState = parsedCfg.state as Record<string, unknown>;
-          }
-        } catch {
-          preservedState = {};
+        const parsedCfg = parseJsonPreservingOverflow(existing.config_json);
+        if (
+          parsedCfg.ok &&
+          parsedCfg.value &&
+          typeof parsedCfg.value === 'object' &&
+          !Array.isArray(parsedCfg.value)
+        ) {
+          existingConfig = { ...(parsedCfg.value as Record<string, unknown>) };
         }
       }
 
@@ -606,22 +637,27 @@ export function createSqliteFallbackDeskBridge(
       let libId = reusableLib?.id ?? existing?.entry_library_item_id ?? `lib_${randomUUID()}`;
       const resolvedSourceRunId = input.runId ?? existing?.source_run_id;
       const resolvedDeliverableKey = existing?.deliverable_key || deliverableKey;
-      const nextConfigJson =
-        surface === 'app_bundle'
-          ? JSON.stringify({
-              summary: input.summary,
-              app_mode: input.appMode ?? 'interactive',
-              state: preservedState,
-              presentation_surface: 'app_bundle',
-              bundle_id: bundleId,
-              entry_path: bundleEntry,
-            })
-          : JSON.stringify({
-              html: normalizedHtml,
-              summary: input.summary,
-              app_mode: input.appMode ?? 'interactive',
-              state: preservedState,
-            });
+      // Merge into the existing config without reading or rewriting legacy `state`: unknown
+      // fields, declared `actions`, and any frozen legacy archive values (including overflow
+      // numeric lexemes) stay byte-faithful via the overflow-preserving serializer.
+      const nextConfig: Record<string, unknown> = { ...existingConfig };
+      if (surface === 'app_bundle') {
+        delete nextConfig['html'];
+        nextConfig['summary'] = input.summary;
+        nextConfig['app_mode'] = input.appMode ?? 'interactive';
+        nextConfig['presentation_surface'] = 'app_bundle';
+        nextConfig['bundle_id'] = bundleId;
+        nextConfig['entry_path'] = bundleEntry;
+      } else {
+        delete nextConfig['presentation_surface'];
+        delete nextConfig['bundle_id'];
+        delete nextConfig['entry_path'];
+        nextConfig['html'] = normalizedHtml;
+        nextConfig['summary'] = input.summary;
+        nextConfig['app_mode'] = input.appMode ?? 'interactive';
+      }
+      const nextConfigJson = stringifyJsonPreservingOverflow(nextConfig);
+      const nextActions = parseBoardDeclaredActions(nextConfigJson);
 
       let previousStoragePath: string | null = null;
       withImmediateTx(db, () => {
@@ -695,6 +731,12 @@ export function createSqliteFallbackDeskBridge(
             nowIso,
           );
         }
+        syncBoardActionRoutines(db, {
+          boardId,
+          boardTitle: targetTitle,
+          actions: nextActions,
+          nowMs: Date.parse(nowIso),
+        });
 
         appendEventLog(db, {
           eventType: 'board.updated',
@@ -729,6 +771,7 @@ export function createSqliteFallbackDeskBridge(
     publishLibraryItem: (input) => {
       const nowIso = new Date().toISOString();
       const contentHash = createHash('sha256').update(input.bytes).digest('hex');
+      const runSourceTags = input.runId ? boardSourceTagsForRun(db, input.runId) : [];
       const normalizeSourcePath = (raw: string): string =>
         raw.replace(/\\/g, '/').replace(/^\/+/, '');
       const normalizedSourcePath = input.sourcePath ? normalizeSourcePath(input.sourcePath) : null;
@@ -778,7 +821,11 @@ export function createSqliteFallbackDeskBridge(
         mkdirSync(dirname(safeExisting.absPath), { recursive: true });
         writeFileSync(safeExisting.absPath, input.bytes);
         const tags = Array.from(
-          new Set([...(input.tags ?? []), ...(sourcePathTag ? [sourcePathTag] : [])]),
+          new Set([
+            ...(input.tags ?? []),
+            ...runSourceTags,
+            ...(sourcePathTag ? [sourcePathTag] : []),
+          ]),
         );
         withImmediateTx(db, () => {
           db.prepare(
@@ -815,7 +862,11 @@ export function createSqliteFallbackDeskBridge(
       mkdirSync(dirname(safeFile.absPath), { recursive: true });
       writeFileSync(safeFile.absPath, input.bytes);
       const tags = Array.from(
-        new Set([...(input.tags ?? []), ...(sourcePathTag ? [sourcePathTag] : [])]),
+        new Set([
+          ...(input.tags ?? []),
+          ...runSourceTags,
+          ...(sourcePathTag ? [sourcePathTag] : []),
+        ]),
       );
       withImmediateTx(db, () => {
         db.prepare(
@@ -866,6 +917,107 @@ export function createSqliteFallbackDeskBridge(
     },
     flushEvents,
   };
+}
+
+export interface GoalRunAutoCommitResult {
+  readonly attempted: boolean;
+  readonly result: CommitGoalChangesResult | null;
+  readonly conflict_attention_id?: string | undefined;
+  readonly error_code?: string | undefined;
+  readonly error?: string | undefined;
+}
+
+/**
+ * Runtime auto-commit for an accepted (`verified_pass`) Goal-bound worker run. Returns the
+ * CAS result instead of discarding it: conflicts write nothing, preserve the structured diff
+ * events, and surface a user-visible Goal attention item so the user can review/retry.
+ */
+export function commitGoalRunArtifacts(input: {
+  readonly db: DatabaseSync;
+  readonly dataDir: string;
+  readonly goalId: string;
+  readonly baseRev: number;
+  readonly runId: string;
+  readonly artifacts: readonly { readonly path?: string | undefined }[];
+  readonly summary?: string | null | undefined;
+  readonly nowIso?: string | undefined;
+  readonly attentionGate?: GoalCommitAttentionGate | undefined;
+}): GoalRunAutoCommitResult {
+  const uploadChanges: Array<{ path: string; op: 'write'; content: Buffer }> = [];
+  for (const artifact of input.artifacts) {
+    if (!artifact.path) continue;
+    let rel = artifact.path.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (rel.startsWith(`tasks/${input.runId}/`)) rel = rel.slice(`tasks/${input.runId}/`.length);
+    if (!rel || rel.startsWith('goal-workspace/')) continue;
+    try {
+      validateGoalWorkspacePath(rel);
+      const safe = resolveSafeDataPath(input.dataDir, `tasks/${input.runId}/${rel}`);
+      if (!existsSync(safe.absPath) || !statSync(safe.absPath).isFile()) continue;
+      uploadChanges.push({ path: rel, op: 'write', content: readFileSync(safe.absPath) });
+    } catch {
+      // Ignore unsafe/non-workspace artifact paths; they were never valid deliverables.
+    }
+  }
+  if (uploadChanges.length === 0) return { attempted: false, result: null };
+  const nowIso = input.nowIso ?? new Date().toISOString();
+  const raiseAttention = (title: string, dedupeKey: string): string | undefined => {
+    if (!input.attentionGate) return undefined;
+    try {
+      const attention = input.attentionGate.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: input.runId,
+        title,
+        urgency: 0.8,
+        actionability: 0.8,
+        requiresExplicitApproval: true,
+        dedupeKey,
+        nowIso,
+      });
+      return attention.id;
+    } catch {
+      return undefined;
+    }
+  };
+  let result: CommitGoalChangesResult;
+  try {
+    result = commitGoalChanges(input.db, input.dataDir, {
+      goalId: input.goalId,
+      baseRev: input.baseRev,
+      changes: uploadChanges,
+      messageMd: finalSummaryForCommit(input.summary),
+      runId: input.runId,
+      actor: 'system:acceptance',
+    });
+  } catch (err) {
+    // Auto-commit is best-effort after a verified delivery: filesystem/SQLite failures must
+    // surface as a Goal attention item instead of throwing and marking the completed Run failed.
+    const errorCode = err instanceof AiloraError ? err.code : 'ERR_INTERNAL';
+    const errorMessage =
+      err instanceof AiloraError ? err.message : 'Goal workspace automatic commit failed';
+    const conflictAttentionId = raiseAttention(
+      '目标文件没有自动保存：写入被保护策略拒绝，请在文件区查看后重试',
+      `goal_commit_error:${input.goalId}:${input.runId}`,
+    );
+    return {
+      attempted: true,
+      result: null,
+      ...(conflictAttentionId ? { conflict_attention_id: conflictAttentionId } : {}),
+      error_code: errorCode,
+      error: errorMessage,
+    };
+  }
+  if (!result.ok) {
+    const conflictAttentionId = raiseAttention(
+      '目标文件保存遇到冲突：本次结果没有自动写入，请在文件区查看差异后重新应用',
+      `goal_commit_conflict:${input.goalId}:${input.runId}`,
+    );
+    return {
+      attempted: true,
+      result,
+      ...(conflictAttentionId ? { conflict_attention_id: conflictAttentionId } : {}),
+    };
+  }
+  return { attempted: true, result };
 }
 
 export class RunWorker {
@@ -1063,6 +1215,25 @@ export class RunWorker {
       return;
     }
 
+    const deliveryThreadId = (() => {
+      const metaRow = this.db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(currentRun.id) as { value_json: string } | undefined;
+      if (!metaRow) return currentRun.thread_id;
+      try {
+        const meta = JSON.parse(metaRow.value_json) as Record<string, unknown>;
+        const candidate =
+          typeof meta['delivery_thread_id'] === 'string' ? meta['delivery_thread_id'] : null;
+        if (!candidate) return currentRun.thread_id;
+        const row = this.db
+          .prepare("SELECT id FROM threads WHERE id = ? AND kind IN ('main','branch')")
+          .get(candidate) as { id: string } | undefined;
+        return row?.id ?? currentRun.thread_id;
+      } catch {
+        return currentRun.thread_id;
+      }
+    })();
+
     const startedMs = Date.parse(currentRun.created_at);
     const settleLimitFailure = (): boolean => {
       const failWith = (status: 'failed' | 'escalated', reason: string): void => {
@@ -1125,7 +1296,7 @@ export class RunWorker {
         }
         if (presented.deliverToChat) {
           this.postRunReplyToThread(
-            currentRun.thread_id,
+            deliveryThreadId,
             currentRun.id,
             presented.presentationText,
             nowIso,
@@ -1363,7 +1534,7 @@ export class RunWorker {
     }
     if (presented.deliverToChat) {
       this.postRunReplyToThread(
-        currentRun.thread_id,
+        deliveryThreadId,
         currentRun.id,
         presented.presentationText,
         nowIso,
@@ -1428,6 +1599,62 @@ export class RunWorker {
 
     const adapterKind = (run.worker_adapter ?? 'builtin') as WorkerAdapterKind;
     const agentRole = normalizeRunAgentRole(run.agent_role);
+    const runGoalRow = this.db
+      .prepare('SELECT goal_id, goal_base_rev FROM runs WHERE id = ?')
+      .get(run.id) as { goal_id: string | null; goal_base_rev: number | null } | undefined;
+    const boundGoalId =
+      runGoalRow?.goal_id ??
+      (typeof taskMeta['goal_id'] === 'string' && taskMeta['goal_id'] ? taskMeta['goal_id'] : null);
+    let boundGoalBaseRev: number | null = runGoalRow?.goal_base_rev ?? null;
+    if (boundGoalId && agentRole === 'worker') {
+      const snapshot = withImmediateTx(this.db, () =>
+        ensureGoalWorkspace(this.db, { goalId: boundGoalId, nowIso: new Date().toISOString() }),
+      );
+      if (boundGoalBaseRev === null) {
+        boundGoalBaseRev = snapshot.head_rev;
+        withImmediateTx(this.db, () => {
+          this.db
+            .prepare('UPDATE runs SET goal_base_rev = ? WHERE id = ? AND goal_base_rev IS NULL')
+            .run(boundGoalBaseRev, run.id);
+        });
+      }
+      const snapshotDest = resolveSafeDataPath(
+        this.dataDir,
+        `tasks/${run.id}/goal-workspace`,
+      ).absPath;
+      materializeGoalWorkspace(this.db, this.dataDir, {
+        goalId: boundGoalId,
+        rev: boundGoalBaseRev,
+        destinationDir: snapshotDest,
+      });
+      taskMeta = {
+        ...taskMeta,
+        goal_id: boundGoalId,
+        goal_base_rev: boundGoalBaseRev,
+        goal_workspace_snapshot_dir: `tasks/${run.id}/goal-workspace`,
+        ...(snapshot.workspace_thread_id
+          ? { workspace_thread_id: snapshot.workspace_thread_id }
+          : {}),
+      };
+      withImmediateTx(this.db, () => {
+        this.db
+          .prepare(
+            `INSERT INTO run_context (run_id, key, value_json, updated_at)
+             VALUES (?, 'task_meta', ?, ?)
+             ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+          )
+          .run(run.id, JSON.stringify(taskMeta), new Date().toISOString());
+      });
+    }
+    const deliveryThreadId = (() => {
+      const candidate =
+        typeof taskMeta['delivery_thread_id'] === 'string' ? taskMeta['delivery_thread_id'] : null;
+      if (!candidate) return run.thread_id;
+      const row = this.db
+        .prepare("SELECT id FROM threads WHERE id = ? AND kind IN ('main','branch')")
+        .get(candidate) as { id: string } | undefined;
+      return row?.id ?? run.thread_id;
+    })();
     if (agentRole !== 'worker' && adapterKind !== 'builtin') {
       // Verifier boundaries are enforced by the built-in role profiles; external execution
       // runtimes have workspace write/exec capabilities and are workers only.
@@ -1759,7 +1986,7 @@ export class RunWorker {
           risk_tier: req.risk_tier,
         });
         const approvalCardInput: Parameters<WorkerDeskBridge['emitApprovalCard']>[0] = {
-          threadId: run.thread_id,
+          threadId: deliveryThreadId,
           runId: run.id,
           cardMessageId,
           approvalId: created.id,
@@ -1868,7 +2095,7 @@ export class RunWorker {
         const created = withImmediateTx(this.db, () => {
           const result = store.createPendingWithCard({
             runId: run.id,
-            threadId: run.thread_id,
+            threadId: deliveryThreadId,
             cardMessageId,
             request: req,
             ...(mergePayment && paymentRequest ? { paymentRequest, mergedPayment: true } : {}),
@@ -1964,7 +2191,7 @@ export class RunWorker {
             nowMs,
           });
           writeApprovalCardInTx(this.db, {
-            threadId: run.thread_id,
+            threadId: deliveryThreadId,
             runId: run.id,
             cardMessageId,
             approvalId: approval.id,
@@ -2157,6 +2384,33 @@ export class RunWorker {
         isReminder: isReminderRun,
       });
       roundsSeen += pipelineResult.roundsDelta;
+      if (
+        boundGoalId &&
+        boundGoalBaseRev !== null &&
+        agentRole === 'worker' &&
+        pipelineResult.runStatus === 'completed' &&
+        pipelineResult.acceptanceStatus === 'verified_pass' &&
+        !abortSignal.aborted
+      ) {
+        const alreadyCommitted = this.db
+          .prepare(
+            `SELECT rev FROM goal_workspace_revisions
+             WHERE goal_id = ? AND created_by_run_id = ? LIMIT 1`,
+          )
+          .get(boundGoalId, run.id) as { rev: number } | undefined;
+        if (!alreadyCommitted) {
+          commitGoalRunArtifacts({
+            db: this.db,
+            dataDir: this.dataDir,
+            goalId: boundGoalId,
+            baseRev: boundGoalBaseRev,
+            runId: run.id,
+            artifacts: pipelineResult.res.artifacts ?? [],
+            summary: pipelineResult.presentationText || pipelineResult.res.summary,
+            attentionGate: this.options?.attentionGate,
+          });
+        }
+      }
       if (abortSignal.aborted) {
         this.emitRunProgress(activeRun, 'idle', 'run_aborted', { terminal: true });
         this.onEventsFlushed?.();
@@ -2232,7 +2486,7 @@ export class RunWorker {
         !isReminderRun &&
         rootWorkerRun
       ) {
-        this.postRunReplyToThread(run.thread_id, run.id, finalSummary, nowIso, {
+        this.postRunReplyToThread(deliveryThreadId, run.id, finalSummary, nowIso, {
           includeDeliverables: pipelineResult.includeDeliverables,
           messageRunId: rootWorkerRun ? run.id : null,
         });

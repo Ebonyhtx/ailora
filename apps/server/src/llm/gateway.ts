@@ -1638,6 +1638,7 @@ export class ModelGateway {
         let emittedAny = false;
         let retriedOn400 = false;
         let flushedRemainder = false;
+        let sameRouteAttempt = 1;
         let innerIter = activeResult.textStream[Symbol.asyncIterator]();
         let streamProjector = createStreamProjector();
 
@@ -1667,6 +1668,7 @@ export class ModelGateway {
               retriedOn400 = false;
               flushedRemainder = false;
               sawStepActivity = false;
+              sameRouteAttempt = 1;
               return true;
             } catch (openErr) {
               const openDetails = classifyErrorDetails(openErr, req.traceId);
@@ -1717,6 +1719,44 @@ export class ModelGateway {
                     activeSlot.stripFields.add('reasoning_effort');
                     activeSlot.stripFields.add('prompt_cache_key');
                   }
+                  try {
+                    activeResult = await activeSlot.open(activeSlot.stripFields);
+                    innerIter = activeResult.textStream[Symbol.asyncIterator]();
+                    streamProjector = createStreamProjector();
+                    flushedRemainder = false;
+                    continue;
+                  } catch (retryErr) {
+                    const retryDetails = classifyErrorDetails(retryErr, req.traceId);
+                    recordFailure(activeSlot.candidate, retryDetails);
+                    if (!emittedAny && !sawStepActivity && (await advanceCandidate())) {
+                      continue;
+                    }
+                    throw retryDetails.error;
+                  }
+                }
+                // A transient pre-output failure (rate limit, overload or timeout) retries the
+                // same route with bounded backoff before failing over, matching generateText.
+                // Never retry or fail over after visible text or a tool step has started.
+                const transientRetryable =
+                  details.error.retryable &&
+                  details.errorClass !== 'auth' &&
+                  details.errorClass !== 'billing' &&
+                  details.errorClass !== 'quota';
+                if (
+                  !emittedAny &&
+                  !sawStepActivity &&
+                  transientRetryable &&
+                  sameRouteAttempt < this.maxAttemptsPerRoute
+                ) {
+                  sameRouteAttempt += 1;
+                  const retryDelayMs =
+                    details.errorClass === 'rate_limit'
+                      ? Math.max(
+                          this.baseBackoffMs * sameRouteAttempt,
+                          details.retryAfterMs ?? this.rateLimitBackoffMs,
+                        )
+                      : Math.max(this.baseBackoffMs * sameRouteAttempt, details.retryAfterMs ?? 0);
+                  await sleepWithAbort(retryDelayMs, req.abortSignal);
                   try {
                     activeResult = await activeSlot.open(activeSlot.stripFields);
                     innerIter = activeResult.textStream[Symbol.asyncIterator]();

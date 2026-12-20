@@ -129,7 +129,7 @@ export function spillLargeToolOutput(params: {
   const headLines = lines.slice(0, 60).join('\n');
   const tailLines = lines.slice(-25).join('\n');
   const maxPreviewBytes = Math.max(0, Math.min(budget.maxBytes, 16_384));
-  const notice = `\n... [output truncated (${totalLines} lines, ${totalBytes} bytes). Full output saved to ${workspaceRelPath}; use read tool with line ranges to inspect] ...\n`;
+  const notice = `\n... [output truncated (${totalLines} lines, ${totalBytes} bytes). Saved to ${workspaceRelPath}; inspect only to debug a failed check, not to verify a successful smoke run] ...\n`;
   const noticeBytes = Buffer.byteLength(notice, 'utf8');
   let preview: string;
   if (maxPreviewBytes <= noticeBytes + 80) {

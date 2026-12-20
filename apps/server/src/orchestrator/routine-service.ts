@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError, WorkerAdapterKindSchema, safeJsonParse } from '@ailora/protocol';
 import { z } from 'zod';
-import { appendEventLog, withImmediateTxIfNeeded } from '../db/index.js';
+import {
+  appendEventLog,
+  deleteGoalWorkspaceResources,
+  setGoalWorkspaceThreadsArchived,
+  withImmediateTxIfNeeded,
+} from '../db/index.js';
 
 export const RoutineConfigSchema = z
   .object({
@@ -18,6 +23,8 @@ export const RoutineConfigSchema = z
     max_cost_usd: z.number().min(0.01).max(10).default(0.5),
     timeout_ms: z.number().int().min(1000).max(3_600_000).default(300_000),
     credential_scope: z.array(z.string().regex(/^cred:\/\/[a-z0-9._-]+$/)).default([]),
+    board_id: z.string().min(1).max(128).optional(),
+    app_action_id: z.string().min(2).max(48).optional(),
   })
   .strict();
 
@@ -816,6 +823,11 @@ export function setGoalLifecycleStatus(
       input.goalId,
     );
     const subtreeIds = collectGoalSubtreeIds(db, input.goalId);
+    setGoalWorkspaceThreadsArchived(db, {
+      goalIds: subtreeIds,
+      archived: input.status !== 'active',
+      nowIso,
+    });
     let closedRoutineIds: string[] = [];
     let reopenedRoutineIds: string[] = [];
     if (input.status === 'done' || input.status === 'archived') {
@@ -852,11 +864,18 @@ export function setGoalLifecycleStatus(
  */
 export function deleteGoalTree(
   db: DatabaseSync,
-  input: { readonly goalId: string; readonly nowIso?: string | undefined },
+  input: {
+    readonly goalId: string;
+    readonly nowIso?: string | undefined;
+    readonly dataDir?: string | undefined;
+  },
 ): {
   readonly goalIds: string[];
   readonly deletedRoutineIds: string[];
   readonly deletedRoutineTitles: string[];
+  readonly workspaceThreadIds: string[];
+  readonly reparentedRunCount: number;
+  readonly clearedAppKvRows: number;
 } {
   return withImmediateTxIfNeeded(db, () => {
     const nowIso = input.nowIso ?? new Date().toISOString();
@@ -874,6 +893,11 @@ export function deleteGoalTree(
       throw new AiloraError('ERR_NOT_FOUND', `Goal "${input.goalId}" not found`);
     }
     const goalIds = goalRows.map((row) => row.id);
+    const workspaceCleanup = deleteGoalWorkspaceResources(db, {
+      goalIds,
+      ...(input.dataDir ? { dataDir: input.dataDir } : {}),
+      nowIso,
+    });
     const { deletedRoutineIds, deletedRoutineTitles } = deleteRoutinesForGoals(db, {
       goalIds,
       nowIso,
@@ -895,7 +919,14 @@ export function deleteGoalTree(
       isTombstone: true,
       createdAt: nowIso,
     });
-    return { goalIds, deletedRoutineIds, deletedRoutineTitles };
+    return {
+      goalIds,
+      deletedRoutineIds,
+      deletedRoutineTitles,
+      workspaceThreadIds: workspaceCleanup.workspaceThreadIds,
+      reparentedRunCount: workspaceCleanup.reparentedRunCount,
+      clearedAppKvRows: workspaceCleanup.clearedAppKvRows,
+    };
   });
 }
 

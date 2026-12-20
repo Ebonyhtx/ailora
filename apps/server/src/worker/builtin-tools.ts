@@ -8,6 +8,7 @@ import {
   DEFAULT_SANDBOX_IMAGE,
   EVALUATOR_TOOL_DESCRIPTIONS,
   EVALUATOR_TOOL_INPUT_SCHEMAS,
+  GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS,
   SANDBOX_DEPENDENT_WORKER_TOOLS,
   HumanCheckpointRequestSchema,
   assertToolAllowedForRole,
@@ -27,11 +28,17 @@ import {
   resolveSafeDataPath,
   sandboxShellCommand,
 } from '../config/workspace-fs.js';
-import { ActionAuthorizer, isWebFetchAllowed } from '../approval/index.js';
+import {
+  ActionAuthorizer,
+  authorizeGoalReversibleWrite,
+  commitGoalReversibleWrite,
+  isWebFetchAllowed,
+} from '../approval/index.js';
 import { projectModelText } from '../llm/projection.js';
 import {
   appendAuditLog,
   applyWorkerPlanUpdate,
+  commitGoalChanges,
   getBriefRevisionStatus,
   withImmediateTx,
 } from '../db/index.js';
@@ -63,9 +70,10 @@ import { spillLargeToolOutput } from './tool-contracts.js';
 
 // Arbitrary command output is streamed back into the worker's tool loop, where every new
 // tool-result token is an uncached provider-prefix tail. Keep compact command output inline
-// (up to 1.2 KiB / 120 lines) so workers stay within the prompt-cache ceiling while oversized
-// output still spills for targeted inspection.
-const WORKER_SANDBOX_OUTPUT_BUDGET = { maxLines: 120, maxBytes: 1_200 } as const;
+// (up to 0.8 KiB / 80 lines) so workers stay within the prompt-cache ceiling while oversized
+// output still spills for targeted inspection; reading an existing spill file inherits the
+// same compact budget so targeted reads cannot re-inflate the uncached tail.
+export const WORKER_SANDBOX_OUTPUT_BUDGET = { maxLines: 80, maxBytes: 800 } as const;
 
 /** Model-facing receipt path stays workspace-relative to keep tool results compact. */
 function workerDisplayPath(relPosix: string, workspaceSubdir: string): string {
@@ -801,7 +809,10 @@ export function createBuiltinWorkerTools(
         // (<=20 lines) for real edits/debugging but collapse whole-file / broad re-reads to
         // metadata so a just-written payload is never duplicated into the prompt cache tail.
         const broadTargetedRead = targetedRange && targetedSpan > 20;
-        const authoredReuseHash = state.writtenContentHashes.get(resolved.relPosix);
+        const authoredReuseHash =
+          ctx.repairAttempt === true
+            ? undefined
+            : state.writtenContentHashes.get(resolved.relPosix);
         if (
           authoredReuseHash &&
           authoredReuseHash === hash &&
@@ -839,6 +850,9 @@ export function createBuiltinWorkerTools(
           runId: spec.runId,
           toolName: 'read',
           content: sliced,
+          budget: resolved.relPosix.startsWith('tool-outputs/')
+            ? WORKER_SANDBOX_OUTPUT_BUDGET
+            : undefined,
         });
         const readText = budgeted.text;
         endStep(
@@ -2272,10 +2286,15 @@ export function createBuiltinWorkerTools(
 
     grep: tool({
       description:
-        'Search task workspace files with a controlled ripgrep engine (deterministic TypeScript fallback): include/exclude globs, context lines, multiline regex, case sensitivity and hit limits.',
+        'Search task workspace files with a controlled ripgrep engine (deterministic TypeScript fallback): include/exclude globs, context lines, multiline regex, case sensitivity and hit limits. By default query is a literal substring; set is_regex=true for alternation (a|b), escapes, anchors or other regex syntax.',
       inputSchema: z.object({
         query: z.string().min(1).max(400),
-        is_regex: z.boolean().default(false),
+        is_regex: z
+          .boolean()
+          .default(false)
+          .describe(
+            'Match query as a regular expression (supports alternation like a|b, escapes, anchors). Defaults to false: literal substring search.',
+          ),
         scope: z.enum(['task', 'library', 'all']).default('task'),
         include: z.array(z.string().min(1).max(160)).max(20).optional(),
         exclude: z.array(z.string().min(1).max(160)).max(20).optional(),
@@ -2354,6 +2373,11 @@ export function createBuiltinWorkerTools(
           { query, count: res.hits.length, engine: res.engine, truncated: res.truncated },
           { query },
         );
+        const regexSyntaxHint =
+          !is_regex &&
+          res.hits.length === 0 &&
+          /[|\\()[\]{}^$*+?]/u.test(query) &&
+          'No literal matches. The query contains regex syntax (for example | alternation or escapes); retry with is_regex=true.';
         return {
           ok: true,
           count: res.hits.length,
@@ -2364,6 +2388,7 @@ export function createBuiltinWorkerTools(
           // `hits` array on top of `output` doubled tool-result tokens and broke warm
           // prompt-cache budgets for long runs.
           output: budgeted.text,
+          ...(regexSyntaxHint ? { hint: regexSyntaxHint } : {}),
           ...(budgeted.workspaceRelPath
             ? { spill_path: wrapUntrustedArtifactText(budgeted.workspaceRelPath, 'spill-path') }
             : {}),
@@ -4029,6 +4054,133 @@ export function createBuiltinWorkerTools(
       },
     }),
 
+    commit_goal_changes: tool({
+      description:
+        'Commit file changes to the owning Goal versioned workspace through the atomic compare-and-swap boundary. Only exposed when this Run was bound to a Goal workspace. Commits to the bound Goal use its snapshot base_rev. Committing to another active Goal requires a single write plus an exact approval or remembered capability grant for `goal:<goal-id>:<relative-path>`; payments, hard deletes, and external sends are never allowed. On conflict nothing is overwritten and a structured diff is returned.',
+      inputSchema: z.object({
+        goal_id: z.string().min(1).max(128),
+        base_rev: z.number().int().min(0),
+        message_md: z.string().max(4000).optional(),
+        idempotency_key: z.string().min(1).max(128).optional(),
+        changes: z
+          .array(
+            z
+              .object({
+                path: z.string().min(1).max(400),
+                op: z.enum(['write', 'delete']).default('write'),
+                content: z.string().max(GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS).optional(),
+              })
+              .strict(),
+          )
+          .min(1)
+          .max(128),
+      }),
+      execute: async ({ goal_id, base_rev, message_md, idempotency_key, changes }) => {
+        const boundGoalId =
+          typeof spec.metadata?.['goal_id'] === 'string' ? spec.metadata['goal_id'] : null;
+        if (!boundGoalId || boundGoalId !== goal_id) {
+          const onlyChange = changes.length === 1 ? changes[0] : undefined;
+          if (!onlyChange || onlyChange.op === 'delete' || onlyChange.content === undefined) {
+            return {
+              ok: false,
+              error:
+                'Committing to a non-bound Goal requires exactly one write change authorized by an exact goal:<goal-id>:<path> target',
+            };
+          }
+          try {
+            const authorized = authorizeGoalReversibleWrite({
+              db: ctx.db,
+              authorizer,
+              goalId: goal_id,
+              relativePath: onlyChange.path,
+              useCase: 'worker_shell_exec',
+              runId: spec.runId,
+              ...(ctx.routineId ? { routineId: ctx.routineId } : {}),
+              ...(ctx.permissionMode ? { permissionMode: ctx.permissionMode } : {}),
+              impactSummary: `写入关注目标工作区 ${goal_id}：${onlyChange.path}`,
+              scriptPreview: onlyChange.content.slice(0, 800),
+              actor: 'worker:builtin',
+            });
+            return commitGoalReversibleWrite({
+              db: ctx.db,
+              dataDir: ctx.dataDir,
+              authorized,
+              baseRev: base_rev,
+              content: onlyChange.content,
+              ...(message_md !== undefined ? { messageMd: message_md } : {}),
+              ...(idempotency_key !== undefined ? { idempotencyKey: idempotency_key } : {}),
+              runId: spec.runId,
+              actor: 'worker:builtin',
+            });
+          } catch (err) {
+            if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
+              const approvalRequest = err.details?.['approval_request'];
+              if (approvalRequest && typeof approvalRequest === 'object') {
+                return suspendForApproval(approvalRequest as WorkerApprovalRequest);
+              }
+            }
+            return {
+              ok: false,
+              error: err instanceof Error ? err.message : 'Goal reversible write failed',
+              ...(err instanceof AiloraError ? { error_code: err.code } : {}),
+            };
+          }
+        }
+        // Bound Goal commits are anchored to the run snapshot base_rev, never a model-supplied
+        // newer head after a concurrent writer advanced the workspace.
+        const rawBoundBaseRev = spec.metadata?.['goal_base_rev'];
+        let boundGoalBaseRev =
+          typeof rawBoundBaseRev === 'number' &&
+          Number.isSafeInteger(rawBoundBaseRev) &&
+          rawBoundBaseRev >= 0
+            ? rawBoundBaseRev
+            : null;
+        if (boundGoalBaseRev === null) {
+          const runRow = ctx.db
+            .prepare('SELECT goal_base_rev FROM runs WHERE id = ? AND goal_id = ?')
+            .get(spec.runId, boundGoalId) as { goal_base_rev: number | null } | undefined;
+          if (
+            runRow &&
+            typeof runRow.goal_base_rev === 'number' &&
+            Number.isSafeInteger(runRow.goal_base_rev) &&
+            runRow.goal_base_rev >= 0
+          ) {
+            boundGoalBaseRev = runRow.goal_base_rev;
+          }
+        }
+        if (boundGoalBaseRev === null) {
+          return {
+            ok: false,
+            error_code: 'ERR_VALIDATION',
+            error: 'Bound Goal run is missing its snapshot base_rev',
+          };
+        }
+        if (base_rev !== boundGoalBaseRev) {
+          return {
+            ok: false,
+            error_code: 'ERR_VALIDATION',
+            error: `Bound Goal commits must use the run snapshot base_rev ${boundGoalBaseRev}; received ${base_rev}`,
+            goal_base_rev: boundGoalBaseRev,
+            base_rev,
+          };
+        }
+        const result = commitGoalChanges(ctx.db, ctx.dataDir, {
+          goalId: goal_id,
+          baseRev: boundGoalBaseRev,
+          changes: changes.map((change) => ({
+            path: change.path,
+            op: change.op,
+            ...(change.content !== undefined ? { content: change.content } : {}),
+          })),
+          ...(message_md !== undefined ? { messageMd: message_md } : {}),
+          ...(idempotency_key !== undefined ? { idempotencyKey: idempotency_key } : {}),
+          runId: spec.runId,
+          actor: 'worker:builtin',
+        });
+        return result;
+      },
+    }),
+
     finish: tool({
       description:
         'Finalize task deliverables, run acceptance self-check, and mark the run ready to conclude. `summary` is a short natural note to the user (one or two sentences about what is ready and where) — never a report, word count, test summary, or process narration. Deliverable files must contain only the finished content the user asked for.',
@@ -4559,14 +4711,18 @@ export function createBuiltinWorkerTools(
     'run_tests',
     'run_build',
     'browser',
+    'commit_goal_changes',
     'update_plan',
     'finish',
   ]);
   const guarded: Record<string, unknown> = {};
+  const goalBound = typeof spec.metadata?.['goal_id'] === 'string';
   for (const [name, entry] of Object.entries(tools)) {
     // ADR-0040 structural profile boundary + defense in depth: tools outside the role
     // profile or using main-only inline conversation execution are never exposed here.
     if (!shouldExposeWorkerSessionTool(name, allowedToolNames)) continue;
+    // Goal CAS commit is visible only to a Run explicitly bound to a Goal workspace.
+    if (name === 'commit_goal_changes' && !goalBound) continue;
     // ADR-0066: when the runtime probe reports no usable sandbox (no broker/Docker/image),
     // sandbox-dependent tools are hidden so the model is not shown tools guaranteed to fail.
     // Direct calls remain fail-closed through the handlers above.

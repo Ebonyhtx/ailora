@@ -70,6 +70,7 @@ export function registerSearchRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
             `SELECT m.id, m.thread_id, m.role, m.content_json, m.created_at
            FROM messages_fts
            JOIN messages m ON m.id = messages_fts.message_id
+           JOIN threads t ON t.id = m.thread_id AND t.kind <> 'workspace'
            WHERE messages_fts MATCH ?
              AND m.role IN ('user', 'ailora')
            LIMIT 15`,
@@ -85,11 +86,12 @@ export function registerSearchRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
 
     const likeMessages = deps.db
       .prepare(
-        `SELECT id, thread_id, role, content_json, created_at
-       FROM messages
-       WHERE role IN ('user', 'ailora')
-         AND content_json LIKE ? ESCAPE '\\'
-       ORDER BY created_at DESC
+        `SELECT m.id, m.thread_id, m.role, m.content_json, m.created_at
+       FROM messages m
+       JOIN threads t ON t.id = m.thread_id AND t.kind <> 'workspace'
+       WHERE m.role IN ('user', 'ailora')
+         AND m.content_json LIKE ? ESCAPE '\\'
+       ORDER BY m.created_at DESC
        LIMIT 15`,
       )
       .all(escapedLike) as Array<{
@@ -106,7 +108,9 @@ export function registerSearchRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       if (!msgMap.has(row.id)) msgMap.set(row.id, row);
     }
 
-    const threadRows = deps.db.prepare('SELECT id, title FROM threads').all() as Array<{
+    const threadRows = deps.db
+      .prepare("SELECT id, title FROM threads WHERE kind <> 'workspace'")
+      .all() as Array<{
       id: string;
       title: string;
     }>;

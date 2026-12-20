@@ -257,6 +257,7 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
       expect(workerCapture).toBeTruthy();
       const workerTools = callToolNames(workerCapture!.options);
       const expectedWorkerTools = toolsForProfileNames('worker')
+        .filter((name) => name !== 'commit_goal_changes')
         .filter((name) => !(SANDBOX_DEPENDENT_WORKER_TOOLS as readonly string[]).includes(name))
         .sort();
       expect(workerTools).toEqual(expectedWorkerTools);

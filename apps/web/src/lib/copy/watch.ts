@@ -75,6 +75,38 @@ export interface WatchCopy {
   readonly openRunAria: (heading: string) => string;
   readonly routineNameQuoted: (title: string) => string;
   readonly routineListSeparator: string;
+  readonly overviewTab: string;
+  readonly filesTab: string;
+  readonly goalTabsAria: string;
+  readonly currentRevLabel: (rev: number) => string;
+  readonly revLabel: (rev: number) => string;
+  readonly currentBadge: string;
+  readonly revisionsHeading: string;
+  readonly filesHeading: string;
+  readonly emptyRevisions: string;
+  readonly emptyFiles: string;
+  readonly viewRevBtn: string;
+  readonly rollbackToRevBtn: string;
+  readonly rollbackDone: string;
+  readonly viewFileBtn: string;
+  readonly downloadFileAria: (path: string) => string;
+  readonly saveToCollectionBtn: string;
+  readonly savingToCollection: string;
+  readonly savedToCollection: string;
+  readonly previewLoading: string;
+  readonly previewBinary: string;
+  readonly previewTruncated: string;
+  readonly previewChooseHint: string;
+  readonly conflictHeading: (from: number, to: number, count: number) => string;
+  readonly conflictAttemptedLabel: string;
+  readonly conflictLoading: string;
+  readonly conflictLoadFailed: string;
+  readonly conflictDiffEmpty: string;
+  readonly diffChangeAdded: string;
+  readonly diffChangeRemoved: string;
+  readonly diffChangeModified: string;
+  readonly askGoalTitle: string;
+  readonly askGoalHint: string;
 }
 
 export const WATCH_ZH: WatchCopy = {
@@ -158,6 +190,39 @@ export const WATCH_ZH: WatchCopy = {
   openRunAria: (heading) => `查看运行 ${heading}`,
   routineNameQuoted: (title) => `「${title}」`,
   routineListSeparator: '、',
+  overviewTab: '概览',
+  filesTab: '文件区',
+  goalTabsAria: '关注详情分区',
+  currentRevLabel: (rev) => `当前第 ${rev} 版`,
+  revLabel: (rev) => `第 ${rev} 版`,
+  currentBadge: '当前版本',
+  revisionsHeading: '版本记录',
+  filesHeading: '文件',
+  emptyRevisions: '还没有保存过版本。',
+  emptyFiles: '这个版本还没有文件。',
+  viewRevBtn: '查看此版',
+  rollbackToRevBtn: '回滚到此版',
+  rollbackDone: '已回滚到所选版本。',
+  viewFileBtn: '查看',
+  downloadFileAria: (path) => `下载 ${path}`,
+  saveToCollectionBtn: '存到收藏',
+  savingToCollection: '保存中…',
+  savedToCollection: '已存入收藏。',
+  previewLoading: '正在读取文件…',
+  previewBinary: '此文件不是文本，请下载查看。',
+  previewTruncated: '仅显示前一部分内容。',
+  previewChooseHint: '点选一个文件查看内容。',
+  conflictHeading: (from, to, count) =>
+    `上次保存遇到冲突（第 ${from} 版 → 第 ${to} 版，差异 ${count} 项）`,
+  conflictAttemptedLabel: '尝试写入：',
+  conflictLoading: '正在读取差异…',
+  conflictLoadFailed: '暂时读不到差异。',
+  conflictDiffEmpty: '两版之间没有文件差异。',
+  diffChangeAdded: '新增',
+  diffChangeRemoved: '删除',
+  diffChangeModified: '修改',
+  askGoalTitle: '围绕此关注追问',
+  askGoalHint: '在这项关注自己的工作区里继续问，不会打断主线对话。',
 };
 
 export const WATCH_EN: WatchCopy = {
@@ -242,4 +307,38 @@ export const WATCH_EN: WatchCopy = {
   openRunAria: (heading) => `Open run ${heading}`,
   routineNameQuoted: (title) => `“${title}”`,
   routineListSeparator: ', ',
+  overviewTab: 'Overview',
+  filesTab: 'Files',
+  goalTabsAria: 'Watch detail sections',
+  currentRevLabel: (rev) => `Current revision ${rev}`,
+  revLabel: (rev) => `Revision ${rev}`,
+  currentBadge: 'Current',
+  revisionsHeading: 'Revisions',
+  filesHeading: 'Files',
+  emptyRevisions: 'No saved revisions yet.',
+  emptyFiles: 'No files in this revision.',
+  viewRevBtn: 'View',
+  rollbackToRevBtn: 'Roll back',
+  rollbackDone: 'Rolled back to the selected revision.',
+  viewFileBtn: 'View',
+  downloadFileAria: (path) => `Download ${path}`,
+  saveToCollectionBtn: 'Save to Library',
+  savingToCollection: 'Saving…',
+  savedToCollection: 'Saved to Library.',
+  previewLoading: 'Loading file…',
+  previewBinary: 'This file is not text. Download it to view.',
+  previewTruncated: 'Showing the beginning of this file.',
+  previewChooseHint: 'Select a file to preview.',
+  conflictHeading: (from, to, count) =>
+    `Last save conflicted (rev ${from} -> rev ${to}, ${count} changes)`,
+  conflictAttemptedLabel: 'Attempted: ',
+  conflictLoading: 'Loading diff…',
+  conflictLoadFailed: 'Could not load diff.',
+  conflictDiffEmpty: 'No file differences between revisions.',
+  diffChangeAdded: 'Added',
+  diffChangeRemoved: 'Removed',
+  diffChangeModified: 'Modified',
+  askGoalTitle: 'Ask about this Watch item',
+  askGoalHint:
+    "Continue in this Watch item's own workspace without interrupting the main conversation.",
 };

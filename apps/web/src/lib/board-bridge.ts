@@ -2,8 +2,16 @@ import { getThemeColors, getThemePolarity, type ThemeId } from '@ailora/design-t
 import {
   BoardBridgeEnvelopeSchema,
   MICRO_CARD_CSP,
+  type AppDeclaredAction,
   type BoardBridgeEnvelope,
 } from '@ailora/protocol';
+
+function safeInlineJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
 
 interface ModernOriginStatic {
   from(value: string): { opaque: boolean };
@@ -54,10 +62,18 @@ export function buildSandboxedBoardDocument(
   boardHtml: string,
   themeId: ThemeId,
   initialState: Record<string, unknown> = {},
+  declaredActions: readonly AppDeclaredAction[] = [],
 ): string {
   const colors = getThemeColors(themeId);
   const polarity = getThemePolarity(themeId);
   const safeBoardId = /^[a-z0-9_-]{2,48}$/.test(boardId) ? boardId : 'custom_board';
+  const actionMetadata = declaredActions.map((action) => ({
+    id: action.id,
+    label: action.label,
+    kind: action.kind,
+    trigger: action.trigger,
+    required_approval_class: action.required_approval_class,
+  }));
   const escapedTitle = title.replace(/[<>&"']/g, (ch) => {
     const map: Record<string, string> = {
       '<': '&lt;',
@@ -72,13 +88,20 @@ export function buildSandboxedBoardDocument(
   const bridgeBootstrap = `
     (function() {
       var seq = 0;
-      var stateStore = ${JSON.stringify(initialState)
-        .replace(/</g, '\\u003c')
-        .replace(/\u2028/g, '\\u2028')
-        .replace(/\u2029/g, '\\u2029')} || {};
+      var stateStore = ${safeInlineJson(initialState)} || {};
       if (typeof stateStore !== 'object' || Array.isArray(stateStore) || !stateStore) {
         stateStore = {};
       }
+      var declaredActions = ${safeInlineJson(actionMetadata)} || [];
+      if (!Array.isArray(declaredActions)) {
+        declaredActions = [];
+      }
+      var allowedActionIds = {};
+      declaredActions.forEach(function(action) {
+        if (action && typeof action === 'object' && typeof action.id === 'string') {
+          allowedActionIds[action.id] = true;
+        }
+      });
       function emit(action, payload) {
         seq += 1;
         window.parent.postMessage({
@@ -172,10 +195,17 @@ export function buildSandboxedBoardDocument(
       window.ailoraStorage = lsShim;
       window.ailoraBoard = Object.freeze({
         theme: ${JSON.stringify(themeId)},
+        actions: Object.freeze(declaredActions.map(function(action) { return Object.freeze(action); })),
         get state() { return cloneObj(stateStore); },
         getState: function() { return cloneObj(stateStore); },
         storage: storageApi,
         emitAction: emit,
+        triggerAction: function(actionId) {
+          var id = String(actionId || '');
+          if (!Object.prototype.hasOwnProperty.call(allowedActionIds, id)) return false;
+          emit('app_action', { action_id: id });
+          return true;
+        },
         updateState: function(patch) {
           if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
             for (var pk in patch) {

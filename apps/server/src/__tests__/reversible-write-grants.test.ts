@@ -82,7 +82,7 @@ describe('ADR-0067 E2-1 reversible-write grant framework', () => {
     );
   });
 
-  it('denies reversible-write grants in production until a goal-workspace target resolver exists', () => {
+  it('denies reversible-write grants when no active exact Goal workspace target exists', () => {
     const db = setup();
     try {
       const store = new PreapprovalStore(db);
@@ -99,10 +99,10 @@ describe('ADR-0067 E2-1 reversible-write grant framework', () => {
       expect(PreapprovalStore.isGrantableCapabilityUseCase('worker_shell_exec')).toBe(false);
       expect(store.isGrantableCapabilityAction(request)).toBe(false);
       expect(() => store.createCapabilityGrant(request)).toThrowError(
-        /not grantable until goal workspace targets are configured/i,
+        /require an active Goal workspace target matching the exact destination/i,
       );
       expect(() => PreapprovalStore.validateCapabilityGrantTarget(request)).toThrowError(
-        /not grantable until goal workspace targets are configured/i,
+        /require an active Goal workspace target matching the exact destination/i,
       );
       expect(() =>
         PreapprovalStore.validateCapabilityGrantTarget({
@@ -112,7 +112,8 @@ describe('ADR-0067 E2-1 reversible-write grant framework', () => {
       ).toThrowError(/exact goal workspace destination binding/i);
       expect(store.consumeCapabilityGrant({ ...request, runId: 'run_1' })).toBeNull();
 
-      // Even a pre-existing/seeded row never authorizes while the target resolver is deny-all.
+      // Even a pre-existing/seeded row never authorizes while the production resolver finds no
+      // matching active Goal workspace target.
       db.prepare(
         `INSERT INTO capability_grants (
            id, connector, destination, use_case, source_approval_id,

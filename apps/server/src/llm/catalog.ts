@@ -589,10 +589,11 @@ function attachRawToolInputMarker<T extends object>(part: T): T {
   } as T;
 }
 
-// Only truly oversized payloads (e.g. full HTML app writes, >16KB) are compacted. Normal
-// source/document writes (~8-12KB) stay byte-identical so provider prefix caches can reuse the
-// generated tool call and the model never feels prompted to re-read the file it just wrote.
-const OVERSIZED_HISTORICAL_TOOL_INPUT_CHARS = 16_000;
+// Oversized payloads (>12KB serialized, e.g. full HTML app writes) are compacted. Normal small
+// source/document writes (~9KB verified in tests) stay byte-identical; two ~14KB app writes in a
+// short 4-step run otherwise leave an uncached assistant tail large enough to breach the 97%
+// warm prompt-cache floor. The placeholder keeps the persisted tool result authoritative.
+const OVERSIZED_HISTORICAL_TOOL_INPUT_CHARS = 12_000;
 const COMPACTED_HISTORICAL_TOOL_FIELD_CHARS = 1_200;
 // `update_plan` results already echo the canonical persisted plan (id/seq/title/status) on every
 // prompt. Replaying the full model-authored steps (including long criteria fields) in the
@@ -692,8 +693,8 @@ function withoutRawToolInputMarker(
 
 /**
  * Keeps historical OpenAI-compatible tool-call prompts cache-friendly across multi-step
- * runs and checkpoint resumes. Truly oversized tool payloads (>16KB, for example a full HTML
- * app write) are replaced by a compact deterministic placeholder; normal 8–12KB
+ * runs and checkpoint resumes. Oversized tool payloads (>12KB serialized, for example a full
+ * HTML app write) are replaced by a compact deterministic placeholder; normal small
  * source/document writes stay byte-identical so the model never feels nudged to re-read a file
  * it just wrote. Redundant `update_plan` arguments are reduced to the canonical step ids and
  * statuses already echoed by the persisted tool result, without changing the prefix bytes

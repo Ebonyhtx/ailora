@@ -14,11 +14,21 @@ import { isThemeId } from '@ailora/design-tokens';
 import { AiloraError, PluginNameSchema, safeJsonParse } from '@ailora/protocol';
 import { z } from 'zod';
 import {
+  APP_KV_SPILL_THRESHOLD_BYTES,
   appendAuditLog,
   appendEventLog,
+  makeAppKvSpillPointer,
   onImmediateTxCommit,
+  parseAppKvSpillPointer,
+  parseAppKvSpillPointerShape,
+  parseJsonPreservingOverflow,
+  stringifyJsonPreservingOverflow,
   PluginService,
+  validateGoalWorkspacePath,
+  validateOwnerId,
   withImmediateTx,
+  workspaceBlobRelPath,
+  writeCasBlob,
 } from '../db/index.js';
 import { parsePluginFiles } from '../config/plugin-format.js';
 import {
@@ -60,6 +70,15 @@ export const BACKUP_SCOPES = [
 export type BackupScope = (typeof BACKUP_SCOPES)[number];
 
 export const BackupScopeSchema = z.enum(BACKUP_SCOPES);
+
+function validateBackupOwnerId(label: string, raw: unknown): string {
+  const ownerId = String(raw ?? '');
+  try {
+    return validateOwnerId(ownerId);
+  } catch {
+    throw new AiloraError('ERR_VALIDATION', `Backup ${label} id "${ownerId}" is invalid`);
+  }
+}
 
 const RestoredUiPrefsSchema = z
   .object({
@@ -111,6 +130,10 @@ export interface ScopedSnapshotPayload {
         readonly goals: Array<Record<string, unknown>>;
         readonly claims: Array<Record<string, unknown>>;
         readonly identity_docs: Array<Record<string, unknown>>;
+        readonly app_kv?: Array<Record<string, unknown>> | undefined;
+        readonly goal_workspaces?: Array<Record<string, unknown>> | undefined;
+        readonly goal_workspace_revisions?: Array<Record<string, unknown>> | undefined;
+        readonly goal_files?: Array<Record<string, unknown>> | undefined;
       }
     | undefined;
   readonly settings?:
@@ -130,6 +153,7 @@ export interface ScopedSnapshotPayload {
   readonly boards_apps?:
     | {
         readonly boards: Array<Record<string, unknown>>;
+        readonly app_kv?: Array<Record<string, unknown>> | undefined;
       }
     | undefined;
   readonly routines?:
@@ -330,6 +354,18 @@ export function buildScopedSnapshot(
       identity_docs: db.prepare('SELECT * FROM identity_docs').all() as Array<
         Record<string, unknown>
       >,
+      app_kv: db
+        .prepare("SELECT * FROM app_kv WHERE owner_kind = 'goal' ORDER BY owner_id ASC, key ASC")
+        .all() as Array<Record<string, unknown>>,
+      goal_workspaces: db
+        .prepare('SELECT * FROM goal_workspaces ORDER BY goal_id ASC')
+        .all() as Array<Record<string, unknown>>,
+      goal_workspace_revisions: db
+        .prepare('SELECT * FROM goal_workspace_revisions ORDER BY goal_id ASC, rev ASC')
+        .all() as Array<Record<string, unknown>>,
+      goal_files: db
+        .prepare('SELECT * FROM goal_files ORDER BY goal_id ASC, rev ASC, path ASC')
+        .all() as Array<Record<string, unknown>>,
     };
   }
 
@@ -375,6 +411,14 @@ export function buildScopedSnapshot(
       boards: db.prepare('SELECT * FROM boards WHERE deleted_at IS NULL').all() as Array<
         Record<string, unknown>
       >,
+      app_kv: db
+        .prepare(
+          `SELECT kv.* FROM app_kv kv
+           JOIN boards b ON b.id = kv.owner_id
+           WHERE kv.owner_kind = 'board' AND b.deleted_at IS NULL
+           ORDER BY kv.owner_id ASC, kv.key ASC`,
+        )
+        .all() as Array<Record<string, unknown>>,
     };
   }
 
@@ -419,6 +463,40 @@ export function exportBackupZip(
   const scopes = parseBackupScopeList(requestedScopes);
   const scopeSet = new Set(scopes);
   const snapshot = buildScopedSnapshot(db, scopes);
+  // Legacy migration 0040 copies oversized boards.config_json.state values inline because SQL
+  // migrations cannot write CAS files. Normalize those rows at export time into canonical spill
+  // pointers plus synthetic blobs so the backup format keeps its >128 KiB spill invariant and
+  // remains restorable without mutating the source database.
+  const syntheticWorkspaceBlobs = new Map<string, Buffer>();
+  const normalizeInlineAppKvRows = (rows: Array<Record<string, unknown>> | undefined): void => {
+    for (const row of rows ?? []) {
+      const valueJson = typeof row['value_json'] === 'string' ? row['value_json'] : '';
+      if (!valueJson || parseAppKvSpillPointer(valueJson)) continue;
+      const bytes = Buffer.byteLength(valueJson, 'utf8');
+      if (bytes <= APP_KV_SPILL_THRESHOLD_BYTES) continue;
+      if (!parseJsonPreservingOverflow(valueJson).ok) {
+        throw new AiloraError('ERR_VALIDATION', 'Backup app_kv inline value is invalid JSON');
+      }
+      if (Number(row['bytes']) !== bytes) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'Backup app_kv inline row byte count does not match its value_json',
+        );
+      }
+      const ownerKind = String(row['owner_kind'] ?? '');
+      const ownerId = String(row['owner_id'] ?? '');
+      if ((ownerKind !== 'goal' && ownerKind !== 'board') || !ownerId) {
+        throw new AiloraError('ERR_VALIDATION', 'Backup app_kv inline row has invalid owner');
+      }
+      const blob = Buffer.from(valueJson, 'utf8');
+      const sha256 = createHash('sha256').update(blob).digest('hex');
+      syntheticWorkspaceBlobs.set(workspaceBlobRelPath(ownerKind, ownerId, sha256), blob);
+      row['value_json'] = makeAppKvSpillPointer(sha256, bytes);
+      row['bytes'] = bytes;
+    }
+  };
+  normalizeInlineAppKvRows(snapshot.memories?.app_kv);
+  normalizeInlineAppKvRows(snapshot.boards_apps?.app_kv);
   const snapshotJson = JSON.stringify(snapshot, null, 2);
   const snapshotSha256 = createHash('sha256').update(snapshotJson, 'utf8').digest('hex');
 
@@ -479,6 +557,60 @@ export function exportBackupZip(
       } catch {
         // Ignore missing/unsafe entries cleanly
       }
+    }
+  }
+
+  let packagedWorkspaceBlobCount = 0;
+  {
+    const packagedCasPaths = new Set<string>();
+    const addCasBlobBytes = (relPath: string, bytes: Buffer): void => {
+      if (packagedCasPaths.has(relPath)) return;
+      const sha = createHash('sha256').update(bytes).digest('hex');
+      const expectedSha = relPath.split('/').at(-1) ?? '';
+      if (sha !== expectedSha) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup workspace blob "${relPath}" failed SHA-256 verification`,
+        );
+      }
+      packagedCasPaths.add(relPath);
+      entries.push({
+        path: normalizeZipPath(`files/${relPath}`),
+        data: bytes,
+      });
+      packagedWorkspaceBlobCount += 1;
+    };
+    const addCasBlob = (relPath: string): void => {
+      if (packagedCasPaths.has(relPath)) return;
+      const safe = resolveSafeDataPath(dataDir, relPath);
+      if (!existsSync(safe.absPath)) {
+        throw new AiloraError('ERR_VALIDATION', `Backup is missing workspace blob "${relPath}"`);
+      }
+      addCasBlobBytes(relPath, readFileSync(safe.absPath));
+    };
+    const addAppKvBlobs = (rows: Array<Record<string, unknown>>): void => {
+      for (const row of rows) {
+        const valueJson = typeof row['value_json'] === 'string' ? row['value_json'] : '';
+        const pointer = parseAppKvSpillPointer(valueJson);
+        if (!pointer) continue;
+        const ownerKind = String(row['owner_kind']);
+        const ownerId = String(row['owner_id']);
+        const relPath = `data/workspaces/${ownerKind}/${ownerId}/blobs/${pointer.sha256}`;
+        const synthetic = syntheticWorkspaceBlobs.get(relPath);
+        if (synthetic) addCasBlobBytes(relPath, synthetic);
+        else addCasBlob(relPath);
+      }
+    };
+    if (scopeSet.has('memories') && snapshot.memories) {
+      for (const file of snapshot.memories.goal_files ?? []) {
+        const goalId = String(file['goal_id'] ?? '');
+        const sha = String(file['blob_sha256'] ?? '');
+        addCasBlob(`data/goals/${goalId}/blobs/${sha}`);
+      }
+      addAppKvBlobs(snapshot.memories.app_kv ?? []);
+    }
+    if (scopeSet.has('boards_apps') && snapshot.boards_apps) {
+      addAppKvBlobs(snapshot.boards_apps.app_kv ?? []);
     }
   }
 
@@ -563,6 +695,7 @@ export function exportBackupZip(
       plugins: snapshot.plugins?.plugins.length ?? 0,
       plugin_components: snapshot.plugins?.components.length ?? 0,
       plugin_files: packagedPluginFilesCount,
+      workspace_blobs: packagedWorkspaceBlobCount,
     },
     note: 'Vault encryption keys and raw API secrets reside solely in vault/vault.enc and are excluded cleanly.',
   };
@@ -967,6 +1100,564 @@ export async function planAndRestoreBackup(
   const backupPluginComponents = scopeSet.has('plugins')
     ? (bundle.snapshot.plugins?.components ?? [])
     : [];
+  const memoriesHasGoalCas =
+    scopeSet.has('memories') && bundle.snapshot.memories?.goal_workspaces !== undefined;
+  const memoriesHasAppKv =
+    scopeSet.has('memories') && bundle.snapshot.memories?.app_kv !== undefined;
+  const boardsHasAppKv =
+    scopeSet.has('boards_apps') && bundle.snapshot.boards_apps?.app_kv !== undefined;
+  const restoredGoalWorkspaces = memoriesHasGoalCas
+    ? (bundle.snapshot.memories?.goal_workspaces ?? [])
+    : [];
+  const restoredGoalRevisions = memoriesHasGoalCas
+    ? (bundle.snapshot.memories?.goal_workspace_revisions ?? [])
+    : [];
+  const restoredGoalFiles = memoriesHasGoalCas ? (bundle.snapshot.memories?.goal_files ?? []) : [];
+  const restoredGoalAppKv = memoriesHasAppKv ? (bundle.snapshot.memories?.app_kv ?? []) : [];
+  const restoredBoardAppKv = boardsHasAppKv ? (bundle.snapshot.boards_apps?.app_kv ?? []) : [];
+  const allowedWorkspaceBlobPaths = new Set<string>();
+
+  // Validate restored workspace bindings/threads before mutating anything.
+  {
+    const threadKinds = new Map<string, string>();
+    const existingThreads = db.prepare('SELECT id, kind FROM threads').all() as Array<{
+      id: string;
+      kind: string;
+    }>;
+    for (const row of existingThreads) threadKinds.set(row.id, row.kind);
+    if (scopeSet.has('conversations')) {
+      for (const t of threads) {
+        const id = String(t['id'] ?? '');
+        if (id) threadKinds.set(id, String(t['kind'] ?? 'branch'));
+      }
+    }
+    // Owner ids become disk path segments during CAS restore/delete; reject path-like ids before
+    // any blob write or database mutation can use them.
+    for (const g of goals) validateBackupOwnerId('Goal', g['id']);
+    for (const b of boards) validateBackupOwnerId('App', b['id']);
+    // Validate Goal parent references before mutation: reject non-string/malformed parents and
+    // cycles so restored hierarchies stay finite for subtree lifecycle operations.
+    const goalParentMap = new Map<string, string | null>();
+    for (const g of goals) {
+      const goalId = String(g['id']);
+      const rawParent = g['parent_id'];
+      if (rawParent !== null && rawParent !== undefined && typeof rawParent !== 'string') {
+        throw new AiloraError('ERR_VALIDATION', `Backup Goal "${goalId}" has an invalid parent_id`);
+      }
+      const parentId =
+        typeof rawParent === 'string' && rawParent.length > 0 && rawParent !== goalId
+          ? rawParent
+          : null;
+      goalParentMap.set(goalId, parentId);
+    }
+    for (const goalId of goalParentMap.keys()) {
+      const seen = new Set<string>();
+      let cursor: string | null | undefined = goalId;
+      while (cursor && goalParentMap.has(cursor)) {
+        if (seen.has(cursor)) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup Goal "${goalId}" parent hierarchy contains a cycle`,
+          );
+        }
+        seen.add(cursor);
+        cursor = goalParentMap.get(cursor) ?? null;
+      }
+    }
+    const restoredGoalIds = new Set(goals.map((g) => String(g['id'] ?? '')));
+    const restoredBoardIds = new Set(boards.map((b) => String(b['id'] ?? '')));
+    const bindings: Array<{
+      ownerKind: 'goal' | 'board';
+      ownerId: string;
+      threadId: string;
+    }> = [];
+    for (const g of goals) {
+      const ws = g['workspace_thread_id'];
+      if (typeof ws === 'string' && ws.length > 0) {
+        bindings.push({ ownerKind: 'goal', ownerId: String(g['id']), threadId: ws });
+      }
+    }
+    for (const b of boards) {
+      const ws = b['workspace_thread_id'];
+      if (typeof ws === 'string' && ws.length > 0) {
+        bindings.push({ ownerKind: 'board', ownerId: String(b['id']), threadId: ws });
+      }
+    }
+    const seenThreads = new Set<string>();
+    const existingGoals = db
+      .prepare('SELECT id, workspace_thread_id FROM goals WHERE workspace_thread_id IS NOT NULL')
+      .all() as Array<{ id: string; workspace_thread_id: string }>;
+    const existingBoards = db
+      .prepare('SELECT id, workspace_thread_id FROM boards WHERE workspace_thread_id IS NOT NULL')
+      .all() as Array<{ id: string; workspace_thread_id: string }>;
+    for (const binding of bindings) {
+      if (seenThreads.has(binding.threadId)) {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          `Backup binds workspace thread "${binding.threadId}" to more than one owner`,
+          { details: { conflict: 'shared_workspace_thread', thread_id: binding.threadId } },
+        );
+      }
+      seenThreads.add(binding.threadId);
+      if (threadKinds.get(binding.threadId) !== 'workspace') {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          `Backup ${binding.ownerKind} "${binding.ownerId}" references a missing workspace thread`,
+          {
+            details: {
+              conflict: 'missing_workspace_thread',
+              owner_kind: binding.ownerKind,
+              owner_id: binding.ownerId,
+              workspace_thread_id: binding.threadId,
+            },
+          },
+        );
+      }
+      for (const existing of existingGoals) {
+        if (
+          existing.workspace_thread_id === binding.threadId &&
+          !restoredGoalIds.has(existing.id)
+        ) {
+          throw new AiloraError(
+            'ERR_CONFLICT',
+            'Backup workspace thread is currently bound to another Goal',
+            { details: { conflict: 'workspace_thread_owned', thread_id: binding.threadId } },
+          );
+        }
+      }
+      for (const existing of existingBoards) {
+        if (
+          existing.workspace_thread_id === binding.threadId &&
+          !restoredBoardIds.has(existing.id)
+        ) {
+          throw new AiloraError(
+            'ERR_CONFLICT',
+            'Backup workspace thread is currently bound to another App',
+            { details: { conflict: 'workspace_thread_owned', thread_id: binding.threadId } },
+          );
+        }
+      }
+    }
+  }
+
+  // Validate Goal CAS metadata + referenced blobs and app_kv rows + spill blobs.
+  {
+    const goalExistsSomewhere = (goalId: string): boolean =>
+      goals.some((g) => String(g['id'] ?? '') === goalId) ||
+      Boolean(db.prepare('SELECT 1 FROM goals WHERE id = ?').get(goalId));
+    const boardExistsSomewhere = (boardId: string): boolean =>
+      boards.some((b) => String(b['id'] ?? '') === boardId) ||
+      Boolean(db.prepare('SELECT 1 FROM boards WHERE id = ?').get(boardId));
+    const revisionKeys = new Set<string>();
+    const manifestFilesByRevision = new Map<
+      string,
+      Map<string, { readonly sha256: string; readonly bytes: number }>
+    >();
+    for (const rev of restoredGoalRevisions) {
+      const goalId = validateBackupOwnerId('Goal revision', rev['goal_id']);
+      const revNum = Number(rev['rev']);
+      if (!goalId || !Number.isInteger(revNum) || revNum < 1) {
+        throw new AiloraError('ERR_VALIDATION', 'Backup contains an invalid Goal revision');
+      }
+      if (!goalExistsSomewhere(goalId)) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Goal revision references missing Goal "${goalId}"`,
+        );
+      }
+      const key = `${goalId}:${revNum}`;
+      if (revisionKeys.has(key)) {
+        throw new AiloraError('ERR_VALIDATION', `Backup contains duplicate Goal revision ${key}`);
+      }
+      revisionKeys.add(key);
+      const manifestJson = String(rev['manifest_json'] ?? '');
+      let manifestValue: unknown;
+      try {
+        manifestValue = JSON.parse(manifestJson);
+      } catch {
+        throw new AiloraError('ERR_VALIDATION', `Backup Goal revision ${key} has invalid manifest`);
+      }
+      if (
+        !manifestValue ||
+        typeof manifestValue !== 'object' ||
+        Array.isArray(manifestValue) ||
+        (manifestValue as Record<string, unknown>)['version'] !== 1 ||
+        !Array.isArray((manifestValue as Record<string, unknown>)['files'])
+      ) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Goal revision ${key} manifest must be version 1 with a files array`,
+        );
+      }
+      const manifestFiles = new Map<string, { readonly sha256: string; readonly bytes: number }>();
+      for (const rawEntry of (manifestValue as { files: unknown[] }).files) {
+        if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup Goal revision ${key} manifest has an invalid file entry`,
+          );
+        }
+        const entry = rawEntry as Record<string, unknown>;
+        let path = '';
+        try {
+          path = validateGoalWorkspacePath(String(entry['path'] ?? ''));
+        } catch {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup Goal revision ${key} manifest path is not canonical`,
+          );
+        }
+        const sha256 = String(entry['sha256'] ?? '');
+        const bytes = Number(entry['bytes']);
+        if (!/^[0-9a-f]{64}$/.test(sha256) || !Number.isInteger(bytes) || bytes < 0) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup Goal revision ${key} manifest file "${path}" has invalid sha256/bytes`,
+          );
+        }
+        if (manifestFiles.has(path)) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup Goal revision ${key} manifest has duplicate file "${path}"`,
+          );
+        }
+        manifestFiles.set(path, { sha256, bytes });
+      }
+      manifestFilesByRevision.set(key, manifestFiles);
+    }
+    for (const rev of restoredGoalRevisions) {
+      const parentRaw = rev['parent_rev'];
+      if (parentRaw !== null && parentRaw !== undefined) {
+        const goalId = String(rev['goal_id']);
+        const revNum = Number(rev['rev']);
+        const parent = Number(parentRaw);
+        if (
+          !Number.isInteger(parent) ||
+          parent < 1 ||
+          parent >= revNum ||
+          !revisionKeys.has(`${goalId}:${parent}`)
+        ) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup Goal revision "${goalId}:${revNum}" has an invalid parent revision`,
+          );
+        }
+      }
+    }
+    for (const ws of restoredGoalWorkspaces) {
+      const goalId = validateBackupOwnerId('goal workspace', ws['goal_id']);
+      const headRev = Number(ws['head_rev']);
+      if (!goalId || !Number.isInteger(headRev) || headRev < 0) {
+        throw new AiloraError('ERR_VALIDATION', 'Backup contains an invalid goal workspace');
+      }
+      if (!goalExistsSomewhere(goalId)) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup goal workspace references missing Goal "${goalId}"`,
+        );
+      }
+      if (headRev > 0 && !revisionKeys.has(`${goalId}:${headRev}`)) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup goal workspace head_rev ${headRev} references a missing revision`,
+        );
+      }
+    }
+    const actualFilesByRevision = new Map<
+      string,
+      Map<string, { readonly sha256: string; readonly bytes: number }>
+    >();
+    for (const file of restoredGoalFiles) {
+      const goalId = validateBackupOwnerId('Goal file', file['goal_id']);
+      const revNum = Number(file['rev']);
+      let path = '';
+      try {
+        path = validateGoalWorkspacePath(String(file['path'] ?? ''));
+      } catch {
+        throw new AiloraError('ERR_VALIDATION', 'Backup Goal file path is not canonical');
+      }
+      const fileRevisionKey = `${goalId}:${revNum}`;
+      if (!revisionKeys.has(fileRevisionKey)) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Goal file "${path}" references a missing revision`,
+        );
+      }
+      const sha = String(file['blob_sha256'] ?? '');
+      const bytes = Number(file['bytes']);
+      if (!/^[0-9a-f]{64}$/.test(sha) || !Number.isInteger(bytes) || bytes < 0) {
+        throw new AiloraError('ERR_VALIDATION', 'Backup Goal file has invalid blob metadata');
+      }
+      const actualForRev = actualFilesByRevision.get(fileRevisionKey) ?? new Map();
+      if (actualForRev.has(path)) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup contains duplicate Goal file "${path}" at ${fileRevisionKey}`,
+        );
+      }
+      actualForRev.set(path, { sha256: sha, bytes });
+      actualFilesByRevision.set(fileRevisionKey, actualForRev);
+      const blobPath = `data/goals/${goalId}/blobs/${sha}`;
+      const blob = bundle.binaryFiles.get(blobPath);
+      if (!blob) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup is missing Goal workspace blob "${blobPath}"`,
+        );
+      }
+      const digest = createHash('sha256').update(blob).digest('hex');
+      if (blob.byteLength !== bytes || digest !== sha) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Goal workspace blob "${blobPath}" failed checksum/size validation`,
+        );
+      }
+      allowedWorkspaceBlobPaths.add(blobPath);
+    }
+    for (const key of revisionKeys) {
+      const manifestFiles = manifestFilesByRevision.get(key) ?? new Map();
+      const actualFiles = actualFilesByRevision.get(key) ?? new Map();
+      if (manifestFiles.size !== actualFiles.size) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Goal revision ${key} manifest does not match goal_files`,
+        );
+      }
+      for (const [path, manifestEntry] of manifestFiles) {
+        const actualEntry = actualFiles.get(path);
+        if (
+          !actualEntry ||
+          actualEntry.sha256 !== manifestEntry.sha256 ||
+          actualEntry.bytes !== manifestEntry.bytes
+        ) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup Goal revision ${key} manifest file "${path}" does not match goal_files`,
+          );
+        }
+      }
+    }
+    const validateAppKvRows = (
+      rows: Array<Record<string, unknown>>,
+      expectedKind: 'goal' | 'board',
+    ): void => {
+      for (const row of rows) {
+        if (String(row['owner_kind'] ?? '') !== expectedKind) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup app_kv row for ${expectedKind} scope has invalid owner_kind`,
+          );
+        }
+        const ownerId = validateBackupOwnerId(
+          expectedKind === 'goal' ? 'Goal app_kv' : 'App app_kv',
+          row['owner_id'],
+        );
+        if (
+          expectedKind === 'goal' ? !goalExistsSomewhere(ownerId) : !boardExistsSomewhere(ownerId)
+        ) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup app_kv row references missing ${expectedKind} "${ownerId}"`,
+          );
+        }
+        const key = String(row['key'] ?? '');
+        if (key.length < 1 || key.length > 128 || key.includes('\0')) {
+          throw new AiloraError('ERR_VALIDATION', 'Backup app_kv key is invalid');
+        }
+        const dataClass = String(row['data_class'] ?? 'user_data');
+        if (
+          dataClass !== 'user_data' &&
+          dataClass !== 'telemetry_snapshot' &&
+          dataClass !== 'cache'
+        ) {
+          throw new AiloraError('ERR_VALIDATION', 'Backup app_kv data_class is invalid');
+        }
+        const bytes = Number(row['bytes']);
+        const version = Number(row['version']);
+        if (!Number.isInteger(bytes) || bytes < 0 || !Number.isInteger(version) || version < 1) {
+          throw new AiloraError('ERR_VALIDATION', 'Backup app_kv metadata is invalid');
+        }
+        const valueJson = String(row['value_json'] ?? '');
+        const pointer = parseAppKvSpillPointer(valueJson);
+        if (pointer) {
+          if (bytes !== pointer.bytes) {
+            throw new AiloraError(
+              'ERR_VALIDATION',
+              'Backup app_kv spill row byte count does not match its pointer',
+            );
+          }
+          if (valueJson !== makeAppKvSpillPointer(pointer.sha256, pointer.bytes)) {
+            throw new AiloraError(
+              'ERR_VALIDATION',
+              'Backup app_kv spill pointer is not canonical JSON',
+            );
+          }
+          const blobPath = `data/workspaces/${expectedKind}/${ownerId}/blobs/${pointer.sha256}`;
+          const blob = bundle.binaryFiles.get(blobPath);
+          if (!blob) {
+            throw new AiloraError(
+              'ERR_VALIDATION',
+              `Backup is missing app_kv spill blob "${blobPath}"`,
+            );
+          }
+          const digest = createHash('sha256').update(blob).digest('hex');
+          if (blob.byteLength !== pointer.bytes || digest !== pointer.sha256) {
+            throw new AiloraError(
+              'ERR_VALIDATION',
+              `Backup app_kv spill blob "${blobPath}" failed checksum/size validation`,
+            );
+          }
+          if (!parseJsonPreservingOverflow(blob.toString('utf8')).ok) {
+            throw new AiloraError(
+              'ERR_VALIDATION',
+              `Backup app_kv spill blob "${blobPath}" is not valid JSON`,
+            );
+          }
+          allowedWorkspaceBlobPaths.add(blobPath);
+        } else {
+          const pointerShape = parseAppKvSpillPointerShape(valueJson);
+          if (pointerShape && pointerShape.bytes > APP_KV_SPILL_THRESHOLD_BYTES) {
+            throw new AiloraError(
+              'ERR_VALIDATION',
+              'Backup app_kv spill pointer is not canonical JSON',
+            );
+          }
+          if (!parseJsonPreservingOverflow(valueJson).ok) {
+            throw new AiloraError('ERR_VALIDATION', 'Backup app_kv value_json is invalid JSON');
+          }
+          const actualBytes = Buffer.byteLength(valueJson, 'utf8');
+          if (bytes !== actualBytes) {
+            throw new AiloraError(
+              'ERR_VALIDATION',
+              'Backup app_kv row byte count does not match its value_json',
+            );
+          }
+          if (actualBytes > APP_KV_SPILL_THRESHOLD_BYTES) {
+            throw new AiloraError(
+              'ERR_VALIDATION',
+              'Backup app_kv value above the spill threshold is not a spill pointer',
+            );
+          }
+        }
+      }
+    };
+    validateAppKvRows(restoredGoalAppKv, 'goal');
+    validateAppKvRows(restoredBoardAppKv, 'board');
+    for (const storagePath of bundle.binaryFiles.keys()) {
+      if (storagePath.startsWith('data/goals/') && scopeSet.has('memories')) {
+        if (!allowedWorkspaceBlobPaths.has(storagePath)) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup contains an unreferenced Goal workspace blob "${storagePath}"`,
+          );
+        }
+      }
+      if (storagePath.startsWith('data/workspaces/goal/') && scopeSet.has('memories')) {
+        if (!allowedWorkspaceBlobPaths.has(storagePath)) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup contains an unreferenced Goal workspace blob "${storagePath}"`,
+          );
+        }
+      }
+      if (storagePath.startsWith('data/workspaces/board/') && scopeSet.has('boards_apps')) {
+        if (!allowedWorkspaceBlobPaths.has(storagePath)) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup contains an unreferenced App workspace blob "${storagePath}"`,
+          );
+        }
+      }
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  // Pre-Phase-4 backups have no app_kv table in their boards_apps scope and keep App state
+  // inside boards.config_json.state. Normalize that legacy state into user_data app_kv rows
+  // when the target has no newer user_data for the same App; legacy spill blobs are generated
+  // from the normalized JSON so large state values keep the same >128 KiB CAS contract.
+  const preparedBoardConfigJson = new Map<string, string>();
+  const legacyBoardStateRows: Array<Record<string, unknown>> = [];
+  const legacyGeneratedBlobs = new Map<string, Buffer>();
+  let legacyStateKeysSkipped = 0;
+  for (const b of boards) {
+    const boardId = String(b['id'] ?? '');
+    const parsedCfg = parseJsonPreservingOverflow(String(b['config_json'] ?? '{}'));
+    let cfgObj: Record<string, unknown> = {};
+    if (
+      parsedCfg.ok &&
+      parsedCfg.value &&
+      typeof parsedCfg.value === 'object' &&
+      !Array.isArray(parsedCfg.value)
+    ) {
+      cfgObj = parsedCfg.value as Record<string, unknown>;
+    }
+    // Keep the frozen `state` archive intact (matching migration 0040's read-only rollback
+    // archive); only strip pre-0029 dead fields that the live schema no longer understands.
+    const rawLegacyState = cfgObj['state'];
+    delete cfgObj['data_bindings'];
+    delete cfgObj['allowed_actions'];
+    preparedBoardConfigJson.set(
+      boardId,
+      parsedCfg.ok ? stringifyJsonPreservingOverflow(cfgObj) : '{}',
+    );
+    if (
+      boardsHasAppKv ||
+      !rawLegacyState ||
+      typeof rawLegacyState !== 'object' ||
+      Array.isArray(rawLegacyState)
+    ) {
+      continue;
+    }
+    const existingUserData = db
+      .prepare(
+        "SELECT 1 FROM app_kv WHERE owner_kind = 'board' AND owner_id = ? AND data_class = 'user_data' LIMIT 1",
+      )
+      .get(boardId);
+    if (existingUserData) continue;
+    const existingKeyStmt = db.prepare(
+      "SELECT 1 FROM app_kv WHERE owner_kind = 'board' AND owner_id = ? AND key = ? LIMIT 1",
+    );
+    for (const [key, value] of Object.entries(rawLegacyState as Record<string, unknown>)) {
+      if (value === undefined) continue;
+      if (key.length < 1 || key.length > 128 || key.includes('\0')) {
+        // Mirror migration 0040: invalid legacy keys remain only in the frozen archive.
+        legacyStateKeysSkipped += 1;
+        continue;
+      }
+      if (existingKeyStmt.get(boardId, key)) {
+        // Never overwrite any newer app_kv row (including telemetry_snapshot/cache rows).
+        continue;
+      }
+      let valueJson: string;
+      try {
+        valueJson = stringifyJsonPreservingOverflow(value);
+      } catch {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup legacy App "${boardId}" state value for "${key}" is invalid JSON`,
+        );
+      }
+      const bytes = Buffer.byteLength(valueJson, 'utf8');
+      let storedValueJson = valueJson;
+      if (bytes > APP_KV_SPILL_THRESHOLD_BYTES) {
+        const sha = createHash('sha256').update(valueJson, 'utf8').digest('hex');
+        const blobRel = workspaceBlobRelPath('board', boardId, sha);
+        legacyGeneratedBlobs.set(blobRel, Buffer.from(valueJson, 'utf8'));
+        storedValueJson = makeAppKvSpillPointer(sha, bytes);
+      }
+      legacyBoardStateRows.push({
+        owner_kind: 'board',
+        owner_id: boardId,
+        key,
+        value_json: storedValueJson,
+        data_class: 'user_data',
+        bytes,
+        version: 1,
+        updated_at: String(b['updated_at'] ?? nowIso),
+      });
+    }
+  }
 
   const counts: Record<string, number> = {
     threads: threads.length,
@@ -980,6 +1671,14 @@ export async function planAndRestoreBackup(
     library_items: libraryItems.length,
     library_binary_files: scopeSet.has('library_files') ? bundle.binaryFiles.size : 0,
     boards: boards.length,
+    app_kv_goal: restoredGoalAppKv.length,
+    app_kv_board: restoredBoardAppKv.length + legacyBoardStateRows.length,
+    ...(legacyStateKeysSkipped > 0
+      ? { legacy_board_state_keys_skipped: legacyStateKeysSkipped }
+      : {}),
+    goal_workspaces: restoredGoalWorkspaces.length,
+    goal_workspace_revisions: restoredGoalRevisions.length,
+    goal_files: restoredGoalFiles.length,
     routines: routines.length,
     plugins: backupPlugins.length,
     plugin_files: scopeSet.has('plugins')
@@ -996,10 +1695,9 @@ export async function planAndRestoreBackup(
     };
   }
 
-  const nowIso = new Date().toISOString();
-
   if (scopeSet.has('library_files')) {
     for (const [storagePath, data] of bundle.binaryFiles.entries()) {
+      if (storagePath.startsWith('data/')) continue;
       if (storagePath.startsWith('bundles/') && !allowedBundleBlobPaths.has(storagePath)) {
         continue;
       }
@@ -1010,233 +1708,258 @@ export async function planAndRestoreBackup(
       }
     }
   }
-
-  withImmediateTx(db, () => {
-    for (const t of threads) {
-      db.prepare(
-        `INSERT INTO threads (id, kind, title, parent_thread_id, parent_message_id, pinned, archived_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at`,
-      ).run(
-        String(t['id']),
-        String(t['kind'] ?? 'branch'),
-        String(t['title'] ?? 'Restored Thread'),
-        (t['parent_thread_id'] as string | null) ?? null,
-        (t['parent_message_id'] as string | null) ?? null,
-        Number(t['pinned'] ?? 0),
-        (t['archived_at'] as string | null) ?? null,
-        String(t['created_at'] ?? nowIso),
-        String(t['updated_at'] ?? nowIso),
-      );
+  const newlyWrittenBlobPaths: string[] = [];
+  try {
+    for (const storagePath of allowedWorkspaceBlobPaths) {
+      const data = bundle.binaryFiles.get(storagePath);
+      if (!data) continue;
+      const targetAbs = resolveSafeDataPath(workspaceDataDir, storagePath).absPath;
+      const existedBefore = existsSync(targetAbs);
+      const written = writeCasBlob(workspaceDataDir, storagePath, data);
+      if (!existedBefore) newlyWrittenBlobPaths.push(written.absPath);
     }
+    for (const [storagePath, data] of legacyGeneratedBlobs) {
+      const targetAbs = resolveSafeDataPath(workspaceDataDir, storagePath).absPath;
+      const existedBefore = existsSync(targetAbs);
+      const written = writeCasBlob(workspaceDataDir, storagePath, data);
+      if (!existedBefore) newlyWrittenBlobPaths.push(written.absPath);
+    }
+    withImmediateTx(db, () => {
+      for (const t of threads) {
+        db.prepare(
+          `INSERT INTO threads (id, kind, title, parent_thread_id, parent_message_id, pinned, archived_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           kind = CASE
+             WHEN threads.kind = 'workspace' OR excluded.kind = 'workspace' THEN 'workspace'
+             ELSE excluded.kind
+           END,
+           title = excluded.title,
+           parent_thread_id = excluded.parent_thread_id,
+           parent_message_id = excluded.parent_message_id,
+           pinned = excluded.pinned,
+           archived_at = excluded.archived_at,
+           updated_at = excluded.updated_at`,
+        ).run(
+          String(t['id']),
+          String(t['kind'] ?? 'branch'),
+          String(t['title'] ?? 'Restored Thread'),
+          (t['parent_thread_id'] as string | null) ?? null,
+          (t['parent_message_id'] as string | null) ?? null,
+          Number(t['pinned'] ?? 0),
+          (t['archived_at'] as string | null) ?? null,
+          String(t['created_at'] ?? nowIso),
+          String(t['updated_at'] ?? nowIso),
+        );
+      }
 
-    const threadExists = (threadId: string): boolean =>
-      Boolean(db.prepare('SELECT 1 FROM threads WHERE id = ?').get(threadId));
-    const fallbackThreadId = threadExists('thread_main')
-      ? 'thread_main'
-      : ((
-          db.prepare('SELECT id FROM threads ORDER BY created_at ASC LIMIT 1').get() as
-            { id: string } | undefined
-        )?.id ?? 'thread_main');
-    const resolveRestoredThreadId = (raw: unknown): string => {
-      const candidate = typeof raw === 'string' ? raw.trim() : '';
-      return candidate && threadExists(candidate) ? candidate : fallbackThreadId;
-    };
+      const threadExists = (threadId: string): boolean =>
+        Boolean(db.prepare('SELECT 1 FROM threads WHERE id = ?').get(threadId));
+      const fallbackThreadId = threadExists('thread_main')
+        ? 'thread_main'
+        : ((
+            db.prepare('SELECT id FROM threads ORDER BY created_at ASC LIMIT 1').get() as
+              { id: string } | undefined
+          )?.id ?? 'thread_main');
+      const resolveRestoredThreadId = (raw: unknown): string => {
+        const candidate = typeof raw === 'string' ? raw.trim() : '';
+        return candidate && threadExists(candidate) ? candidate : fallbackThreadId;
+      };
 
-    for (const m of messages) {
-      const msgId = String(m['id']);
-      const threadId = String(m['thread_id'] ?? 'thread_main');
-      const contentJson = String(m['content_json'] ?? '{}');
-      db.prepare(
-        `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
+      for (const m of messages) {
+        const msgId = String(m['id']);
+        const threadId = String(m['thread_id'] ?? 'thread_main');
+        const contentJson = String(m['content_json'] ?? '{}');
+        db.prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
-      ).run(
-        msgId,
-        threadId,
-        String(m['role'] ?? 'ailora'),
-        contentJson,
-        (m['client_mutation_id'] as string | null) ?? null,
-        (m['run_id'] as string | null) ?? null,
-        Number(m['unread'] ?? 0),
-        String(m['created_at'] ?? nowIso),
-      );
-      try {
-        const parsed = JSON.parse(contentJson) as { text?: string };
-        if (typeof parsed.text === 'string' && parsed.text.length > 0) {
-          db.prepare('DELETE FROM messages_fts WHERE message_id = ?').run(msgId);
-          db.prepare(
-            'INSERT INTO messages_fts (message_id, thread_id, body_text) VALUES (?, ?, ?)',
-          ).run(msgId, threadId, parsed.text);
+        ).run(
+          msgId,
+          threadId,
+          String(m['role'] ?? 'ailora'),
+          contentJson,
+          (m['client_mutation_id'] as string | null) ?? null,
+          (m['run_id'] as string | null) ?? null,
+          Number(m['unread'] ?? 0),
+          String(m['created_at'] ?? nowIso),
+        );
+        try {
+          const parsed = JSON.parse(contentJson) as { text?: string };
+          if (typeof parsed.text === 'string' && parsed.text.length > 0) {
+            db.prepare('DELETE FROM messages_fts WHERE message_id = ?').run(msgId);
+            db.prepare(
+              'INSERT INTO messages_fts (message_id, thread_id, body_text) VALUES (?, ?, ?)',
+            ).run(msgId, threadId, parsed.text);
+          }
+        } catch {
+          // Ignore non-JSON bodies
         }
-      } catch {
-        // Ignore non-JSON bodies
       }
-    }
 
-    for (const s of summaries) {
-      db.prepare(
-        `INSERT INTO thread_summaries (id, thread_id, up_to_message_id, summary_md, token_count, created_at)
+      for (const s of summaries) {
+        db.prepare(
+          `INSERT INTO thread_summaries (id, thread_id, up_to_message_id, summary_md, token_count, created_at)
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
-      ).run(
-        String(s['id']),
-        String(s['thread_id'] ?? 'thread_main'),
-        String(s['up_to_message_id'] ?? ''),
-        String(s['summary_md'] ?? ''),
-        Number(s['token_count'] ?? 0),
-        String(s['created_at'] ?? nowIso),
-      );
-    }
+        ).run(
+          String(s['id']),
+          String(s['thread_id'] ?? 'thread_main'),
+          String(s['up_to_message_id'] ?? ''),
+          String(s['summary_md'] ?? ''),
+          Number(s['token_count'] ?? 0),
+          String(s['created_at'] ?? nowIso),
+        );
+      }
 
-    // Restore immutable episodes by merge/skip only. Never UPDATE rows and never issue a
-    // direct DELETE FROM thread_episodes while the parent thread exists (the immutability
-    // trigger forbids that); replacing a thread must use DELETE FROM threads cascade.
-    const insertEpisodeIgnore = db.prepare(
-      `INSERT OR IGNORE INTO thread_episodes (
+      // Restore immutable episodes by merge/skip only. Never UPDATE rows and never issue a
+      // direct DELETE FROM thread_episodes while the parent thread exists (the immutability
+      // trigger forbids that); replacing a thread must use DELETE FROM threads cascade.
+      const insertEpisodeIgnore = db.prepare(
+        `INSERT OR IGNORE INTO thread_episodes (
          id, thread_id, seq, from_message_id, to_message_id, from_rowid, to_rowid,
          summary_md, summary_json, entities_json, source, episode_hash, created_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    for (const e of episodes) {
-      const episodeThreadId = resolveRestoredThreadId(e['thread_id']);
-      const sourceRaw = String(e['source'] ?? 'extractive');
-      const source: EpisodeSource =
-        sourceRaw === 'model' || sourceRaw === 'legacy_import' ? sourceRaw : 'extractive';
-      const fromMessageId =
-        typeof e['from_message_id'] === 'string' && e['from_message_id'].length > 0
-          ? e['from_message_id']
-          : null;
-      const fromRowid = typeof e['from_rowid'] === 'number' ? e['from_rowid'] : null;
-      const input = {
-        id: String(e['id']),
-        thread_id: episodeThreadId,
-        seq: Number(e['seq'] ?? 0),
-        from_message_id: fromMessageId,
-        to_message_id: String(e['to_message_id'] ?? ''),
-        from_rowid: fromRowid,
-        to_rowid: Number(e['to_rowid'] ?? 0),
-        summary_md: String(e['summary_md'] ?? ''),
-        summary_json: String(e['summary_json'] ?? '{}'),
-        entities_json: String(e['entities_json'] ?? '{}'),
-        source,
-        created_at: String(e['created_at'] ?? nowIso),
-      };
-      if (!input.id || !input.to_message_id) continue;
-      if (input.from_rowid !== null && !input.from_message_id) continue;
-      let computed: string;
-      try {
-        computed = computeEpisodeHash(input);
-      } catch {
-        continue;
-      }
-      if (typeof e['episode_hash'] === 'string' && e['episode_hash'] !== computed) {
-        throw new AiloraError(
-          'ERR_VALIDATION',
-          `Backup episode "${input.id}" failed immutable hash verification`,
-        );
-      }
-      insertEpisodeIgnore.run(
-        input.id,
-        input.thread_id,
-        input.seq,
-        input.from_message_id,
-        input.to_message_id,
-        input.from_rowid,
-        input.to_rowid,
-        input.summary_md,
-        input.summary_json,
-        input.entities_json,
-        input.source,
-        computed,
-        input.created_at,
       );
-    }
-
-    // Legacy backups carry only thread_summaries. Convert each thread's latest summary to
-    // seq=0 legacy_import once (never rewrite an existing immutable episode).
-    if (episodes.length === 0 && summaries.length > 0) {
-      const latestByThread = new Map<string, Record<string, unknown>>();
-      for (const s of summaries) {
-        latestByThread.set(resolveRestoredThreadId(s['thread_id']), s);
-      }
-      const findMessage = db.prepare(
-        'SELECT rowid, created_at FROM messages WHERE thread_id = ? AND id = ? LIMIT 1',
-      );
-      const firstMessage = db.prepare(
-        'SELECT created_at FROM messages WHERE thread_id = ? ORDER BY rowid ASC LIMIT 1',
-      );
-      const episodeExists = db.prepare(
-        'SELECT 1 FROM thread_episodes WHERE thread_id = ? AND seq = 0 LIMIT 1',
-      );
-      for (const [threadId, s] of latestByThread.entries()) {
-        if (episodeExists.get(threadId)) continue;
-        const upToMessageId = String(s['up_to_message_id'] ?? '');
-        if (!upToMessageId) continue;
-        const messageRow = findMessage.get(threadId, upToMessageId) as
-          { rowid: number; created_at: string } | undefined;
-        const first = firstMessage.get(threadId) as { created_at: string } | undefined;
-        const legacy = buildLegacyEpisodeFromSummary({
-          summaryId: String(s['id']),
-          threadId,
-          upToMessageId,
-          toRowid: messageRow?.rowid ?? 0,
-          summaryMd: String(s['summary_md'] ?? ''),
-          createdAt: String(s['created_at'] ?? nowIso),
-          fromCreatedAt: first?.created_at ?? null,
-          toCreatedAt: messageRow?.created_at ?? null,
-        });
-        const legacyInsert = insertEpisodeIgnore.run(
-          legacy.id,
-          legacy.thread_id,
-          legacy.seq,
-          legacy.from_message_id,
-          legacy.to_message_id,
-          legacy.from_rowid,
-          legacy.to_rowid,
-          legacy.summary_md,
-          legacy.summary_json,
-          legacy.entities_json,
-          legacy.source,
-          computeEpisodeHash(legacy),
-          legacy.created_at,
-        );
-        if (Number(legacyInsert.changes) > 0)
-          counts['thread_episodes'] = (counts['thread_episodes'] ?? 0) + 1;
-      }
-    }
-
-    for (const p of pinnedFacts) {
-      const entityKind = p['entity_kind'];
-      const entityId = typeof p['entity_id'] === 'string' ? p['entity_id'].trim() : '';
-      if ((entityKind !== 'claim' && entityKind !== 'routine') || !entityId) continue;
-      db.prepare(
-        `INSERT OR IGNORE INTO thread_pinned_facts (thread_id, entity_kind, entity_id, created_at)
-         VALUES (?, ?, ?, ?)`,
-      ).run(
-        resolveRestoredThreadId(p['thread_id']),
-        entityKind,
-        entityId,
-        String(p['created_at'] ?? nowIso),
-      );
-    }
-
-    for (const item of libraryItems) {
-      const itemId = String(item['id']);
-      const rawSurface = item['presentation_surface'];
-      const restoredBundle = restoredBundles.get(itemId);
-      const presentationSurface = restoredBundle ? 'app_bundle' : 'micro_card';
-      if (rawSurface !== undefined && rawSurface !== null) {
-        const rawSurfaceStr = String(rawSurface);
-        if (rawSurfaceStr !== 'micro_card' && rawSurfaceStr !== 'app_bundle') {
+      for (const e of episodes) {
+        const episodeThreadId = resolveRestoredThreadId(e['thread_id']);
+        const sourceRaw = String(e['source'] ?? 'extractive');
+        const source: EpisodeSource =
+          sourceRaw === 'model' || sourceRaw === 'legacy_import' ? sourceRaw : 'extractive';
+        const fromMessageId =
+          typeof e['from_message_id'] === 'string' && e['from_message_id'].length > 0
+            ? e['from_message_id']
+            : null;
+        const fromRowid = typeof e['from_rowid'] === 'number' ? e['from_rowid'] : null;
+        const input = {
+          id: String(e['id']),
+          thread_id: episodeThreadId,
+          seq: Number(e['seq'] ?? 0),
+          from_message_id: fromMessageId,
+          to_message_id: String(e['to_message_id'] ?? ''),
+          from_rowid: fromRowid,
+          to_rowid: Number(e['to_rowid'] ?? 0),
+          summary_md: String(e['summary_md'] ?? ''),
+          summary_json: String(e['summary_json'] ?? '{}'),
+          entities_json: String(e['entities_json'] ?? '{}'),
+          source,
+          created_at: String(e['created_at'] ?? nowIso),
+        };
+        if (!input.id || !input.to_message_id) continue;
+        if (input.from_rowid !== null && !input.from_message_id) continue;
+        let computed: string;
+        try {
+          computed = computeEpisodeHash(input);
+        } catch {
+          continue;
+        }
+        if (typeof e['episode_hash'] === 'string' && e['episode_hash'] !== computed) {
           throw new AiloraError(
             'ERR_VALIDATION',
-            `Backup item "${itemId}" has invalid presentation_surface "${rawSurfaceStr}"`,
+            `Backup episode "${input.id}" failed immutable hash verification`,
           );
         }
+        insertEpisodeIgnore.run(
+          input.id,
+          input.thread_id,
+          input.seq,
+          input.from_message_id,
+          input.to_message_id,
+          input.from_rowid,
+          input.to_rowid,
+          input.summary_md,
+          input.summary_json,
+          input.entities_json,
+          input.source,
+          computed,
+          input.created_at,
+        );
       }
-      db.prepare(
-        `INSERT INTO library_items (
+
+      // Legacy backups carry only thread_summaries. Convert each thread's latest summary to
+      // seq=0 legacy_import once (never rewrite an existing immutable episode).
+      if (episodes.length === 0 && summaries.length > 0) {
+        const latestByThread = new Map<string, Record<string, unknown>>();
+        for (const s of summaries) {
+          latestByThread.set(resolveRestoredThreadId(s['thread_id']), s);
+        }
+        const findMessage = db.prepare(
+          'SELECT rowid, created_at FROM messages WHERE thread_id = ? AND id = ? LIMIT 1',
+        );
+        const firstMessage = db.prepare(
+          'SELECT created_at FROM messages WHERE thread_id = ? ORDER BY rowid ASC LIMIT 1',
+        );
+        const episodeExists = db.prepare(
+          'SELECT 1 FROM thread_episodes WHERE thread_id = ? AND seq = 0 LIMIT 1',
+        );
+        for (const [threadId, s] of latestByThread.entries()) {
+          if (episodeExists.get(threadId)) continue;
+          const upToMessageId = String(s['up_to_message_id'] ?? '');
+          if (!upToMessageId) continue;
+          const messageRow = findMessage.get(threadId, upToMessageId) as
+            { rowid: number; created_at: string } | undefined;
+          const first = firstMessage.get(threadId) as { created_at: string } | undefined;
+          const legacy = buildLegacyEpisodeFromSummary({
+            summaryId: String(s['id']),
+            threadId,
+            upToMessageId,
+            toRowid: messageRow?.rowid ?? 0,
+            summaryMd: String(s['summary_md'] ?? ''),
+            createdAt: String(s['created_at'] ?? nowIso),
+            fromCreatedAt: first?.created_at ?? null,
+            toCreatedAt: messageRow?.created_at ?? null,
+          });
+          const legacyInsert = insertEpisodeIgnore.run(
+            legacy.id,
+            legacy.thread_id,
+            legacy.seq,
+            legacy.from_message_id,
+            legacy.to_message_id,
+            legacy.from_rowid,
+            legacy.to_rowid,
+            legacy.summary_md,
+            legacy.summary_json,
+            legacy.entities_json,
+            legacy.source,
+            computeEpisodeHash(legacy),
+            legacy.created_at,
+          );
+          if (Number(legacyInsert.changes) > 0)
+            counts['thread_episodes'] = (counts['thread_episodes'] ?? 0) + 1;
+        }
+      }
+
+      for (const p of pinnedFacts) {
+        const entityKind = p['entity_kind'];
+        const entityId = typeof p['entity_id'] === 'string' ? p['entity_id'].trim() : '';
+        if ((entityKind !== 'claim' && entityKind !== 'routine') || !entityId) continue;
+        db.prepare(
+          `INSERT OR IGNORE INTO thread_pinned_facts (thread_id, entity_kind, entity_id, created_at)
+         VALUES (?, ?, ?, ?)`,
+        ).run(
+          resolveRestoredThreadId(p['thread_id']),
+          entityKind,
+          entityId,
+          String(p['created_at'] ?? nowIso),
+        );
+      }
+
+      for (const item of libraryItems) {
+        const itemId = String(item['id']);
+        const rawSurface = item['presentation_surface'];
+        const restoredBundle = restoredBundles.get(itemId);
+        const presentationSurface = restoredBundle ? 'app_bundle' : 'micro_card';
+        if (rawSurface !== undefined && rawSurface !== null) {
+          const rawSurfaceStr = String(rawSurface);
+          if (rawSurfaceStr !== 'micro_card' && rawSurfaceStr !== 'app_bundle') {
+            throw new AiloraError(
+              'ERR_VALIDATION',
+              `Backup item "${itemId}" has invalid presentation_surface "${rawSurfaceStr}"`,
+            );
+          }
+        }
+        db.prepare(
+          `INSERT INTO library_items (
            id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes,
            tags_json, created_at, presentation_surface, bundle_manifest_json
          )
@@ -1250,456 +1973,626 @@ export async function planAndRestoreBackup(
            storage_path = excluded.storage_path,
            presentation_surface = excluded.presentation_surface,
            bundle_manifest_json = excluded.bundle_manifest_json`,
-      ).run(
-        itemId,
-        (item['source_run_id'] as string | null) ?? null,
-        String(item['title'] ?? 'Restored Item'),
-        String(item['artifact_kind'] ?? 'file'),
-        String(item['mime_type'] ?? 'application/octet-stream'),
-        String(item['content_hash'] ?? ''),
-        restoredBundle
-          ? restoredBundle.storagePath
-          : String(item['storage_path'] ?? `library/${itemId}`),
-        Number(item['bytes'] ?? 0),
-        String(item['tags_json'] ?? '[]'),
-        String(item['created_at'] ?? nowIso),
-        presentationSurface,
-        restoredBundle ? restoredBundle.manifestJson : '{}',
-      );
-    }
-
-    for (const b of boards) {
-      let restoredConfigJson = String(b['config_json'] ?? '{}');
-      try {
-        const parsedCfg = JSON.parse(restoredConfigJson) as unknown;
-        if (parsedCfg && typeof parsedCfg === 'object' && !Array.isArray(parsedCfg)) {
-          const cfgObj = parsedCfg as Record<string, unknown>;
-          delete cfgObj['data_bindings'];
-          delete cfgObj['allowed_actions'];
-          restoredConfigJson = JSON.stringify(cfgObj);
-        }
-      } catch {
-        restoredConfigJson = '{}';
+        ).run(
+          itemId,
+          (item['source_run_id'] as string | null) ?? null,
+          String(item['title'] ?? 'Restored Item'),
+          String(item['artifact_kind'] ?? 'file'),
+          String(item['mime_type'] ?? 'application/octet-stream'),
+          String(item['content_hash'] ?? ''),
+          restoredBundle
+            ? restoredBundle.storagePath
+            : String(item['storage_path'] ?? `library/${itemId}`),
+          Number(item['bytes'] ?? 0),
+          String(item['tags_json'] ?? '[]'),
+          String(item['created_at'] ?? nowIso),
+          presentationSurface,
+          restoredBundle ? restoredBundle.manifestJson : '{}',
+        );
       }
-      db.prepare(
-        `INSERT INTO boards (id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, archived_to_home_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET title = excluded.title, pinned_to_rail = excluded.pinned_to_rail, config_json = excluded.config_json, updated_at = excluded.updated_at`,
-      ).run(
-        String(b['id']),
-        String(b['slug']),
-        String(b['title']),
-        String(b['icon'] ?? 'layout-grid'),
-        'html_app',
-        Number(b['pinned_to_rail'] ?? 1),
-        Number(b['sort_order'] ?? 0),
-        null,
-        restoredConfigJson,
-        (b['archived_to_home_at'] as string | null) ?? null,
-        String(b['created_at'] ?? nowIso),
-        String(b['updated_at'] ?? nowIso),
-      );
-    }
 
-    for (const g of goals) {
-      db.prepare(
-        `INSERT INTO goals (
-           id, kind, parent_id, title, subtitle, notes_md, status, thread_id, created_at, updated_at
+      for (const b of boards) {
+        const boardId = String(b['id']);
+        const restoredConfigJson = preparedBoardConfigJson.get(boardId) ?? '{}';
+        const hasWorkspaceKey = Object.prototype.hasOwnProperty.call(b, 'workspace_thread_id');
+        let boardWorkspaceThreadId: string | null = null;
+        if (hasWorkspaceKey) {
+          boardWorkspaceThreadId =
+            typeof b['workspace_thread_id'] === 'string' ? b['workspace_thread_id'] : null;
+        } else {
+          const existingBoard = db
+            .prepare('SELECT workspace_thread_id FROM boards WHERE id = ?')
+            .get(boardId) as { workspace_thread_id: string | null } | undefined;
+          boardWorkspaceThreadId = existingBoard?.workspace_thread_id ?? null;
+        }
+        db.prepare(
+          `INSERT INTO boards (
+           id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id,
+           config_json, archived_to_home_at, created_at, updated_at, workspace_thread_id
          )
-         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO NOTHING`,
-      ).run(
-        String(g['id']),
-        String(g['kind'] ?? 'goal'),
-        String(g['title']),
-        (g['subtitle'] as string | null) ?? null,
-        (g['notes_md'] as string | null) ?? null,
-        String(g['status'] ?? 'active'),
-        resolveRestoredThreadId(g['thread_id']),
-        String(g['created_at'] ?? nowIso),
-        String(g['updated_at'] ?? nowIso),
-      );
-    }
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           pinned_to_rail = excluded.pinned_to_rail,
+           config_json = excluded.config_json,
+           workspace_thread_id = excluded.workspace_thread_id,
+           updated_at = excluded.updated_at`,
+        ).run(
+          boardId,
+          String(b['slug']),
+          String(b['title']),
+          String(b['icon'] ?? 'layout-grid'),
+          'html_app',
+          Number(b['pinned_to_rail'] ?? 1),
+          Number(b['sort_order'] ?? 0),
+          null,
+          restoredConfigJson,
+          (b['archived_to_home_at'] as string | null) ?? null,
+          String(b['created_at'] ?? nowIso),
+          String(b['updated_at'] ?? nowIso),
+          boardWorkspaceThreadId,
+        );
+      }
 
-    for (const c of claims) {
-      const claimId = String(c['id']);
-      const topic = String(c['topic'] ?? 'fact');
-      const text = String(c['text'] ?? '');
-      const status = String(c['status'] ?? 'active');
-      if (!text.trim()) continue;
-      db.prepare(
-        `INSERT INTO claims (
+      for (const g of goals) {
+        const goalId = String(g['id']);
+        const hasWorkspaceKey = Object.prototype.hasOwnProperty.call(g, 'workspace_thread_id');
+        let goalWorkspaceThreadId: string | null = null;
+        if (hasWorkspaceKey) {
+          goalWorkspaceThreadId =
+            typeof g['workspace_thread_id'] === 'string' ? g['workspace_thread_id'] : null;
+        } else {
+          const existingGoal = db
+            .prepare('SELECT workspace_thread_id FROM goals WHERE id = ?')
+            .get(goalId) as { workspace_thread_id: string | null } | undefined;
+          goalWorkspaceThreadId = existingGoal?.workspace_thread_id ?? null;
+        }
+        db.prepare(
+          `INSERT INTO goals (
+           id, kind, parent_id, title, subtitle, notes_md, status, thread_id,
+           created_at, updated_at, workspace_thread_id
+         )
+         VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           kind = excluded.kind,
+           title = excluded.title,
+           subtitle = excluded.subtitle,
+           notes_md = excluded.notes_md,
+           status = excluded.status,
+           thread_id = excluded.thread_id,
+           workspace_thread_id = excluded.workspace_thread_id,
+           updated_at = excluded.updated_at`,
+        ).run(
+          goalId,
+          String(g['kind'] ?? 'goal'),
+          String(g['title']),
+          (g['subtitle'] as string | null) ?? null,
+          (g['notes_md'] as string | null) ?? null,
+          String(g['status'] ?? 'active'),
+          resolveRestoredThreadId(g['thread_id']),
+          String(g['created_at'] ?? nowIso),
+          String(g['updated_at'] ?? nowIso),
+          goalWorkspaceThreadId,
+        );
+      }
+
+      if (memoriesHasGoalCas) {
+        const restoredGoalIds = goals.map((g) => String(g['id']));
+        const casGoalIds = new Set<string>(restoredGoalIds);
+        for (const row of [
+          ...restoredGoalWorkspaces,
+          ...restoredGoalRevisions,
+          ...restoredGoalFiles,
+        ]) {
+          casGoalIds.add(String(row['goal_id']));
+        }
+        for (const goalId of casGoalIds) {
+          db.prepare('DELETE FROM goal_workspaces WHERE goal_id = ?').run(goalId);
+          db.prepare('DELETE FROM goal_workspace_revisions WHERE goal_id = ?').run(goalId);
+        }
+        const sortedRevisions = [...restoredGoalRevisions].sort((a, b) => {
+          const ga = String(a['goal_id']);
+          const gb = String(b['goal_id']);
+          if (ga !== gb) return ga.localeCompare(gb);
+          return Number(a['rev']) - Number(b['rev']);
+        });
+        for (const rev of sortedRevisions) {
+          db.prepare(
+            `INSERT INTO goal_workspace_revisions
+             (goal_id, rev, parent_rev, manifest_json, message_md, created_by_run_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          ).run(
+            String(rev['goal_id']),
+            Number(rev['rev']),
+            rev['parent_rev'] === null || rev['parent_rev'] === undefined
+              ? null
+              : Number(rev['parent_rev']),
+            String(rev['manifest_json']),
+            (rev['message_md'] as string | null) ?? null,
+            (rev['created_by_run_id'] as string | null) ?? null,
+            String(rev['created_at'] ?? nowIso),
+          );
+        }
+        for (const file of restoredGoalFiles) {
+          db.prepare(
+            `INSERT INTO goal_files (goal_id, rev, path, blob_sha256, bytes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          ).run(
+            String(file['goal_id']),
+            Number(file['rev']),
+            String(file['path']),
+            String(file['blob_sha256']),
+            Number(file['bytes']),
+            String(file['created_at'] ?? nowIso),
+          );
+        }
+        for (const ws of restoredGoalWorkspaces) {
+          db.prepare(
+            `INSERT INTO goal_workspaces (goal_id, head_rev, updated_at) VALUES (?, ?, ?)`,
+          ).run(String(ws['goal_id']), Number(ws['head_rev']), String(ws['updated_at'] ?? nowIso));
+        }
+      }
+
+      if (memoriesHasAppKv || boardsHasAppKv || legacyBoardStateRows.length > 0) {
+        if (memoriesHasAppKv) {
+          for (const g of goals) {
+            db.prepare("DELETE FROM app_kv WHERE owner_kind = 'goal' AND owner_id = ?").run(
+              String(g['id']),
+            );
+          }
+        }
+        if (boardsHasAppKv) {
+          for (const b of boards) {
+            db.prepare("DELETE FROM app_kv WHERE owner_kind = 'board' AND owner_id = ?").run(
+              String(b['id']),
+            );
+          }
+        }
+        const upsertAppKv = db.prepare(
+          `INSERT INTO app_kv
+           (owner_kind, owner_id, key, value_json, data_class, bytes, version, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(owner_kind, owner_id, key) DO UPDATE SET
+           value_json = excluded.value_json,
+           data_class = excluded.data_class,
+           bytes = excluded.bytes,
+           version = excluded.version,
+           updated_at = excluded.updated_at`,
+        );
+        for (const row of [...restoredGoalAppKv, ...restoredBoardAppKv]) {
+          upsertAppKv.run(
+            String(row['owner_kind']),
+            String(row['owner_id']),
+            String(row['key']),
+            String(row['value_json']),
+            String(row['data_class'] ?? 'user_data'),
+            Number(row['bytes']),
+            Number(row['version']),
+            String(row['updated_at'] ?? nowIso),
+          );
+        }
+        const insertLegacyAppKv = db.prepare(
+          `INSERT INTO app_kv
+           (owner_kind, owner_id, key, value_json, data_class, bytes, version, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(owner_kind, owner_id, key) DO NOTHING`,
+        );
+        for (const row of legacyBoardStateRows) {
+          insertLegacyAppKv.run(
+            String(row['owner_kind']),
+            String(row['owner_id']),
+            String(row['key']),
+            String(row['value_json']),
+            String(row['data_class'] ?? 'user_data'),
+            Number(row['bytes']),
+            Number(row['version']),
+            String(row['updated_at'] ?? nowIso),
+          );
+        }
+      }
+
+      for (const c of claims) {
+        const claimId = String(c['id']);
+        const topic = String(c['topic'] ?? 'fact');
+        const text = String(c['text'] ?? '');
+        const status = String(c['status'] ?? 'active');
+        if (!text.trim()) continue;
+        db.prepare(
+          `INSERT INTO claims (
            id, topic, tier, text, salience, sensitivity,
            source_message_id, source_quote, source_uri, supersedes_claim_id,
            version, status, valid_at, invalid_at, last_accessed_at, created_at, updated_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            text = excluded.text, tier = excluded.tier, status = excluded.status, updated_at = excluded.updated_at`,
-      ).run(
-        claimId,
-        topic,
-        String(c['tier'] ?? 'archival'),
-        text,
-        Number(c['salience'] ?? 0.5),
-        String(c['sensitivity'] ?? 'normal'),
-        (c['source_message_id'] as string | null) ?? null,
-        String(c['source_quote'] ?? text),
-        (c['source_uri'] as string | null) ?? null,
-        Number(c['version'] ?? 1),
-        status,
-        String(c['valid_at'] ?? nowIso),
-        (c['invalid_at'] as string | null) ?? null,
-        String(c['last_accessed_at'] ?? nowIso),
-        String(c['created_at'] ?? nowIso),
-        String(c['updated_at'] ?? nowIso),
-      );
-      if (status === 'active') {
-        db.prepare('DELETE FROM claims_fts WHERE claim_id = ?').run(claimId);
-        db.prepare('INSERT INTO claims_fts (claim_id, topic, text) VALUES (?, ?, ?)').run(
+        ).run(
           claimId,
           topic,
+          String(c['tier'] ?? 'archival'),
           text,
+          Number(c['salience'] ?? 0.5),
+          String(c['sensitivity'] ?? 'normal'),
+          (c['source_message_id'] as string | null) ?? null,
+          String(c['source_quote'] ?? text),
+          (c['source_uri'] as string | null) ?? null,
+          Number(c['version'] ?? 1),
+          status,
+          String(c['valid_at'] ?? nowIso),
+          (c['invalid_at'] as string | null) ?? null,
+          String(c['last_accessed_at'] ?? nowIso),
+          String(c['created_at'] ?? nowIso),
+          String(c['updated_at'] ?? nowIso),
         );
+        if (status === 'active') {
+          db.prepare('DELETE FROM claims_fts WHERE claim_id = ?').run(claimId);
+          db.prepare('INSERT INTO claims_fts (claim_id, topic, text) VALUES (?, ?, ?)').run(
+            claimId,
+            topic,
+            text,
+          );
+        }
       }
-    }
 
-    for (const doc of identityDocs) {
-      db.prepare(
-        `INSERT INTO identity_docs (doc_key, content_md, sha256, version, last_edited_by, updated_at)
+      for (const doc of identityDocs) {
+        db.prepare(
+          `INSERT INTO identity_docs (doc_key, content_md, sha256, version, last_edited_by, updated_at)
          VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(doc_key) DO UPDATE SET content_md = excluded.content_md, sha256 = excluded.sha256, version = excluded.version, updated_at = excluded.updated_at`,
-      ).run(
-        String(doc['doc_key']),
-        String(doc['content_md']),
-        String(doc['sha256']),
-        Number(doc['version'] ?? 1),
-        String(doc['last_edited_by'] ?? 'user'),
-        String(doc['updated_at'] ?? nowIso),
-      );
-    }
+        ).run(
+          String(doc['doc_key']),
+          String(doc['content_md']),
+          String(doc['sha256']),
+          Number(doc['version'] ?? 1),
+          String(doc['last_edited_by'] ?? 'user'),
+          String(doc['updated_at'] ?? nowIso),
+        );
+      }
 
-    const legacyGoalByRoutine = new Map<
-      string,
-      { readonly goalId: string; readonly threadId: string }
-    >();
-    for (const g of goals) {
-      const routinePointer = typeof g['routine_id'] === 'string' ? g['routine_id'] : null;
-      if (!routinePointer || legacyGoalByRoutine.has(routinePointer)) continue;
-      legacyGoalByRoutine.set(routinePointer, {
-        goalId: String(g['id']),
-        threadId: resolveRestoredThreadId(g['thread_id']),
-      });
-    }
-    for (const r of routines) {
-      const rawConfigJson = String(r['config_json'] ?? '{}');
-      let configObj: Record<string, unknown> | null = null;
-      try {
-        const parsed = JSON.parse(rawConfigJson) as unknown;
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          configObj = parsed as Record<string, unknown>;
+      const legacyGoalByRoutine = new Map<
+        string,
+        { readonly goalId: string; readonly threadId: string }
+      >();
+      for (const g of goals) {
+        const routinePointer = typeof g['routine_id'] === 'string' ? g['routine_id'] : null;
+        if (!routinePointer || legacyGoalByRoutine.has(routinePointer)) continue;
+        legacyGoalByRoutine.set(routinePointer, {
+          goalId: String(g['id']),
+          threadId: resolveRestoredThreadId(g['thread_id']),
+        });
+      }
+      for (const r of routines) {
+        const rawConfigJson = String(r['config_json'] ?? '{}');
+        let configObj: Record<string, unknown> | null = null;
+        try {
+          const parsed = JSON.parse(rawConfigJson) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            configObj = parsed as Record<string, unknown>;
+          }
+        } catch {
+          configObj = null;
         }
-      } catch {
-        configObj = null;
-      }
-      // Normalize legacy/tampered snapshots to the strict RoutineConfigSchema contract so the
-      // scheduler never picks up unknown fields or invalid bounds from a restored row.
-      const parsedConfig = configObj ? RoutineConfigSchema.safeParse(configObj) : null;
-      let normalizedConfig = parsedConfig?.success
-        ? parsedConfig.data
-        : RoutineConfigSchema.parse({});
-      if (configObj && !parsedConfig?.success) {
-        const candidate: Record<string, unknown> = {};
-        for (const key of [
-          'intent',
-          'kind',
-          'permission_mode',
-          'worker_adapter',
-          'one_shot',
-          'target_thread_id',
-          'remind_at',
-          'time_zone',
-          'max_rounds',
-          'max_cost_usd',
-          'timeout_ms',
-          'credential_scope',
-        ] as const) {
-          if (key in configObj) candidate[key] = configObj[key];
+        // Normalize legacy/tampered snapshots to the strict RoutineConfigSchema contract so the
+        // scheduler never picks up unknown fields or invalid bounds from a restored row.
+        const parsedConfig = configObj ? RoutineConfigSchema.safeParse(configObj) : null;
+        let normalizedConfig = parsedConfig?.success
+          ? parsedConfig.data
+          : RoutineConfigSchema.parse({});
+        if (configObj && !parsedConfig?.success) {
+          const candidate: Record<string, unknown> = {};
+          for (const key of [
+            'intent',
+            'kind',
+            'permission_mode',
+            'worker_adapter',
+            'one_shot',
+            'target_thread_id',
+            'remind_at',
+            'time_zone',
+            'max_rounds',
+            'max_cost_usd',
+            'timeout_ms',
+            'credential_scope',
+          ] as const) {
+            if (key in configObj) candidate[key] = configObj[key];
+          }
+          const salvaged = RoutineConfigSchema.safeParse(candidate);
+          if (salvaged.success) normalizedConfig = salvaged.data;
         }
-        const salvaged = RoutineConfigSchema.safeParse(candidate);
-        if (salvaged.success) normalizedConfig = salvaged.data;
-      }
-      const configTargetThreadId =
-        typeof normalizedConfig.target_thread_id === 'string'
-          ? normalizedConfig.target_thread_id.trim()
-          : '';
-      const resolvedThreadId =
-        configTargetThreadId && threadExists(configTargetThreadId)
-          ? configTargetThreadId
-          : resolveRestoredThreadId(r['thread_id']);
-      const routineId = String(r['id']);
-      const legacyGoalPointer = legacyGoalByRoutine.get(routineId);
-      const rawGoalId =
-        typeof r['goal_id'] === 'string'
-          ? r['goal_id']
-          : configObj && typeof configObj['goal_id'] === 'string'
-            ? configObj['goal_id']
-            : legacyGoalPointer && legacyGoalPointer.threadId === resolvedThreadId
-              ? legacyGoalPointer.goalId
-              : null;
-      const candidateGoal = rawGoalId
-        ? (db.prepare('SELECT id, thread_id, status FROM goals WHERE id = ?').get(rawGoalId) as
-            { id: string; thread_id: string; status: string } | undefined)
-        : undefined;
-      const goalId =
-        candidateGoal && candidateGoal.thread_id === resolvedThreadId ? candidateGoal.id : null;
-      // Lifecycle-closed state is only meaningful while the canonical goal snapshot actually
-      // restored as closed. Without it the routine would be hidden yet impossible to re-enable.
-      const lifecyclePaused =
-        r['paused_by'] === 'goal_lifecycle' &&
-        goalId !== null &&
-        candidateGoal !== undefined &&
-        candidateGoal.status !== 'active';
-      const pausedBy = lifecyclePaused ? 'goal_lifecycle' : null;
-      const resumeEnabledRaw = r['resume_enabled'];
-      const resumeEnabled =
-        lifecyclePaused && (resumeEnabledRaw === 0 || resumeEnabledRaw === 1)
-          ? resumeEnabledRaw
-          : null;
-      const finalConfig: Record<string, unknown> = { ...normalizedConfig };
-      if (configTargetThreadId || (configObj && 'target_thread_id' in configObj)) {
-        finalConfig['target_thread_id'] = resolvedThreadId;
-      }
-      delete finalConfig['goal_id'];
-      const restoredConfig = RoutineConfigSchema.parse(finalConfig);
-      const normalizedConfigJson = JSON.stringify(restoredConfig);
-      const rawSopId = typeof r['sop_id'] === 'string' ? r['sop_id'] : null;
-      const normalizedSopId =
-        rawSopId === 'sop.agent.task'
-          ? null
-          : rawSopId === null
-            ? restoredConfig.kind === 'agent'
-              ? null
-              : 'sop.digest.daily'
-            : rawSopId;
-      const restoredSourceText = typeof r['source_text'] === 'string' ? r['source_text'] : null;
-      let restoredSourceMessageId =
-        typeof r['source_message_id'] === 'string' ? r['source_message_id'] : null;
-      if (restoredSourceMessageId) {
-        const sourceMessage = db
-          .prepare('SELECT thread_id FROM messages WHERE id = ?')
-          .get(restoredSourceMessageId) as { thread_id: string } | undefined;
-        if (!sourceMessage || sourceMessage.thread_id !== resolvedThreadId) {
-          restoredSourceMessageId = null;
+        const configTargetThreadId =
+          typeof normalizedConfig.target_thread_id === 'string'
+            ? normalizedConfig.target_thread_id.trim()
+            : '';
+        const resolvedThreadId =
+          configTargetThreadId && threadExists(configTargetThreadId)
+            ? configTargetThreadId
+            : resolveRestoredThreadId(r['thread_id']);
+        const routineId = String(r['id']);
+        const legacyGoalPointer = legacyGoalByRoutine.get(routineId);
+        const rawGoalId =
+          typeof r['goal_id'] === 'string'
+            ? r['goal_id']
+            : configObj && typeof configObj['goal_id'] === 'string'
+              ? configObj['goal_id']
+              : legacyGoalPointer && legacyGoalPointer.threadId === resolvedThreadId
+                ? legacyGoalPointer.goalId
+                : null;
+        const candidateGoal = rawGoalId
+          ? (db.prepare('SELECT id, thread_id, status FROM goals WHERE id = ?').get(rawGoalId) as
+              { id: string; thread_id: string; status: string } | undefined)
+          : undefined;
+        const goalId =
+          candidateGoal && candidateGoal.thread_id === resolvedThreadId ? candidateGoal.id : null;
+        // Lifecycle-closed state is only meaningful while the canonical goal snapshot actually
+        // restored as closed. Without it the routine would be hidden yet impossible to re-enable.
+        const lifecyclePaused =
+          r['paused_by'] === 'goal_lifecycle' &&
+          goalId !== null &&
+          candidateGoal !== undefined &&
+          candidateGoal.status !== 'active';
+        const pausedBy = lifecyclePaused ? 'goal_lifecycle' : null;
+        const resumeEnabledRaw = r['resume_enabled'];
+        const resumeEnabled =
+          lifecyclePaused && (resumeEnabledRaw === 0 || resumeEnabledRaw === 1)
+            ? resumeEnabledRaw
+            : null;
+        const finalConfig: Record<string, unknown> = { ...normalizedConfig };
+        if (configTargetThreadId || (configObj && 'target_thread_id' in configObj)) {
+          finalConfig['target_thread_id'] = resolvedThreadId;
         }
-      }
-      db.prepare(
-        `INSERT INTO routines (
+        delete finalConfig['goal_id'];
+        const restoredConfig = RoutineConfigSchema.parse(finalConfig);
+        const normalizedConfigJson = JSON.stringify(restoredConfig);
+        const rawSopId = typeof r['sop_id'] === 'string' ? r['sop_id'] : null;
+        const normalizedSopId =
+          rawSopId === 'sop.agent.task'
+            ? null
+            : rawSopId === null
+              ? restoredConfig.kind === 'agent'
+                ? null
+                : 'sop.digest.daily'
+              : rawSopId;
+        const restoredSourceText = typeof r['source_text'] === 'string' ? r['source_text'] : null;
+        let restoredSourceMessageId =
+          typeof r['source_message_id'] === 'string' ? r['source_message_id'] : null;
+        if (restoredSourceMessageId) {
+          const sourceMessage = db
+            .prepare('SELECT thread_id FROM messages WHERE id = ?')
+            .get(restoredSourceMessageId) as { thread_id: string } | undefined;
+          if (!sourceMessage || sourceMessage.thread_id !== resolvedThreadId) {
+            restoredSourceMessageId = null;
+          }
+        }
+        db.prepare(
+          `INSERT INTO routines (
            id, title, cron_expr, sop_id, config_json, misfire_policy, enabled,
            next_run_at, thread_id, goal_id, paused_by, resume_enabled,
            source_text, source_message_id, created_at
          )
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING`,
-      ).run(
-        routineId,
-        String(r['title'] ?? 'Restored Routine'),
-        String(r['cron_expr'] ?? '0 8 * * *'),
-        normalizedSopId,
-        normalizedConfigJson,
-        String(r['misfire_policy'] ?? 'run_once'),
-        Number(r['enabled'] ?? 1),
-        String(r['next_run_at'] ?? nowIso),
-        resolvedThreadId,
-        goalId,
-        pausedBy,
-        resumeEnabled,
-        restoredSourceText,
-        restoredSourceMessageId,
-        String(r['created_at'] ?? nowIso),
-      );
-    }
-
-    // Restore subgoal parent links in a second pass so snapshot order never matters.
-    for (const g of goals) {
-      const parentId = typeof g['parent_id'] === 'string' ? g['parent_id'] : null;
-      const goalId = String(g['id']);
-      if (!parentId || parentId === goalId) continue;
-      const parent = db.prepare('SELECT id, thread_id FROM goals WHERE id = ?').get(parentId) as
-        { id: string; thread_id: string } | undefined;
-      const child = db.prepare('SELECT thread_id FROM goals WHERE id = ?').get(goalId) as
-        { thread_id: string } | undefined;
-      if (!parent || !child || parent.thread_id !== child.thread_id) continue;
-      db.prepare('UPDATE goals SET parent_id = ? WHERE id = ? AND parent_id IS NULL').run(
-        parentId,
-        goalId,
-      );
-    }
-
-    if (scopeSet.has('settings') && bundle.snapshot.settings) {
-      const st = bundle.snapshot.settings;
-      if (typeof st.theme_id === 'string' && isThemeId(st.theme_id)) {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at) VALUES ('theme_id', ?, ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(st.theme_id, nowIso);
+        ).run(
+          routineId,
+          String(r['title'] ?? 'Restored Routine'),
+          String(r['cron_expr'] ?? '0 8 * * *'),
+          normalizedSopId,
+          normalizedConfigJson,
+          String(r['misfire_policy'] ?? 'run_once'),
+          Number(r['enabled'] ?? 1),
+          String(r['next_run_at'] ?? nowIso),
+          resolvedThreadId,
+          goalId,
+          pausedBy,
+          resumeEnabled,
+          restoredSourceText,
+          restoredSourceMessageId,
+          String(r['created_at'] ?? nowIso),
+        );
       }
-      if (st.ui_prefs && typeof st.ui_prefs === 'object') {
-        const parsedPrefs = RestoredUiPrefsSchema.safeParse(st.ui_prefs);
-        if (parsedPrefs.success) {
-          db.prepare(
-            `INSERT INTO system_meta (key, value, updated_at) VALUES ('ui_prefs_v1', ?, ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-          ).run(JSON.stringify(parsedPrefs.data), nowIso);
+
+      // Restore subgoal parent links in a second pass so snapshot order never matters. Applied
+      // links overwrite any stale parent on an existing Goal row; invalid/cross-thread parents
+      // fall back to a top-level Goal instead of flattening valid trees or creating cycles.
+      const restoredParents = new Map<string, string | null>();
+      for (const g of goals) {
+        const goalId = String(g['id']);
+        const parentId =
+          typeof g['parent_id'] === 'string' &&
+          g['parent_id'].length > 0 &&
+          g['parent_id'] !== goalId
+            ? g['parent_id']
+            : null;
+        let resolvedParent: string | null = null;
+        if (parentId) {
+          const parent = db
+            .prepare('SELECT id, thread_id FROM goals WHERE id = ?')
+            .get(parentId) as { id: string; thread_id: string } | undefined;
+          const child = db.prepare('SELECT thread_id FROM goals WHERE id = ?').get(goalId) as
+            { thread_id: string } | undefined;
+          if (parent && child && parent.thread_id === child.thread_id) resolvedParent = parentId;
         }
+        restoredParents.set(goalId, resolvedParent);
       }
-      if (st.approval_policy && typeof st.approval_policy === 'object') {
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)
+      for (const [goalId, parentId] of restoredParents) {
+        db.prepare('UPDATE goals SET parent_id = ? WHERE id = ?').run(parentId, goalId);
+      }
+
+      if (scopeSet.has('settings') && bundle.snapshot.settings) {
+        const st = bundle.snapshot.settings;
+        if (typeof st.theme_id === 'string' && isThemeId(st.theme_id)) {
+          db.prepare(
+            `INSERT INTO system_meta (key, value, updated_at) VALUES ('theme_id', ?, ?)
            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(JSON.stringify(st.approval_policy), nowIso);
-      }
-      if (restoredModelConfig) {
-        const serialized = JSON.stringify(restoredModelConfig);
-        const sha256 = createHash('sha256').update(serialized, 'utf8').digest('hex');
-        const legacyStudio = (
-          db.prepare('SELECT value FROM system_meta WHERE key = ?').get(MODEL_PROFILES_META_KEY) as
-            { value: string } | undefined
-        )?.value;
-        const legacyCatalog = (
-          db.prepare('SELECT value FROM system_meta WHERE key = ?').get(CATALOG_META_KEY) as
-            { value: string } | undefined
-        )?.value;
-        if (legacyStudio !== undefined || legacyCatalog !== undefined) {
-          const archive = JSON.stringify({
-            ...(legacyStudio !== undefined ? { llm_profiles_v1: legacyStudio } : {}),
-            ...(legacyCatalog !== undefined ? { llm_catalog_v1: legacyCatalog } : {}),
-          });
-          const archiveSha = createHash('sha256').update(archive, 'utf8').digest('hex');
+          ).run(st.theme_id, nowIso);
+        }
+        if (st.ui_prefs && typeof st.ui_prefs === 'object') {
+          const parsedPrefs = RestoredUiPrefsSchema.safeParse(st.ui_prefs);
+          if (parsedPrefs.success) {
+            db.prepare(
+              `INSERT INTO system_meta (key, value, updated_at) VALUES ('ui_prefs_v1', ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+            ).run(JSON.stringify(parsedPrefs.data), nowIso);
+          }
+        }
+        if (st.approval_policy && typeof st.approval_policy === 'object') {
+          db.prepare(
+            `INSERT INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+          ).run(JSON.stringify(st.approval_policy), nowIso);
+        }
+        if (restoredModelConfig) {
+          const serialized = JSON.stringify(restoredModelConfig);
+          const sha256 = createHash('sha256').update(serialized, 'utf8').digest('hex');
+          const legacyStudio = (
+            db
+              .prepare('SELECT value FROM system_meta WHERE key = ?')
+              .get(MODEL_PROFILES_META_KEY) as { value: string } | undefined
+          )?.value;
+          const legacyCatalog = (
+            db.prepare('SELECT value FROM system_meta WHERE key = ?').get(CATALOG_META_KEY) as
+              { value: string } | undefined
+          )?.value;
+          if (legacyStudio !== undefined || legacyCatalog !== undefined) {
+            const archive = JSON.stringify({
+              ...(legacyStudio !== undefined ? { llm_profiles_v1: legacyStudio } : {}),
+              ...(legacyCatalog !== undefined ? { llm_catalog_v1: legacyCatalog } : {}),
+            });
+            const archiveSha = createHash('sha256').update(archive, 'utf8').digest('hex');
+            db.prepare(
+              `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
+             VALUES (?, ?, ?, ?, 'user', 'legacy_model_config_archive', ?)`,
+            ).run(`cfg_${randomUUID()}`, 'legacy_model_config', archiveSha, archive, nowIso);
+          }
+          db.prepare(
+            `INSERT INTO system_meta (key, value, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+          ).run(PROVIDERS_V2_META_KEY, serialized, nowIso);
+          db.prepare('DELETE FROM system_meta WHERE key IN (?, ?)').run(
+            MODEL_PROFILES_META_KEY,
+            CATALOG_META_KEY,
+          );
           db.prepare(
             `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
-             VALUES (?, ?, ?, ?, 'user', 'legacy_model_config_archive', ?)`,
-          ).run(`cfg_${randomUUID()}`, 'legacy_model_config', archiveSha, archive, nowIso);
-        }
-        db.prepare(
-          `INSERT INTO system_meta (key, value, updated_at) VALUES (?, ?, ?)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-        ).run(PROVIDERS_V2_META_KEY, serialized, nowIso);
-        db.prepare('DELETE FROM system_meta WHERE key IN (?, ?)').run(
-          MODEL_PROFILES_META_KEY,
-          CATALOG_META_KEY,
-        );
-        db.prepare(
-          `INSERT INTO config_snapshots (id, target_path, sha256, content_json, actor, reason, created_at)
            VALUES (?, ?, ?, ?, 'user', 'backup_restore', ?)`,
-        ).run(`cfg_${randomUUID()}`, PROVIDERS_V2_META_KEY, sha256, serialized, nowIso);
-      }
-    }
-
-    if (scopeSet.has('plugins')) {
-      const pluginService = new PluginService(db, workspaceDataDir);
-      const allowedSources = new Set([
-        'url',
-        'upload',
-        'directory',
-        'conversation',
-        'legacy-mcp',
-        'legacy-skill',
-        'legacy',
-      ]);
-      for (const row of backupPlugins) {
-        const nameParsed = PluginNameSchema.safeParse(row['name']);
-        if (!nameParsed.success || nameParsed.data === 'ailora-builtin') continue;
-        const pluginName = nameParsed.data;
-        const files = bundle.pluginFiles.get(pluginName);
-        if (!files || files.size === 0) continue;
-        const sourceRaw = typeof row['source_type'] === 'string' ? row['source_type'] : 'legacy';
-        const sourceType = allowedSources.has(sourceRaw)
-          ? (sourceRaw as
-              | 'url'
-              | 'upload'
-              | 'directory'
-              | 'conversation'
-              | 'legacy-mcp'
-              | 'legacy-skill'
-              | 'legacy')
-          : 'legacy';
-        const sourceRef = typeof row['source_ref'] === 'string' ? row['source_ref'] : null;
-        // Validate the restored package before replacing an existing plugin so an invalid or
-        // tampered backup cannot delete the currently installed copy or overwrite another plugin
-        // by putting a mismatched manifest name inside the directory entry.
-        let parsedRestore;
-        try {
-          parsedRestore = parsePluginFiles(files);
-        } catch {
-          continue;
+          ).run(`cfg_${randomUUID()}`, PROVIDERS_V2_META_KEY, sha256, serialized, nowIso);
         }
-        if (parsedRestore.manifest.name !== pluginName) continue;
-        // Never restore runtime approvals: remove any prior row for this plugin first so the
-        // package installs with MCP components pending approval and skills freshly re-vetted.
-        // Any failure after this point aborts the restore transaction (filesystem swap rolls back).
-        const abandonedHandles = (
-          db
-            .prepare(
-              'SELECT content_handle FROM approval_elicitation_context WHERE plugin_name = ? AND content_handle IS NOT NULL',
-            )
-            .all(pluginName) as Array<{ content_handle: string }>
-        ).map((ctx) => ctx.content_handle);
-        if (abandonedHandles.length > 0 && options.deleteSecret) {
-          const removeSecret = options.deleteSecret;
-          onImmediateTxCommit(db, () => {
-            for (const handle of abandonedHandles) {
-              try {
-                removeSecret(handle);
-              } catch {
-                // Retained context does not exist after restore; maintenance sweeps vault handles.
+      }
+
+      if (scopeSet.has('plugins')) {
+        const pluginService = new PluginService(db, workspaceDataDir);
+        const allowedSources = new Set([
+          'url',
+          'upload',
+          'directory',
+          'conversation',
+          'legacy-mcp',
+          'legacy-skill',
+          'legacy',
+        ]);
+        for (const row of backupPlugins) {
+          const nameParsed = PluginNameSchema.safeParse(row['name']);
+          if (!nameParsed.success || nameParsed.data === 'ailora-builtin') continue;
+          const pluginName = nameParsed.data;
+          const files = bundle.pluginFiles.get(pluginName);
+          if (!files || files.size === 0) continue;
+          const sourceRaw = typeof row['source_type'] === 'string' ? row['source_type'] : 'legacy';
+          const sourceType = allowedSources.has(sourceRaw)
+            ? (sourceRaw as
+                | 'url'
+                | 'upload'
+                | 'directory'
+                | 'conversation'
+                | 'legacy-mcp'
+                | 'legacy-skill'
+                | 'legacy')
+            : 'legacy';
+          const sourceRef = typeof row['source_ref'] === 'string' ? row['source_ref'] : null;
+          // Validate the restored package before replacing an existing plugin so an invalid or
+          // tampered backup cannot delete the currently installed copy or overwrite another plugin
+          // by putting a mismatched manifest name inside the directory entry.
+          let parsedRestore;
+          try {
+            parsedRestore = parsePluginFiles(files);
+          } catch {
+            continue;
+          }
+          if (parsedRestore.manifest.name !== pluginName) continue;
+          // Never restore runtime approvals: remove any prior row for this plugin first so the
+          // package installs with MCP components pending approval and skills freshly re-vetted.
+          // Any failure after this point aborts the restore transaction (filesystem swap rolls back).
+          const abandonedHandles = (
+            db
+              .prepare(
+                'SELECT content_handle FROM approval_elicitation_context WHERE plugin_name = ? AND content_handle IS NOT NULL',
+              )
+              .all(pluginName) as Array<{ content_handle: string }>
+          ).map((ctx) => ctx.content_handle);
+          if (abandonedHandles.length > 0 && options.deleteSecret) {
+            const removeSecret = options.deleteSecret;
+            onImmediateTxCommit(db, () => {
+              for (const handle of abandonedHandles) {
+                try {
+                  removeSecret(handle);
+                } catch {
+                  // Retained context does not exist after restore; maintenance sweeps vault handles.
+                }
               }
-            }
-          });
+            });
+          }
+          db.prepare('DELETE FROM approval_elicitation_context WHERE plugin_name = ?').run(
+            pluginName,
+          );
+          db.prepare("DELETE FROM plugins WHERE name = ? AND source_type <> 'builtin'").run(
+            pluginName,
+          );
+          const restored = pluginService.installFiles(
+            files,
+            { sourceType, sourceRef },
+            'backup_restore',
+            nowIso,
+          );
+          pluginService.applyRestoredComponentState(restored.name, backupPluginComponents, nowIso);
+          pluginService.reconcileRestoredHistory(restored.name, backupPluginComponents, nowIso);
+          if (Number(row['enabled']) !== 1) {
+            pluginService.setPluginEnabled(restored.name, false, 'backup_restore', nowIso);
+          }
         }
-        db.prepare('DELETE FROM approval_elicitation_context WHERE plugin_name = ?').run(
-          pluginName,
-        );
-        db.prepare("DELETE FROM plugins WHERE name = ? AND source_type <> 'builtin'").run(
-          pluginName,
-        );
-        const restored = pluginService.installFiles(
-          files,
-          { sourceType, sourceRef },
-          'backup_restore',
-          nowIso,
-        );
-        pluginService.applyRestoredComponentState(restored.name, backupPluginComponents, nowIso);
-        pluginService.reconcileRestoredHistory(restored.name, backupPluginComponents, nowIso);
-        if (Number(row['enabled']) !== 1) {
-          pluginService.setPluginEnabled(restored.name, false, 'backup_restore', nowIso);
-        }
+        pluginService.ensureBuiltins(nowIso);
       }
-      pluginService.ensureBuiltins(nowIso);
-    }
 
-    const fkViolations = db.prepare('PRAGMA foreign_key_check').all();
-    if (fkViolations.length > 0) {
-      throw new AiloraError('ERR_TX_INVARIANT', 'Backup restore failed foreign_key_check', {
-        details: { violations: fkViolations.slice(0, 10) },
+      const fkViolations = db.prepare('PRAGMA foreign_key_check').all();
+      if (fkViolations.length > 0) {
+        throw new AiloraError('ERR_TX_INVARIANT', 'Backup restore failed foreign_key_check', {
+          details: { violations: fkViolations.slice(0, 10) },
+        });
+      }
+
+      appendAuditLog(db, {
+        actor: 'user',
+        plane: 'interaction',
+        action: 'backup.restored',
+        targetRef: 'workspace',
+        metadata: counts,
+        timestamp: nowIso,
       });
+      appendEventLog(db, {
+        eventType: 'settings.updated',
+        entityType: 'user_state',
+        entityId: '1',
+        payload: { restored_at: nowIso, scopes: bundle.scopes },
+        createdAt: nowIso,
+      });
+    });
+  } catch (err) {
+    // A failed DB restore must not leave newly written CAS blobs unreferenced on disk.
+    for (const absPath of newlyWrittenBlobPaths) {
+      try {
+        if (existsSync(absPath)) rmSync(absPath, { force: true });
+      } catch {
+        // Housekeeping GC remains the safety net.
+      }
     }
-
-    appendAuditLog(db, {
-      actor: 'user',
-      plane: 'interaction',
-      action: 'backup.restored',
-      targetRef: 'workspace',
-      metadata: counts,
-      timestamp: nowIso,
-    });
-    appendEventLog(db, {
-      eventType: 'settings.updated',
-      entityType: 'user_state',
-      entityId: '1',
-      payload: { restored_at: nowIso, scopes: bundle.scopes },
-      createdAt: nowIso,
-    });
-  });
+    throw err;
+  }
 
   return {
     ok: true,

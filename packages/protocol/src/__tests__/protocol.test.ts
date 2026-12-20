@@ -441,6 +441,34 @@ describe('@ailora/protocol manifests & attention signals', () => {
         }).success,
       ).toBe(true);
     }
+
+    expect(
+      BoardBridgeEnvelopeSchema.safeParse({
+        channel: 'ailora-board-v1',
+        board_id: 'daily-habit',
+        action: 'app_action',
+        request_id: 'req-action',
+        payload: { action_id: 'refresh_summary' },
+      }).success,
+    ).toBe(true);
+    expect(
+      BoardBridgeEnvelopeSchema.safeParse({
+        channel: 'ailora-board-v1',
+        board_id: 'daily-habit',
+        action: 'app_action',
+        request_id: 'req-bad-action',
+        payload: { action_id: 'Bad Action' },
+      }).success,
+    ).toBe(false);
+    expect(
+      BoardBridgeEnvelopeSchema.safeParse({
+        channel: 'ailora-board-v1',
+        board_id: 'daily-habit',
+        action: 'app_action',
+        request_id: 'req-missing-action',
+        payload: {},
+      }).success,
+    ).toBe(false);
   });
 
   it('validates rich content blocks, multi-question cards, adapters, and safe vault items', () => {

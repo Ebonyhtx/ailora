@@ -984,6 +984,91 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
     }
   });
 
+  it('retries a pre-output stream rate limit on the same route before failing over', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const tv = createTempVault();
+    try {
+      runMigrations(db);
+      const catalog: TierCatalog = {
+        balanced: [
+          {
+            provider: 'openai_compatible',
+            apiProtocol: 'openai_chat',
+            modelId: 'stream-retry-model',
+            credentialHandle: 'cred://stream-retry',
+            baseUrl: 'https://stream-retry.example.com/v1',
+            inputCostPer1M: 1,
+            outputCostPer1M: 2,
+          },
+        ],
+      };
+      const usage = {
+        inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 20, text: 20, reasoning: 0 },
+      };
+      let streamCalls = 0;
+      const gateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog,
+        baseBackoffMs: 1,
+        rateLimitBackoffMs: 1,
+        maxAttemptsPerRoute: 2,
+        resolveLanguageModel: () =>
+          new MockLanguageModelV4({
+            doStream: async () => {
+              streamCalls += 1;
+              if (streamCalls === 1) {
+                return {
+                  stream: simulateReadableStream({
+                    chunks: [
+                      {
+                        type: 'error',
+                        error: new APICallError({
+                          message: 'rate limit',
+                          url: 'https://stream-retry.example.com/v1/chat/completions',
+                          requestBodyValues: {},
+                          statusCode: 429,
+                          isRetryable: true,
+                        }),
+                      },
+                    ],
+                  }),
+                };
+              }
+              return {
+                stream: simulateReadableStream({
+                  chunks: [
+                    { type: 'text-start', id: 'r1' },
+                    { type: 'text-delta', id: 'r1', delta: '重试成功' },
+                    { type: 'text-end', id: 'r1' },
+                    { type: 'finish', finishReason: { unified: 'stop', raw: 'stop' }, usage },
+                  ],
+                }),
+              };
+            },
+          }),
+      });
+
+      const handle = await gateway.streamText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr-stream-retry',
+        prompt: 'hello stream retry',
+      });
+      let streamed = '';
+      for await (const delta of handle.textStream) streamed += delta;
+      const finalized = await handle.finalize();
+      expect(streamed).toBe('重试成功');
+      expect(finalized.text).toBe('重试成功');
+      expect(streamCalls).toBe(2);
+      expect(handle.model).toBe('stream-retry-model');
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
+  });
+
   it('enforces SSRF protection on custom openai_compatible baseUrl endpoints', async () => {
     const tv = createTempVault();
     try {
@@ -1922,7 +2007,9 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
     try {
       runMigrations(db);
       const mediumScript = `export const ledger = ${JSON.stringify('y'.repeat(9000))};`;
-      const bigHtml = `<!DOCTYPE html>${'x'.repeat(18000)}`;
+      // ~13.5KB serialized write payload: below the old 16KB cutoff but large enough that
+      // replaying it uncompacted across a short app run breaks the 97% warm-cache floor.
+      const bigHtml = `<!DOCTYPE html>${'x'.repeat(13_500)}`;
       const rawPlan = '{ "steps" : [ { "id" : "s1", "title" : "构建" } ] }';
       const rawMediumWrite = `{ "path" : "ledger.mjs", "content" : ${JSON.stringify(mediumScript)} }`;
       const rawWrite = `{ "path" : "apps/app/index.html", "content" : ${JSON.stringify(bigHtml)} }`;

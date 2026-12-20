@@ -87,6 +87,13 @@ export interface CommonCopy {
     readonly todayTemplate: string;
     readonly tomorrowTemplate: string;
   };
+  readonly workspaceAskPlaceholder: string;
+  readonly workspaceAskSend: string;
+  readonly workspaceAskSending: string;
+  readonly workspaceAskEmpty: string;
+  readonly workspaceAskLoadFailed: string;
+  readonly workspaceAskSendFailed: string;
+  readonly workspaceAskConversationLabel: string;
 }
 
 export const COMMON_ZH: CommonCopy = {
@@ -249,6 +256,13 @@ export const COMMON_ZH: CommonCopy = {
     todayTemplate: '今天 {time}',
     tomorrowTemplate: '明天 {time}',
   },
+  workspaceAskPlaceholder: '问一句，或说说你想调整的方向…',
+  workspaceAskSend: '发送',
+  workspaceAskSending: '正在发送…',
+  workspaceAskEmpty: '还没有对话，先从这一句开始。',
+  workspaceAskLoadFailed: '暂时读不到这里的对话。',
+  workspaceAskSendFailed: '没发出去，请再试一次。',
+  workspaceAskConversationLabel: '工作区对话',
 };
 
 export const COMMON_EN: CommonCopy = {
@@ -411,4 +425,11 @@ export const COMMON_EN: CommonCopy = {
     todayTemplate: 'Today {time}',
     tomorrowTemplate: 'Tomorrow {time}',
   },
+  workspaceAskPlaceholder: 'Ask a question or describe what to adjust…',
+  workspaceAskSend: 'Send',
+  workspaceAskSending: 'Sending…',
+  workspaceAskEmpty: 'No conversation yet — start with a question.',
+  workspaceAskLoadFailed: 'Could not load this conversation.',
+  workspaceAskSendFailed: 'Could not send. Please try again.',
+  workspaceAskConversationLabel: 'Workspace conversation',
 };

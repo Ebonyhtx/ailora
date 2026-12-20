@@ -60,9 +60,9 @@ export type ApprovalDecisionInput = z.infer<typeof ApprovalDecisionInputSchema>;
 
 /**
  * Candidate sandbox use cases whose grant model is reserved for exact goal-workspace
- * targets (ADR-0067 E2-1 option A). Production still denies all of them until a goal
- * workspace target resolver is wired; own-workspace `tasks/<run-id>` work stays
- * default-allowed and never uses these grants.
+ * targets (ADR-0067 E2-1 option A, wired in production by ADR-0072). Only exact canonical
+ * `goal:<goal-id>:<relative-path>` targets backed by an active Goal workspace resolve;
+ * own-workspace `tasks/<run-id>` work stays default-allowed and never uses these grants.
  */
 export const REVERSIBLE_WRITE_GRANT_USE_CASES = [
   'worker_shell_exec',

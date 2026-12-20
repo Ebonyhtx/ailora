@@ -62,6 +62,7 @@ describe('0035 vault origin and browser hardening migration', () => {
           '0037',
           '0038',
           '0039',
+          '0040',
         ]);
 
         const origins = new Map(
@@ -94,7 +95,7 @@ describe('0035 vault origin and browser hardening migration', () => {
               value: string;
             }
           ).value,
-        ).toBe('0039');
+        ).toBe('0040');
       } finally {
         db.close();
       }

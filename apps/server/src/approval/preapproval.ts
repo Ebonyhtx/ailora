@@ -18,6 +18,7 @@ import {
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import {
   bindReversibleWriteGrantTarget,
+  createGoalReversibleWriteTargetResolver,
   tryBindReversibleWriteGrantTarget,
   type BoundReversibleWriteGrantTarget,
   type ReversibleWriteTargetResolver,
@@ -188,7 +189,9 @@ export interface ConsumePreapprovalRequest {
 export class PreapprovalStore {
   constructor(
     private readonly db: DatabaseSync,
-    readonly reversibleWriteTargets: ReversibleWriteTargetResolver = DENY_ALL_REVERSIBLE_WRITE_TARGETS,
+    readonly reversibleWriteTargets: ReversibleWriteTargetResolver = createGoalReversibleWriteTargetResolver(
+      db,
+    ),
   ) {}
 
   static isPaymentUseCase(useCase: string): boolean {
@@ -201,8 +204,9 @@ export class PreapprovalStore {
   }
 
   /**
-   * Reversible-write use cases share the own-workspace sandbox set, but ADR-0067 E2-1
-   * option A keeps them officially ungrantable until goal-workspace targets exist.
+   * Reversible-write use cases share the own-workspace sandbox set; ADR-0067 E2-1 option A
+   * (amended by ADR-0072) keeps them outside the generic capability allowlist and grants them
+   * only when an exact active Goal workspace target resolves.
    */
   static isReversibleWriteGrantCandidate(useCase: string): boolean {
     return isReversibleWriteGrantUseCase(useCase);
@@ -218,7 +222,7 @@ export class PreapprovalStore {
     return tryBindReversibleWriteGrantTarget(input, this.reversibleWriteTargets) !== null;
   }
 
-  /** Returns the exact goal-workspace binding for a reversible-write action, or null (deny-all). */
+  /** Returns the exact goal-workspace binding for a reversible-write action, or null when unresolved. */
   resolveReversibleWriteGrantTarget(input: {
     readonly connector: string;
     readonly destination: string;

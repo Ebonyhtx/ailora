@@ -1,4 +1,5 @@
 import type {
+  AppDeclaredAction,
   ContentBlock,
   DecisionPortConfig,
   DeliveryIntent,
@@ -7,6 +8,8 @@ import type {
   PresenceState,
   WorkerAdapterKind,
 } from '@ailora/protocol';
+
+export type { AppDeclaredAction };
 
 export type {
   ContentBlock,
@@ -347,6 +350,7 @@ export interface GoalRecord {
   readonly notes_md?: string | null | undefined;
   readonly status: 'active' | 'done' | 'archived';
   readonly thread_id?: string | undefined;
+  readonly workspace_thread_id?: string | null | undefined;
   readonly derived_status?: GoalDerivedStatus | undefined;
   readonly next_run_at?: string | null | undefined;
   readonly routine_count?: number | undefined;
@@ -524,6 +528,7 @@ export interface RunFootprintProjection {
 export interface RunRecord {
   readonly id: string;
   readonly thread_id: string;
+  readonly goal_id?: string | null | undefined;
   readonly title: string;
   readonly mode: 'sop' | 'react';
   readonly worker_adapter?: WorkerAdapterKind | undefined;
@@ -690,6 +695,85 @@ export interface GoalDetailPayload {
   readonly evaluated_at?: string | undefined;
 }
 
+export interface GoalWorkspaceFileEntry {
+  readonly path: string;
+  readonly sha256: string;
+  readonly bytes: number;
+}
+
+export interface GoalWorkspaceRevision {
+  readonly goal_id: string;
+  readonly rev: number;
+  readonly parent_rev: number | null;
+  readonly manifest_json: string;
+  readonly message_md: string | null;
+  readonly created_by_run_id: string | null;
+  readonly created_at: string;
+  readonly files: readonly GoalWorkspaceFileEntry[];
+}
+
+export interface GoalWorkspaceConflictSummary {
+  readonly base_rev: number;
+  readonly head_rev: number;
+  readonly attempted_paths: readonly string[];
+  readonly diff_entries: number;
+  readonly created_at: string;
+}
+
+export interface GoalWorkspaceSnapshot {
+  readonly goal_id: string;
+  readonly head_rev: number;
+  readonly workspace_thread_id: string | null;
+  readonly updated_at: string | null;
+  readonly files: readonly GoalWorkspaceFileEntry[];
+  readonly revisions: readonly GoalWorkspaceRevision[];
+  readonly latest_conflict?: GoalWorkspaceConflictSummary | null | undefined;
+}
+
+export interface GoalWorkspaceDiffEntry {
+  readonly path: string;
+  readonly change: 'added' | 'removed' | 'modified';
+  readonly base_sha256: string | null;
+  readonly head_sha256: string | null;
+  readonly base_bytes: number | null;
+  readonly head_bytes: number | null;
+  readonly summary: string;
+}
+
+export interface GoalWorkspaceDiff {
+  readonly goal_id: string;
+  readonly from_rev: number;
+  readonly to_rev: number;
+  readonly added: number;
+  readonly removed: number;
+  readonly modified: number;
+  readonly non_empty: boolean;
+  readonly entries: readonly GoalWorkspaceDiffEntry[];
+}
+
+export type GoalWorkspaceFileContent =
+  | {
+      readonly kind: 'text';
+      readonly mime_type: string;
+      readonly text: string;
+      readonly truncated: boolean;
+    }
+  | { readonly kind: 'binary'; readonly mime_type: string };
+
+export interface BoardEnsureWorkspaceResult {
+  readonly ok: boolean;
+  readonly board_id: string;
+  readonly workspace_thread_id: string;
+  readonly created: boolean;
+}
+
+export interface TriggerBoardActionResult {
+  readonly ok: boolean;
+  readonly action_id: string;
+  readonly routine_id: string;
+  readonly run: RunRecord;
+}
+
 export interface RequestEntry {
   readonly id: string;
   readonly source_kind: 'approval' | 'card' | 'proposal' | 'checkpoint';
@@ -834,6 +918,7 @@ export interface BoardConfig {
   readonly summary?: string | undefined;
   readonly app_mode?: 'static' | 'interactive' | undefined;
   readonly state?: Record<string, unknown> | undefined;
+  readonly actions?: readonly AppDeclaredAction[] | undefined;
   readonly presentation_surface?: 'micro_card' | 'app_bundle' | undefined;
   readonly bundle_id?: string | undefined;
   readonly entry_path?: string | undefined;
@@ -868,6 +953,7 @@ export interface BoardRecord {
   readonly pinned_to_rail: number;
   readonly sort_order: number;
   readonly entry_library_item_id?: string | null | undefined;
+  readonly workspace_thread_id?: string | null | undefined;
   readonly config_json: string;
   readonly archived_to_home_at: string | null;
   readonly updated_at: string;

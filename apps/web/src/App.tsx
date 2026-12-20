@@ -2446,6 +2446,14 @@ export function App() {
     [boards],
   );
 
+  const goalRunIds = useMemo(
+    () =>
+      (runs ?? [])
+        .filter((run) => typeof run.goal_id === 'string' && run.goal_id.length > 0)
+        .map((run) => run.id),
+    [runs],
+  );
+
   // Compute live 7-state living presence smoothly
   const hasVisibleWaitSlip = useMemo(
     () =>
@@ -2905,6 +2913,10 @@ export function App() {
               }}
               onInspectRoutine={handleInspectRoutine}
               onInspectRun={handleInspectRun}
+              onLibraryChanged={async () => {
+                const lib = await ailoraApi.listLibrary();
+                setLibraryItems(lib.items);
+              }}
             />
           </SurfaceBoundary>
         ) : null}
@@ -2924,9 +2936,21 @@ export function App() {
               allowDockSplit={isDesktopViewport}
               boards={boards}
               libraryItems={libraryItems}
+              goalRunIds={goalRunIds}
               trash={libraryTrash}
               selectedBoardId={activeBoardId}
               selectedItemId={selectedLibraryItemId}
+              onEnsureBoardWorkspace={async (boardId) => {
+                const res = await ailoraApi.ensureBoardWorkspace(boardId);
+                setBoards((prev) =>
+                  prev.map((board) =>
+                    board.id === boardId
+                      ? { ...board, workspace_thread_id: res.workspace_thread_id }
+                      : board,
+                  ),
+                );
+                return res.workspace_thread_id;
+              }}
               onSelectBoard={setActiveBoardId}
               onSelectItem={setSelectedLibraryItemId}
               onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}

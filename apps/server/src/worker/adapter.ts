@@ -186,6 +186,11 @@ export interface WorkerExecutionContext {
       }[]
     | undefined;
   readonly resumedCheckpoints?: readonly WorkerResumedCheckpoint[] | undefined;
+  /**
+   * True when this execution is a post-acceptance repair attempt: historical tool payloads may
+   * have been compacted, so reads must return requested ranges instead of omitting authored content.
+   */
+  readonly repairAttempt?: boolean | undefined;
   readonly markCheckpointInjected?: ((ids: readonly string[]) => void) | undefined;
   readonly onApprovalRequired?: ((request: WorkerApprovalRequest) => void) | undefined;
   readonly httpConnector?: HostHttpConnector | undefined;

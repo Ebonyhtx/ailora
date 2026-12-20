@@ -33,7 +33,7 @@ describe('ADR-0069 Phase 3 migration 0039 validation', () => {
       .sort();
     expect(allMigrations.some((name) => name.startsWith('0039_'))).toBe(true);
     for (const name of allMigrations) {
-      if (name.startsWith('0039_')) continue;
+      if (name.startsWith('0039_') || name.startsWith('0040_')) continue;
       copyFileSync(join(migrationsSource, name), join(migrationsDir, name));
     }
 

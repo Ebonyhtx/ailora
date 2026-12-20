@@ -13,6 +13,7 @@ import { AiloraError } from './errors.js';
 import { MAX_USER_REQUEST_CHARS } from './runs.js';
 import { ContentBlockSchema, InteractionQuestionSchema } from './content.js';
 import { ManagePluginInputSchema } from './plugins.js';
+import { GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS } from './workspace.js';
 
 /**
  * Unified tool registry (`docs/adr/0034-toolchain-hardening-unified-registry-and-long-horizon-runtime.md`
@@ -627,10 +628,15 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   grep: workerTool({
     name: 'grep',
     description:
-      'Search task workspace files with a controlled ripgrep engine (deterministic TypeScript fallback): include/exclude globs, context lines, multiline regex, case sensitivity, hit limits and symbols_only declaration navigation.',
+      'Search task workspace files with a controlled ripgrep engine (deterministic TypeScript fallback): include/exclude globs, context lines, multiline regex, case sensitivity, hit limits and symbols_only declaration navigation. By default query is a literal substring; set is_regex=true for alternation (a|b), escapes, anchors or other regex syntax.',
     inputSchema: z.object({
       query: z.string().min(1).max(400),
-      is_regex: z.boolean().default(false),
+      is_regex: z
+        .boolean()
+        .default(false)
+        .describe(
+          'Match query as a regular expression (supports alternation like a|b, escapes, anchors). Defaults to false: literal substring search.',
+        ),
       scope: z.enum(['task', 'library', 'all']).default('task'),
       include: z.array(z.string().min(1).max(160)).max(20).optional(),
       exclude: z.array(z.string().min(1).max(160)).max(20).optional(),
@@ -645,6 +651,37 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
+    profiles: ['worker'],
+  }),
+
+  commit_goal_changes: workerTool({
+    name: 'commit_goal_changes',
+    description:
+      'Commit file changes to the owning Goal versioned workspace through the atomic compare-and-swap boundary. Only available when this Run is bound to a Goal workspace. Commits to the bound Goal use its snapshot base_rev; committing to another active Goal requires an exact approval or remembered grant for `goal:<goal-id>:<relative-path>` (single write only; payments, hard deletes, and external sends are never allowed). On conflict no files are overwritten and a structured diff is returned.',
+    inputSchema: z.object({
+      goal_id: z.string().min(1).max(128),
+      base_rev: z.number().int().min(0),
+      message_md: z.string().max(4000).optional(),
+      idempotency_key: z.string().min(1).max(128).optional(),
+      changes: z
+        .array(
+          z
+            .object({
+              path: z.string().min(1).max(400),
+              op: z.enum(['write', 'delete']).default('write'),
+              content: z.string().max(GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS).optional(),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(128),
+    }),
+    read_only: false,
+    mutating: true,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    idempotency: 'required',
     profiles: ['worker'],
   }),
 

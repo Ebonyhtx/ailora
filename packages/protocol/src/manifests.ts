@@ -226,6 +226,7 @@ export const BoardActionSchema = z.enum([
   'kv_clear',
   'propose_goal',
   'request_approval',
+  'app_action',
 ]);
 
 export const BoardManifestSchema = z
@@ -254,6 +255,17 @@ export const BoardBridgeEnvelopeSchema = z
     request_id: z.string().min(1).max(80),
     payload: z.record(z.unknown()),
   })
-  .strict();
+  .strict()
+  .superRefine((envelope, ctx) => {
+    if (envelope.action !== 'app_action') return;
+    const actionId = envelope.payload['action_id'];
+    if (typeof actionId !== 'string' || !/^[a-z][a-z0-9_-]{1,47}$/.test(actionId)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['payload', 'action_id'],
+        message: 'app_action payload requires a declared action_id',
+      });
+    }
+  });
 
 export type BoardBridgeEnvelope = z.infer<typeof BoardBridgeEnvelopeSchema>;

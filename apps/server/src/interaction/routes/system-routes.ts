@@ -8,7 +8,13 @@ import {
   OpsHealthResponseSchema,
   safeJsonParse,
 } from '@ailora/protocol';
-import { appendAuditLog, appendEventLog, PluginService, withImmediateTx } from '../../db/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  PluginService,
+  withImmediateTx,
+  workspaceDataRootsForReset,
+} from '../../db/index.js';
 import { resetCompatCutoverState } from '../compat-cutover-migration.js';
 import {
   getDiskHealth,
@@ -358,6 +364,10 @@ export function registerSystemRoutes(
       DELETE FROM approval_elicitation_context;
       DELETE FROM connector_policies;
       DELETE FROM attention_queue;
+      DELETE FROM app_kv;
+      DELETE FROM goal_workspaces;
+      DELETE FROM goal_workspace_revisions;
+      DELETE FROM goal_files;
       DELETE FROM goals;
       DELETE FROM boards;
       DELETE FROM library_items;
@@ -405,6 +415,11 @@ export function registerSystemRoutes(
         )
         .run();
       deps.db.prepare("DELETE FROM system_meta WHERE key IN ('plugins_legacy_migration_v1')").run();
+      deps.db
+        .prepare(
+          "DELETE FROM system_meta WHERE key LIKE 'goal_ws_idem:%' OR key LIKE 'workspace.notice.%'",
+        )
+        .run();
       deps.db.prepare("DELETE FROM system_meta WHERE key LIKE 'turn_prompt_snapshot_v%'").run();
       if (!body.keep_models) {
         const emptyConfig = JSON.stringify({
@@ -443,7 +458,16 @@ export function registerSystemRoutes(
       }
     }
 
-    for (const subdir of ['library', 'bundles', 'tasks', 'memory', 'workspace', 'cache', 'logs']) {
+    for (const subdir of [
+      'library',
+      'bundles',
+      'tasks',
+      'memory',
+      'workspace',
+      'cache',
+      'logs',
+      ...workspaceDataRootsForReset(),
+    ]) {
       const target = join(workspaceDataDir, subdir);
       if (existsSync(target)) {
         rmSync(target, { recursive: true, force: true });

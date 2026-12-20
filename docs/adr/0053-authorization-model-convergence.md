@@ -66,16 +66,19 @@ a switch that did nothing. There was no single read/revoke contract for authoriz
 
 Reversible sandbox writes/builds/checks inside the run's own `tasks/<run-id>/` workspace remain
 default-allowed through `ActionAuthorizer` (`own_workspace`) and never create approval rows or
-capability switches. Per ADR-0067 E2-1 option A, the reversible-write grant **framework** is
-implemented ahead of goal-level workspaces while production remains **deny-all / ungrantable**:
+capability switches. Per ADR-0067 E2-1 option A, the reversible-write grant **framework** was
+implemented ahead of goal-level workspaces. **Amended by ADR-0072 (2026-12-20)**: production now
+wires the exact active Goal-workspace resolver and `commitGoalReversibleWrite` single-file CAS
+boundary; the historical deny-all stage below is retained for decision provenance:
 
 - The candidate sandbox use cases (`worker_shell_exec`, `worker_shell_job`, `worker_test_run`,
   `worker_build_run`, `worker_acceptance_check`) are recognized as a separate candidate set, not
   added to the live `CAPABILITY_GRANT_USE_CASES` allowlist and never routine-grantable.
 - Reversible-write grants require an exact `goal:<goal-id>:<relative-path>` destination binding;
   wildcards, prefixes, absolute paths, traversal and alternate separators are rejected. A target
-  resolver must confirm the exact target on both creation and consumption; the production
-  resolver is deny-all because goal workspace roots/isolation are not designed yet.
+  resolver must confirm the exact target on both creation and consumption; at this ADR's
+  writing the production resolver was deny-all because goal workspace roots/isolation were not
+  designed yet (ADR-0072 replaced it with exact active Goal workspace resolution).
 - Approval cards carry an optional `allow_reversible_write_grant` flag emitted only when the
   tuple resolves to a configured target; `ActionAuthorizer` attaches the bound target to the
   authorized source, `capability_grant.created/merged/used` audits include the target binding,

@@ -4,7 +4,15 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { AiloraError, MICRO_CARD_CSP } from '@ailora/protocol';
 import { validateMicroCardHtml } from '../../config/board-static.js';
-import { appendEventLog, withImmediateTx } from '../../db/index.js';
+import {
+  appendEventLog,
+  archiveBoardLifecycle,
+  deleteBoardWorkspaceResources,
+  isActiveWorkspaceRunConflict,
+  restoreBoardLifecycle,
+  serializeBoardWithAppKv,
+  withImmediateTx,
+} from '../../db/index.js';
 import {
   buildRangedFileResponse,
   resolveSafeDataPath,
@@ -55,6 +63,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
           deps.db
             .prepare('UPDATE boards SET deleted_at = ?, updated_at = ? WHERE id = ?')
             .run(nowIso, nowIso, id);
+          archiveBoardLifecycle(deps.db, { boardId: id, nowIso });
           const linkedRows = deps.db
             .prepare(
               `SELECT id FROM library_items
@@ -113,6 +122,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
             deps.db
               .prepare('UPDATE boards SET deleted_at = ?, updated_at = ? WHERE id = ?')
               .run(nowIso, nowIso, brd.id);
+            archiveBoardLifecycle(deps.db, { boardId: brd.id, nowIso });
             appendEventLog(deps.db, {
               eventType: 'board.updated',
               entityType: 'board',
@@ -144,6 +154,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
           deps.db
             .prepare('UPDATE boards SET deleted_at = NULL, updated_at = ? WHERE id = ?')
             .run(nowIso, id);
+          restoreBoardLifecycle(deps.db, { boardId: id, nowIso });
           const linkedRows = deps.db
             .prepare(
               `SELECT id FROM library_items
@@ -194,6 +205,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
             deps.db
               .prepare('UPDATE boards SET deleted_at = NULL, updated_at = ? WHERE id = ?')
               .run(nowIso, brd.id);
+            restoreBoardLifecycle(deps.db, { boardId: brd.id, nowIso });
             appendEventLog(deps.db, {
               eventType: 'board.updated',
               entityType: 'board',
@@ -229,6 +241,12 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
             id: string;
             storage_path: string;
           }>;
+          deleteBoardWorkspaceResources(deps.db, {
+            boardId: id,
+            dataDir: workspaceDataDir,
+            nowIso,
+            actor: 'user',
+          });
           deps.db.prepare('DELETE FROM boards WHERE id = ?').run(id);
           for (const libRow of linkedRows) {
             const del = deps.db.prepare('DELETE FROM library_items WHERE id = ?').run(libRow.id);
@@ -270,7 +288,15 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
           const linkedBoards = deps.db
             .prepare('SELECT id FROM boards WHERE entry_library_item_id = ?')
             .all(id) as Array<{ id: string }>;
-          deps.db.prepare('DELETE FROM boards WHERE entry_library_item_id = ?').run(id);
+          for (const brd of linkedBoards) {
+            deleteBoardWorkspaceResources(deps.db, {
+              boardId: brd.id,
+              dataDir: workspaceDataDir,
+              nowIso,
+              actor: 'user',
+            });
+            deps.db.prepare('DELETE FROM boards WHERE id = ?').run(brd.id);
+          }
           for (const brd of linkedBoards) {
             appendEventLog(deps.db, {
               eventType: 'board.updated',
@@ -387,17 +413,46 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
         .prepare('SELECT id, storage_path FROM library_items WHERE deleted_at IS NOT NULL')
         .all() as Array<{ id: string; storage_path: string }>;
       const boardRows = deps.db
-        .prepare('SELECT id FROM boards WHERE deleted_at IS NOT NULL')
-        .all() as Array<{ id: string }>;
+        .prepare('SELECT id, entry_library_item_id FROM boards WHERE deleted_at IS NOT NULL')
+        .all() as Array<{ id: string; entry_library_item_id: string | null }>;
 
-      if (boardRows.length > 0) {
-        deps.db.prepare('DELETE FROM boards WHERE deleted_at IS NOT NULL').run();
+      const deletedBoardIds: string[] = [];
+      for (const br of boardRows) {
+        try {
+          deleteBoardWorkspaceResources(deps.db, {
+            boardId: br.id,
+            dataDir: workspaceDataDir,
+            nowIso,
+            actor: 'user',
+          });
+          deps.db.prepare('DELETE FROM boards WHERE id = ?').run(br.id);
+          deletedBoardIds.push(br.id);
+        } catch (error) {
+          // A trashed App with an active workspace run stays until the run settles; any
+          // unexpected failure must roll back instead of committing partial cleanup.
+          if (!isActiveWorkspaceRunConflict(error)) throw error;
+        }
       }
-      if (libRows.length > 0) {
-        deps.db.prepare('DELETE FROM library_items WHERE deleted_at IS NOT NULL').run();
+      const protectedLibIds = new Set<string>();
+      const protectedStoragePaths = new Set<string>();
+      const retainedBoards = deps.db
+        .prepare('SELECT id, entry_library_item_id FROM boards WHERE deleted_at IS NOT NULL')
+        .all() as Array<{ id: string; entry_library_item_id: string | null }>;
+      for (const br of retainedBoards) {
+        if (br.entry_library_item_id) protectedLibIds.add(br.entry_library_item_id);
+        protectedStoragePaths.add(`library/${br.id}.html`);
+      }
+      const purgeableLibRows = libRows.filter(
+        (lr) => !protectedLibIds.has(lr.id) && !protectedStoragePaths.has(lr.storage_path),
+      );
+      if (purgeableLibRows.length > 0) {
+        const deleteLib = deps.db.prepare(
+          'DELETE FROM library_items WHERE id = ? AND deleted_at IS NOT NULL',
+        );
+        for (const lr of purgeableLibRows) deleteLib.run(lr.id);
       }
 
-      for (const lr of libRows) {
+      for (const lr of purgeableLibRows) {
         if (lr.storage_path) purgePaths.push(lr.storage_path);
         appendEventLog(deps.db, {
           eventType: 'library.updated',
@@ -409,6 +464,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
         });
       }
       for (const br of boardRows) {
+        if (!deletedBoardIds.includes(br.id)) continue;
         appendEventLog(deps.db, {
           eventType: 'board.updated',
           entityType: 'board',
@@ -418,7 +474,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
           createdAt: nowIso,
         });
       }
-      purgedCount = libRows.length + boardRows.length;
+      purgedCount = purgeableLibRows.length + deletedBoardIds.length;
     });
 
     purgeUnreferencedLibraryPaths(deps.db, workspaceDataDir, purgePaths);
@@ -742,7 +798,15 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
       if (permanent) {
         purgePath = existing.storage_path;
         if (linkedBoards.length > 0) {
-          deps.db.prepare('DELETE FROM boards WHERE entry_library_item_id = ?').run(id);
+          for (const brd of linkedBoards) {
+            deleteBoardWorkspaceResources(deps.db, {
+              boardId: brd.id,
+              dataDir: workspaceDataDir,
+              nowIso,
+              actor: 'user',
+            });
+            deps.db.prepare('DELETE FROM boards WHERE id = ?').run(brd.id);
+          }
           for (const brd of linkedBoards) {
             appendEventLog(deps.db, {
               eventType: 'board.updated',
@@ -766,6 +830,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
             )
             .run(nowIso, nowIso, id);
           for (const brd of linkedBoards) {
+            archiveBoardLifecycle(deps.db, { boardId: brd.id, nowIso });
             appendEventLog(deps.db, {
               eventType: 'board.updated',
               entityType: 'board',
@@ -816,6 +881,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
           )
           .run(nowIso, id);
         for (const brd of linkedBoards) {
+          restoreBoardLifecycle(deps.db, { boardId: brd.id, nowIso });
           appendEventLog(deps.db, {
             eventType: 'board.updated',
             entityType: 'board',
@@ -893,7 +959,11 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
         });
       });
       deps.wsHub.flushPendingEvents();
-      return c.json(deps.db.prepare('SELECT * FROM boards WHERE id = ?').get(existingBoard.id));
+      const promoted = deps.db
+        .prepare('SELECT * FROM boards WHERE id = ?')
+        .get(existingBoard.id) as { id: string; config_json: string } | undefined;
+      if (!promoted) throw new AiloraError('ERR_NOT_FOUND', 'Promoted board not found');
+      return c.json(serializeBoardWithAppKv(deps.db, workspaceDataDir, promoted));
     }
 
     const safe = resolveSafeDataPath(workspaceDataDir, item.storage_path);
@@ -916,7 +986,6 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     const nextConfigJson = JSON.stringify({
       html: cleanedHtml,
       app_mode: 'interactive',
-      state: {},
     });
 
     withImmediateTx(deps.db, () => {
@@ -936,6 +1005,9 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
       });
     });
     deps.wsHub.flushPendingEvents();
-    return c.json(deps.db.prepare('SELECT * FROM boards WHERE id = ?').get(boardId), 201);
+    const created = deps.db.prepare('SELECT * FROM boards WHERE id = ?').get(boardId) as
+      { id: string; config_json: string } | undefined;
+    if (!created) throw new AiloraError('ERR_NOT_FOUND', 'Promoted board not found');
+    return c.json(serializeBoardWithAppKv(deps.db, workspaceDataDir, created), 201);
   });
 }

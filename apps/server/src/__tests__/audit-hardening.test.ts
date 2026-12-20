@@ -345,7 +345,9 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       ]);
 
       const { tools } = makeWorkerTools(h, h.spawnRun());
-      expect(Object.keys(tools).sort()).toEqual(workerTools);
+      expect(Object.keys(tools).sort()).toEqual(
+        workerTools.filter((name) => name !== 'commit_goal_changes'),
+      );
       expect(CORE_WORKER_TOOL_CONTRACTS.shell?.requiresApproval).toBe(true);
       for (const name of [
         'shell',

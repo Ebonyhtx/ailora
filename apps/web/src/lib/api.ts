@@ -15,6 +15,7 @@ import type {
   BackupPreviewPayload,
   BackupRestoreResult,
   BackupScope,
+  BoardEnsureWorkspaceResult,
   BoardRecord,
   BrowserSessionEventRecord,
   BrowserSessionRecord,
@@ -31,6 +32,9 @@ import type {
   GoalDetailPayload,
   GoalDeleteImpact,
   GoalRecord,
+  GoalWorkspaceDiff,
+  GoalWorkspaceFileContent,
+  GoalWorkspaceSnapshot,
   HousekeepingReport,
   IdentityDocRecord,
   LibraryItemRecord,
@@ -57,6 +61,7 @@ import type {
   SystemResetResult,
   ThreadContextStatus,
   ThreadRecord,
+  TriggerBoardActionResult,
   UiPrefs,
   UsageBreakdownPayload,
   UsageRange,
@@ -316,6 +321,86 @@ export const ailoraApi = {
     return requestJson(`/api/goals/${encodeURIComponent(id)}/delete-impact`);
   },
 
+  getGoalWorkspace(id: string): Promise<GoalWorkspaceSnapshot> {
+    return requestJson(`/api/goals/${encodeURIComponent(id)}/workspace`);
+  },
+
+  ensureGoalWorkspace(id: string): Promise<GoalWorkspaceSnapshot> {
+    return requestJson(`/api/goals/${encodeURIComponent(id)}/workspace/ensure`, {
+      method: 'POST',
+      body: '{}',
+    });
+  },
+
+  rollbackGoalWorkspace(
+    id: string,
+    rev: number,
+  ): Promise<{
+    goal_id: string;
+    head_rev: number;
+    workspace_thread_id: string | null;
+    updated_at: string | null;
+    files: GoalWorkspaceSnapshot['files'];
+  }> {
+    return requestJson(`/api/goals/${encodeURIComponent(id)}/workspace/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ rev }),
+    });
+  },
+
+  getGoalWorkspaceDiff(id: string, fromRev: number, toRev?: number): Promise<GoalWorkspaceDiff> {
+    const qs = new URLSearchParams({ from: String(fromRev) });
+    if (toRev !== undefined) qs.set('to', String(toRev));
+    return requestJson(`/api/goals/${encodeURIComponent(id)}/workspace/diff?${qs.toString()}`);
+  },
+
+  goalWorkspaceFileUrl(id: string, filePath: string, rev?: number, download = false): string {
+    const qs = new URLSearchParams({ path: filePath });
+    if (rev !== undefined) qs.set('rev', String(rev));
+    if (download) qs.set('download', '1');
+    return `/api/goals/${encodeURIComponent(id)}/workspace/file?${qs.toString()}`;
+  },
+
+  async getGoalWorkspaceFileContent(
+    id: string,
+    filePath: string,
+    rev?: number,
+  ): Promise<GoalWorkspaceFileContent> {
+    const res = await fetch(ailoraApi.goalWorkspaceFileUrl(id, filePath, rev), {
+      credentials: 'include',
+    });
+    if (!res.ok) {
+      throw new ApiRequestError('ERR_HTTP', `HTTP ${res.status}`, res.status, res.status >= 500);
+    }
+    const mimeType = res.headers.get('content-type') ?? 'application/octet-stream';
+    const lower = mimeType.toLowerCase();
+    const isText =
+      lower.startsWith('text/') ||
+      lower.includes('json') ||
+      lower.includes('xml') ||
+      lower.includes('javascript') ||
+      lower.includes('svg');
+    if (!isText) return { kind: 'binary', mime_type: mimeType };
+    const fullText = await res.text();
+    const limit = 200_000;
+    return {
+      kind: 'text',
+      mime_type: mimeType,
+      text: fullText.slice(0, limit),
+      truncated: fullText.length > limit,
+    };
+  },
+
+  saveGoalWorkspaceFileToCollection(
+    id: string,
+    input: { path: string; rev?: number | undefined; title?: string | undefined },
+  ): Promise<LibraryItemRecord> {
+    return requestJson(`/api/goals/${encodeURIComponent(id)}/workspace/save-to-collection`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
   listApprovals(): Promise<{ items: ApprovalItem[] }> {
     return requestJson('/api/approvals');
   },
@@ -538,6 +623,20 @@ export const ailoraApi = {
       method: 'PATCH',
       body: JSON.stringify(input),
     });
+  },
+
+  ensureBoardWorkspace(id: string): Promise<BoardEnsureWorkspaceResult> {
+    return requestJson(`/api/boards/${encodeURIComponent(id)}/workspace/ensure`, {
+      method: 'POST',
+      body: '{}',
+    });
+  },
+
+  triggerBoardAction(boardId: string, actionId: string): Promise<TriggerBoardActionResult> {
+    return requestJson(
+      `/api/boards/${encodeURIComponent(boardId)}/actions/${encodeURIComponent(actionId)}`,
+      { method: 'POST', body: '{}' },
+    );
   },
 
   reorderBoards(ordered_ids: readonly string[]): Promise<{ items: BoardRecord[] }> {

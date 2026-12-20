@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError, WORKER_ADAPTER_LABELS, safeJsonParse } from '@ailora/protocol';
-import { appendEventLog, withImmediateTx, withImmediateTxIfNeeded } from '../db/index.js';
+import {
+  appendEventLog,
+  ensureWorkspaceThread,
+  withImmediateTx,
+  withImmediateTxIfNeeded,
+} from '../db/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
 import {
   RoutineConfigSchema,
@@ -302,12 +307,35 @@ export class RoutineScheduler {
     const isAgentTask = cfg.kind === 'agent';
     // Agent routines no longer carry a pseudo SOP id; fixed reminder/content routines keep one.
     const flowId = isAgentTask ? null : routine.sop_id;
-    const runThreadId = cfg.target_thread_id ?? routine.thread_id ?? defaultThreadId;
+    const deliveryThreadId = cfg.target_thread_id ?? routine.thread_id ?? defaultThreadId;
     const resolvedGoalId = routine.goal_id;
     const existingGoal = resolvedGoalId
-      ? getOwnedGoal(this.db, resolvedGoalId, runThreadId)
+      ? getOwnedGoal(this.db, resolvedGoalId, deliveryThreadId)
       : undefined;
     const goalId = existingGoal?.id ?? null;
+    // Linked Goal/App routines execute background process work inside the owner's hidden
+    // workspace thread while deterministic delivery stays on routines.thread_id. Zero-scatter
+    // routines (no Goal/board) remain on their original thread with zero behavior change.
+    let workspaceThreadId: string | null = null;
+    if (goalId) {
+      workspaceThreadId = ensureWorkspaceThread(this.db, {
+        ownerKind: 'goal',
+        ownerId: goalId,
+        nowIso,
+      }).threadId;
+    } else if (cfg.board_id) {
+      const board = this.db
+        .prepare('SELECT id FROM boards WHERE id = ? AND deleted_at IS NULL')
+        .get(cfg.board_id) as { id: string } | undefined;
+      if (board) {
+        workspaceThreadId = ensureWorkspaceThread(this.db, {
+          ownerKind: 'board',
+          ownerId: board.id,
+          nowIso,
+        }).threadId;
+      }
+    }
+    const runThreadId = workspaceThreadId ?? deliveryThreadId;
     const sourceText =
       typeof routine.source_text === 'string' && routine.source_text.trim().length > 0
         ? routine.source_text
@@ -361,23 +389,33 @@ export class RoutineScheduler {
           this.db
             .prepare('UPDATE runs SET worker_adapter = ? WHERE id = ?')
             .run(cfg.worker_adapter ?? 'builtin', spawned.run.id);
-          const taskMeta = {
-            intent: runIntent,
-            source_text: sourceText ?? modelNotes,
-            model_notes: modelNotes,
-            ...(routine.source_message_id ? { source_message_id: routine.source_message_id } : {}),
-            routine_id: routine.id,
-            permission_mode: cfg.permission_mode ?? 'auto',
-            worker_adapter: cfg.worker_adapter ?? 'builtin',
-            ...(goalId ? { goal_id: goalId } : {}),
-          };
-          this.db
-            .prepare(
-              `INSERT OR REPLACE INTO run_context (run_id, key, value_json, updated_at)
-               VALUES (?, 'task_meta', ?, ?)`,
-            )
-            .run(spawned.run.id, JSON.stringify(taskMeta), nowIso);
         }
+        // Built-in SOP flows also need deterministic delivery targeting so Goal/App-linked
+        // reminders publish on routines.thread_id while executing in the hidden workspace.
+        const taskMeta = {
+          intent: runIntent,
+          source_text: sourceText ?? modelNotes,
+          model_notes: modelNotes,
+          ...(routine.source_message_id ? { source_message_id: routine.source_message_id } : {}),
+          routine_id: routine.id,
+          ...(isAgentTask
+            ? {
+                permission_mode: cfg.permission_mode ?? 'auto',
+                worker_adapter: cfg.worker_adapter ?? 'builtin',
+              }
+            : {}),
+          ...(goalId ? { goal_id: goalId } : {}),
+          ...(cfg.board_id ? { board_id: cfg.board_id } : {}),
+          ...(cfg.app_action_id ? { app_action_id: cfg.app_action_id } : {}),
+          delivery_thread_id: deliveryThreadId,
+          ...(workspaceThreadId ? { workspace_thread_id: workspaceThreadId } : {}),
+        };
+        this.db
+          .prepare(
+            `INSERT OR REPLACE INTO run_context (run_id, key, value_json, updated_at)
+             VALUES (?, 'task_meta', ?, ?)`,
+          )
+          .run(spawned.run.id, JSON.stringify(taskMeta), nowIso);
         if (goalId) {
           const updatedGoal = this.db
             .prepare('UPDATE goals SET updated_at = ? WHERE id = ?')

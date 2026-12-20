@@ -297,6 +297,19 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       expect(rejectedFuzzy.error).toContain('fuzzy=true');
       expect(readFileSync(join(workspace, 'src/nested.ts'), 'utf8')).toContain('runSlow');
 
+      const staleHunk = (await execTool(tools, 'edit', {
+        path: 'src/nested.ts',
+        hunks: [
+          {
+            target: 'if (stale) {\n  runOld();\n}',
+            replacement: 'if (stale) {\n  runNew();\n}',
+          },
+        ],
+      })) as { ok: boolean; error?: string };
+      expect(staleHunk.ok).toBe(false);
+      expect(staleHunk.error).toContain('Re-read the current relevant lines');
+      expect(staleHunk.error).not.toContain('Set fuzzy=true');
+
       const acceptedFuzzy = (await execTool(tools, 'edit', {
         path: 'src/nested.ts',
         fuzzy: true,

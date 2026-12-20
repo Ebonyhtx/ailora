@@ -6,4 +6,5 @@ export * from './gate.js';
 export * from './policy.js';
 export * from './preapproval.js';
 export * from './reversible-write-grants.js';
+export * from './goal-reversible-write.js';
 export * from './spend-gate.js';
