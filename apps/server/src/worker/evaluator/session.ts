@@ -3076,6 +3076,13 @@ export class EvaluatorSession {
       ...(result.layout?.horizontal_overflow ? ['horizontal_overflow'] : []),
     ];
     const browserOk = result.ok && browserFailureFlags.length === 0;
+    // Failed assertion step details are already returned once in `step_results`; the browser
+    // engine mirrors them into `findings` for its own callers, so drop those exact duplicates
+    // from the evaluator tool result to keep the uncached prompt tail compact on failure/retry
+    // turns. Keep non-step findings (overflow, missing interactivity, etc.).
+    const genericFindings = result.findings.filter(
+      (finding) => !/^step \d+: /.test(String(finding)),
+    );
     const browserSource = `browser://${this.snapshot.snapshotId}/${callId}`;
     const wrapBrowserText = (suffix: string, text: string, maxChars?: number): string =>
       wrapUntrustedArtifact(
@@ -3114,9 +3121,9 @@ export class EvaluatorSession {
       ...(!browserOk && screenshotRecords.length > 0
         ? { screenshots: screenshotRecords.map((item) => ({ path: item.path })) }
         : {}),
-      ...(result.findings.length > 0
+      ...(genericFindings.length > 0
         ? {
-            findings: [...result.findings]
+            findings: [...genericFindings]
               .slice(0, 32)
               .map((finding, index) => wrapBrowserText(`finding/${index}`, String(finding))),
           }

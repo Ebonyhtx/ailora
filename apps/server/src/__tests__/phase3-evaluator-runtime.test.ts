@@ -43,6 +43,7 @@ import {
   createEvaluatorTools,
   detectFailureOscillation,
   evaluatorCriterionEvidenceGroups,
+  executeCleanRoomEvaluator,
   fallbackEvaluatorVerdict,
   loadPersistedEvaluatorVerdict,
   parseEvaluatorVerdictSummary,
@@ -64,6 +65,7 @@ import type { ModelMessage } from 'ai';
 import {
   buildEvaluatorUserPrompt,
   compactEvaluatorCarriedMessages,
+  compactRejectedSubmitVerdictHistory,
 } from '../worker/evaluator/agent.js';
 
 const NOW = '2026-12-20T00:00:00.000Z';
@@ -213,6 +215,7 @@ interface HarnessOptions {
   readonly appBundleFiles?: Record<string, string>;
   /** Optional second artifact with the same title but distinct content (duplicate-title test). */
   readonly secondArtifact?: { readonly content: string; readonly filename?: string } | undefined;
+  readonly gateway?: ModelGateway | undefined;
 }
 
 function createEvaluatorHarness(options: HarnessOptions = {}) {
@@ -339,14 +342,16 @@ function createEvaluatorHarness(options: HarnessOptions = {}) {
     route_flags: {},
   };
   const gatewayCalls: Array<Record<string, unknown>> = [];
-  const gateway = {
-    supportsVision: () => options.visionReply !== null && options.visionReply !== undefined,
-    isTierReady: () => true,
-    generateText: async (req: Record<string, unknown>) => {
-      gatewayCalls.push(req);
-      return { text: options.visionReply ?? '[]' };
-    },
-  } as unknown as ModelGateway;
+  const gateway =
+    options.gateway ??
+    ({
+      supportsVision: () => options.visionReply !== null && options.visionReply !== undefined,
+      isTierReady: () => true,
+      generateText: async (req: Record<string, unknown>) => {
+        gatewayCalls.push(req);
+        return { text: options.visionReply ?? '[]' };
+      },
+    } as unknown as ModelGateway);
   const spec: WorkerTaskSpec = {
     runId,
     threadId: 'thread_main',
@@ -494,6 +499,231 @@ describe('ADR-0069 Phase 3 evaluator context compaction', () => {
     const assistantParts = (carried[0]?.content ?? []) as Array<{ type?: string }>;
     expect(assistantParts.map((part) => part.type)).toEqual(['tool-call']);
     expect(carried[1]?.role).toBe('tool');
+  });
+
+  it('compacts only an unreplayed rejected submit_verdict call before the correction turn', () => {
+    const longVerdict = {
+      verdict: 'pass',
+      summary: 'x'.repeat(400),
+      criteria: [{ criterion: 'c1', status: 'satisfied', evidence_refs: ['ev_bad'] }],
+      evidence_refs: ['ev_bad'],
+    };
+    const raw = JSON.stringify(longVerdict);
+    const messages = [
+      { role: 'user', content: 'packet' },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool-call',
+            toolCallId: 'call_browser',
+            toolName: 'verify_browser',
+            input: JSON.stringify({ steps: [{ action: 'click', selector: '#tab' }] }),
+            providerOptions: { ailoraRawToolInput: { raw: '{"steps":[]}' } },
+          },
+        ],
+      },
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'call_browser',
+            toolName: 'verify_browser',
+            output: { type: 'json', value: { ok: true, evidence_ref: 'ev_ok' } },
+          },
+        ],
+      },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool-call',
+            toolCallId: 'call_rejected',
+            toolName: 'submit_verdict',
+            input: raw,
+            providerOptions: { ailoraRawToolInput: { raw } },
+          },
+        ],
+      },
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'call_rejected',
+            toolName: 'submit_verdict',
+            output: {
+              type: 'json',
+              value: {
+                ok: false,
+                accepted: false,
+                error_code: 'ERR_EVIDENCE_INVALID',
+                invalid_refs: ['ev_bad'],
+              },
+            },
+          },
+        ],
+      },
+    ] as unknown as ModelMessage[];
+    const compacted = compactRejectedSubmitVerdictHistory(messages);
+    expect(compacted).not.toBe(messages);
+    // Already-replayed browser prefix stays byte-identical for provider KV-cache reuse.
+    expect(compacted[1]).toBe(messages[1]);
+    expect(compacted[2]).toBe(messages[2]);
+    const rejectedAssistant = compacted[3] as unknown as {
+      content: Array<{
+        input?: unknown;
+        providerOptions?: Record<string, unknown>;
+      }>;
+    };
+    const compactedPart = rejectedAssistant.content[0];
+    expect(JSON.stringify(compactedPart?.input)).not.toContain('xxxx');
+    expect(JSON.stringify(compactedPart?.input)).not.toContain('ev_bad');
+    expect(compactedPart?.providerOptions).toBeUndefined();
+    expect(JSON.stringify(compacted)).not.toContain(JSON.stringify(raw));
+    expect(compacted[4]).toBe(messages[4]);
+    expect(JSON.stringify(compacted[4])).toContain('ERR_EVIDENCE_INVALID');
+
+    const acceptedMessages = messages.map((message, index) =>
+      index === 4
+        ? ({
+            role: 'tool',
+            content: [
+              {
+                type: 'tool-result',
+                toolCallId: 'call_rejected',
+                toolName: 'submit_verdict',
+                output: { type: 'json', value: { ok: true, accepted: true } },
+              },
+            ],
+          } as unknown as ModelMessage)
+        : message,
+    );
+    expect(compactRejectedSubmitVerdictHistory(acceptedMessages)).toBe(acceptedMessages);
+  });
+
+  it('carries a compacted rejected verdict into the evaluator correction round', async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    let previewRef = '';
+    const fakeGateway = {
+      supportsVision: () => false,
+      isTierReady: () => true,
+      generateText: async (req: Record<string, unknown>) => {
+        const messages = req['messages'] as Array<{ content?: unknown }>;
+        calls.push({ ...req, messages: structuredClone(messages) });
+        const tools = req['tools'] as Record<
+          string,
+          { execute?: (input: unknown) => Promise<unknown> }
+        >;
+        const submitVerdict = tools['submit_verdict'];
+        if (!submitVerdict?.execute) throw new Error('submit_verdict tool missing');
+        if (calls.length === 1) {
+          const prompt = String(messages[0]?.content ?? '');
+          previewRef = /ev_[a-f0-9]{24}/.exec(prompt)?.[0] ?? '';
+          const forgedRef = `ev_${'0'.repeat(24)}`;
+          const rejectedInput = {
+            verdict: 'pass',
+            summary: `bad evidence ${'x'.repeat(300)}`,
+            criteria: [{ criterion: '内容完整', status: 'satisfied', evidence_refs: [forgedRef] }],
+            evidence_refs: [forgedRef],
+          };
+          const result = await submitVerdict.execute(rejectedInput);
+          return {
+            text: '',
+            responseMessages: [
+              {
+                role: 'assistant',
+                content: [
+                  {
+                    type: 'tool-call',
+                    toolCallId: 'call_submit_rejected',
+                    toolName: 'submit_verdict',
+                    input: JSON.stringify(rejectedInput),
+                    providerOptions: {
+                      ailoraRawToolInput: { raw: JSON.stringify(rejectedInput) },
+                    },
+                  },
+                ],
+              },
+              {
+                role: 'tool',
+                content: [
+                  {
+                    type: 'tool-result',
+                    toolCallId: 'call_submit_rejected',
+                    toolName: 'submit_verdict',
+                    output: { type: 'json', value: result },
+                  },
+                ],
+              },
+            ],
+          };
+        }
+        const acceptedInput = {
+          verdict: 'pass',
+          summary: 'Verified.',
+          criteria: [{ criterion: '内容完整', status: 'satisfied', evidence_refs: [previewRef] }],
+          evidence_refs: [previewRef],
+        };
+        const result = await submitVerdict.execute(acceptedInput);
+        return {
+          text: '',
+          responseMessages: [
+            {
+              role: 'assistant',
+              content: [
+                {
+                  type: 'tool-call',
+                  toolCallId: 'call_submit_accepted',
+                  toolName: 'submit_verdict',
+                  input: JSON.stringify(acceptedInput),
+                },
+              ],
+            },
+            {
+              role: 'tool',
+              content: [
+                {
+                  type: 'tool-result',
+                  toolCallId: 'call_submit_accepted',
+                  toolName: 'submit_verdict',
+                  output: { type: 'json', value: result },
+                },
+              ],
+            },
+          ],
+        };
+      },
+    } as unknown as ModelGateway;
+    const h = createEvaluatorHarness({
+      gateway: fakeGateway,
+      content: '# 随笔\n\n这是完整内容。\n',
+      criteria: ['内容完整'],
+    });
+    try {
+      const result = await executeCleanRoomEvaluator(h.spec, h.ctx);
+      expect(result.status).toBe('completed');
+      expect(calls).toHaveLength(2);
+      const secondMessages = calls[1]?.['messages'] as Array<{
+        role?: string;
+        content?: Array<{
+          type?: string;
+          toolName?: string;
+          input?: unknown;
+          providerOptions?: Record<string, unknown>;
+        }>;
+      }>;
+      const rejectedCall = secondMessages
+        .findLast((message) => message.role === 'assistant')
+        ?.content?.find((part) => part.type === 'tool-call' && part.toolName === 'submit_verdict');
+      expect(JSON.stringify(rejectedCall?.input)).toContain('_compacted');
+      expect(JSON.stringify(rejectedCall?.input)).not.toContain('xxxxxxxx');
+      expect(rejectedCall?.providerOptions?.['ailoraRawToolInput']).toBeUndefined();
+      expect(JSON.stringify(secondMessages)).toContain('ERR_EVIDENCE_INVALID');
+    } finally {
+      h.cleanup();
+    }
   });
 });
 
@@ -1943,6 +2173,55 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
     });
     const entry = h.session.ledger.get(String(result['evidence_ref']));
     expect(entry).toMatchObject({ kind: 'verify_browser', ok: true });
+  });
+
+  it('deduplicates failed browser step diagnostics between findings and step_results', async () => {
+    const browserManager = {
+      verifyArtifact: async (): Promise<BrowserArtifactVerificationResult> => ({
+        ok: false,
+        verifiable: true,
+        url: 'http://artifact-preview.local/index.html',
+        title: 'Broken App',
+        console_errors: [],
+        page_errors: [],
+        failed_requests: [],
+        screenshots: [],
+        findings: [
+          'step 1: assert_text failed (selector=#tab, exists=false, visible=false, text="")',
+          'Horizontal overflow detected: scrollWidth 900px > viewport 800px.',
+        ],
+        step_results: [
+          {
+            step: 1,
+            action: 'assert_text',
+            ok: false,
+            detail: 'assert_text failed (selector=#tab, exists=false, visible=false, text="")',
+          },
+        ],
+      }),
+    };
+    const h = createEvaluatorHarness({
+      content: '<!doctype html><html><body>broken</body></html>',
+      title: 'index.html',
+      artifactKind: 'static_html',
+      mimeType: 'text/html',
+      browserManager,
+    });
+    cleanups.push(h.cleanup);
+
+    const result = await h.session.verifyBrowser({});
+    expect(result['ok']).toBe(false);
+    const findings = (result['findings'] as string[]).map(untrustedBody);
+    expect(findings).toEqual(['Horizontal overflow detected: scrollWidth 900px > viewport 800px.']);
+    const stepResults = result['step_results'] as Array<{ detail: string }>;
+    expect(stepResults).toHaveLength(1);
+    expect(untrustedBody(stepResults[0]?.detail)).toContain('assert_text failed (selector=#tab');
+    expect(JSON.stringify(result)).not.toContain('step 1: assert_text failed');
+    expect(h.session.ledger.get(String(result['evidence_ref']))).toMatchObject({
+      kind: 'verify_browser',
+      ok: false,
+      availability: 'partial',
+    });
   });
 
   it('publishes grouped criterion evidence requirements in the evaluation packet', () => {
