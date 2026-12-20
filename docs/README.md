@@ -35,9 +35,10 @@ This directory (`docs/`) is the **sole authoritative engineering & product desig
 | [`18-ailora-self-handbook.md`](18-ailora-self-handbook.md) | **Versioned Self-Handbook** | Kernel operating handbook, generated `<self_manifest>`, presentation contract, recovery matrix, and maintenance gates |
 | [`core/`](core/) | **AGENTS.md Topic Detail Index** | Verbatim normative detail for agent boundaries, 11 server elements, security/privacy, tech stack, UI/UX, and verification gates referenced by the compact root [`AGENTS.md`](../AGENTS.md) |
 | [`19-frontend-refinement-plan.md`](19-frontend-refinement-plan.md) | **Frontend Refinement Plan (Completed)** | UI/UX, typography, icons, tokens, primitives, motion and performance audit + phased W0–W4 plan with acceptance gates; W0–W4 landed per ADR-0044 |
+| [`20-external-workers.md`](20-external-workers.md) | **External Workers & Outbound Runner (ADR-0071)** | ACP/A2A runtime backends, outbound-only `ailora-runner`, pairing/revocation, permission checkpoints, artifact staging, backup re-pair and failure codes |
 | [`ailora-landing.html`](ailora-landing.html) | Product Landing Showcase | Editorial literary landing with Character-as-Mark and ambient video loops |
 | [`ailora-architecture-overview.html`](ailora-architecture-overview.html) | Visual Overview | Self-contained architecture explorer, security cards, filterable ADR table |
 | [`prototype/ailora-ui-v4-preview.html`](prototype/ailora-ui-v4-preview.html) | Historical Prototype | Early 4-platform / 4-theme preview; labels superseded by `docs/06` |
 | [`../evals/run-evals.mjs`](../evals/run-evals.mjs) | Runtime Contract Eval Baseline | 18 offline deterministic gates on real built modules + [`local-harness.mjs`](../evals/local-harness.mjs) (no external runner dependency) |
 | [`../deploy/docker/Dockerfile.core`](../deploy/docker/Dockerfile.core) | Container Templates | Distroless core/broker + `--network=none` sandbox images |
-| [`adr/ADR-INDEX.md`](adr/ADR-INDEX.md) | Decision Records | Indexed ADRs (`0001`–`0070`) |
+| [`adr/ADR-INDEX.md`](adr/ADR-INDEX.md) | Decision Records | Indexed ADRs (`0001`–`0072`) |

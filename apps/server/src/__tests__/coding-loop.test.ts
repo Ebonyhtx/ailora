@@ -1363,28 +1363,20 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
     }
   });
 
-  it('publishes external-adapter artifacts into the run delivery group', async () => {
+  it('refuses historical external adapters with read-only failure and no delivery', async () => {
     const h = createHarness();
     try {
+      let executed = false;
       const adapter: WorkerAdapter = {
         kind: 'codex',
         label: 'Codex',
         isAvailable: () => true,
-        execute: async (spec) => {
-          const workspace = join(h.dir, `tasks/${spec.runId}`);
-          mkdirSync(workspace, { recursive: true });
-          writeFileSync(join(workspace, 'external.md'), '# External artifact\n', 'utf8');
-          const artifact: WorkerDeliverable = {
-            path: 'external.md',
-            title: 'external.md',
-            artifactKind: 'markdown',
-            mimeType: 'text/markdown',
-            bytes: 21,
-          };
+        execute: async () => {
+          executed = true;
           return {
             status: 'completed',
             summary: '外部适配器已完成。',
-            artifacts: [artifact],
+            artifacts: [],
             acceptancePassed: true,
           };
         },
@@ -1398,17 +1390,27 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       });
       const run = h.spawnRun({ key: 'w3:external-artifact', workerAdapter: 'codex' });
       await worker.drainQueuedRuns(3);
+      expect(executed).toBe(false);
+      const row = h.db.prepare('SELECT status FROM runs WHERE id = ?').get(run.id) as {
+        status: string;
+      };
+      expect(row.status).toBe('failed');
+      const audit = h.db
+        .prepare(
+          "SELECT metadata_json FROM audit_logs WHERE action = 'run.status.failed' AND target_ref = ? ORDER BY rowid DESC LIMIT 1",
+        )
+        .get(run.id) as { metadata_json: string } | undefined;
+      expect(audit?.metadata_json ?? '').toContain('historical_adapter_read_only:codex');
       const rows = h.db
-        .prepare('SELECT id, title FROM library_items WHERE source_run_id = ?')
-        .all(run.id) as Array<{ id: string; title: string }>;
-      expect(rows.some((r) => r.title === 'external.md')).toBe(true);
+        .prepare('SELECT id FROM library_items WHERE source_run_id = ?')
+        .all(run.id) as Array<{ id: string }>;
+      expect(rows).toHaveLength(0);
       const msg = h.db
         .prepare(
           "SELECT content_json FROM messages WHERE role = 'ailora' AND run_id = ? ORDER BY created_at DESC LIMIT 1",
         )
         .get(run.id) as { content_json: string } | undefined;
-      expect(msg?.content_json).toContain('delivery_group');
-      expect(msg?.content_json).toContain('external.md');
+      expect(msg?.content_json ?? '').not.toContain('delivery_group');
     } finally {
       h.cleanup();
     }

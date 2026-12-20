@@ -353,6 +353,7 @@ describe('ADR-0050 checkpoint decisions, recovery, and run cancellation', () => 
     const h = setup();
     try {
       const progressNotes: Array<Record<string, unknown>> = [];
+      const cancelledRuns: Array<{ runId: string; reason?: string }> = [];
       let resumedCount = 0;
       const deps = {
         db: h.db,
@@ -365,6 +366,9 @@ describe('ADR-0050 checkpoint decisions, recovery, and run cancellation', () => 
         } as never,
         onRunResumed: () => {
           resumedCount += 1;
+        },
+        onRunCancelled: (runId: string, reason?: string) => {
+          cancelledRuns.push({ runId, ...(reason ? { reason } : {}) });
         },
         wsHub: { flushPendingEvents() {} },
       };
@@ -444,6 +448,7 @@ describe('ADR-0050 checkpoint decisions, recovery, and run cancellation', () => 
         reason: 'checkpoint_rejected',
         terminal: true,
       });
+      expect(cancelledRuns).toContainEqual({ runId: 'run_cp3', reason: 'checkpoint_rejected' });
 
       // Startup recovery interrupts awaiting_user but keeps the pending checkpoint decidable.
       insertRun(h.db, 'run_cp4');

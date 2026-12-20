@@ -161,6 +161,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         },
       );
       if (!dryRunQuery) {
+        deps.runnerRegistry?.revokeAllOnlineDevices();
         deps.gateway.reloadModelConfig();
         deps.wsHub.flushPendingEvents();
       }
@@ -216,6 +217,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         },
       );
       if (!isDryRun) {
+        deps.runnerRegistry?.revokeAllOnlineDevices();
         deps.gateway.reloadModelConfig();
         deps.wsHub.flushPendingEvents();
       }
@@ -240,6 +242,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         },
       );
       if (!isDryRun) {
+        deps.runnerRegistry?.revokeAllOnlineDevices();
         deps.gateway.reloadModelConfig();
         deps.wsHub.flushPendingEvents();
       }
@@ -264,6 +267,7 @@ export function registerBackupRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       },
     );
     if (!isDryRun) {
+      deps.runnerRegistry?.revokeAllOnlineDevices();
       deps.gateway.reloadModelConfig();
       deps.wsHub.flushPendingEvents();
     }

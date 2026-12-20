@@ -269,6 +269,11 @@ export function registerSystemRoutes(
         count: count('SELECT COUNT(*) AS cnt FROM personal_vault_items'),
       },
       { kind: 'skills', label: '自定义插件与工作手则', count: customSkills },
+      {
+        kind: 'runner',
+        label: '外部 Runner 设备',
+        count: count('SELECT COUNT(*) AS cnt FROM runner_devices WHERE revoked_at IS NULL'),
+      },
     ];
     return c.json({
       items,
@@ -349,6 +354,10 @@ export function registerSystemRoutes(
       DELETE FROM messages;
       DELETE FROM active_streams;
       DELETE FROM interaction_cards;
+      -- ADR-0071: explicitly unlink runs before clearing runner devices/pairing codes.
+      UPDATE runs SET runner_device_id = NULL WHERE runner_device_id IS NOT NULL;
+      DELETE FROM runner_pairing_codes;
+      DELETE FROM runner_devices;
       DELETE FROM router_signals;
       DELETE FROM watch_findings;
       DELETE FROM memory_dream_runs;
@@ -457,6 +466,8 @@ export function registerSystemRoutes(
         // If deletion fails, vault maintenance sweeps orphaned elicitation handles later.
       }
     }
+
+    deps.runnerRegistry?.revokeAllOnlineDevices();
 
     for (const subdir of [
       'library',

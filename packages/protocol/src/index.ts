@@ -27,3 +27,5 @@ export * from './skill-vetting.js';
 export * from './decision-port.js';
 export * from './app-actions.js';
 export * from './workspace.js';
+export * from './worker-runtime.js';
+export * from './a2a.js';

@@ -13,6 +13,8 @@ import type {
   ApprovalPolicyState,
   AttentionCapsulePayload,
   BackupPreviewPayload,
+  RunnerDevicesPayload,
+  RunnerPairingCodePayload,
   BackupRestoreResult,
   BackupScope,
   BoardEnsureWorkspaceResult,
@@ -168,6 +170,21 @@ export const ailoraApi = {
 
   revokeDevice(id: string): Promise<{ ok: boolean }> {
     return requestJson(`/api/devices/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  listRunnerDevices(): Promise<RunnerDevicesPayload> {
+    return requestJson('/api/runner/devices');
+  },
+
+  createRunnerPairingCode(ttlSeconds = 300): Promise<RunnerPairingCodePayload> {
+    return requestJson('/api/runner/pairing-codes', {
+      method: 'POST',
+      body: JSON.stringify({ ttl_seconds: ttlSeconds }),
+    });
+  },
+
+  revokeRunnerDevice(id: string): Promise<{ ok: boolean; revoked: boolean }> {
+    return requestJson(`/api/runner/devices/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
   getAttentionCapsule(): Promise<AttentionCapsulePayload> {

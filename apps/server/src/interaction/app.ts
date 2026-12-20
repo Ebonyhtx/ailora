@@ -27,6 +27,7 @@ import {
   type BrowserSessionManager,
   type PluginDryRunEvaluator,
   type PluginDryRunSandboxClient,
+  type RunnerRegistry,
   type RunStore,
 } from '../orchestrator/index.js';
 import {
@@ -58,6 +59,11 @@ import {
   type InteractionRouteDeps,
 } from './routes/shared.js';
 import { registerProtectedAuthRoutes, registerPublicAuthRoutes } from './routes/auth-routes.js';
+import {
+  registerPublicRunnerRoutes,
+  registerRunnerRoutes,
+  registerRunnerWebSocketRoutes,
+} from './routes/runner-routes.js';
 import { registerAttentionRoutes } from './routes/attention-routes.js';
 import { registerBrowserRoutes } from './routes/browser-routes.js';
 import { registerPermissionsRoutes } from './routes/permissions-routes.js';
@@ -139,6 +145,11 @@ export interface CreateInteractionAppDeps {
   readonly ensureVaultMasterKey?: (() => string) | undefined;
   readonly onApprovalDecided?: ((approval: { readonly status: string }) => void) | undefined;
   readonly onRunResumed?: (() => void) | undefined;
+  /** ADR-0071: optional hook when a root run is cancelled/rejected so external work stops. */
+  readonly onRunCancelled?: ((runId: string, reason?: string) => void) | undefined;
+  /** ADR-0071: outbound runner support is opt-in and disabled by default. */
+  readonly runnerEnabled?: boolean | undefined;
+  readonly runnerRegistry?: RunnerRegistry | undefined;
   readonly onHeartbeatSettingsChanged?: (() => void) | undefined;
   readonly progress?: ThreadProgressCoordinator | undefined;
   readonly pluginFetchArchive?:
@@ -284,6 +295,8 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
 
   // Unauthenticated session state probe (prevents noisy Day-0 401 bursts before pairing)
   registerPublicAuthRoutes(app, routeDeps);
+  // ADR-0071 public one-time runner pairing redemption (high-entropy code is the credential).
+  registerPublicRunnerRoutes(app, routeDeps);
 
   // All remaining /api/* endpoints require valid Bearer or HttpOnly Session Cookie
   app.use('/api/*', async (c, next) => {
@@ -314,6 +327,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   });
 
   registerProtectedAuthRoutes(app, routeDeps);
+  registerRunnerRoutes(app, routeDeps);
   registerAttentionRoutes(app, routeDeps);
   registerBrowserRoutes(app, routeDeps);
   registerPermissionsRoutes(app, routeDeps);
@@ -337,6 +351,13 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   registerPluginRoutes(app, routeDeps);
   registerMcpRoutes(app, routeDeps);
   registerStewardRoutes(app, routeDeps);
+
+  // ADR-0071 outbound-only runner WebSocket (bearer device token, TLS terminated at ingress).
+  registerRunnerWebSocketRoutes(
+    app,
+    routeDeps,
+    upgradeWebSocket as unknown as Parameters<typeof registerRunnerWebSocketRoutes>[2],
+  );
 
   // Pre-upgrade WebSocket authentication & cursor validation (rejects ?token= cleanly with 401/403)
   app.use('/ws', async (c, next) => {
@@ -560,6 +581,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     db: deps.db,
     runStore: deps.runStore,
     approvalGate: deps.approvalGate,
+    ...(deps.onRunCancelled ? { onRunCancelled: deps.onRunCancelled } : {}),
     ...(deps.progress ? { progress: deps.progress } : {}),
     ...(deps.onRunResumed
       ? { onRunResumed: deps.onRunResumed }
@@ -589,7 +611,12 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     };
 
     app.get('*', (c, next) => {
-      if (c.req.path.startsWith('/api/') || c.req.path === '/ws' || c.req.path === '/healthz') {
+      if (
+        c.req.path.startsWith('/api/') ||
+        c.req.path === '/ws' ||
+        c.req.path.startsWith('/ws/') ||
+        c.req.path === '/healthz'
+      ) {
         return next();
       }
       if (c.req.path.includes('\0')) {

@@ -31,6 +31,8 @@ import type {
   CompanionTab,
   ComposerContextRef,
   DeviceRecord,
+  RunnerDeviceRecord,
+  RunnerPairingCodePayload,
   GoalRecord,
   IdentityDocRecord,
   LibraryItemRecord,
@@ -397,6 +399,11 @@ export function App() {
   const [libraryTrash, setLibraryTrash] = useState<TrashListPayload | null>(null);
   const [plugins, setPlugins] = useState<PluginRecord[]>([]);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
+  const [runnerEnabled, setRunnerEnabled] = useState(false);
+  const [runnerDevices, setRunnerDevices] = useState<RunnerDeviceRecord[]>([]);
+  const [latestRunnerPairing, setLatestRunnerPairing] = useState<RunnerPairingCodePayload | null>(
+    null,
+  );
   const [latestInvite, setLatestInvite] = useState<PairingInvitePayload | null>(null);
   const [modelConfig, setModelConfig] = useState<ModelConfigState | null>(null);
   const [modelConfigError, setModelConfigError] = useState<string | null>(null);
@@ -615,6 +622,13 @@ export function App() {
     void ailoraApi
       .listDevices()
       .then((r) => setDevices(r.items))
+      .catch(() => undefined);
+    void ailoraApi
+      .listRunnerDevices()
+      .then((r) => {
+        setRunnerEnabled(Boolean(r.runner_enabled));
+        setRunnerDevices(Array.isArray(r.items) ? [...r.items] : []);
+      })
       .catch(() => undefined);
     void ailoraApi
       .getVaultCredentials()
@@ -964,6 +978,7 @@ export function App() {
           trashRes,
           docsRes,
           devicesRes,
+          runnerDevicesRes,
           modelRes,
           eventsRes,
         ] = await Promise.allSettled([
@@ -980,6 +995,7 @@ export function App() {
           ailoraApi.listLibraryTrash(),
           ailoraApi.listIdentityDocs(),
           ailoraApi.listDevices(),
+          ailoraApi.listRunnerDevices(),
           ailoraApi.getModelConfig(),
           ailoraApi.getSyncEvents(0),
         ]);
@@ -1050,6 +1066,12 @@ export function App() {
         }
         if (docsRes.status === 'fulfilled') setIdentityDocs(docsRes.value.items);
         if (devicesRes.status === 'fulfilled') setDevices(devicesRes.value.items);
+        if (runnerDevicesRes.status === 'fulfilled') {
+          setRunnerEnabled(Boolean(runnerDevicesRes.value.runner_enabled));
+          setRunnerDevices(
+            Array.isArray(runnerDevicesRes.value.items) ? [...runnerDevicesRes.value.items] : [],
+          );
+        }
         if (modelRes.status === 'fulfilled') {
           setModelConfig(modelRes.value);
           setModelConfigError(null);
@@ -3360,8 +3382,28 @@ export function App() {
               setDevices(res.items);
             }}
             onRefreshDevices={async () => {
-              const res = await ailoraApi.listDevices();
+              const [res, runnerRes] = await Promise.all([
+                ailoraApi.listDevices(),
+                ailoraApi.listRunnerDevices().catch(() => null),
+              ]);
               setDevices(res.items);
+              if (runnerRes) {
+                setRunnerEnabled(Boolean(runnerRes.runner_enabled));
+                setRunnerDevices(Array.isArray(runnerRes.items) ? [...runnerRes.items] : []);
+              }
+            }}
+            runnerEnabled={runnerEnabled}
+            runnerDevices={runnerDevices}
+            latestRunnerPairing={latestRunnerPairing}
+            onCreateRunnerPairing={async () => {
+              const pairing = await ailoraApi.createRunnerPairingCode(300);
+              setLatestRunnerPairing(pairing);
+            }}
+            onRevokeRunnerDevice={async (id) => {
+              await ailoraApi.revokeRunnerDevice(id);
+              const res = await ailoraApi.listRunnerDevices();
+              setRunnerEnabled(Boolean(res.runner_enabled));
+              setRunnerDevices(Array.isArray(res.items) ? [...res.items] : []);
             }}
             onSaveModelConfig={async (payload) => {
               const res = await ailoraApi.saveModelConfig(payload);

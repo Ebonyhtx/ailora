@@ -216,6 +216,7 @@ export const WorkerAdapterKindSchema = z.enum([
   'claude_code',
   'acp',
   'http_agent',
+  'a2a',
 ]);
 export type WorkerAdapterKind = z.infer<typeof WorkerAdapterKindSchema>;
 
@@ -225,6 +226,7 @@ export const WORKER_ADAPTER_LABELS: Readonly<Record<WorkerAdapterKind, string>> 
   claude_code: 'Claude Code',
   acp: 'ACP Agent',
   http_agent: 'HTTP Agent',
+  a2a: 'A2A Agent',
 };
 
 export const PersonalVaultItemSchema = z

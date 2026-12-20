@@ -50,6 +50,7 @@ import {
 import { toolMetadataFor, toolRequiresRecordedRun, toolsForProfile } from './tool-metadata.js';
 import { serializeToolDefinitionsForBudget } from './tool-budget.js';
 import { createInteractionAgentTools, type DeferredTurnCard, type RunControlFn } from './tools.js';
+import type { AgentProfileCard } from '@ailora/protocol';
 import type { ThreadProgressCoordinator } from './progress.js';
 import { resolveTurnControl } from './turn-control.js';
 import type { CapabilityBridge } from './workspace-tools.js';
@@ -386,6 +387,8 @@ export class MainTurnRouter {
     ((input: { readonly url: string; readonly sha256: string }) => Promise<Buffer>) | undefined;
   private readonly runControl?: RunControlFn | undefined;
   private readonly progress?: ThreadProgressCoordinator | undefined;
+  private readonly runtimeProfiles?:
+    (() => Promise<readonly AgentProfileCard[]> | readonly AgentProfileCard[]) | undefined;
   private readonly compactor: ThreadCompactor;
   private donePresenceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -405,6 +408,8 @@ export class MainTurnRouter {
       readonly progress?: ThreadProgressCoordinator | undefined;
       readonly pluginFetchArchive?:
         ((input: { readonly url: string; readonly sha256: string }) => Promise<Buffer>) | undefined;
+      readonly runtimeProfiles?:
+        (() => Promise<readonly AgentProfileCard[]> | readonly AgentProfileCard[]) | undefined;
     },
   ) {
     this.runtimeDataDir = options?.dataDir ?? mkdtempSync(join(tmpdir(), 'ailora-router-data-'));
@@ -413,6 +418,7 @@ export class MainTurnRouter {
     this.runControl = options?.runControl;
     this.progress = options?.progress;
     this.pluginFetchArchive = options?.pluginFetchArchive;
+    this.runtimeProfiles = options?.runtimeProfiles;
     this.compactor = options?.compactor ?? new ThreadCompactor(db, gateway);
   }
 
@@ -938,6 +944,7 @@ export class MainTurnRouter {
         flushEvents: () => this.wsHub?.flushPendingEvents(),
         capabilityBridge: this.capabilityBridge,
         pluginFetchArchive: this.pluginFetchArchive,
+        runtimeProfiles: this.runtimeProfiles,
         projector: this.runtimeProjector,
         onRunSpawned: this.onRunSpawned,
         runControl: this.runControl,

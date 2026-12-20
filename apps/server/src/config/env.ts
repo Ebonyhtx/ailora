@@ -1,6 +1,11 @@
 import { resolve } from 'node:path';
 import { z } from 'zod';
-import { AiloraError, BundlePreviewModeSchema, DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
+import {
+  AiloraError,
+  BundlePreviewModeSchema,
+  DEFAULT_SANDBOX_IMAGE,
+  normalizeA2aEndpoint,
+} from '@ailora/protocol';
 import {
   isBundleHostNamespace,
   parseBundleBaseOrigin,
@@ -48,6 +53,8 @@ const EnvSchema = z.object({
   AILORA_PUBLIC_ORIGIN: z.string().url().optional(),
   AILORA_ALLOW_PRIVATE_EGRESS_HOSTS: z.string().optional(),
   AILORA_PUBLIC_DIR: z.string().optional(),
+  AILORA_RUNNER_ENABLED: BooleanEnvSchema,
+  AILORA_A2A_ALLOWED_ENDPOINTS: z.string().optional(),
 });
 
 export interface ServerConfig {
@@ -82,6 +89,10 @@ export interface ServerConfig {
   readonly publicOrigin: string;
   readonly allowPrivateEgressHosts: readonly string[];
   readonly publicDir: string | undefined;
+  /** ADR-0071: outbound runner pairing/WebSocket endpoints are opt-in (default off). */
+  readonly runnerEnabled: boolean;
+  /** ADR-0071: explicit HTTPS-only allowlist for A2A endpoints (empty = A2A disabled). */
+  readonly a2aAllowedEndpoints: readonly string[];
 }
 
 function emptyToUndefined(value: string | undefined): string | undefined {
@@ -120,6 +131,8 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
       rawEnv['AILORA_ALLOW_PRIVATE_EGRESS_HOSTS'],
     ),
     AILORA_PUBLIC_DIR: emptyToUndefined(rawEnv['AILORA_PUBLIC_DIR']),
+    AILORA_RUNNER_ENABLED: emptyToUndefined(rawEnv['AILORA_RUNNER_ENABLED']),
+    AILORA_A2A_ALLOWED_ENDPOINTS: emptyToUndefined(rawEnv['AILORA_A2A_ALLOWED_ENDPOINTS']),
   };
 
   const parsed = EnvSchema.safeParse(normalizedInput);
@@ -149,6 +162,20 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     .split(',')
     .map((item) => item.trim().toLowerCase())
     .filter((item) => item.length > 0);
+
+  const a2aAllowedEndpoints: string[] = [];
+  for (const rawEndpoint of (data.AILORA_A2A_ALLOWED_ENDPOINTS ?? '').split(',')) {
+    const trimmed = rawEndpoint.trim();
+    if (!trimmed) continue;
+    const normalized = normalizeA2aEndpoint(trimmed);
+    if (!normalized) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'AILORA_A2A_ALLOWED_ENDPOINTS entries must be explicit https URLs without credentials/query',
+      );
+    }
+    if (!a2aAllowedEndpoints.includes(normalized)) a2aAllowedEndpoints.push(normalized);
+  }
 
   let bundleOrigin: ParsedBundleOrigin | undefined;
   if (data.AILORA_BUNDLE_ORIGIN) {
@@ -194,6 +221,16 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     ? parseHttpOrigin(data.AILORA_PUBLIC_ORIGIN, 'AILORA_PUBLIC_ORIGIN')
     : new URL(`${defaultScheme}://${defaultHost}`).origin;
   if (
+    data.AILORA_RUNNER_ENABLED === true &&
+    data.NODE_ENV === 'production' &&
+    !publicOrigin.startsWith('https://')
+  ) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'AILORA_RUNNER_ENABLED requires an https public origin in production (wss only)',
+    );
+  }
+  if (
     bundleOrigin &&
     isBundleHostNamespace(new URL(publicOrigin).hostname.toLowerCase(), bundleOrigin.hostname)
   ) {
@@ -227,6 +264,8 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     publicOrigin,
     allowPrivateEgressHosts,
     publicDir: data.AILORA_PUBLIC_DIR ? resolve(data.AILORA_PUBLIC_DIR) : undefined,
+    runnerEnabled: data.AILORA_RUNNER_ENABLED ?? false,
+    a2aAllowedEndpoints,
   };
 }
 

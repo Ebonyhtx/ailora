@@ -1,0 +1,156 @@
+# 20 · External Worker Runtimes & Outbound Runner (ADR-0071)
+
+This document is the public operator/engineering guide for Phase 5 external worker execution. ADR-0071
+is the normative decision; hard security red lines remain in `AGENTS.md` and `docs/core/`.
+
+## Overview
+
+New worker Runs execute through one of three `WorkerRuntimeBackend` implementations:
+
+| Backend | `worker_adapter` | Transport / execution | Default |
+| :--- | :--- | :--- | :--- |
+| `BuiltinWorkerBackend` | `builtin` | Existing in-process Ailora worker | On |
+| `AcpWorkerBackend` | `acp` | Outbound-only local `ailora-runner` daemon → local ACP JSON-RPC CLI | Off until `AILORA_RUNNER_ENABLED=true` and a runner is paired |
+| `A2aWorkerBackend` | `a2a` | Explicit allowlisted HTTPS Agent-to-Agent endpoints | Off until `AILORA_A2A_ALLOWED_ENDPOINTS` is configured |
+
+Historical `runs.worker_adapter` values (`codex`, `claude_code`, `http_agent`) remain readable for
+metadata display only. They cannot dispatch new runs (`historical_adapter_read_only:<kind>`) and
+never fall back to `builtin`.
+
+All external results still follow the shared worker contract: artifact snapshot → Layer 0 carrier
+floor → Clean-Room Evaluator (when routed) → orthogonal human gate → sole `main` presentation.
+External terminal noise, raw vendor output and raw remote prose never become user-visible bubbles.
+
+## Configuration
+
+Server environment variables:
+
+- `AILORA_RUNNER_ENABLED` (default `false`): enables pairing routes, `/ws/runner`, and the ACP
+  backend. In production the server origin must be HTTPS.
+- `AILORA_A2A_ALLOWED_ENDPOINTS`: comma-separated explicit HTTPS endpoints without embedded
+  credentials/query/fragment. Invalid entries fail config validation; an empty list disables A2A.
+- `AILORA_WS_URL` / `AILORA_PUBLIC_URL`: runner uses the configured public `wss://` origin. Local
+  Windows/WSL dev preview notes are in `docs/08-networking-and-deployment.md`.
+
+Runner configuration and CLI usage live in `services/ailora-runner/README.md`. Pairing codes are
+generated only under Settings → `设备与备份` → 外部代理（本地运行器） (there is no new top-level
+page or ribbon entry).
+
+## Runner pairing and lifecycle
+
+1. An authenticated user device creates a one-time pairing code (`POST /api/runner/pairing-codes`).
+   Only a domain-separated SHA-256 hash of the 256-bit code is stored, with a short TTL (30–900 s).
+2. The runner exchanges the code over HTTPS (`POST /api/runner/pairing/redeem`). Redemption performs
+   a conditional update (`used_at IS NULL AND expires_at > now`) inside `BEGIN IMMEDIATE`, so
+   concurrent replay cannot mint two devices. ACP-only profile cards are accepted and registered.
+3. The server returns a random 256-bit `arn_` device token once; only its SHA-256 hash is persisted.
+   The runner saves its token in `state_path` with owner-only permissions and authenticates
+   `/ws/runner` with `Authorization: Bearer <token>`.
+4. Device presence, profiles and allowed workspaces are updated on `register`/`heartbeat` and shown
+   under Settings → `设备与备份`. `allowed_workspaces_json` is a display/routing hint only; the
+   local runner config is the authoritative directory security boundary.
+5. Revocation (`DELETE /api/runner/devices/:id`) marks the device revoked, sends `revoked`, closes
+   the socket with code `4003`, cancels active dispatches, and the runner kills child process trees.
+
+## Dispatch, reconnect & artifacts
+
+- Dispatches use a deterministic id `dsp_<20hex>` derived from `runId`, brief version and repair key.
+  Duplicate scheduling joins the in-flight dispatch; cached completion replay avoids a second child.
+- On transient disconnect, active dispatches survive for the reconnect grace window. Reconnect
+  re-registration resends the same dispatch id; if grace expires the dispatch fails
+  `ERR_RUNNER_DISCONNECTED` and a lost-cancel frame is delivered on the next reconnect.
+- Runner-uploaded artifacts are validated server-side: strict canonical relative path (no absolute
+  paths, backslash, NUL, `.`/`..`, traversal or symlink chains), per-file 2 MiB / total 12 MiB /
+  32 artifact limits, base64 + SHA-256 + size + MIME checks, idempotent replay for identical
+  content, and manifest equality with declared result artifacts. They land only in the per-run
+  isolated staging area (`tasks/<runId>/incoming/<dispatchId>/...`) and are materialized into the
+  run task workspace's safe task directory after verification — never directly into a Goal
+  workspace. Authorized Goal write-back still goes through `commit_goal_changes` CAS.
+- Any path/hash/manifest/extra-artifact violation sends `kill`, records audit
+  `runner.artifact.rejected`, and fails the dispatch closed.
+
+## Permission callbacks (ACP)
+
+Local ACP `session/request_permission` requests are classified locally and bridged to the server as
+`permission_request` frames. The server stores them in `human_checkpoints` (key
+`runner_permission:<request_id>`) and `main` presents a durable checkpoint. Resume requires the
+matching decision checkpoint and sends `permission_decision` (`approved` / `changes_requested`) over
+the same dispatch. Missing live dispatch on resume fails closed with
+`ERR_RUNNER_DISPATCH_MISSING`; duplicate scheduling re-surfaces the existing checkpoint without
+launching a second task.
+
+Payments, hard deletes and external sends/messages are never locally pre-authorized and always
+round-trip for an explicit user decision; checkpoint prompts display a red-line warning. There is
+no `runner_permission_requests` table; the existing checkpoint/approval ledger stays authoritative.
+
+ACP uses a zero-new-dependency JSON-RPC 2.0 stdio client (initialize → `session/new` →
+`session/prompt`, streamed `session/update`, permission callback, `session/cancel`). Child processes
+spawn without a shell, with a sanitized allowlisted environment; `fs/read_text_file` and
+`fs/write_text_file` are workspace-guarded and terminal capability is disabled on the runner side.
+
+## A2A backend
+
+- Agent Card discovery (`GET <endpoint>/.well-known/agent-card.json`) and JSON-RPC
+  `tasks/send` / `tasks/get` / `tasks/cancel` run only against explicit allowlisted HTTPS endpoints
+  (normalized; no credentials/query/hash). Card `url` must normalize exactly to the configured
+  endpoint. Multi-endpoint configs require explicit `a2a_endpoint` metadata or a matching
+  `target_agent`.
+- Outbound HTTP goes through `capabilities/outbound-guard.ts` (`OutboundHttpGuard`): HTTPS only,
+  DNS-resolved private/loopback/link-local/metadata addresses blocked, pinned validated address
+  (single DNS lookup per request), redirects disabled, response byte caps + timeouts, sensitive
+  response headers stripped, optional `cred://` injection only inside the server vault boundary.
+  `server-worker` does not import `server-vault`.
+- Remote `input-required` becomes a durable checkpoint (key `a2a_input:<taskId>:<round>`, or a
+  deterministic digest form when the raw key would exceed the schema's 80-character limit) with a
+  red-line warning when remote text mentions payment/deletion/external-send terms; resuming sends
+  the user's decision input to the same remote task id. Remote summary/evidence text is wrapped
+  with `<external_data source="a2a://..." trust="untrusted">` at the runtime boundary; artifacts are
+  materialized with canonical, Windows-reserved-name-safe, case-insensitively unique filenames into
+  the run task workspace (titles are wrapped again by the acceptance/evaluator boundary).
+- Remote A2A work has no USD cost data: completion/failure persists
+  `run_context.runtime_billing = {"mode":"external_unmetered","backend":"a2a",...}` and audit
+  `worker.runtime.external_unmetered`, never a fake verified `$0` `model_usage` row.
+
+## Backup, restore and Day-0
+
+- Backup snapshots (JSON and optional `VACUUM INTO` binary SQLite snapshot) exclude
+  `runner_devices` (`token_hash`) and `runner_pairing_codes` (`code_hash`). The binary snapshot is
+  sanitized after `VACUUM INTO` with `secure_delete=ON` followed by `VACUUM` so deleted hash bytes
+  do not linger in free pages.
+- Restore and Day-0 reset revoke live runner connections, explicitly run
+  `UPDATE runs SET runner_device_id = NULL WHERE runner_device_id IS NOT NULL` before clearing
+  runner tables, and force every runner to re-pair with a fresh one-time code. All old device tokens
+  become invalid immediately; historical runs remain readable with `runner_device_id = NULL`.
+
+## Failure codes (selected)
+
+| Code | Meaning |
+| :--- | :--- |
+| `ERR_RUNNER_DISABLED` | Runner feature/config is off |
+| `ERR_RUNNER_UNAVAILABLE` | Device offline or no eligible online runner/profile |
+| `ERR_RUNNER_PROFILE_UNAVAILABLE` | Requested profile not registered/unhealthy |
+| `ERR_RUNNER_DISPATCH_MISSING` | Permission resume has no live dispatch (restart/grace expiry) |
+| `ERR_RUNNER_DISCONNECTED` | Runner dropped past reconnect grace |
+| `ERR_RUNNER_ARTIFACT_PATH` / `_INVALID` / `_MISMATCH` / `_DUPLICATE` / `_UNDECLARED` / `_LIMIT` / `_WRITE` | Artifact staging policy rejection |
+| `ERR_RUNNER_WORKSPACE_UNSAFE` | Symlink/escape while materializing into run workspace |
+| `ERR_AGENT_NOT_FOUND` | No online/eligible profile matches target agent/capability/workspace |
+| `ERR_A2A_ENDPOINT_FORBIDDEN` / `ERR_A2A_ENDPOINT_REQUIRED` | Endpoint not allowlisted / ambiguous |
+| `ERR_A2A_DISCOVERY` / `ERR_A2A_PROTOCOL` / `ERR_A2A_HTTP` / `ERR_A2A_RPC` / `ERR_A2A_TASK_FAILED` / `ERR_A2A_RESPONSE_TOO_LARGE` | A2A card/task policy failures |
+| `ERR_A2A_STATE_MISSING` / `ERR_A2A_STATE_MISMATCH` | Missing/mismatched durable input-required state |
+| `ERR_ACP_SPAWN` / `ERR_ACP_RPC` / `ERR_ACP_EXITED` / `ERR_ACP_PROTOCOL` | Local ACP process/RPC failures |
+| `ERR_RUNTIME_BACKEND_MISMATCH` | Task metadata backend conflicts with selected runtime |
+| `ERR_WORKSPACE_FORBIDDEN` | Runner rejected workspace outside its local allowlist |
+| `ERR_SSRF_BLOCKED` | Guard blocked private/non-HTTPS/redirect target |
+
+## Testing
+
+Deterministic fixtures (no vendor CLI or credentials):
+
+- `services/ailora-runner/test-fixtures/fake-acp-agent.mjs`
+- `services/ailora-runner/test-fixtures/fake-a2a-server.mjs` (runtime-generated ephemeral test cert)
+
+Coverage lives in `services/ailora-runner/src/__tests__/` and server suites
+`phase5-migration`, `phase5-runner-store-backup`, `phase5-runner-registry`, `phase5-acp-backend`,
+`phase5-a2a`, `phase5-outbound-guard`, `phase5-runtime-selection`; UI coverage in
+`apps/web/src/__tests__/phase5-ui.test.tsx`. Real logged-in CLI smoke tests are opt-in only after
+explicit user consent, never CI, and must never upload credentials.

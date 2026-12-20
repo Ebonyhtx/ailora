@@ -25,6 +25,8 @@ import type {
   ProviderKind,
   ProvidersConfigV2,
   ReasoningEffort,
+  RunnerDeviceRecord,
+  RunnerPairingCodePayload,
   UiPrefs,
   UsageBreakdownPayload,
   UsageRange,
@@ -93,6 +95,11 @@ export interface SettingsDialogProps {
   readonly onCreateInvite: () => Promise<void>;
   readonly onRevokeDevice: (id: string) => Promise<void>;
   readonly onRefreshDevices?: (() => Promise<void>) | undefined;
+  readonly runnerEnabled?: boolean | undefined;
+  readonly runnerDevices?: readonly RunnerDeviceRecord[] | undefined;
+  readonly latestRunnerPairing?: RunnerPairingCodePayload | null | undefined;
+  readonly onCreateRunnerPairing?: (() => Promise<void>) | undefined;
+  readonly onRevokeRunnerDevice?: ((id: string) => Promise<void>) | undefined;
   readonly onSaveModelConfig: (payload: {
     providers_v2: ProvidersConfigV2;
     inline_secrets?: Record<string, string> | undefined;
@@ -257,6 +264,11 @@ export function SettingsDialog({
   onCreateInvite,
   onRevokeDevice,
   onRefreshDevices,
+  runnerEnabled = false,
+  runnerDevices = [],
+  latestRunnerPairing = null,
+  onCreateRunnerPairing,
+  onRevokeRunnerDevice,
   onSaveModelConfig,
   onTestModel,
   onCreatePersonalVaultItem,
@@ -478,6 +490,11 @@ export function SettingsDialog({
           onCreateInvite={onCreateInvite}
           onRevokeDevice={onRevokeDevice}
           onRefreshDevices={onRefreshDevices}
+          runnerEnabled={runnerEnabled}
+          runnerDevices={runnerDevices}
+          latestRunnerPairing={latestRunnerPairing}
+          onCreateRunnerPairing={onCreateRunnerPairing}
+          onRevokeRunnerDevice={onRevokeRunnerDevice}
           onExportBackup={onExportBackup}
           onExportBackupZip={onExportBackupZip}
           onRestoreBackup={onRestoreBackup}

@@ -14,6 +14,7 @@ export type HonoEnv = {
   Variables: {
     session: AuthenticatedSession;
     traceId: string;
+    runnerDeviceId: string;
   };
 };
 

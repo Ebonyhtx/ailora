@@ -1,0 +1,449 @@
+import { z } from 'zod';
+
+/**
+ * ADR-0071 standardized external Worker runtime + outbound runner contracts.
+ * Pure schemas only (no Node/server imports) shared by server, runner and tests.
+ */
+export const RUNNER_PROTOCOL_VERSION = '1.0' as const;
+export const RUNNER_MAX_FRAME_BYTES = 3 * 1024 * 1024;
+export const RUNNER_MAX_PROFILES = 32;
+export const RUNNER_MAX_ARTIFACTS = 32;
+export const RUNNER_MAX_ARTIFACT_BYTES = 2 * 1024 * 1024;
+export const RUNNER_MAX_TOTAL_ARTIFACT_BYTES = 12 * 1024 * 1024;
+export const RUNNER_MAX_TEXT_CHARS = 200_000;
+export const RUNNER_MAX_RESPONSE_BYTES = 512 * 1024;
+export const RUNNER_PAIRING_CODE_TTL_SECONDS = 300;
+export const RUNNER_MAX_PAIRING_CODE_TTL_SECONDS = 900;
+export const RUNNER_HEARTBEAT_INTERVAL_MS = 15_000;
+export const RUNNER_HEARTBEAT_TIMEOUT_MS = 45_000;
+
+const WINDOWS_RESERVED_SEGMENT_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+function hasControlChar(input: string): boolean {
+  for (const ch of input) {
+    const code = ch.charCodeAt(0);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+/**
+ * Strict canonical relative artifact path:
+ * - no absolute paths, drive prefixes, backslashes, NUL/control chars, empty/`.`/`..` segments
+ * - no Windows alternate data streams (`:`), trailing dots/spaces or reserved device names
+ * - no trailing slash or oversized path
+ */
+export function normalizeRunnerArtifactPath(raw: string): string | null {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 500) return null;
+  if (raw.includes('\\') || raw.startsWith('/') || hasControlChar(raw)) return null;
+  if (/^[a-zA-Z]:/.test(raw)) return null;
+  if (raw.endsWith('/')) return null;
+  const segments = raw.split('/');
+  for (const segment of segments) {
+    if (
+      !segment ||
+      segment === '.' ||
+      segment === '..' ||
+      segment.includes(':') ||
+      hasControlChar(segment) ||
+      segment.endsWith('.') ||
+      segment.endsWith(' ')
+    ) {
+      return null;
+    }
+    const base = (segment.split('.')[0] ?? '').replace(/ +$/g, '');
+    if (WINDOWS_RESERVED_SEGMENT_RE.test(base)) return null;
+  }
+  return segments.join('/');
+}
+
+export const WorkerRuntimeKindSchema = z.enum(['builtin', 'acp', 'a2a']);
+export type WorkerRuntimeKind = z.infer<typeof WorkerRuntimeKindSchema>;
+
+const ProfileIdSchema = z
+  .string()
+  .min(1)
+  .max(120)
+  .regex(/^[a-zA-Z0-9._:-]+$/, 'profile id contains unsupported characters');
+
+const WorkspaceHintSchema = z.string().min(1).max(512);
+
+/** Thin capability card for deterministic runtime/profile selection and audit. */
+export const AgentProfileCardSchema = z
+  .object({
+    id: ProfileIdSchema,
+    display_name: z.string().min(1).max(160),
+    runtime_kind: WorkerRuntimeKindSchema,
+    capabilities: z.array(z.string().min(1).max(64)).max(32).default([]),
+    tool_families: z.array(z.string().min(1).max(64)).max(32).default([]),
+    workspace_requirements: z.array(z.string().min(1).max(120)).max(16).default([]),
+    online: z.boolean().default(false),
+    local_only: z.boolean().default(true),
+    /** Display/routing hint only; the runner's local config is the real security boundary. */
+    allowed_workspaces: z.array(WorkspaceHintSchema).max(32).default([]),
+    default_workspace: WorkspaceHintSchema.optional(),
+    version: z.string().max(80).optional(),
+    health: z.enum(['online', 'offline', 'degraded']).optional(),
+    /** Server-authoritative runner device id enrichment (never accepted from runner payloads). */
+    runner_device_id: z.string().min(1).max(120).optional(),
+    runner_device_name: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+export type AgentProfileCard = z.infer<typeof AgentProfileCardSchema>;
+
+export const WorkerRuntimeEventSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('progress'),
+      message: z.string().min(1).max(2000),
+      state: z.enum(['working', 'checking']).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('update'),
+      message: z.string().min(1).max(4000),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('artifact_manifest'),
+      artifacts: z
+        .array(
+          z
+            .object({
+              path: z.string().min(1).max(500),
+              sha256: z.string().regex(/^[a-f0-9]{64}$/),
+              size: z.number().int().nonnegative().max(RUNNER_MAX_ARTIFACT_BYTES),
+            })
+            .strict(),
+        )
+        .max(RUNNER_MAX_ARTIFACTS),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('permission_request'),
+      request_id: z.string().min(1).max(120),
+      title: z.string().min(1).max(200),
+      prompt: z.string().min(1).max(2000),
+      tool_kind: z.string().min(1).max(80),
+      tool_name: z.string().max(200).optional(),
+      risk_tier: z.enum(['low', 'medium', 'high']),
+      red_line: z.boolean().default(false),
+      red_line_reasons: z.array(z.string().min(1).max(80)).max(8).default([]),
+      command_preview: z.string().max(2000).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('completed'),
+      summary: z.string().max(4000),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('failed'),
+      code: z.string().min(1).max(80),
+      message: z.string().max(2000),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('cancelled'),
+      reason: z.string().max(500).optional(),
+    })
+    .strict(),
+]);
+export type WorkerRuntimeEvent = z.infer<typeof WorkerRuntimeEventSchema>;
+
+/** One uploaded artifact payload; bounded and verified again server-side. */
+export const RunnerArtifactSchema = z
+  .object({
+    path: z.string().min(1).max(500),
+    title: z.string().min(1).max(240).optional(),
+    artifact_kind: z
+      .enum(['markdown', 'table', 'code_diff', 'mermaid', 'html_preview', 'media', 'file'])
+      .default('file'),
+    mime_type: z.string().min(1).max(160),
+    size: z.number().int().nonnegative().max(RUNNER_MAX_ARTIFACT_BYTES),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    data_b64: z.string().max(Math.ceil((RUNNER_MAX_ARTIFACT_BYTES * 4) / 3) + 16),
+  })
+  .strict();
+export type RunnerArtifact = z.infer<typeof RunnerArtifactSchema>;
+
+export const RunnerArtifactManifestEntrySchema = RunnerArtifactSchema.omit({
+  data_b64: true,
+}).strict();
+export type RunnerArtifactManifestEntry = z.infer<typeof RunnerArtifactManifestEntrySchema>;
+
+export const RunnerPermissionRequestSchema = z
+  .object({
+    request_id: z.string().min(1).max(120),
+    dispatch_id: z.string().min(1).max(160),
+    title: z.string().min(1).max(200),
+    prompt: z.string().min(1).max(2000),
+    tool_kind: z.string().min(1).max(80),
+    tool_name: z.string().max(200).optional(),
+    risk_tier: z.enum(['low', 'medium', 'high']),
+    red_line: z.boolean().default(false),
+    red_line_reasons: z.array(z.string().min(1).max(80)).max(8).default([]),
+    command_preview: z.string().max(2000).optional(),
+    options: z
+      .array(
+        z
+          .object({
+            option_id: z.string().min(1).max(120),
+            name: z.string().min(1).max(160),
+            kind: z.string().min(1).max(80),
+          })
+          .strict(),
+      )
+      .max(16)
+      .default([]),
+  })
+  .strict();
+export type RunnerPermissionRequest = z.infer<typeof RunnerPermissionRequestSchema>;
+
+const ProtocolVersionSchema = z.literal(RUNNER_PROTOCOL_VERSION);
+
+export const RunnerRegisterMessageSchema = z
+  .object({
+    type: z.literal('register'),
+    protocol_version: ProtocolVersionSchema,
+    runner_version: z.string().min(1).max(80),
+    profiles: z.array(AgentProfileCardSchema).max(RUNNER_MAX_PROFILES),
+    allowed_workspaces_hint: z.array(WorkspaceHintSchema).max(32).default([]),
+    capabilities: z.record(z.unknown()).default({}),
+    active_dispatches: z.array(z.string().min(1).max(160)).max(64).default([]),
+  })
+  .strict();
+
+export const RunnerRegisterAckMessageSchema = z
+  .object({
+    type: z.literal('register_ack'),
+    protocol_version: ProtocolVersionSchema,
+    device_id: z.string().min(1).max(120),
+    server_time: z.string().min(1).max(64),
+  })
+  .strict();
+
+export const RunnerHeartbeatMessageSchema = z
+  .object({
+    type: z.literal('heartbeat'),
+    protocol_version: ProtocolVersionSchema,
+    ts_ms: z.number().int().nonnegative(),
+    active_dispatches: z.array(z.string().min(1).max(160)).max(64).default([]),
+  })
+  .strict();
+
+export const RunnerHeartbeatAckMessageSchema = z
+  .object({
+    type: z.literal('heartbeat_ack'),
+    protocol_version: ProtocolVersionSchema,
+    server_time: z.string().min(1).max(64),
+  })
+  .strict();
+
+export const RunnerDispatchMessageSchema = z
+  .object({
+    type: z.literal('dispatch'),
+    protocol_version: ProtocolVersionSchema,
+    dispatch_id: z.string().min(1).max(160),
+    run_id: z.string().min(1).max(120),
+    profile_id: ProfileIdSchema,
+    title: z.string().min(1).max(200),
+    intent: z.string().min(1).max(RUNNER_MAX_TEXT_CHARS),
+    acceptance_criteria: z.array(z.string().min(1).max(500)).max(24).default([]),
+    timeout_ms: z.number().int().min(1000).max(3_600_000),
+    max_cost_usd: z.number().min(0).max(100).optional(),
+    brief_version: z.number().int().min(1).optional(),
+    /** Optional local path hint; runner MUST re-validate against its own allowlist. */
+    workspace: WorkspaceHintSchema.optional(),
+  })
+  .strict();
+export type RunnerDispatchMessage = z.infer<typeof RunnerDispatchMessageSchema>;
+
+export const RunnerDispatchAckMessageSchema = z
+  .object({
+    type: z.literal('dispatch_ack'),
+    protocol_version: ProtocolVersionSchema,
+    dispatch_id: z.string().min(1).max(160),
+    accepted: z.boolean(),
+    code: z.string().min(1).max(80).optional(),
+    reason: z.string().max(1000).optional(),
+  })
+  .strict();
+
+export const RunnerEventMessageSchema = z
+  .object({
+    type: z.literal('event'),
+    protocol_version: ProtocolVersionSchema,
+    dispatch_id: z.string().min(1).max(160),
+    event: WorkerRuntimeEventSchema,
+  })
+  .strict();
+
+export const RunnerPermissionRequestMessageSchema = z
+  .object({
+    type: z.literal('permission_request'),
+    protocol_version: ProtocolVersionSchema,
+    dispatch_id: z.string().min(1).max(160),
+    request: RunnerPermissionRequestSchema,
+  })
+  .strict();
+
+export const RunnerPermissionDecisionMessageSchema = z
+  .object({
+    type: z.literal('permission_decision'),
+    protocol_version: ProtocolVersionSchema,
+    dispatch_id: z.string().min(1).max(160),
+    request_id: z.string().min(1).max(120),
+    decision: z.enum(['approved', 'rejected', 'changes_requested']),
+    comment: z.string().max(4000).optional(),
+  })
+  .strict();
+export type RunnerPermissionDecisionMessage = z.infer<typeof RunnerPermissionDecisionMessageSchema>;
+
+export const RunnerArtifactUploadMessageSchema = z
+  .object({
+    type: z.literal('artifact_upload'),
+    protocol_version: ProtocolVersionSchema,
+    dispatch_id: z.string().min(1).max(160),
+    artifact: RunnerArtifactSchema,
+  })
+  .strict();
+
+export const RunnerResultMessageSchema = z
+  .object({
+    type: z.literal('result'),
+    protocol_version: ProtocolVersionSchema,
+    dispatch_id: z.string().min(1).max(160),
+    status: z.enum(['completed', 'failed', 'cancelled']),
+    summary: z.string().max(4000),
+    error_code: z.string().min(1).max(80).optional(),
+    error_message: z.string().max(2000).optional(),
+    artifacts: z.array(RunnerArtifactManifestEntrySchema).max(RUNNER_MAX_ARTIFACTS).default([]),
+  })
+  .strict();
+
+export type RunnerResultMessage = z.infer<typeof RunnerResultMessageSchema>;
+
+export const RunnerCancelMessageSchema = z
+  .object({
+    type: z.literal('cancel'),
+    protocol_version: ProtocolVersionSchema,
+    dispatch_id: z.string().min(1).max(160),
+    reason: z.string().max(500).optional(),
+  })
+  .strict();
+
+export const RunnerKillMessageSchema = z
+  .object({
+    type: z.literal('kill'),
+    protocol_version: ProtocolVersionSchema,
+    dispatch_id: z.string().min(1).max(160),
+    reason: z.string().max(500).optional(),
+  })
+  .strict();
+
+export const RunnerRevokedMessageSchema = z
+  .object({
+    type: z.literal('revoked'),
+    protocol_version: ProtocolVersionSchema,
+    reason: z.string().max(500).optional(),
+  })
+  .strict();
+
+export const RunnerProtocolErrorMessageSchema = z
+  .object({
+    type: z.literal('protocol_error'),
+    protocol_version: ProtocolVersionSchema,
+    code: z.string().min(1).max(80),
+    message: z.string().max(1000),
+  })
+  .strict();
+
+export type RunnerProtocolErrorMessage = z.infer<typeof RunnerProtocolErrorMessageSchema>;
+
+export const RunnerToServerMessageSchema = z.discriminatedUnion('type', [
+  RunnerRegisterMessageSchema,
+  RunnerHeartbeatMessageSchema,
+  RunnerDispatchAckMessageSchema,
+  RunnerEventMessageSchema,
+  RunnerPermissionRequestMessageSchema,
+  RunnerArtifactUploadMessageSchema,
+  RunnerResultMessageSchema,
+  RunnerProtocolErrorMessageSchema,
+]);
+export type RunnerToServerMessage = z.infer<typeof RunnerToServerMessageSchema>;
+
+export const ServerToRunnerMessageSchema = z.discriminatedUnion('type', [
+  RunnerRegisterAckMessageSchema,
+  RunnerHeartbeatAckMessageSchema,
+  RunnerDispatchMessageSchema,
+  RunnerPermissionDecisionMessageSchema,
+  RunnerCancelMessageSchema,
+  RunnerKillMessageSchema,
+  RunnerRevokedMessageSchema,
+  RunnerProtocolErrorMessageSchema,
+]);
+export type ServerToRunnerMessage = z.infer<typeof ServerToRunnerMessageSchema>;
+
+export const RunnerProtocolMessageSchema = z.union([
+  RunnerToServerMessageSchema,
+  ServerToRunnerMessageSchema,
+]);
+
+/** Public pairing/device API contracts (server-interaction <-> runner). */
+export const RunnerPairingRedeemRequestSchema = z
+  .object({
+    pairing_code: z.string().min(32).max(256),
+    display_name: z.string().min(1).max(200),
+    profiles: z.array(AgentProfileCardSchema).max(RUNNER_MAX_PROFILES).default([]),
+    allowed_workspaces: z.array(WorkspaceHintSchema).max(32).default([]),
+    capabilities: z.record(z.unknown()).default({}),
+  })
+  .strict();
+export type RunnerPairingRedeemRequest = z.infer<typeof RunnerPairingRedeemRequestSchema>;
+
+export const RunnerPairingRedeemResponseSchema = z
+  .object({
+    device_id: z.string().min(1).max(120),
+    device_token: z.string().min(32).max(256),
+    paired_at: z.string().min(1).max(64),
+    server_protocol_version: z.literal(RUNNER_PROTOCOL_VERSION),
+  })
+  .strict();
+export type RunnerPairingRedeemResponse = z.infer<typeof RunnerPairingRedeemResponseSchema>;
+
+export const RunnerPairingCodeCreateSchema = z
+  .object({
+    ttl_seconds: z.number().int().min(30).max(RUNNER_MAX_PAIRING_CODE_TTL_SECONDS).optional(),
+  })
+  .strict();
+
+export const RunnerPairingCodeCreatedSchema = z
+  .object({
+    pairing_code: z.string().min(32).max(256),
+    expires_at: z.string().min(1).max(64),
+    created_at: z.string().min(1).max(64),
+  })
+  .strict();
+
+export const RunnerDevicePublicSchema = z
+  .object({
+    id: z.string().min(1).max(120),
+    display_name: z.string().min(1).max(200),
+    profiles: z.array(AgentProfileCardSchema).max(RUNNER_MAX_PROFILES),
+    allowed_workspaces: z.array(WorkspaceHintSchema).max(32),
+    capabilities: z.record(z.unknown()),
+    paired_at: z.string().min(1),
+    last_seen_at: z.string().nullable(),
+    revoked_at: z.string().nullable(),
+    created_at: z.string().min(1),
+    online: z.boolean(),
+  })
+  .strict();
+export type RunnerDevicePublic = z.infer<typeof RunnerDevicePublicSchema>;

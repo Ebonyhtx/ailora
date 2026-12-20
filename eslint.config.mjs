@@ -123,6 +123,14 @@ export default tseslint.config(
     },
   },
   {
+    files: ['services/ailora-runner/test-fixtures/**/*.mjs'],
+    languageOptions: {
+      globals: {
+        ...globals.node,
+      },
+    },
+  },
+  {
     files: ['apps/server/**', 'services/**'],
     rules: {
       'no-console': 'error',

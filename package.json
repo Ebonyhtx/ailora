@@ -44,7 +44,8 @@
     "e2e:extension": "node scripts/e2e-extension.mjs",
     "e2e:docker-integration": "node scripts/e2e-docker-integration.mjs",
     "generate:schemas": "pnpm --filter @ailora/protocol build && node scripts/generate-schemas.mjs",
-    "check:schemas": "pnpm --filter @ailora/protocol build && node scripts/generate-schemas.mjs --check"
+    "check:schemas": "pnpm --filter @ailora/protocol build && node scripts/generate-schemas.mjs --check",
+    "e2e:runner": "node scripts/e2e-runner.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",

@@ -192,6 +192,22 @@ importers:
         specifier: ^3.24.0
         version: 3.25.76
 
+  services/ailora-runner:
+    dependencies:
+      '@ailora/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      ws:
+        specifier: 8.23.2
+        version: 8.23.2
+      zod:
+        specifier: ^3.24.0
+        version: 3.25.76
+    devDependencies:
+      '@types/ws':
+        specifier: 8.18.2
+        version: 8.18.2
+
   services/sandbox-broker:
     dependencies:
       '@ailora/protocol':

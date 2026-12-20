@@ -269,6 +269,24 @@ function selfTest() {
       text: "const o = { from: '../worker/foo.js' };",
       expect: 0,
     },
+    {
+      name: 'ailora-runner may import @ailora/protocol contracts',
+      rel: 'services/ailora-runner/src/connection.ts',
+      text: "import { RunnerProtocolMessageSchema } from '@ailora/protocol';",
+      expect: 0,
+    },
+    {
+      name: 'ailora-runner must not import server implementation',
+      rel: 'services/ailora-runner/src/connection.ts',
+      text: "import { RunnerRegistry } from '../../../apps/server/src/orchestrator/runner-registry.js';",
+      expect: 1,
+    },
+    {
+      name: 'server-worker must not import server-vault directly',
+      rel: 'apps/server/src/worker/a2a-runtime.ts',
+      text: "import { validateOutboundUrl } from '../vault/ssrf.js';",
+      expect: 1,
+    },
   ];
   for (const testCase of cases) {
     const actual = scanSource(testCase.rel, testCase.text).length;

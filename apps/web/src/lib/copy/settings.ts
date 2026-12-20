@@ -319,6 +319,27 @@ export interface SettingsCopy {
     readonly resetConfirmPlaceholder: string;
     readonly resettingBtn: string;
     readonly resetConfirmBtn: string;
+    readonly runnerEyebrow: string;
+    readonly runnerTitle: string;
+    readonly runnerDesc: string;
+    readonly runnerDisabled: string;
+    readonly runnerEmpty: string;
+    readonly runnerGenerateBtn: string;
+    readonly runnerGeneratingBtn: string;
+    readonly runnerPairingCodeLabel: string;
+    readonly runnerCopyCodeAria: string;
+    readonly runnerCopyCodeBtn: string;
+    readonly runnerCodeExpiresTemplate: string;
+    readonly runnerPairingSteps: string;
+    readonly runnerOnline: string;
+    readonly runnerOffline: string;
+    readonly runnerProfilesTemplate: string;
+    readonly runnerWorkspacesTemplate: string;
+    readonly runnerLastSeenPrefix: string;
+    readonly runnerRemovePrompt: string;
+    readonly runnerRemoveConfirmBtn: string;
+    readonly runnerRemoveBtn: string;
+    readonly runnerRemovedToast: string;
   };
 }
 
@@ -699,6 +720,29 @@ export const SETTINGS_ZH: SettingsCopy = {
     resetConfirmPlaceholder: '输入 RESET 确认清空',
     resettingBtn: '正在重置…',
     resetConfirmBtn: '彻底重置',
+    runnerEyebrow: '外部代理',
+    runnerTitle: '外部代理（本地运行器）',
+    runnerDesc:
+      '把本机已登录的外部代理经只主动联网的 ailora-runner 接入 Ailora。运行器不开放入站端口，配对令牌只保存在本机。',
+    runnerDisabled: '当前未启用外部运行器。服务端以 AILORA_RUNNER_ENABLED=true 启动后才能配对。',
+    runnerEmpty: '还没有接入的本地运行器。点「生成配对码」开始接入。',
+    runnerGenerateBtn: '生成配对码',
+    runnerGeneratingBtn: '正在生成…',
+    runnerPairingCodeLabel: '一次性配对码',
+    runnerCopyCodeAria: '复制配对码',
+    runnerCopyCodeBtn: '复制配对码',
+    runnerCodeExpiresTemplate: '{time} 前有效',
+    runnerPairingSteps:
+      '把配对码填入运行器配置的 pairing_code，再在运行器的电脑上执行 ailora-runner --config <配置文件>。配对码只能使用一次；过期后请重新生成。',
+    runnerOnline: '在线',
+    runnerOffline: '离线',
+    runnerProfilesTemplate: '{count} 个代理配置',
+    runnerWorkspacesTemplate: '{count} 个工作区可授权',
+    runnerLastSeenPrefix: '最近在线 ',
+    runnerRemovePrompt: '移除这台运行器？',
+    runnerRemoveConfirmBtn: '确认移除',
+    runnerRemoveBtn: '移除',
+    runnerRemovedToast: '已移除该运行器，正在运行的任务会立即停止。',
   },
 };
 
@@ -1078,6 +1122,30 @@ export const SETTINGS_EN: SettingsCopy = {
     resetBackupFirstBtn: 'Backup first',
     resetConfirmPlaceholder: 'Type RESET to confirm',
     resettingBtn: 'Resetting...',
-    resetConfirmBtn: 'Confirm Reset',
+    resetConfirmBtn: 'Reset Everything',
+    runnerEyebrow: 'External agents',
+    runnerTitle: 'External agents (local runner)',
+    runnerDesc:
+      'Connect locally logged-in external agents through the outbound-only ailora-runner. It opens no inbound ports and keeps the device token on this computer.',
+    runnerDisabled:
+      'External runner support is off. Start the server with AILORA_RUNNER_ENABLED=true before pairing.',
+    runnerEmpty: 'No local runner connected yet. Generate a pairing code to start.',
+    runnerGenerateBtn: 'Generate pairing code',
+    runnerGeneratingBtn: 'Generating...',
+    runnerPairingCodeLabel: 'One-time pairing code',
+    runnerCopyCodeAria: 'Copy pairing code',
+    runnerCopyCodeBtn: 'Copy code',
+    runnerCodeExpiresTemplate: 'Valid until {time}',
+    runnerPairingSteps:
+      'Put the pairing code into pairing_code in the runner config, then run ailora-runner --config <config file> on the runner computer. Each code works once; regenerate it after expiry.',
+    runnerOnline: 'Online',
+    runnerOffline: 'Offline',
+    runnerProfilesTemplate: '{count} agent profiles',
+    runnerWorkspacesTemplate: '{count} allowed workspaces',
+    runnerLastSeenPrefix: 'Last seen ',
+    runnerRemovePrompt: 'Remove this runner?',
+    runnerRemoveConfirmBtn: 'Remove',
+    runnerRemoveBtn: 'Remove',
+    runnerRemovedToast: 'Runner removed; active tasks stop immediately.',
   },
 };

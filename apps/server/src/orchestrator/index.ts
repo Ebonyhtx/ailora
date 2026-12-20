@@ -55,3 +55,4 @@ export * from './brief-revisions.js';
 export * from './plugin-dry-run.js';
 export * from './system-timer.js';
 export * from './app-actions-service.js';
+export * from './runner-registry.js';

@@ -227,6 +227,7 @@ describe('ADR-0070 Tier 2 migration 0037 golden fixture', () => {
         '0038',
         '0039',
         '0040',
+        '0041',
       ]);
       expect(runMigrations(db)).toEqual([]);
 

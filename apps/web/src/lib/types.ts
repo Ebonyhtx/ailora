@@ -1234,6 +1234,46 @@ export interface DeviceRecord {
   readonly created_at: string;
 }
 
+export interface RunnerProfileCardRecord {
+  readonly id: string;
+  readonly display_name: string;
+  readonly runtime_kind: 'builtin' | 'acp' | 'a2a';
+  readonly capabilities: readonly string[];
+  readonly tool_families: readonly string[];
+  readonly workspace_requirements: readonly string[];
+  readonly online: boolean;
+  readonly local_only: boolean;
+  readonly allowed_workspaces: readonly string[];
+  readonly default_workspace?: string | undefined;
+  readonly version?: string | undefined;
+  readonly health?: 'online' | 'offline' | 'degraded' | undefined;
+}
+
+export interface RunnerDeviceRecord {
+  readonly id: string;
+  readonly display_name: string;
+  readonly profiles: readonly RunnerProfileCardRecord[];
+  readonly allowed_workspaces: readonly string[];
+  readonly capabilities: Readonly<Record<string, unknown>>;
+  readonly paired_at: string;
+  readonly last_seen_at: string | null;
+  readonly revoked_at: string | null;
+  readonly created_at: string;
+  readonly online: boolean;
+}
+
+export interface RunnerDevicesPayload {
+  readonly runner_enabled: boolean;
+  readonly protocol_version: string;
+  readonly items: readonly RunnerDeviceRecord[];
+}
+
+export interface RunnerPairingCodePayload {
+  readonly pairing_code: string;
+  readonly expires_at: string;
+  readonly created_at: string;
+}
+
 export interface UserStateRecord {
   readonly timezone: string;
   readonly locale: LocaleCode;

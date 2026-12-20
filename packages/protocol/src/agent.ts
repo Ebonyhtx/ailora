@@ -238,8 +238,23 @@ export const DelegateWorkerInputSchema = z
       ),
     context_refs: z.array(z.string().min(1).max(200)).max(12).optional(),
     worker_profile: z
-      .enum(['builtin', 'codex', 'claude_code', 'acp', 'http_agent'])
-      .default('builtin'),
+      .enum(['builtin', 'codex', 'claude_code', 'acp', 'http_agent', 'a2a'])
+      .default('builtin')
+      .describe(
+        'Execution backend: builtin (default), acp (local logged-in agent via outbound ailora-runner) or a2a (allowlisted remote Agent). Legacy codex/claude_code/http_agent values are historical metadata only and are rejected for new dispatch.',
+      ),
+    target_agent: z
+      .string()
+      .min(1)
+      .max(120)
+      .optional()
+      .describe(
+        'Optional user-named external agent/profile id. An explicitly named matching agent always wins over automatic selection.',
+      ),
+    runtime_backend: z
+      .enum(['builtin', 'acp', 'a2a'])
+      .optional()
+      .describe('Optional runtime backend hint when not naming a specific agent.'),
     agent_role: z
       .literal('worker')
       .optional()

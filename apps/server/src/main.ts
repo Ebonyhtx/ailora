@@ -29,10 +29,12 @@ import {
   purgeOrphanedElicitationSecrets,
   SandboxBrokerClient,
   SandboxStatusProbe,
+  createOutboundHttpGuard,
 } from './capabilities/index.js';
 import { ModelGateway, type TierCatalog } from './llm/index.js';
 import {
   BrowserSessionManager,
+  RunnerRegistry,
   RunWorker,
   SystemTimerScheduler,
   RoutineScheduler,
@@ -85,9 +87,12 @@ import {
 } from './interaction/index.js';
 import type { RunControlFn } from './interaction/tools.js';
 import {
+  AcpWorkerBackend,
+  A2aWorkerBackend,
   BuiltinGeneralWorkerAdapter,
+  BuiltinWorkerBackend,
   WorkerRegistry,
-  createDefaultExternalAdapters,
+  WorkerRuntimeRegistry,
   type WorkerDeskBridge,
 } from './worker/index.js';
 
@@ -508,13 +513,33 @@ export function startAiloraServer(
     linkChecker: watchLinkChecker,
   });
 
+  // ADR-0071: historical external CLI adapters are no longer registered for new dispatch;
+  // new Runs execute through the three WorkerRuntime backends only.
   const workerRegistry = new WorkerRegistry();
   workerRegistry.register(new BuiltinGeneralWorkerAdapter());
-  for (const extAdapter of createDefaultExternalAdapters({
-    sandboxBrokerAvailable: () => sandboxStatusProbe.snapshot.sandbox_ready,
-  })) {
-    workerRegistry.register(extAdapter);
+  const runnerRegistry = new RunnerRegistry({ db, dataDir: config.dataDir });
+  const outboundHttpGuard = createOutboundHttpGuard({
+    vault,
+    redactor,
+    allowPrivateHosts: config.allowPrivateEgressHosts,
+  });
+  const workerRuntimeRegistry = new WorkerRuntimeRegistry();
+  workerRuntimeRegistry.register(new BuiltinWorkerBackend());
+  if (config.runnerEnabled) {
+    workerRuntimeRegistry.register(new AcpWorkerBackend({ registry: runnerRegistry }));
   }
+  let a2aBackend: A2aWorkerBackend | null = null;
+  if (config.a2aAllowedEndpoints.length > 0) {
+    a2aBackend = new A2aWorkerBackend({
+      guard: outboundHttpGuard,
+      endpoints: config.a2aAllowedEndpoints,
+    });
+    workerRuntimeRegistry.register(a2aBackend);
+  }
+  const cancelA2aRun = (runId: string): void => {
+    if (!a2aBackend) return;
+    void a2aBackend.cancelPendingRun({ db, runId }).catch(() => undefined);
+  };
 
   const baseDeskBridge = createSqliteFallbackDeskBridge(db, config.dataDir, () => {
     wsHub.flushPendingEvents();
@@ -565,6 +590,7 @@ export function startAiloraServer(
       deskBridge: workerDeskBridge,
       watchObserver,
       workerRegistry,
+      workerRuntimeRegistry,
       onSlotAvailable: triggerRunDrain,
       onProgress: (event) => {
         progress.note(event);
@@ -829,6 +855,8 @@ export function startAiloraServer(
     const pool = runWorker.getPool();
     if (input.action === 'cancel') {
       pool.cancelRun(existing.id);
+      runnerRegistry.cancelRun(existing.id, 'user_cancelled');
+      cancelA2aRun(existing.id);
       const stopped = runStore.requestExplicitStop(existing.id);
       progress.note({
         threadId: existing.thread_id,
@@ -959,6 +987,7 @@ export function startAiloraServer(
     capabilityBridge,
     runControl,
     progress,
+    runtimeProfiles: () => workerRuntimeRegistry.listProfiles(),
     pluginFetchArchive: (input) =>
       fetchPluginArchiveFromUrl(input, { allowPrivateHosts: config.allowPrivateEgressHosts }),
   });
@@ -1006,6 +1035,12 @@ export function startAiloraServer(
     progress,
     onApprovalDecided: triggerRunDrain,
     onRunResumed: triggerRunDrain,
+    onRunCancelled: (runId, reason) => {
+      runnerRegistry.cancelRun(runId, reason ?? 'run_cancelled');
+      cancelA2aRun(runId);
+    },
+    runnerEnabled: config.runnerEnabled,
+    runnerRegistry,
     onHeartbeatSettingsChanged: () => systemTimer.wake(),
     onDrain: () => {
       setImmediate(() => {
@@ -1245,6 +1280,7 @@ export function startAiloraServer(
     host: config.host,
     port: config.port,
     async stop() {
+      await runnerRegistry.shutdown();
       sandboxStatusProbe.stop();
       litestreamStatusProbe.stop();
       systemTimer.stop();

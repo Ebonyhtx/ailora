@@ -128,6 +128,11 @@ export const ELEMENT_BOUNDARIES = [
     pattern: 'services/sandbox-broker/src/**',
     allow: ['sandbox-broker', 'protocol'],
   },
+  {
+    type: 'ailora-runner',
+    pattern: 'services/ailora-runner/src/**',
+    allow: ['ailora-runner', 'protocol'],
+  },
 ];
 
 export const BOUNDARY_RULES = ELEMENT_BOUNDARIES.map(({ type, allow }) => ({

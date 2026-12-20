@@ -9,6 +9,7 @@ import type {
   RiskTier,
   SubagentRole,
   WorkerAdapterKind,
+  WorkerRuntimeEvent,
 } from '@ailora/protocol';
 import type { ActionAuthorizer, ApprovalGate, PreapprovalStore } from '../approval/index.js';
 import type {
@@ -49,6 +50,7 @@ export interface WorkerResumedCheckpoint {
   readonly id: string;
   readonly title: string;
   readonly kind: HumanCheckpointRequest['kind'];
+  readonly checkpoint_key?: string | null | undefined;
   readonly status: 'approved' | 'changes_requested';
   readonly decision_comment: string | null;
   readonly decided_at: string | null;
@@ -210,6 +212,8 @@ export interface WorkerExecutionContext {
   readonly abortSignal: AbortSignal;
   readonly briefVersion?: number | undefined;
   readonly drainSteers: () => readonly WorkerSteerMessage[];
+  /** ADR-0071 runtime lifecycle event sink (progress/update/permission/artifact/completion). */
+  readonly onRuntimeEvent?: ((event: WorkerRuntimeEvent) => void) | undefined;
   /** Runtime-driven progress hook (ADR-0041 §10; fixed state keys, never user copy). */
   readonly onProgress?: ((state: ProgressState, reason: string) => void) | undefined;
   readonly onStepProgress?:

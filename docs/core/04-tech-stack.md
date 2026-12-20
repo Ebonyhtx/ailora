@@ -14,6 +14,7 @@
 - **Web UI (`apps/web`)**: Vite + React 19 + TypeScript + Tailwind CSS v4 + Base UI (`@base-ui/react`) + Phosphor icons + Motion (`transform`/`opacity` only) + `@tanstack/react-virtual` + self-hosted `@fontsource-variable/*` fonts + PWA manifest/outbox + **`HttpOnly; Secure; SameSite=Strict` session cookies** (never `localStorage` bearer tokens).
 - **Mobile (`apps/mobile`, v1.1)**: Expo CNG + **Uniwind** (Tailwind v4) + `react-native-reusables` + `@legendapp/list` + `react-native-reanimated` + `expo-sqlite` + `expo-secure-store` + `expo-local-authentication` (optional local device unlock only; high-risk approval step-up must be verified server-side via WebAuthn over HTTPS with a registered passkey—client biometric booleans are never trusted, ADR-0069).
 - **Desktop (`apps/desktop`, v1.1)**: Tauri 2 wrapping `apps/web` build.
+- **External Worker Runtime (ADR-0071)**: `services/ailora-runner` uses `ws` + `zod` and a minimal zero-new-dependency ACP JSON-RPC 2.0 stdio implementation (no official ACP SDK dependency); `WorkerRuntime` backends live in `server-worker`, outbound runner registry/routes in `server-orchestrator`/`server-interaction`, and A2A HTTP goes through `server-capabilities` `OutboundHttpGuard` (no direct `server-vault` import from `server-worker`).
 
 ### 4.2 Explicitly Forbidden Tech (Unless Approved via New ADR)
 - **NO** LiteLLM proxy.

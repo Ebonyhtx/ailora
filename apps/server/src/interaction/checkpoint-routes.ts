@@ -32,6 +32,7 @@ export interface CheckpointRouteDeps {
   readonly approvalGate: ApprovalGate;
   readonly progress?: ThreadProgressCoordinator | undefined;
   readonly onRunResumed?: (() => void) | undefined;
+  readonly onRunCancelled?: ((runId: string, reason?: string) => void) | undefined;
   readonly wsHub: { flushPendingEvents(): void };
 }
 
@@ -285,6 +286,7 @@ export function decideHumanCheckpoint(
 
   const isRoot = !outcome.run.parent_run_id;
   if (input.decision.decision === 'rejected') {
+    deps.onRunCancelled?.(outcome.run.id, 'checkpoint_rejected');
     deps.progress?.note({
       threadId: outcome.run.thread_id,
       runId: outcome.run.id,

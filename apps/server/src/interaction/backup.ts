@@ -9,7 +9,7 @@ import {
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { isThemeId } from '@ailora/design-tokens';
 import { AiloraError, PluginNameSchema, safeJsonParse } from '@ailora/protocol';
 import { z } from 'zod';
@@ -17,6 +17,7 @@ import {
   APP_KV_SPILL_THRESHOLD_BYTES,
   appendAuditLog,
   appendEventLog,
+  clearRunnerDevicesAndPairingCodes,
   makeAppKvSpillPointer,
   onImmediateTxCommit,
   parseAppKvSpillPointer,
@@ -660,6 +661,21 @@ export function exportBackupZip(
       const escaped = tmpSnap.replace(/'/g, "''");
       db.exec(`VACUUM INTO '${escaped}';`);
       if (existsSync(tmpSnap)) {
+        // ADR-0071: the optional binary SQLite snapshot must never carry outbound runner
+        // device token hashes or pairing codes; clear links first, then runner tables.
+        const snapshotDb = new DatabaseSync(tmpSnap);
+        try {
+          snapshotDb.exec(
+            `PRAGMA foreign_keys = OFF;
+             PRAGMA secure_delete = ON;
+             UPDATE runs SET runner_device_id = NULL WHERE runner_device_id IS NOT NULL;
+             DELETE FROM runner_pairing_codes;
+             DELETE FROM runner_devices;
+             VACUUM;`,
+          );
+        } finally {
+          snapshotDb.close();
+        }
         entries.push({ path: 'snapshot/ailora-backup.sqlite', data: readFileSync(tmpSnap) });
       }
     } catch {
@@ -1725,6 +1741,11 @@ export async function planAndRestoreBackup(
       if (!existedBefore) newlyWrittenBlobPaths.push(written.absPath);
     }
     withImmediateTx(db, () => {
+      // ADR-0071: restore always invalidates existing outbound runner devices/pairing codes
+      // (forced re-pair). Explicitly NULL run links before deleting devices.
+      const runnerCleared = clearRunnerDevicesAndPairingCodes(db, { nowIso });
+      counts['runner_devices_cleared'] = runnerCleared.clearedDevices;
+      counts['runner_pairing_codes_cleared'] = runnerCleared.clearedCodes;
       for (const t of threads) {
         db.prepare(
           `INSERT INTO threads (id, kind, title, parent_thread_id, parent_message_id, pinned, archived_at, created_at, updated_at)

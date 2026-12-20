@@ -22,6 +22,8 @@ import type {
   LocaleCode,
   PairingInvitePayload,
   ResetPreviewPayload,
+  RunnerDeviceRecord,
+  RunnerPairingCodePayload,
 } from '../../lib/types.js';
 
 export interface DeviceDataSectionProps {
@@ -53,6 +55,11 @@ export interface DeviceDataSectionProps {
         keep_vault?: boolean | undefined;
       }) => Promise<void>)
     | undefined;
+  readonly runnerEnabled?: boolean | undefined;
+  readonly runnerDevices?: readonly RunnerDeviceRecord[] | undefined;
+  readonly latestRunnerPairing?: RunnerPairingCodePayload | null | undefined;
+  readonly onCreateRunnerPairing?: (() => Promise<void>) | undefined;
+  readonly onRevokeRunnerDevice?: ((id: string) => Promise<void>) | undefined;
   readonly onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
@@ -83,6 +90,11 @@ export function DeviceDataSection({
   onPreviewReset,
   onSystemReset,
   onNotify,
+  runnerEnabled = false,
+  runnerDevices = [],
+  latestRunnerPairing = null,
+  onCreateRunnerPairing,
+  onRevokeRunnerDevice,
 }: DeviceDataSectionProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -90,6 +102,9 @@ export function DeviceDataSection({
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [refreshingDevices, setRefreshingDevices] = useState(false);
+  const [creatingRunnerPairing, setCreatingRunnerPairing] = useState(false);
+  const [confirmRunnerRevokeId, setConfirmRunnerRevokeId] = useState<string | null>(null);
+  const [revokingRunnerId, setRevokingRunnerId] = useState<string | null>(null);
 
   const [selectedScopes, setSelectedScopes] = useState<ReadonlySet<BackupScope>>(
     () => new Set(SCOPE_META.map((m) => m.scope)),
@@ -133,6 +148,10 @@ export function DeviceDataSection({
   const activeDevices = devices.filter((d) => !d.revoked_at);
   const revokedDeviceCount = devices.length - activeDevices.length;
   const inviteExpired = Boolean(latestInvite && Date.parse(latestInvite.expires_at) <= Date.now());
+  const activeRunnerDevices = runnerDevices.filter((d) => !d.revoked_at);
+  const runnerCodeExpired = Boolean(
+    latestRunnerPairing && Date.parse(latestRunnerPairing.expires_at) <= Date.now(),
+  );
   const copyText = (key: string, text: string) => {
     void navigator.clipboard?.writeText(text);
     setCopiedField(key);
@@ -500,6 +519,201 @@ export function DeviceDataSection({
             )}
           </div>
         ) : null}
+      </section>
+
+      {/* External worker runner devices (outbound-only ailora-runner) */}
+      <section className="settings-card space-y-3" data-testid="runner-devices-section">
+        <div className="settings-card-head settings-card-head-row">
+          <div>
+            <div className="settings-eyebrow">{copy.settings.devices.runnerEyebrow}</div>
+            <h4 className="settings-card-title">{copy.settings.devices.runnerTitle}</h4>
+            <p className="settings-card-desc">{copy.settings.devices.runnerDesc}</p>
+          </div>
+          {runnerEnabled && onCreateRunnerPairing ? (
+            <button
+              type="button"
+              disabled={creatingRunnerPairing}
+              onClick={() => {
+                setCreatingRunnerPairing(true);
+                void onCreateRunnerPairing()
+                  .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'))
+                  .finally(() => setCreatingRunnerPairing(false));
+              }}
+              className="settings-btn settings-btn-small"
+            >
+              {creatingRunnerPairing ? (
+                <Loader2
+                  size={16}
+                  className="animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+              ) : null}
+              <span>
+                {creatingRunnerPairing
+                  ? copy.settings.devices.runnerGeneratingBtn
+                  : copy.settings.devices.runnerGenerateBtn}
+              </span>
+            </button>
+          ) : null}
+        </div>
+
+        {!runnerEnabled ? (
+          <div className="settings-empty">{copy.settings.devices.runnerDisabled}</div>
+        ) : (
+          <>
+            {latestRunnerPairing ? (
+              <div
+                className="rounded-xl px-3 py-3 space-y-2 text-xs"
+                style={{ background: 'var(--ailora-surface-paper)' }}
+                data-testid="runner-pairing-code"
+              >
+                <div className="device-list-title-row">
+                  <span className="settings-eyebrow">
+                    {copy.settings.devices.runnerPairingCodeLabel}
+                  </span>
+                  {runnerCodeExpired ? (
+                    <span className="device-list-badge">{copy.settings.devices.inviteExpired}</span>
+                  ) : null}
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <code className="text-sm break-all select-all">
+                    {latestRunnerPairing.pairing_code}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => copyText('runner_code', latestRunnerPairing.pairing_code)}
+                    aria-label={copy.settings.devices.runnerCopyCodeAria}
+                    className="settings-btn settings-btn-quiet settings-btn-small"
+                  >
+                    {copiedField === 'runner_code' ? (
+                      <Check size={16} aria-hidden="true" />
+                    ) : (
+                      <Copy size={16} aria-hidden="true" />
+                    )}
+                    <span>
+                      {copiedField === 'runner_code'
+                        ? copy.settings.devices.copiedBtn
+                        : copy.settings.devices.runnerCopyCodeBtn}
+                    </span>
+                  </button>
+                </div>
+                <div className="device-list-meta">
+                  {runnerCodeExpired
+                    ? copy.settings.devices.inviteExpired
+                    : formatSettingsCopy(copy.settings.devices.runnerCodeExpiresTemplate, {
+                        time: formatTime(latestRunnerPairing.expires_at),
+                      })}
+                </div>
+                <p className="settings-card-desc" style={{ marginTop: 0 }}>
+                  {copy.settings.devices.runnerPairingSteps}
+                </p>
+              </div>
+            ) : null}
+
+            {activeRunnerDevices.length === 0 ? (
+              <div className="settings-empty">{copy.settings.devices.runnerEmpty}</div>
+            ) : (
+              <ul className="device-list">
+                {activeRunnerDevices.map((device) => {
+                  const confirming = confirmRunnerRevokeId === device.id;
+                  const revoking = revokingRunnerId === device.id;
+                  const profileNames = device.profiles
+                    .map((profile) => profile.display_name)
+                    .filter(Boolean)
+                    .join(' · ');
+                  return (
+                    <li key={device.id} className="device-list-row">
+                      <span className="device-list-icon" aria-hidden="true">
+                        <Laptop size={18} />
+                      </span>
+                      <div className="device-list-main">
+                        <div className="device-list-title-row">
+                          <span className="device-list-name">{device.display_name}</span>
+                          <span className="device-list-badge">
+                            {device.online
+                              ? copy.settings.devices.runnerOnline
+                              : copy.settings.devices.runnerOffline}
+                          </span>
+                        </div>
+                        <div className="device-list-meta">
+                          {profileNames ? <span>{profileNames}</span> : null}
+                          <span>
+                            {formatSettingsCopy(copy.settings.devices.runnerProfilesTemplate, {
+                              count: device.profiles.length,
+                            })}
+                          </span>
+                          <span>
+                            {formatSettingsCopy(copy.settings.devices.runnerWorkspacesTemplate, {
+                              count: device.allowed_workspaces.length,
+                            })}
+                          </span>
+                          <span>
+                            {copy.settings.devices.runnerLastSeenPrefix}
+                            {formatTime(device.last_seen_at ?? device.paired_at)}
+                          </span>
+                          <span>
+                            {copy.settings.devices.pairedPrefix}
+                            {formatDay(device.paired_at)}
+                          </span>
+                        </div>
+                      </div>
+                      {onRevokeRunnerDevice ? (
+                        confirming ? (
+                          <div className="device-list-confirm">
+                            <span>{copy.settings.devices.runnerRemovePrompt}</span>
+                            <button
+                              type="button"
+                              disabled={revoking}
+                              onClick={() => {
+                                setRevokingRunnerId(device.id);
+                                void onRevokeRunnerDevice(device.id)
+                                  .then(() => {
+                                    setConfirmRunnerRevokeId(null);
+                                    onNotify(copy.settings.devices.runnerRemovedToast, 'info');
+                                  })
+                                  .catch((err) =>
+                                    onNotify(formatLocalizedError(err, locale), 'error'),
+                                  )
+                                  .finally(() => setRevokingRunnerId(null));
+                              }}
+                              className="settings-btn settings-btn-danger settings-btn-small"
+                            >
+                              {revoking ? (
+                                <Loader2
+                                  size={16}
+                                  className="animate-spin motion-reduce:animate-none"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <span>{copy.settings.devices.runnerRemoveConfirmBtn}</span>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={revoking}
+                              onClick={() => setConfirmRunnerRevokeId(null)}
+                              className="settings-btn settings-btn-small"
+                            >
+                              {copy.settings.devices.cancelBtn}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRunnerRevokeId(device.id)}
+                            className="settings-btn settings-btn-quiet settings-btn-small device-list-remove"
+                          >
+                            {copy.settings.devices.runnerRemoveBtn}
+                          </button>
+                        )
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </>
+        )}
       </section>
 
       {/* Selective backup & dry-run restore */}

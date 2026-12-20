@@ -28,6 +28,7 @@ import type {
   WorkerAdapter,
   WorkerApprovalRequest,
   WorkerDeliverable,
+  WorkerDeskBridge,
   WorkerExecutionContext,
   WorkerRunResult,
   WorkerTaskSpec,
@@ -543,7 +544,14 @@ function serializeMeta(meta?: Record<string, unknown>): string | null {
   }
 }
 
-function emitRunStepEvent(ctx: WorkerExecutionContext, runId: string, nowIso: string): void {
+/** Minimal durable context required to record run_steps evidence rows. */
+export interface WorkerStepRecordContext {
+  readonly db: DatabaseSync;
+  readonly workerId?: string | undefined;
+  readonly deskBridge?: WorkerDeskBridge | undefined;
+}
+
+function emitRunStepEvent(ctx: WorkerStepRecordContext, runId: string, nowIso: string): void {
   appendEventLog(ctx.db, {
     eventType: 'run.updated',
     entityType: 'run',
@@ -554,7 +562,7 @@ function emitRunStepEvent(ctx: WorkerExecutionContext, runId: string, nowIso: st
 }
 
 function beginWorkerStepRow(
-  ctx: WorkerExecutionContext,
+  ctx: WorkerStepRecordContext,
   runId: string,
   stepIndex: number,
   name: string,
@@ -630,7 +638,7 @@ function beginWorkerStepRow(
 }
 
 function finishWorkerStepRow(
-  ctx: WorkerExecutionContext,
+  ctx: WorkerStepRecordContext,
   runId: string,
   stepId: string | undefined,
   stepIndex: number,
@@ -719,8 +727,8 @@ function finishWorkerStepRow(
   ctx.deskBridge?.flushEvents();
 }
 
-function recordWorkerStepRow(
-  ctx: WorkerExecutionContext,
+export function recordWorkerStepRow(
+  ctx: WorkerStepRecordContext,
   runId: string,
   stepIndex: number,
   name: string,

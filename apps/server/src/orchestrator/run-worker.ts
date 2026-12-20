@@ -51,6 +51,10 @@ import { projectModelText, type ModelGateway } from '../llm/index.js';
 import {
   BuiltinGeneralWorkerAdapter,
   WorkerRegistry,
+  getNextStepIndex,
+  recordWorkerStepRow,
+  WorkerRuntimeRegistry,
+  wrapBuiltinAdapter,
   containsCspBlockedEval,
   extractCleanBoardHtml,
   generateBoardHtmlDetailed,
@@ -469,6 +473,8 @@ export interface RunWorkerOptions {
   readonly browserSessionManager?: BrowserSessionPort | undefined;
   readonly deskBridge?: WorkerDeskBridge | undefined;
   readonly workerRegistry?: WorkerRegistry | undefined;
+  /** ADR-0071: new Runs execute exclusively through Builtin/Acp/A2a worker runtimes. */
+  readonly workerRuntimeRegistry?: WorkerRuntimeRegistry | undefined;
   readonly watchObserver?: Pick<WatchObserver, 'inspectCarrierFloor'> | undefined;
   readonly maxConcurrency?: number | undefined;
   readonly onSlotAvailable?: (() => void) | undefined;
@@ -1023,6 +1029,7 @@ export function commitGoalRunArtifacts(input: {
 export class RunWorker {
   private readonly dataDir: string;
   private readonly workerRegistry: WorkerRegistry;
+  private readonly workerRuntimeRegistry: WorkerRuntimeRegistry;
   private readonly deskBridge: WorkerDeskBridge;
   private readonly signalBus: RouterSignalBus;
   private readonly pool: ConcurrentRunPool;
@@ -1039,6 +1046,12 @@ export class RunWorker {
     this.workerRegistry = options?.workerRegistry ?? new WorkerRegistry();
     if (!this.workerRegistry.get('builtin')) {
       this.workerRegistry.register(new BuiltinGeneralWorkerAdapter());
+    }
+    this.workerRuntimeRegistry = options?.workerRuntimeRegistry ?? new WorkerRuntimeRegistry();
+    if (!this.workerRuntimeRegistry.get('builtin')) {
+      const builtinAdapter =
+        this.workerRegistry.get('builtin') ?? new BuiltinGeneralWorkerAdapter();
+      this.workerRuntimeRegistry.register(wrapBuiltinAdapter(builtinAdapter));
     }
     this.deskBridge =
       options?.deskBridge ??
@@ -1665,9 +1678,14 @@ export class RunWorker {
       this.onEventsFlushed?.();
       return;
     }
-    const adapter = this.workerRegistry.get(adapterKind);
+    const adapter = this.workerRuntimeRegistry.get(adapterKind);
     if (!adapter) {
-      this.store.transitionRun(run.id, 'failed', { reason: `Missing adapter ${adapterKind}` });
+      this.store.transitionRun(run.id, 'failed', {
+        reason:
+          adapterKind === 'codex' || adapterKind === 'claude_code' || adapterKind === 'http_agent'
+            ? `historical_adapter_read_only:${adapterKind}`
+            : `Missing runtime ${adapterKind}`,
+      });
       return;
     }
 
@@ -1741,6 +1759,11 @@ export class RunWorker {
         },
       };
     };
+    const workerStepContext = {
+      db: this.db,
+      workerId: run.worker_id ?? run.id,
+      deskBridge: this.deskBridge,
+    };
     const buildContext = async () => ({
       db: this.db,
       dataDir: this.dataDir,
@@ -1781,7 +1804,7 @@ export class RunWorker {
       }>,
       resumedCheckpoints: this.db
         .prepare(
-          `SELECT id, title, kind, status, decision_comment, decided_at
+          `SELECT id, title, kind, checkpoint_key, status, decision_comment, decided_at
            FROM human_checkpoints
            WHERE run_id = ? AND status IN ('approved', 'changes_requested')
              AND injected_at IS NULL
@@ -1791,6 +1814,7 @@ export class RunWorker {
         id: string;
         title: string;
         kind: 'plan' | 'direction' | 'aesthetic' | 'spend' | 'delivery' | 'custom';
+        checkpoint_key: string | null;
         status: 'approved' | 'changes_requested';
         decision_comment: string | null;
         decided_at: string | null;
@@ -1807,6 +1831,37 @@ export class RunWorker {
       },
       drainSteers: () =>
         helpers?.drainSteers ? helpers.drainSteers() : this.signalBus.drainRunSteers(run.id),
+      onRuntimeEvent: (event: import('@ailora/protocol').WorkerRuntimeEvent) => {
+        if (event.kind === 'failed') {
+          this.emitRunProgress(run, 'working', `runtime_event:${event.code}`);
+        }
+      },
+      ...(adapterKind === 'builtin'
+        ? {}
+        : {
+            onStepProgress: (step: {
+              readonly name: string;
+              readonly capability: string;
+              readonly ok: boolean;
+              readonly detailMd?: string | undefined;
+              readonly meta?: Record<string, unknown> | undefined;
+              readonly toolHash?: string | undefined;
+            }) => {
+              const idx = getNextStepIndex(this.db, run.id);
+              recordWorkerStepRow(
+                workerStepContext,
+                run.id,
+                idx,
+                step.name,
+                step.capability,
+                step.ok,
+                step.toolHash,
+                step.detailMd,
+                step.meta,
+              );
+              this.emitRunProgress(run, 'working', `step:${step.capability}`);
+            },
+          }),
     });
     const persistSummary = (text: string): void => {
       withImmediateTx(this.db, () => {

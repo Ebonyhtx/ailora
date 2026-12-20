@@ -56,6 +56,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0038',
         '0039',
         '0040',
+        '0041',
       ]);
 
       const second = runMigrations(db);
@@ -65,7 +66,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0040');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0041');
       const userStateColumns = (
         db.prepare('PRAGMA table_info(user_state)').all() as Array<{ name: string }>
       ).map((c) => c.name);
@@ -211,7 +212,8 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0028_') ||
           name.startsWith('0031_') ||
           name.startsWith('0039_') ||
-          name.startsWith('0040_')
+          name.startsWith('0040_') ||
+          name.startsWith('0041_')
         ) {
           continue;
         }
@@ -333,7 +335,8 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0028_') ||
           name.startsWith('0036_') ||
           name.startsWith('0039_') ||
-          name.startsWith('0040_')
+          name.startsWith('0040_') ||
+          name.startsWith('0041_')
         ) {
           continue;
         }
@@ -447,7 +450,8 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0025_') ||
           name.startsWith('0028_') ||
           name.startsWith('0039_') ||
-          name.startsWith('0040_')
+          name.startsWith('0040_') ||
+          name.startsWith('0041_')
         ) {
           continue;
         }
@@ -524,7 +528,8 @@ describe('apps/server SQLite DB & migrations', () => {
     const partialDir = join(dir, 'migrations');
     mkdirSync(partialDir, { recursive: true });
     for (const name of readdirSync(sourceDir).filter((n) => /^\d{4}_.+\.sql$/.test(n))) {
-      if (name.startsWith('0029_') || name.startsWith('0040_')) continue;
+      if (name.startsWith('0029_') || name.startsWith('0040_') || name.startsWith('0041_'))
+        continue;
       writeFileSync(join(partialDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
     }
     const db = openAiloraDatabase({ dbPath: ':memory:' });
