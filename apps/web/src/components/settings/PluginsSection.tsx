@@ -54,8 +54,28 @@ export interface PluginsSectionProps {
         name: string,
         type: PluginComponentType,
         key: string,
-        action: 'approve' | 'revoke' | 'enable' | 'disable',
+        action: 'approve' | 'revoke' | 'enable' | 'disable' | 'rollback' | 'restore',
       ) => Promise<void>)
+    | undefined;
+  readonly onDryRunPluginComponent?:
+    | ((
+        name: string,
+        type: PluginComponentType,
+        key: string,
+        request: {
+          readonly samples: readonly {
+            readonly id: string;
+            readonly input: string;
+            readonly expected?: string | undefined;
+          }[];
+          readonly max_cost_usd?: number | undefined;
+        },
+      ) => Promise<{
+        readonly ok?: boolean | undefined;
+        readonly plugin?: PluginRecord | undefined;
+        readonly trial_status?: string | undefined;
+        readonly trial_result?: Readonly<Record<string, unknown>> | undefined;
+      }>)
     | undefined;
   readonly onPatchPluginComponent?:
     | ((
@@ -102,6 +122,7 @@ export function PluginsSection({
   onTogglePlugin,
   onDeletePlugin,
   onPluginComponentAction,
+  onDryRunPluginComponent,
   onPatchPluginComponent,
   onAuditPlugins,
   onNotify,
@@ -128,7 +149,18 @@ export function PluginsSection({
     readonly type: PluginComponentType;
     readonly key: string;
     readonly componentDisplay: string;
-    readonly action: 'approve' | 'revoke' | 'enable' | 'disable';
+    readonly action: 'approve' | 'revoke' | 'enable' | 'disable' | 'rollback' | 'restore';
+  } | null>(null);
+  const [dryRunTarget, setDryRunTarget] = useState<{
+    readonly name: string;
+    readonly type: PluginComponentType;
+    readonly key: string;
+    readonly componentDisplay: string;
+    readonly samples: readonly {
+      readonly id: string;
+      readonly input: string;
+      readonly expected: string;
+    }[];
   } | null>(null);
   const [pendingPatch, setPendingPatch] = useState<{
     readonly name: string;
@@ -156,6 +188,71 @@ export function PluginsSection({
     if (type === 'mcp') return copy.settings.plugins.componentTypeExternalTool;
     if (type === 'unsupported') return copy.settings.plugins.componentTypeUnsupported;
     return type;
+  };
+
+  const trialStatusLabel = (status: string | null | undefined): string => {
+    const key = status ?? 'not_run';
+    if (
+      key === 'not_run' ||
+      key === 'pending' ||
+      key === 'passed' ||
+      key === 'failed' ||
+      key === 'unavailable'
+    ) {
+      return copy.settings.plugins.trialStatusLabels[key];
+    }
+    return copy.settings.plugins.trialStatusLabels.not_run;
+  };
+
+  const openDryRun = (plugin: PluginRecord, comp: PluginComponentRecord): void => {
+    const targetKey = `${plugin.name}:${comp.component_type}:${comp.component_key}`;
+    const currentKey = dryRunTarget
+      ? `${dryRunTarget.name}:${dryRunTarget.type}:${dryRunTarget.key}`
+      : null;
+    if (targetKey === currentKey) {
+      setDryRunTarget(null);
+      return;
+    }
+    setDryRunTarget({
+      name: plugin.name,
+      type: comp.component_type,
+      key: comp.component_key,
+      componentDisplay: comp.display_name,
+      samples: [{ id: 'sample-1', input: '', expected: '' }],
+    });
+  };
+
+  const submitDryRun = async (
+    e: React.FormEvent<HTMLFormElement>,
+    target: NonNullable<typeof dryRunTarget>,
+  ): Promise<void> => {
+    e.preventDefault();
+    if (!onDryRunPluginComponent) return;
+    const samples = target.samples
+      .map((sample) => ({
+        id: sample.id,
+        input: sample.input.trim(),
+        ...(sample.expected.trim() ? { expected: sample.expected.trim() } : {}),
+      }))
+      .filter((sample) => sample.input.length > 0);
+    if (samples.length === 0) {
+      onNotify(copy.settings.plugins.dryRunInvalidSample, 'error');
+      return;
+    }
+    await runAction(async () => {
+      const result = await onDryRunPluginComponent(target.name, target.type, target.key, {
+        samples,
+      });
+      setDryRunTarget(null);
+      const status = result.trial_status;
+      const toast =
+        status === 'passed'
+          ? copy.settings.plugins.dryRunPassedToast
+          : status === 'failed'
+            ? copy.settings.plugins.dryRunFailedToast
+            : copy.settings.plugins.dryRunUnavailableToast;
+      onNotify(toast, status === 'passed' || status === 'unavailable' ? 'info' : 'error');
+    });
   };
 
   const runAction = async (fn: () => Promise<void>, okMessage?: string) => {
@@ -259,10 +356,68 @@ export function PluginsSection({
       comp.approval_state !== 'approved' &&
       !(comp.approval_state === 'not_required' && comp.status === 'ready');
     const canRevoke = comp.approval_state === 'approved' || comp.approval_state === 'pending';
+    const canDryRun =
+      onDryRunPluginComponent !== undefined &&
+      comp.component_type !== 'unsupported' &&
+      comp.status !== 'invalid' &&
+      comp.status !== 'unsupported';
+    const canRollback = comp.rollback_available === true;
+    const canRestore =
+      comp.status === 'quarantined' &&
+      comp.quarantine_reason === 'consecutive_failures_3' &&
+      comp.vetting_status !== 'untrusted_quarantined';
     return (
       <div className="settings-row-actions">
+        {canDryRun ? (
+          <button
+            type="button"
+            className="settings-btn settings-btn-quiet settings-btn-small"
+            disabled={busy}
+            onClick={() => openDryRun(plugin, comp)}
+          >
+            {copy.settings.plugins.dryRunBtn}
+          </button>
+        ) : null}
         {onPluginComponentAction ? (
           <>
+            {canRollback ? (
+              <button
+                type="button"
+                className="settings-btn settings-btn-quiet settings-btn-small"
+                disabled={busy}
+                onClick={() =>
+                  setPendingComponentAction({
+                    name: plugin.name,
+                    displayName: plugin.display_name,
+                    type: comp.component_type,
+                    key: comp.component_key,
+                    componentDisplay: comp.display_name,
+                    action: 'rollback',
+                  })
+                }
+              >
+                {copy.settings.plugins.rollbackBtn}
+              </button>
+            ) : null}
+            {canRestore ? (
+              <button
+                type="button"
+                className="settings-btn settings-btn-quiet settings-btn-small"
+                disabled={busy}
+                onClick={() =>
+                  setPendingComponentAction({
+                    name: plugin.name,
+                    displayName: plugin.display_name,
+                    type: comp.component_type,
+                    key: comp.component_key,
+                    componentDisplay: comp.display_name,
+                    action: 'restore',
+                  })
+                }
+              >
+                {copy.settings.plugins.restoreBtn}
+              </button>
+            ) : null}
             {canApprove ? (
               <button
                 type="button"
@@ -383,10 +538,23 @@ export function PluginsSection({
                   })
                 : ''}
             </div>
+            <div className="settings-row-desc" data-testid="plugin-component-trial">
+              {copy.settings.plugins.trialStatusPrefix}
+              {trialStatusLabel(comp.trial_status)}
+            </div>
+            {(comp.consecutive_failures ?? 0) > 0 ? (
+              <div className="settings-row-desc" data-testid="plugin-component-failures">
+                {formatSettingsCopy(copy.settings.plugins.consecutiveFailuresTemplate, {
+                  count: comp.consecutive_failures ?? 0,
+                })}
+              </div>
+            ) : null}
             {comp.quarantine_reason ? (
               <div className="settings-row-desc settings-plugin-error">
                 {copy.settings.plugins.quarantinePrefix}
-                {comp.quarantine_reason}
+                {comp.quarantine_reason === 'consecutive_failures_3'
+                  ? copy.settings.plugins.quarantineConsecutiveFailures
+                  : comp.quarantine_reason}
               </div>
             ) : null}
             {comp.component_type === 'mcp' &&
@@ -458,6 +626,128 @@ export function PluginsSection({
           </div>
           {renderComponentActions(plugin, comp)}
         </div>
+        {dryRunTarget &&
+        dryRunTarget.name === plugin.name &&
+        dryRunTarget.type === comp.component_type &&
+        dryRunTarget.key === comp.component_key ? (
+          <form
+            className="settings-plugin-dryrun"
+            aria-busy={busy}
+            onSubmit={(e) => void submitDryRun(e, dryRunTarget)}
+          >
+            <p className="settings-row-desc">{copy.settings.plugins.dryRunDesc}</p>
+            {dryRunTarget.samples.map((sample, index) => (
+              <div className="settings-plugin-dryrun-row" key={sample.id}>
+                <label className="settings-field">
+                  <span>
+                    {formatSettingsCopy(copy.settings.plugins.dryRunSampleLabelTemplate, {
+                      index: index + 1,
+                    })}
+                  </span>
+                  <textarea
+                    className="ailora-field"
+                    rows={2}
+                    value={sample.input}
+                    placeholder={copy.settings.plugins.dryRunSamplePlaceholder}
+                    aria-label={formatSettingsCopy(copy.settings.plugins.dryRunSampleAriaTemplate, {
+                      index: index + 1,
+                    })}
+                    onChange={(e) =>
+                      setDryRunTarget((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              samples: prev.samples.map((item) =>
+                                item.id === sample.id ? { ...item, input: e.target.value } : item,
+                              ),
+                            }
+                          : prev,
+                      )
+                    }
+                  />
+                </label>
+                <label className="settings-field">
+                  <span>{copy.settings.plugins.dryRunExpectedLabel}</span>
+                  <input
+                    type="text"
+                    className="ailora-field"
+                    value={sample.expected}
+                    placeholder={copy.settings.plugins.dryRunExpectedPlaceholder}
+                    aria-label={formatSettingsCopy(
+                      copy.settings.plugins.dryRunExpectedAriaTemplate,
+                      { index: index + 1 },
+                    )}
+                    onChange={(e) =>
+                      setDryRunTarget((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              samples: prev.samples.map((item) =>
+                                item.id === sample.id
+                                  ? { ...item, expected: e.target.value }
+                                  : item,
+                              ),
+                            }
+                          : prev,
+                      )
+                    }
+                  />
+                </label>
+                {dryRunTarget.samples.length > 1 ? (
+                  <button
+                    type="button"
+                    className="settings-btn settings-btn-quiet settings-btn-small"
+                    disabled={busy}
+                    onClick={() =>
+                      setDryRunTarget((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              samples: prev.samples.filter((item) => item.id !== sample.id),
+                            }
+                          : prev,
+                      )
+                    }
+                  >
+                    {copy.settings.plugins.dryRunRemoveSampleBtn}
+                  </button>
+                ) : null}
+              </div>
+            ))}
+            <div className="settings-plugin-dryrun-actions">
+              <button
+                type="button"
+                className="settings-btn settings-btn-quiet settings-btn-small"
+                disabled={busy || dryRunTarget.samples.length >= 3}
+                onClick={() =>
+                  setDryRunTarget((prev) => {
+                    if (!prev || prev.samples.length >= 3) return prev;
+                    const nextIndex = prev.samples.length + 1;
+                    return {
+                      ...prev,
+                      samples: [
+                        ...prev.samples,
+                        { id: `sample-${nextIndex}`, input: '', expected: '' },
+                      ],
+                    };
+                  })
+                }
+              >
+                {copy.settings.plugins.dryRunAddSampleBtn}
+              </button>
+              <button
+                type="submit"
+                className="settings-btn settings-btn-primary settings-btn-small"
+                disabled={busy}
+              >
+                {busy
+                  ? copy.settings.plugins.dryRunRunningBtn
+                  : copy.settings.plugins.dryRunSubmitBtn}
+              </button>
+            </div>
+            <p className="settings-footnote">{copy.settings.plugins.trialBudgetNote}</p>
+          </form>
+        ) : null}
       </li>
     );
   };
@@ -635,31 +925,47 @@ export function PluginsSection({
                 ? formatSettingsCopy(copy.settings.plugins.revokeComponentTitleTemplate, {
                     name: pendingComponentAction.componentDisplay,
                   })
-                : pendingComponentAction?.action === 'disable'
-                  ? formatSettingsCopy(copy.settings.plugins.disableComponentTitleTemplate, {
+                : pendingComponentAction?.action === 'rollback'
+                  ? formatSettingsCopy(copy.settings.plugins.rollbackComponentTitleTemplate, {
                       name: pendingComponentAction.componentDisplay,
                     })
-                  : formatSettingsCopy(copy.settings.plugins.enableComponentTitleTemplate, {
-                      name: pendingComponentAction?.componentDisplay ?? '',
-                    })
+                  : pendingComponentAction?.action === 'restore'
+                    ? formatSettingsCopy(copy.settings.plugins.restoreComponentTitleTemplate, {
+                        name: pendingComponentAction.componentDisplay,
+                      })
+                    : pendingComponentAction?.action === 'disable'
+                      ? formatSettingsCopy(copy.settings.plugins.disableComponentTitleTemplate, {
+                          name: pendingComponentAction.componentDisplay,
+                        })
+                      : formatSettingsCopy(copy.settings.plugins.enableComponentTitleTemplate, {
+                          name: pendingComponentAction?.componentDisplay ?? '',
+                        })
           }
           body={
             pendingComponentAction?.action === 'approve'
               ? copy.settings.plugins.approveComponentBody
               : pendingComponentAction?.action === 'revoke'
                 ? copy.settings.plugins.revokeComponentBody
-                : pendingComponentAction?.action === 'disable'
-                  ? copy.settings.plugins.disableComponentBody
-                  : copy.settings.plugins.enableComponentBody
+                : pendingComponentAction?.action === 'rollback'
+                  ? copy.settings.plugins.rollbackComponentBody
+                  : pendingComponentAction?.action === 'restore'
+                    ? copy.settings.plugins.restoreComponentBody
+                    : pendingComponentAction?.action === 'disable'
+                      ? copy.settings.plugins.disableComponentBody
+                      : copy.settings.plugins.enableComponentBody
           }
           confirmLabel={
             pendingComponentAction?.action === 'approve'
               ? copy.settings.plugins.confirmApproveBtn
               : pendingComponentAction?.action === 'revoke'
                 ? copy.settings.plugins.confirmRevokeBtn
-                : pendingComponentAction?.action === 'disable'
-                  ? copy.settings.plugins.confirmDisableBtn
-                  : copy.settings.plugins.confirmEnableBtn
+                : pendingComponentAction?.action === 'rollback'
+                  ? copy.settings.plugins.confirmRollbackBtn
+                  : pendingComponentAction?.action === 'restore'
+                    ? copy.settings.plugins.confirmRestoreBtn
+                    : pendingComponentAction?.action === 'disable'
+                      ? copy.settings.plugins.confirmDisableBtn
+                      : copy.settings.plugins.confirmEnableBtn
           }
           cancelLabel={copy.settings.plugins.cancelBtn}
           onCancel={() => setPendingComponentAction(null)}
@@ -673,9 +979,13 @@ export function PluginsSection({
                 ? copy.settings.plugins.componentApprovedToast
                 : target.action === 'revoke'
                   ? copy.settings.plugins.componentRevokedToast
-                  : target.action === 'disable'
-                    ? copy.settings.plugins.componentDisabledToast
-                    : copy.settings.plugins.componentEnabledToast,
+                  : target.action === 'rollback'
+                    ? copy.settings.plugins.componentRolledBackToast
+                    : target.action === 'restore'
+                      ? copy.settings.plugins.componentRestoredToast
+                      : target.action === 'disable'
+                        ? copy.settings.plugins.componentDisabledToast
+                        : copy.settings.plugins.componentEnabledToast,
             );
           }}
         />

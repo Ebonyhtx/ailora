@@ -11,15 +11,20 @@ import {
   projectApprovalActionSummary,
 } from '../../approval/index.js';
 import {
+  appendAuditLog,
   getBriefRevisionStatus,
   listBriefRevisions,
   parseAcceptanceCriteriaJson,
+  withImmediateTx,
 } from '../../db/index.js';
 import {
   parseRunRecoveryState,
   isProjectableRunStep,
   projectRunFootprint,
   redoInterruptedRun,
+  extendEvaluatorBudgetForUser,
+  getRootRunId,
+  getTaskPausedReason,
   resumeInterruptedRun,
   resumePausedRun,
   updateRunBrief,
@@ -270,9 +275,8 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
     });
   });
 
-  app.post('/api/runs/:id/stop', (c) => {
+  app.post('/api/runs/:id/stop', async (c) => {
     const runId = c.req.param('id');
-    const stopped = deps.runStore.requestExplicitStop(runId);
     const treeRows = deps.db
       .prepare(
         `WITH RECURSIVE run_tree(id) AS (
@@ -283,9 +287,26 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
        SELECT id FROM run_tree`,
       )
       .all(runId) as Array<{ id: string }>;
+    const stopRun = async (idToStop: string): Promise<void> => {
+      if (deps.runControl) {
+        try {
+          const result = await deps.runControl({ runId: idToStop, action: 'cancel' });
+          if (result.ok) return;
+        } catch {
+          // Fall back to the store-level stop below.
+        }
+      }
+      deps.runStore.requestExplicitStop(idToStop);
+    };
+    await stopRun(runId);
     for (const child of treeRows) {
+      try {
+        await stopRun(child.id);
+      } catch {
+        // Ignore already-terminal children
+      }
       deps.progress?.note({
-        threadId: stopped.thread_id,
+        threadId: deps.runStore.requireRun(runId).thread_id,
         runId: child.id,
         state: 'idle',
         reason: 'explicit_stop_child',
@@ -293,6 +314,7 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
         isRoot: false,
       });
     }
+    const stopped = deps.runStore.requireRun(runId);
     deps.progress?.note({
       threadId: stopped.thread_id,
       runId: stopped.id,
@@ -341,9 +363,26 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
         .object({
           mode: z.enum(['resume', 'redo']).default('resume'),
           instruction: z.string().max(2000).optional(),
+          additional_budget_usd: z.number().positive().finite().max(1000).optional(),
         })
         .strict(),
     );
+    const additionalBudget = body.additional_budget_usd;
+    if (additionalBudget !== undefined) {
+      if (run.status !== 'paused' || body.mode === 'redo') {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          'additional_budget_usd is only accepted when resuming a paused budget checkpoint',
+        );
+      }
+      const rootRunId = getRootRunId(deps.db, id);
+      if (getTaskPausedReason(deps.db, rootRunId) !== 'budget_checkpoint') {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          'additional_budget_usd is only accepted for a paused budget_checkpoint run',
+        );
+      }
+    }
     if (run.status === 'running' || run.status === 'queued') {
       return c.json({ ok: true, run, source_run_id: id, mode: 'resume' as const });
     }
@@ -364,6 +403,36 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
     }
     const nowIso = new Date().toISOString();
     const instruction = body.instruction?.trim();
+    if (additionalBudget !== undefined) {
+      const actor = c.get('session')?.deviceId ?? 'user';
+      const rootRunId = getRootRunId(deps.db, id);
+      const previousMax = run.max_cost_usd;
+      const nextMax = Math.min(10_000, previousMax + additionalBudget);
+      withImmediateTx(deps.db, () => {
+        deps.db
+          .prepare('UPDATE runs SET max_cost_usd = ?, updated_at = ? WHERE id = ?')
+          .run(nextMax, nowIso, id);
+        deps.db
+          .prepare(
+            'UPDATE task_acceptance_state SET paused_reason = NULL, updated_at = ? WHERE root_run_id = ?',
+          )
+          .run(nowIso, rootRunId);
+        extendEvaluatorBudgetForUser(deps.db, rootRunId, additionalBudget, nowIso);
+        appendAuditLog(deps.db, {
+          actor,
+          plane: 'interaction',
+          action: 'run.budget_extended',
+          targetRef: id,
+          metadata: {
+            run_id: id,
+            additional_budget_usd: additionalBudget,
+            previous_max_cost_usd: previousMax,
+            max_cost_usd: nextMax,
+          },
+          timestamp: nowIso,
+        });
+      });
+    }
     let resolvedRunId = id;
     let effectiveMode: 'resume' | 'redo' = body.mode;
     if (deps.runControl) {

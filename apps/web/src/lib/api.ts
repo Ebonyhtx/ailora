@@ -1002,11 +1002,35 @@ export const ailoraApi = {
     name: string,
     type: import('./types.js').PluginComponentType,
     key: string,
-    action: 'approve' | 'revoke' | 'enable' | 'disable',
+    action: 'approve' | 'revoke' | 'enable' | 'disable' | 'rollback' | 'restore',
   ): Promise<{ readonly ok: boolean; readonly plugin: import('./types.js').PluginRecord }> {
     return requestJson(
       `/api/plugins/${encodeURIComponent(name)}/components/${encodeURIComponent(type)}/${encodeURIComponent(key)}/${action}`,
       { method: 'POST', body: '{}' },
+    );
+  },
+
+  dryRunPluginComponent(
+    name: string,
+    type: import('./types.js').PluginComponentType,
+    key: string,
+    request: {
+      readonly samples: readonly {
+        readonly id: string;
+        readonly input: string;
+        readonly expected?: string | undefined;
+      }[];
+      readonly max_cost_usd?: number | undefined;
+    },
+  ): Promise<{
+    readonly ok: boolean;
+    readonly plugin: import('./types.js').PluginRecord;
+    readonly trial_status: string;
+    readonly trial_result: Readonly<Record<string, unknown>>;
+  }> {
+    return requestJson(
+      `/api/plugins/${encodeURIComponent(name)}/components/${encodeURIComponent(type)}/${encodeURIComponent(key)}/dry-run`,
+      { method: 'POST', body: JSON.stringify(request) },
     );
   },
 

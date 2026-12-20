@@ -107,7 +107,7 @@ export function discoverSkillCatalog(
 export function formatSkillCatalogPrompt(skills: readonly DiscoveredSkillEntry[]): string {
   if (skills.length === 0) return '';
   return [
-    'Available playbooks (call `read_skill({ slug })` on demand before executing matching work; persist reusable workflows with `save_skill({ slug, name, description, instructions_md, allowed_tools?, egress_domains? })`):',
+    'Available playbooks (call `read_skill({ slug })` ONLY when its description directly matches the requested deliverable; skip playbooks for CLI tools, scripts, documents, tables or data tasks that do not ask for an interactive HTML app or companion avatar; persist reusable workflows with `save_skill({ slug, name, description, instructions_md, allowed_tools?, egress_domains? })`):',
     ...skills.map((s) => {
       const description =
         s.source === 'custom'

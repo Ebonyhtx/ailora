@@ -6,10 +6,12 @@ import {
   PluginComponentActionSchema,
   PluginComponentPatchSchema,
   PluginConfirmRequestSchema,
+  PluginDryRunRequestSchema,
   PluginImportRequestSchema,
 } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../../db/index.js';
 import { PluginService } from '../../db/plugin-store.js';
+import { runPluginComponentDryRun } from '../../orchestrator/plugin-dry-run.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 const MAX_UPLOAD_BASE64_CHARS = Math.ceil((50 * 1024 * 1024) / 3) * 4 + 64;
@@ -185,11 +187,45 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       plugin = svc.approveComponent(name, type, key, actor);
     } else if (action === 'revoke') {
       plugin = svc.revokeComponent(name, type, key, actor);
+    } else if (action === 'rollback') {
+      plugin = svc.rollbackComponent(name, type, key, actor);
+    } else if (action === 'restore') {
+      plugin = svc.restoreComponent(name, type, key, actor);
     } else {
       plugin = svc.setComponentEnabled(name, type, key, action === 'enable', actor);
     }
     deps.wsHub.flushPendingEvents();
     return c.json({ ok: true, plugin });
+  });
+
+  app.post('/api/plugins/:name/components/:type/:key/dry-run', async (c) => {
+    const name = c.req.param('name');
+    const type = c.req.param('type');
+    const key = c.req.param('key');
+    if (type !== 'skill' && type !== 'mcp' && type !== 'unsupported') {
+      throw new AiloraError('ERR_VALIDATION', `Invalid plugin component type "${type}"`);
+    }
+    const body = await parseJsonRequest(c, PluginDryRunRequestSchema);
+    const result = await runPluginComponentDryRun({
+      dataDir: deps.workspaceDataDir,
+      pluginService: service(),
+      pluginName: name,
+      componentType: type,
+      componentKey: key,
+      request: body,
+      actor: actorOf(c),
+      ...(deps.pluginDryRunSandbox ? { sandboxClient: deps.pluginDryRunSandbox } : {}),
+      ...(deps.pluginDryRunEvaluator
+        ? { evaluator: deps.pluginDryRunEvaluator }
+        : { gateway: deps.gateway }),
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json({
+      ok: true,
+      plugin: result.plugin,
+      trial_status: result.trial_status,
+      trial_result: result.trial_result,
+    });
   });
 
   app.patch('/api/plugins/:name/components/:key', async (c) => {

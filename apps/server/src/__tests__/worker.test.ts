@@ -271,8 +271,42 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       });
       expect(spilled.spilled).toBe(true);
       expect(spilled.spillRelPath).toContain('tasks/run_s1/tool-outputs/');
+      expect(spilled.workspaceRelPath).toMatch(/^tool-outputs\/grep-[0-9a-f]{8}\.txt$/);
       expect(existsSync(join(dir, spilled.spillRelPath!))).toBe(true);
       expect(readFileSync(join(dir, spilled.spillRelPath!), 'utf8')).toBe(huge);
+
+      const bounded = spillLargeToolOutput({
+        dataDir: dir,
+        runId: 'run_s1',
+        toolName: 'shell',
+        content: huge,
+        budget: { maxLines: 120, maxBytes: 1_200 },
+      });
+      expect(bounded.spilled).toBe(true);
+      expect(Buffer.byteLength(bounded.text, 'utf8')).toBeLessThanOrEqual(1_200);
+      expect(bounded.text).toContain('output truncated');
+      expect(bounded.text).toContain(bounded.workspaceRelPath!);
+      expect(bounded.text).toContain('row-1');
+      expect(bounded.text).toContain('row-2500');
+
+      const cjkHuge = Array.from(
+        { length: 400 },
+        (_, index) => `第${index + 1}行：${'汉字测试'.repeat(8)}`,
+      ).join('\n');
+      const boundedCjk = spillLargeToolOutput({
+        dataDir: dir,
+        runId: 'run_s1',
+        toolName: 'shell',
+        content: cjkHuge,
+        budget: { maxLines: 120, maxBytes: 1_200 },
+      });
+      expect(boundedCjk.spilled).toBe(true);
+      expect(Buffer.byteLength(boundedCjk.text, 'utf8')).toBeLessThanOrEqual(1_200);
+      expect(boundedCjk.text).toContain('output truncated');
+      expect(boundedCjk.text).toContain(boundedCjk.workspaceRelPath!);
+      expect(boundedCjk.text).toContain('第1行');
+      expect(boundedCjk.text).toContain('第400行');
+      expect(boundedCjk.text).not.toContain('\uFFFD');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -507,6 +541,51 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     const readySerialized = JSON.stringify(readyCall);
     expect(readySerialized).not.toContain('no isolated sandbox is attached in this run');
     expect(readySerialized).toContain('Registered worker-role tools (authoritative registry)');
+  });
+
+  it('disables provider reasoning for worker turns so generated tool calls stay prompt-cacheable', async () => {
+    const h = setupWorkerHarness([
+      toolResponse('finish', { summary: '完成。' }, 'tc_finish_cache_friendly'),
+    ]);
+    const requests: Array<{ disableReasoning?: boolean | undefined }> = [];
+    const original = h.gateway.generateText.bind(h.gateway);
+    h.gateway.generateText = async (req) => {
+      requests.push({ disableReasoning: req.disableReasoning });
+      return original(req);
+    };
+    try {
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const result = await adapter.execute(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_prompt_cache',
+          title: 'Prompt Cache Friendly Worker',
+          intent: 'Finish cleanly',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+        },
+      );
+      expect(result.status).toBe('completed');
+      expect(requests.length).toBeGreaterThan(0);
+      expect(requests.every((request) => request.disableReasoning === true)).toBe(true);
+    } finally {
+      h.cleanup();
+    }
   });
 
   it('exposes the canonical worker tools + finish, performs atomic multi-hunk rollback, and blocks subagent spawning', async () => {
@@ -974,7 +1053,19 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         },
       );
       expect(Object.keys(verifier.tools).sort()).toEqual(toolsForProfileNames('verifier').sort());
-      expect(Object.keys(verifier.tools).sort()).toEqual(['glob', 'grep', 'read', 'read_library']);
+      expect(Object.keys(verifier.tools).sort()).toEqual([
+        'artifact_glob',
+        'artifact_grep',
+        'artifact_read',
+        'inspect_image',
+        'read_library',
+        'submit_verdict',
+        'verify_browser',
+        'verify_exec',
+        'verify_job_kill',
+        'verify_job_poll',
+        'verify_job_start',
+      ]);
       for (const denied of [
         'write',
         'edit',
@@ -1726,6 +1817,85 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
           .map((call) => JSON.stringify(call))
           .some((text) => text.includes('<existing_app_html')),
       ).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('reuses a pre-published write collection item when finish publishes the same app board', async () => {
+    const appHtml = validAppHtml('灯下小读');
+    const capture: unknown[] = [];
+    const h = setupWorkerHarness(
+      [
+        toolResponse('write', {
+          path: 'apps/app/index.html',
+          content: appHtml,
+          publish_to_collection: true,
+          artifact_title: '灯下小读',
+        }),
+        toolResponse('finish', {
+          summary: '应用已经做好。',
+          publish_boards: [
+            {
+              deliverable_key: 'app',
+              html_path: 'apps/app/index.html',
+              title: '灯下小读',
+              summary: '可翻阅应用，点击卡片即可打开使用。',
+              app_mode: 'interactive',
+            },
+          ],
+        }),
+        textResponse('应用已经做好。'),
+      ],
+      capture,
+    );
+    try {
+      const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const spec = {
+        runId: h.runId,
+        threadId: 'thread_main',
+        traceId: 'tr_reuse_pre_published',
+        title: '灯下小读',
+        intent: '做一个可交互的翻阅应用',
+        mode: 'react' as const,
+        adapter: 'builtin' as const,
+        acceptanceCriteria: [],
+        workspaceSubdir: `tasks/${h.runId}`,
+        maxRounds: 4,
+        maxCostUsd: 1.0,
+        timeoutMs: 60_000,
+        inputRefs: [],
+        metadata: { task_kind: 'interactive_app' },
+      };
+      const ctx = {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: h.gateway,
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+        browserSessionManager: createFakeBrowserSessionPort(),
+        deskBridge: bridge,
+      };
+      const res = await adapter.execute(spec, ctx);
+      expect(res.status).toBe('completed');
+      const items = h.db
+        .prepare(
+          `SELECT id, title, tags_json FROM library_items
+           WHERE source_run_id = ? AND deleted_at IS NULL`,
+        )
+        .all(h.runId) as Array<{ id: string; title: string; tags_json: string }>;
+      expect(items).toHaveLength(1);
+      expect(items[0]?.title).toBe('灯下小读');
+      expect(items[0]?.tags_json).toContain('board');
+      const board = h.db
+        .prepare(
+          'SELECT entry_library_item_id FROM boards WHERE source_run_id = ? AND deleted_at IS NULL',
+        )
+        .get(h.runId) as { entry_library_item_id: string };
+      expect(board.entry_library_item_id).toBe(items[0]?.id);
+      expect(res.artifacts.filter((a) => a.isBoard)).toHaveLength(1);
     } finally {
       h.cleanup();
     }
@@ -2708,13 +2878,13 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
         item_id: 'lib_bundle_read_1',
       })) as {
         ok: boolean;
-        bundle?: { files?: Array<{ path: string; bytes: number }> };
+        metadata?: { bundle?: { files?: Array<{ path: string; bytes: number }> } };
       };
       expect(verifierBundleRead.ok).toBe(true);
-      expect(verifierBundleRead.bundle?.files?.[0]?.path).toBe(
-        '<untrusted_artifact source="bundle-path" trust="untrusted-data">\nassets/app.js\n</untrusted_artifact>',
+      expect(verifierBundleRead.metadata?.bundle?.files?.[0]?.path).toBe(
+        '<untrusted_artifact source="library://lib_bundle_read_1#bundle-file/0" trust="untrusted-data">\nassets/app.js\n</untrusted_artifact>',
       );
-      expect(verifierBundleRead.bundle?.files?.[1]?.path).toContain('index.html');
+      expect(verifierBundleRead.metadata?.bundle?.files?.[1]?.path).toContain('index.html');
       const notesRead = (await exec(tools.read!, { path: 'notes/private.md' })) as { ok: boolean };
       expect(notesRead.ok).toBe(false);
       if (symlinkEscapeReady) {

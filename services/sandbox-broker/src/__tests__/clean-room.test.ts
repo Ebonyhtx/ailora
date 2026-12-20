@@ -30,6 +30,7 @@ import {
   SandboxBrokerRuntime,
   artifactManifestSha256,
   directoryBytes,
+  directorySafetyViolation,
   buildHardenedDockerArgs,
   buildUpstreamRequestHeaders,
   startEgressProxy,
@@ -143,7 +144,7 @@ describe('sandbox-broker clean-room mounts, profiles and quotas', () => {
       const joined = built.dockerArgs.join(' ');
       expect(joined).toContain('/artifact:ro');
       expect(joined).toContain('/evidence:rw');
-      expect(joined).toContain('--tmpfs=/scratch:rw,nosuid,nodev,exec,size=128m');
+      expect(joined).toContain('--tmpfs=/scratch:rw,nosuid,nodev,exec,size=128m,mode=1777');
       expect(joined).toContain('AILORA_ARTIFACT_DIR=/artifact');
       expect(joined).toContain('AILORA_EVIDENCE_DIR=/evidence');
       expect(joined).toContain('--network=none');
@@ -176,7 +177,9 @@ describe('sandbox-broker clean-room mounts, profiles and quotas', () => {
         { dataHostDir: dir, allowedImages: [DEFAULT_SANDBOX_IMAGE] },
       );
       expect(build.dockerArgs).toContain('3072m');
-      expect(build.dockerArgs).toContain('--tmpfs=/scratch:rw,nosuid,nodev,exec,size=1024m');
+      expect(build.dockerArgs).toContain(
+        '--tmpfs=/scratch:rw,nosuid,nodev,exec,size=1024m,mode=1777',
+      );
       expect(build.request.memory_mb).toBe(3072);
       expect(build.request.cpus).toBe(2);
       expect(build.request.pids_limit).toBe(256);
@@ -493,6 +496,61 @@ describe('sandbox-broker clean-room mounts, profiles and quotas', () => {
       const linkPath = join(dir, 'link-to-dir');
       symlinkSync(targetDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
       expect(directoryBytes(linkPath)).toBe(Number.POSITIVE_INFINITY);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects internal symlinks in evidence subdirectories before starting clean-room jobs', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-cleanroom-evidence-link-'));
+    try {
+      const evidenceDir = join(dir, 'tasks', 'run_link_evidence-evidence');
+      const logsDir = join(evidenceDir, 'logs');
+      mkdirSync(logsDir, { recursive: true });
+      const outsideTarget = join(dir, 'outside-secret');
+      mkdirSync(outsideTarget, { recursive: true });
+      symlinkSync(
+        outsideTarget,
+        join(logsDir, 'planted.stdout.log'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      expect(directoryBytes(evidenceDir)).toBe(Number.POSITIVE_INFINITY);
+      expect(directorySafetyViolation(evidenceDir, 'Evidence directory')).toMatch(
+        /symbolic link at "logs[/\\]planted\.stdout\.log"/,
+      );
+
+      let runnerCalls = 0;
+      const runtime = new SandboxBrokerRuntime({
+        dataHostDir: dir,
+        dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
+        runner: {
+          async runContainer() {
+            runnerCalls += 1;
+            return {
+              exitCode: 0,
+              timedOut: false,
+              oomKilled: false,
+              stdout: '',
+              stderr: '',
+              truncated: false,
+            };
+          },
+          async killContainer() {},
+        },
+      });
+      const error = await captureRejection(
+        runtime.execJob(
+          makeExecRequest({
+            job_id: 'job_link_evidence',
+            run_id: 'run_link_evidence',
+            workspace_subdir: 'tasks/run_link_evidence',
+            mounts: { evidence_subdir: 'tasks/run_link_evidence-evidence' },
+          }),
+        ),
+        'ERR_SANDBOX_PATH_VIOLATION',
+      );
+      expect(error.message).toContain('symbolic link');
+      expect(runnerCalls).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

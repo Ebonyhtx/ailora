@@ -5,6 +5,7 @@ import {
   AgentToolProfileSchema,
   ApiErrorEnvelopeSchema,
   BoardBridgeEnvelopeSchema,
+  BrowserBridgeHelloSchema,
   CharacterConfigSchema,
   containsCspBlockedEval,
   sanitizeBoardHtml,
@@ -36,22 +37,44 @@ import {
   AcceptanceEvidenceSchema,
   CheckCriterionSchema,
   CheckStatusSchema,
+  PluginComponentActionSchema,
+  PluginComponentRecordSchema,
+  PluginDryRunRequestSchema,
   MAIN_ACCEPTANCE_MAX_OUTPUT_TOKENS,
   MAIN_ACCEPTANCE_TIMEOUT_MS,
   MAIN_SIMPLE_PRESENTATION_MAX_OUTPUT_TOKENS,
   MAIN_SIMPLE_PRESENTATION_TIMEOUT_MS,
-  MAX_AUTO_ACCEPTANCE_RETRIES,
-  MAX_RETRY_COST_USD,
+  ACTIVE_ROUTE_RULE_IDS,
+  LEGACY_VERIFICATION_ROUTES,
+  LEGACY_ACCEPTANCE_STATES,
   ROUTE_MAPPING_VERSION,
+  CARRIER_CHECK_CATALOG_VERSION,
+  CARRIER_CHECK_IDS,
+  SURFACE_ONLY_ARTIFACT_KINDS,
+  EVALUATOR_EVIDENCE_KINDS,
+  EVAL_BUDGET_TIERS,
+  EVAL_BUDGETS,
+  EVAL_ELASTICITY_DEFAULT,
+  EVAL_ELASTICITY_MAX,
+  EVAL_ELASTICITY_MIN,
+  EVAL_FUSE_COMPACTION_LIMIT,
+  EVAL_FUSE_REPEAT_LIMIT,
+  EVAL_FUSE_REPEAT_WINDOW,
+  EVAL_UNIFIED_COST_GUARD_SOURCE,
+  AcceptanceStateSchema,
+  EvaluatorBudgetStateSchema,
+  EvaluatorEvidenceLedgerEntrySchema,
+  SubmitVerdictSchema,
+  InspectImageCheckSchema,
+  InspectImageFindingSchema,
+  isActiveVerificationRoute,
+  isLegacyVerificationRoute,
   RouteDecisionSchema,
   SpawnRunCommandSchema,
   SubagentDispatchSchema,
   SubagentHandoffSchema,
   SubagentRoleSchema,
   VerificationDecisionSchema,
-  VERIFIER_MAX_OUTPUT_TOKENS,
-  VERIFIER_MAX_TOOL_CALLS,
-  VERIFIER_TIMEOUT_MS,
   WORKER_FAILURE_RETRY_MAX,
   WORKER_HEARTBEAT_INTERVAL_MS,
   WORKER_STALL_TIMEOUT_MS,
@@ -638,7 +661,64 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
     ]) {
       expect(getToolDefinition(retired)).toBeUndefined();
     }
-    expect(verifierTools).toEqual(['glob', 'grep', 'read', 'read_library']);
+    expect(verifierTools).toEqual([
+      'artifact_glob',
+      'artifact_grep',
+      'artifact_read',
+      'inspect_image',
+      'read_library',
+      'submit_verdict',
+      'verify_browser',
+      'verify_exec',
+      'verify_job_kill',
+      'verify_job_poll',
+      'verify_job_start',
+    ]);
+    expect(verifierTools).toHaveLength(11);
+    for (const denied of [
+      'read',
+      'glob',
+      'grep',
+      'write',
+      'shell',
+      'web_fetch',
+      'delegate_worker',
+      'present_media',
+    ]) {
+      expect(verifierTools).not.toContain(denied);
+    }
+    const inspectDef = getToolDefinition('inspect_image')!.inputSchema;
+    expect(
+      inspectDef.safeParse({
+        source: { artifact_path: 'image.png' },
+        checks: ['blank', 'error_text'],
+      }).success,
+    ).toBe(true);
+    expect(
+      inspectDef.safeParse({
+        source: { artifact_path: 'image.png' },
+        checks: ['aesthetic'],
+      }).success,
+    ).toBe(false);
+    const verdictDef = getToolDefinition('submit_verdict')!.inputSchema;
+    expect(
+      verdictDef.safeParse({
+        verdict: 'pass',
+        summary: 'all criteria passed',
+        criteria: [{ criterion: 'looks clear', status: 'satisfied', evidence_refs: ['ev_1'] }],
+        evidence_refs: ['ev_1'],
+      }).success,
+    ).toBe(true);
+    // Empty criteria is schema-valid for packets without objective criteria; runtime verdict
+    // validation still rejects evidence-free passes and invented criteria.
+    expect(
+      verdictDef.safeParse({
+        verdict: 'pass',
+        summary: 'no criteria',
+        criteria: [],
+        evidence_refs: [],
+      }).success,
+    ).toBe(true);
     expect(workerTools).not.toContain('git_status');
     expect(workerTools).not.toContain('git_diff');
     const finishSchema = getToolDefinition('finish')!.inputSchema as unknown as {
@@ -656,12 +736,14 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
 
   it('authorizes every tool call against the caller role with a structured protocol error', () => {
     expect(isToolAllowedForRole('main', 'present_media')).toBe(true);
-    expect(isToolAllowedForRole('verifier', 'read')).toBe(true);
+    expect(isToolAllowedForRole('verifier', 'artifact_read')).toBe(true);
+    expect(isToolAllowedForRole('verifier', 'read')).toBe(false);
     expect(isToolAllowedForRole('worker', 'present_media')).toBe(false);
     expect(isToolAllowedForRole('worker', 'spawn_subagent')).toBe(false);
 
     const denied: Array<[Parameters<typeof assertToolAllowedForRole>[0], string]> = [
       ['worker', 'present_media'],
+      ['verifier', 'read'],
       ['verifier', 'write'],
       ['verifier', 'shell'],
       ['verifier', 'web_fetch'],
@@ -692,7 +774,7 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
     );
     expect(() => assertToolAllowedForRole('worker', 'ask_user')).toThrowError(/Unknown tool/);
     expect(() => assertToolAllowedForRole('main', 'present_media')).not.toThrow();
-    expect(() => assertToolAllowedForRole('verifier', 'grep')).not.toThrow();
+    expect(() => assertToolAllowedForRole('verifier', 'artifact_grep')).not.toThrow();
   });
 
   it('accepts only worker dispatch in delegate_worker and rejects retired coordinator roles', () => {
@@ -761,21 +843,50 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
     { check_id: 'doc.links_reachable' },
   ];
 
-  it('freezes numeric caps, versions, artifact kinds, and check catalog ids', () => {
-    expect(ROUTE_MAPPING_VERSION).toBe('2026-12-17.v1');
+  it('freezes Phase 3 numeric envelopes, route mapping, carrier catalog and legacy read-only markers', () => {
+    expect(ROUTE_MAPPING_VERSION).toBe('2026-12-20.v1');
     expect(CHECK_CATALOG_VERSION).toBe('2026-12-17.v1');
-    expect(MAX_AUTO_ACCEPTANCE_RETRIES).toBe(2);
-    expect(MAX_RETRY_COST_USD).toBe(0.5);
+    expect(CARRIER_CHECK_CATALOG_VERSION).toBe('2026-12-20.v1');
     expect(WORKER_FAILURE_RETRY_MAX).toBe(1);
-    expect(VERIFIER_TIMEOUT_MS).toBe(90_000);
-    expect(VERIFIER_MAX_TOOL_CALLS).toBe(12);
-    expect(VERIFIER_MAX_OUTPUT_TOKENS).toBe(1200);
     expect(MAIN_SIMPLE_PRESENTATION_TIMEOUT_MS).toBe(30_000);
     expect(MAIN_SIMPLE_PRESENTATION_MAX_OUTPUT_TOKENS).toBe(300);
     expect(MAIN_ACCEPTANCE_TIMEOUT_MS).toBe(60_000);
     expect(MAIN_ACCEPTANCE_MAX_OUTPUT_TOKENS).toBe(600);
     expect(WORKER_HEARTBEAT_INTERVAL_MS).toBe(30_000);
     expect(WORKER_STALL_TIMEOUT_MS).toBe(120_000);
+    expect([...EVAL_BUDGET_TIERS]).toEqual(['light', 'standard', 'deep']);
+    expect(EVAL_BUDGETS).toEqual({
+      light: { calls: 30, time_ms: 180_000 },
+      standard: { calls: 80, time_ms: 480_000 },
+      deep: { calls: 180, time_ms: 900_000 },
+    });
+    expect(EVAL_ELASTICITY_DEFAULT).toBe(1.0);
+    expect(EVAL_ELASTICITY_MIN).toBe(0.5);
+    expect(EVAL_ELASTICITY_MAX).toBe(2.0);
+    expect(EVAL_FUSE_REPEAT_WINDOW).toBe(20);
+    expect(EVAL_FUSE_REPEAT_LIMIT).toBe(3);
+    expect(EVAL_FUSE_COMPACTION_LIMIT).toBe(2);
+    expect(EVAL_UNIFIED_COST_GUARD_SOURCE).toBe('v_run_cost_subtree_sum');
+    expect([...EVALUATOR_EVIDENCE_KINDS]).toEqual([
+      'artifact_read',
+      'artifact_glob',
+      'artifact_grep',
+      'read_library',
+      'verify_exec',
+      'verify_job',
+      'verify_browser',
+      'inspect_image',
+      'carrier',
+    ]);
+    expect([...CARRIER_CHECK_IDS]).toHaveLength(8);
+    expect(new Set(CARRIER_CHECK_IDS).size).toBe(8);
+    for (const id of CARRIER_CHECK_IDS) expect(id.startsWith('carrier.')).toBe(true);
+    expect([...SURFACE_ONLY_ARTIFACT_KINDS]).toEqual([
+      'markdown_document',
+      'plain_text_document',
+      'json_data',
+      'csv_data',
+    ]);
     expect([...CHECK_ONLY_ARTIFACT_KINDS]).toEqual([
       'static_html',
       'markdown_document',
@@ -787,9 +898,35 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
     expect(CHECK_IDS_BY_FAMILY.document).toHaveLength(4);
     expect(CHECK_IDS_BY_FAMILY.data_result).toHaveLength(4);
     expect(CheckStatusSchema.safeParse('skipped').success).toBe(false);
+    expect([...LEGACY_VERIFICATION_ROUTES]).toEqual([
+      'check_only',
+      'check_plus_verifier',
+      'external_commitment',
+      'human_checkpoint',
+    ]);
+    expect([...ACTIVE_ROUTE_RULE_IDS]).toEqual([
+      'R-NONE-01',
+      'R-SURFACE-01',
+      'R-EVAL-01',
+      'R-EVAL-EXT-01',
+      'R-EVAL-FC-01',
+    ]);
+    expect(AcceptanceStateSchema.options).toEqual([
+      'verified_pass',
+      'surface_only_unverified',
+      'failed',
+      'env_unavailable',
+    ]);
+    expect([...LEGACY_ACCEPTANCE_STATES]).toEqual(['unknown', 'passed', 'not_applicable']);
+    expect(AcceptanceStateSchema.safeParse('passed').success).toBe(false);
+    expect(AcceptanceStateSchema.safeParse('verified_pass').success).toBe(true);
+    expect(isActiveVerificationRoute('surface_only')).toBe(true);
+    expect(isActiveVerificationRoute('check_only')).toBe(false);
+    expect(isLegacyVerificationRoute('check_only')).toBe(true);
+    expect(isLegacyVerificationRoute('surface_only')).toBe(false);
   });
 
-  it('derives routes with fixed precedence EXT > NONE > SIMPLE > FC > COMPLEX-02 > COMPLEX-01', () => {
+  it('derives Phase 3 routes with fixed precedence EXT > NONE > SURFACE_ONLY > FC > EVAL and orthogonal human gates', () => {
     const ext = deriveRouteDecision({
       deliverable_count: 1,
       artifact_kind: 'static_html',
@@ -797,34 +934,64 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
       check_criteria: [{ check_id: 'web.file_exists_readable' }],
       external_commitment: true,
     });
-    expect(ext.route).toBe('external_commitment');
-    expect(ext.matched_rule_id).toBe('R-EXT-01');
+    expect(ext.route).toBe('independent_eval');
+    expect(ext.matched_rule_id).toBe('R-EVAL-EXT-01');
+    expect(ext.human_checkpoint_required).toBe(true);
+    expect(ext.human_checkpoint_reasons).toEqual(['external_commitment']);
     expect(ext.reason_codes).toEqual(['external_commitment']);
-    expect(ext.route).not.toBe('check_only');
+    expect(ext.route).not.toBe('surface_only');
 
     const none = deriveRouteDecision({
       deliverable_count: 0,
-      acceptance_criteria: ['写得好一点'],
       external_commitment: false,
     });
     expect(none.route).toBe('none');
     expect(none.matched_rule_id).toBe('R-NONE-01');
     expect(none.reason_codes).toEqual(['no_deliverable_no_external_commitment']);
 
+    const zeroCountWithAcceptance = deriveRouteDecision({
+      deliverable_count: 0,
+      acceptance_criteria: ['写得好一点'],
+      external_commitment: false,
+    });
+    expect(zeroCountWithAcceptance.route).toBe('independent_eval');
+    expect(zeroCountWithAcceptance.matched_rule_id).toBe('R-EVAL-FC-01');
+    expect(zeroCountWithAcceptance.reason_codes).toEqual(['incomplete_manifest']);
+
+    const surfaceDoc = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'markdown_document',
+      artifact_kinds: ['markdown_document'],
+    });
+    expect(surfaceDoc.route).toBe('surface_only');
+    expect(surfaceDoc.matched_rule_id).toBe('R-SURFACE-01');
+    expect(surfaceDoc.artifact_kind).toBe('markdown_document');
+    expect(surfaceDoc.criterion_check_ids).toEqual([]);
+    expect(surfaceDoc.reason_codes).toEqual(['single_surface_only_artifact']);
+
+    const surfaceStaticHtml = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'static_html',
+      artifact_kinds: ['static_html'],
+    });
+    expect(surfaceStaticHtml.route).toBe('independent_eval');
+    expect(surfaceStaticHtml.matched_rule_id).toBe('R-EVAL-01');
+    expect(surfaceStaticHtml.reason_codes).toEqual(['artifact_kind_not_allowlisted']);
+
     const zeroCountWithArtifact = deriveRouteDecision({
       deliverable_count: 0,
       artifact_kind: 'markdown_document',
     });
-    expect(zeroCountWithArtifact.route).toBe('check_plus_verifier');
-    expect(zeroCountWithArtifact.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(zeroCountWithArtifact.route).toBe('independent_eval');
+    expect(zeroCountWithArtifact.matched_rule_id).toBe('R-EVAL-FC-01');
     expect(zeroCountWithArtifact.reason_codes).toEqual(['incomplete_manifest']);
 
     const zeroCountWithCriteria = deriveRouteDecision({
       deliverable_count: 0,
       check_criteria: [{ check_id: 'doc.non_empty' }],
     });
-    expect(zeroCountWithCriteria.route).toBe('check_plus_verifier');
-    expect(zeroCountWithCriteria.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(zeroCountWithCriteria.route).toBe('independent_eval');
+    expect(zeroCountWithCriteria.matched_rule_id).toBe('R-EVAL-FC-01');
     expect(zeroCountWithCriteria.reason_codes).toEqual(['incomplete_manifest']);
 
     const emptyKindsFallback = deriveRouteDecision({
@@ -832,37 +999,41 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
       artifact_kind: 'markdown_document',
       artifact_kinds: [],
     });
-    expect(emptyKindsFallback.route).toBe('check_plus_verifier');
-    expect(emptyKindsFallback.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(emptyKindsFallback.route).toBe('independent_eval');
+    expect(emptyKindsFallback.matched_rule_id).toBe('R-EVAL-FC-01');
     expect(emptyKindsFallback.reason_codes).toEqual(['incomplete_manifest']);
 
-    const simpleDoc = deriveRouteDecision({
+    const docWithChecks = deriveRouteDecision({
       deliverable_count: 1,
       artifact_kind: 'markdown_document',
       artifact_kinds: ['markdown_document'],
       check_criteria: docCriteria,
     });
-    expect(simpleDoc.route).toBe('check_only');
-    expect(simpleDoc.matched_rule_id).toBe('R-SIMPLE-01');
-    expect(simpleDoc.artifact_kind).toBe('markdown_document');
-    expect(simpleDoc.criterion_check_ids).toEqual([
+    expect(docWithChecks.route).toBe('independent_eval');
+    expect(docWithChecks.matched_rule_id).toBe('R-EVAL-01');
+    expect(docWithChecks.artifact_kind).toBe('markdown_document');
+    expect(docWithChecks.criterion_check_ids).toEqual([
       'doc.file_exists',
       'doc.non_empty',
       'doc.encoding_format_parseable',
       'doc.links_reachable',
     ]);
-    expect(simpleDoc.reason_codes).toEqual(['single_allowlisted_artifact_all_criteria_mapped']);
+    expect(docWithChecks.reason_codes).toEqual(['semantic_criteria']);
 
-    const simpleHtml = deriveRouteDecision({
+    const htmlWithChecks = deriveRouteDecision({
       deliverable_count: 1,
       artifact_kind: 'static_html',
       artifact_kinds: ['static_html'],
       check_criteria: CHECK_IDS_BY_FAMILY.web_app.map((check_id) => ({ check_id })),
     });
-    expect(simpleHtml.route).toBe('check_only');
-    expect(simpleHtml.matched_rule_id).toBe('R-SIMPLE-01');
+    expect(htmlWithChecks.route).toBe('independent_eval');
+    expect(htmlWithChecks.matched_rule_id).toBe('R-EVAL-01');
+    expect(htmlWithChecks.reason_codes).toEqual([
+      'artifact_kind_not_allowlisted',
+      'semantic_criteria',
+    ]);
 
-    const simpleJson = deriveRouteDecision({
+    const jsonWithChecks = deriveRouteDecision({
       deliverable_count: 1,
       artifact_kind: 'json_data',
       artifact_kinds: ['json_data'],
@@ -882,15 +1053,16 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
         },
       ],
     });
-    expect(simpleJson.route).toBe('check_only');
+    expect(jsonWithChecks.route).toBe('independent_eval');
     const missingParamsJson = deriveRouteDecision({
       deliverable_count: 1,
       artifact_kind: 'json_data',
       artifact_kinds: ['json_data'],
       check_criteria: [{ check_id: 'data.schema_valid' }],
     });
-    expect(missingParamsJson.route).toBe('check_plus_verifier');
-    expect(missingParamsJson.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(missingParamsJson.route).toBe('independent_eval');
+    expect(missingParamsJson.matched_rule_id).toBe('R-EVAL-FC-01');
+    expect(missingParamsJson.reason_codes).toEqual(['unmapped_criterion']);
 
     const semantic = deriveRouteDecision({
       deliverable_count: 1,
@@ -898,9 +1070,9 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
       artifact_kinds: ['markdown_document'],
       acceptance_criteria: ['文笔自然、内容准确'],
     });
-    expect(semantic.route).toBe('check_plus_verifier');
-    expect(semantic.matched_rule_id).toBe('R-COMPLEX-01');
-    expect(semantic.reason_codes).toContain('semantic_criteria');
+    expect(semantic.route).toBe('independent_eval');
+    expect(semantic.matched_rule_id).toBe('R-EVAL-01');
+    expect(semantic.reason_codes).toEqual(['semantic_criteria']);
 
     const interactive = deriveRouteDecision({
       deliverable_count: 1,
@@ -908,9 +1080,12 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
       artifact_kinds: ['static_html'],
       flags: { interactive_semantics: true },
     });
-    expect(interactive.route).toBe('check_plus_verifier');
-    expect(interactive.matched_rule_id).toBe('R-COMPLEX-01');
-    expect(interactive.reason_codes).toEqual(['interactive_semantics']);
+    expect(interactive.route).toBe('independent_eval');
+    expect(interactive.matched_rule_id).toBe('R-EVAL-01');
+    expect(interactive.reason_codes).toEqual([
+      'interactive_semantics',
+      'artifact_kind_not_allowlisted',
+    ]);
 
     const userIntent = deriveRouteDecision({
       deliverable_count: 1,
@@ -918,7 +1093,8 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
       artifact_kinds: ['plain_text_document'],
       flags: { user_intent_alignment: true },
     });
-    expect(userIntent.matched_rule_id).toBe('R-COMPLEX-01');
+    expect(userIntent.route).toBe('independent_eval');
+    expect(userIntent.matched_rule_id).toBe('R-EVAL-01');
     expect(userIntent.reason_codes).toEqual(['user_intent_alignment']);
 
     const multi = deriveRouteDecision({
@@ -926,27 +1102,39 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
       artifact_kinds: ['markdown_document', 'markdown_document', 'markdown_document'],
       acceptance_criteria: [],
     });
-    expect(multi.route).toBe('check_plus_verifier');
-    expect(multi.matched_rule_id).toBe('R-COMPLEX-02');
-    expect(multi.reason_codes).toContain('multi_artifact');
+    expect(multi.route).toBe('independent_eval');
+    expect(multi.matched_rule_id).toBe('R-EVAL-01');
+    expect(multi.reason_codes).toEqual(['multi_artifact']);
 
     const codePatch = deriveRouteDecision({
       deliverable_count: 1,
       artifact_kind: 'code_patch',
       artifact_kinds: ['code_patch'],
     });
-    expect(codePatch.route).toBe('check_plus_verifier');
-    expect(codePatch.matched_rule_id).toBe('R-COMPLEX-02');
+    expect(codePatch.route).toBe('independent_eval');
+    expect(codePatch.matched_rule_id).toBe('R-EVAL-01');
     expect(codePatch.reason_codes).toEqual(['artifact_kind_not_allowlisted']);
 
-    const flagsComplex02 = deriveRouteDecision({
+    const codePatchWithCheck = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'code_patch',
+      artifact_kinds: ['code_patch'],
+      check_criteria: [{ check_id: 'doc.non_empty' }],
+    });
+    expect(codePatchWithCheck.route).toBe('independent_eval');
+    expect(codePatchWithCheck.matched_rule_id).toBe('R-EVAL-FC-01');
+    expect(codePatchWithCheck.reason_codes).toEqual(['unmapped_criterion']);
+    expect(codePatchWithCheck.criterion_check_ids).toEqual([]);
+
+    const flagsComplex = deriveRouteDecision({
       deliverable_count: 1,
       artifact_kind: 'markdown_document',
       artifact_kinds: ['markdown_document'],
       flags: { cross_artifact_consistency: true, external_fact_check: true, dynamic_content: true },
     });
-    expect(flagsComplex02.matched_rule_id).toBe('R-COMPLEX-02');
-    expect(flagsComplex02.reason_codes).toEqual([
+    expect(flagsComplex.route).toBe('independent_eval');
+    expect(flagsComplex.matched_rule_id).toBe('R-EVAL-01');
+    expect(flagsComplex.reason_codes).toEqual([
       'cross_artifact_consistency',
       'external_fact_check',
       'dynamic_content',
@@ -958,7 +1146,8 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
       artifact_kinds: ['mystery_binary'],
       acceptance_criteria: ['something'],
     });
-    expect(unknownKind.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(unknownKind.route).toBe('independent_eval');
+    expect(unknownKind.matched_rule_id).toBe('R-EVAL-FC-01');
     expect(unknownKind.reason_codes).toEqual(['unknown_artifact_kind']);
 
     const incompleteManifest = deriveRouteDecision({
@@ -966,14 +1155,16 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
       artifact_kind: 'markdown_document',
       artifact_kinds: ['markdown_document'],
     });
-    expect(incompleteManifest.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(incompleteManifest.route).toBe('independent_eval');
+    expect(incompleteManifest.matched_rule_id).toBe('R-EVAL-FC-01');
     expect(incompleteManifest.reason_codes).toEqual(['incomplete_manifest']);
 
     const missingManifest = deriveRouteDecision({
       deliverable_count: 1,
       acceptance_criteria: ['something'],
     });
-    expect(missingManifest.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(missingManifest.route).toBe('independent_eval');
+    expect(missingManifest.matched_rule_id).toBe('R-EVAL-FC-01');
     expect(missingManifest.reason_codes).toEqual(['missing_field']);
 
     const invalidCheckId = deriveRouteDecision({
@@ -982,7 +1173,8 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
       artifact_kinds: ['markdown_document'],
       check_criteria: [{ check_id: 'web.syntax_parse' }],
     });
-    expect(invalidCheckId.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(invalidCheckId.route).toBe('independent_eval');
+    expect(invalidCheckId.matched_rule_id).toBe('R-EVAL-FC-01');
     expect(invalidCheckId.reason_codes).toEqual(['unmapped_criterion']);
 
     const unknownCheckId = deriveRouteDecision({
@@ -991,38 +1183,40 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
       artifact_kinds: ['markdown_document'],
       check_criteria: [{ check_id: 'doc.invented_check' }],
     });
-    expect(unknownCheckId.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(unknownCheckId.route).toBe('independent_eval');
+    expect(unknownCheckId.matched_rule_id).toBe('R-EVAL-FC-01');
     expect(unknownCheckId.reason_codes).toEqual(['unmapped_criterion']);
-
-    const missingCriteria = deriveRouteDecision({
-      deliverable_count: 1,
-      artifact_kind: 'markdown_document',
-      artifact_kinds: ['markdown_document'],
-    });
-    expect(missingCriteria.route).toBe('check_plus_verifier');
-    expect(missingCriteria.matched_rule_id).toBe('R-COMPLEX-FC-01');
-    expect(missingCriteria.reason_codes).toEqual(['missing_field']);
   });
 
   it('validates RouteDecision, VerificationDecision, and structured SubagentHandoff shapes', () => {
-    const validRoute = deriveRouteDecision({
+    const surfaceRoute = deriveRouteDecision({
       deliverable_count: 1,
       artifact_kind: 'markdown_document',
       artifact_kinds: ['markdown_document'],
-      check_criteria: docCriteria,
     });
-    expect(RouteDecisionSchema.safeParse(validRoute).success).toBe(true);
+    expect(RouteDecisionSchema.safeParse(surfaceRoute).success).toBe(true);
     expect(
       RouteDecisionSchema.safeParse({
-        ...validRoute,
-        criterion_check_ids: [],
+        ...surfaceRoute,
+        criterion_check_ids: ['doc.made_up'],
       }).success,
     ).toBe(false);
     expect(
       RouteDecisionSchema.safeParse({
-        ...validRoute,
-        route: 'check_plus_verifier',
+        ...surfaceRoute,
+        route: 'independent_eval',
         matched_rule_id: 'R-EXT-01',
+      }).success,
+    ).toBe(false);
+    expect(
+      RouteDecisionSchema.safeParse({
+        route: 'surface_only',
+        matched_rule_id: 'R-SURFACE-01',
+        criterion_check_ids: [],
+        reason_codes: ['single_surface_only_artifact'],
+        mapping_version: '2026-12-20.v1',
+        human_checkpoint_required: true,
+        human_checkpoint_reasons: [],
       }).success,
     ).toBe(false);
 
@@ -1123,6 +1317,22 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
     expect(
       AcceptanceEvidenceSchema.safeParse({
         check_id: 'doc.made_up',
+        kind: 'deterministic',
+        status: 'passed',
+        summary_ref: 'x',
+      }).success,
+    ).toBe(false);
+    expect(
+      AcceptanceEvidenceSchema.safeParse({
+        check_id: 'carrier.magic_matches',
+        kind: 'deterministic',
+        status: 'passed',
+        summary_ref: 'x',
+      }).success,
+    ).toBe(true);
+    expect(
+      AcceptanceEvidenceSchema.safeParse({
+        check_id: 'carrier.made_up',
         kind: 'deterministic',
         status: 'passed',
         summary_ref: 'x',
@@ -1547,7 +1757,7 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
     ).toBe(true);
   });
 
-  it('derives human_checkpoint routing from structured fields/kinds only with fixed precedence', () => {
+  it('derives orthogonal human gates from structured fields/kinds in Phase 3 routes', () => {
     const extWithHuman = deriveRouteDecision({
       deliverable_count: 1,
       artifact_kind: 'markdown_document',
@@ -1555,18 +1765,24 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       external_commitment: true,
       human_judgment_criteria: ['语气要克制'],
     });
-    expect(extWithHuman.route).toBe('external_commitment');
-    expect(extWithHuman.matched_rule_id).toBe('R-EXT-01');
+    expect(extWithHuman.route).toBe('independent_eval');
+    expect(extWithHuman.matched_rule_id).toBe('R-EVAL-EXT-01');
     expect(extWithHuman.human_checkpoint_required).toBe(true);
-    expect(extWithHuman.human_checkpoint_reasons).toEqual(['declared_human_criteria']);
-    expect(extWithHuman.reason_codes).toContain('human_judgment');
+    expect(extWithHuman.human_checkpoint_reasons).toEqual([
+      'declared_human_criteria',
+      'external_commitment',
+    ]);
+    expect(extWithHuman.reason_codes).toEqual(['external_commitment', 'human_judgment']);
 
-    const none = deriveRouteDecision({
+    const noneWithHuman = deriveRouteDecision({
       deliverable_count: 0,
       human_judgment_criteria: ['审美'],
     });
-    expect(none.route).toBe('none');
-    expect(none.human_checkpoint_required).toBe(false);
+    expect(noneWithHuman.route).toBe('independent_eval');
+    expect(noneWithHuman.matched_rule_id).toBe('R-EVAL-FC-01');
+    expect(noneWithHuman.human_checkpoint_required).toBe(true);
+    expect(noneWithHuman.human_checkpoint_reasons).toEqual(['declared_human_criteria']);
+    expect(noneWithHuman.reason_codes).toEqual(['incomplete_manifest', 'human_judgment']);
 
     const declaredCriteriaNoSemantic = deriveRouteDecision({
       deliverable_count: 1,
@@ -1574,13 +1790,16 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       artifact_kinds: ['markdown_document'],
       human_judgment_criteria: ['排版清雅'],
     });
-    expect(declaredCriteriaNoSemantic.route).toBe('human_checkpoint');
-    expect(declaredCriteriaNoSemantic.matched_rule_id).toBe('R-HUMAN-01');
+    expect(declaredCriteriaNoSemantic.route).toBe('surface_only');
+    expect(declaredCriteriaNoSemantic.matched_rule_id).toBe('R-SURFACE-01');
     expect(declaredCriteriaNoSemantic.human_checkpoint_required).toBe(true);
     expect(declaredCriteriaNoSemantic.human_checkpoint_reasons).toEqual([
       'declared_human_criteria',
     ]);
-    expect(declaredCriteriaNoSemantic.reason_codes).toEqual(['human_judgment']);
+    expect(declaredCriteriaNoSemantic.reason_codes).toEqual([
+      'single_surface_only_artifact',
+      'human_judgment',
+    ]);
     expect(RouteDecisionSchema.safeParse(declaredCriteriaNoSemantic).success).toBe(true);
 
     const declaredCheckpoint = deriveRouteDecision({
@@ -1589,9 +1808,14 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       artifact_kinds: ['static_html'],
       human_checkpoints: [{ id: 'aesthetic-1', kind: 'aesthetic', title: '看看气质' }],
     });
-    expect(declaredCheckpoint.route).toBe('human_checkpoint');
+    expect(declaredCheckpoint.route).toBe('independent_eval');
+    expect(declaredCheckpoint.matched_rule_id).toBe('R-EVAL-01');
+    expect(declaredCheckpoint.human_checkpoint_required).toBe(true);
     expect(declaredCheckpoint.human_checkpoint_reasons).toEqual(['declared_checkpoint']);
-    expect(declaredCheckpoint.reason_codes).toEqual(['declared_human_checkpoint']);
+    expect(declaredCheckpoint.reason_codes).toEqual([
+      'artifact_kind_not_allowlisted',
+      'declared_human_checkpoint',
+    ]);
 
     const optionalCheckpointOnly = deriveRouteDecision({
       deliverable_count: 1,
@@ -1600,8 +1824,10 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       human_checkpoints: [{ id: 'opt-1', kind: 'custom', title: '可选确认', required: false }],
       acceptance_criteria: ['内容准确'],
     });
-    expect(optionalCheckpointOnly.route).toBe('check_plus_verifier');
+    expect(optionalCheckpointOnly.route).toBe('independent_eval');
+    expect(optionalCheckpointOnly.matched_rule_id).toBe('R-EVAL-01');
     expect(optionalCheckpointOnly.human_checkpoint_required).toBe(false);
+    expect(optionalCheckpointOnly.human_checkpoint_reasons).toEqual([]);
     expect(optionalCheckpointOnly.reason_codes).toEqual(['semantic_criteria']);
 
     const humanCriteriaPlusSemantic = deriveRouteDecision({
@@ -1611,8 +1837,8 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       acceptance_criteria: ['内容准确'],
       human_judgment_criteria: ['文风克制'],
     });
-    expect(humanCriteriaPlusSemantic.route).toBe('check_plus_verifier');
-    expect(humanCriteriaPlusSemantic.matched_rule_id).toBe('R-COMPLEX-01');
+    expect(humanCriteriaPlusSemantic.route).toBe('independent_eval');
+    expect(humanCriteriaPlusSemantic.matched_rule_id).toBe('R-EVAL-01');
     expect(humanCriteriaPlusSemantic.human_checkpoint_required).toBe(true);
     expect(humanCriteriaPlusSemantic.human_checkpoint_reasons).toEqual(['declared_human_criteria']);
     expect(humanCriteriaPlusSemantic.reason_codes).toEqual(['semantic_criteria', 'human_judgment']);
@@ -1623,10 +1849,15 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       artifact_kinds: ['image_png'],
       acceptance_criteria: ['看起来温暖'],
     });
-    expect(mediaUnmarked.route).toBe('human_checkpoint');
+    expect(mediaUnmarked.route).toBe('independent_eval');
+    expect(mediaUnmarked.matched_rule_id).toBe('R-EVAL-01');
     expect(mediaUnmarked.human_checkpoint_required).toBe(true);
     expect(mediaUnmarked.human_checkpoint_reasons).toEqual(['human_only_artifact_kind']);
-    expect(mediaUnmarked.reason_codes).toEqual(['artifact_kind_not_verifiable']);
+    expect(mediaUnmarked.reason_codes).toEqual([
+      'artifact_kind_not_allowlisted',
+      'semantic_criteria',
+      'artifact_kind_not_verifiable',
+    ]);
     expect(mediaUnmarked.criterion_check_ids).toEqual([]);
 
     const pdfWithCheckCriteria = deriveRouteDecision({
@@ -1635,7 +1866,10 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       artifact_kinds: ['pdf_document'],
       check_criteria: [{ check_id: 'pdf.header_valid' }, { check_id: 'pdf.basic_structure' }],
     });
-    expect(pdfWithCheckCriteria.route).toBe('human_checkpoint');
+    expect(pdfWithCheckCriteria.route).toBe('independent_eval');
+    expect(pdfWithCheckCriteria.matched_rule_id).toBe('R-EVAL-01');
+    expect(pdfWithCheckCriteria.human_checkpoint_required).toBe(true);
+    expect(pdfWithCheckCriteria.human_checkpoint_reasons).toEqual(['human_only_artifact_kind']);
     expect(pdfWithCheckCriteria.criterion_check_ids).toEqual([
       'pdf.header_valid',
       'pdf.basic_structure',
@@ -1646,8 +1880,8 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       artifact_kinds: ['markdown_document', 'image_png'],
       acceptance_criteria: [],
     });
-    expect(multiMixed.route).toBe('check_plus_verifier');
-    expect(multiMixed.matched_rule_id).toBe('R-COMPLEX-02');
+    expect(multiMixed.route).toBe('independent_eval');
+    expect(multiMixed.matched_rule_id).toBe('R-EVAL-01');
     expect(multiMixed.human_checkpoint_required).toBe(true);
     expect(multiMixed.human_checkpoint_reasons).toEqual(['human_only_artifact_kind']);
     expect(multiMixed.reason_codes).toEqual([
@@ -1663,8 +1897,8 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       human_judgment_criteria: ['构图舒服'],
       flags: { cross_artifact_consistency: true },
     });
-    expect(humanWithFlag.route).toBe('check_plus_verifier');
-    expect(humanWithFlag.matched_rule_id).toBe('R-COMPLEX-02');
+    expect(humanWithFlag.route).toBe('independent_eval');
+    expect(humanWithFlag.matched_rule_id).toBe('R-EVAL-01');
     expect(humanWithFlag.human_checkpoint_required).toBe(true);
     expect(humanWithFlag.human_checkpoint_reasons).toEqual([
       'declared_human_criteria',
@@ -1677,11 +1911,11 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       artifact_kinds: ['markdown_document'],
       acceptance_criteria: ['色调温暖、选图高级、价格可接受'],
     });
-    expect(freeTextNoDowngrade.route).toBe('check_plus_verifier');
-    expect(freeTextNoDowngrade.matched_rule_id).toBe('R-COMPLEX-01');
+    expect(freeTextNoDowngrade.route).toBe('independent_eval');
+    expect(freeTextNoDowngrade.matched_rule_id).toBe('R-EVAL-01');
     expect(freeTextNoDowngrade.human_checkpoint_required).toBe(false);
 
-    const simpleStillSimple = deriveRouteDecision({
+    const docWithChecks = deriveRouteDecision({
       deliverable_count: 1,
       artifact_kind: 'plain_text_document',
       artifact_kinds: ['plain_text_document'],
@@ -1692,25 +1926,33 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
         { check_id: 'doc.links_reachable' },
       ],
     });
-    expect(simpleStillSimple.route).toBe('check_only');
-    expect(simpleStillSimple.human_checkpoint_required).toBe(false);
+    expect(docWithChecks.route).toBe('independent_eval');
+    expect(docWithChecks.matched_rule_id).toBe('R-EVAL-01');
+    expect(docWithChecks.human_checkpoint_required).toBe(false);
 
-    // Fail-closed and external branches must carry human routing requirements too: malformed
-    // criteria, incomplete manifests and external commitments cannot drop image/PDF/media or
-    // declared human criteria delivery checkpoints.
+    const surfaceSinglePlain = deriveRouteDecision({
+      deliverable_count: 1,
+      artifact_kind: 'plain_text_document',
+      artifact_kinds: ['plain_text_document'],
+    });
+    expect(surfaceSinglePlain.route).toBe('surface_only');
+    expect(surfaceSinglePlain.matched_rule_id).toBe('R-SURFACE-01');
+    expect(surfaceSinglePlain.human_checkpoint_required).toBe(false);
+
     const fcUnmappedImage = deriveRouteDecision({
       deliverable_count: 1,
       artifact_kind: 'image_png',
       artifact_kinds: ['image_png'],
       check_criteria: [{ check_id: 'doc.file_exists' }],
     });
-    expect(fcUnmappedImage.route).toBe('check_plus_verifier');
-    expect(fcUnmappedImage.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(fcUnmappedImage.route).toBe('independent_eval');
+    expect(fcUnmappedImage.matched_rule_id).toBe('R-EVAL-FC-01');
     expect(fcUnmappedImage.human_checkpoint_required).toBe(true);
     expect(fcUnmappedImage.human_checkpoint_reasons).toEqual(['human_only_artifact_kind']);
-    expect(fcUnmappedImage.reason_codes).toEqual(
-      expect.arrayContaining(['unmapped_criterion', 'artifact_kind_not_verifiable']),
-    );
+    expect(fcUnmappedImage.reason_codes).toEqual([
+      'unmapped_criterion',
+      'artifact_kind_not_verifiable',
+    ]);
     expect(RouteDecisionSchema.safeParse(fcUnmappedImage).success).toBe(true);
 
     const fcUnmappedImageWithHumanCriteria = deriveRouteDecision({
@@ -1720,25 +1962,25 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       check_criteria: [{ check_id: 'doc.file_exists' }],
       human_judgment_criteria: ['好看'],
     });
-    expect(fcUnmappedImageWithHumanCriteria.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(fcUnmappedImageWithHumanCriteria.route).toBe('independent_eval');
+    expect(fcUnmappedImageWithHumanCriteria.matched_rule_id).toBe('R-EVAL-FC-01');
     expect(fcUnmappedImageWithHumanCriteria.human_checkpoint_required).toBe(true);
     expect(fcUnmappedImageWithHumanCriteria.human_checkpoint_reasons).toEqual([
       'declared_human_criteria',
       'human_only_artifact_kind',
     ]);
-    expect(fcUnmappedImageWithHumanCriteria.reason_codes).toEqual(
-      expect.arrayContaining([
-        'unmapped_criterion',
-        'human_judgment',
-        'artifact_kind_not_verifiable',
-      ]),
-    );
+    expect(fcUnmappedImageWithHumanCriteria.reason_codes).toEqual([
+      'unmapped_criterion',
+      'human_judgment',
+      'artifact_kind_not_verifiable',
+    ]);
 
     const fcIncompleteImage = deriveRouteDecision({
       deliverable_count: 2,
       artifact_kinds: ['image_png'],
     });
-    expect(fcIncompleteImage.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(fcIncompleteImage.route).toBe('independent_eval');
+    expect(fcIncompleteImage.matched_rule_id).toBe('R-EVAL-FC-01');
     expect(fcIncompleteImage.human_checkpoint_required).toBe(true);
     expect(fcIncompleteImage.human_checkpoint_reasons).toEqual(['human_only_artifact_kind']);
     expect(fcIncompleteImage.reason_codes).toEqual([
@@ -1750,7 +1992,8 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       deliverable_count: 0,
       artifact_kinds: ['image_png'],
     });
-    expect(fcZeroCountImage.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(fcZeroCountImage.route).toBe('independent_eval');
+    expect(fcZeroCountImage.matched_rule_id).toBe('R-EVAL-FC-01');
     expect(fcZeroCountImage.human_checkpoint_required).toBe(true);
     expect(fcZeroCountImage.human_checkpoint_reasons).toEqual(['human_only_artifact_kind']);
 
@@ -1761,14 +2004,16 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       human_judgment_criteria: ['风格克制'],
       check_criteria: [{ check_id: 'bogus.check' }],
     });
-    expect(fcMalformedCriteriaWithHuman.matched_rule_id).toBe('R-COMPLEX-FC-01');
+    expect(fcMalformedCriteriaWithHuman.route).toBe('independent_eval');
+    expect(fcMalformedCriteriaWithHuman.matched_rule_id).toBe('R-EVAL-FC-01');
     expect(fcMalformedCriteriaWithHuman.human_checkpoint_required).toBe(true);
     expect(fcMalformedCriteriaWithHuman.human_checkpoint_reasons).toEqual([
       'declared_human_criteria',
     ]);
-    expect(fcMalformedCriteriaWithHuman.reason_codes).toEqual(
-      expect.arrayContaining(['unmapped_criterion', 'human_judgment']),
-    );
+    expect(fcMalformedCriteriaWithHuman.reason_codes).toEqual([
+      'unmapped_criterion',
+      'human_judgment',
+    ]);
 
     const externalImage = deriveRouteDecision({
       deliverable_count: 1,
@@ -1776,10 +2021,13 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       artifact_kinds: ['image_png'],
       external_commitment: true,
     });
-    expect(externalImage.route).toBe('external_commitment');
-    expect(externalImage.matched_rule_id).toBe('R-EXT-01');
+    expect(externalImage.route).toBe('independent_eval');
+    expect(externalImage.matched_rule_id).toBe('R-EVAL-EXT-01');
     expect(externalImage.human_checkpoint_required).toBe(true);
-    expect(externalImage.human_checkpoint_reasons).toEqual(['human_only_artifact_kind']);
+    expect(externalImage.human_checkpoint_reasons).toEqual([
+      'human_only_artifact_kind',
+      'external_commitment',
+    ]);
     expect(externalImage.reason_codes).toEqual([
       'external_commitment',
       'artifact_kind_not_verifiable',
@@ -1857,10 +2105,11 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
         human_checkpoint_reasons: [],
       }).success,
     ).toBe(false);
-    expect(HUMAN_CHECKPOINT_REASONS).toEqual([
+    expect([...HUMAN_CHECKPOINT_REASONS]).toEqual([
       'declared_human_criteria',
       'human_only_artifact_kind',
       'declared_checkpoint',
+      'external_commitment',
     ]);
     expect(stricterVerificationRoute('check_only', 'human_checkpoint')).toBe('human_checkpoint');
     expect(stricterVerificationRoute('external_commitment', 'human_checkpoint')).toBe(
@@ -2076,5 +2325,233 @@ describe('@ailora/protocol ADR-0051 verifier boundary, media/pdf families & huma
       "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:;",
     );
     expect(MICRO_CARD_SANDBOX).toBe('allow-scripts');
+  });
+});
+
+describe('@ailora/protocol ADR-0069 Phase 3 evaluator, carrier floor & plugin schemas', () => {
+  it('validates evaluator evidence ledger, submit_verdict and inspect_image schemas strictly', () => {
+    const ledger = {
+      evidence_ref: 'ev_0123456789abcdef01234567',
+      evaluator_run_id: 'run_eval_1',
+      session_epoch: 'epoch_1',
+      tool_name: 'verify_exec',
+      kind: 'verify_exec',
+      created_at: '2026-12-20T00:00:00.000Z',
+      result_sha256: 'a'.repeat(64),
+      availability: 'full',
+    };
+    expect(EvaluatorEvidenceLedgerEntrySchema.safeParse(ledger).success).toBe(true);
+    expect(
+      EvaluatorEvidenceLedgerEntrySchema.safeParse({ ...ledger, kind: 'made_up' }).success,
+    ).toBe(false);
+    expect(
+      EvaluatorEvidenceLedgerEntrySchema.safeParse({ ...ledger, availability: 'guessed' }).success,
+    ).toBe(false);
+    expect(
+      EvaluatorEvidenceLedgerEntrySchema.safeParse({ ...ledger, evidence_ref: '' }).success,
+    ).toBe(false);
+
+    const verdict = {
+      verdict: 'pass',
+      summary: 'All criteria satisfied with evidence',
+      criteria: [
+        {
+          criterion_id: 'c1',
+          criterion: 'output exists',
+          status: 'satisfied',
+          evidence_refs: ['ev_1'],
+        },
+      ],
+      evidence_refs: ['ev_1'],
+      required_changes: [],
+    };
+    expect(SubmitVerdictSchema.safeParse(verdict).success).toBe(true);
+    expect(
+      SubmitVerdictSchema.safeParse({
+        verdict: 'needs_fix',
+        summary: 'fix it',
+        criteria: [{ criterion: 'c1', status: 'failed', evidence_refs: ['ev_1'] }],
+        evidence_refs: ['ev_1'],
+        required_changes: ['fix c1'],
+      }).success,
+    ).toBe(true);
+    expect(
+      SubmitVerdictSchema.safeParse({
+        verdict: 'unavailable',
+        summary: 'no sandbox',
+        criteria: [{ criterion: 'c1', status: 'not_verifiable', evidence_refs: [] }],
+        evidence_refs: [],
+        unavailable_reason: 'sandbox_unavailable',
+      }).success,
+    ).toBe(true);
+    expect(SubmitVerdictSchema.safeParse({ ...verdict, verdict: 'verified_pass' }).success).toBe(
+      false,
+    );
+    // Packets may legitimately contain zero objective criteria; empty criteria is schema-valid,
+    // while runtime validation rejects invented criteria and requires usable evidence for pass.
+    expect(SubmitVerdictSchema.safeParse({ ...verdict, criteria: [] }).success).toBe(true);
+    expect(
+      SubmitVerdictSchema.safeParse({
+        ...verdict,
+        criteria: Array.from({ length: 25 }, (_, i) => ({
+          criterion: `c${i}`,
+          status: 'satisfied' as const,
+          evidence_refs: ['ev_1'],
+        })),
+      }).success,
+    ).toBe(false);
+    expect(
+      SubmitVerdictSchema.safeParse({
+        ...verdict,
+        criteria: [{ criterion: 'c1', status: 'maybe', evidence_refs: [] }],
+      }).success,
+    ).toBe(false);
+    expect(
+      SubmitVerdictSchema.safeParse({ ...verdict, unavailable_reason: 'made_up' }).success,
+    ).toBe(false);
+    expect(SubmitVerdictSchema.safeParse({ ...verdict, extra: true }).success).toBe(false);
+
+    expect(InspectImageCheckSchema.options).toEqual([
+      'blank',
+      'black',
+      'solid_color',
+      'error_text',
+      'broken_image',
+      'missing_region',
+      'layout_overflow',
+    ]);
+    expect(InspectImageCheckSchema.safeParse('aesthetic').success).toBe(false);
+    const finding = {
+      kind: 'missing_region',
+      severity: 'defect',
+      region: { x: 10, y: 20, w: 100, h: 80 },
+      description: 'chart area is blank',
+    };
+    expect(InspectImageFindingSchema.safeParse(finding).success).toBe(true);
+    expect(InspectImageFindingSchema.safeParse({ ...finding, severity: 'critical' }).success).toBe(
+      false,
+    );
+    expect(
+      InspectImageFindingSchema.safeParse({ ...finding, region: { x: -1, y: 0, w: 1, h: 1 } })
+        .success,
+    ).toBe(false);
+
+    const budget = EvaluatorBudgetStateSchema.parse({
+      tier: 'standard',
+      elasticity: 1.0,
+      reference: { calls: 80, time_ms: 480_000 },
+      soft: { calls: 80, time_ms: 480_000, cost_usd: null },
+      hard: { cost_usd: 1.5, remaining_task_usd: 1.5 },
+      consumed: { calls: 0, cost_usd: 0, time_ms: 0 },
+    });
+    expect(budget.version).toBe(1);
+    expect(budget.continuations).toBe(0);
+    expect(budget.user_added).toEqual({ cost_usd: 0 });
+    expect(budget.checkpoint.state).toBe('none');
+    expect(
+      EvaluatorBudgetStateSchema.safeParse({
+        ...budget,
+        elasticity: 2.5,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('validates plugin dry-run and rollback/restore wire schemas', () => {
+    expect(PluginComponentActionSchema.options).toEqual([
+      'approve',
+      'revoke',
+      'enable',
+      'disable',
+      'rollback',
+      'restore',
+    ]);
+    expect(
+      PluginDryRunRequestSchema.safeParse({
+        samples: [{ id: 's1', input: 'hello', expected: 'ok' }],
+      }).success,
+    ).toBe(true);
+    expect(
+      PluginDryRunRequestSchema.safeParse({
+        samples: [
+          { id: 's1', input: 'a' },
+          { id: 's2', input: 'b' },
+          { id: 's3', input: 'c' },
+        ],
+        max_cost_usd: 0.5,
+      }).success,
+    ).toBe(true);
+    expect(PluginDryRunRequestSchema.safeParse({ samples: [] }).success).toBe(false);
+    expect(
+      PluginDryRunRequestSchema.safeParse({
+        samples: [1, 2, 3, 4].map((n) => ({ id: `s${n}`, input: 'x' })),
+      }).success,
+    ).toBe(false);
+    expect(
+      PluginDryRunRequestSchema.safeParse({
+        samples: [{ id: 's1', input: 'x' }],
+        max_cost_usd: 0,
+      }).success,
+    ).toBe(false);
+    expect(
+      PluginDryRunRequestSchema.safeParse({
+        samples: [{ id: 's1', input: 'x' }],
+        max_cost_usd: 101,
+      }).success,
+    ).toBe(false);
+    expect(
+      PluginDryRunRequestSchema.safeParse({
+        samples: [{ id: 's1', input: 'x' }],
+        extra: true,
+      }).success,
+    ).toBe(false);
+
+    for (const length of [16, 31]) {
+      expect(
+        BrowserBridgeHelloSchema.safeParse({
+          type: 'hello',
+          token: 't'.repeat(length),
+        }).success,
+      ).toBe(false);
+    }
+    expect(
+      BrowserBridgeHelloSchema.safeParse({ type: 'hello', token: 't'.repeat(32) }).success,
+    ).toBe(true);
+    expect(
+      BrowserBridgeHelloSchema.safeParse({ type: 'hello', token: 't'.repeat(64) }).success,
+    ).toBe(true);
+
+    const component = {
+      plugin_name: 'demo-plugin',
+      component_type: 'skill',
+      component_key: 'minimal',
+      source_path: 'skills/minimal/SKILL.md',
+      display_name: 'Minimal',
+      digest: 'a'.repeat(64),
+      enabled: true,
+      status: 'ready',
+      config: {},
+      approval_state: 'approved',
+      previous_approved_digest: 'b'.repeat(64),
+      previous_approved_at: '2026-12-20T00:00:00.000Z',
+      trial_status: 'passed',
+      trial_result: { clean_room: true, samples: [] },
+      consecutive_failures: 0,
+      rollback_available: true,
+      created_at: '2026-12-20T00:00:00.000Z',
+      updated_at: '2026-12-20T00:00:00.000Z',
+    };
+    expect(PluginComponentRecordSchema.safeParse(component).success).toBe(true);
+    expect(
+      PluginComponentRecordSchema.safeParse({
+        ...component,
+        previous_approved_digest: 'not-a-digest',
+      }).success,
+    ).toBe(false);
+    expect(
+      PluginComponentRecordSchema.safeParse({ ...component, trial_status: 'quarantined' }).success,
+    ).toBe(false);
+    expect(
+      PluginComponentRecordSchema.safeParse({ ...component, consecutive_failures: -1 }).success,
+    ).toBe(false);
   });
 });

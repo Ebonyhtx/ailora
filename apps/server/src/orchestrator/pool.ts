@@ -44,6 +44,18 @@ export class ConcurrentRunPool {
     return this.signalBus.drainRunSteers(runId);
   }
 
+  /**
+   * Aborts the live executor for a run that was explicitly stopped/cancelled. Without this,
+   * `requestExplicitStop` only flips the DB status while an already-started worker keeps
+   * executing and may publish duplicate deliverables.
+   */
+  cancelRun(runId: string): void {
+    const ac = this.activeControllers.get(runId);
+    if (ac) {
+      ac.abort();
+    }
+  }
+
   interruptRun(runId: string, reason = 'user_paused'): RunRow {
     const ac = this.activeControllers.get(runId);
     if (ac) {
@@ -108,6 +120,17 @@ export class ConcurrentRunPool {
         const ac = new AbortController();
         this.activeControllers.set(run.id, ac);
         try {
+          // Close the race where a run is cancelled after this drain selected it but before
+          // its controller was registered: `cancelRun` cannot abort a controller that did not
+          // exist yet, so re-check the durable status before starting execution.
+          const current = this.store.getRunById(run.id);
+          if (
+            ac.signal.aborted ||
+            !current ||
+            (current.status !== 'queued' && current.status !== 'running')
+          ) {
+            return;
+          }
           const outcome = await executor(run, {
             abortSignal: ac.signal,
             drainSteers: () => this.drainSteers(run.id),

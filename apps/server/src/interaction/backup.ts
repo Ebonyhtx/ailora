@@ -1669,6 +1669,7 @@ export async function planAndRestoreBackup(
           nowIso,
         );
         pluginService.applyRestoredComponentState(restored.name, backupPluginComponents, nowIso);
+        pluginService.reconcileRestoredHistory(restored.name, backupPluginComponents, nowIso);
         if (Number(row['enabled']) !== 1) {
           pluginService.setPluginEnabled(restored.name, false, 'backup_restore', nowIso);
         }

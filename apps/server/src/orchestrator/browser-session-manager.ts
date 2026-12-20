@@ -13,6 +13,8 @@ import {
   redactBrowserSnapshotSecret,
   type BrowserActionRequest,
   type BrowserActionResult,
+  type BrowserArtifactVerificationInput,
+  type BrowserArtifactVerificationResult,
   type BrowserBundleVerificationInput,
   type BrowserFillCredentialRequest,
   type BrowserHtmlVerificationInput,
@@ -290,6 +292,94 @@ export class BrowserSessionManager implements BrowserSessionPort {
       safe = redactBrowserSnapshotSecret(safe, secret);
     }
     return safe;
+  }
+
+  /**
+   * ADR-0069 Phase 3: runs the Clean-Room Evaluator artifact verification in an isolated
+   * transient managed browser context (fresh BrowserContext, no user cookies/login/extension,
+   * synthetic origin only, all non-snapshot requests aborted). Fails closed when no browser
+   * is available so the evaluator reports `browser_unavailable` instead of pretending pass.
+   */
+  async verifyArtifact(
+    input: BrowserArtifactVerificationInput,
+  ): Promise<BrowserArtifactVerificationResult> {
+    const unavailable = (reason: string): BrowserArtifactVerificationResult => ({
+      ok: false,
+      verifiable: false,
+      url: '',
+      title: '',
+      console_errors: [],
+      page_errors: [],
+      failed_requests: [],
+      screenshots: [],
+      findings: [],
+      unavailable_reason: 'browser_unavailable',
+      error: `Browser verification unavailable: ${reason}`,
+    });
+    if (typeof this.engine.verifyArtifact !== 'function') {
+      return unavailable('managed browser engine does not support artifact verification.');
+    }
+    if (this.options.browserEnabled === false) {
+      return unavailable('browser verification is disabled (AILORA_BROWSER_ENABLED=false).');
+    }
+    const cdpUrl = this.options.cdpUrl?.trim() ?? '';
+    if (!cdpUrl) {
+      return unavailable('managed browser sidecar CDP URL is not configured.');
+    }
+    const sessionId = `verify_${randomUUID().slice(0, 12)}`;
+    const runId = sanitizeVerificationRunId(input.runId);
+    let opened = false;
+    let browserConnected = false;
+    let leaseAcquired = false;
+    const leaseOwner = `browser:${sessionId}`;
+    const overall = Number.isFinite(input.timeout_ms)
+      ? Math.min(Math.max(input.timeout_ms ?? 60_000, 1000), 90_000)
+      : 60_000;
+    try {
+      if (this.options.sandboxClient) {
+        await this.options.sandboxClient.acquireBrowser(leaseOwner);
+        leaseAcquired = true;
+      }
+      await this.engine.open({
+        sessionId,
+        runId,
+        dataDir: this.options.dataDir,
+        cdpUrl,
+        ...(this.options.cdpToken ? { cdpToken: this.options.cdpToken } : {}),
+        onConnected: () => {
+          browserConnected = true;
+        },
+      });
+      opened = true;
+      browserConnected = true;
+      return await this.engine.verifyArtifact(sessionId, {
+        ...input,
+        runId,
+        timeout_ms: overall,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message ? err.message : 'browser verification failed.';
+      if (!opened && !browserConnected) {
+        return unavailable(message);
+      }
+      return {
+        ok: false,
+        verifiable: true,
+        url: '',
+        title: '',
+        console_errors: [],
+        page_errors: [`Browser verification failed: ${message}`],
+        failed_requests: [],
+        screenshots: [],
+        findings: [],
+      };
+    } finally {
+      await this.engine.close(sessionId).catch(() => undefined);
+      if (leaseAcquired) {
+        await this.options.sandboxClient?.releaseBrowser(leaseOwner).catch(() => undefined);
+      }
+    }
   }
 
   private async runTransientVerification(input: {

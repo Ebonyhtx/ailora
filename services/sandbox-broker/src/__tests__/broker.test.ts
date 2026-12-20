@@ -32,6 +32,7 @@ import {
   type PersistentSandboxProcessRunner,
   type SandboxProcessRunner,
 } from '../index.js';
+import { BrokerEnvSchema } from '../env.js';
 
 const BROKER_SECRET = 'broker_shared_secret_32_bytes_min';
 const TEST_DATA_ROOT = mkdtempSync(join(tmpdir(), 'ailora-broker-data-'));
@@ -1334,5 +1335,23 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 10);
     expect(stops).toBe(1);
     expect(runtime.getBrowserState().active).toBe(false);
+  });
+});
+
+describe('ADR-0069 Phase 2 minor browser token validation', () => {
+  it('rejects 16–31 character tokens and accepts 32+ (or empty) in broker env schema', () => {
+    const base = { AILORA_BROKER_SECRET: BROKER_SECRET } as const;
+    for (const length of [16, 31]) {
+      expect(
+        BrokerEnvSchema.safeParse({ ...base, AILORA_BROWSER_CDP_TOKEN: 'x'.repeat(length) })
+          .success,
+      ).toBe(false);
+    }
+    const min = BrokerEnvSchema.safeParse({ ...base, AILORA_BROWSER_CDP_TOKEN: 'x'.repeat(32) });
+    expect(min.success).toBe(true);
+    if (min.success) expect(min.data.AILORA_BROWSER_CDP_TOKEN).toBe('x'.repeat(32));
+    const empty = BrokerEnvSchema.safeParse({ ...base, AILORA_BROWSER_CDP_TOKEN: '   ' });
+    expect(empty.success).toBe(true);
+    if (empty.success) expect(empty.data.AILORA_BROWSER_CDP_TOKEN).toBeUndefined();
   });
 });

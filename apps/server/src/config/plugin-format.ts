@@ -957,7 +957,8 @@ export function parsePluginFiles(
     if (path.includes('/')) topDirs.add(first);
   }
   for (const dir of [...topDirs].sort()) {
-    if (dir === 'skills' || dir === 'assets' || dir === 'com.ailora') continue;
+    if (dir === 'skills' || dir === 'assets' || dir === 'com.ailora' || dir === '.history')
+      continue;
     if (UNSUPPORTED_TOP_LEVEL_DIRS.has(dir)) {
       components.push({
         componentType: 'unsupported',
@@ -1050,6 +1051,7 @@ function flattenZipRoot(
       path = path.slice(rootPrefix.length);
     }
     if (path === '.DS_Store' || path.startsWith('__MACOSX/')) continue;
+    if (path === '.history' || path.startsWith('.history/')) continue;
     const clean = assertSafeRelativePluginPath(path);
     if (files.has(clean)) {
       throw new AiloraError('ERR_VALIDATION', `Duplicate plugin archive entry "${clean}"`);
@@ -1091,7 +1093,14 @@ export function readPluginDirectoryToFiles(rootDir: string): Map<string, Buffer>
   const walk = (absDir: string, relDir: string): void => {
     const entries = readdirSync(absDir, { withFileTypes: true });
     for (const ent of entries) {
-      if (ent.name === '.git' || ent.name === 'node_modules' || ent.name === '.DS_Store') continue;
+      if (
+        ent.name === '.git' ||
+        ent.name === 'node_modules' ||
+        ent.name === '.DS_Store' ||
+        ent.name === '.history'
+      ) {
+        continue;
+      }
       if (ent.name.includes('\0') || ent.name.includes('\\')) {
         throw new AiloraError('ERR_VALIDATION', `Unsafe plugin entry name "${ent.name}"`);
       }

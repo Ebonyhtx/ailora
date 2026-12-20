@@ -74,9 +74,19 @@ export class DockerBrowserLifecycleDriver implements BrowserLifecycleDriver {
   }
 
   private async managedSidecarIds(): Promise<string[]> {
-    const byLabel = await this.docker(['ps', '-aq', '--filter', 'label=ailora.role=browser'], {
-      timeoutMs: 10_000,
-    });
+    const byLabel = await this.docker(
+      [
+        'ps',
+        '-aq',
+        '--filter',
+        'label=ailora.role=browser',
+        '--filter',
+        'label=ailora.managed=true',
+      ],
+      {
+        timeoutMs: 10_000,
+      },
+    );
     if (byLabel.code !== 0) {
       throw new AiloraError(
         'ERR_SANDBOX_BROKER_UNAVAILABLE',

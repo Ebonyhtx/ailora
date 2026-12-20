@@ -997,6 +997,12 @@ export interface PluginComponentRecord {
   readonly approved_digest?: string | null | undefined;
   readonly approval_id?: string | null | undefined;
   readonly approved_at?: string | null | undefined;
+  readonly previous_approved_digest?: string | null | undefined;
+  readonly previous_approved_at?: string | null | undefined;
+  readonly trial_status?: 'pending' | 'passed' | 'failed' | 'unavailable' | null | undefined;
+  readonly trial_result?: Readonly<Record<string, unknown>> | undefined;
+  readonly consecutive_failures?: number | undefined;
+  readonly rollback_available?: boolean | undefined;
   readonly error?: Readonly<Record<string, unknown>> | null | undefined;
   readonly usage_count: number;
   readonly success_count: number;

@@ -108,6 +108,8 @@ export interface WorkerDeskBridge {
     readonly presentationSurface?: 'micro_card' | 'app_bundle' | undefined;
     readonly bundleStoragePath?: string | undefined;
     readonly bundleManifestJson?: string | undefined;
+    /** Reuse a Collection item already published for the same deliverable path instead of duplicating it. */
+    readonly entryLibraryItemId?: string | undefined;
   }) => { readonly boardId: string; readonly libraryItemId: string; readonly slug: string };
 
   readonly publishLibraryItem: (input: {

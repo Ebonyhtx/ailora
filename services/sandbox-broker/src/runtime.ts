@@ -30,9 +30,11 @@ import {
   MAX_SANDBOX_OUTPUT_BYTES,
   PERSISTENT_JOB_EXPIRED_RETENTION_MS,
   artifactManifestSha256,
+  assertDirectorySafe,
   buildHardenedDockerArgs,
   buildHardenedPersistentDockerArgs,
   directoryBytes,
+  directorySafetyViolation,
   isValidPackageRegistryUrl,
   prepareSandboxWritableDir,
   validatePackageRegistryUrl,
@@ -720,6 +722,8 @@ export class SandboxBrokerRuntime {
   private quotaExceededMessage(guards: readonly QuotaGuardSpec[]): string | null {
     for (const guard of guards) {
       try {
+        const violation = directorySafetyViolation(guard.dir, guard.label);
+        if (violation) return violation;
         if (directoryBytes(guard.dir) > guard.quotaBytes) {
           return `${guard.label} exceeded its ${Math.round(guard.quotaBytes / (1024 * 1024))} MB quota and the job was stopped`;
         }
@@ -947,6 +951,8 @@ export class SandboxBrokerRuntime {
     const { request, containerName, dockerArgs, pluginDataGuard, evidenceGuard, artifactGuard } =
       built;
     try {
+      if (evidenceGuard) assertDirectorySafe(evidenceGuard.localDir, 'Evidence directory');
+      if (pluginDataGuard) assertDirectorySafe(pluginDataGuard.localDir, 'Plugin data directory');
       await this.ensureSandboxReady(request.image);
     } catch (error) {
       await this.revokeEgressToken(egressToken?.tokenId ?? null);
@@ -1021,6 +1027,15 @@ export class SandboxBrokerRuntime {
       });
 
       this.checkArtifactUnchanged(artifactGuard);
+      if (evidenceGuard) {
+        const evidenceViolation = directorySafetyViolation(
+          evidenceGuard.localDir,
+          'Evidence directory',
+        );
+        if (evidenceViolation) {
+          throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', evidenceViolation);
+        }
+      }
       const quotaError = quotaExceeded
         ? (this.quotaExceededMessage(quotaGuards) ??
           `${quotaGuards[0]?.label ?? 'Sandbox directory'} exceeded its quota and the job was stopped`)
@@ -1122,6 +1137,8 @@ export class SandboxBrokerRuntime {
     const { request, containerName, dockerArgs, pluginDataGuard, evidenceGuard, artifactGuard } =
       built;
     try {
+      if (evidenceGuard) assertDirectorySafe(evidenceGuard.localDir, 'Evidence directory');
+      if (pluginDataGuard) assertDirectorySafe(pluginDataGuard.localDir, 'Plugin data directory');
       await this.ensureSandboxReady(request.image);
     } catch (error) {
       await this.revokeEgressToken(egressToken?.tokenId ?? null);

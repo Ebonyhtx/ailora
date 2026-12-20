@@ -30,6 +30,7 @@ import {
   type TierCatalog,
 } from '../llm/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
+import { classifyErrorDetails } from '../llm/catalog.js';
 import { AILORA_SELF_HANDBOOK } from '../interaction/self-handbook.js';
 
 function createTempVault(masterKey = 'test-vault-master-key-1234') {
@@ -161,6 +162,7 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
         vault: tv.vault,
         catalog,
         baseBackoffMs: 1,
+        rateLimitBackoffMs: 1,
         maxAttemptsPerRoute: 2,
         resolveLanguageModel: (route) => {
           if (route.modelId === 'primary-model') {
@@ -2530,7 +2532,7 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
              mode, status, current_round, max_rounds, max_cost_usd, timeout_ms, durability,
              created_at, updated_at
            ) VALUES ('run_budget_root', 'thread_main', 'ik_budget_root', 'tr_budget_root', 'Budget Root',
-                     'react', 'running', 1, 4, 10, 60000, 'async', ?, ?)`,
+                     'react', 'running', 1, 4, 100, 60000, 'async', ?, ?)`,
           ).run(nowIso, nowIso);
           db.prepare(
             `INSERT INTO runs (
@@ -2642,7 +2644,7 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
              mode, status, current_round, max_rounds, max_cost_usd, timeout_ms, durability,
              created_at, updated_at
            ) VALUES ('run_sib_root', 'thread_main', 'ik_sib_root', 'tr_sib_root', 'Root',
-                     'react', 'running', 1, 4, 10, 60000, 'async', ?, ?)`,
+                     'react', 'running', 1, 4, 1000, 60000, 'async', ?, ?)`,
           ).run(nowIso, nowIso);
           db.prepare(
             `INSERT INTO runs (
@@ -2734,5 +2736,42 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
         db.close();
       }
     });
+  });
+
+  it('classifies HTTP 429 rate-limit text as retryable rate_limit (not quota) and parses Retry-After', () => {
+    const rateLimited = classifyErrorDetails(
+      new APICallError({
+        message: 'Rate limit reached for model deepseek-v4.1-flash-1214',
+        url: 'https://api.example.com/v1/chat',
+        requestBodyValues: {},
+        statusCode: 429,
+        isRetryable: true,
+        responseHeaders: { 'retry-after': '3' },
+      }),
+      'tr-rate-msg',
+    );
+    expect(rateLimited.error.code).toBe('ERR_LLM_RATE_LIMIT');
+    expect(rateLimited.errorClass).toBe('rate_limit');
+    expect(rateLimited.error.retryable).toBe(true);
+    expect(rateLimited.retryAfterMs).toBe(3000);
+
+    const quota = classifyErrorDetails(
+      new APICallError({
+        message: 'You exceeded your current quota; quota resets next month',
+        url: 'https://api.example.com/v1/chat',
+        requestBodyValues: {},
+        statusCode: 429,
+        isRetryable: true,
+      }),
+      'tr-quota-msg',
+    );
+    expect(quota.errorClass).toBe('quota');
+
+    const limitReachedWithoutStatus = classifyErrorDetails(
+      new Error('Rate limit reached, slow down'),
+      'tr-rate-no-status',
+    );
+    expect(limitReachedWithoutStatus.errorClass).toBe('rate_limit');
+    expect(limitReachedWithoutStatus.error.code).toBe('ERR_LLM_RATE_LIMIT');
   });
 });

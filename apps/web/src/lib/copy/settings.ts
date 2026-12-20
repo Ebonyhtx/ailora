@@ -130,6 +130,43 @@ export interface SettingsCopy {
     readonly usageTemplate: string;
     readonly lastUsedTemplate: string;
     readonly quarantinePrefix: string;
+    readonly trialStatusPrefix: string;
+    readonly trialStatusLabels: Readonly<{
+      not_run: string;
+      pending: string;
+      passed: string;
+      failed: string;
+      unavailable: string;
+    }>;
+    readonly trialBudgetNote: string;
+    readonly dryRunBtn: string;
+    readonly dryRunDesc: string;
+    readonly dryRunSampleLabelTemplate: string;
+    readonly dryRunSamplePlaceholder: string;
+    readonly dryRunExpectedLabel: string;
+    readonly dryRunExpectedPlaceholder: string;
+    readonly dryRunSampleAriaTemplate: string;
+    readonly dryRunExpectedAriaTemplate: string;
+    readonly dryRunAddSampleBtn: string;
+    readonly dryRunRemoveSampleBtn: string;
+    readonly dryRunSubmitBtn: string;
+    readonly dryRunRunningBtn: string;
+    readonly dryRunInvalidSample: string;
+    readonly dryRunPassedToast: string;
+    readonly dryRunFailedToast: string;
+    readonly dryRunUnavailableToast: string;
+    readonly consecutiveFailuresTemplate: string;
+    readonly quarantineConsecutiveFailures: string;
+    readonly rollbackBtn: string;
+    readonly restoreBtn: string;
+    readonly rollbackComponentTitleTemplate: string;
+    readonly rollbackComponentBody: string;
+    readonly confirmRollbackBtn: string;
+    readonly componentRolledBackToast: string;
+    readonly restoreComponentTitleTemplate: string;
+    readonly restoreComponentBody: string;
+    readonly confirmRestoreBtn: string;
+    readonly componentRestoredToast: string;
     readonly elicitationRequestsLabel: string;
     readonly unsupportedLabel: string;
     readonly stdioElicitationUnsupported: string;
@@ -452,6 +489,45 @@ export const SETTINGS_ZH: SettingsCopy = {
     usageTemplate: '使用 {used} 次（成功 {ok} · 失败 {failed}）',
     lastUsedTemplate: ' · 最近使用 {date}',
     quarantinePrefix: '隔离原因：',
+    trialStatusPrefix: '试跑状态：',
+    trialStatusLabels: {
+      not_run: '未试跑',
+      pending: '试跑中',
+      passed: '通过',
+      failed: '未通过',
+      unavailable: '暂不可用',
+    },
+    trialBudgetNote: '最多花费 $0.25；试跑只作参考，不会自动启用组件。',
+    dryRunBtn: '试跑',
+    dryRunDesc:
+      '在隔离环境中用 1 到 3 个样本试跑；组件本身不联网、不读取账号密码，也不会自动启用组件。',
+    dryRunSampleLabelTemplate: '样本 {index}',
+    dryRunSamplePlaceholder: '输入样本文本',
+    dryRunExpectedLabel: '期望结果（可选）',
+    dryRunExpectedPlaceholder: '期望结果（可选）',
+    dryRunSampleAriaTemplate: '试跑样本 {index}',
+    dryRunExpectedAriaTemplate: '样本 {index} 期望结果',
+    dryRunAddSampleBtn: '添加样本',
+    dryRunRemoveSampleBtn: '移除样本',
+    dryRunSubmitBtn: '开始试跑',
+    dryRunRunningBtn: '正在试跑…',
+    dryRunInvalidSample: '请至少填写一个样本。',
+    dryRunPassedToast: '试跑通过。',
+    dryRunFailedToast: '试跑未通过，详情已记录。',
+    dryRunUnavailableToast: '试跑环境暂不可用，没有执行样本。',
+    consecutiveFailuresTemplate: '连续失败 {count} 次',
+    quarantineConsecutiveFailures: '连续失败 3 次，已自动隔离',
+    rollbackBtn: '恢复上一版本',
+    restoreBtn: '恢复',
+    rollbackComponentTitleTemplate: '把插件恢复到「{name}」上一次批准时的版本？',
+    rollbackComponentBody:
+      '会按当时的整包快照一起恢复插件（其他组件也会回到那个版本），已有审批保留；当前整包会留在本地历史里。',
+    confirmRollbackBtn: '确认恢复上一版本',
+    componentRolledBackToast: '已恢复上一版本。',
+    restoreComponentTitleTemplate: '恢复组件「{name}」？',
+    restoreComponentBody: '会解除自动隔离、清零连续失败次数，并从下一个新任务开始允许使用。',
+    confirmRestoreBtn: '确认恢复',
+    componentRestoredToast: '组件已恢复。',
     elicitationRequestsLabel: '补充信息请求',
     unsupportedLabel: '不支持',
     stdioElicitationUnsupported: '本地 stdio 传输不支持补充信息请求，始终按拒绝处理。',
@@ -785,6 +861,46 @@ export const SETTINGS_EN: SettingsCopy = {
     usageTemplate: 'Used {used} times ({ok} ok · {failed} failed)',
     lastUsedTemplate: ' · Last used {date}',
     quarantinePrefix: 'Quarantine: ',
+    trialStatusPrefix: 'Trial status: ',
+    trialStatusLabels: {
+      not_run: 'Not run',
+      pending: 'Running',
+      passed: 'Passed',
+      failed: 'Failed',
+      unavailable: 'Unavailable',
+    },
+    trialBudgetNote: 'Up to $0.25; a trial is for reference only and never enables the component.',
+    dryRunBtn: 'Dry run',
+    dryRunDesc:
+      'Run 1 to 3 samples in a clean room. It cannot use the network, read stored credentials, or enable the component.',
+    dryRunSampleLabelTemplate: 'Sample {index}',
+    dryRunSamplePlaceholder: 'Enter sample input',
+    dryRunExpectedLabel: 'Expected result (optional)',
+    dryRunExpectedPlaceholder: 'Expected result (optional)',
+    dryRunSampleAriaTemplate: 'Trial sample {index}',
+    dryRunExpectedAriaTemplate: 'Expected result for sample {index}',
+    dryRunAddSampleBtn: 'Add sample',
+    dryRunRemoveSampleBtn: 'Remove sample',
+    dryRunSubmitBtn: 'Start trial',
+    dryRunRunningBtn: 'Running trial…',
+    dryRunInvalidSample: 'Fill in at least one sample.',
+    dryRunPassedToast: 'Trial passed.',
+    dryRunFailedToast: 'Trial failed. Details were recorded.',
+    dryRunUnavailableToast: 'Trial environment is unavailable. No samples ran.',
+    consecutiveFailuresTemplate: '{count} consecutive failure(s)',
+    quarantineConsecutiveFailures: 'Quarantined automatically after 3 consecutive failures',
+    rollbackBtn: 'Restore previous version',
+    restoreBtn: 'Restore',
+    rollbackComponentTitleTemplate: 'Restore the plugin to when {name} was last approved?',
+    rollbackComponentBody:
+      "This restores the plugin's full package from that point (other components return to that version too) and keeps existing approvals; the current package stays in local history.",
+    confirmRollbackBtn: 'Confirm restore',
+    componentRolledBackToast: 'Previous version restored.',
+    restoreComponentTitleTemplate: 'Restore {name}?',
+    restoreComponentBody:
+      'This clears the automatic quarantine and failure count, and allows the component again from the next new task.',
+    confirmRestoreBtn: 'Confirm restore',
+    componentRestoredToast: 'Component restored.',
     elicitationRequestsLabel: 'Additional info requests',
     unsupportedLabel: 'Unsupported',
     stdioElicitationUnsupported: 'stdio transport cannot request additional info; always declined.',

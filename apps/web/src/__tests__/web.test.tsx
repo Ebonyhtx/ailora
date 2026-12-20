@@ -6227,4 +6227,125 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
       );
     });
   });
+
+  it('supports plugin dry-run samples, trial status, rollback and runtime quarantine restore', async () => {
+    const onNotify = vi.fn();
+    const onPluginComponentAction = vi.fn(async () => undefined);
+    const onDryRunPluginComponent = vi.fn(async () => ({
+      ok: true,
+      trial_status: 'passed',
+    }));
+    const quarantinedSkill: PluginComponentRecord = {
+      ...mcpComponent,
+      component_type: 'skill',
+      component_key: 'writer',
+      source_path: 'skills/writer/SKILL.md',
+      display_name: 'Writer',
+      status: 'quarantined',
+      approval_state: 'not_required',
+      vetting_status: 'verified',
+      quarantine_reason: 'consecutive_failures_3',
+      trial_status: 'failed',
+      consecutive_failures: 3,
+      rollback_available: true,
+      config: { broader_scope: false },
+      egress_domains: [],
+    };
+    render(
+      <PluginsSection
+        locale="zh-CN"
+        plugins={[{ ...demoPlugin, status: 'quarantined', components: [quarantinedSkill] }]}
+        onPluginComponentAction={onPluginComponentAction}
+        onDryRunPluginComponent={onDryRunPluginComponent}
+        onNotify={onNotify}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Demo 插件/ }));
+    await waitFor(() => {
+      expect(screen.getByText('插件详情')).toBeTruthy();
+    });
+    expect(screen.getByTestId('plugin-component-trial').textContent).toContain('试跑状态：未通过');
+    expect(screen.getByTestId('plugin-component-failures').textContent).toContain('连续失败 3 次');
+    expect(screen.getByText(/连续失败 3 次，已自动隔离/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '批准' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '试跑' }));
+    const firstSample = screen.getByLabelText('试跑样本 1') as HTMLTextAreaElement;
+    fireEvent.change(firstSample, { target: { value: '写一段开场白' } });
+    expect((screen.getByRole('button', { name: '添加样本' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '添加样本' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加样本' }));
+    expect((screen.getByRole('button', { name: '添加样本' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '开始试跑' }));
+    await waitFor(() => {
+      expect(onDryRunPluginComponent).toHaveBeenCalledWith('demo-plugin', 'skill', 'writer', {
+        samples: [{ id: 'sample-1', input: '写一段开场白' }],
+      });
+      expect(onNotify).toHaveBeenCalledWith('试跑通过。', 'info');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '恢复上一版本' }));
+    await waitFor(() => {
+      expect(screen.getByText('把插件恢复到「Writer」上一次批准时的版本？')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '确认恢复上一版本' }));
+    await waitFor(() => {
+      expect(onPluginComponentAction).toHaveBeenCalledWith(
+        'demo-plugin',
+        'skill',
+        'writer',
+        'rollback',
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '恢复' }));
+    await waitFor(() => {
+      expect(screen.getByText('恢复组件「Writer」？')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '确认恢复' }));
+    await waitFor(() => {
+      expect(onPluginComponentAction).toHaveBeenCalledWith(
+        'demo-plugin',
+        'skill',
+        'writer',
+        'restore',
+      );
+    });
+  });
+
+  it('never offers restore for untrusted quarantine or rollback without history', async () => {
+    const untrusted: PluginComponentRecord = {
+      ...mcpComponent,
+      component_type: 'skill',
+      component_key: 'untrusted',
+      source_path: 'skills/untrusted/SKILL.md',
+      display_name: 'Untrusted',
+      status: 'quarantined',
+      approval_state: 'not_required',
+      vetting_status: 'untrusted_quarantined',
+      quarantine_reason: 'untrusted_quarantined',
+      consecutive_failures: 3,
+      rollback_available: false,
+      config: { broader_scope: false },
+      egress_domains: [],
+    };
+    render(
+      <PluginsSection
+        locale="zh-CN"
+        plugins={[{ ...demoPlugin, status: 'quarantined', components: [untrusted] }]}
+        onPluginComponentAction={vi.fn(async () => undefined)}
+        onNotify={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Demo 插件/ }));
+    await waitFor(() => {
+      expect(screen.getByText('插件详情')).toBeTruthy();
+    });
+    expect(screen.queryByRole('button', { name: '恢复' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '恢复上一版本' })).toBeNull();
+  });
 });

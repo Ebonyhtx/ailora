@@ -42,6 +42,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -435,6 +436,120 @@ async function startBrowserSidecar(outDir, port) {
   };
 }
 
+function allocateLoopbackPort() {
+  return new Promise((resolvePort, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      server.close(() => {
+        if (port > 0) resolvePort(port);
+        else reject(new Error('Failed to allocate a loopback port for sandbox-broker'));
+      });
+    });
+  });
+}
+
+async function startSandboxBroker(outDir, dataDir) {
+  const brokerMain = resolve(ROOT, 'services', 'sandbox-broker', 'dist', 'server.js');
+  if (!existsSync(brokerMain)) {
+    throw new Error(
+      'Built sandbox-broker missing. Run `pnpm build` before running the agent E2E flow.',
+    );
+  }
+  const sandboxImage =
+    process.env['AILORA_SANDBOX_IMAGE']?.trim() || 'ghcr.io/ebonyhtx/ailora-sandbox:latest';
+  const brokerImage =
+    process.env['AILORA_BROKER_IMAGE']?.trim() || 'ghcr.io/ebonyhtx/ailora-sandbox-broker:latest';
+  const imageCheck = spawnSync('docker', ['image', 'inspect', sandboxImage], {
+    cwd: ROOT,
+    stdio: 'ignore',
+    timeout: 15_000,
+  });
+  if (imageCheck.error || imageCheck.status !== 0) {
+    throw new Error(
+      `Docker or sandbox image unavailable (${sandboxImage}). Start Docker and run \`pnpm e2e:docker-integration\` to build the sandbox image before real E2E.`,
+    );
+  }
+  const brokerPort = await allocateLoopbackPort();
+  const brokerSecret = randomBytes(32).toString('hex');
+  updateRuntimeSecrets([brokerSecret]);
+  const packagesDir = join(dataDir, 'cache', 'packages');
+  mkdirSync(packagesDir, { recursive: true });
+  const brokerLogPath = join(outDir, 'broker.jsonl');
+  const brokerErrPath = join(outDir, 'broker.err.log');
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  const child = spawn(process.execPath, [brokerMain], {
+    cwd: ROOT,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      BROKER_HOST: '127.0.0.1',
+      BROKER_PORT: String(brokerPort),
+      AILORA_BROKER_SECRET: brokerSecret,
+      SANDBOX_IMAGE: sandboxImage,
+      AILORA_BROKER_IMAGE: brokerImage,
+      AILORA_DATA_HOST_DIR: dataDir,
+      AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK: 'false',
+      AILORA_SANDBOX_PACKAGE_CACHE_DIR: packagesDir,
+      AILORA_SANDBOX_EGRESS_MODE: 'tcp',
+      AILORA_BROWSER_ENABLED: 'false',
+      AILORA_SANDBOX_EVIDENCE_QUOTA_MB: '64',
+    },
+  });
+  child.stdout.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
+  child.stderr.on('data', (chunk) => stderrChunks.push(chunk.toString('utf8')));
+  const baseUrl = `http://127.0.0.1:${brokerPort}`;
+  const deadline = Date.now() + 25_000;
+  let ready = false;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) break;
+    try {
+      const res = await fetch(`${baseUrl}/v1/health`, {
+        headers: { 'x-ailora-broker-token': brokerSecret },
+      });
+      if (res.ok) {
+        const body = await res.json().catch(() => null);
+        if (body && body.docker_ready === true && body.sandbox_image_present === true) {
+          ready = true;
+          break;
+        }
+      }
+    } catch {
+      // broker booting
+    }
+    await sleep(250);
+  }
+  if (!ready) {
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+    const tail = [...stdoutChunks, ...stderrChunks].join('').slice(-2000);
+    throw new Error(`Sandbox broker did not become ready at ${baseUrl}${tail ? `: ${tail}` : ''}`);
+  }
+  return {
+    baseUrl,
+    secret: brokerSecret,
+    sandboxImage,
+    brokerImage,
+    stop: () => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+    },
+    writeLogs: () => {
+      writeRedactedArtifact(brokerLogPath, stdoutChunks.join(''), 'broker.jsonl');
+      writeRedactedArtifact(brokerErrPath, stderrChunks.join(''), 'broker.err.log');
+    },
+  };
+}
+
 async function waitForHealthz(url, timeoutMs = 25_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -589,7 +704,12 @@ function assertLatestRunHealthy(dbPath, label) {
   if (r.status !== 'completed') {
     throw new Error(`${label}: latest run ${r.id} ended with status ${r.status} (${r.title})`);
   }
-  if (r.acceptance_status && !['passed', 'not_applicable'].includes(String(r.acceptance_status))) {
+  if (
+    r.acceptance_status &&
+    !['verified_pass', 'surface_only_unverified', 'unknown', 'not_applicable'].includes(
+      String(r.acceptance_status),
+    )
+  ) {
     throw new Error(`${label}: latest run ${r.id} acceptance ${r.acceptance_status} (${r.title})`);
   }
   return r;
@@ -879,9 +999,8 @@ const PROSE_ALLOWED_LABELS = new Set(['惦记', '身份']);
 function isNaturalMemorizeUse(haystack, index) {
   const before = haystack.slice(Math.max(0, index - 6), index);
   const after = haystack.slice(index + 2, index + 8);
-  const proseBefore = /(?:不用|别|不必|不要|不用再|不必再|一直|总是?|还|心里|时常|常常)$/.test(
-    before,
-  );
+  const proseBefore =
+    /(?:不用|别|不必|不要|不用再|不必再|一直|总是?|老|老是|还|心里|时常|常常)$/.test(before);
   const proseAfter = /^(?:着|了|过|这|那|你|他|她|它|什么|起|上|与否|不)/.test(after);
   return proseBefore || proseAfter;
 }
@@ -955,6 +1074,9 @@ function assertRetiredLabelScannerContract() {
   }
   if (includesRetiredLabel('不用惦记着这件事', '惦记')) {
     throw new Error('retired-label scanner self-test: must allow natural prose 惦记');
+  }
+  if (includesRetiredLabel('建关注免得你老惦记', '惦记')) {
+    throw new Error('retired-label scanner self-test: must allow natural prose 老惦记');
   }
 }
 
@@ -1079,10 +1201,12 @@ async function main() {
   const serverLogChunks = [];
   const serverErrChunks = [];
   let browserSidecar = null;
+  let sandboxBroker = null;
   if (!opts.browserCdpUrl) {
     browserSidecar = await startBrowserSidecar(outDir, opts.browserCdpPort);
     opts.browserCdpUrl = browserSidecar.cdpUrl;
   }
+  sandboxBroker = await startSandboxBroker(outDir, dataDir);
 
   const child = spawn(process.execPath, [serverMain], {
     cwd: ROOT,
@@ -1099,6 +1223,10 @@ async function main() {
       AILORA_PUBLIC_DIR: webDist,
       AILORA_MASTER_KEY: resolvedMasterKey,
       AILORA_LOG_LEVEL: 'info',
+      AILORA_SANDBOX_BROKER_URL: sandboxBroker.baseUrl,
+      AILORA_BROKER_SECRET: sandboxBroker.secret,
+      AILORA_SANDBOX_IMAGE: sandboxBroker.sandboxImage,
+      AILORA_BROWSER_BROKER_MANAGED: 'false',
       ...(opts.browserCdpUrl ? { AILORA_BROWSER_CDP_URL: opts.browserCdpUrl } : {}),
     },
   });
@@ -1885,7 +2013,9 @@ async function main() {
       )[0];
       if (
         runRow?.status !== 'completed' ||
-        !['passed', 'not_applicable'].includes(String(runRow?.acceptance_status))
+        !['verified_pass', 'surface_only_unverified', 'unknown', 'not_applicable'].includes(
+          String(runRow?.acceptance_status),
+        )
       ) {
         throw new Error(
           `App generation run did not complete/pass acceptance: ${JSON.stringify(runRow)}`,
@@ -4361,9 +4491,9 @@ async function main() {
       budget.check();
       const dbPathLocal = join(dataDir, 'data', 'ailora.db');
       activeE2eDbPath = dbPathLocal;
-      // Phase 2 real-path trigger: a single machine-checkable Markdown deliverable must route
-      // `check_only` and finish with acceptance passed + zero verifier decisions, making the
-      // graded-routing audit below non-vacuous in the real continuous session.
+      // Phase 3 real-path trigger: a single plain Markdown deliverable with no acceptance criteria
+      // must route `surface_only`, skip the evaluator and finish honestly as
+      // `surface_only_unverified`, making the graded-routing audit below non-vacuous.
       await page.setViewportSize({ width: 1360, height: 860 });
       await ensureDialogueView(page);
       const beforePhase2Runs = new Set(
@@ -4372,7 +4502,7 @@ async function main() {
       const beforePhase2Messages = await messageStats(page);
       await sendChat(
         page,
-        '请用 delegate_worker 交办一个最简的单文件任务：只写一份 Markdown 文件 check-only-probe.md，内容只有一句「素笺初成」。调用参数只包含 goal、artifact_kind: "markdown_document"、check_criteria: [{"check_id":"doc.file_exists"},{"check_id":"doc.non_empty"},{"check_id":"doc.encoding_format_parseable"}]；不要填写 acceptance_criteria、deliverables、artifact_kinds、route_flags 或 external_commitment。不要做其他任何事。',
+        '请用 delegate_worker 交办一个最简的单文件任务：只写一份 Markdown 文件 surface-only-probe.md，内容只有一句「素笺初成」。调用参数只包含 goal、artifact_kind: "markdown_document"；不要填写 acceptance_criteria、check_criteria、deliverables、artifact_kinds、route_flags 或 external_commitment。不要做其他任何事。',
       );
       await waitForSettled(page, budget, {
         minAilora: beforePhase2Messages.ailoraCount + 1,
@@ -4382,9 +4512,13 @@ async function main() {
         dbPathLocal,
         'SELECT id, verification_route, route_rule_id, status, acceptance_status FROM runs ORDER BY created_at ASC',
       ).filter((r) => !beforePhase2Runs.has(String(r.id)));
-      if (!phase2ProbeRuns.some((r) => r.verification_route === 'check_only')) {
+      if (
+        !phase2ProbeRuns.some(
+          (r) => r.verification_route === 'surface_only' && r.route_rule_id === 'R-SURFACE-01',
+        )
+      ) {
         throw new Error(
-          `Phase 2 real check_only probe did not route check_only: ${JSON.stringify(phase2ProbeRuns)}`,
+          `Phase 3 real surface_only probe did not route surface_only/R-SURFACE-01: ${JSON.stringify(phase2ProbeRuns)}`,
         );
       }
       const counts = {};
@@ -4528,27 +4662,27 @@ async function main() {
       if (maxRunTreeDepth > 1) {
         throw new Error(`Run tree exceeded MAX_SUBAGENT_DEPTH=1 (max depth ${maxRunTreeDepth})`);
       }
-      // ADR-0041/0042 Phase 2 graded verification & acceptance invariants over the real flow:
-      // - persisted routes/rule ids/mapping version are from the closed contract;
-      // - check_only runs never have a verifier decision;
+      // ADR-0069 Phase 3 graded verification & honest acceptance invariants over the real flow:
+      // - persisted routes/rule ids/mapping version are from the active Phase 3 contract;
+      // - surface_only runs never dispatch the evaluator and finish surface_only_unverified;
       // - completed routed root runs persist a valid structured SubagentHandoff;
-      // - verifier unavailable never coexists with an auto-passed acceptance;
-      // - a failed deterministic check evidence row is never paired with a verifier pass;
-      // - acceptance decisions only use the frozen action/safe-key catalogs;
+      // - evaluator unavailable never coexists with verified_pass/passed acceptance;
+      // - a failed carrier/deterministic check row is never paired with an evaluator pass;
+      // - acceptance decisions only use the frozen action catalog;
       // - reminder runs never trigger verifier decisions.
       const invalidRouteRuns = dbQuery(
         dbPathLocal,
         `SELECT id, verification_route, route_rule_id, route_mapping_version
          FROM runs
-         WHERE verification_route NOT IN ('none', 'check_only', 'check_plus_verifier', 'external_commitment', 'human_checkpoint')
+         WHERE verification_route NOT IN ('none', 'surface_only', 'independent_eval')
             OR (route_rule_id IS NOT NULL AND route_rule_id NOT IN (
-              'R-NONE-01','R-EXT-01','R-SIMPLE-01','R-COMPLEX-01','R-COMPLEX-02','R-COMPLEX-FC-01','R-HUMAN-01'
+              'R-NONE-01','R-SURFACE-01','R-EVAL-01','R-EVAL-EXT-01','R-EVAL-FC-01'
             ))
-            OR (route_mapping_version IS NOT NULL AND route_mapping_version NOT IN ('2026-12-16.v1','2026-12-17.v1'))
-            OR (verification_route = 'check_only' AND (
-              route_rule_id <> 'R-SIMPLE-01'
-              OR json_valid(route_criterion_check_ids_json) = 0
-              OR json_array_length(route_criterion_check_ids_json) = 0
+            OR (route_mapping_version IS NOT NULL AND route_mapping_version <> '2026-12-20.v1')
+            OR (verification_route = 'none' AND route_rule_id IS NOT NULL AND route_rule_id <> 'R-NONE-01')
+            OR (verification_route = 'surface_only' AND route_rule_id <> 'R-SURFACE-01')
+            OR (verification_route = 'independent_eval' AND route_rule_id NOT IN (
+              'R-EVAL-01','R-EVAL-EXT-01','R-EVAL-FC-01'
             ))`,
       );
       if (invalidRouteRuns.length > 0) {
@@ -4556,34 +4690,34 @@ async function main() {
           `Invalid persisted route decisions in real flow: ${JSON.stringify(invalidRouteRuns)}`,
         );
       }
-      const checkOnlyWithVerifier = dbQuery(
+      const surfaceOnlyWithEvaluator = dbQuery(
         dbPathLocal,
         `SELECT r.id FROM runs r
-         WHERE r.verification_route = 'check_only'
+         WHERE r.verification_route = 'surface_only'
            AND EXISTS (SELECT 1 FROM verification_decisions v WHERE v.run_id = r.id)`,
       );
-      if (checkOnlyWithVerifier.length > 0) {
+      if (surfaceOnlyWithEvaluator.length > 0) {
         throw new Error(
-          `check_only runs dispatched a verifier despite zero-verifier contract: ${JSON.stringify(checkOnlyWithVerifier)}`,
+          `surface_only runs dispatched an evaluator despite zero-evaluator contract: ${JSON.stringify(surfaceOnlyWithEvaluator)}`,
         );
       }
-      const checkOnlyCompleted = dbQuery(
+      const surfaceOnlyCompleted = dbQuery(
         dbPathLocal,
         `SELECT id, status, acceptance_status, route_rule_id FROM runs
-         WHERE verification_route = 'check_only' ORDER BY created_at ASC`,
+         WHERE verification_route = 'surface_only' ORDER BY created_at ASC`,
       );
-      if (checkOnlyCompleted.length === 0) {
-        throw new Error('Real flow produced no check_only run; graded routing audit is vacuous');
+      if (surfaceOnlyCompleted.length === 0) {
+        throw new Error('Real flow produced no surface_only run; graded routing audit is vacuous');
       }
-      const badCheckOnly = checkOnlyCompleted.filter(
+      const badSurfaceOnly = surfaceOnlyCompleted.filter(
         (r) =>
           r.status !== 'completed' ||
-          r.acceptance_status !== 'passed' ||
-          r.route_rule_id !== 'R-SIMPLE-01',
+          r.acceptance_status !== 'surface_only_unverified' ||
+          r.route_rule_id !== 'R-SURFACE-01',
       );
-      if (badCheckOnly.length > 0) {
+      if (badSurfaceOnly.length > 0) {
         throw new Error(
-          `check_only run did not complete/pass via R-SIMPLE-01: ${JSON.stringify(badCheckOnly)}`,
+          `surface_only run did not complete honestly via R-SURFACE-01: ${JSON.stringify(badSurfaceOnly)}`,
         );
       }
       const verifiedPassRuns = dbQuery(
@@ -4591,11 +4725,12 @@ async function main() {
         `SELECT DISTINCT r.id, r.verification_route
          FROM runs r JOIN verification_decisions v ON v.run_id = r.id
          WHERE v.verdict = 'pass'
-           AND r.verification_route IN ('check_plus_verifier', 'external_commitment')`,
+           AND r.verification_route = 'independent_eval'
+           AND r.acceptance_status = 'verified_pass'`,
       );
       if (verifiedPassRuns.length === 0) {
         throw new Error(
-          'Real flow produced no verifier-passed check_plus_verifier/external run; verifier audit is vacuous',
+          'Real flow produced no evaluator-passed independent_eval run with verified_pass; evaluator audit is vacuous',
         );
       }
       const deliveredDecisions = dbQuery(
@@ -4624,7 +4759,7 @@ async function main() {
       const unavailableAutoPassed = dbQuery(
         dbPathLocal,
         `SELECT r.id, r.status, r.acceptance_status FROM runs r
-         WHERE r.acceptance_status = 'passed'
+         WHERE r.acceptance_status IN ('passed', 'verified_pass')
            AND EXISTS (
              SELECT 1 FROM verification_decisions v
              WHERE v.run_id = r.id AND v.verdict = 'unavailable'
@@ -4632,7 +4767,7 @@ async function main() {
       );
       if (unavailableAutoPassed.length > 0) {
         throw new Error(
-          `Verifier unavailable run was auto-passed: ${JSON.stringify(unavailableAutoPassed)}`,
+          `Evaluator unavailable run was auto-passed: ${JSON.stringify(unavailableAutoPassed)}`,
         );
       }
       const failedCheckOverridden = dbQuery(
@@ -4656,7 +4791,8 @@ async function main() {
         dbPathLocal,
         `SELECT id, action, safe_summary_key FROM acceptance_decisions
          WHERE action NOT IN (
-           'deliver','repair','retry','degrade','ask_user','pause_billing','report_verifier_unavailable'
+           'deliver','repair','retry','degrade','ask_user','pause_billing','report_verifier_unavailable',
+           'report_env_unavailable','pause_budget','human_changes_requested'
          )
             OR safe_summary_key IS NULL OR safe_summary_key = ''`,
       );
@@ -5446,6 +5582,8 @@ async function main() {
     child.kill('SIGTERM');
     await sleep(500);
     browserSidecar?.stop();
+    sandboxBroker?.stop();
+    sandboxBroker?.writeLogs();
     writeRedactedArtifact(serverJsonlPath, serverLogChunks.join(''), 'server.jsonl');
     writeRedactedArtifact(serverErrPath, serverErrChunks.join(''), 'server.err.log');
   }

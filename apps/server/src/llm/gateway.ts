@@ -86,6 +86,8 @@ export interface ModelGatewayOptions {
   readonly allowPrivateEgressHosts?: readonly string[] | undefined;
   readonly maxAttemptsPerRoute?: number | undefined;
   readonly baseBackoffMs?: number | undefined;
+  /** Minimum wait before retrying a transient rate-limit response on the same route. */
+  readonly rateLimitBackoffMs?: number | undefined;
   readonly resolveLanguageModel?:
     | ((
         route: ModelRouteCandidate,
@@ -125,6 +127,12 @@ export interface GenerateChatRequest {
   readonly maxOutputTokens?: number | undefined;
   /** Cumulative output-token cap across every model step in this single generateText call. */
   readonly maxTotalOutputTokens?: number | undefined;
+  /**
+   * ADR-0069 Phase 3: restrict candidate routes to models whose resolved capabilities declare
+   * vision support. Used by the Clean-Room Evaluator inspect_image primitive so visual claims
+   * are only attempted with a model that can actually accept image content.
+   */
+  readonly requireVision?: boolean | undefined;
   readonly temperature?: number | undefined;
   readonly disableReasoning?: boolean | undefined;
   readonly cacheKey?: string | undefined;
@@ -271,6 +279,7 @@ export interface ModelConfigErrorState {
 export class ModelGateway {
   private readonly maxAttemptsPerRoute: number;
   private readonly baseBackoffMs: number;
+  private readonly rateLimitBackoffMs: number;
   private modelConfig: PersistedModelConfig;
   private modelConfigError: ModelConfigErrorState | null = null;
   private readonly unfitFieldsByRoute = new Map<string, Set<string>>();
@@ -280,6 +289,7 @@ export class ModelGateway {
   constructor(private readonly options: ModelGatewayOptions) {
     this.maxAttemptsPerRoute = options.maxAttemptsPerRoute ?? 2;
     this.baseBackoffMs = options.baseBackoffMs ?? 150;
+    this.rateLimitBackoffMs = options.rateLimitBackoffMs ?? 2_000;
     migrateLegacyModelConfig(options.db);
     this.modelConfig = this.loadModelConfigOrDegrade();
   }
@@ -381,6 +391,25 @@ export class ModelGateway {
           ? 'fast_cheap'
           : 'balanced';
     return this.isTierReady(tier);
+  }
+
+  /**
+   * True when at least one configured, ready chat route declares vision capability. Callers
+   * must still fail closed on the actual vision call: capability metadata can be incomplete.
+   */
+  supportsVision(): boolean {
+    if (this.modelConfigError) return false;
+    if (!this.options.resolveLanguageModel && !this.options.vault.isUnlocked) return false;
+    for (const tier of ['deep', 'balanced', 'fast_cheap'] as const) {
+      try {
+        for (const candidate of this.getCandidates(tier)) {
+          if (inferModelCapabilities(candidate).capabilities.vision) return true;
+        }
+      } catch {
+        // Try the next tier; absence of one tier must not crash inspection.
+      }
+    }
+    return false;
   }
 
   hasMediaGenerationReady(): boolean {
@@ -774,6 +803,118 @@ export class ModelGateway {
     });
   }
 
+  private throwSubtreeBudgetExceeded(
+    traceId: string,
+    runId: string,
+    rootRunId: string,
+    spentUsd: number,
+    maxCostUsd: number,
+  ): never {
+    throw new AiloraError(
+      'ERR_CONFLICT',
+      `Task subtree cost budget exceeded for run "${runId}" ($${spentUsd.toFixed(4)} / $${maxCostUsd.toFixed(4)})`,
+      {
+        traceId,
+        details: {
+          reason: 'run_budget_exceeded',
+          scope: 'task_subtree',
+          root_run_id: rootRunId,
+          spent_usd: spentUsd,
+          max_cost_usd: maxCostUsd,
+        },
+      },
+    );
+  }
+
+  /**
+   * Ordinary runs use their parent lineage root. A root-sibling Clean-Room Evaluator run
+   * resolves back to the subject task root so its spend is counted against the same task
+   * max_cost_usd hard gate as worker/repair calls.
+   */
+  private resolveTaskRootForBudget(runId: string): string {
+    const rootId = this.findRunRootId(runId);
+    const row = this.options.db
+      .prepare('SELECT agent_role, parent_run_id FROM runs WHERE id = ?')
+      .get(rootId) as { agent_role: string | null; parent_run_id: string | null } | undefined;
+    if (!row || row.parent_run_id) return rootId;
+    if (row.agent_role === 'verifier') {
+      const metaRow = this.options.db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(rootId) as { value_json: string } | undefined;
+      if (metaRow) {
+        try {
+          const meta = JSON.parse(metaRow.value_json) as Record<string, unknown>;
+          const explicitRoot = meta['evaluator_task_root_run_id'];
+          if (typeof explicitRoot === 'string' && explicitRoot.length > 0) {
+            return this.findRunRootId(explicitRoot);
+          }
+          const subjectRunId = meta['subject_run_id'];
+          if (typeof subjectRunId === 'string' && subjectRunId.length > 0) {
+            return this.findRunRootId(subjectRunId);
+          }
+        } catch {
+          // malformed task meta falls back to the run's own root
+        }
+      }
+    }
+    return rootId;
+  }
+
+  private getTaskCostSetUsd(rootRunId: string, excludedRunIds: readonly string[] = []): number {
+    const excluded = new Set(excludedRunIds);
+    const rows = this.options.db
+      .prepare(
+        `WITH RECURSIVE task_tree(id) AS (
+           SELECT ?
+           UNION ALL
+           SELECT r.id FROM runs r JOIN task_tree t ON r.parent_run_id = t.id
+         ),
+         cost_runs(id) AS (
+           SELECT id FROM task_tree
+           UNION
+           SELECT rc.run_id
+           FROM run_context rc
+           JOIN runs r ON r.id = rc.run_id
+           WHERE rc.key = 'task_meta'
+             AND r.agent_role = 'verifier'
+             AND json_valid(rc.value_json)
+             AND (
+               json_extract(rc.value_json, '$.evaluator_task_root_run_id') = ?
+               OR json_extract(rc.value_json, '$.subject_run_id') IN (SELECT id FROM task_tree)
+             )
+         )
+         SELECT run_id, COALESCE(SUM(cost_usd), 0) AS cost FROM model_usage
+         WHERE run_id IN (SELECT id FROM cost_runs)
+         GROUP BY run_id`,
+      )
+      .all(rootRunId, rootRunId) as Array<{ run_id: string; cost: number }>;
+    let total = 0;
+    for (const row of rows) {
+      if (excluded.has(row.run_id)) continue;
+      if (typeof row.cost === 'number' && Number.isFinite(row.cost)) total += row.cost;
+    }
+    return total;
+  }
+
+  /** Recursive subtree SUM(model_usage.cost_usd) against the task root run's max_cost_usd. */
+  private readTaskBudgetGuard(runId: string | undefined): {
+    readonly rootRunId: string;
+    readonly maxCostUsd: number;
+    readonly treeCostUsd: number;
+  } | null {
+    if (!runId) return null;
+    const rootRunId = this.resolveTaskRootForBudget(runId);
+    const row = this.options.db
+      .prepare('SELECT max_cost_usd FROM runs WHERE id = ?')
+      .get(rootRunId) as { max_cost_usd: number } | undefined;
+    if (!row || !(row.max_cost_usd > 0)) return null;
+    return {
+      rootRunId,
+      maxCostUsd: row.max_cost_usd,
+      treeCostUsd: this.getTaskCostSetUsd(rootRunId),
+    };
+  }
+
   private assertRunBudgetAvailable(runId: string | undefined, traceId: string): void {
     if (!runId) return;
     const run = this.options.db.prepare('SELECT max_cost_usd FROM runs WHERE id = ?').get(runId) as
@@ -795,6 +936,16 @@ export class ModelGateway {
             max_cost_usd: run.max_cost_usd,
           },
         },
+      );
+    }
+    const taskGuard = this.readTaskBudgetGuard(runId);
+    if (taskGuard && taskGuard.treeCostUsd >= taskGuard.maxCostUsd - 1e-9) {
+      this.throwSubtreeBudgetExceeded(
+        traceId,
+        runId,
+        taskGuard.rootRunId,
+        taskGuard.treeCostUsd,
+        taskGuard.maxCostUsd,
       );
     }
     const guard = this.readRepairCostGuard(runId);
@@ -883,7 +1034,16 @@ export class ModelGateway {
     const rawCandidates = req.scenario
       ? this.getCandidatesForScenario(req.scenario, req.tier)
       : this.getCandidates(req.tier);
-    const candidates = this.filterByCooldown(rawCandidates);
+    const visionCandidates = req.requireVision
+      ? rawCandidates.filter((candidate) => inferModelCapabilities(candidate).capabilities.vision)
+      : rawCandidates;
+    if (req.requireVision && visionCandidates.length === 0) {
+      throw new AiloraError(
+        'ERR_LLM_INVALID',
+        'No configured model route supports vision input for image inspection',
+      );
+    }
+    const candidates = this.filterByCooldown(visionCandidates);
     const layer = resolveLayerFromRequest(req.layer, req.plane);
     let lastError: AiloraError | null = null;
     const failedSignatures = new Set<string>();
@@ -925,6 +1085,8 @@ export class ModelGateway {
             const repairSpentBefore = repairGuard
               ? Math.max(0, repairGuard.treeCostUsd - repairGuard.baselineRunCostUsd)
               : 0;
+            const taskGuard = this.readTaskBudgetGuard(req.runId);
+            const taskSpentBefore = taskGuard?.treeCostUsd ?? 0;
             const estimatePromptTokensUpperBound = (payload: unknown): number => {
               try {
                 return Buffer.byteLength(JSON.stringify(payload) ?? '', 'utf8') + 1024;
@@ -1008,6 +1170,35 @@ export class ModelGateway {
               }
               initialMaxOutputTokens = Math.min(initialMaxOutputTokens, affordable);
             }
+            if (taskGuard) {
+              const remainingBudget = taskGuard.maxCostUsd - taskSpentBefore;
+              if (remainingBudget <= 1e-9) {
+                this.throwSubtreeBudgetExceeded(
+                  req.traceId,
+                  req.runId ?? '',
+                  taskGuard.rootRunId,
+                  taskSpentBefore,
+                  taskGuard.maxCostUsd,
+                );
+              }
+              const promptUpper = estimatePromptTokensUpperBound({
+                system: hinted.system ?? req.system ?? '',
+                prompt: req.prompt ?? '',
+                messages: hinted.messages ?? req.messages ?? [],
+                tools: req.tools ?? null,
+              });
+              const affordable = affordableOutputTokens(remainingBudget, promptUpper);
+              if (affordable <= 0) {
+                this.throwSubtreeBudgetExceeded(
+                  req.traceId,
+                  req.runId ?? '',
+                  taskGuard.rootRunId,
+                  taskSpentBefore,
+                  taskGuard.maxCostUsd,
+                );
+              }
+              initialMaxOutputTokens = Math.min(initialMaxOutputTokens, affordable);
+            }
             const stopConditions: Array<StopCondition<ToolSet>> = [stepCountIs(req.maxSteps ?? 6)];
             if (outputCap !== undefined) {
               stopConditions.push(({ steps }) => totalOutputTokens(steps) >= outputCap);
@@ -1047,8 +1238,31 @@ export class ModelGateway {
                 return remaining <= nextInputCost + outputPricePerToken + 1e-9;
               });
             }
+            if (taskGuard) {
+              stopConditions.push(({ steps }) => {
+                const spent = taskSpentBefore + stepsCostUsd(steps);
+                const remaining = taskGuard.maxCostUsd - spent;
+                if (remaining <= 1e-9) return true;
+                const lastStep = steps[steps.length - 1];
+                if (!lastStep) return false;
+                const lastUsage = normalizeUsage(lastStep.usage);
+                let toolResultBytes = 0;
+                try {
+                  toolResultBytes = Buffer.byteLength(
+                    JSON.stringify(lastStep.toolResults ?? []),
+                    'utf8',
+                  );
+                } catch {
+                  toolResultBytes = 16_384;
+                }
+                const nextInputUpper =
+                  lastUsage.inputTokens + lastUsage.outputTokens + toolResultBytes + 1024;
+                const nextInputCost = estimateInputCostUsd(nextInputUpper);
+                return remaining <= nextInputCost + outputPricePerToken + 1e-9;
+              });
+            }
             const prepareStep: PrepareStepFunction<ToolSet> | undefined =
-              req.tools !== undefined || outputCap !== undefined || repairGuard
+              req.tools !== undefined || outputCap !== undefined || repairGuard || taskGuard
                 ? ({ steps, messages, instructions }) => {
                     let stepMaxOutputTokens = configuredMaxOutputTokens;
                     let capActive = false;
@@ -1062,6 +1276,19 @@ export class ModelGateway {
                       capActive = true;
                       const spent = repairSpentBefore + stepsCostUsd(steps);
                       const remainingBudget = repairGuard.remainingUsd - spent;
+                      if (remainingBudget <= 1e-9) return { maxOutputTokens: 1 };
+                      const promptUpper = estimatePromptTokensUpperBound({
+                        instructions: instructions ?? null,
+                        messages,
+                      });
+                      const affordable = affordableOutputTokens(remainingBudget, promptUpper);
+                      if (affordable <= 0) return { maxOutputTokens: 1 };
+                      stepMaxOutputTokens = Math.min(stepMaxOutputTokens, affordable);
+                    }
+                    if (taskGuard) {
+                      capActive = true;
+                      const spent = taskSpentBefore + stepsCostUsd(steps);
+                      const remainingBudget = taskGuard.maxCostUsd - spent;
                       if (remainingBudget <= 1e-9) return { maxOutputTokens: 1 };
                       const promptUpper = estimatePromptTokensUpperBound({
                         instructions: instructions ?? null,
@@ -1198,7 +1425,14 @@ export class ModelGateway {
             details.errorClass !== 'quota' &&
             attempt < this.maxAttemptsPerRoute;
           if (retrySameRoute) {
-            await sleepWithAbort(this.baseBackoffMs * attempt, req.abortSignal);
+            const retryDelayMs =
+              details.errorClass === 'rate_limit'
+                ? Math.max(
+                    this.baseBackoffMs * attempt,
+                    details.retryAfterMs ?? this.rateLimitBackoffMs,
+                  )
+                : Math.max(this.baseBackoffMs * attempt, details.retryAfterMs ?? 0);
+            await sleepWithAbort(retryDelayMs, req.abortSignal);
             continue;
           }
           break;
@@ -1216,7 +1450,16 @@ export class ModelGateway {
     const rawCandidates = req.scenario
       ? this.getCandidatesForScenario(req.scenario, req.tier)
       : this.getCandidates(req.tier);
-    const candidates = this.filterByCooldown(rawCandidates);
+    const visionCandidates = req.requireVision
+      ? rawCandidates.filter((candidate) => inferModelCapabilities(candidate).capabilities.vision)
+      : rawCandidates;
+    if (req.requireVision && visionCandidates.length === 0) {
+      throw new AiloraError(
+        'ERR_LLM_INVALID',
+        'No configured model route supports vision input for image inspection',
+      );
+    }
+    const candidates = this.filterByCooldown(visionCandidates);
     if (candidates.length === 0) {
       throw new AiloraError('ERR_LLM_INVALID', `No model configured for tier "${req.tier}"`);
     }

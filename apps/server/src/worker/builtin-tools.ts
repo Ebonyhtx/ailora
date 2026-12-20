@@ -6,14 +6,14 @@ import { z } from 'zod';
 import {
   AiloraError,
   DEFAULT_SANDBOX_IMAGE,
+  EVALUATOR_TOOL_DESCRIPTIONS,
+  EVALUATOR_TOOL_INPUT_SCHEMAS,
   SANDBOX_DEPENDENT_WORKER_TOOLS,
-  VERIFIER_MAX_TOOL_CALLS,
   HumanCheckpointRequestSchema,
   assertToolAllowedForRole,
   normalizeOrigin,
   getToolDefinition,
   toolsForProfileNames,
-  wrapUntrustedArtifact,
   wrapUntrustedExternalContent,
   wrapUntrustedToolResult,
   type AgentToolProfile,
@@ -60,6 +60,19 @@ import {
   type SkillAccessScope,
 } from './skill-catalog.js';
 import { spillLargeToolOutput } from './tool-contracts.js';
+
+// Arbitrary command output is streamed back into the worker's tool loop, where every new
+// tool-result token is an uncached provider-prefix tail. Keep compact command output inline
+// (up to 1.2 KiB / 120 lines) so workers stay within the prompt-cache ceiling while oversized
+// output still spills for targeted inspection.
+const WORKER_SANDBOX_OUTPUT_BUDGET = { maxLines: 120, maxBytes: 1_200 } as const;
+
+/** Model-facing receipt path stays workspace-relative to keep tool results compact. */
+function workerDisplayPath(relPosix: string, workspaceSubdir: string): string {
+  const clean = relPosix.replace(/^\/+/, '');
+  const prefix = workspaceSubdir.replace(/^\/+|\/+$/g, '') + '/';
+  return clean.startsWith(prefix) ? clean.slice(prefix.length) : clean;
+}
 import { detectWorkspaceToolchain, resolvePackageInstallIdentity } from './acceptance.js';
 import { atomicWriteUtf8, verifyReadHash, writeFilesAtomically } from './file-ops.js';
 import { runUnifiedGitAction } from './git-tool.js';
@@ -84,8 +97,9 @@ import {
   storeBundleDirectory,
 } from '../config/bundle-static.js';
 import { normalizeWorkerCheckpointRequest } from './checkpoint-evidence.js';
+import { EvaluatorSession } from './evaluator/session.js';
+import { createEvaluatorTools } from './evaluator/tools.js';
 import {
-  VERIFIER_TOOL_OUTPUT_MAX_CHARS,
   applyFuzzyPatchHunk,
   applyUnifiedHunksToContent,
   buildEditDiffPreview,
@@ -201,8 +215,16 @@ function friendlySandboxError(err: unknown): string {
 export function createBuiltinWorkerTools(
   spec: WorkerTaskSpec,
   ctx: WorkerExecutionContext,
-): { readonly tools: ToolSet; readonly state: WorkerToolsSessionState } {
-  const workspaceDir = prepareSandboxWorkspaceDir(ctx.dataDir, spec.workspaceSubdir);
+): {
+  readonly tools: ToolSet;
+  readonly state: WorkerToolsSessionState;
+  readonly evaluator?: EvaluatorSession | undefined;
+} {
+  const role: AgentToolProfile = spec.agentRole ?? 'worker';
+  const workspaceDir =
+    role === 'verifier'
+      ? ctx.dataDir
+      : prepareSandboxWorkspaceDir(ctx.dataDir, spec.workspaceSubdir);
 
   const state: WorkerToolsSessionState = {
     readHashes: loadReadHashes(ctx.db, spec.runId),
@@ -512,20 +534,8 @@ export function createBuiltinWorkerTools(
   };
 
   const wrapUntrustedArtifactText = (text: string, source: string): string => {
-    if (spec.agentRole !== 'verifier') return text;
-    return wrapUntrustedArtifact(source, text);
-  };
-
-  const clipVerifierToolOutput = (
-    text: string,
-  ): { readonly text: string; readonly clipped: boolean } => {
-    if (spec.agentRole !== 'verifier' || text.length <= VERIFIER_TOOL_OUTPUT_MAX_CHARS) {
-      return { text, clipped: false };
-    }
-    return {
-      text: `${text.slice(0, VERIFIER_TOOL_OUTPUT_MAX_CHARS)}\n…[verifier preview clipped; narrow the query or range]`,
-      clipped: true,
-    };
+    void source;
+    return text;
   };
 
   const cachedIdempotentResult = (
@@ -665,6 +675,7 @@ export function createBuiltinWorkerTools(
         runId: spec.runId,
         toolName: input.toolName,
         content: combined,
+        budget: WORKER_SANDBOX_OUTPUT_BUDGET,
       });
       const ok = job.exit_code === 0 && !job.timed_out && !job.oom_killed;
       endStep(
@@ -682,7 +693,7 @@ export function createBuiltinWorkerTools(
         timed_out: job.timed_out,
         oom_killed: job.oom_killed,
         output: budgeted.text,
-        ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
+        ...(budgeted.workspaceRelPath ? { spill_path: budgeted.workspaceRelPath } : {}),
         duration_ms: job.duration_ms,
       };
     } catch (err) {
@@ -829,13 +840,7 @@ export function createBuiltinWorkerTools(
           toolName: 'read',
           content: sliced,
         });
-        // Verifiers run under a strict output/token budget; cap per-call tool previews so a
-        // 48KB HTML artifact cannot balloon verifier context/cache-miss tokens across tool steps.
-        const verifierClipped =
-          spec.agentRole === 'verifier' && budgeted.text.length > VERIFIER_TOOL_OUTPUT_MAX_CHARS;
-        const readText = verifierClipped
-          ? `${budgeted.text.slice(0, VERIFIER_TOOL_OUTPUT_MAX_CHARS)}\n…[verifier preview clipped; use a narrower line range or grep]`
-          : budgeted.text;
+        const readText = budgeted.text;
         endStep(
           sid,
           `读取 ${path}`,
@@ -852,55 +857,19 @@ export function createBuiltinWorkerTools(
           stats: computeWorkspaceTextStats(rawText),
           content_hash: hash,
           spilled: budgeted.spilled,
-          ...(budgeted.spillRelPath
-            ? { spill_path: wrapUntrustedArtifactText(budgeted.spillRelPath, 'spill-path') }
+          ...(budgeted.workspaceRelPath
+            ? { spill_path: wrapUntrustedArtifactText(budgeted.workspaceRelPath, 'spill-path') }
             : {}),
-          ...(verifierClipped ? { verifier_clipped: true } : {}),
           content: wrapUntrustedArtifactText(readText, resolved.relPosix),
         };
       },
     }),
 
     read_library: tool({
-      description:
-        'Read a Collection (library) item explicitly by its library item id. Read-only; returns metadata plus bounded text content and source URI (app bundles return manifest metadata and bounded entry HTML). Workers cannot access this directory through file paths.',
-      inputSchema: z.object({
-        item_id: z.string().min(1).max(128),
-        max_chars: z.number().int().min(200).max(120_000).default(24_000),
-      }),
-      execute: async ({ item_id, max_chars }) => {
-        if (spec.agentRole === 'verifier') {
-          const packet = spec.metadata?.['verification_packet'];
-          const packetObj =
-            packet && typeof packet === 'object' && !Array.isArray(packet)
-              ? (packet as Record<string, unknown>)
-              : undefined;
-          const artifacts = packetObj ? packetObj['artifacts'] : undefined;
-          const contextIds = packetObj ? packetObj['context_library_item_ids'] : undefined;
-          const allowedIds = new Set<string>();
-          if (Array.isArray(artifacts)) {
-            for (const entry of artifacts) {
-              const id =
-                entry && typeof entry === 'object'
-                  ? (entry as Record<string, unknown>)['library_item_id']
-                  : null;
-              if (typeof id === 'string' && id.length > 0) allowedIds.add(id);
-            }
-          }
-          if (Array.isArray(contextIds)) {
-            for (const id of contextIds) {
-              if (typeof id === 'string' && id.length > 0) allowedIds.add(id);
-            }
-          }
-          // Fail closed: verifier library access is deny-all unless the runtime manifest
-          // explicitly scopes an item (artifact or context reference).
-          if (allowedIds.size === 0 || !allowedIds.has(item_id)) {
-            return {
-              ok: false,
-              error: 'Library item is outside the verification manifest.',
-            };
-          }
-        }
+      description: EVALUATOR_TOOL_DESCRIPTIONS.read_library,
+      inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.read_library,
+      execute: async ({ item_id, cursor, max_chars }) => {
+        const effectiveMaxChars = max_chars ?? 24_000;
         const row = ctx.db
           .prepare(
             `SELECT id, title, artifact_kind, mime_type, storage_path, bytes, source_run_id, created_at,
@@ -927,10 +896,58 @@ export function createBuiltinWorkerTools(
           'worker.read_library',
           `读取收藏条目 \`${item_id}\`。`,
         );
-        const effectiveMaxChars =
-          spec.agentRole === 'verifier'
-            ? Math.min(max_chars, VERIFIER_TOOL_OUTPUT_MAX_CHARS)
-            : max_chars;
+        const paginate = (
+          raw: string,
+        ):
+          | {
+              readonly ok: true;
+              readonly page: string;
+              readonly offset: number;
+              readonly nextCursor?: string;
+            }
+          | { readonly ok: false; readonly error: string } => {
+          const contentSha = sha256Hex(raw);
+          let offset = 0;
+          if (cursor) {
+            try {
+              const decoded = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+                v?: unknown;
+                i?: unknown;
+                h?: unknown;
+                o?: unknown;
+              };
+              if (
+                decoded.v !== 1 ||
+                decoded.i !== row.id ||
+                decoded.h !== contentSha ||
+                typeof decoded.o !== 'number' ||
+                !Number.isInteger(decoded.o) ||
+                decoded.o < 0 ||
+                decoded.o > raw.length
+              ) {
+                return { ok: false, error: 'Pagination cursor is invalid or stale.' };
+              }
+              offset = decoded.o;
+            } catch {
+              return { ok: false, error: 'Pagination cursor is malformed.' };
+            }
+          }
+          const page = raw.slice(offset, offset + effectiveMaxChars);
+          const nextOffset = offset + page.length;
+          const nextCursor =
+            nextOffset < raw.length
+              ? Buffer.from(
+                  JSON.stringify({ v: 1, i: row.id, h: contentSha, o: nextOffset }),
+                  'utf8',
+                ).toString('base64url')
+              : undefined;
+          return {
+            ok: true,
+            page,
+            offset,
+            ...(nextCursor ? { nextCursor } : {}),
+          };
+        };
         if (row.presentation_surface === 'app_bundle') {
           try {
             const loaded = loadStoredBundleManifest(
@@ -959,14 +976,28 @@ export function createBuiltinWorkerTools(
               loaded.manifest.entry,
             );
             const raw = entry.bytes.toString('utf8');
-            const content = raw.slice(0, effectiveMaxChars);
+            const paged = paginate(raw);
+            if (!paged.ok) {
+              endStep(
+                sid,
+                `查阅收藏：${row.title}`,
+                'worker.read_library',
+                false,
+                paged.error,
+                { item_id },
+                { item_id },
+              );
+              return { ok: false, error: paged.error };
+            }
+            const content = paged.page;
+            const truncated = raw.length > paged.offset + content.length;
             rememberLibraryRead(ctx.db, spec.runId, {
               item_id: row.id,
               title: row.title,
               artifact_kind: row.artifact_kind,
               mime_type: row.mime_type,
               content,
-              truncated: raw.length > content.length,
+              truncated,
             });
             endStep(
               sid,
@@ -976,7 +1007,7 @@ export function createBuiltinWorkerTools(
               `已读取应用包收藏条目 \`${row.title}\` 的入口文件（${loaded.manifest.files.length} 个文件）。`,
               {
                 item_id,
-                truncated: raw.length > content.length,
+                truncated,
                 presentation_surface: 'app_bundle',
               },
               { item_id },
@@ -984,7 +1015,7 @@ export function createBuiltinWorkerTools(
             return {
               ok: true,
               item_id: row.id,
-              title: wrapUntrustedArtifactText(row.title, 'library-title'),
+              title: row.title,
               artifact_kind: row.artifact_kind,
               mime_type: row.mime_type,
               bytes: row.bytes,
@@ -997,12 +1028,16 @@ export function createBuiltinWorkerTools(
                 total_bytes: loaded.manifest.total_bytes,
                 file_count: loaded.manifest.files.length,
                 files: loaded.manifest.files.slice(0, 64).map((file) => ({
-                  path: wrapUntrustedArtifactText(file.path, 'bundle-path'),
+                  path: file.path,
                   bytes: file.bytes,
                   mime_type: file.mime_type,
                 })),
               },
-              truncated: raw.length > content.length,
+              offset: paged.offset,
+              total_chars: raw.length,
+              content_sha256: sha256Hex(raw),
+              ...(paged.nextCursor ? { next_cursor: paged.nextCursor } : {}),
+              truncated,
               content: wrapUntrustedArtifactText(content, `library://${row.id}`),
             };
           } catch (err) {
@@ -1041,7 +1076,7 @@ export function createBuiltinWorkerTools(
           return {
             ok: true,
             item_id: row.id,
-            title: wrapUntrustedArtifactText(row.title, 'library-title'),
+            title: row.title,
             artifact_kind: row.artifact_kind,
             mime_type: row.mime_type,
             bytes: row.bytes,
@@ -1064,14 +1099,28 @@ export function createBuiltinWorkerTools(
             return { ok: false, error: `Library item "${item_id}" file is missing.` };
           }
           const raw = readFileSync(safe.absPath, 'utf8');
-          const content = raw.slice(0, effectiveMaxChars);
+          const paged = paginate(raw);
+          if (!paged.ok) {
+            endStep(
+              sid,
+              `查阅收藏：${row.title}`,
+              'worker.read_library',
+              false,
+              paged.error,
+              { item_id },
+              { item_id },
+            );
+            return { ok: false, error: paged.error };
+          }
+          const content = paged.page;
+          const truncated = raw.length > paged.offset + content.length;
           rememberLibraryRead(ctx.db, spec.runId, {
             item_id: row.id,
             title: row.title,
             artifact_kind: row.artifact_kind,
             mime_type: row.mime_type,
             content,
-            truncated: raw.length > content.length,
+            truncated,
           });
           endStep(
             sid,
@@ -1079,19 +1128,23 @@ export function createBuiltinWorkerTools(
             'worker.read_library',
             true,
             `已读取收藏条目 \`${row.title}\`。`,
-            { item_id, truncated: raw.length > content.length },
+            { item_id, truncated },
             { item_id },
           );
           return {
             ok: true,
             item_id: row.id,
-            title: wrapUntrustedArtifactText(row.title, 'library-title'),
+            title: row.title,
             artifact_kind: row.artifact_kind,
             mime_type: row.mime_type,
             bytes: row.bytes,
             source_uri: `library://${row.id}`,
             created_at: row.created_at,
-            truncated: raw.length > content.length,
+            offset: paged.offset,
+            total_chars: raw.length,
+            content_sha256: sha256Hex(raw),
+            ...(paged.nextCursor ? { next_cursor: paged.nextCursor } : {}),
+            truncated,
             content: wrapUntrustedArtifactText(content, `library://${row.id}`),
           };
         } catch (err) {
@@ -1379,12 +1432,11 @@ export function createBuiltinWorkerTools(
         );
         const result = {
           ok: true,
-          path: resolved.relPosix,
+          path: workerDisplayPath(resolved.relPosix, spec.workspaceSubdir),
           bytes,
           content_hash: newHash,
           content_stats: computeWorkspaceTextStats(content),
           ...(publishedLibItemId ? { published_library_item_id: publishedLibItemId } : {}),
-          note: 'Content is in context; do not re-read to verify.',
         };
         rememberIdempotentResult(idemKey, 'write', result);
         return result;
@@ -1547,12 +1599,11 @@ export function createBuiltinWorkerTools(
         );
         const result = {
           ok: true,
-          path: resolved.relPosix,
+          path: workerDisplayPath(resolved.relPosix, spec.workspaceSubdir),
           hunks_applied: hunks.length,
           match_tiers: tiersUsed,
           fuzzy_used: fuzzyUsed,
-          diff,
-          content_hash: newHash,
+          diff: diff.length > 400 ? `${diff.slice(0, 400)}\n...[diff truncated]` : diff,
           ...(publishedLibItemId ? { published_library_item_id: publishedLibItemId } : {}),
         };
         rememberIdempotentResult(idemKey, 'edit', result);
@@ -1799,7 +1850,7 @@ export function createBuiltinWorkerTools(
         return {
           ...result,
           ...(result.stdout !== undefined ? { stdout: budgeted.text } : {}),
-          ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
+          ...(budgeted.workspaceRelPath ? { spill_path: budgeted.workspaceRelPath } : {}),
           spilled: budgeted.spilled,
         };
       },
@@ -2207,26 +2258,13 @@ export function createBuiltinWorkerTools(
           { pattern, scope, count: matches.length },
           { pattern, scope },
         );
-        const globText = budgeted.spilled ? budgeted.text : matches.join('\n');
-        const clippedGlob = clipVerifierToolOutput(globText);
-        const renderedGlobFiles = clippedGlob.clipped
-          ? clippedGlob.text.split('\n')
-          : budgeted.spilled
-            ? budgeted.text.split('\n')
-            : matches;
+        const renderedGlobFiles = budgeted.spilled ? budgeted.text.split('\n') : matches;
         return {
           ok: true,
           count: matches.length,
-          files:
-            spec.agentRole === 'verifier'
-              ? renderedGlobFiles.map((file) => wrapUntrustedArtifactText(file, 'glob'))
-              : renderedGlobFiles,
-          ...(spec.agentRole === 'verifier'
-            ? { output: wrapUntrustedArtifactText(globText, 'glob') }
-            : {}),
-          ...(clippedGlob.clipped ? { verifier_clipped: true } : {}),
-          ...(budgeted.spillRelPath
-            ? { spill_path: wrapUntrustedArtifactText(budgeted.spillRelPath, 'spill-path') }
+          files: renderedGlobFiles,
+          ...(budgeted.workspaceRelPath
+            ? { spill_path: wrapUntrustedArtifactText(budgeted.workspaceRelPath, 'spill-path') }
             : {}),
         };
       },
@@ -2316,24 +2354,18 @@ export function createBuiltinWorkerTools(
           { query, count: res.hits.length, engine: res.engine, truncated: res.truncated },
           { query },
         );
-        const clippedGrep = clipVerifierToolOutput(budgeted.text);
         return {
           ok: true,
           count: res.hits.length,
           engine: res.engine,
-          truncated: res.truncated || clippedGrep.clipped,
+          truncated: res.truncated,
           files_searched: res.files_searched,
           // Keep only the single rendered `output` projection: duplicating a structured
           // `hits` array on top of `output` doubled tool-result tokens and broke warm
-          // prompt-cache budgets for long runs. Verifier search output is untrusted artifact
-          // content and must stay inside the untrusted delimiters like read/read_library.
-          output:
-            spec.agentRole === 'verifier'
-              ? wrapUntrustedArtifactText(clippedGrep.text, `grep:${query.slice(0, 80)}`)
-              : clippedGrep.text,
-          ...(clippedGrep.clipped ? { verifier_clipped: true } : {}),
-          ...(budgeted.spillRelPath
-            ? { spill_path: wrapUntrustedArtifactText(budgeted.spillRelPath, 'spill-path') }
+          // prompt-cache budgets for long runs.
+          output: budgeted.text,
+          ...(budgeted.workspaceRelPath
+            ? { spill_path: wrapUntrustedArtifactText(budgeted.workspaceRelPath, 'spill-path') }
             : {}),
         };
       },
@@ -2407,6 +2439,7 @@ export function createBuiltinWorkerTools(
             runId: spec.runId,
             toolName: 'shell',
             content: combined,
+            budget: WORKER_SANDBOX_OUTPUT_BUDGET,
           });
           const ok = job.exit_code === 0 && !job.timed_out && !job.oom_killed;
           endStep(
@@ -2422,7 +2455,7 @@ export function createBuiltinWorkerTools(
             ok,
             exit_code: job.exit_code,
             output: budgeted.text,
-            ...(budgeted.spillRelPath ? { spill_path: budgeted.spillRelPath } : {}),
+            ...(budgeted.workspaceRelPath ? { spill_path: budgeted.workspaceRelPath } : {}),
           };
           if (ok) rememberIdempotentResult(idemKey, 'shell', result);
           return result;
@@ -4186,9 +4219,16 @@ export function createBuiltinWorkerTools(
                   });
                   continue;
                 }
+                const normPath = dirRes.relPosix.replace(/^\//, '');
+                const prePublished = state.deliverables.find(
+                  (d) => !d.isBoard && Boolean(d.libraryItemId) && d.path === normPath,
+                );
                 const published = ctx.deskBridge.publishBoard({
                   runId: spec.runId,
                   ...(existingBoardId ? { boardId: existingBoardId } : {}),
+                  ...(prePublished?.libraryItemId
+                    ? { entryLibraryItemId: prePublished.libraryItemId }
+                    : {}),
                   deliverableKey: key,
                   title: req.title,
                   summary: req.summary,
@@ -4199,11 +4239,10 @@ export function createBuiltinWorkerTools(
                   bundleManifestJson: stored.manifestJson,
                 });
                 pendingBundleStoragePath = null;
-                const normPath = dirRes.relPosix.replace(/^\//, '');
                 publishedBoardPaths.add(req.bundle_dir);
                 publishedBoardPaths.add(normPath);
                 const existingIdx = state.deliverables.findIndex(
-                  (d) => d.boardId === published.boardId,
+                  (d) => d.boardId === published.boardId || d.path === normPath,
                 );
                 const deliverable: WorkerDeliverable = {
                   path: normPath,
@@ -4266,9 +4305,16 @@ export function createBuiltinWorkerTools(
                 });
                 continue;
               }
+              const normPath = htmlRes.relPosix.replace(/^\//, '');
+              const prePublished = state.deliverables.find(
+                (d) => !d.isBoard && Boolean(d.libraryItemId) && d.path === normPath,
+              );
               const published = ctx.deskBridge.publishBoard({
                 runId: spec.runId,
                 ...(existingBoardId ? { boardId: existingBoardId } : {}),
+                ...(prePublished?.libraryItemId
+                  ? { entryLibraryItemId: prePublished.libraryItemId }
+                  : {}),
                 deliverableKey: key,
                 title: req.title,
                 summary: req.summary,
@@ -4276,11 +4322,10 @@ export function createBuiltinWorkerTools(
                 presentationSurface: 'micro_card',
                 html: sanitizeBoardHtml(rawHtml),
               });
-              const normPath = htmlRes.relPosix.replace(/^\//, '');
               publishedBoardPaths.add(req.html_path);
               publishedBoardPaths.add(normPath);
               const existingIdx = state.deliverables.findIndex(
-                (d) => d.boardId === published.boardId,
+                (d) => d.boardId === published.boardId || d.path === normPath,
               );
               const deliverable: WorkerDeliverable = {
                 path: normPath,
@@ -4464,7 +4509,35 @@ export function createBuiltinWorkerTools(
     }),
   };
 
-  const role: AgentToolProfile = spec.agentRole ?? 'worker';
+  if (role === 'verifier') {
+    const evaluatorRuntime = new EvaluatorSession(spec, ctx);
+    const evaluatorTools = createEvaluatorTools(evaluatorRuntime);
+    const allowedVerifierTools = new Set(toolsForProfileNames('verifier'));
+    const guardedEvaluator: Record<string, unknown> = {};
+    for (const [name, entry] of Object.entries(evaluatorTools)) {
+      if (!shouldExposeWorkerSessionTool(name, allowedVerifierTools)) continue;
+      const toolEntry = entry as {
+        readonly execute?: (...args: unknown[]) => Promise<unknown>;
+      };
+      if (typeof toolEntry.execute !== 'function') {
+        guardedEvaluator[name] = entry;
+        continue;
+      }
+      const originalExecute = toolEntry.execute.bind(toolEntry);
+      guardedEvaluator[name] = {
+        ...toolEntry,
+        execute: async (...args: unknown[]) => {
+          assertToolAllowedForRole('verifier', name);
+          state.toolCalls += 1;
+          const result = await originalExecute(...args);
+          evaluatorRuntime.observeToolCall(name, args[0], result);
+          return result;
+        },
+      };
+    }
+    return { tools: guardedEvaluator as ToolSet, state, evaluator: evaluatorRuntime };
+  }
+
   try {
     new PluginService(ctx.db, ctx.dataDir).ensureRunMcpSnapshot(spec.runId);
   } catch {
@@ -4517,16 +4590,6 @@ export function createBuiltinWorkerTools(
       execute: async (...args: unknown[]) => {
         // Defense in depth: every invocation is authorized against the caller's role profile.
         assertToolAllowedForRole(role, name);
-        if (role === 'verifier') {
-          if (state.toolCalls >= VERIFIER_MAX_TOOL_CALLS) {
-            return {
-              ok: false,
-              error_code: 'ERR_VERIFIER_TOOL_LIMIT',
-              error: `Verifier read-only tool call limit (${VERIFIER_MAX_TOOL_CALLS}) reached; provide the final JSON verdict now.`,
-            };
-          }
-          state.toolCalls += 1;
-        }
         if (state.pendingApproval || state.pendingCheckpoint || state.pendingPaymentReconfirm) {
           return {
             ok: false,
@@ -4545,7 +4608,7 @@ export function createBuiltinWorkerTools(
             };
           }
         }
-        if (role !== 'verifier' && repairIdempotencyKey && repairReplayToolNames.has(name)) {
+        if (repairIdempotencyKey && repairReplayToolNames.has(name)) {
           const idemKey = toolIdemKey(name, undefined, {});
           const replayed = cachedIdempotentResult(idemKey);
           if (replayed) return replayed;

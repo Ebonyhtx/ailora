@@ -202,14 +202,14 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
       expect(first.pending).toBe(true);
       expect(first.criteria_changed).toBe(true);
       expect(first.signal_id).toBeTruthy();
-      expect(first.routeDecision.route).toBe('check_plus_verifier');
+      expect(first.routeDecision.route).toBe('independent_eval');
       const runAfter = h.runStore.requireRun(runId);
       expect(runAfter.brief_version).toBe(2);
       expect(JSON.parse(runAfter.acceptance_criteria_json ?? '[]')).toEqual([
         '内容准确',
         '语气克制',
       ]);
-      expect(runAfter.verification_route).toBe('check_plus_verifier');
+      expect(runAfter.verification_route).toBe('independent_eval');
 
       const revision = listRunBriefRevisions(h.db, runId);
       expect(revision).toHaveLength(2);
@@ -289,21 +289,19 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
   it('prevents silent route downgrade while allowing real upgrades', () => {
     const h = setupRuntime(() => textResponse('unused'));
     try {
-      const docChecks = [
-        { check_id: 'doc.file_exists' },
-        { check_id: 'doc.non_empty' },
-        { check_id: 'doc.encoding_format_parseable' },
-      ];
-      const checkOnlyBrief: VerificationBrief = {
-        deliverable_count: 1,
-        artifact_kind: 'markdown_document',
-        artifact_kinds: ['markdown_document'],
-        check_criteria: docChecks,
-      };
-      const semanticRun = spawnRun(h.runStore, 'brief:route:no-downgrade', checkOnlyBrief, {
-        criteria: ['内容准确'],
-      });
-      expect(h.runStore.requireRun(semanticRun).verification_route).toBe('check_plus_verifier');
+      const semanticRun = spawnRun(
+        h.runStore,
+        'brief:route:no-downgrade',
+        {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+        },
+        {
+          criteria: ['内容准确'],
+        },
+      );
+      expect(h.runStore.requireRun(semanticRun).verification_route).toBe('independent_eval');
       const downgrade = updateRunBrief({
         db: h.db,
         runId: semanticRun,
@@ -311,10 +309,10 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
         acceptanceCriteria: [],
       });
       expect(downgrade.route_downgrade_prevented).toBe(true);
-      expect(downgrade.routeDecision.route).toBe('check_plus_verifier');
-      expect(downgrade.routeDecision.matched_rule_id).toBe('R-COMPLEX-01');
+      expect(downgrade.routeDecision.route).toBe('independent_eval');
+      expect(downgrade.routeDecision.matched_rule_id).toBe('R-EVAL-01');
       const semanticRow = h.runStore.requireRun(semanticRun);
-      expect(semanticRow.verification_route).toBe('check_plus_verifier');
+      expect(semanticRow.verification_route).toBe('independent_eval');
       expect(semanticRow.brief_version).toBe(2);
 
       const imageRun = spawnRun(h.runStore, 'brief:route:human-no-downgrade', {
@@ -322,7 +320,8 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
         artifact_kind: 'image_png',
         artifact_kinds: ['image_png'],
       });
-      expect(h.runStore.requireRun(imageRun).verification_route).toBe('human_checkpoint');
+      expect(h.runStore.requireRun(imageRun).verification_route).toBe('independent_eval');
+      expect(h.runStore.requireRun(imageRun).route_human_checkpoint_required).toBe(1);
       const imageDowngrade = updateRunBrief({
         db: h.db,
         runId: imageRun,
@@ -330,26 +329,35 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
         verificationBrief: { deliverable_count: 0, artifact_kinds: [] },
       });
       expect(imageDowngrade.route_downgrade_prevented).toBe(true);
-      expect(imageDowngrade.routeDecision.route).toBe('human_checkpoint');
+      expect(imageDowngrade.routeDecision.route).toBe('independent_eval');
       expect(imageDowngrade.routeDecision.human_checkpoint_required).toBe(true);
+      expect(imageDowngrade.routeDecision.human_checkpoint_reasons).toContain(
+        'human_only_artifact_kind',
+      );
 
-      const simpleRun = spawnRun(h.runStore, 'brief:route:upgrade', checkOnlyBrief, {
+      const simpleBrief: VerificationBrief = {
+        deliverable_count: 1,
+        artifact_kind: 'markdown_document',
+        artifact_kinds: ['markdown_document'],
+      };
+      const simpleRun = spawnRun(h.runStore, 'brief:route:upgrade', simpleBrief, {
         criteria: [],
       });
-      expect(h.runStore.requireRun(simpleRun).verification_route).toBe('check_only');
+      expect(h.runStore.requireRun(simpleRun).verification_route).toBe('surface_only');
       const upgrade = updateRunBrief({
         db: h.db,
         runId: simpleRun,
         createdBy: 'main',
         verificationBrief: {
-          ...checkOnlyBrief,
+          ...simpleBrief,
           human_judgment_criteria: ['版式是否合意'],
         },
       });
       expect(upgrade.route_downgrade_prevented).toBe(false);
-      expect(upgrade.routeDecision.route).toBe('human_checkpoint');
-      expect(upgrade.routeDecision.matched_rule_id).toBe('R-HUMAN-01');
+      expect(upgrade.routeDecision.route).toBe('surface_only');
+      expect(upgrade.routeDecision.matched_rule_id).toBe('R-SURFACE-01');
       expect(upgrade.routeDecision.human_checkpoint_required).toBe(true);
+      expect(upgrade.routeDecision.human_checkpoint_reasons).toContain('declared_human_criteria');
     } finally {
       h.cleanup();
     }
@@ -429,10 +437,33 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
     const verifierPrompts: string[] = [];
     const h = setupRuntime((options) => {
       const raw = JSON.stringify(options);
-      if (raw.includes('Ailora Verifier')) {
+      if (raw.includes('Ailora Clean-Room Evaluator')) {
         verifierCalls += 1;
         verifierPrompts.push(raw);
-        return textResponse('{"verdict":"pass","reasons":[],"required_changes":[]}');
+        const refs = [
+          ...raw
+            .replace(
+              /<evaluator_artifact_preview_index[^>]*>[\s\S]*?<\/evaluator_artifact_preview_index>/g,
+              '',
+            )
+            .matchAll(/ev_[0-9a-f]{24}/g),
+        ].map((match) => match[0]);
+        if (refs.length === 0) {
+          return toolResponse('artifact_read', { path: '随笔.md' }, 'tc_evaluator_read');
+        }
+        const ref = refs[refs.length - 1]!;
+        return toolResponse(
+          'submit_verdict',
+          {
+            verdict: 'pass',
+            summary: '最新要求已满足。',
+            evidence_refs: [ref],
+            criteria: [
+              { criterion: '新要求：语气克制', status: 'satisfied', evidence_refs: [ref] },
+            ],
+          },
+          'tc_evaluator_verdict',
+        );
       }
       workerCalls += 1;
       workerPrompts.push(raw);
@@ -468,7 +499,7 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
         },
         { title: '写一篇随笔', criteria: ['旧要求：内容准确'] },
       );
-      expect(h.runStore.requireRun(runId).verification_route).toBe('check_plus_verifier');
+      expect(h.runStore.requireRun(runId).verification_route).toBe('independent_eval');
       writeWorkspaceFile(h, runId, 'essay.md', '# 随笔\n\n内容准确。\n');
       onFirstWorkerCall = () => {
         updateRunBrief({

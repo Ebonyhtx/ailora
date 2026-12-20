@@ -1,6 +1,6 @@
 # ADR-0051: Verifier Boundary, Human Delivery Routing & Media/PDF Deterministic Check Families
 
-- **Status**: Accepted and implemented (2026-12-17); **amended by ADR-0069 (2026-12-20)** — human routing/verifier boundary unchanged; `app_bundle` deterministic failures route through existing `deliverable_defect`/`missing_artifact` and cannot be overridden by verifier
+- **Status**: Accepted and implemented (2026-12-17); **amended by ADR-0069 (2026-12-20)** — human routing/verifier boundary unchanged; **amended by ADR-0069 (2026-12-20) Phase 3** — verifier primitives extend to the 11-tool clean-room evaluator; human gate is orthogonal/independent from machine routes and human criteria are never sent to the evaluator; media/PDF remain human-only artifact kinds; `app_bundle` deterministic failures route through existing `deliverable_defect`/`missing_artifact` and cannot be overridden by verifier
 - **Date**: 2026-12-17
 - **Domains**: Protocol / Watch / Orchestrator / Worker / Interaction / Approval / Testing
 - **Amends**: ADR-0041 (route mapping, verifier role boundary, evidence/handoff), ADR-0042 (deterministic check catalog v2), ADR-0050 (human checkpoint kinds/evidence/runtime usage)

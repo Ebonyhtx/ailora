@@ -18,6 +18,7 @@ import {
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import {
   enqueueSteer,
+  incrementHumanChangesRequested,
   parseRunRecoveryState,
   type RunRow,
   type RunStore,
@@ -268,6 +269,19 @@ export function decideHumanCheckpoint(
     }
     return { checkpoint: checkpointRecord, run: updatedRun };
   });
+
+  if (input.decision.decision === 'changes_requested') {
+    let rootRunId = outcome.run.id;
+    const seen = new Set<string>();
+    while (!seen.has(rootRunId)) {
+      seen.add(rootRunId);
+      const row = deps.db.prepare('SELECT parent_run_id FROM runs WHERE id = ?').get(rootRunId) as
+        { parent_run_id: string | null } | undefined;
+      if (!row?.parent_run_id) break;
+      rootRunId = row.parent_run_id;
+    }
+    incrementHumanChangesRequested(deps.db, rootRunId);
+  }
 
   const isRoot = !outcome.run.parent_run_id;
   if (input.decision.decision === 'rejected') {

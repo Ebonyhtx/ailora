@@ -169,6 +169,8 @@ export const BrokerExecRequestSchema = z
     egress_allowlist: EgressAllowlistSchema.optional(),
     package_cache: z.boolean().optional(),
     plugin_mount: PluginMountSchema.optional(),
+    /** ADR-0069 Phase 3: no /workspace:rw mount; only /artifact:ro, /scratch, /evidence + network none. */
+    clean_room: z.boolean().optional(),
     ...BrokerApprovalEnvelopeSchema.shape,
   })
   .strict();
@@ -310,6 +312,7 @@ export function buildBrokerExecApprovalPayload(
           data_quota_mb: resolved.plugin_mount.data_quota_mb ?? null,
         }
       : null,
+    ...(resolved.clean_room === true ? { clean_room: true } : {}),
     use_case: resolved.use_case,
     approval_id: resolved.approval_id,
     approval_expires_at_ms: resolved.approval_expires_at_ms,
@@ -350,6 +353,8 @@ export const BrokerJobStartRequestSchema = z
     egress_allowlist: EgressAllowlistSchema.optional(),
     package_cache: z.boolean().optional(),
     plugin_mount: PluginMountSchema.optional(),
+    /** ADR-0069 Phase 3: no /workspace:rw mount; only /artifact:ro, /scratch, /evidence + network none. */
+    clean_room: z.boolean().optional(),
     ...BrokerApprovalEnvelopeSchema.shape,
   })
   .strict();
@@ -433,6 +438,7 @@ export function buildBrokerJobStartApprovalPayload(
           data_quota_mb: resolved.plugin_mount.data_quota_mb ?? null,
         }
       : null,
+    ...(resolved.clean_room === true ? { clean_room: true } : {}),
     use_case: resolved.use_case,
     approval_id: resolved.approval_id,
     approval_expires_at_ms: resolved.approval_expires_at_ms,

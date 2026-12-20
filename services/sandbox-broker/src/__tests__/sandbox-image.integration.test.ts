@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, createHmac } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -91,7 +91,7 @@ describe('@ailora/sandbox-broker image integration', () => {
       const hashBefore = createHash('sha256').update(readFileSync(artifactPath)).digest('hex');
       const script = [
         'echo READ=$(cat /artifact/input.txt)',
-        'echo workspace-ok > /workspace/ws.txt',
+        'if (echo workspace-bad > /workspace/ws.txt) 2>/tmp/w.err; then echo WORKSPACE_WRITE_ALLOWED_BAD; else echo WORKSPACE_ISOLATED; fi',
         'if (echo x > /artifact/input.txt) 2>/tmp/a.err; then echo ARTIFACT_WRITE_OK; else echo ARTIFACT_WRITE_DENIED; fi',
         'printf "#!/bin/sh\\necho SCRATCH_EXEC_OK\\n" > /scratch/run.sh',
         'chmod +x /scratch/run.sh',
@@ -122,7 +122,9 @@ describe('@ailora/sandbox-broker image integration', () => {
             scratch_mb: 16,
             evidence_subdir: 'tasks/run_mounts-evidence',
           },
-          use_case: 'worker_shell_exec',
+          network_profile: 'none',
+          clean_room: true,
+          use_case: 'worker_acceptance_check',
           approval_id: 'apr_integration_cleanroom_mounts',
           approval_expires_at_ms: Date.now() + 60_000,
         } satisfies Omit<BrokerExecRequest, 'approval_token'>;
@@ -134,13 +136,13 @@ describe('@ailora/sandbox-broker image integration', () => {
         expect(result.oom_killed).toBe(false);
         expect(result.exit_code).toBe(0);
         expect(result.stdout).toContain('READ=artifact-once');
+        expect(result.stdout).toContain('WORKSPACE_ISOLATED');
+        expect(result.stdout).not.toContain('WORKSPACE_WRITE_ALLOWED_BAD');
         expect(result.stdout).toContain('ARTIFACT_WRITE_DENIED');
         expect(result.stdout).toContain('SCRATCH_EXEC_OK');
         expect(result.stdout).toContain('SCRATCH_QUOTA_DENIED');
         expect(result.stdout).toContain('NET_DENIED');
-        expect(readFileSync(join(hostDataDir, runDir, 'ws.txt'), 'utf8').trim()).toBe(
-          'workspace-ok',
-        );
+        expect(existsSync(join(hostDataDir, runDir, 'ws.txt'))).toBe(false);
         expect(
           readFileSync(
             join(hostDataDir, 'tasks', 'run_mounts-evidence', 'note.txt'),

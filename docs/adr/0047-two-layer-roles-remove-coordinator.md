@@ -1,6 +1,6 @@
 # ADR-0047: Two-Layer Agent Roles — Retire the Coordinator Role
 
-- **Status**: Accepted and implemented (2026-12-17); **amended by ADR-0069 (2026-12-20)** — two-layer roles unchanged; worker acceptance ownership extends `finish.publish_boards` with exactly one of `html_path` or `bundle_dir`
+- **Status**: Accepted and implemented (2026-12-17); **amended by ADR-0069 (2026-12-20)** — two-layer roles unchanged; **amended by ADR-0069 (2026-12-20) Phase 3** — worker single-line acceptance inserts Layer 0 carrier floor → three retry classes + clean-room evaluator (`independent_eval` only) → orthogonal human gate → honest Decision → sole main presentation; no coordinator/extra layer; worker acceptance ownership extends `finish.publish_boards` with exactly one of `html_path` or `bundle_dir`
 - **Date**: 2026-12-17
 - **Domains**: Protocol / Orchestrator / Worker / Interaction / Testing
 - **Amends**: ADR-0040 (agent role boundaries, dispatch matrix, depth constant, tool profiles), ADR-0041 (coordinator acceptance ownership removed)
@@ -27,7 +27,7 @@ directly dispatched and tracked by `main` as one or more worker runs.
      standalone `verifier`) call fails with `ERR_VALIDATION` instead of silently degrading.
 2. **Tool profiles**:
    - Profiles are `main` (15 conversation tools, including ADR-0062 `manage_plugin`), `worker`
-     (31 workspace/sandbox/browser/MCP tools), `verifier` (4 read-only tools).
+     (31 workspace/sandbox/browser/MCP tools), `verifier` (4 read-only tools at acceptance; upgraded to 11 clean-room evaluator tools by ADR-0069 Phase 3).
    - Delete the coordinator profile and all six coordinator tools from
      `packages/protocol/src/tool-registry.ts` and `worker/builtin-tools.ts`; remove
      `finish.wait_for_children` and `finish.publish_board` (singular; `publish_boards[]` stays).

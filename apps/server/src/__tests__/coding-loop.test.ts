@@ -9,10 +9,9 @@ import type { SandboxBrokerClient } from '../capabilities/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunWorker, RunStore, createSqliteFallbackDeskBridge } from '../orchestrator/index.js';
-import type { AcceptancePresentationCallback } from '../orchestrator/acceptance-pipeline.js';
+import type { AcceptancePresentationCallback } from '../orchestrator/acceptance/index.js';
 import { testPresentationText } from './presentation-fixture.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
-import { WatchObserver } from '../watch/index.js';
 import {
   BuiltinGeneralWorkerAdapter,
   WorkerRegistry,
@@ -20,7 +19,6 @@ import {
   createBuiltinWorkerTools,
   ensureCollectionDeliverablePublished,
   findDeclaredWorkspaceChecks,
-  persistAcceptanceResult,
   readRunContextJson,
   runWorkspaceChecks,
   type WorkerAdapter,
@@ -59,7 +57,12 @@ function toolResponse(toolName: string, input: unknown, id = `tc_${toolName}`): 
   };
 }
 
-function createHarness(script: MockResponse[] = []) {
+function createHarness(
+  script: MockResponse[] = [],
+  harnessOptions: {
+    readonly evaluatorResponder?: ((raw: string) => MockResponse | null) | undefined;
+  } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), 'ailora-wave3-'));
   const db = openAiloraDatabase({ dbPath: ':memory:' });
   runMigrations(db);
@@ -71,8 +74,56 @@ function createHarness(script: MockResponse[] = []) {
   const captured: unknown[] = [];
   const mockModel = new MockLanguageModelV4({
     doGenerate: async (options) => {
-      if (JSON.stringify(options).includes('Ailora Verifier')) {
-        return textResponse('{"verdict":"pass","reasons":["ok"],"required_changes":[]}');
+      const rawOptions = JSON.stringify(options);
+      if (rawOptions.includes('Ailora Clean-Room Evaluator')) {
+        if (harnessOptions.evaluatorResponder) {
+          const custom = harnessOptions.evaluatorResponder(rawOptions);
+          if (custom) return custom;
+        }
+        const refs = [
+          ...rawOptions
+            .replace(
+              /<evaluator_artifact_preview_index[^>]*>[\s\S]*?<\/evaluator_artifact_preview_index>/g,
+              '',
+            )
+            .matchAll(/ev_[0-9a-f]{24}/g),
+        ].map((match) => match[0]);
+        if (refs.length === 0) {
+          return {
+            content: [
+              {
+                type: 'tool-call',
+                toolCallId: 'tc_evaluator_glob_default',
+                toolName: 'artifact_glob',
+                input: JSON.stringify({ pattern: '*' }),
+              },
+            ],
+            finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+            usage: USAGE,
+            warnings: [],
+          };
+        }
+        const ref = refs[refs.length - 1]!;
+        return {
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: 'tc_evaluator_verdict_default',
+              toolName: 'submit_verdict',
+              input: JSON.stringify({
+                verdict: 'pass',
+                summary: '交付物满足客观要求。',
+                evidence_refs: [ref],
+                criteria: [
+                  { criterion: '满足当前要求', status: 'satisfied', evidence_refs: [ref] },
+                ],
+              }),
+            },
+          ],
+          finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+          usage: USAGE,
+          warnings: [],
+        };
       }
       captured.push(options);
       return reversed.shift() ?? textResponse('done');
@@ -676,18 +727,72 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
     }
   });
 
-  it('repairs a failing fixture repo test across one acceptance reopen', async () => {
-    const h = createHarness([
-      toolResponse('finish', { summary: '已完成初版代码。', deliverable_paths: ['src.js'] }),
-      textResponse('done'),
-      toolResponse('read', { path: 'src.js' }),
-      toolResponse('edit', {
-        path: 'src.js',
-        hunks: [{ target: 'value = 1', replacement: 'value = 2' }],
-      }),
-      toolResponse('finish', { summary: '已修复测试失败的逻辑。', deliverable_paths: ['src.js'] }),
-      textResponse('done'),
-    ]);
+  it('repairs a failing fixture repo test across one evaluator-driven acceptance repair', async () => {
+    let evaluatorSessions = 0;
+    const h = createHarness(
+      [
+        toolResponse('finish', { summary: '已完成初版代码。', deliverable_paths: ['src.js'] }),
+        textResponse('done'),
+        toolResponse('read', { path: 'src.js' }),
+        toolResponse('edit', {
+          path: 'src.js',
+          hunks: [{ target: 'value = 1', replacement: 'value = 2' }],
+        }),
+        toolResponse('finish', {
+          summary: '已修复测试失败的逻辑。',
+          deliverable_paths: ['src.js'],
+        }),
+        textResponse('done'),
+      ],
+      {
+        evaluatorResponder: (raw) => {
+          const refs = [
+            ...raw
+              .replace(
+                /<evaluator_artifact_preview_index[^>]*>[\s\S]*?<\/evaluator_artifact_preview_index>/g,
+                '',
+              )
+              .matchAll(/ev_[0-9a-f]{24}/g),
+          ].map((match) => match[0]);
+          if (refs.length === 0) {
+            evaluatorSessions += 1;
+            return toolResponse(
+              'verify_exec',
+              { argv: ['sh', '-c', 'npm test'] },
+              `tc_fixture_eval_exec_${evaluatorSessions}`,
+            );
+          }
+          const ref = refs[refs.length - 1]!;
+          if (evaluatorSessions === 1) {
+            return toolResponse(
+              'submit_verdict',
+              {
+                verdict: 'needs_fix',
+                summary: '测试未通过，需要修复 src.js 的逻辑。',
+                evidence_refs: [ref],
+                required_changes: ['修复 src.js 的逻辑并重新运行检查。'],
+                criteria: [
+                  { criterion: 'npm test passes', status: 'failed', evidence_refs: [ref] },
+                ],
+              },
+              'tc_fixture_eval_needs_fix',
+            );
+          }
+          return toolResponse(
+            'submit_verdict',
+            {
+              verdict: 'pass',
+              summary: '修复后的代码满足要求。',
+              evidence_refs: [ref],
+              criteria: [
+                { criterion: 'npm test passes', status: 'satisfied', evidence_refs: [ref] },
+              ],
+            },
+            'tc_fixture_eval_pass',
+          );
+        },
+      },
+    );
     try {
       const run = h.spawnRun({ key: 'w3:fixture-fix', criteria: ['npm test passes'] });
       const workspace = join(h.dir, `tasks/${run.id}`);
@@ -700,12 +805,25 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
       writeFileSync(join(workspace, 'src.js'), 'export const value = 1;\n', 'utf8');
       const sandboxRequests: Array<{ command: string[]; workspace_subdir: string }> = [];
       const fakeSandbox = {
-        async execJob(request: { command: string[]; workspace_subdir: string }) {
-          sandboxRequests.push({
-            command: request.command,
-            workspace_subdir: request.workspace_subdir,
-          });
-          const source = readFileSync(join(h.dir, request.workspace_subdir, 'src.js'), 'utf8');
+        async execJob(request: {
+          command: string[];
+          workspace_subdir: string;
+          clean_room?: boolean;
+        }) {
+          if (request.clean_room !== true) {
+            sandboxRequests.push({
+              command: request.command,
+              workspace_subdir: request.workspace_subdir,
+            });
+          }
+          const source = readFileSync(
+            join(
+              h.dir,
+              request.clean_room === true ? `tasks/${run.id}` : request.workspace_subdir,
+              'src.js',
+            ),
+            'utf8',
+          );
           const passed = source.includes('value = 2');
           return {
             job_id: 'job_fixture_test',
@@ -733,7 +851,7 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
         .prepare('SELECT status, acceptance_status, summary_md FROM runs WHERE id = ?')
         .get(run.id) as { status: string; acceptance_status: string; summary_md: string };
       expect(row.status).toBe('completed');
-      expect(row.acceptance_status).toBe('passed');
+      expect(row.acceptance_status).toBe('verified_pass');
       // Main presentation replaces raw worker prose with the runtime-safe fallback.
       expect(row.summary_md).toBe('「coding task」已经重新整理好，成品放在下面的卡片里。');
       expect(readFileSync(join(workspace, 'src.js'), 'utf8')).toContain('value = 2');
@@ -974,152 +1092,36 @@ describe('Wave 3 — coding quality loop, repo map, structured patches & accepta
     }
   });
 
-  it('reopens a hard-gated run at most once with feedback, fails closed, and never blocks advisory runs', async () => {
-    const h = createHarness();
-    try {
-      const callsByRun = new Map<string, number>();
-      const feedbackSeen = new Map<string, string | null>();
-      type Behavior = (call: number) => boolean;
-      let behavior: Behavior = () => true;
-
-      const adapter: WorkerAdapter = {
-        kind: 'builtin',
-        label: 'Acceptance Test Adapter',
-        isAvailable: () => true,
-        execute: async (spec) => {
-          const call = (callsByRun.get(spec.runId) ?? 0) + 1;
-          callsByRun.set(spec.runId, call);
-          if (call > 1) {
-            const fb = readRunContextJson<{ note?: string }>(
-              h.db,
-              spec.runId,
-              'acceptance_feedback',
-            );
-            feedbackSeen.set(spec.runId, fb?.note ?? null);
-          }
-          const passed = behavior(call);
-          persistAcceptanceResult(h.db, spec.runId, {
-            mode: spec.acceptanceCriteria.length > 0 ? 'hard' : 'advisory',
-            passed,
-            checks_run: 1,
-            checks: [
-              {
-                name: 'test',
-                command: 'npm run --silent test',
-                ok: passed,
-                exit_code: passed ? 0 : 1,
-                timed_out: false,
-                oom_killed: false,
-                output: passed ? 'ok' : 'AssertionError: expected fixed output',
-                duration_ms: 3,
-              },
-            ],
-            note: passed
-              ? '项目检查全部通过。'
-              : '检查未通过：test（AssertionError: expected fixed output）',
-            recorded_at: new Date().toISOString(),
-          });
-          return {
-            status: 'completed',
-            summary: `第 ${call} 轮完成。`,
-            artifacts: [],
-            acceptancePassed: passed,
-          };
-        },
-      };
-      const registry = new WorkerRegistry();
-      registry.register(adapter);
-      const observer = new WatchObserver(h.db);
-      const worker = new RunWorker(h.db, h.runStore, h.gateway, undefined, {
-        onPresentation: deliverWithFallback,
-        dataDir: h.dir,
-        workerRegistry: registry,
-        watchObserver: observer,
-      });
-
-      // 1. Fail once -> reopen once -> pass -> completed and accepted.
-      const recoveryRun = h.spawnRun({ key: 'w3:reopen', criteria: ['tests pass'] });
-      behavior = (call) => call >= 2;
-      await worker.drainQueuedRuns(3);
-      const recovery = h.db
-        .prepare('SELECT status, acceptance_status, current_round FROM runs WHERE id = ?')
-        .get(recoveryRun.id) as {
-        status: string;
-        acceptance_status: string;
-        current_round: number;
-      };
-      expect(callsByRun.get(recoveryRun.id)).toBe(2);
-      expect(recovery.status).toBe('completed');
-      expect(recovery.acceptance_status).toBe('passed');
-      expect(recovery.current_round).toBe(1);
-      expect(feedbackSeen.get(recoveryRun.id)).toContain('检查未通过');
-      const reopens = (
-        h.db
-          .prepare(
-            "SELECT COUNT(*) AS cnt FROM run_checkpoints WHERE run_id = ? AND next_step = 'reopen'",
-          )
-          .get(recoveryRun.id) as { cnt: number }
-      ).cnt;
-      expect(reopens).toBe(1);
-
-      // 2. Fail always -> fail closed after exactly MAX_AUTO_ACCEPTANCE_RETRIES (2) retries.
-      const failRun = h.spawnRun({ key: 'w3:failclosed', criteria: ['tests pass'] });
-      behavior = () => false;
-      await worker.drainQueuedRuns(3);
-      const failRow = h.db
-        .prepare('SELECT status, acceptance_status, summary_md FROM runs WHERE id = ?')
-        .get(failRun.id) as {
-        status: string;
-        acceptance_status: string;
-        summary_md: string;
-      };
-      expect(callsByRun.get(failRun.id)).toBe(3);
-      expect(failRow.status).toBe('failed');
-      expect(failRow.acceptance_status).toBe('failed');
-      expect(failRow.summary_md).toBe(
-        '这次「coding task」没能顺利完成。我先停在这里，没把半成品当成结果交给你；你说一声，我再接着处理。',
+  it('honors worker maxRounds beyond the retired 12-loop ceiling', async () => {
+    const script: MockResponse[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      script.push(
+        toolResponse(
+          'write',
+          { path: `note-${i + 1}.md`, content: `# 第 ${i + 1} 份笔记\n\n内容。\n` },
+          `tc_long_loop_write_${i + 1}`,
+        ),
       );
-      expect(failRow.summary_md).not.toContain('failed_steps');
-      const failState = h.db
-        .prepare(
-          'SELECT repair_attempts, idempotency_keys_json FROM task_acceptance_state WHERE root_run_id = ?',
-        )
-        .get(failRun.id) as { repair_attempts: number; idempotency_keys_json: string } | undefined;
-      expect(failState?.repair_attempts).toBe(2);
-      expect((JSON.parse(failState?.idempotency_keys_json ?? '[]') as string[]).length).toBe(2);
-      const failReopens = (
-        h.db
-          .prepare(
-            "SELECT COUNT(*) AS cnt FROM run_checkpoints WHERE run_id = ? AND next_step = 'reopen'",
-          )
-          .get(failRun.id) as { cnt: number }
-      ).cnt;
-      expect(failReopens).toBe(2);
-      const failedChatRows = h.db
-        .prepare(
-          "SELECT content_json FROM messages WHERE role = 'ailora' AND run_id = ? ORDER BY created_at ASC",
-        )
-        .all(failRun.id) as Array<{ content_json: string }>;
-      expect(failedChatRows).toHaveLength(1);
-      expect(JSON.parse(failedChatRows[0]!.content_json).blocks).toBeUndefined();
-
-      // 3. No acceptance criteria -> advisory only, never blocks or reopens.
-      const advisoryRun = h.spawnRun({ key: 'w3:advisory', criteria: [] });
-      behavior = () => false;
-      await worker.drainQueuedRuns(3);
-      const advisoryRow = h.db
-        .prepare('SELECT status, acceptance_status FROM runs WHERE id = ?')
-        .get(advisoryRun.id) as { status: string; acceptance_status: string };
-      expect(callsByRun.get(advisoryRun.id)).toBe(1);
-      expect(advisoryRow.status).toBe('completed');
-      const advisoryReopens = (
-        h.db
-          .prepare(
-            "SELECT COUNT(*) AS cnt FROM run_checkpoints WHERE run_id = ? AND next_step = 'reopen'",
-          )
-          .get(advisoryRun.id) as { cnt: number }
-      ).cnt;
-      expect(advisoryReopens).toBe(0);
+    }
+    script.push(toolResponse('finish', { summary: '已完成。' }, 'tc_long_loop_finish'));
+    script.push(textResponse('done'));
+    const h = createHarness(script);
+    try {
+      const run = h.spawnRun({ key: 'w3:maxloops-15', criteria: [] });
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const result = await adapter.execute(
+        { ...h.specFor(run.id, { criteria: [] }), maxRounds: 15 },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+        },
+      );
+      expect(result.status).toBe('completed');
+      expect(h.captured.length).toBeGreaterThanOrEqual(13);
     } finally {
       h.cleanup();
     }

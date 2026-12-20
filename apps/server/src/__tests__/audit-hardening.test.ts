@@ -330,7 +330,19 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
           'finish',
         ]),
       );
-      expect(verifierTools).toEqual(['glob', 'grep', 'read', 'read_library']);
+      expect(verifierTools).toEqual([
+        'artifact_glob',
+        'artifact_grep',
+        'artifact_read',
+        'inspect_image',
+        'read_library',
+        'submit_verdict',
+        'verify_browser',
+        'verify_exec',
+        'verify_job_kill',
+        'verify_job_poll',
+        'verify_job_start',
+      ]);
 
       const { tools } = makeWorkerTools(h, h.spawnRun());
       expect(Object.keys(tools).sort()).toEqual(workerTools);

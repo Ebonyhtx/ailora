@@ -2,9 +2,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { BrowserSnapshot } from '@ailora/protocol';
+import { MICRO_CARD_CSP, type BrowserSnapshot } from '@ailora/protocol';
 import { ApprovalGate, ConnectorPolicyStore } from '../approval/index.js';
-import type { ManagedBrowserEngine } from '../capabilities/browser-engine.js';
+import {
+  resolveArtifactVerificationCsp,
+  type ManagedBrowserEngine,
+} from '../capabilities/browser-engine.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
 import { BrowserSessionManager } from '../orchestrator/browser-session-manager.js';
@@ -302,6 +305,21 @@ describe('BrowserSessionManager HTML verification', () => {
     } finally {
       h.cleanup();
     }
+  });
+});
+
+describe('Clean-room artifact verification CSP', () => {
+  it('uses the no-egress micro-card CSP for single-file HTML and the bundle CSP for app bundles', () => {
+    const origin = 'http://artifact.verify.ailora.invalid';
+    const micro = resolveArtifactVerificationCsp('micro_card', 1, origin);
+    expect(micro).toBe(MICRO_CARD_CSP);
+    expect(micro).toContain("script-src 'unsafe-inline'");
+    expect(micro).toContain("default-src 'none'");
+    const bundle = resolveArtifactVerificationCsp('app_bundle', 3, origin);
+    expect(bundle).not.toBe(MICRO_CARD_CSP);
+    expect(bundle).toContain("script-src 'self'");
+    expect(resolveArtifactVerificationCsp(undefined, 1, origin)).toBe(MICRO_CARD_CSP);
+    expect(resolveArtifactVerificationCsp(undefined, 2, origin)).toBe(bundle);
   });
 });
 

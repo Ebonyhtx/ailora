@@ -25,6 +25,8 @@ import { type ModelGateway } from '../llm/index.js';
 import {
   RoutineScheduler,
   type BrowserSessionManager,
+  type PluginDryRunEvaluator,
+  type PluginDryRunSandboxClient,
   type RunStore,
 } from '../orchestrator/index.js';
 import {
@@ -140,6 +142,10 @@ export interface CreateInteractionAppDeps {
   readonly progress?: ThreadProgressCoordinator | undefined;
   readonly pluginFetchArchive?:
     ((input: { readonly url: string; readonly sha256: string }) => Promise<Buffer>) | undefined;
+  /** Optional clean-room sandbox client used by plugin dry-run (honest unavailable when absent). */
+  readonly pluginDryRunSandbox?: PluginDryRunSandboxClient | undefined;
+  /** Optional evaluator override; production defaults to the gateway-backed behavioral evaluator. */
+  readonly pluginDryRunEvaluator?: PluginDryRunEvaluator | undefined;
   /** ADR-0069: parsed per-bundle base origin; absent means honest opaque-fallback degradation. */
   readonly bundleOrigin?: ParsedBundleOrigin | undefined;
   readonly bundlePreviewMode?: BundlePreviewMode | undefined;

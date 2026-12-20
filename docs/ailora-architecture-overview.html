@@ -227,10 +227,10 @@
     "id": "e3",
     "badge": "ELEMENT · SERVER-WORKER",
     "title": "Worker (worker/)",
-    "summary": "worker 31 / verifier 4 工具 profile、内置工具会话、外部适配器与按需 SKILL 目录。",
+    "summary": "worker 31 / verifier 11 clean-room evaluator 工具 profile、内置工具会话、外部适配器与按需 SKILL 目录。",
     "bullets": [
       "write/edit/apply_patch 强制读后写与预期 hash；shell 只经 sandbox-broker（没有 host shell 回退），无 broker 立即 fail-closed。",
-      "worker 不拥有呈现工具、记忆写入或子代理派发；verifier 只读（read/read_library/glob/grep）且产物按不可信数据处理。",
+      "worker 不拥有呈现工具、记忆写入或子代理派发；verifier 为 11 工具只读 clean-room evaluator（artifact_*/read_library/verify_*/inspect_image/submit_verdict）且产物按不可信数据处理。",
       "已实现 Agent Plugins 1.0.0 插件会话：内容更新仅下个新 worker Run 生效，disable/remove 立即阻断活跃 MCP 调用。"
     ]
   },

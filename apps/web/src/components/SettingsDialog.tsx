@@ -164,8 +164,28 @@ export interface SettingsDialogProps {
         name: string,
         type: PluginComponentType,
         key: string,
-        action: 'approve' | 'revoke' | 'enable' | 'disable',
+        action: 'approve' | 'revoke' | 'enable' | 'disable' | 'rollback' | 'restore',
       ) => Promise<void>)
+    | undefined;
+  readonly onDryRunPluginComponent?:
+    | ((
+        name: string,
+        type: PluginComponentType,
+        key: string,
+        request: {
+          readonly samples: readonly {
+            readonly id: string;
+            readonly input: string;
+            readonly expected?: string | undefined;
+          }[];
+          readonly max_cost_usd?: number | undefined;
+        },
+      ) => Promise<{
+        readonly ok?: boolean | undefined;
+        readonly plugin?: PluginRecord | undefined;
+        readonly trial_status?: string | undefined;
+        readonly trial_result?: Readonly<Record<string, unknown>> | undefined;
+      }>)
     | undefined;
   readonly onPatchPluginComponent?:
     | ((
@@ -247,6 +267,7 @@ export function SettingsDialog({
   onTogglePlugin,
   onDeletePlugin,
   onPluginComponentAction,
+  onDryRunPluginComponent,
   onPatchPluginComponent,
   onAuditPlugins,
   onPatchApprovalPolicy,
@@ -438,6 +459,7 @@ export function SettingsDialog({
           onTogglePlugin={onTogglePlugin}
           onDeletePlugin={onDeletePlugin}
           onPluginComponentAction={onPluginComponentAction}
+          onDryRunPluginComponent={onDryRunPluginComponent}
           onPatchPluginComponent={onPatchPluginComponent}
           onAuditPlugins={onAuditPlugins}
           onNotify={handleNotify}

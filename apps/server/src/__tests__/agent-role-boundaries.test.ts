@@ -13,7 +13,7 @@ import { ApprovalGate } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunWorker, RunStore } from '../orchestrator/index.js';
-import type { AcceptancePresentationRequest } from '../orchestrator/acceptance-pipeline.js';
+import type { AcceptancePresentationRequest } from '../orchestrator/acceptance/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 
 type MockResponse = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>;
@@ -124,10 +124,29 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
         async (rawOptions) => {
           const options = rawOptions as Parameters<typeof callPromptText>[0];
           const promptText = callPromptText(options);
-          if (promptText.includes('Ailora Verifier')) {
+          if (promptText.includes('Ailora Clean-Room Evaluator')) {
             captured.push({ role: 'verifier', options });
-            return textResponse(
-              '{"verdict":"pass","reasons":["已核对交付物，符合约定"],"required_changes":[]}',
+            const refs = [
+              ...promptText
+                .replace(
+                  /<evaluator_artifact_preview_index[^>]*>[\s\S]*?<\/evaluator_artifact_preview_index>/g,
+                  '',
+                )
+                .matchAll(/ev_[0-9a-f]{24}/g),
+            ].map((match) => match[0]);
+            if (refs.length === 0) {
+              return toolCallResponse('artifact_glob', { pattern: '*' }, 'tc_eval_glob');
+            }
+            const ref = refs[refs.length - 1]!;
+            return toolCallResponse(
+              'submit_verdict',
+              {
+                verdict: 'pass',
+                summary: '已核对交付物，符合约定。',
+                evidence_refs: [ref],
+                criteria: [{ criterion: '内容完整', status: 'satisfied', evidence_refs: [ref] }],
+              },
+              'tc_eval_verdict',
             );
           }
           if (promptText.includes('Ailora Built-in General Worker')) {
@@ -160,7 +179,7 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
         session_key: 'ailora:web:thread_main',
         title: '写一份报告',
         intent: '整理一份报告',
-        acceptance_criteria: [],
+        acceptance_criteria: ['内容完整'],
         mode: 'react',
         credential_scope: [],
         constraints: { max_rounds: 8, max_cost_usd: 1.0, timeout_ms: 120_000, durability: 'async' },
@@ -169,7 +188,6 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
         verification_brief: {
           deliverable_count: 1,
           artifact_kind: 'markdown_document',
-          external_commitment: true,
         },
       }).run;
       expect(workerRun.agent_role).toBe('worker');
@@ -252,7 +270,10 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
       const verifierCapture = captured.find((c) => c.role === 'verifier');
       expect(verifierCapture).toBeTruthy();
       const verifierTools = callToolNames(verifierCapture!.options);
-      expect(verifierTools).toEqual(['glob', 'grep', 'read', 'read_library']);
+      expect(verifierTools).toEqual([...toolsForProfileNames('verifier')].sort());
+      expect(verifierTools).toHaveLength(11);
+      expect(verifierTools).toContain('submit_verdict');
+      expect(verifierTools).toContain('verify_exec');
       for (const denied of [
         'write',
         'edit',
@@ -289,12 +310,31 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
         async (rawOptions) => {
           const options = rawOptions as Parameters<typeof callPromptText>[0];
           const promptText = callPromptText(options);
-          const isVerifier = promptText.includes('Ailora Verifier');
+          const isVerifier = promptText.includes('Ailora Clean-Room Evaluator');
           if (!isVerifier) return textResponse('unexpected role');
           // The failure case returns empty text so the loop fails without producing work.
           if (promptText.includes('root-verifier-empty')) return textResponse('');
-          return textResponse(
-            '{"verdict":"pass","reasons":["只读核验未发现问题"],"required_changes":[]}',
+          const refs = [
+            ...promptText
+              .replace(
+                /<evaluator_artifact_preview_index[^>]*>[\s\S]*?<\/evaluator_artifact_preview_index>/g,
+                '',
+              )
+              .matchAll(/ev_[0-9a-f]{24}/g),
+          ].map((match) => match[0]);
+          if (refs.length === 0) {
+            return toolCallResponse('artifact_glob', { pattern: '*' }, 'tc_eval_glob_root');
+          }
+          const ref = refs[refs.length - 1]!;
+          return toolCallResponse(
+            'submit_verdict',
+            {
+              verdict: 'pass',
+              summary: '只读核验未发现问题。',
+              evidence_refs: [ref],
+              criteria: [],
+            },
+            'tc_eval_verdict_root',
           );
         },
         'role-root-scripted',
@@ -348,6 +388,7 @@ describe('ADR-0040/0047 two-layer roles — pipeline verifier and single present
         const spawned = store.spawnRun({
           ...base(entry.id),
           title: entry.id,
+          intent: entry.id,
           agent_role: entry.role,
         }).run;
         createdRootIds.push(spawned.id);

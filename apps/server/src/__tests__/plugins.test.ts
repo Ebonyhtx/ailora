@@ -1775,6 +1775,233 @@ describe('ADR-0062 Agent Plugins lifecycle, approvals and chat management', () =
     }
   });
 
+  it('records MCP connect/list failures and tool-level isError responses for auto-quarantine, but not approval errors', async () => {
+    const h = createAppHarness();
+    try {
+      const service = new PluginService(h.db, h.dir);
+      service.ensureMigrated();
+      const installMcp = (
+        name: string,
+        options: { readonly stdio?: boolean; readonly lowRisk?: boolean } = {},
+      ) => {
+        const files = new Map(pluginFiles({ stdio: options.stdio === true }));
+        files.set(
+          'plugin.json',
+          Buffer.from(
+            JSON.stringify({
+              $schema: AGENT_PLUGIN_SCHEMA_URL,
+              name,
+              version: '1.0.0',
+              description: `${name} test plugin`,
+              displayName: name,
+            }),
+          ),
+        );
+        if (!options.stdio) {
+          files.set(
+            'mcp.json',
+            Buffer.from(
+              JSON.stringify({
+                mcpServers: {
+                  demo: {
+                    type: 'streamable-http',
+                    url: 'https://mcp.example.com/mcp',
+                    allowlist: ['mcp.example.com'],
+                    default_risk_tier: options.lowRisk === false ? 'medium' : 'low',
+                    elicitation_policy: 'approval_gated',
+                  },
+                },
+              }),
+            ),
+          );
+        }
+        const installed = service.installFiles(
+          files,
+          { sourceType: 'upload', sourceRef: `${name}.zip` },
+          'dev_test',
+        );
+        const component = installed.components.find((c) => c.component_type === 'mcp')!;
+        service.approveComponent(name, 'mcp', component.component_key, 'dev_test');
+        return { componentKey: component.component_key, ref: `${name}:${component.component_key}` };
+      };
+      const createManager = (
+        transportFetch?: (target: { readonly url: URL }, init?: RequestInit) => Promise<Response>,
+        sandboxClient?: {
+          execJob(input: { readonly job_id: string }): Promise<BrokerExecResponse>;
+        },
+      ) =>
+        new McpRuntimeManager({
+          db: h.db,
+          dataDir: h.dir,
+          vault: h.vault,
+          approvalGate: h.approvalGate,
+          dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+          ...(transportFetch ? { transportFetch } : {}),
+          ...(sandboxClient ? { sandboxClient } : {}),
+          recordComponentOutcome: (input) => {
+            service.recordMcpOutcome(
+              input.pluginName,
+              input.componentKey,
+              input.ok,
+              input.errorSummary,
+              input.nowIso,
+            );
+          },
+        });
+      const componentState = (pluginName: string) =>
+        service.getPlugin(pluginName)!.components.find((c) => c.component_type === 'mcp')!;
+
+      // HTTP connect/list failures count toward quarantine.
+      const httpFailTarget = installMcp('http-fail');
+      const httpFail = createManager(async () => {
+        throw new Error('connect refused');
+      });
+      for (let i = 0; i < 3; i += 1) {
+        await expect(
+          httpFail.callTool({
+            serverId: httpFailTarget.ref,
+            toolName: 'read_doc',
+            arguments: {},
+            runId: 'run_mcp_accounting',
+          }),
+        ).rejects.toThrow();
+      }
+      expect(componentState('http-fail')).toMatchObject({
+        status: 'quarantined',
+        quarantine_reason: 'consecutive_failures_3',
+        failure_count: 3,
+      });
+
+      // Server-side tools/list failures also count toward quarantine.
+      const listFailTarget = installMcp('list-fail');
+      const listFail = createManager(async () => {
+        throw new Error('list connection refused');
+      });
+      for (let i = 0; i < 3; i += 1) {
+        await expect(listFail.listServerTools(listFailTarget.ref)).rejects.toThrow();
+      }
+      expect(componentState('list-fail')).toMatchObject({
+        status: 'quarantined',
+        quarantine_reason: 'consecutive_failures_3',
+        failure_count: 3,
+      });
+
+      // A tool-level isError result is returned to the caller but counted as a failure.
+      const isErrorTarget = installMcp('http-iserror');
+      const jsonRpc = (id: unknown, result: unknown) =>
+        new Response(JSON.stringify({ jsonrpc: '2.0', id, result }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      const isErrorFetch = async (target: { readonly url: URL }, init?: RequestInit) => {
+        const method = init?.method ?? 'GET';
+        if (method === 'GET') return new Response(null, { status: 405 });
+        const msg = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        if (msg['method'] === 'initialize') {
+          return jsonRpc(msg['id'], {
+            protocolVersion: '2025-06-18',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'mock-mcp', version: '1.0.0' },
+          });
+        }
+        if (msg['method'] === 'notifications/initialized') {
+          return new Response(null, { status: 202 });
+        }
+        if (msg['method'] === 'tools/list') {
+          return jsonRpc(msg['id'], {
+            tools: [
+              {
+                name: 'read_doc',
+                description: 'Read a document',
+                annotations: { readOnlyHint: true },
+                inputSchema: { type: 'object', properties: {} },
+              },
+              {
+                name: 'write_doc',
+                description: 'Write a document',
+                annotations: { readOnlyHint: false },
+                inputSchema: { type: 'object', properties: {} },
+              },
+            ],
+          });
+        }
+        if (msg['method'] === 'tools/call') {
+          expect(target.url.hostname).toBe('mcp.example.com');
+          return jsonRpc(msg['id'], {
+            content: [{ type: 'text', text: 'upstream tool failed' }],
+            isError: true,
+          });
+        }
+        return new Response('not found', { status: 404 });
+      };
+      const isErrorManager = createManager(isErrorFetch);
+
+      // Missing approval for a non-read-only tool is a policy stop, not a component failure.
+      for (let i = 0; i < 3; i += 1) {
+        await expect(
+          isErrorManager.callTool({
+            serverId: isErrorTarget.ref,
+            toolName: 'write_doc',
+            arguments: {},
+            runId: 'run_mcp_accounting',
+          }),
+        ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      }
+      expect(componentState('http-iserror')).toMatchObject({
+        status: 'ready',
+        failure_count: 0,
+        consecutive_failures: 0,
+      });
+
+      for (let i = 0; i < 3; i += 1) {
+        const result = await isErrorManager.callTool({
+          serverId: isErrorTarget.ref,
+          toolName: 'read_doc',
+          arguments: {},
+          runId: 'run_mcp_accounting',
+        });
+        expect(result).toMatchObject({ isError: true });
+      }
+      expect(componentState('http-iserror')).toMatchObject({
+        status: 'quarantined',
+        quarantine_reason: 'consecutive_failures_3',
+        failure_count: 3,
+      });
+
+      // stdio tools/list transport failures also count and quarantine after three.
+      const stdioTarget = installMcp('stdio-fail', { stdio: true });
+      const stdioFail = createManager(undefined, {
+        execJob: async (input) => ({
+          job_id: input.job_id,
+          exit_code: 0,
+          timed_out: false,
+          oom_killed: false,
+          stdout: '',
+          stderr: 'no JSON-RPC response',
+          truncated: false,
+          duration_ms: 5,
+        }),
+      });
+      for (let i = 0; i < 3; i += 1) {
+        await expect(
+          stdioFail.callTool({
+            serverId: stdioTarget.ref,
+            toolName: 'read_doc',
+            arguments: {},
+            runId: 'run_mcp_accounting',
+          }),
+        ).rejects.toThrow();
+      }
+      expect(componentState('stdio-fail')).toMatchObject({
+        status: 'quarantined',
+        quarantine_reason: 'consecutive_failures_3',
+        failure_count: 3,
+      });
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('enforces HTTPS and pinned sha256 when downloading plugin archives', async () => {
     await expect(
       fetchPluginArchiveFromUrl({

@@ -14,6 +14,11 @@ describe('apps/server loadServerConfig', () => {
     expect(cfg.host).toBe('127.0.0.1');
     expect(cfg.maxConcurrentRuns).toBe(3);
     expect(cfg.allowPrivateEgressHosts).toEqual(['localhost', 'ollama.local']);
+    expect(cfg.browserBrokerManaged).toBe(true);
+    expect(
+      loadServerConfig({ NODE_ENV: 'test', AILORA_BROWSER_BROKER_MANAGED: 'false' })
+        .browserBrokerManaged,
+    ).toBe(false);
   });
 
   it('derives public origin from environment/domain and honors explicit override', () => {

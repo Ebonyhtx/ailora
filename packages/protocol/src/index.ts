@@ -12,6 +12,7 @@ export * from './content.js';
 export * from './presentation.js';
 export * from './agent.js';
 export * from './verification.js';
+export * from './evaluator.js';
 export * from './action-receipts.js';
 export * from './conduct.js';
 export * from './browser.js';

@@ -54,6 +54,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0036',
         '0037',
         '0038',
+        '0039',
       ]);
 
       const second = runMigrations(db);
@@ -63,7 +64,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0038');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0039');
       const userStateColumns = (
         db.prepare('PRAGMA table_info(user_state)').all() as Array<{ name: string }>
       ).map((c) => c.name);
@@ -207,7 +208,8 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0024_') ||
           name.startsWith('0025_') ||
           name.startsWith('0028_') ||
-          name.startsWith('0031_')
+          name.startsWith('0031_') ||
+          name.startsWith('0039_')
         ) {
           continue;
         }
@@ -327,7 +329,8 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0024_') ||
           name.startsWith('0025_') ||
           name.startsWith('0028_') ||
-          name.startsWith('0036_')
+          name.startsWith('0036_') ||
+          name.startsWith('0039_')
         ) {
           continue;
         }
@@ -439,7 +442,8 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0021_') ||
           name.startsWith('0024_') ||
           name.startsWith('0025_') ||
-          name.startsWith('0028_')
+          name.startsWith('0028_') ||
+          name.startsWith('0039_')
         ) {
           continue;
         }

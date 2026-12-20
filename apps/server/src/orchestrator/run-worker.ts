@@ -35,6 +35,7 @@ import {
 import {
   appendAuditLog,
   appendEventLog,
+  getBriefRevisionStatus,
   getRunBriefVersion,
   parseAcceptanceCriteriaJson,
   withImmediateTx,
@@ -47,6 +48,7 @@ import {
   extractCleanBoardHtml,
   generateBoardHtmlDetailed,
   sanitizeBoardHtml,
+  type WorkerDeliverable,
   type WorkerDeskBridge,
   type WorkerMcpBridge,
   type WorkerRunResult,
@@ -55,13 +57,15 @@ import {
 import { WatchObserver } from '../watch/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
 import {
+  ACCEPTANCE_BUDGET_RESUME_DELIVERABLES_KEY,
+  ACCEPTANCE_PENDING_GATE_DELIVERABLES_KEY,
   persistApprovalBlockedHandoff,
   persistCheckpointBlockedHandoff,
   presentSopOutcome,
   recordToolDispatchedVerifierDecision,
   runAcceptancePipeline,
   type AcceptancePresentationCallback,
-} from './acceptance-pipeline.js';
+} from './acceptance/index.js';
 import { normalizeRunAgentRole } from './agent-roles.js';
 import { ConcurrentRunPool } from './pool.js';
 import type { RuntimeProgressCallback } from './progress-events.js';
@@ -76,6 +80,105 @@ export {
 
 export type BuiltInSopId =
   'sop.digest.daily' | 'sop.review.weekly' | 'sop.library.triage' | 'sop.reminder.deliver';
+
+/**
+ * A pipeline human gate (declared checkpoint or delivery confirmation) suspends acceptance after
+ * the worker already finished successfully. When the user approves it without comments/changes,
+ * replaying the completed finish state is sufficient; re-invoking the worker model would only
+ * re-read or needlessly re-edit confirmed deliverables and duplicate evaluator work.
+ */
+function hasPendingWorkerInput(db: DatabaseSync, runId: string): boolean {
+  // A replay may only reuse the old finish deliverables when no newer instruction or brief
+  // revision arrived while waiting. Steers and brief updates are durable inputs the worker model
+  // must still consume, so any pending change forces a real run.
+  if (getBriefRevisionStatus(db, runId).pending) return true;
+  const pendingSteer = db
+    .prepare(
+      `SELECT 1 AS present FROM router_signals
+       WHERE run_id = ? AND signal_type = 'worker.steer' AND status = 'pending'
+       LIMIT 1`,
+    )
+    .get(runId) as { present?: number } | undefined;
+  return Boolean(pendingSteer);
+}
+
+function lastWorkerLifecycleCompleted(db: DatabaseSync, runId: string): boolean {
+  const lastLifecycle = db
+    .prepare(
+      `SELECT capability, status FROM run_steps
+       WHERE run_id = ? AND capability IN ('worker.start', 'worker.complete')
+       ORDER BY step_index DESC, rowid DESC LIMIT 1`,
+    )
+    .get(runId) as { capability?: string; status?: string } | undefined;
+  return lastLifecycle?.capability === 'worker.complete' && lastLifecycle.status === 'succeeded';
+}
+
+export function shouldSkipWorkerModelOnApprovedCheckpointResume(params: {
+  readonly db: DatabaseSync;
+  readonly runId: string;
+  readonly resumedCheckpoints: readonly {
+    readonly status: 'approved' | 'changes_requested';
+    readonly decision_comment: string | null;
+  }[];
+}): boolean {
+  const { resumedCheckpoints } = params;
+  if (resumedCheckpoints.length === 0) return false;
+  const allCleanApprovals = resumedCheckpoints.every(
+    (checkpoint) =>
+      checkpoint.status === 'approved' &&
+      (checkpoint.decision_comment === null || checkpoint.decision_comment.trim().length === 0),
+  );
+  if (!allCleanApprovals) return false;
+  if (hasPendingWorkerInput(params.db, params.runId)) return false;
+  return lastWorkerLifecycleCompleted(params.db, params.runId);
+}
+
+/**
+ * Budget-checkpoint resume replays the preserved finish deliverables and re-runs only the
+ * acceptance pipeline under the raised budget. Any pending steer, brief revision, human gate
+ * decision or incomplete worker lifecycle forces a real worker run instead of a stale replay.
+ */
+export function shouldSkipWorkerModelOnBudgetCheckpointResume(params: {
+  readonly db: DatabaseSync;
+  readonly runId: string;
+  readonly resumedCheckpoints: readonly {
+    readonly status: 'approved' | 'changes_requested';
+    readonly decision_comment: string | null;
+  }[];
+}): boolean {
+  if (params.resumedCheckpoints.length > 0) return false;
+  if (hasPendingWorkerInput(params.db, params.runId)) return false;
+  return lastWorkerLifecycleCompleted(params.db, params.runId);
+}
+
+function loadReplayDeliverables(
+  db: DatabaseSync,
+  runId: string,
+  key: string,
+): readonly WorkerDeliverable[] | null {
+  const row = db
+    .prepare('SELECT value_json FROM run_context WHERE run_id = ? AND key = ?')
+    .get(runId, key) as { value_json: string } | undefined;
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(row.value_json) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    const valid = parsed.every((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+      const record = item as Record<string, unknown>;
+      return (
+        typeof record['path'] === 'string' &&
+        typeof record['title'] === 'string' &&
+        typeof record['artifactKind'] === 'string' &&
+        typeof record['mimeType'] === 'string' &&
+        typeof record['bytes'] === 'number'
+      );
+    });
+    return valid ? (parsed as WorkerDeliverable[]) : null;
+  } catch {
+    return null;
+  }
+}
 
 export type BuiltInSopStepKind = 'collect' | 'synthesize' | 'publish' | 'deliver';
 
@@ -332,7 +435,7 @@ export interface RunWorkerOptions {
   readonly browserSessionManager?: BrowserSessionPort | undefined;
   readonly deskBridge?: WorkerDeskBridge | undefined;
   readonly workerRegistry?: WorkerRegistry | undefined;
-  readonly watchObserver?: Pick<WatchObserver, 'inspectAcceptance'> | undefined;
+  readonly watchObserver?: Pick<WatchObserver, 'inspectCarrierFloor'> | undefined;
   readonly maxConcurrency?: number | undefined;
   readonly onSlotAvailable?: (() => void) | undefined;
   readonly onRunReplyDelivered?: ((runId: string, nowIso: string) => void) | undefined;
@@ -483,7 +586,24 @@ export function createSqliteFallbackDeskBridge(
         writeFileSync(safeFile.absPath, normalizedHtml!, 'utf8');
       }
 
-      let libId = existing?.entry_library_item_id ?? `lib_${randomUUID()}`;
+      const reusableLib = existing?.entry_library_item_id
+        ? (db
+            .prepare('SELECT id, storage_path FROM library_items WHERE id = ?')
+            .get(existing.entry_library_item_id) as
+            { id: string; storage_path: string } | undefined)
+        : input.entryLibraryItemId
+          ? (db
+              .prepare(
+                `SELECT li.id, li.storage_path FROM library_items li
+                 WHERE li.id = ? AND li.deleted_at IS NULL
+                   AND NOT EXISTS (
+                     SELECT 1 FROM boards b
+                     WHERE b.entry_library_item_id = li.id AND b.deleted_at IS NULL
+                   )`,
+              )
+              .get(input.entryLibraryItemId) as { id: string; storage_path: string } | undefined)
+          : undefined;
+      let libId = reusableLib?.id ?? existing?.entry_library_item_id ?? `lib_${randomUUID()}`;
       const resolvedSourceRunId = input.runId ?? existing?.source_run_id;
       const resolvedDeliverableKey = existing?.deliverable_key || deliverableKey;
       const nextConfigJson =
@@ -505,19 +625,13 @@ export function createSqliteFallbackDeskBridge(
 
       let previousStoragePath: string | null = null;
       withImmediateTx(db, () => {
-        const existingLib = existing?.entry_library_item_id
-          ? (db
-              .prepare('SELECT id, storage_path FROM library_items WHERE id = ?')
-              .get(existing.entry_library_item_id) as
-              { id: string; storage_path: string } | undefined)
-          : undefined;
-        if (existingLib) {
-          libId = existingLib.id;
-          previousStoragePath = existingLib.storage_path;
+        if (reusableLib) {
+          libId = reusableLib.id;
+          previousStoragePath = reusableLib.storage_path;
           db.prepare(
             `UPDATE library_items
              SET title = ?, artifact_kind = 'html_preview', mime_type = 'text/html',
-                 content_hash = ?, storage_path = ?, bytes = ?,
+                 content_hash = ?, storage_path = ?, bytes = ?, tags_json = '["board"]',
                  presentation_surface = ?, bundle_manifest_json = ?, deleted_at = NULL
              WHERE id = ?`,
           ).run(
@@ -760,7 +874,7 @@ export class RunWorker {
   private readonly deskBridge: WorkerDeskBridge;
   private readonly signalBus: RouterSignalBus;
   private readonly pool: ConcurrentRunPool;
-  private readonly watchObserver: Pick<WatchObserver, 'inspectAcceptance'>;
+  private readonly watchObserver: Pick<WatchObserver, 'inspectCarrierFloor'>;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -1478,7 +1592,63 @@ export class RunWorker {
     let res: WorkerRunResult;
     let roundsSeen = run.current_round ?? 0;
     try {
-      res = await adapter.execute(buildSpec(), await buildContext());
+      const firstContext = await buildContext();
+      const resumedCheckpoints = firstContext.resumedCheckpoints ?? [];
+      const pendingGateDeliverables = shouldSkipWorkerModelOnApprovedCheckpointResume({
+        db: this.db,
+        runId: run.id,
+        resumedCheckpoints,
+      })
+        ? loadReplayDeliverables(this.db, run.id, ACCEPTANCE_PENDING_GATE_DELIVERABLES_KEY)
+        : null;
+      const budgetReplayDeliverables = shouldSkipWorkerModelOnBudgetCheckpointResume({
+        db: this.db,
+        runId: run.id,
+        resumedCheckpoints,
+      })
+        ? loadReplayDeliverables(this.db, run.id, ACCEPTANCE_BUDGET_RESUME_DELIVERABLES_KEY)
+        : null;
+      if (!pendingGateDeliverables && !budgetReplayDeliverables) {
+        // Any leftover replay payload is stale (e.g. a steer/brief revision arrived); never let
+        // it survive into a later resume.
+        withImmediateTx(this.db, () => {
+          this.db
+            .prepare('DELETE FROM run_context WHERE run_id = ? AND key = ?')
+            .run(run.id, ACCEPTANCE_BUDGET_RESUME_DELIVERABLES_KEY);
+        });
+      }
+      if (pendingGateDeliverables) {
+        firstContext.markCheckpointInjected(resumedCheckpoints.map((item) => item.id));
+        const latestForSummary = this.store.getRunById(run.id);
+        res = {
+          status: 'completed',
+          summary: latestForSummary?.summary_md ?? '',
+          artifacts: pendingGateDeliverables,
+          acceptancePassed: true,
+        };
+        // Consume the suspended-gate snapshot so a stale replay payload can never be reused.
+        withImmediateTx(this.db, () => {
+          this.db
+            .prepare('DELETE FROM run_context WHERE run_id = ? AND key = ?')
+            .run(run.id, ACCEPTANCE_PENDING_GATE_DELIVERABLES_KEY);
+        });
+      } else if (budgetReplayDeliverables) {
+        const latestForSummary = this.store.getRunById(run.id);
+        res = {
+          status: 'completed',
+          summary: latestForSummary?.summary_md ?? '',
+          artifacts: budgetReplayDeliverables,
+          acceptancePassed: true,
+        };
+        // Consume the replay payload; another budget pause will persist fresh deliverables.
+        withImmediateTx(this.db, () => {
+          this.db
+            .prepare('DELETE FROM run_context WHERE run_id = ? AND key = ?')
+            .run(run.id, ACCEPTANCE_BUDGET_RESUME_DELIVERABLES_KEY);
+        });
+      } else {
+        res = await adapter.execute(buildSpec(), firstContext);
+      }
       if (abortSignal.aborted) {
         this.emitRunProgress(run, 'idle', 'run_aborted', { terminal: true });
         this.onEventsFlushed?.();
@@ -1901,20 +2071,20 @@ export class RunWorker {
           persistSummary(`verifier_decision:${decision.verdict}`);
           this.store.transitionRun(run.id, 'completed', {
             currentRound: Math.max(1, roundsSeen),
-            reason: 'verifier_completed',
-            acceptanceStatus: decision.verdict === 'pass' ? 'passed' : 'failed',
+            reason: 'evaluator_completed',
+            acceptanceStatus: decision.verdict === 'pass' ? 'verified_pass' : 'failed',
           });
         } else if (res.status === 'cancelled') {
           this.store.transitionRun(run.id, 'cancelled', {
-            reason: 'verifier_cancelled',
+            reason: 'evaluator_cancelled',
             acceptanceStatus: 'not_applicable',
           });
         } else {
           this.store.transitionRun(run.id, 'failed', {
             reason:
               res.errorMessage ??
-              (decision.verdict === 'unavailable' ? 'verifier_unavailable' : 'verifier_failed'),
-            acceptanceStatus: 'failed',
+              (decision.verdict === 'unavailable' ? 'evaluator_unavailable' : 'evaluator_failed'),
+            acceptanceStatus: decision.verdict === 'unavailable' ? 'env_unavailable' : 'failed',
           });
         }
         if (activeRun.parent_run_id) {
@@ -1978,6 +2148,8 @@ export class RunWorker {
         ...(this.options?.browserSessionManager
           ? { browserPort: this.options.browserSessionManager }
           : {}),
+        ...(this.options?.sandboxClient ? { sandboxClient: this.options.sandboxClient } : {}),
+        ...(this.options?.sandboxImage ? { sandboxImage: this.options.sandboxImage } : {}),
         workerRegistry: this.workerRegistry,
         ...(this.options?.approvalGate ? { approvalGate: this.options.approvalGate } : {}),
         ...(this.options?.onPresentation ? { onPresentation: this.options.onPresentation } : {}),
@@ -2024,6 +2196,20 @@ export class RunWorker {
           currentRound: Math.max(1, roundsSeen),
           reason: 'worker_completed',
           acceptanceStatus: pipelineResult.acceptanceStatus,
+        });
+      } else if (
+        pipelineResult.safeSummaryKey === 'budget_checkpoint' &&
+        !latestRun.parent_run_id
+      ) {
+        this.store.transitionRun(run.id, 'paused', {
+          currentRound: Math.max(1, roundsSeen),
+          reason: 'budget_checkpoint',
+          acceptanceStatus: pipelineResult.acceptanceStatus,
+          nextStep: 'resume_worker',
+          checkpointState: {
+            paused_reason: 'budget_checkpoint',
+            paused_at: nowIso,
+          },
         });
       } else if (pipelineResult.res.status === 'cancelled') {
         this.store.transitionRun(run.id, 'cancelled', {
@@ -2075,8 +2261,12 @@ export class RunWorker {
           this.emitRunProgress(activeRun, 'needs_attention', 'presentation_unavailable');
         } else if (finalKey === 'billing_pause') {
           this.emitRunProgress(activeRun, 'needs_attention', 'billing_pause');
-        } else if (finalKey === 'verifier_unavailable') {
-          this.emitRunProgress(activeRun, 'needs_attention', 'verifier_unavailable');
+        } else if (finalKey === 'verifier_unavailable' || finalKey === 'env_unavailable') {
+          this.emitRunProgress(activeRun, 'needs_attention', 'env_unavailable');
+        } else if (finalKey === 'budget_checkpoint') {
+          this.emitRunProgress(activeRun, 'needs_attention', 'budget_checkpoint');
+        } else if (finalKey === 'human_changes_requested') {
+          this.emitRunProgress(activeRun, 'awaiting_user', 'human_changes_requested');
         } else if (finalKey === 'delivery_failed') {
           this.emitRunProgress(activeRun, 'needs_attention', 'delivery_failed');
         } else if (finalKey === 'needs_user_decision' || finalKey === 'approval_required') {
@@ -2094,8 +2284,10 @@ export class RunWorker {
       this.onEventsFlushed?.();
     } catch (err) {
       const message = err instanceof Error ? err.message : '任务执行异常';
+      let cancelledOrAborted = abortSignal.aborted;
       try {
         const current = this.store.getRunById(run.id);
+        if (current?.status === 'cancelled') cancelledOrAborted = true;
         if (current && current.status === 'running') {
           this.store.transitionRun(run.id, 'failed', {
             reason: message.slice(0, 300),
@@ -2107,6 +2299,8 @@ export class RunWorker {
       }
       if (run.parent_run_id) {
         this.emitRunProgress(run, 'idle', 'child_failed', { terminal: true });
+      } else if (cancelledOrAborted) {
+        this.emitRunProgress(run, 'idle', 'run_cancelled', { terminal: true });
       } else {
         this.emitRunProgress(run, 'needs_attention', 'run_failed');
       }

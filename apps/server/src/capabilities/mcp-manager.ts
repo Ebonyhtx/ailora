@@ -93,6 +93,16 @@ export interface McpRuntimeManagerOptions {
         input: McpElicitationCallbackInput,
       ) => McpElicitationDecision | Promise<McpElicitationDecision>)
     | undefined;
+  /** Optional runtime outcome hook (server wires PluginService.recordMcpOutcome for auto-quarantine). */
+  readonly recordComponentOutcome?:
+    | ((input: {
+        readonly pluginName: string;
+        readonly componentKey: string;
+        readonly ok: boolean;
+        readonly errorSummary?: string | undefined;
+        readonly nowIso?: string | undefined;
+      }) => void)
+    | undefined;
 }
 
 interface OAuthSessionRow {
@@ -791,8 +801,19 @@ export class McpRuntimeManager {
     componentKey: string,
     ok: boolean,
     nowIso = new Date().toISOString(),
+    errorSummary?: string | undefined,
   ): void {
     try {
+      if (this.options.recordComponentOutcome) {
+        this.options.recordComponentOutcome({
+          pluginName,
+          componentKey,
+          ok,
+          ...(errorSummary ? { errorSummary } : {}),
+          nowIso,
+        });
+        return;
+      }
       this.options.db
         .prepare(
           `UPDATE plugin_components
@@ -800,13 +821,77 @@ export class McpRuntimeManager {
                success_count = success_count + ?,
                failure_count = failure_count + ?,
                score = CAST(success_count + ? AS REAL) / MAX(1, usage_count + 1),
+               consecutive_failures = CASE WHEN ? = 1 THEN 0 ELSE consecutive_failures + 1 END,
+               status = CASE
+                 WHEN ? = 0 AND vetting_status = 'verified' AND status NOT IN ('invalid','unsupported','quarantined')
+                      AND consecutive_failures + 1 >= 3 THEN 'quarantined'
+                 ELSE status END,
+               enabled = CASE
+                 WHEN ? = 0 AND vetting_status = 'verified' AND status NOT IN ('invalid','unsupported','quarantined')
+                      AND consecutive_failures + 1 >= 3 THEN 0
+                 ELSE enabled END,
+               quarantine_reason = CASE
+                 WHEN ? = 0 AND vetting_status = 'verified' AND status NOT IN ('invalid','unsupported','quarantined')
+                      AND consecutive_failures + 1 >= 3 THEN 'consecutive_failures_3'
+                 ELSE quarantine_reason END,
                last_used_at = ?, updated_at = ?
            WHERE plugin_name = ? AND component_type = 'mcp' AND component_key = ?`,
         )
-        .run(ok ? 1 : 0, ok ? 0 : 1, ok ? 1 : 0, nowIso, nowIso, pluginName, componentKey);
+        .run(
+          ok ? 1 : 0,
+          ok ? 0 : 1,
+          ok ? 1 : 0,
+          ok ? 1 : 0,
+          ok ? 1 : 0,
+          ok ? 1 : 0,
+          ok ? 1 : 0,
+          nowIso,
+          nowIso,
+          pluginName,
+          componentKey,
+        );
     } catch {
       // Usage accounting is best-effort and never blocks MCP calls.
     }
+  }
+
+  private isApprovalOrPolicyError(err: unknown): boolean {
+    const code =
+      err instanceof AiloraError
+        ? err.code
+        : err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+          ? (err as { code: string }).code
+          : undefined;
+    if (typeof code === 'string' && code.startsWith('ERR_APPROVAL')) return true;
+    return (
+      err instanceof AiloraError && err.details?.['reason'] === 'elicitation_retry_unsupported'
+    );
+  }
+
+  private recordFailureUnlessApproval(
+    pluginName: string,
+    componentKey: string,
+    err: unknown,
+    nowIso: string,
+    fallback = 'mcp_call_failed',
+  ): void {
+    if (this.isApprovalOrPolicyError(err)) return;
+    this.recordComponentUsage(
+      pluginName,
+      componentKey,
+      false,
+      nowIso,
+      err instanceof Error && err.message ? err.message.slice(0, 200) : fallback,
+    );
+  }
+
+  private isMcpToolErrorResult(result: unknown): boolean {
+    return Boolean(
+      result &&
+      typeof result === 'object' &&
+      !Array.isArray(result) &&
+      (result as Record<string, unknown>)['isError'] === true,
+    );
   }
 
   private async runStdioJsonRpc(
@@ -978,80 +1063,94 @@ export class McpRuntimeManager {
       annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
       inputSchema?: Record<string, unknown>;
     }> = [];
-    if (entry.transport === 'stdio_sandbox') {
-      const result = await this.runStdioJsonRpc(entry, 'mcp_stdio', 'tools/list', {});
-      const toolsRaw =
-        result && typeof result === 'object' && Array.isArray((result as { tools?: unknown }).tools)
-          ? ((result as { tools: Array<Record<string, unknown>> }).tools ?? [])
-          : [];
-      listedTools = toolsRaw.map((t) => {
-        const rawAnnotations =
-          t['annotations'] && typeof t['annotations'] === 'object'
-            ? (t['annotations'] as Record<string, unknown>)
-            : null;
-        const annotations: { readOnlyHint?: boolean; destructiveHint?: boolean } = {};
-        if (typeof rawAnnotations?.['readOnlyHint'] === 'boolean') {
-          annotations.readOnlyHint = rawAnnotations['readOnlyHint'];
-        }
-        if (typeof rawAnnotations?.['destructiveHint'] === 'boolean') {
-          annotations.destructiveHint = rawAnnotations['destructiveHint'];
-        }
-        const rawInputSchema =
-          t['inputSchema'] &&
-          typeof t['inputSchema'] === 'object' &&
-          !Array.isArray(t['inputSchema'])
-            ? (t['inputSchema'] as Record<string, unknown>)
-            : undefined;
-        return {
-          name: String(t['name'] ?? ''),
-          ...(typeof t['description'] === 'string' ? { description: t['description'] } : {}),
-          ...(Object.keys(annotations).length > 0 ? { annotations } : {}),
-          ...(rawInputSchema ? { inputSchema: rawInputSchema } : {}),
-        };
-      });
-    } else {
-      const elicitation = this.createHttpElicitationHandler({
-        entry,
-        pluginName: loaded.pluginName,
-        componentKey: loaded.componentKey,
-        runId: 'mcp_list_tools',
-        toolName: 'tools/list',
-        retrySafe: false,
-      });
-      const { client, transport } = await createPinnedMcpHttpClient(entry, {
-        vault: this.options.vault,
-        allowPrivateHosts: this.options.allowPrivateHosts,
-        dnsLookup: this.options.dnsLookup,
-        transportFetch: this.options.transportFetch,
-        extraHeaders: this.resolvePluginHeaders(entry),
-        elicitationHandler: elicitation.handler,
-      });
-      await client.connect(transport);
-      try {
-        const listed = await client.listTools();
-        if (elicitation.state.blockedError) throw elicitation.state.blockedError;
-        listedTools = (listed.tools ?? []).map((t) => {
+    const nowIso = new Date().toISOString();
+    try {
+      if (entry.transport === 'stdio_sandbox') {
+        const result = await this.runStdioJsonRpc(entry, 'mcp_stdio', 'tools/list', {});
+        const toolsRaw =
+          result &&
+          typeof result === 'object' &&
+          Array.isArray((result as { tools?: unknown }).tools)
+            ? ((result as { tools: Array<Record<string, unknown>> }).tools ?? [])
+            : [];
+        listedTools = toolsRaw.map((t) => {
+          const rawAnnotations =
+            t['annotations'] && typeof t['annotations'] === 'object'
+              ? (t['annotations'] as Record<string, unknown>)
+              : null;
           const annotations: { readOnlyHint?: boolean; destructiveHint?: boolean } = {};
-          if (typeof t.annotations?.readOnlyHint === 'boolean') {
-            annotations.readOnlyHint = t.annotations.readOnlyHint;
+          if (typeof rawAnnotations?.['readOnlyHint'] === 'boolean') {
+            annotations.readOnlyHint = rawAnnotations['readOnlyHint'];
           }
-          if (typeof t.annotations?.destructiveHint === 'boolean') {
-            annotations.destructiveHint = t.annotations.destructiveHint;
+          if (typeof rawAnnotations?.['destructiveHint'] === 'boolean') {
+            annotations.destructiveHint = rawAnnotations['destructiveHint'];
           }
           const rawInputSchema =
-            t.inputSchema && typeof t.inputSchema === 'object' && !Array.isArray(t.inputSchema)
-              ? (t.inputSchema as Record<string, unknown>)
+            t['inputSchema'] &&
+            typeof t['inputSchema'] === 'object' &&
+            !Array.isArray(t['inputSchema'])
+              ? (t['inputSchema'] as Record<string, unknown>)
               : undefined;
           return {
-            name: t.name,
-            ...(t.description ? { description: t.description } : {}),
+            name: String(t['name'] ?? ''),
+            ...(typeof t['description'] === 'string' ? { description: t['description'] } : {}),
             ...(Object.keys(annotations).length > 0 ? { annotations } : {}),
             ...(rawInputSchema ? { inputSchema: rawInputSchema } : {}),
           };
         });
-      } finally {
-        await transport.close().catch(() => undefined);
+      } else {
+        const elicitation = this.createHttpElicitationHandler({
+          entry,
+          pluginName: loaded.pluginName,
+          componentKey: loaded.componentKey,
+          runId: 'mcp_list_tools',
+          toolName: 'tools/list',
+          retrySafe: false,
+        });
+        const created = await createPinnedMcpHttpClient(entry, {
+          vault: this.options.vault,
+          allowPrivateHosts: this.options.allowPrivateHosts,
+          dnsLookup: this.options.dnsLookup,
+          transportFetch: this.options.transportFetch,
+          extraHeaders: this.resolvePluginHeaders(entry),
+          elicitationHandler: elicitation.handler,
+        });
+        try {
+          await created.client.connect(created.transport);
+          const listed = await created.client.listTools();
+          if (elicitation.state.blockedError) throw elicitation.state.blockedError;
+          listedTools = (listed.tools ?? []).map((t) => {
+            const annotations: { readOnlyHint?: boolean; destructiveHint?: boolean } = {};
+            if (typeof t.annotations?.readOnlyHint === 'boolean') {
+              annotations.readOnlyHint = t.annotations.readOnlyHint;
+            }
+            if (typeof t.annotations?.destructiveHint === 'boolean') {
+              annotations.destructiveHint = t.annotations.destructiveHint;
+            }
+            const rawInputSchema =
+              t.inputSchema && typeof t.inputSchema === 'object' && !Array.isArray(t.inputSchema)
+                ? (t.inputSchema as Record<string, unknown>)
+                : undefined;
+            return {
+              name: t.name,
+              ...(t.description ? { description: t.description } : {}),
+              ...(Object.keys(annotations).length > 0 ? { annotations } : {}),
+              ...(rawInputSchema ? { inputSchema: rawInputSchema } : {}),
+            };
+          });
+        } finally {
+          await created.transport.close().catch(() => undefined);
+        }
       }
+    } catch (err) {
+      this.recordFailureUnlessApproval(
+        loaded.pluginName,
+        loaded.componentKey,
+        err,
+        nowIso,
+        'mcp_list_tools_failed',
+      );
+      throw err;
     }
 
     const tools = listedTools
@@ -1127,16 +1226,28 @@ export class McpRuntimeManager {
     };
 
     if (entry.transport === 'stdio_sandbox') {
-      const listedResult = await this.runStdioJsonRpc(
-        entry,
-        input.runId,
-        'tools/list',
-        {},
-        {
-          ...(input.routineId ? { routineId: input.routineId } : {}),
-          ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
-        },
-      );
+      let listedResult: unknown;
+      try {
+        listedResult = await this.runStdioJsonRpc(
+          entry,
+          input.runId,
+          'tools/list',
+          {},
+          {
+            ...(input.routineId ? { routineId: input.routineId } : {}),
+            ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+          },
+        );
+      } catch (err) {
+        this.recordFailureUnlessApproval(
+          loaded.pluginName,
+          loaded.componentKey,
+          err,
+          nowIso,
+          'mcp_list_tools_failed',
+        );
+        throw err;
+      }
       const tools = Array.isArray((listedResult as { tools?: unknown } | null)?.tools)
         ? ((listedResult as { tools: Array<Record<string, unknown>> }).tools ?? [])
         : [];
@@ -1157,10 +1268,26 @@ export class McpRuntimeManager {
             ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
           },
         );
+        if (this.isMcpToolErrorResult(result)) {
+          this.recordComponentUsage(
+            loaded.pluginName,
+            loaded.componentKey,
+            false,
+            nowIso,
+            'mcp_tool_is_error',
+          );
+          return result;
+        }
         this.recordComponentUsage(loaded.pluginName, loaded.componentKey, true, nowIso);
         return result;
       } catch (err) {
-        this.recordComponentUsage(loaded.pluginName, loaded.componentKey, false, nowIso);
+        this.recordFailureUnlessApproval(
+          loaded.pluginName,
+          loaded.componentKey,
+          err,
+          nowIso,
+          'mcp_call_failed',
+        );
         throw err;
       }
     }
@@ -1176,17 +1303,20 @@ export class McpRuntimeManager {
       retrySafe: false,
       ...(input.approvalId ? { approvalId: input.approvalId } : {}),
     });
-    const { client, transport } = await createPinnedMcpHttpClient(entry, {
-      vault: this.options.vault,
-      allowPrivateHosts: this.options.allowPrivateHosts,
-      dnsLookup: this.options.dnsLookup,
-      transportFetch: this.options.transportFetch,
-      extraHeaders: this.resolvePluginHeaders(entry),
-      elicitationHandler: (params) => elicitation.handler(params),
-    });
-    await client.connect(transport);
+    let created: Awaited<ReturnType<typeof createPinnedMcpHttpClient>> | undefined;
     try {
-      const listed = await client.listTools().catch(() => ({ tools: [] }));
+      created = await createPinnedMcpHttpClient(entry, {
+        vault: this.options.vault,
+        allowPrivateHosts: this.options.allowPrivateHosts,
+        dnsLookup: this.options.dnsLookup,
+        transportFetch: this.options.transportFetch,
+        extraHeaders: this.resolvePluginHeaders(entry),
+        elicitationHandler: (params) => elicitation.handler(params),
+      });
+      await created.client.connect(created.transport);
+      // Listing failures are real component failures; never swallow them and continue with
+      // unknown tool annotations.
+      const listed = await created.client.listTools();
       if (elicitation.state.blockedError) throw elicitation.state.blockedError;
       const matched = (listed.tools ?? []).find((t) => t.name === input.toolName);
       const annotations: McpToolAnnotations | undefined = matched?.annotations
@@ -1198,30 +1328,35 @@ export class McpRuntimeManager {
       elicitation.state.retrySafe =
         annotations?.readOnlyHint === true && annotations?.destructiveHint !== true;
       consumeToolApproval(annotations);
-      let result: unknown;
-      try {
-        result = await client.callTool({
-          name: input.toolName,
-          arguments: input.arguments,
-        });
-      } catch (err) {
-        if (elicitation.state.blockedError) throw elicitation.state.blockedError;
-        if (
-          err instanceof AiloraError &&
-          (err.code === 'ERR_APPROVAL_REQUIRED' ||
-            err.code === 'ERR_APPROVAL_DENIED' ||
-            err.details?.['reason'] === 'elicitation_retry_unsupported')
-        ) {
-          throw err;
-        }
-        this.recordComponentUsage(loaded.pluginName, loaded.componentKey, false, nowIso);
-        throw err;
-      }
+      const result = await created.client.callTool({
+        name: input.toolName,
+        arguments: input.arguments,
+      });
       if (elicitation.state.blockedError) throw elicitation.state.blockedError;
+      if (this.isMcpToolErrorResult(result)) {
+        this.recordComponentUsage(
+          loaded.pluginName,
+          loaded.componentKey,
+          false,
+          nowIso,
+          'mcp_tool_is_error',
+        );
+        return result;
+      }
       this.recordComponentUsage(loaded.pluginName, loaded.componentKey, true, nowIso);
       return result;
+    } catch (err) {
+      if (elicitation.state.blockedError) throw elicitation.state.blockedError;
+      this.recordFailureUnlessApproval(
+        loaded.pluginName,
+        loaded.componentKey,
+        err,
+        nowIso,
+        'mcp_call_failed',
+      );
+      throw err;
     } finally {
-      await transport.close().catch(() => undefined);
+      if (created) await created.transport.close().catch(() => undefined);
     }
   }
 }

@@ -21,6 +21,7 @@ import { getCopy } from '../lib/i18n.js';
 import type {
   EphemeralSlipPayload,
   MessageRecord,
+  PluginRecord,
   RoutineDetailPayload,
   UiPrefs,
 } from '../lib/types.js';
@@ -75,11 +76,70 @@ describe('English (en-US) rendering (ADR-0068)', () => {
     expect(document.body.textContent).not.toMatch(/让 Ailora|主动联系|记忆与熟悉/);
   });
 
-  it('renders the Plugins Settings page in English', () => {
+  it('renders the Plugins Settings page in English', async () => {
     const copy = getSettingsCopy('en-US');
-    render(<PluginsSection locale="en-US" onNotify={vi.fn()} />);
+    const nowIso = '2026-12-20T08:00:00.000Z';
+    const plugin: PluginRecord = {
+      name: 'demo-plugin',
+      display_name: 'Demo plugin',
+      description: 'Demo plugin description',
+      version: '1.0.0',
+      source_type: 'upload',
+      manifest_sha256: 'd'.repeat(64),
+      enabled: true,
+      status: 'quarantined',
+      installed_at: nowIso,
+      updated_at: nowIso,
+      built_in: false,
+      components: [
+        {
+          plugin_name: 'demo-plugin',
+          component_type: 'skill',
+          component_key: 'writer',
+          source_path: 'skills/writer/SKILL.md',
+          display_name: 'Writer',
+          digest: 'b'.repeat(64),
+          enabled: true,
+          status: 'quarantined',
+          config: { broader_scope: false },
+          allowed_tools: [],
+          egress_domains: [],
+          vetting_status: 'verified',
+          quarantine_reason: 'consecutive_failures_3',
+          approval_state: 'not_required',
+          trial_status: 'failed',
+          consecutive_failures: 3,
+          rollback_available: true,
+          usage_count: 0,
+          success_count: 0,
+          failure_count: 3,
+          score: 0,
+          created_at: nowIso,
+          updated_at: nowIso,
+        },
+      ],
+    };
+    render(
+      <PluginsSection
+        locale="en-US"
+        plugins={[plugin]}
+        onPluginComponentAction={vi.fn(async () => undefined)}
+        onDryRunPluginComponent={vi.fn(async () => ({ ok: true, trial_status: 'passed' }))}
+        onNotify={vi.fn()}
+      />,
+    );
     expect(screen.getByText(copy.settings.plugins.pluginsTitle)).toBeTruthy();
     expect(screen.getByText(copy.settings.plugins.pluginsDesc)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Demo plugin/ }));
+    await waitFor(() => {
+      expect(screen.getByText(copy.settings.plugins.pluginDetailsTitle)).toBeTruthy();
+    });
+    expect(screen.getByTestId('plugin-component-trial').textContent).toContain(
+      copy.settings.plugins.trialStatusLabels.failed,
+    );
+    expect(screen.getByRole('button', { name: copy.settings.plugins.dryRunBtn })).toBeTruthy();
+    expect(screen.getByRole('button', { name: copy.settings.plugins.rollbackBtn })).toBeTruthy();
+    expect(screen.getByRole('button', { name: copy.settings.plugins.restoreBtn })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/[\u4e00-\u9fff]/);
   });
 

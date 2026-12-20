@@ -4010,7 +4010,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
   });
 
   it('pauses and resumes runs through public endpoints with injected run control and fallback transitions', async () => {
-    const calls: Array<{ runId: string; action: 'pause' | 'resume' }> = [];
+    const calls: Array<{ runId: string; action: 'pause' | 'resume' | 'cancel' }> = [];
     let ctrl: ReturnType<typeof createTestServer> | null = null;
     const ctx = createTestServer({
       runControl: (input) => {
@@ -4022,6 +4022,10 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
             nextStep: 'resume_worker',
           });
           return { ok: true, status: 'paused' };
+        }
+        if (input.action === 'cancel') {
+          const stopped = store.requestExplicitStop(input.runId);
+          return { ok: true, status: stopped.status };
         }
         store.transitionRun(input.runId, 'running', {
           reason: 'user_resumed',
@@ -4077,6 +4081,144 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         headers: authHeaders,
       });
       expect(conflict.status).toBe(409);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('extends run max_cost_usd only for explicit paused budget_checkpoint resume and audits it', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Budget QA', platform: 'web' });
+      const authHeaders = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      const makeRun = (key: string) =>
+        ctx.runStore.spawnRun({
+          schema_version: '1.0',
+          idempotency_key: key,
+          trace_id: 'tr_budget_resume',
+          thread_id: 'thread_main',
+          session_key: 'ailora:web:thread_main',
+          title: '预算检查点',
+          intent: 'budget checkpoint resume test',
+          acceptance_criteria: [],
+          mode: 'react',
+          credential_scope: [],
+          constraints: {
+            max_rounds: 4,
+            max_cost_usd: 1,
+            timeout_ms: 60_000,
+            durability: 'async',
+          },
+          input_refs: [],
+        }).run;
+      const checkpointRun = makeRun('budget_checkpoint_run');
+      ctx.runStore.transitionRun(checkpointRun.id, 'running', { leaseOwner: 'worker-pool' });
+      ctx.runStore.transitionRun(checkpointRun.id, 'paused', {
+        reason: 'budget_checkpoint',
+        checkpointState: {
+          paused_reason: 'budget_checkpoint',
+          paused_at: '2026-12-20T00:00:00.000Z',
+        },
+      });
+      const budgetJson = {
+        version: 1,
+        tier: 'standard',
+        elasticity: 1.0,
+        reference: { calls: 80, time_ms: 480_000 },
+        soft: { calls: 80, time_ms: 480_000, cost_usd: null },
+        hard: { cost_usd: 0.8, remaining_task_usd: 0.8 },
+        consumed: { calls: 80, cost_usd: 0.2, time_ms: 1200 },
+        continuations: 1,
+        user_added: { cost_usd: 0 },
+        checkpoint: {
+          state: 'budget_checkpoint',
+          last_at: '2026-12-20T00:00:00.000Z',
+          reason: 'soft_checkpoint_no_progress',
+        },
+      };
+      ctx.db
+        .prepare(
+          `INSERT INTO task_acceptance_state
+            (root_run_id, paused_reason, last_failure_class, evaluator_budget_json, updated_at)
+           VALUES (?, 'budget_checkpoint', 'budget_checkpoint', ?, ?)`,
+        )
+        .run(checkpointRun.id, JSON.stringify(budgetJson), '2026-12-20T00:00:00.000Z');
+
+      // Explicit out-of-band addition raises the cap, extends soft envelope, clears pause reason,
+      // resumes the run and writes an audit row.
+      const resumedRes = await ctx.app.request(`/api/runs/${checkpointRun.id}/resume`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ additional_budget_usd: 0.5 }),
+      });
+      expect(resumedRes.status).toBe(200);
+      const resumedBody = (await resumedRes.json()) as {
+        run: { status: string; max_cost_usd: number };
+      };
+      expect(resumedBody.run.status).toBe('running');
+      expect(resumedBody.run.max_cost_usd).toBe(1.5);
+      const taskRow = ctx.db
+        .prepare(
+          'SELECT paused_reason, evaluator_budget_json FROM task_acceptance_state WHERE root_run_id = ?',
+        )
+        .get(checkpointRun.id) as { paused_reason: string | null; evaluator_budget_json: string };
+      expect(taskRow.paused_reason).toBeNull();
+      const updatedBudget = JSON.parse(taskRow.evaluator_budget_json) as {
+        user_added: { cost_usd: number };
+        soft: { calls: number; time_ms: number };
+        checkpoint: { state: string; reason?: string };
+      };
+      expect(updatedBudget.user_added.cost_usd).toBe(0.5);
+      expect(updatedBudget.soft.calls).toBe(160);
+      expect(updatedBudget.soft.time_ms).toBe(960_000);
+      expect(updatedBudget.checkpoint).toMatchObject({
+        state: 'continued',
+        reason: 'user_budget_added',
+      });
+      const audit = ctx.db
+        .prepare(
+          "SELECT actor, action, target_ref, metadata_json FROM audit_logs WHERE action = 'run.budget_extended'",
+        )
+        .all() as Array<{
+        actor: string;
+        action: string;
+        target_ref: string;
+        metadata_json: string;
+      }>;
+      expect(audit).toHaveLength(1);
+      expect(audit[0]!.actor).toBe(creds.deviceId);
+      expect(audit[0]!.target_ref).toBe(checkpointRun.id);
+      expect(JSON.parse(audit[0]!.metadata_json)).toMatchObject({
+        additional_budget_usd: 0.5,
+        previous_max_cost_usd: 1,
+        max_cost_usd: 1.5,
+      });
+
+      // Rejects explicit addition for non-budget pauses and non-paused runs.
+      const normalPaused = makeRun('normal_paused_run');
+      ctx.runStore.transitionRun(normalPaused.id, 'running', { leaseOwner: 'worker-pool' });
+      ctx.runStore.transitionRun(normalPaused.id, 'paused', { reason: 'user_paused' });
+      const rejectedPaused = await ctx.app.request(`/api/runs/${normalPaused.id}/resume`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ additional_budget_usd: 0.5 }),
+      });
+      expect(rejectedPaused.status).toBe(409);
+      const rejectedInterrupted = await ctx.app.request(`/api/runs/${checkpointRun.id}/resume`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ mode: 'redo', additional_budget_usd: 0.5 }),
+      });
+      expect(rejectedInterrupted.status).toBe(409);
+      const invalidAmount = await ctx.app.request(`/api/runs/${checkpointRun.id}/resume`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ additional_budget_usd: -1 }),
+      });
+      expect(invalidAmount.status).toBe(400);
     } finally {
       ctx.cleanup();
     }

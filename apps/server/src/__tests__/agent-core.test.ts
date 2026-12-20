@@ -577,8 +577,8 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         route_reason_codes_json: string;
         verification_brief_json: string;
       };
-      expect(appRun.verification_route).toBe('check_plus_verifier');
-      expect(appRun.route_rule_id).toBe('R-COMPLEX-01');
+      expect(appRun.verification_route).toBe('independent_eval');
+      expect(appRun.route_rule_id).toBe('R-EVAL-01');
       expect(JSON.parse(appRun.route_reason_codes_json)).toContain('interactive_semantics');
       const appBrief = JSON.parse(appRun.verification_brief_json) as {
         flags?: { interactive_semantics?: boolean };
@@ -605,8 +605,8 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       };
       expect(declaredBrief.deliverable_count).toBe(1);
       expect(declaredBrief.artifact_kind).toBe('json_data');
-      expect(declaredRun.verification_route).toBe('check_plus_verifier');
-      expect(declaredRun.route_rule_id).toBe('R-COMPLEX-FC-01');
+      expect(declaredRun.verification_route).toBe('surface_only');
+      expect(declaredRun.route_rule_id).toBe('R-SURFACE-01');
     } finally {
       ctx.cleanup();
     }
@@ -744,6 +744,78 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
+  it('blocks a parallel manage_watch goal create while a tracked routine_setup slip is pending', async () => {
+    const ctx = createAgentTestCtx({ streams: [] });
+    try {
+      const tools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: new RunStore(ctx.db),
+        threadId: 'thread_main',
+        traceId: 'tr_pending_routine_watch_guard',
+        dataDir: ctx.dir,
+        flushEvents: () => undefined,
+      });
+      type ExecTool = {
+        execute?: (args: Record<string, unknown>, opts: unknown) => Promise<unknown>;
+      };
+      const commitment = (await (tools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_recurring',
+          kind: 'agent',
+          cron_expr: '0 8 * * *',
+          title: '每日 AI 头条简报',
+          source_text: '每天早上 8:00 发一份 AI 头条简报，同时在关注里建一个追踪目标。',
+          track_in_watch: true,
+          goal_title: '每日 AI 头条追踪',
+          goal_subtitle: '持续跟进每天的 AI 头条',
+        },
+        {},
+      )) as {
+        ok: boolean;
+        pending_authorization?: boolean;
+        will_create_goal?: boolean;
+      };
+      expect(commitment.ok).toBe(true);
+      expect(commitment.pending_authorization).toBe(true);
+      expect(commitment.will_create_goal).toBe(true);
+      expect(ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get()).toEqual({ cnt: 0 });
+
+      const watch = (await (tools.manage_watch as ExecTool).execute!(
+        {
+          action: 'create',
+          kind: 'goal',
+          title: '每日 AI 头条追踪',
+          subtitle: '持续跟进每天的 AI 头条',
+        },
+        {},
+      )) as { ok: boolean; error?: string };
+      expect(watch.ok).toBe(false);
+      expect(watch.error).toContain('pending routine confirmation');
+      expect(ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get()).toEqual({ cnt: 0 });
+
+      // An expired pending slip no longer blocks a legitimate new Watch goal.
+      ctx.db
+        .prepare(
+          `UPDATE interaction_cards SET expires_at = ?
+           WHERE card_kind = 'routine_setup' AND status = 'pending'`,
+        )
+        .run(new Date(Date.now() - 60_000).toISOString());
+      const watchAfterExpiry = (await (tools.manage_watch as ExecTool).execute!(
+        {
+          action: 'create',
+          kind: 'goal',
+          title: '每日 AI 头条追踪',
+          subtitle: '持续跟进每天的 AI 头条',
+        },
+        {},
+      )) as { ok: boolean; error?: string };
+      expect(watchAfterExpiry.ok).toBe(true);
+      expect(ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get()).toEqual({ cnt: 1 });
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it('derives route decisions from projected acceptance criteria and never persists control markup', () => {
     const ctx = createAgentTestCtx({ streams: [] });
     try {
@@ -767,8 +839,8 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
           check_criteria: [{ check_id: 'doc.file_exists' }],
         },
       }).run;
-      expect(noisyOnly.verification_route).toBe('check_only');
-      expect(noisyOnly.route_rule_id).toBe('R-SIMPLE-01');
+      expect(noisyOnly.verification_route).toBe('independent_eval');
+      expect(noisyOnly.route_rule_id).toBe('R-EVAL-01');
       expect(noisyOnly.title).not.toMatch(/DSML|<\/summary>|<think>|hidden/i);
       expect(noisyOnly.acceptance_criteria_json).toBe('[]');
 
@@ -791,8 +863,8 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
           check_criteria: [{ check_id: 'doc.file_exists' }],
         },
       }).run;
-      expect(meaningful.verification_route).toBe('check_plus_verifier');
-      expect(meaningful.route_rule_id).toBe('R-COMPLEX-01');
+      expect(meaningful.verification_route).toBe('independent_eval');
+      expect(meaningful.route_rule_id).toBe('R-EVAL-01');
       expect(meaningful.acceptance_criteria_json).toContain('保留事实');
       expect(JSON.stringify(meaningful)).not.toMatch(/DSML|<\/summary>|<think>|hidden/i);
       expect(JSON.stringify(projectRunFootprint(ctx.db, meaningful.id))).not.toMatch(
@@ -1054,7 +1126,7 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         title: '任务二',
         intent: 'second task',
       });
-      const calls: Array<{ runId: string; action: 'pause' | 'resume' }> = [];
+      const calls: Array<{ runId: string; action: 'pause' | 'resume' | 'cancel' }> = [];
       const tools = createInteractionAgentTools({
         db: ctx.db,
         runStore: store,
@@ -1064,7 +1136,15 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         flushEvents: () => undefined,
         runControl: (input) => {
           calls.push({ runId: input.runId, action: input.action });
-          return { ok: true, status: input.action === 'pause' ? 'paused' : 'running' };
+          return {
+            ok: true,
+            status:
+              input.action === 'pause'
+                ? 'paused'
+                : input.action === 'cancel'
+                  ? 'cancelled'
+                  : 'running',
+          };
         },
       });
       type Exec = (
@@ -1096,6 +1176,10 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       expect(resumed['ok']).toBe(true);
       expect(resumed['status']).toBe('running');
       expect(calls[1]).toEqual({ runId: first.run.id, action: 'resume' });
+
+      const cancelled = await exec('steer_worker', { run_id: second.run.id, action: 'cancel' });
+      expect(cancelled['ok']).toBe(true);
+      expect(calls[2]).toEqual({ runId: second.run.id, action: 'cancel' });
     } finally {
       ctx.cleanup();
     }

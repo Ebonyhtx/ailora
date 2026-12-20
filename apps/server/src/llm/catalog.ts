@@ -58,7 +58,28 @@ export interface ClassifiedModelError {
   readonly error: AiloraError;
   readonly errorClass: ModelErrorClass;
   readonly cooldownMs: number;
+  readonly retryAfterMs?: number | undefined;
   readonly rejectedFieldHint?: 'reasoning_effort' | 'prompt_cache_key' | undefined;
+}
+
+function parseRetryAfterMs(headers: Record<string, string> | undefined): number | undefined {
+  if (!headers) return undefined;
+  const raw =
+    headers['retry-after'] ??
+    headers['Retry-After'] ??
+    headers['x-ratelimit-reset-after'] ??
+    headers['x-ratelimit-reset'];
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(60_000, Math.round(seconds * 1000));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, Math.min(60_000, dateMs - Date.now()));
+  }
+  return undefined;
 }
 
 export interface ModelCapabilities {
@@ -355,7 +376,22 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
         cooldownMs: 600_000,
       };
     }
-    if (/quota|credit|limit reached/i.test(msg)) {
+    const retryAfterMs = parseRetryAfterMs(error.responseHeaders);
+    const explicitQuota = /quota|credit|insufficient[_\s]?quota|余额|欠费|充值/i.test(msg);
+    if (status === 429 && !explicitQuota) {
+      return {
+        error: new AiloraError('ERR_LLM_RATE_LIMIT', error.message, {
+          traceId,
+          httpStatus: status,
+          cause: error,
+        }),
+        errorClass: 'rate_limit',
+        cooldownMs: 30_000,
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      };
+    }
+    const genericLimitReached = /limit reached/i.test(msg) && !/rate[\s_-]*limit/i.test(msg);
+    if (explicitQuota || /quota|credit/i.test(msg) || genericLimitReached) {
       return {
         error: new AiloraError('ERR_LLM_RATE_LIMIT', error.message, {
           traceId,
@@ -364,6 +400,7 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
         }),
         errorClass: 'quota',
         cooldownMs: 120_000,
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
       };
     }
     if (status === 429) {
@@ -375,6 +412,7 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
         }),
         errorClass: 'rate_limit',
         cooldownMs: 30_000,
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
       };
     }
     if (status === 503 || status === 529 || /overloaded/i.test(msg)) {
@@ -445,11 +483,21 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
         cooldownMs: 300_000,
       };
     }
-    if (/quota|credit|limit reached/i.test(error.message)) {
+    if (
+      /quota|credit/i.test(error.message) ||
+      (/limit reached/i.test(error.message) && !/rate[\s_-]*limit/i.test(error.message))
+    ) {
       return {
         error: new AiloraError('ERR_LLM_RATE_LIMIT', error.message, { traceId, cause: error }),
         errorClass: 'quota',
         cooldownMs: 120_000,
+      };
+    }
+    if (/rate[\s_-]*limit|too many requests|throttl/i.test(error.message)) {
+      return {
+        error: new AiloraError('ERR_LLM_RATE_LIMIT', error.message, { traceId, cause: error }),
+        errorClass: 'rate_limit',
+        cooldownMs: 30_000,
       };
     }
     if (/econnrefused|enotfound|etimedout|fetch failed|network/i.test(error.message)) {

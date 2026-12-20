@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { CredentialHandleSchema, RiskTierSchema } from './runs.js';
 
+export const PLUGIN_CONSECUTIVE_FAILURE_QUARANTINE_THRESHOLD = 3;
+
 export const AGENT_PLUGIN_SCHEMA_URL = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json';
 export const AGENT_PLUGIN_MCP_SCHEMA_URL =
   'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json';
@@ -221,6 +223,16 @@ export const PluginComponentRecordSchema = z
     approved_digest: z.string().nullable().optional(),
     approval_id: z.string().nullable().optional(),
     approved_at: z.string().nullable().optional(),
+    previous_approved_digest: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .nullable()
+      .optional(),
+    previous_approved_at: z.string().nullable().optional(),
+    trial_status: z.enum(['pending', 'passed', 'failed', 'unavailable']).nullable().optional(),
+    trial_result: z.record(z.unknown()).optional(),
+    consecutive_failures: z.number().int().nonnegative().default(0),
+    rollback_available: z.boolean().optional(),
     error: z.record(z.unknown()).nullable().optional(),
     usage_count: z.number().int().nonnegative().default(0),
     success_count: z.number().int().nonnegative().default(0),
@@ -288,8 +300,32 @@ export const PluginComponentPatchSchema = z
   })
   .strict();
 
-export const PluginComponentActionSchema = z.enum(['approve', 'revoke', 'enable', 'disable']);
+export const PluginComponentActionSchema = z.enum([
+  'approve',
+  'revoke',
+  'enable',
+  'disable',
+  'rollback',
+  'restore',
+]);
 export type PluginComponentAction = z.infer<typeof PluginComponentActionSchema>;
+
+export const PluginDryRunSampleSchema = z
+  .object({
+    id: z.string().min(1).max(64),
+    input: z.string().min(1).max(2000),
+    expected: z.string().max(1000).optional(),
+  })
+  .strict();
+export type PluginDryRunSample = z.infer<typeof PluginDryRunSampleSchema>;
+
+export const PluginDryRunRequestSchema = z
+  .object({
+    samples: z.array(PluginDryRunSampleSchema).min(1).max(3),
+    max_cost_usd: z.number().positive().finite().max(100).optional(),
+  })
+  .strict();
+export type PluginDryRunRequest = z.infer<typeof PluginDryRunRequestSchema>;
 
 export const PluginAuditResultSchema = z
   .object({

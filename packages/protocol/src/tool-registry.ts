@@ -8,6 +8,7 @@ import {
 } from './agent.js';
 import { CheckpointKindSchema } from './checkpoints.js';
 import { SteerBriefFieldsSchema } from './verification.js';
+import { EVALUATOR_TOOL_DESCRIPTIONS, EVALUATOR_TOOL_INPUT_SCHEMAS } from './evaluator.js';
 import { AiloraError } from './errors.js';
 import { MAX_USER_REQUEST_CHARS } from './runs.js';
 import { ContentBlockSchema, InteractionQuestionSchema } from './content.js';
@@ -228,7 +229,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   delegate_worker: conversationTool({
     name: 'delegate_worker',
     description:
-      'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Always use `agent_role: "worker"` (coordinator was retired by ADR-0047). Never dispatch a standalone `verifier`: the acceptance pipeline spawns bounded read-only verifiers automatically against a task manifest. The brief must stand alone because the Task does not inherit this conversation. Put objective machine/semantic checks in `acceptance_criteria`; put subjective aesthetics/taste/direction/price-willingness criteria in `human_judgment_criteria` (never judged by the verifier) and declare required human reviews in `human_checkpoints` (`id` matches a worker checkpoint_key). Media/PDF/image deliverables use exact kinds (`image_png`, `pdf_document`, `audio_file`, `video_file`, etc.) and route through deterministic floor checks then a human delivery checkpoint. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
+      'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Always use `agent_role: "worker"` (coordinator was retired by ADR-0047). Never dispatch a standalone `verifier`: the acceptance pipeline spawns bounded read-only verifiers automatically against a task manifest. The brief must stand alone because the Task does not inherit this conversation. Name only worker tools in the brief (`web_fetch` for webpage reading, not the main-only `read_webpage`). Put objective machine/semantic checks in `acceptance_criteria`; put subjective aesthetics/taste/direction/price-willingness criteria in `human_judgment_criteria` (never judged by the verifier) and declare required human reviews in `human_checkpoints` (`id` matches a worker checkpoint_key). Media/PDF/image deliverables use exact kinds (`image_png`, `pdf_document`, `audio_file`, `video_file`, etc.) and route through deterministic floor checks then a human delivery checkpoint. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
     inputSchema: DelegateWorkerInputSchema,
     execution: 'inline',
     read_only: false,
@@ -342,7 +343,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   manage_watch: conversationTool({
     name: 'manage_watch',
     description:
-      'Create, update, add sub-goals, complete, or reopen ongoing Watch (关注) goals cleanly so they appear in Watch immediately without creating HTML files. Pass `routine_id` to attach an existing commitment in the same conversation to the goal (or to a new/updated goal). Completing hides linked commitments with the goal; reopening restores them; deleting the goal deletes them.',
+      'Create, update, add sub-goals, complete, or reopen ongoing Watch (关注) goals cleanly so they appear in Watch immediately without creating HTML files. Pass `routine_id` to attach an existing commitment in the same conversation to the goal (or to a new/updated goal). Completing hides linked commitments with the goal; reopening restores them; deleting the goal deletes them. When the user asks for a scheduled commitment and a tracking goal together, do NOT create the goal here: call manage_commitment with track_in_watch=true so the confirmation slip creates the routine and its goal atomically; never create a goal while such a routine_setup slip is pending.',
     inputSchema: z.object({
       action: z.enum(['create', 'add_subgoal', 'update', 'complete', 'reopen']).default('create'),
       kind: z.enum(['goal', 'tracker']).optional(),
@@ -495,17 +496,13 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
-    profiles: ['worker', 'verifier'],
+    profiles: ['worker'],
   }),
 
   read_library: workerTool({
     name: 'read_library',
-    description:
-      'Read a Collection (library) item explicitly by its library item id. Read-only; returns metadata plus bounded text content and source URI. Workers cannot access this directory through file paths.',
-    inputSchema: z.object({
-      item_id: z.string().min(1).max(128),
-      max_chars: z.number().int().min(200).max(120_000).default(24_000),
-    }),
+    description: EVALUATOR_TOOL_DESCRIPTIONS.read_library,
+    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.read_library,
     read_only: true,
     mutating: false,
     requires_approval: false,
@@ -624,7 +621,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
-    profiles: ['worker', 'verifier'],
+    profiles: ['worker'],
   }),
 
   grep: workerTool({
@@ -648,7 +645,143 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     requires_approval: false,
     risk_tier: 'low',
     side_effect_scope: 'workspace',
-    profiles: ['worker', 'verifier'],
+    profiles: ['worker'],
+  }),
+
+  // ---------------------------------------------------------------------------
+  // Verifier/Clean-Room Evaluator profile (`durable`, ADR-0069 Phase 3): 8 generic
+  // read-only/inspect primitive families + terminal submit_verdict. No artifact writes,
+  // no network/egress, no payment, no user contact, no spawn, no approval.
+  // Schemas and descriptions are shared with the server evaluator runtime.
+  // ---------------------------------------------------------------------------
+  artifact_read: workerTool({
+    name: 'artifact_read',
+    description: EVALUATOR_TOOL_DESCRIPTIONS.artifact_read,
+    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.artifact_read,
+    read_only: true,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    idempotency: 'optional',
+    profiles: ['verifier'],
+  }),
+
+  artifact_glob: workerTool({
+    name: 'artifact_glob',
+    description: EVALUATOR_TOOL_DESCRIPTIONS.artifact_glob,
+    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.artifact_glob,
+    read_only: true,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    idempotency: 'optional',
+    profiles: ['verifier'],
+  }),
+
+  artifact_grep: workerTool({
+    name: 'artifact_grep',
+    description: EVALUATOR_TOOL_DESCRIPTIONS.artifact_grep,
+    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.artifact_grep,
+    read_only: true,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    idempotency: 'optional',
+    profiles: ['verifier'],
+  }),
+
+  verify_exec: workerTool({
+    name: 'verify_exec',
+    description: EVALUATOR_TOOL_DESCRIPTIONS.verify_exec,
+    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.verify_exec,
+    read_only: false,
+    mutating: true,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    idempotency: 'optional',
+    profiles: ['verifier'],
+  }),
+
+  verify_job_start: workerTool({
+    name: 'verify_job_start',
+    description: EVALUATOR_TOOL_DESCRIPTIONS.verify_job_start,
+    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.verify_job_start,
+    read_only: false,
+    mutating: true,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    idempotency: 'optional',
+    profiles: ['verifier'],
+  }),
+
+  verify_job_poll: workerTool({
+    name: 'verify_job_poll',
+    description: EVALUATOR_TOOL_DESCRIPTIONS.verify_job_poll,
+    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.verify_job_poll,
+    read_only: true,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    idempotency: 'optional',
+    profiles: ['verifier'],
+  }),
+
+  verify_job_kill: workerTool({
+    name: 'verify_job_kill',
+    description: EVALUATOR_TOOL_DESCRIPTIONS.verify_job_kill,
+    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.verify_job_kill,
+    read_only: false,
+    mutating: true,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    idempotency: 'optional',
+    profiles: ['verifier'],
+  }),
+
+  verify_browser: workerTool({
+    name: 'verify_browser',
+    description: EVALUATOR_TOOL_DESCRIPTIONS.verify_browser,
+    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.verify_browser,
+    read_only: true,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    idempotency: 'optional',
+    profiles: ['verifier'],
+  }),
+
+  inspect_image: workerTool({
+    name: 'inspect_image',
+    description: EVALUATOR_TOOL_DESCRIPTIONS.inspect_image,
+    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.inspect_image,
+    read_only: true,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'workspace',
+    idempotency: 'optional',
+    profiles: ['verifier'],
+  }),
+
+  submit_verdict: workerTool({
+    name: 'submit_verdict',
+    description: EVALUATOR_TOOL_DESCRIPTIONS.submit_verdict,
+    inputSchema: EVALUATOR_TOOL_INPUT_SCHEMAS.submit_verdict,
+    read_only: false,
+    mutating: false,
+    requires_approval: false,
+    risk_tier: 'low',
+    side_effect_scope: 'none',
+    idempotency: 'required',
+    profiles: ['verifier'],
   }),
 
   // ---------------------------------------------------------------------------

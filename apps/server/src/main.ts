@@ -451,6 +451,19 @@ export function startAiloraServer(
     connectorPolicy,
     allowPrivateHosts: config.allowPrivateEgressHosts,
     elicitationDecision: createDurableMcpElicitationDecider({ db, vault, approvalGate }),
+    recordComponentOutcome: (input) => {
+      try {
+        new PluginService(db, config.dataDir).recordMcpOutcome(
+          input.pluginName,
+          input.componentKey,
+          input.ok,
+          input.errorSummary,
+          input.nowIso,
+        );
+      } catch {
+        // Outcome accounting is best-effort and never blocks MCP calls.
+      }
+    },
     ...(sandboxClient ? { sandboxClient } : {}),
     sandboxAvailable: () => sandboxStatusProbe.snapshot.sandbox_ready,
   });
@@ -471,7 +484,7 @@ export function startAiloraServer(
     approvalGate,
     preapprovalStore,
     connectorPolicy,
-    ...(sandboxClient ? { sandboxClient } : {}),
+    ...(sandboxClient && config.browserBrokerManaged ? { sandboxClient } : {}),
     ...(config.browserCdpUrl ? { cdpUrl: config.browserCdpUrl } : {}),
     ...(config.browserCdpToken ? { cdpToken: config.browserCdpToken } : {}),
     browserEnabled: config.browserEnabled,
@@ -813,6 +826,19 @@ export function startAiloraServer(
     if (!existing) return { ok: false, error: 'Task no longer exists.' };
     if (!runWorker) return { ok: false, error: 'Run worker is not initialized yet.' };
     const pool = runWorker.getPool();
+    if (input.action === 'cancel') {
+      pool.cancelRun(existing.id);
+      const stopped = runStore.requestExplicitStop(existing.id);
+      progress.note({
+        threadId: existing.thread_id,
+        runId: existing.id,
+        state: 'idle',
+        reason: 'explicit_stop',
+        terminal: true,
+        isRoot: !existing.parent_run_id,
+      });
+      return { ok: true, status: stopped.status };
+    }
     if (input.action === 'pause') {
       if (existing.status === 'paused') {
         return { ok: true, status: existing.status };
@@ -972,6 +998,7 @@ export function startAiloraServer(
     mcpOAuthComplete: (serverId, input) => mcpManager.completeOAuth(serverId, input),
     pluginFetchArchive: (input) =>
       fetchPluginArchiveFromUrl(input, { allowPrivateHosts: config.allowPrivateEgressHosts }),
+    ...(sandboxClient ? { pluginDryRunSandbox: sandboxClient } : {}),
     onRunSpawned: triggerRunDrain,
     runControl,
     ensureVaultMasterKey: () => resolvedVaultKey.key,

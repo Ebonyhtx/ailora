@@ -78,7 +78,7 @@ export function mainAcceptanceBudget(route: VerificationRoute): {
   readonly maxOutputTokens: number;
   readonly simple: boolean;
 } {
-  if (route === 'check_only' || route === 'none') {
+  if (route === 'check_only' || route === 'surface_only' || route === 'none') {
     return {
       timeoutMs: MAIN_SIMPLE_PRESENTATION_TIMEOUT_MS,
       maxOutputTokens: MAIN_SIMPLE_PRESENTATION_MAX_OUTPUT_TOKENS,
@@ -281,6 +281,9 @@ function modelDecisionSchema(): z.ZodType<{
       'ask_user',
       'pause_billing',
       'report_verifier_unavailable',
+      'report_env_unavailable',
+      'pause_budget',
+      'human_changes_requested',
     ]),
     safe_summary_key: z.enum(ACCEPTANCE_SAFE_SUMMARY_KEYS),
     reply_text: z.string(),
@@ -504,8 +507,18 @@ export async function presentMainAcceptance(
         ? '- This is an interactive app; say it is ready and can be opened.'
         : '- This is an interactive app; do not claim a preview card is shown.'
       : '',
-    input.runtimeSafeSummaryKey === 'verifier_unavailable'
-      ? '- Explicitly tell the user the final cross-check could not be completed, and ask whether they want to accept the risk or retry later. Never present it as verified or auto-accept.'
+    input.runtimeSafeSummaryKey === 'verifier_unavailable' ||
+    input.runtimeSafeSummaryKey === 'env_unavailable'
+      ? '- Explicitly tell the user the automatic evaluation could not be completed in this environment, and do not claim it was verified. Never present it as verified or auto-accept.'
+      : '',
+    input.runtimeSafeSummaryKey === 'surface_only_unverified'
+      ? '- Say the file has been generated and its basic format was checked, but do NOT say it was verified, evaluated, or checked in depth.'
+      : '',
+    input.runtimeSafeSummaryKey === 'budget_checkpoint'
+      ? '- Tell the user the evaluation paused at a budget checkpoint and is waiting for their decision to continue.'
+      : '',
+    input.runtimeSafeSummaryKey === 'human_changes_requested'
+      ? '- Acknowledge the requested changes and explain the next version will be adjusted accordingly.'
       : '',
     input.runtimeSafeSummaryKey === 'billing_pause'
       ? '- Tell the user the quota/balance is insufficient, completed work is saved, and they can continue after recharging.'

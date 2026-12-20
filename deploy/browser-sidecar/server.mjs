@@ -18,6 +18,7 @@ import { createServer, request as httpRequest } from 'node:http';
 import { connect as netConnect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { buildChromiumEnv } from './sanitized-env.mjs';
 
 const publicPort = Number.parseInt(process.env.AILORA_BROWSER_CDP_PORT ?? '9222', 10);
 const internalPort = Number.parseInt(process.env.AILORA_BROWSER_INTERNAL_CDP_PORT ?? '9223', 10);
@@ -150,7 +151,10 @@ try {
     `--user-data-dir=${profileDir}`,
     'about:blank',
   ];
-  chromium = spawn(executable.path, args, { stdio: ['ignore', 'inherit', 'inherit'] });
+  chromium = spawn(executable.path, args, {
+    stdio: ['ignore', 'inherit', 'inherit'],
+    env: buildChromiumEnv(process.env),
+  });
   chromium.once('error', (error) => {
     console.error(`[browser-sidecar] failed to start Chromium: ${String(error)}`);
     process.exit(1);

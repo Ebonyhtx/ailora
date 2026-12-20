@@ -46,6 +46,11 @@ export * from './browser-extension-bridge.js';
 export {
   summarizeRouteMetrics,
   listVerificationDecisionsForRunTree,
-} from './acceptance-pipeline.js';
+  incrementHumanChangesRequested,
+  getRootRunId,
+  getTaskPausedReason,
+  extendEvaluatorBudgetForUser,
+} from './acceptance/index.js';
 export * from './brief-revisions.js';
+export * from './plugin-dry-run.js';
 export * from './system-timer.js';

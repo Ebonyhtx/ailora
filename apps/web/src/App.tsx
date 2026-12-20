@@ -3406,6 +3406,15 @@ export function App() {
               const list = await ailoraApi.listPlugins().catch(() => null);
               if (list) setPlugins(list.items);
             }}
+            onDryRunPluginComponent={async (name, type, key, request) => {
+              const res = await ailoraApi.dryRunPluginComponent(name, type, key, request);
+              const list = await ailoraApi.listPlugins().catch(() => null);
+              if (list) setPlugins(list.items);
+              else if (res.plugin) {
+                setPlugins((prev) => prev.map((p) => (p.name === name ? res.plugin! : p)));
+              }
+              return res;
+            }}
             onPatchPluginComponent={async (name, key, patch) => {
               await ailoraApi.patchPluginComponent(name, key, patch);
               const list = await ailoraApi.listPlugins().catch(() => null);

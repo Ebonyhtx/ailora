@@ -190,6 +190,24 @@ export function bundleIdForManifest(manifest: BundleManifest): string {
   return `bnd-${digest.slice(0, 24)}`;
 }
 
+/**
+ * Deterministic digest of a verified stored bundle: canonical manifest content plus every
+ * verified file's path, SHA-256 and byte length. Used as the artifact snapshot hash so the
+ * human-gate fingerprint and carrier snapshot comparison track bundle contents, not only a
+ * directory's size or id.
+ */
+export function bundleSnapshotDigest(
+  verification: Pick<VerifiedBundle, 'manifestJson' | 'files'>,
+): string {
+  const hash = createHash('sha256');
+  hash.update(Buffer.from(verification.manifestJson, 'utf8'));
+  hash.update('\n');
+  for (const file of [...verification.files].sort((a, b) => compareBundlePaths(a.path, b.path))) {
+    hash.update(`${file.path}\0${file.sha256}\0${file.bytes.byteLength}\n`);
+  }
+  return hash.digest('hex');
+}
+
 export function parseBundleManifestJson(raw: string): {
   readonly ok: boolean;
   readonly errors: readonly string[];

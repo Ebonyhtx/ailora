@@ -208,15 +208,85 @@ export function directoryBytes(dir: string): number {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
         return Number.POSITIVE_INFINITY;
       }
-      if (st.isSymbolicLink()) continue;
+      if (st.isSymbolicLink() || (!st.isDirectory() && !st.isFile())) {
+        return Number.POSITIVE_INFINITY;
+      }
       if (st.isDirectory()) {
         stack.push({ dir: abs, depth: current.depth + 1 });
-      } else if (st.isFile()) {
+      } else {
         total += st.size;
       }
     }
   }
   return total;
+}
+
+/**
+ * Sandbox-writable directories (evidence, plugin data) are bind-mounted read-write, so the
+ * sandbox can plant symlinks inside them. Never follow or skip those links on the host: any
+ * symlink or special file makes the directory unsafe for host-side reads/writes or mounts.
+ */
+export function directorySafetyViolation(dir: string, label = 'Sandbox directory'): string | null {
+  let rootStat;
+  try {
+    rootStat = lstatSync(dir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return null;
+    return `${label} could not be inspected safely`;
+  }
+  if (rootStat.isSymbolicLink()) {
+    return `${label} cannot be or traverse a symbolic link`;
+  }
+  if (!rootStat.isDirectory()) {
+    return `${label} must be a directory`;
+  }
+  let visitedEntries = 0;
+  const stack: Array<{ readonly dir: string; readonly depth: number }> = [{ dir, depth: 0 }];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current.depth > MAX_DIRECTORY_BYTES_DEPTH) {
+      return `${label} exceeds the safe directory depth`;
+    }
+    let entries;
+    try {
+      entries = readdirSync(current.dir, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      return `${label} could not be inspected safely`;
+    }
+    for (const entry of entries) {
+      visitedEntries += 1;
+      if (visitedEntries > MAX_DIRECTORY_BYTES_ENTRIES) {
+        return `${label} exceeds the safe entry limit`;
+      }
+      const abs = join(current.dir, entry.name);
+      const rel = relative(dir, abs).split(sep).join('/');
+      let st;
+      try {
+        st = lstatSync(abs);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        return `${label} could not be inspected safely`;
+      }
+      if (st.isSymbolicLink()) {
+        return `${label} contains a symbolic link at "${rel}"`;
+      }
+      if (st.isDirectory()) {
+        stack.push({ dir: abs, depth: current.depth + 1 });
+      } else if (!st.isFile()) {
+        return `${label} contains an unsupported special file at "${rel}"`;
+      }
+    }
+  }
+  return null;
+}
+
+export function assertDirectorySafe(dir: string, label = 'Sandbox directory'): void {
+  const violation = directorySafetyViolation(dir, label);
+  if (violation) {
+    throw new AiloraError('ERR_SANDBOX_PATH_VIOLATION', violation);
+  }
 }
 
 /** Returns sorted relative file descriptors; rejects symlinks/special files in read-only artifacts. */
@@ -590,6 +660,34 @@ function buildSandboxContainerSpec(
     );
   }
 
+  const isCleanRoom = req.clean_room === true;
+  if (isCleanRoom) {
+    if (req.network_profile !== 'none') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'clean_room sandbox requests require network_profile "none"',
+      );
+    }
+    if ((req.egress_allowlist?.length ?? 0) > 0) {
+      throw new AiloraError('ERR_VALIDATION', 'clean_room sandbox requests cannot use egress');
+    }
+    if (req.package_cache === true) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'clean_room sandbox requests cannot use package_cache',
+      );
+    }
+    if (req.plugin_mount) {
+      throw new AiloraError('ERR_VALIDATION', 'clean_room sandbox requests cannot mount plugins');
+    }
+    if (!req.mounts.artifact_subdir) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'clean_room sandbox requests require an /artifact read-only mount',
+      );
+    }
+  }
+
   const timeoutMs =
     kind === 'exec'
       ? (req as ResolvedBrokerExecRequest).timeout_ms
@@ -640,17 +738,21 @@ function buildSandboxContainerSpec(
     }
   }
 
-  const workspace = resolveContainedMountDir({
-    containerRoot: containerDir,
-    realContainerRoot,
-    hostRoot: hostDirClean,
-    relPath: normalizedSubdir,
-    mustExist: false,
-    create: true,
-    label: 'Workspace',
-  });
-  const volumeFlags: string[] = [`-v`, `${workspace.hostDir}:/workspace:rw`];
-  let containerWorkdir = '/workspace';
+  const volumeFlags: string[] = [];
+  let containerWorkdir = '/scratch';
+  if (!isCleanRoom) {
+    const workspace = resolveContainedMountDir({
+      containerRoot: containerDir,
+      realContainerRoot,
+      hostRoot: hostDirClean,
+      relPath: normalizedSubdir,
+      mustExist: false,
+      create: true,
+      label: 'Workspace',
+    });
+    volumeFlags.push('-v', `${workspace.hostDir}:/workspace:rw`);
+    containerWorkdir = '/workspace';
+  }
 
   // /artifact — read-only snapshot with pre/post manifest verification.
   let artifactGuard: BuiltExecContainer['artifactGuard'];
@@ -672,7 +774,7 @@ function buildSandboxContainerSpec(
 
   // /scratch — tmpfs hard quota, no noexec (esbuild/Vite need exec).
   const scratchMb = req.mounts.scratch_mb;
-  const scratchFlag = `--tmpfs=/scratch:rw,nosuid,nodev,exec,size=${scratchMb}m`;
+  const scratchFlag = `--tmpfs=/scratch:rw,nosuid,nodev,exec,size=${scratchMb}m,mode=1777`;
 
   // /evidence — persistent sibling directory outside the sandbox-writable workspace tree,
   // with broker-side quota guard. Keeping it outside /workspace removes the mount-source

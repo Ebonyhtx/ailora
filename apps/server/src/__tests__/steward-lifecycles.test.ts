@@ -813,12 +813,13 @@ describe('Wave 4 — Attention Gate, Handoff, Memory v2, Skills, Hygiene, Evolut
         /read-only/i,
       );
 
-      // Five failed uses deprecates the skill and hides it from catalog/read.
-      for (let i = 0; i < 5; i += 1) {
+      // Three consecutive failed uses quarantines the skill and hides it from catalog/read.
+      for (let i = 0; i < 3; i += 1) {
         skillSteward.recordOutcome('weekly-review', false);
       }
       const after = skillSteward.list().find((s) => s.slug === 'weekly-review')!;
-      expect(after.status).toBe('deprecated');
+      expect(after.status).toBe('quarantined');
+      expect(after.quarantine_reason).toBe('consecutive_failures_3');
       expect(after.score).toBe(0);
       expect(discoverSkillCatalog(h.dir, h.db).some((s) => s.slug === 'weekly-review')).toBe(false);
       const read = readSkillFullText(h.dir, 'weekly-review', h.db);

@@ -363,6 +363,69 @@ describe('apps/server Durable Orchestrator (RunStore, built-in flows, Watchdog, 
     }
   });
 
+  it('aborts an active pool executor when cancelRun stops a live run', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const bus = new RouterSignalBus(db);
+      const pool = new ConcurrentRunPool(db, store, bus, 1);
+      const run = store.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'cancel-run-abort',
+        trace_id: 'tr-cancel-run-abort',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: 'Cancel abort test',
+        intent: 'cancel abort test',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: {
+          max_rounds: 3,
+          max_cost_usd: 1,
+          timeout_ms: 60_000,
+          durability: 'async',
+        },
+        input_refs: [],
+      }).run;
+      let signalStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      let aborted = false;
+      const drainPromise = pool.drainOnce(async (liveRun, helpers) => {
+        store.transitionRun(liveRun.id, 'running');
+        signalStarted();
+        await new Promise<void>((resolve) => {
+          if (helpers.abortSignal.aborted) {
+            aborted = true;
+            resolve();
+            return;
+          }
+          helpers.abortSignal.addEventListener(
+            'abort',
+            () => {
+              aborted = true;
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        return {};
+      }, 1);
+      await started;
+      pool.cancelRun(run.id);
+      const stopped = store.requestExplicitStop(run.id);
+      await drainPromise;
+      expect(aborted).toBe(true);
+      expect(stopped.status).toBe('cancelled');
+      expect(store.requireRun(run.id).status).toBe('cancelled');
+    } finally {
+      db.close();
+    }
+  });
+
   it('triggers one-shot @once sop.reminder once in dialogue, supports timezone-aware cron, and keeps reminder phrases out of HTML builder', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     const dir = mkdtempSync(join(tmpdir(), 'ailora-reminder-'));

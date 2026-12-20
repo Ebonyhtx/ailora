@@ -7,12 +7,7 @@ import { CheckpointKindSchema } from './checkpoints.js';
  * text claims can never downgrade a route.
  */
 
-export const MAX_AUTO_ACCEPTANCE_RETRIES = 2;
-export const MAX_RETRY_COST_USD = 0.5;
 export const WORKER_FAILURE_RETRY_MAX = 1;
-export const VERIFIER_TIMEOUT_MS = 90_000;
-export const VERIFIER_MAX_TOOL_CALLS = 12;
-export const VERIFIER_MAX_OUTPUT_TOKENS = 1200;
 export const MAIN_SIMPLE_PRESENTATION_TIMEOUT_MS = 30_000;
 export const MAIN_SIMPLE_PRESENTATION_MAX_OUTPUT_TOKENS = 300;
 export const MAIN_ACCEPTANCE_TIMEOUT_MS = 60_000;
@@ -20,9 +15,11 @@ export const MAIN_ACCEPTANCE_MAX_OUTPUT_TOKENS = 600;
 export const WORKER_HEARTBEAT_INTERVAL_MS = 30_000;
 export const WORKER_STALL_TIMEOUT_MS = 120_000;
 export const PREVIOUS_ROUTE_MAPPING_VERSION = '2026-12-16.v1' as const;
-export const ROUTE_MAPPING_VERSION = '2026-12-17.v1' as const;
-export const ROUTE_MAPPING_VERSIONS = ['2026-12-16.v1', '2026-12-17.v1'] as const;
+export const PREVIOUS_ROUTE_MAPPING_VERSION_V2 = '2026-12-17.v1' as const;
+export const ROUTE_MAPPING_VERSION = '2026-12-20.v1' as const;
+export const ROUTE_MAPPING_VERSIONS = ['2026-12-16.v1', '2026-12-17.v1', '2026-12-20.v1'] as const;
 export const CHECK_CATALOG_VERSION = '2026-12-17.v1' as const;
+export const CARRIER_CHECK_CATALOG_VERSION = '2026-12-20.v1' as const;
 export const DEFAULT_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
 export const DEFAULT_PDF_MAX_BYTES = 25 * 1024 * 1024;
 export const DEFAULT_AUDIO_MAX_BYTES = 50 * 1024 * 1024;
@@ -31,19 +28,40 @@ export const MAX_BINARY_SIZE_LIMIT_BYTES = 1024 * 1024 * 1024;
 export const MAX_IMAGE_DIMENSION = 100_000;
 export const MAX_MEDIA_DURATION_MS = 30 * 24 * 60 * 60 * 1000;
 
-export const VERIFICATION_ROUTES = [
-  'none',
+/** Active ADR-0069 Phase 3 routes. Legacy route values below are read-only history. */
+export const VERIFICATION_ROUTES = ['none', 'surface_only', 'independent_eval'] as const;
+export type ActiveVerificationRoute = (typeof VERIFICATION_ROUTES)[number];
+
+/** Historical route values kept so persisted rows/briefs remain readable; never written by new Runs. */
+export const LEGACY_VERIFICATION_ROUTES = [
   'check_only',
   'check_plus_verifier',
   'external_commitment',
   'human_checkpoint',
 ] as const;
 
-export const VerificationRouteSchema = z.enum(VERIFICATION_ROUTES);
+export const ALL_VERIFICATION_ROUTES = [
+  ...VERIFICATION_ROUTES,
+  ...LEGACY_VERIFICATION_ROUTES,
+] as const;
+
+export const VerificationRouteSchema = z.enum(ALL_VERIFICATION_ROUTES);
 export type VerificationRoute = z.infer<typeof VerificationRouteSchema>;
+
+export function isActiveVerificationRoute(value: string): value is ActiveVerificationRoute {
+  return (VERIFICATION_ROUTES as readonly string[]).includes(value);
+}
+
+export function isLegacyVerificationRoute(value: string): boolean {
+  return (LEGACY_VERIFICATION_ROUTES as readonly string[]).includes(value);
+}
 
 export const ROUTE_RULE_IDS = [
   'R-NONE-01',
+  'R-SURFACE-01',
+  'R-EVAL-01',
+  'R-EVAL-EXT-01',
+  'R-EVAL-FC-01',
   'R-EXT-01',
   'R-SIMPLE-01',
   'R-COMPLEX-01',
@@ -54,10 +72,19 @@ export const ROUTE_RULE_IDS = [
 export const RouteRuleIdSchema = z.enum(ROUTE_RULE_IDS);
 export type RouteRuleId = z.infer<typeof RouteRuleIdSchema>;
 
+export const ACTIVE_ROUTE_RULE_IDS = [
+  'R-NONE-01',
+  'R-SURFACE-01',
+  'R-EVAL-01',
+  'R-EVAL-EXT-01',
+  'R-EVAL-FC-01',
+] as const;
+
 export const ROUTE_REASON_CODES = [
   'no_deliverable_no_external_commitment',
-  'external_commitment',
+  'single_surface_only_artifact',
   'single_allowlisted_artifact_all_criteria_mapped',
+  'external_commitment',
   'semantic_criteria',
   'interactive_semantics',
   'user_intent_alignment',
@@ -77,6 +104,7 @@ export const ROUTE_REASON_CODES = [
 export const RouteReasonCodeSchema = z.enum(ROUTE_REASON_CODES);
 export type RouteReasonCode = z.infer<typeof RouteReasonCodeSchema>;
 
+/** Historical ADR-0042 check-only whitelist; static_html is intentionally excluded from Phase 3. */
 export const CHECK_ONLY_ARTIFACT_KINDS = [
   'static_html',
   'markdown_document',
@@ -85,6 +113,15 @@ export const CHECK_ONLY_ARTIFACT_KINDS = [
   'csv_data',
 ] as const;
 export type CheckOnlyArtifactKind = (typeof CHECK_ONLY_ARTIFACT_KINDS)[number];
+
+/** ADR-0069 Phase 3: only single, non-executable text/Markdown/JSON/CSV deliverables qualify. */
+export const SURFACE_ONLY_ARTIFACT_KINDS = [
+  'markdown_document',
+  'plain_text_document',
+  'json_data',
+  'csv_data',
+] as const;
+export type SurfaceOnlyArtifactKind = (typeof SURFACE_ONLY_ARTIFACT_KINDS)[number];
 
 /** Human-only artifact kinds are always routed through a human checkpoint after the
  * deterministic floor (ADR-0051); they never qualify for check_only or pure verifier routes. */
@@ -120,9 +157,27 @@ export const HUMAN_CHECKPOINT_REASONS = [
   'declared_human_criteria',
   'human_only_artifact_kind',
   'declared_checkpoint',
+  'external_commitment',
 ] as const;
 export const HumanCheckpointReasonSchema = z.enum(HUMAN_CHECKPOINT_REASONS);
 export type HumanCheckpointReason = z.infer<typeof HumanCheckpointReasonSchema>;
+
+/** ADR-0069 Phase 3 Layer 0 carrier floor: closed, format-agnostic safety/preview checks. */
+export const CARRIER_CHECK_IDS = [
+  'carrier.file_readable',
+  'carrier.path_safe',
+  'carrier.size_within_profile',
+  'carrier.magic_matches',
+  'carrier.snapshot_frozen',
+  'carrier.surface_compatible',
+  'carrier.bundle_manifest_valid',
+  'carrier.static_syntax_parse',
+] as const;
+export type CarrierCheckId = (typeof CARRIER_CHECK_IDS)[number];
+
+export function isKnownCarrierCheckId(value: string): value is CarrierCheckId {
+  return (CARRIER_CHECK_IDS as readonly string[]).includes(value);
+}
 
 export const CHECK_IDS_BY_FAMILY = {
   web_app: [
@@ -198,6 +253,10 @@ export function isKnownCheckId(value: string): value is DeterministicCheckId {
 
 export function isCheckOnlyArtifactKind(value: string): value is CheckOnlyArtifactKind {
   return (CHECK_ONLY_ARTIFACT_KINDS as readonly string[]).includes(value);
+}
+
+export function isSurfaceOnlyArtifactKind(value: string): value is SurfaceOnlyArtifactKind {
+  return (SURFACE_ONLY_ARTIFACT_KINDS as readonly string[]).includes(value);
 }
 
 export function isKnownArtifactKind(value: string): boolean {
@@ -595,6 +654,10 @@ export const RouteDecisionSchema = z
   .superRefine((val, ctx) => {
     const expectedRoute: Record<RouteRuleId, VerificationRoute> = {
       'R-NONE-01': 'none',
+      'R-SURFACE-01': 'surface_only',
+      'R-EVAL-01': 'independent_eval',
+      'R-EVAL-EXT-01': 'independent_eval',
+      'R-EVAL-FC-01': 'independent_eval',
       'R-EXT-01': 'external_commitment',
       'R-SIMPLE-01': 'check_only',
       'R-COMPLEX-01': 'check_plus_verifier',
@@ -622,6 +685,22 @@ export const RouteDecisionSchema = z
         path: ['human_checkpoint_required'],
         message: 'human_checkpoint routes require human_checkpoint_required=true',
       });
+    }
+    if (val.matched_rule_id === 'R-EVAL-EXT-01') {
+      if (!val.human_checkpoint_required) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['human_checkpoint_required'],
+          message: 'R-EVAL-EXT-01 requires human_checkpoint_required=true',
+        });
+      }
+      if (!val.human_checkpoint_reasons.includes('external_commitment')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['human_checkpoint_reasons'],
+          message: 'R-EVAL-EXT-01 requires the external_commitment human gate reason',
+        });
+      }
     }
     if (val.human_checkpoint_required && val.human_checkpoint_reasons.length === 0) {
       ctx.addIssue({
@@ -679,7 +758,9 @@ function validateStructuredCriteria(
       invalid = true;
       continue;
     }
-    if (allowed && !allowed.includes(checkId as DeterministicCheckId)) {
+    // A known artifact kind without a deterministic check family (e.g. code_patch) permits no
+    // structured checks; fail closed instead of treating an empty allowlist as unrestricted.
+    if (allowed !== null && !allowed.includes(checkId as DeterministicCheckId)) {
       invalid = true;
       continue;
     }
@@ -696,8 +777,18 @@ function humanReasonCodes(reasons: readonly HumanCheckpointReason[]): RouteReaso
         ? 'human_judgment'
         : reason === 'human_only_artifact_kind'
           ? 'artifact_kind_not_verifiable'
-          : 'declared_human_checkpoint';
+          : reason === 'external_commitment'
+            ? 'external_commitment'
+            : 'declared_human_checkpoint';
     if (!out.includes(code)) out.push(code);
+  }
+  return out;
+}
+
+function uniqueCodes<T extends string>(items: readonly T[]): T[] {
+  const out: T[] = [];
+  for (const item of items) {
+    if (!out.includes(item)) out.push(item);
   }
   return out;
 }
@@ -708,10 +799,10 @@ const EMPTY_HUMAN_ROUTE = {
 } as const;
 
 /**
- * Applies ADR-0041/ADR-0051 fixed precedence:
- * EXT → NONE → SIMPLE → FC → HUMAN → COMPLEX-02 → COMPLEX-01.
- * Human routing only reads structured brief fields and artifact kinds; free text can never
- * downgrade a route.
+ * ADR-0069 Phase 3 route derivation (mapping 2026-12-20.v1):
+ * EXT → NONE → SURFACE_ONLY → FC → EVAL.
+ * Routes are derived only from structured brief fields and artifact kinds; free text can never
+ * downgrade a route. Human gates are orthogonal and persisted in the existing route_human_* columns.
  */
 export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
   const acceptanceText = (input.acceptance_criteria ?? [])
@@ -745,44 +836,47 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
   const base = { mapping_version: ROUTE_MAPPING_VERSION } as const;
 
   const anyHumanOnlyKind = kindsRaw.some((kind) => isHumanOnlyArtifactKind(kind));
-  const allHumanOnlyKinds =
-    kindsRaw.length > 0 && kindsRaw.every((kind) => isHumanOnlyArtifactKind(kind));
   const humanReasons: HumanCheckpointReason[] = [];
   if (humanCriteria.length > 0) humanReasons.push('declared_human_criteria');
   if (requiredCheckpoints.length > 0) humanReasons.push('declared_checkpoint');
   if (anyHumanOnlyKind) humanReasons.push('human_only_artifact_kind');
-  const declaredHumanSignal = humanReasons.some(
-    (reason) => reason === 'declared_human_criteria' || reason === 'declared_checkpoint',
-  );
+  if (input.external_commitment === true) humanReasons.push('external_commitment');
+  const uniqueHumanReasons = uniqueCodes(humanReasons);
   const humanRouteFields =
-    humanReasons.length > 0
+    uniqueHumanReasons.length > 0
       ? {
           human_checkpoint_required: true,
-          human_checkpoint_reasons: humanReasons,
+          human_checkpoint_reasons: uniqueHumanReasons,
         }
       : EMPTY_HUMAN_ROUTE;
-  const humanRouteCodes = humanReasonCodes(humanReasons);
+  const humanRouteCodes = humanReasonCodes(uniqueHumanReasons);
 
   if (input.external_commitment === true) {
     return {
       ...base,
-      route: 'external_commitment',
-      matched_rule_id: 'R-EXT-01',
+      route: 'independent_eval',
+      matched_rule_id: 'R-EVAL-EXT-01',
       ...(singleKind ? { artifact_kind: singleKind } : {}),
       criterion_check_ids: validateStructuredCriteria(rawCriteria, '').ids,
-      reason_codes: ['external_commitment', ...humanRouteCodes],
-      ...humanRouteFields,
+      reason_codes: uniqueCodes<RouteReasonCode>(['external_commitment', ...humanRouteCodes]),
+      human_checkpoint_required: true,
+      human_checkpoint_reasons: uniqueHumanReasons,
     };
   }
 
   if (count <= 0) {
-    if (kindsRaw.length > 0 || rawCriteria.length > 0) {
+    if (
+      kindsRaw.length > 0 ||
+      rawCriteria.length > 0 ||
+      acceptanceText.length > 0 ||
+      uniqueHumanReasons.length > 0
+    ) {
       return {
         ...base,
-        route: 'check_plus_verifier',
-        matched_rule_id: 'R-COMPLEX-FC-01',
+        route: 'independent_eval',
+        matched_rule_id: 'R-EVAL-FC-01',
         criterion_check_ids: validateStructuredCriteria(rawCriteria, '').ids,
-        reason_codes: ['incomplete_manifest', ...humanRouteCodes],
+        reason_codes: uniqueCodes<RouteReasonCode>(['incomplete_manifest', ...humanRouteCodes]),
         ...humanRouteFields,
       };
     }
@@ -798,8 +892,6 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
 
   const flags = input.flags ?? {};
   const criteria = validateStructuredCriteria(rawCriteria, singleKind ?? '');
-  const criteriaComplete =
-    rawCriteria.length > 0 && !criteria.invalid && criteria.ids.length === rawCriteria.length;
   const flagsComplex =
     flags.cross_artifact_consistency === true ||
     flags.external_fact_check === true ||
@@ -807,23 +899,26 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
     flags.interactive_semantics === true ||
     flags.user_intent_alignment === true;
 
-  if (
+  const surfaceCandidate =
     count === 1 &&
+    kindsRaw.length === 1 &&
+    singleKind !== undefined &&
+    isSurfaceOnlyArtifactKind(singleKind) &&
     acceptanceText.length === 0 &&
-    singleKind &&
-    isCheckOnlyArtifactKind(singleKind) &&
-    criteriaComplete &&
-    !flagsComplex &&
-    humanReasons.length === 0
-  ) {
+    rawCriteria.length === 0 &&
+    !flagsComplex;
+  if (surfaceCandidate) {
     return {
       ...base,
-      route: 'check_only',
-      matched_rule_id: 'R-SIMPLE-01',
+      route: 'surface_only',
+      matched_rule_id: 'R-SURFACE-01',
       artifact_kind: singleKind,
-      criterion_check_ids: criteria.ids,
-      reason_codes: ['single_allowlisted_artifact_all_criteria_mapped'],
-      ...EMPTY_HUMAN_ROUTE,
+      criterion_check_ids: [],
+      reason_codes: uniqueCodes<RouteReasonCode>([
+        'single_surface_only_artifact',
+        ...humanRouteCodes,
+      ]),
+      ...humanRouteFields,
     };
   }
 
@@ -834,83 +929,38 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
     fcReason = 'unknown_artifact_kind';
   } else if (criteria.invalid || criteria.ids.length !== rawCriteria.length) {
     fcReason = 'unmapped_criterion';
-  } else if (
-    rawCriteria.length === 0 &&
-    acceptanceText.length === 0 &&
-    !flagsComplex &&
-    humanReasons.length === 0 &&
-    count === 1 &&
-    kindsRaw.length === 1 &&
-    singleKind !== undefined &&
-    isCheckOnlyArtifactKind(singleKind)
-  ) {
-    // A single allowlisted deliverable with no structured criteria and no complexity signal
-    // cannot prove check_only; fail closed. Known non-whitelisted kinds / multi-artifact /
-    // explicit complexity flags are classified by R-COMPLEX-02 / R-COMPLEX-01 below.
-    fcReason = 'missing_field';
   }
   if (fcReason) {
     return {
       ...base,
-      route: 'check_plus_verifier',
-      matched_rule_id: 'R-COMPLEX-FC-01',
+      route: 'independent_eval',
+      matched_rule_id: 'R-EVAL-FC-01',
       ...(singleKind ? { artifact_kind: singleKind } : {}),
       criterion_check_ids: criteria.ids,
-      reason_codes: [fcReason, ...humanRouteCodes],
+      reason_codes: uniqueCodes<RouteReasonCode>([fcReason, ...humanRouteCodes]),
       ...humanRouteFields,
     };
   }
 
-  const pureHumanRoute =
-    humanReasons.length > 0 &&
-    !flagsComplex &&
-    (allHumanOnlyKinds || (declaredHumanSignal && acceptanceText.length === 0));
-  if (pureHumanRoute) {
-    return {
-      ...base,
-      route: 'human_checkpoint',
-      matched_rule_id: 'R-HUMAN-01',
-      ...(singleKind ? { artifact_kind: singleKind } : {}),
-      criterion_check_ids: criteria.ids,
-      reason_codes: humanReasonCodes(humanReasons),
-      human_checkpoint_required: true,
-      human_checkpoint_reasons: humanReasons,
-    };
+  const evalReasons: RouteReasonCode[] = [];
+  if (count > 1) evalReasons.push('multi_artifact');
+  if (flags.cross_artifact_consistency === true) evalReasons.push('cross_artifact_consistency');
+  if (flags.external_fact_check === true) evalReasons.push('external_fact_check');
+  if (flags.dynamic_content === true) evalReasons.push('dynamic_content');
+  if (flags.interactive_semantics === true) evalReasons.push('interactive_semantics');
+  if (flags.user_intent_alignment === true) evalReasons.push('user_intent_alignment');
+  if (kindsRaw.some((kind) => isKnownArtifactKind(kind) && !isSurfaceOnlyArtifactKind(kind))) {
+    evalReasons.push('artifact_kind_not_allowlisted');
   }
-
-  const complex02Reasons: RouteReasonCode[] = [];
-  if (count > 1) complex02Reasons.push('multi_artifact');
-  if (flags.cross_artifact_consistency === true)
-    complex02Reasons.push('cross_artifact_consistency');
-  if (flags.external_fact_check === true) complex02Reasons.push('external_fact_check');
-  if (flags.dynamic_content === true) complex02Reasons.push('dynamic_content');
-  if (kindsRaw.some((kind) => isKnownArtifactKind(kind) && !isCheckOnlyArtifactKind(kind))) {
-    complex02Reasons.push('artifact_kind_not_allowlisted');
-  }
-  if (complex02Reasons.length > 0) {
-    return {
-      ...base,
-      route: 'check_plus_verifier',
-      matched_rule_id: 'R-COMPLEX-02',
-      ...(singleKind ? { artifact_kind: singleKind } : {}),
-      criterion_check_ids: criteria.ids,
-      reason_codes: [...complex02Reasons, ...humanRouteCodes],
-      ...humanRouteFields,
-    };
-  }
-
-  const complex01Reasons: RouteReasonCode[] = [];
-  if (flags.interactive_semantics === true) complex01Reasons.push('interactive_semantics');
-  if (flags.user_intent_alignment === true) complex01Reasons.push('user_intent_alignment');
-  if (acceptanceText.length > 0) complex01Reasons.push('semantic_criteria');
-  if (complex01Reasons.length === 0) complex01Reasons.push('semantic_criteria');
+  if (acceptanceText.length > 0 || rawCriteria.length > 0) evalReasons.push('semantic_criteria');
+  if (evalReasons.length === 0) evalReasons.push('semantic_criteria');
   return {
     ...base,
-    route: 'check_plus_verifier',
-    matched_rule_id: 'R-COMPLEX-01',
+    route: 'independent_eval',
+    matched_rule_id: 'R-EVAL-01',
     ...(singleKind ? { artifact_kind: singleKind } : {}),
     criterion_check_ids: criteria.ids,
-    reason_codes: [...complex01Reasons, ...humanRouteCodes],
+    reason_codes: uniqueCodes<RouteReasonCode>([...evalReasons, ...humanRouteCodes]),
     ...humanRouteFields,
   };
 }
@@ -957,13 +1007,26 @@ export function stricterVerificationRoute(
 ): VerificationRoute {
   const rank: Record<VerificationRoute, number> = {
     none: 0,
+    surface_only: 1,
     check_only: 1,
+    independent_eval: 2,
     check_plus_verifier: 2,
     human_checkpoint: 3,
     external_commitment: 4,
   };
   return rank[right] > rank[left] ? right : left;
 }
+
+export const AcceptanceStateSchema = z.enum([
+  'verified_pass',
+  'surface_only_unverified',
+  'failed',
+  'env_unavailable',
+]);
+export type AcceptanceState = z.infer<typeof AcceptanceStateSchema>;
+
+/** Historical acceptance_status values are read-only and never written by new acceptance flows. */
+export const LEGACY_ACCEPTANCE_STATES = ['unknown', 'passed', 'not_applicable'] as const;
 
 export const FailureClassSchema = z.enum([
   'deliverable_defect',
@@ -974,6 +1037,12 @@ export const FailureClassSchema = z.enum([
   'verifier_unavailable',
   'billing_quota',
   'transient_provider',
+  'env_unavailable',
+  'oscillation_detected',
+  'budget_checkpoint',
+  'infra_error',
+  'evaluator_unavailable',
+  'human_changes_requested',
 ]);
 export type FailureClass = z.infer<typeof FailureClassSchema>;
 
@@ -985,6 +1054,9 @@ export const AcceptanceActionSchema = z.enum([
   'ask_user',
   'pause_billing',
   'report_verifier_unavailable',
+  'report_env_unavailable',
+  'pause_budget',
+  'human_changes_requested',
 ]);
 export type AcceptanceAction = z.infer<typeof AcceptanceActionSchema>;
 
@@ -1000,6 +1072,10 @@ export const ACCEPTANCE_SAFE_SUMMARY_KEYS = [
   'needs_user_decision',
   'approval_required',
   'reminder_delivered',
+  'surface_only_unverified',
+  'env_unavailable',
+  'human_changes_requested',
+  'budget_checkpoint',
 ] as const;
 export type AcceptanceSafeSummaryKey = (typeof ACCEPTANCE_SAFE_SUMMARY_KEYS)[number];
 
@@ -1015,11 +1091,12 @@ export const AcceptanceEvidenceSchema = z
   .strict()
   .superRefine((evidence, ctx) => {
     const known = isKnownCheckId(evidence.check_id);
-    if (evidence.kind === 'deterministic' && !known) {
+    const carrier = isKnownCarrierCheckId(evidence.check_id);
+    if (evidence.kind === 'deterministic' && !known && !carrier) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['check_id'],
-        message: 'deterministic evidence must use a closed ADR-0042 check id',
+        message: 'deterministic evidence must use a closed carrier check id',
       });
     } else if (evidence.kind === 'verifier') {
       if (evidence.check_id !== 'verifier.semantic_review') {
@@ -1110,8 +1187,8 @@ export const SubagentHandoffSchema = z
     unresolved: z.array(z.string().max(500)).max(32),
     retry: z
       .object({
-        attempt: z.number().int().min(0).max(MAX_AUTO_ACCEPTANCE_RETRIES),
-        max_attempts: z.number().int().min(0).max(MAX_AUTO_ACCEPTANCE_RETRIES),
+        attempt: z.number().int().min(0).max(100000),
+        max_attempts: z.number().int().min(0).max(100000),
         cost_usd: z.number().nonnegative(),
         idempotency_keys: z.array(z.string().max(160)).max(64),
       })

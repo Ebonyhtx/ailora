@@ -64,7 +64,7 @@ export interface RunControlResult {
 
 export type RunControlFn = (input: {
   readonly runId: string;
-  readonly action: 'pause' | 'resume';
+  readonly action: 'pause' | 'resume' | 'cancel';
   readonly mode?: 'resume' | 'redo' | undefined;
   readonly instruction?: string | undefined;
 }) => RunControlResult | Promise<RunControlResult>;
@@ -1371,7 +1371,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     delegate_worker: tool({
       description:
-        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Always use `agent_role: "worker"` (coordinator was retired by ADR-0047). Never dispatch a standalone `verifier`: the acceptance pipeline spawns bounded read-only verifiers automatically against a task manifest. The brief must stand alone because the Task does not inherit this conversation. Put objective machine/semantic checks in `acceptance_criteria`; put subjective aesthetics/taste/direction/price-willingness criteria in `human_judgment_criteria` (never judged by the verifier) and declare required human reviews in `human_checkpoints` (`id` matches a worker checkpoint_key). Media/PDF/image deliverables use exact kinds (`image_png`, `pdf_document`, `audio_file`, `video_file`, etc.) and route through deterministic floor checks then a human delivery checkpoint. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
+        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Always use `agent_role: "worker"` (coordinator was retired by ADR-0047). Never dispatch a standalone `verifier`: the acceptance pipeline spawns bounded read-only verifiers automatically against a task manifest. The brief must stand alone because the Task does not inherit this conversation. Name only worker tools in the brief (`web_fetch` for webpage reading, not the main-only `read_webpage`). Put objective machine/semantic checks in `acceptance_criteria`; put subjective aesthetics/taste/direction/price-willingness criteria in `human_judgment_criteria` (never judged by the verifier) and declare required human reviews in `human_checkpoints` (`id` matches a worker checkpoint_key). Media/PDF/image deliverables use exact kinds (`image_png`, `pdf_document`, `audio_file`, `video_file`, etc.) and route through deterministic floor checks then a human delivery checkpoint. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
       inputSchema: DelegateWorkerInputSchema,
       execute: async (input) => {
         const nowIso = new Date().toISOString();
@@ -2035,7 +2035,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         if (!actionableStatuses.includes(target.status)) {
           return {
             ok: false,
-            error: `任务「${target.title}」当前状态为 ${target.status}，已经不在进行中，无法${action === 'cancel' ? '取消' : '补充指引'}。`,
+            error: `任务「${target.title}」当前状态为 ${target.status}，已经不在进行中，无法${action === 'cancel' ? '取消' : '补充指引'}。如需修改已交付成果，请用 delegate_worker 并传 context_refs 创建新的任务。`,
           };
         }
         if (action === 'steer' && (!instruction || !instruction.trim()) && !hasBriefUpdate) {
@@ -2047,7 +2047,18 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         }
 
         if (action === 'cancel') {
-          ctx.runStore.requestExplicitStop(target.id);
+          const stopRun = async (runIdToStop: string): Promise<void> => {
+            if (ctx.runControl) {
+              try {
+                const result = await ctx.runControl({ runId: runIdToStop, action: 'cancel' });
+                if (result.ok) return;
+              } catch {
+                // Fall back to the store-level stop below.
+              }
+            }
+            ctx.runStore.requestExplicitStop(runIdToStop);
+          };
+          await stopRun(target.id);
           const descendantRows = ctx.db
             .prepare(
               `WITH RECURSIVE run_tree(id) AS (
@@ -2060,7 +2071,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             .all(target.id) as Array<{ id: string }>;
           for (const child of descendantRows) {
             try {
-              ctx.runStore.requestExplicitStop(child.id);
+              await stopRun(child.id);
             } catch {
               // Ignore already-terminal children
             }
@@ -2469,7 +2480,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     manage_watch: tool({
       description:
-        'Create, update, add sub-goals, complete, or reopen ongoing Watch (关注) goals cleanly so they appear in Watch immediately without creating HTML files. Pass `routine_id` to attach an existing commitment in the same conversation to the goal (or to a new/updated goal). Completing hides linked commitments with the goal; reopening restores them; deleting the goal deletes them.',
+        'Create, update, add sub-goals, complete, or reopen ongoing Watch (关注) goals cleanly so they appear in Watch immediately without creating HTML files. Pass `routine_id` to attach an existing commitment in the same conversation to the goal (or to a new/updated goal). Completing hides linked commitments with the goal; reopening restores them; deleting the goal deletes them. When the user asks for a scheduled commitment and a tracking goal together, do NOT create the goal here: call manage_commitment with track_in_watch=true so the confirmation slip creates the routine and its goal atomically; never create a goal while such a routine_setup slip is pending.',
       inputSchema: z.object({
         action: z.enum(['create', 'add_subgoal', 'update', 'complete', 'reopen']).default('create'),
         kind: z.enum(['goal', 'tracker']).optional(),
@@ -2511,6 +2522,37 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             return { ok: false, error: 'title is required to create a Watch item.' };
           }
           const resolvedParent = action === 'add_subgoal' ? (parent_id ?? goal_id ?? null) : null;
+          // A pending routine_setup slip with track_in_watch=true already owns the goal that
+          // will be created atomically on confirmation. Refuse a parallel manage_watch create
+          // so the pending-confirmation invariant holds even if the model tries both tools.
+          if (!resolvedParent) {
+            const pendingSetups = ctx.db
+              .prepare(
+                `SELECT questions_json FROM interaction_cards
+                 WHERE thread_id = ? AND card_kind = 'routine_setup' AND status = 'pending'
+                   AND (expires_at IS NULL OR expires_at > ?)
+                 ORDER BY created_at DESC LIMIT 5`,
+              )
+              .all(ctx.threadId, nowIso) as Array<{ questions_json?: string | null }>;
+            const pendingTracked = pendingSetups.some((row) => {
+              try {
+                const parsed = JSON.parse(String(row.questions_json ?? '{}')) as Record<
+                  string,
+                  unknown
+                >;
+                return parsed['track_in_watch'] === true && !parsed['goal_id'];
+              } catch {
+                return false;
+              }
+            });
+            if (pendingTracked) {
+              return {
+                ok: false,
+                error:
+                  'A pending routine confirmation already includes this Watch goal; wait for the confirmation slip instead of creating the goal separately.',
+              };
+            }
+          }
           if (resolvedParent) {
             const parentRow = ctx.db
               .prepare('SELECT id, thread_id, parent_id FROM goals WHERE id = ?')

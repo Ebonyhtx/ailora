@@ -359,6 +359,85 @@ export interface BrowserBundleVerificationInput {
   readonly files: readonly BrowserBundleVerificationFile[];
 }
 
+export const BrowserArtifactStepSchema = z
+  .object({
+    action: z.enum([
+      'wait_for',
+      'click',
+      'fill',
+      'press',
+      'screenshot',
+      'reload',
+      'assert_visible',
+      'assert_hidden',
+      'assert_text',
+      'assert_not_text',
+    ]),
+    selector: z.string().min(1).max(500).optional(),
+    text: z.string().max(4000).optional(),
+    timeout_ms: z.number().int().min(1).max(30_000).optional(),
+  })
+  .strict();
+export type BrowserArtifactStep = z.infer<typeof BrowserArtifactStepSchema>;
+
+export interface BrowserArtifactVerificationInput {
+  readonly runId: string;
+  readonly bundleId: string;
+  readonly entry: string;
+  readonly files: readonly BrowserBundleVerificationFile[];
+  /** Selects the preview CSP: inline-script micro-card vs multi-file bundle CSP. */
+  readonly presentation_surface?: 'micro_card' | 'app_bundle' | undefined;
+  readonly steps?: readonly BrowserArtifactStep[] | undefined;
+  readonly viewport?: { readonly width: number; readonly height: number } | undefined;
+  readonly full_page?: boolean | undefined;
+  readonly timeout_ms?: number | undefined;
+  readonly abortSignal?: AbortSignal | undefined;
+}
+
+export interface BrowserArtifactScreenshot {
+  readonly data: Uint8Array;
+  readonly mime_type: string;
+}
+
+export interface BrowserArtifactVerificationResult {
+  readonly ok: boolean;
+  readonly verifiable: boolean;
+  readonly url: string;
+  readonly title: string;
+  readonly console_errors: readonly string[];
+  readonly page_errors: readonly string[];
+  readonly failed_requests: readonly {
+    readonly url: string;
+    readonly status?: number | undefined;
+  }[];
+  readonly screenshots: readonly BrowserArtifactScreenshot[];
+  readonly findings: readonly string[];
+  /** Deterministic results for assertion steps (failed assertions make the browser check fail). */
+  readonly step_results?:
+    | readonly {
+        readonly step: number;
+        readonly action: string;
+        readonly ok: boolean;
+        readonly detail: string;
+      }[]
+    | undefined;
+  /** Bounded visible page text after steps for functional checks without screenshots. */
+  readonly page_excerpt?: string | undefined;
+  /** Deterministic viewport/scroll metrics measured after visual settle for layout checks. */
+  readonly layout?:
+    | {
+        readonly viewport_width: number;
+        readonly viewport_height: number;
+        readonly scroll_width: number;
+        readonly scroll_height: number;
+        readonly horizontal_overflow: boolean;
+        readonly overflow_x: number;
+      }
+    | undefined;
+  readonly unavailable_reason?: string | undefined;
+  readonly error?: string | undefined;
+}
+
 /**
  * Structural bridge injected into the Worker runtime; implemented by the orchestrator's
  * `BrowserSessionManager` so the worker layer never imports orchestrator internals.
@@ -371,6 +450,9 @@ export interface BrowserSessionPort {
   closeSession(sessionId: string, reason?: string): Promise<BrowserSessionRecord>;
   verifyHtml?(input: BrowserHtmlVerificationInput): Promise<BrowserHtmlVerificationResult>;
   verifyBundle?(input: BrowserBundleVerificationInput): Promise<BrowserHtmlVerificationResult>;
+  verifyArtifact?(
+    input: BrowserArtifactVerificationInput,
+  ): Promise<BrowserArtifactVerificationResult>;
   fillCredential?(input: BrowserFillCredentialRequest): Promise<BrowserActionResult>;
 }
 
@@ -388,7 +470,7 @@ export type BrowserBridgePairResponse = z.infer<typeof BrowserBridgePairResponse
 export const BrowserBridgeHelloSchema = z
   .object({
     type: z.literal('hello'),
-    token: z.string().min(16).max(256),
+    token: z.string().min(32).max(256),
     extension_version: z.string().max(40).optional(),
   })
   .strict();

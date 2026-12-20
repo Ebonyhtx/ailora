@@ -1,6 +1,6 @@
 # ADR-0040: Agent Role Boundaries, Two-Level Subagent Depth, Tool Profiles & Single Presentation Exit
 
-- **Status**: Accepted (2026-12-16); **amended by ADR-0047 (2026-12-17)** — coordinator role retired, two layers (`main`/`worker`/`verifier`), `MAX_SUBAGENT_DEPTH = 1`, coordinator tools/profile/acceptance deleted; **amended by ADR-0069 (2026-12-20)** — role profile counts unchanged (main 15 / worker 31 / verifier 4); app-mode skills no longer force an active skill scope; bundle publish flows through the worker `finish` tool
+- **Status**: Accepted (2026-12-16); **amended by ADR-0047 (2026-12-17)** — coordinator role retired, two layers (`main`/`worker`/`verifier`), `MAX_SUBAGENT_DEPTH = 1`, coordinator tools/profile/acceptance deleted; **amended by ADR-0069 (2026-12-20)** — Phase 3 upgrades verifier profile from 4 read-only tools to 11 clean-room evaluator tools (`artifact_*`, `read_library`, `verify_exec`, `verify_job_*`, `verify_browser`, `inspect_image`, `submit_verdict`); roles/depth 1/single presentation exit unchanged, worker/verifier never present or spawn; app-mode skills no longer force an active skill scope; bundle publish flows through the worker `finish` tool
 - **Date**: 2026-12-16
 - **Domain**: Interaction / Orchestrator / Worker / Watch / Protocol / Testing
 - **Amends**: ADR-0017 (five-layer runtime), ADR-0021 (one Agent Core Turn/Task), ADR-0024 (acceptance gate), ADR-0039 (presentation isolation)

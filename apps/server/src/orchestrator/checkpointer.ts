@@ -323,7 +323,15 @@ export class RunStore {
       readonly checkpointState?: Record<string, unknown> | undefined;
       readonly nextStep?: string | null | undefined;
       readonly reason?: string | undefined;
-      readonly acceptanceStatus?: 'unknown' | 'passed' | 'failed' | 'not_applicable' | undefined;
+      readonly acceptanceStatus?:
+        | 'unknown'
+        | 'passed'
+        | 'failed'
+        | 'not_applicable'
+        | 'verified_pass'
+        | 'surface_only_unverified'
+        | 'env_unavailable'
+        | undefined;
       readonly recoveryState?: Record<string, unknown> | undefined;
       readonly nowIso?: string | undefined;
     } = {},

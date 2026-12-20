@@ -222,7 +222,7 @@ describe('ADR-0070 Tier 2 migration 0037 golden fixture', () => {
       });
 
       const applied = runMigrations(db);
-      expect(applied.map((migration) => migration.version)).toEqual(['0037', '0038']);
+      expect(applied.map((migration) => migration.version)).toEqual(['0037', '0038', '0039']);
       expect(runMigrations(db)).toEqual([]);
 
       const rows = db

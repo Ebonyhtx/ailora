@@ -21,7 +21,7 @@ import {
 } from '../interaction/index.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunWorker, RunStore, projectRunFootprint } from '../orchestrator/index.js';
-import type { AcceptancePresentationCallback } from '../orchestrator/acceptance-pipeline.js';
+import type { AcceptancePresentationCallback } from '../orchestrator/acceptance/index.js';
 import {
   AttentionGate,
   IdentityAndMarkdownProjector,
@@ -63,16 +63,52 @@ function createHarness() {
     resolveLanguageModel: () =>
       new MockLanguageModelV4({
         doGenerate: async (options) => {
-          if (JSON.stringify(options).includes('Ailora Verifier')) {
+          const raw = JSON.stringify(options);
+          if (raw.includes('Ailora Clean-Room Evaluator')) {
+            const refs = [
+              ...raw
+                .replace(
+                  /<evaluator_artifact_preview_index[^>]*>[\s\S]*?<\/evaluator_artifact_preview_index>/g,
+                  '',
+                )
+                .matchAll(/ev_[0-9a-f]{24}/g),
+            ].map((match) => match[0]);
+            const usage = {
+              inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 8, text: 8, reasoning: 0 },
+            };
+            if (refs.length === 0) {
+              return {
+                content: [
+                  {
+                    type: 'tool-call',
+                    toolCallId: 'tc_plan_eval_glob',
+                    toolName: 'artifact_glob',
+                    input: JSON.stringify({ pattern: '*' }),
+                  },
+                ],
+                finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+                usage,
+                warnings: [],
+              };
+            }
+            const ref = refs[refs.length - 1]!;
             return {
               content: [
-                { type: 'text', text: '{"verdict":"pass","reasons":["ok"],"required_changes":[]}' },
+                {
+                  type: 'tool-call',
+                  toolCallId: 'tc_plan_eval_verdict',
+                  toolName: 'submit_verdict',
+                  input: JSON.stringify({
+                    verdict: 'pass',
+                    summary: '交付物满足客观要求。',
+                    evidence_refs: [ref],
+                    criteria: [],
+                  }),
+                },
               ],
-              finishReason: { unified: 'stop', raw: 'stop' },
-              usage: {
-                inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
-                outputTokens: { total: 8, text: 8, reasoning: 0 },
-              },
+              finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+              usage,
               warnings: [],
             };
           }
@@ -991,13 +1027,13 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
         dataDir: h.dir,
         workerRegistry: registry,
         watchObserver: {
-          inspectAcceptance: async () => ({
+          inspectCarrierFloor: async () => ({
             passed: false,
             status: 'failed' as const,
-            note: '第三篇字数略少，还没达到约定要求',
+            note: 'carrier failed:deliverable_defect:第三篇字数略少，还没达到约定要求',
             acceptance_evidence: [
               {
-                check_id: 'doc.non_empty',
+                check_id: 'carrier.file_readable' as const,
                 kind: 'deterministic' as const,
                 status: 'failed' as const,
                 summary_ref: '第三篇字数略少，还没达到约定要求',
@@ -1005,7 +1041,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
             ],
             checks: [
               {
-                check_id: 'doc.non_empty',
+                check_id: 'carrier.file_readable' as const,
                 kind: 'deterministic' as const,
                 status: 'failed' as const,
                 summary_ref: '第三篇字数略少，还没达到约定要求',
@@ -1013,8 +1049,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
               },
             ],
             failure_class: 'deliverable_defect' as const,
-            static_floor_used: false,
-            smoke_tested_in_browser: false,
+            carrier_floor_used: true as const,
           }),
         },
       });
@@ -1031,15 +1066,15 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       );
       // Internal check notes never leak into the user-facing presentation.
       expect(runRow.summary_md).not.toContain('第三篇字数略少');
-      // ADR-0041/0042: failed deterministic check -> dispatcher repair (max 2) -> then degrade.
+      // ADR-0069 Phase 3: carrier failure -> fuse-bounded repair (2 no-progress repairs) -> degrade with deliverables.
       expect(executeCalls).toBe(3);
       const taskState = h.db
         .prepare(
-          'SELECT repair_attempts, idempotency_keys_json FROM task_acceptance_state WHERE root_run_id = ?',
+          'SELECT defect_repair_attempts, idempotency_keys_json FROM task_acceptance_state WHERE root_run_id = ?',
         )
         .get(spawned.run.id) as
-        { repair_attempts: number; idempotency_keys_json: string } | undefined;
-      expect(taskState?.repair_attempts).toBe(2);
+        { defect_repair_attempts: number; idempotency_keys_json: string } | undefined;
+      expect(taskState?.defect_repair_attempts).toBe(2);
       expect((JSON.parse(taskState?.idempotency_keys_json ?? '[]') as string[]).length).toBe(2);
       const repairDecisions = h.db
         .prepare(

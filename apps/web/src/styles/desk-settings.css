@@ -1939,6 +1939,31 @@
 .settings-plugin-component .settings-row {
   align-items: flex-start;
 }
+.settings-plugin-dryrun {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--ailora-border-subtle);
+  border-radius: 12px;
+}
+.settings-plugin-dryrun-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+}
+.settings-plugin-dryrun textarea.ailora-field {
+  min-height: 56px;
+  resize: vertical;
+}
+.settings-plugin-dryrun-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
 
 @media (max-width: 760px) {
   .settings-plugin-component .settings-list-row {
@@ -1962,5 +1987,8 @@
   .settings-plugin-policy .ailora-select-trigger {
     flex: 1 1 180px;
     min-width: 0;
+  }
+  .settings-plugin-dryrun-row {
+    grid-template-columns: 1fr;
   }
 }

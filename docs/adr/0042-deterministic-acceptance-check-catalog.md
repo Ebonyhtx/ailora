@@ -1,6 +1,6 @@
 # ADR-0042: Closed Deterministic Acceptance Check Catalog & Check-Only Delivery Gate
 
-- **Status**: Accepted (2026-12-16); **amended by ADR-0051 (2026-12-17)** — catalog v2 adds `image`/`pdf`/`media` families and 12 binary checks (`CHECK_CATALOG_VERSION = '2026-12-17.v1'`); **amended by ADR-0069 (2026-12-20)** — catalog ID list/version unchanged; existing `web.*` checks are surface-aware for `app_bundle` targets (manifest/blob verification and `verifyBundle` browser smoke)
+- **Status**: Accepted (2026-12-16); **amended by ADR-0051 (2026-12-17)** — catalog v2 adds `image`/`pdf`/`media` families and 12 binary checks (`CHECK_CATALOG_VERSION = '2026-12-17.v1'`); **amended by ADR-0069 (2026-12-20)** — catalog ID list/version unchanged; **amended by ADR-0069 (2026-12-20) Phase 3** — active checks converge to the closed 8-item Layer 0 `carrier.*` catalog (`CARRIER_CHECK_CATALOG_VERSION='2026-12-20.v1'`); legacy 25 check IDs are historical read-only, no per-stack expansion; existing `web.*` checks are surface-aware for `app_bundle` targets (manifest/blob verification and `verifyBundle` browser smoke)
 - **Date**: 2026-12-16
 - **Domain**: Watch / Orchestrator / Worker / Interaction / Protocol / Testing
 - **Amends**: ADR-0024 (acceptance gate), ADR-0028 (runtime eval), ADR-0037 (resilient app delivery), ADR-0041 (graded verification & route mapping)

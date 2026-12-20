@@ -1,24 +1,27 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  CheckCriterionSchema,
   WORKER_STALL_TIMEOUT_MS,
-  allowedCheckIdsForArtifactKind,
-  deriveRouteDecision,
   inferArtifactKindFromMetadata,
-  type AcceptanceEvidence,
   type BrowserSessionPort,
 } from '@ailora/protocol';
 import { withImmediateTx } from '../db/index.js';
 import {
-  runDeterministicAcceptance,
-  type AcceptanceCheckTarget,
-  type CheckExecutionResult,
-  type LinkChecker,
-} from './acceptance-catalog.js';
+  runCarrierFloor,
+  type CarrierCheckTarget,
+  type CarrierFloorResult,
+} from './carrier-floor.js';
 
 export type WatchConcern = 'liveness' | 'progress' | 'acceptance' | 'cost';
 export type WatchSeverity = 'info' | 'warn' | 'critical';
+
+/** Legacy constructor option type retained for wiring compatibility; carrier floor is offline. */
+type LinkChecker = (url: string) => Promise<{
+  readonly ok?: boolean | undefined;
+  readonly status?: number | undefined;
+  readonly error?: string | undefined;
+  readonly unavailable?: boolean | undefined;
+}>;
 
 export interface WatchFindingRow {
   readonly id: string;
@@ -34,26 +37,14 @@ export interface WatchFindingRow {
   readonly resolved_at: string | null;
 }
 
-export interface AcceptanceInspectOptions {
-  readonly artifacts?: readonly AcceptanceCheckTarget[] | undefined;
-  readonly checkCriteria?: readonly unknown[] | undefined;
+export interface CarrierInspectOptions {
+  readonly artifacts?: readonly CarrierCheckTarget[] | undefined;
   readonly expectedArtifactKind?: string | undefined;
   readonly dataDir?: string | undefined;
   readonly browserPort?: Pick<BrowserSessionPort, 'verifyHtml' | 'verifyBundle'> | undefined;
-  readonly linkChecker?: LinkChecker | undefined;
 }
 
-export interface AcceptanceInspectionResult {
-  readonly passed: boolean;
-  readonly status: 'passed' | 'failed' | 'unavailable' | 'not_applicable';
-  readonly note: string;
-  readonly acceptance_evidence: readonly AcceptanceEvidence[];
-  readonly checks: readonly CheckExecutionResult[];
-  readonly failure_class?:
-    'missing_artifact' | 'deliverable_defect' | 'verifier_unavailable' | undefined;
-  readonly static_floor_used: boolean;
-  readonly smoke_tested_in_browser: boolean;
-}
+export type CarrierInspectionResult = CarrierFloorResult;
 
 export interface WatchObserverOptions {
   readonly stallThresholdMs?: number | undefined;
@@ -111,7 +102,7 @@ function inferCanonicalKind(input: {
  * Strictly READ-ONLY WATCH Observer (`apps/server/src/watch/`):
  * - `inspectAll` records advisory liveness/cost observations for Footprint display; active-run
  *   loop/reopen/cost enforcement belongs to `orchestrator/watchdog.ts`.
- * - `inspectAcceptance` is the ADR-0042 closed deterministic acceptance check gate:
+ * - `inspectCarrierFloor` is the ADR-0069 Phase 3 Layer 0 carrier floor gate:
  *   fact-only, no LLM calls, no artifact/run mutations, only reports structured evidence.
  */
 export class WatchObserver {
@@ -196,14 +187,15 @@ export class WatchObserver {
   }
 
   /**
-   * ADR-0042 deterministic check gate. Read-only and fact-only: no LLM calls, no artifact
-   * writes, no run/plan mutations. Never repairs or decides retries.
+   * Layer 0 carrier floor (ADR-0069 Phase 3): read-only, fact-only, no LLM. Checks only whether
+   * artifacts are safe to save/preview/download; never repairs, never decides retries, and never
+   * turns a carrier failure into a pass. Records advisory findings for failed/unavailable facts.
    */
-  async inspectAcceptance(
+  async inspectCarrierFloor(
     runId: string,
     _traceId: string,
-    options: AcceptanceInspectOptions = {},
-  ): Promise<AcceptanceInspectionResult> {
+    options: CarrierInspectOptions = {},
+  ): Promise<CarrierInspectionResult> {
     const run = this.db
       .prepare(
         `SELECT id, thread_id, title, summary_md, acceptance_criteria_json, status,
@@ -221,56 +213,13 @@ export class WatchObserver {
         acceptance_evidence: [],
         checks: [],
         failure_class: 'deliverable_defect',
-        static_floor_used: false,
-        smoke_tested_in_browser: false,
+        carrier_floor_used: true,
       };
     }
 
-    const reopens = (
-      this.db
-        .prepare(
-          "SELECT COUNT(*) AS cnt FROM run_checkpoints WHERE run_id = ? AND next_step = 'reopen'",
-        )
-        .get(runId) as { cnt: number }
-    ).cnt;
-    if (reopens >= this.maxReopens) {
-      this.recordFindingOnce({
-        runId,
-        threadId: run.thread_id,
-        concern: 'acceptance',
-        severity: 'critical',
-        fingerprint: `circuit_open:${reopens}`,
-        summary: `Circuit breaker open after ${reopens} reopens.`,
-        details: { reopens },
-      });
-      return {
-        passed: false,
-        status: 'failed',
-        note: `circuit_breaker_open:${reopens}/${this.maxReopens}`,
-        acceptance_evidence: [],
-        checks: [],
-        failure_class: 'deliverable_defect',
-        static_floor_used: false,
-        smoke_tested_in_browser: false,
-      };
-    }
-
-    const route = run.verification_route ?? 'none';
     let brief: {
-      deliverable_count?: number;
       artifact_kind?: string;
       artifact_kinds?: string[];
-      check_criteria?: unknown[];
-      external_commitment?: boolean;
-      flags?: {
-        cross_artifact_consistency?: boolean;
-        external_fact_check?: boolean;
-        dynamic_content?: boolean;
-        interactive_semantics?: boolean;
-        user_intent_alignment?: boolean;
-      };
-      human_judgment_criteria?: string[];
-      human_checkpoints?: import('@ailora/protocol').HumanCheckpointDeclaration[];
     } = {};
     try {
       const parsed = JSON.parse(run.verification_brief_json ?? '{}') as unknown;
@@ -281,7 +230,7 @@ export class WatchObserver {
       brief = {};
     }
 
-    let targets: AcceptanceCheckTarget[] = options.artifacts ? [...options.artifacts] : [];
+    let targets: CarrierCheckTarget[] = options.artifacts ? [...options.artifacts] : [];
     const expectedKind =
       options.expectedArtifactKind ??
       run.route_artifact_kind ??
@@ -319,12 +268,7 @@ export class WatchObserver {
           title: row.title,
           path: row.storage_path,
         });
-        const kind =
-          route === 'check_only' && expectedKind
-            ? expectedKind
-            : inferredKind === 'unknown' && expectedKind
-              ? expectedKind
-              : inferredKind;
+        const kind = inferredKind === 'unknown' && expectedKind ? expectedKind : inferredKind;
         return {
           artifactId: row.id,
           title: row.title,
@@ -338,284 +282,33 @@ export class WatchObserver {
       });
     }
 
-    // Durable workspace-check verdict persisted by the worker (`run_context.acceptance_result`).
-    // This is factual sandbox evidence (kind: 'sandbox'); it is read-only here and never calls a
-    // model. Advisory checks (no acceptance criteria) never block delivery.
-    let criteriaList: string[] = [];
-    try {
-      const parsedCriteria = JSON.parse(run.acceptance_criteria_json) as unknown;
-      if (Array.isArray(parsedCriteria)) {
-        criteriaList = parsedCriteria
-          .map((item) => String(item).trim())
-          .filter((item) => item.length > 0);
-      }
-    } catch {
-      criteriaList = [];
-    }
-    const sandboxChecks: CheckExecutionResult[] = [];
-    const sandboxEvidence: AcceptanceEvidence[] = [];
-    const acceptanceResultRow = this.db
-      .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'acceptance_result'")
-      .get(runId) as { value_json: string } | undefined;
-    if (acceptanceResultRow) {
-      try {
-        const persisted = JSON.parse(acceptanceResultRow.value_json) as {
-          passed?: unknown;
-          checks_run?: unknown;
-          mode?: unknown;
-          checks?: Array<{ name?: unknown; ok?: unknown }>;
-          note?: unknown;
-        };
-        const checksRun = typeof persisted.checks_run === 'number' ? persisted.checks_run : 0;
-        const mode = persisted.mode === 'advisory' ? 'advisory' : 'hard';
-        if (criteriaList.length > 0 && checksRun > 0 && mode !== 'advisory') {
-          const note =
-            typeof persisted.note === 'string' && persisted.note.trim()
-              ? persisted.note.trim().slice(0, 380)
-              : undefined;
-          const entries = Array.isArray(persisted.checks) ? persisted.checks : [];
-          if (entries.length > 0) {
-            for (const entry of entries.slice(0, 24)) {
-              const rawName =
-                typeof entry?.name === 'string' && entry.name.trim() ? entry.name.trim() : 'check';
-              const ok = entry?.ok === true;
-              const checkId = `sandbox.${rawName.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 60)}`;
-              const summary = ok ? `${rawName}: passed` : (note ?? `${rawName}: failed`);
-              const check: CheckExecutionResult = {
-                check_id: checkId,
-                kind: 'sandbox',
-                status: ok ? 'passed' : 'failed',
-                summary_ref: summary.slice(0, 400),
-                evidence_ref: 'run_context.acceptance_result',
-                ...(ok ? {} : { failure_class: 'deliverable_defect' as const }),
-              };
-              sandboxChecks.push(check);
-              sandboxEvidence.push({
-                check_id: check.check_id,
-                kind: check.kind,
-                status: check.status,
-                summary_ref: check.summary_ref,
-                ...(check.evidence_ref ? { evidence_ref: check.evidence_ref } : {}),
-              });
-            }
-          }
-          const persistedFailed =
-            persisted.passed === false || sandboxChecks.some((c) => c.status === 'failed');
-          if (persistedFailed && !sandboxChecks.some((c) => c.status === 'failed')) {
-            const checkId = 'sandbox.declared_checks';
-            const summary = (note ?? 'declared workspace checks failed').slice(0, 400);
-            sandboxChecks.push({
-              check_id: checkId,
-              kind: 'sandbox',
-              status: 'failed',
-              summary_ref: summary,
-              evidence_ref: 'run_context.acceptance_result',
-              failure_class: 'deliverable_defect',
-            });
-            sandboxEvidence.push({
-              check_id: checkId,
-              kind: 'sandbox',
-              status: 'failed',
-              summary_ref: summary,
-              evidence_ref: 'run_context.acceptance_result',
-            });
-          }
-        }
-      } catch {
-        // Malformed persisted result never blocks; catalog checks below still decide facts.
-      }
-    }
-
-    const rawBriefCriteria = Array.isArray(brief.check_criteria) ? brief.check_criteria : undefined;
-    // Non-check_only routes already failed closed to `check_plus_verifier` when the brief
-    // declared an invalid/unmapped criterion. That malformed entry is a brief defect recorded
-    // on RouteDecision, not an artifact defect: feeding it back into the deterministic catalog
-    // would fail every repair attempt on the same immutable brief. Only consume brief criteria
-    // that the server-derived RouteDecision actually accepted (with their params); otherwise
-    // let the catalog derive the default family checks.
-    let routeCriterionIds: string[] = [];
-    try {
-      const parsedIds = JSON.parse(run.route_criterion_check_ids_json ?? '[]') as unknown;
-      if (Array.isArray(parsedIds)) {
-        routeCriterionIds = parsedIds.filter((id): id is string => typeof id === 'string');
-      }
-    } catch {
-      routeCriterionIds = [];
-    }
-    if (
-      route !== 'check_only' &&
-      routeCriterionIds.length === 0 &&
-      rawBriefCriteria &&
-      rawBriefCriteria.length > 0
-    ) {
-      // Legacy rows may predate persisted route criterion ids; re-derive them server-side from
-      // the brief instead of trusting raw criteria or silently dropping valid constraints.
-      try {
-        const derived = deriveRouteDecision({
-          ...(typeof brief.deliverable_count === 'number'
-            ? { deliverable_count: brief.deliverable_count }
-            : {}),
-          ...(typeof brief.artifact_kind === 'string'
-            ? { artifact_kind: brief.artifact_kind }
-            : {}),
-          ...(Array.isArray(brief.artifact_kinds) ? { artifact_kinds: brief.artifact_kinds } : {}),
-          check_criteria: rawBriefCriteria,
-          ...(typeof brief.external_commitment === 'boolean'
-            ? { external_commitment: brief.external_commitment }
-            : {}),
-          ...(brief.flags ? { flags: brief.flags } : {}),
-          ...(Array.isArray(brief.human_judgment_criteria)
-            ? { human_judgment_criteria: brief.human_judgment_criteria }
-            : {}),
-          ...(Array.isArray(brief.human_checkpoints)
-            ? { human_checkpoints: brief.human_checkpoints }
-            : {}),
-        });
-        routeCriterionIds = [...derived.criterion_check_ids];
-      } catch {
-        routeCriterionIds = [];
-      }
-    }
-    const singleTargetKind = expectedKind ?? (targets.length === 1 ? targets[0]?.kind : undefined);
-    const allowedCriteriaForKind = singleTargetKind
-      ? allowedCheckIdsForArtifactKind(singleTargetKind)
-      : null;
-    const criteriaFromBrief =
-      route === 'check_only'
-        ? rawBriefCriteria
-        : rawBriefCriteria?.filter((item) => {
-            const parsedCriterion = CheckCriterionSchema.safeParse(item);
-            if (!parsedCriterion.success) return false;
-            const checkId = parsedCriterion.data.check_id;
-            if (!routeCriterionIds.includes(checkId)) return false;
-            if (
-              allowedCriteriaForKind &&
-              !(allowedCriteriaForKind as readonly string[]).includes(checkId)
-            ) {
-              return false;
-            }
-            return true;
-          });
-    const checkCriteria =
-      options.checkCriteria ??
-      (criteriaFromBrief && criteriaFromBrief.length > 0 ? criteriaFromBrief : undefined);
-
-    const explicitTargetCriteria =
-      targets.length === 1 && targets[0]?.checks && targets[0]!.checks.length > 0
-        ? targets[0]!.checks
-        : undefined;
-    const criteriaToValidate = explicitTargetCriteria ?? checkCriteria;
-    const criteriaMissing = !criteriaToValidate || criteriaToValidate.length === 0;
-    const criteriaInvalid =
-      !criteriaMissing &&
-      criteriaToValidate.some((item) => !CheckCriterionSchema.safeParse(item).success);
-    if (route === 'check_only' && (criteriaMissing || criteriaInvalid)) {
-      // check_only requires structured check predicates; fail closed on missing OR malformed
-      // criteria instead of letting the catalog skip them into not_applicable/passed.
-      const kind = expectedKind ?? targets[0]?.kind ?? '';
-      const checkId = allowedCheckIdsForArtifactKind(kind)[0] ?? 'web.file_exists_readable';
-      const failureNote = criteriaMissing ? 'missing_check_criteria' : 'invalid_check_criteria';
-      const evidence: AcceptanceEvidence = {
-        check_id: checkId,
-        kind: 'deterministic',
-        status: 'failed',
-        summary_ref: failureNote,
-      };
-      this.recordFindingOnce({
-        runId,
-        threadId: run.thread_id,
-        concern: 'acceptance',
-        severity: 'warn',
-        fingerprint: failureNote,
-        summary: criteriaMissing
-          ? 'check_only route is missing structured check criteria.'
-          : 'check_only route has malformed structured check criteria.',
-        details: { acceptance_evidence: evidence },
-      });
-      return {
-        passed: false,
-        status: 'failed',
-        note: failureNote,
-        acceptance_evidence: [...sandboxEvidence, evidence],
-        checks: [
-          ...sandboxChecks,
-          {
-            check_id: checkId,
-            kind: 'deterministic',
-            status: 'failed',
-            summary_ref: failureNote,
-            failure_class: 'deliverable_defect',
-          },
-        ],
-        failure_class: 'deliverable_defect',
-        static_floor_used: false,
-        smoke_tested_in_browser: false,
-      };
-    }
-
-    const outcome = await runDeterministicAcceptance({
+    const outcome = await runCarrierFloor({
       runId,
       dataDir: options.dataDir ?? this.dataDir,
       targets,
       ...(expectedKind ? { expectedArtifactKind: expectedKind } : {}),
-      ...(checkCriteria !== undefined ? { checkCriteria } : {}),
-      browserPort: options.browserPort ?? this.browserPort,
-      linkChecker: options.linkChecker ?? this.linkChecker,
     });
 
-    const sandboxFailed = sandboxChecks.some((c) => c.status === 'failed');
-    const combinedChecks = [...sandboxChecks, ...outcome.checks];
-    const combinedEvidence = [...sandboxEvidence, ...outcome.acceptance_evidence];
-    let finalOutcome = {
-      ...outcome,
-      checks: combinedChecks,
-      acceptance_evidence: combinedEvidence,
-    };
-    if (sandboxFailed) {
-      const failedIds = sandboxChecks
-        .filter((c) => c.status === 'failed')
-        .map((c) => c.check_id)
-        .join(',');
-      finalOutcome = {
-        ...finalOutcome,
-        passed: false,
-        status: 'failed',
-        failure_class:
-          outcome.failure_class === 'missing_artifact' ? 'missing_artifact' : 'deliverable_defect',
-        note:
-          outcome.status === 'failed'
-            ? outcome.note
-            : `sandbox_checks_failed:${failedIds}`.slice(0, 240),
-      };
-    } else if (outcome.status === 'not_applicable' && sandboxChecks.length > 0) {
-      finalOutcome = {
-        ...finalOutcome,
-        passed: true,
-        status: 'passed',
-        note: 'OK',
-      };
-    }
-
-    if (finalOutcome.status === 'failed' || finalOutcome.status === 'unavailable') {
+    if (outcome.status === 'failed' || outcome.status === 'unavailable') {
       this.recordFindingOnce({
         runId,
         threadId: run.thread_id,
         concern: 'acceptance',
         severity: 'warn',
         fingerprint:
-          finalOutcome.failure_class === 'missing_artifact'
-            ? `deterministic_missing:${finalOutcome.note.slice(0, 80)}`
-            : `deterministic_${finalOutcome.status}:${finalOutcome.note.slice(0, 80)}`,
-        summary: finalOutcome.note,
+          outcome.failure_class === 'missing_artifact'
+            ? `carrier_missing:${outcome.note.slice(0, 80)}`
+            : `carrier_${outcome.status}:${outcome.note.slice(0, 80)}`,
+        summary: outcome.note,
         details: {
-          status: finalOutcome.status,
-          failure_class: finalOutcome.failure_class ?? null,
-          acceptance_evidence: finalOutcome.acceptance_evidence,
+          status: outcome.status,
+          failure_class: outcome.failure_class ?? null,
+          acceptance_evidence: outcome.acceptance_evidence,
         },
       });
     }
 
-    return finalOutcome;
+    return outcome;
   }
 
   listFindingsForRun(runId: string): readonly WatchFindingRow[] {

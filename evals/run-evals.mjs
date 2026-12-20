@@ -110,14 +110,13 @@ const cases = [
       r.web_allowed_called_once === true,
   },
   {
-    name: '09 Acceptance is deterministic (no LLM/excerpts), checks real deliverable facts, and blocks missing/failed checks',
+    name: '09 Layer 0 carrier floor is deterministic (no LLM), checks real carrier facts, and blocks missing/malformed artifacts',
     gate: 'acceptance_reads_deliverables',
     check: (r) =>
       r.deterministic_passed === true &&
       r.model_calls === 0 &&
-      r.excerpts_ignored === true &&
       r.missing_artifact_blocks === true &&
-      r.sandbox_failure_blocks === true &&
+      r.malformed_carrier_blocks === true &&
       r.criteria_checks_present === true,
   },
   {

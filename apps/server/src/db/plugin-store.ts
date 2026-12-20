@@ -16,6 +16,7 @@ import {
   AiloraError,
   AGENT_PLUGIN_SCHEMA_URL,
   DEFAULT_PLUGIN_SKILL_ALLOWED_TOOLS,
+  PLUGIN_CONSECUTIVE_FAILURE_QUARANTINE_THRESHOLD,
   PLUGIN_NAME_PATTERN,
   PluginComponentPatchSchema,
   PluginNameSchema,
@@ -116,6 +117,11 @@ interface ComponentRow {
   readonly last_used_at: string | null;
   readonly created_at: string;
   readonly updated_at: string;
+  readonly previous_approved_digest: string | null;
+  readonly previous_approved_at: string | null;
+  readonly trial_status: string | null;
+  readonly trial_result_json: string;
+  readonly consecutive_failures: number;
 }
 
 export interface PluginStagePreview {
@@ -206,6 +212,18 @@ function rowToComponent(row: ComponentRow): PluginComponentRecord {
     approved_digest: row.approved_digest,
     approval_id: row.approval_id,
     approved_at: row.approved_at,
+    previous_approved_digest: row.previous_approved_digest,
+    previous_approved_at: row.previous_approved_at,
+    trial_status:
+      row.trial_status === 'pending' ||
+      row.trial_status === 'passed' ||
+      row.trial_status === 'failed' ||
+      row.trial_status === 'unavailable'
+        ? row.trial_status
+        : null,
+    trial_result: parseJson<Record<string, unknown>>(row.trial_result_json ?? '{}', {}),
+    consecutive_failures: Number(row.consecutive_failures ?? 0),
+    rollback_available: Boolean(row.previous_approved_digest),
     error,
     usage_count: row.usage_count,
     success_count: row.success_count,
@@ -259,6 +277,11 @@ function componentRowFromParsed(
     approval_id: options?.approvalId ?? null,
     approved_at: options?.approvedAt ?? null,
     error_json: JSON.stringify(options?.error ?? comp.error),
+    previous_approved_digest: null,
+    previous_approved_at: null,
+    trial_status: null,
+    trial_result_json: '{}',
+    consecutive_failures: 0,
     created_at: nowIso,
     updated_at: nowIso,
   };
@@ -442,6 +465,7 @@ export class PluginService {
     const out = new Map<string, Buffer>();
     const walk = (dir: string, relDir: string): void => {
       for (const ent of readdirSync(dir, { withFileTypes: true })) {
+        if (relDir === '' && ent.name === '.history') continue;
         const abs = join(dir, ent.name);
         const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
         const stat = lstatSync(abs);
@@ -457,6 +481,217 @@ export class PluginService {
     };
     walk(root, '');
     return out;
+  }
+
+  private historyRoot(name: string): string {
+    return join(this.pluginRoot(name), '.history');
+  }
+
+  private historySnapshotDir(name: string, digest: string): string | null {
+    if (!/^[a-f0-9]{64}$/.test(digest)) return null;
+    const root = this.historyRoot(name);
+    const target = resolve(root, digest);
+    if (!target.startsWith(root + sep)) return null;
+    return target;
+  }
+
+  private readHistoryFiles(name: string): Map<string, Buffer> {
+    const out = new Map<string, Buffer>();
+    const root = this.historyRoot(name);
+    if (!existsSync(root) || lstatSync(root).isSymbolicLink()) return out;
+    let total = 0;
+    const MAX_HISTORY_TOTAL = 100 * 1024 * 1024;
+    const walk = (dir: string, relDir: string): void => {
+      let entries;
+      try {
+        entries = readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        const abs = join(dir, ent.name);
+        const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+        let st;
+        try {
+          st = lstatSync(abs);
+        } catch {
+          continue;
+        }
+        if (st.isSymbolicLink()) continue;
+        if (st.isDirectory()) {
+          walk(abs, rel);
+          continue;
+        }
+        if (!st.isFile() || st.size > 10 * 1024 * 1024) continue;
+        if (total + st.size > MAX_HISTORY_TOTAL) continue;
+        try {
+          out.set(`.history/${rel}`, readFileSync(abs));
+          total += st.size;
+        } catch {
+          // Skip unreadable history entries.
+        }
+      }
+    };
+    walk(root, '');
+    return out;
+  }
+
+  private readHistorySnapshot(name: string, digest: string): Map<string, Buffer> | null {
+    const dir = this.historySnapshotDir(name, digest);
+    if (!dir || !existsSync(dir) || lstatSync(dir).isSymbolicLink()) return null;
+    const out = new Map<string, Buffer>();
+    const walk = (current: string, relDir: string): boolean => {
+      let entries;
+      try {
+        entries = readdirSync(current, { withFileTypes: true });
+      } catch {
+        return false;
+      }
+      for (const ent of entries) {
+        const abs = join(current, ent.name);
+        const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+        let st;
+        try {
+          st = lstatSync(abs);
+        } catch {
+          return false;
+        }
+        if (st.isSymbolicLink()) return false;
+        if (st.isDirectory()) {
+          if (!walk(abs, rel)) return false;
+          continue;
+        }
+        if (!st.isFile() || st.size > 10 * 1024 * 1024) return false;
+        try {
+          out.set(assertSafeRelativePluginPath(rel), readFileSync(abs));
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    };
+    return walk(dir, '') ? out : null;
+  }
+
+  private writeHistorySnapshot(
+    name: string,
+    digest: string,
+    files: ReadonlyMap<string, Buffer>,
+  ): boolean {
+    const dir = this.historySnapshotDir(name, digest);
+    if (!dir) return false;
+    let tmp: string | null = null;
+    try {
+      const expected = new Map<string, Buffer>();
+      for (const [relRaw, data] of files) {
+        if (relRaw.startsWith('.history/')) continue;
+        expected.set(assertSafeRelativePluginPath(relRaw), data);
+      }
+      const pluginRoot = this.pluginRoot(name);
+      const pluginStat = lstatSync(pluginRoot);
+      if (pluginStat.isSymbolicLink() || !pluginStat.isDirectory()) return false;
+      const root = this.historyRoot(name);
+      let rootStat;
+      try {
+        rootStat = lstatSync(root);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+        mkdirSync(root);
+        try {
+          rootStat = lstatSync(root);
+        } catch {
+          return false;
+        }
+      }
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return false;
+      try {
+        const existing = lstatSync(dir);
+        if (existing.isSymbolicLink() || !existing.isDirectory()) return false;
+        // A digest directory already present is only accepted when every expected file matches
+        // byte-for-byte and no extra/symlinked/corrupt entry exists; never trust a same-named dir.
+        const existingFiles = this.readHistorySnapshot(name, digest);
+        if (!existingFiles || existingFiles.size !== expected.size) return false;
+        for (const [rel, data] of expected) {
+          const recorded = existingFiles.get(rel);
+          if (!recorded || !recorded.equals(data)) return false;
+        }
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+      }
+      tmp = join(root, `.tmp-${digest}-${randomUUID().slice(0, 8)}`);
+      rmSync(tmp, { recursive: true, force: true });
+      mkdirSync(tmp, { recursive: false });
+      const tmpStat = lstatSync(tmp);
+      if (tmpStat.isSymbolicLink() || !tmpStat.isDirectory()) return false;
+      for (const [rel, data] of expected) {
+        const abs = resolve(tmp, rel);
+        if (!abs.startsWith(tmp + sep)) return false;
+        mkdirSync(dirname(abs), { recursive: true });
+        writeFileSync(abs, data);
+      }
+      try {
+        const raced = lstatSync(dir);
+        if (raced.isSymbolicLink() || !raced.isDirectory()) return false;
+        // Another writer won the race; accept it only if its contents match byte-for-byte.
+        const racedFiles = this.readHistorySnapshot(name, digest);
+        if (!racedFiles || racedFiles.size !== expected.size) return false;
+        for (const [rel, data] of expected) {
+          const recorded = racedFiles.get(rel);
+          if (!recorded || !recorded.equals(data)) return false;
+        }
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+      }
+      renameSync(tmp, dir);
+      tmp = null;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (tmp) {
+        try {
+          rmSync(tmp, { recursive: true, force: true });
+        } catch {
+          // best-effort temp cleanup
+        }
+      }
+    }
+  }
+
+  private pruneHistorySnapshots(name: string, keepDigests: readonly string[]): void {
+    const root = this.historyRoot(name);
+    if (!existsSync(root) || lstatSync(root).isSymbolicLink()) return;
+    try {
+      const keep = new Set(keepDigests.filter(Boolean));
+      const entries = readdirSync(root, { withFileTypes: true })
+        .filter((ent) => ent.isDirectory() && /^[a-f0-9]{64}$/.test(ent.name))
+        .map((ent) => {
+          const abs = join(root, ent.name);
+          let mtime = 0;
+          try {
+            mtime = lstatSync(abs).mtimeMs;
+          } catch {
+            // ignore race
+          }
+          return { name: ent.name, abs, mtime };
+        })
+        .sort((a, b) => b.mtime - a.mtime);
+      const protectedDigests = new Set(keep);
+      const remaining: string[] = [];
+      for (const entry of entries) {
+        if (protectedDigests.has(entry.name)) continue;
+        remaining.push(entry.abs);
+      }
+      // Keep at most two history snapshots per plugin (referenced ones + newest unreferenced).
+      const allowedExtra = Math.max(0, 2 - Math.min(2, keep.size));
+      for (const abs of remaining.slice(allowedExtra)) {
+        rmSync(abs, { recursive: true, force: true });
+      }
+    } catch {
+      // Best-effort pruning.
+    }
   }
 
   private upsertPluginRow(input: {
@@ -1283,7 +1518,15 @@ export class PluginService {
       installed_at: p.installed_at,
       updated_at: p.updated_at,
       built_in: p.source_type === 'builtin',
-      components: comps.map(rowToComponent),
+      components: comps.map((comp) => {
+        const record = rowToComponent(comp);
+        const rollbackAvailable = Boolean(
+          record.previous_approved_digest &&
+          this.historySnapshotDir(p.name, record.previous_approved_digest) &&
+          existsSync(this.historySnapshotDir(p.name, record.previous_approved_digest)!),
+        );
+        return { ...record, rollback_available: rollbackAvailable };
+      }),
     };
   }
 
@@ -1344,6 +1587,8 @@ export class PluginService {
     options?: {
       readonly preserveApprovals?: boolean | undefined;
       readonly usageFromLegacy?: boolean | undefined;
+      readonly previousApprovedByKey?:
+        ReadonlyMap<string, { readonly digest: string; readonly at: string }> | undefined;
     },
   ): void {
     const seen = new Set<string>();
@@ -1363,7 +1608,14 @@ export class PluginService {
           ? prev.approval_state
           : 'not_required';
         approvalState = comp.approvalState === 'not_required' ? 'not_required' : prevApproval;
-        if (comp.status === 'invalid' || comp.status === 'unsupported') {
+        if (
+          prev.status === 'quarantined' &&
+          prev.vetting_status === 'verified' &&
+          prev.quarantine_reason === 'consecutive_failures_3'
+        ) {
+          status = 'quarantined';
+          enabled = false;
+        } else if (comp.status === 'invalid' || comp.status === 'unsupported') {
           // Reinstalling the same digest never launders invalid/unsupported components into
           // disabled/ready; they must keep blocking until the package itself is fixed.
           status = comp.status;
@@ -1441,6 +1693,20 @@ export class PluginService {
                 })(),
             }
           : comp.config;
+      const previousFromUpdate = options?.previousApprovedByKey?.get(keyId);
+      const previousDigest = previousFromUpdate
+        ? previousFromUpdate.digest
+        : sameDigest && prev
+          ? prev.previous_approved_digest
+          : null;
+      const previousAt = previousFromUpdate
+        ? previousFromUpdate.at
+        : sameDigest && prev
+          ? prev.previous_approved_at
+          : null;
+      const nextTrialStatus = sameDigest && prev ? prev.trial_status : null;
+      const nextTrialResultJson = sameDigest && prev ? prev.trial_result_json : '{}';
+      const nextConsecutiveFailures = sameDigest && prev ? prev.consecutive_failures : 0;
       const row = componentRowFromParsed(pluginName, pluginVersion, comp, nowIso, {
         approvalState,
         approvalId,
@@ -1458,6 +1724,8 @@ export class PluginService {
                config_json = ?, allowed_tools_json = ?, egress_domains_json = ?,
                vetting_status = ?, quarantine_reason = ?, approval_state = ?,
                approved_digest = ?, approval_id = ?, approved_at = ?, error_json = ?,
+               previous_approved_digest = ?, previous_approved_at = ?,
+               trial_status = ?, trial_result_json = ?, consecutive_failures = ?,
                updated_at = ?
              WHERE plugin_name = ? AND component_type = ? AND component_key = ?`,
           )
@@ -1477,6 +1745,11 @@ export class PluginService {
             row['approval_id'] as string | null,
             row['approved_at'] as string | null,
             row['error_json'] as string,
+            previousDigest,
+            previousAt,
+            nextTrialStatus,
+            nextTrialResultJson,
+            nextConsecutiveFailures,
             nowIso,
             pluginName,
             comp.componentType,
@@ -1555,7 +1828,44 @@ export class PluginService {
     for (const row of existingCompRows) {
       existingByKey.set(`${row.component_type}:${row.component_key}`, row);
     }
-    const stagedSnapshot = this.stageSnapshotFiles(parsed.manifest.name, parsed.files);
+    const existingFiles = existing ? this.readSnapshotFiles(parsed.manifest.name) : null;
+    const previousApprovedByKey = new Map<
+      string,
+      { readonly digest: string; readonly at: string }
+    >();
+    const keepHistoryDigests: string[] = [];
+    if (existing && existingFiles) {
+      for (const row of existingCompRows) {
+        const keyId = `${row.component_type}:${row.component_key}`;
+        if (row.approval_state === 'approved' && row.previous_approved_digest) {
+          keepHistoryDigests.push(row.previous_approved_digest);
+        }
+        const approvedDigest =
+          row.approval_state === 'approved' && row.approved_digest ? row.approved_digest : null;
+        if (!approvedDigest) continue;
+        const nextComp = parsed.components.find(
+          (comp) =>
+            comp.componentType === row.component_type && comp.componentKey === row.component_key,
+        );
+        if (nextComp && nextComp.digest === approvedDigest) continue;
+        if (this.writeHistorySnapshot(parsed.manifest.name, approvedDigest, existingFiles)) {
+          previousApprovedByKey.set(keyId, {
+            digest: approvedDigest,
+            at: row.approved_at ?? nowIso,
+          });
+          keepHistoryDigests.push(approvedDigest);
+        }
+      }
+    }
+    if (existing) this.pruneHistorySnapshots(parsed.manifest.name, keepHistoryDigests);
+    const filesForStaging = new Map<string, Buffer>(parsed.files);
+    const refreshedHistory = existing
+      ? this.readHistoryFiles(parsed.manifest.name)
+      : new Map<string, Buffer>();
+    for (const [rel, data] of refreshedHistory) {
+      filesForStaging.set(rel, data);
+    }
+    const stagedSnapshot = this.stageSnapshotFiles(parsed.manifest.name, filesForStaging);
     let snapshotActivated = false;
     try {
       withImmediateTxIfNeeded(this.db, () => {
@@ -1580,7 +1890,10 @@ export class PluginService {
           parsed,
           nowIso,
           existingByKey,
-          { preserveApprovals: Boolean(existing) },
+          {
+            preserveApprovals: Boolean(existing),
+            ...(previousApprovedByKey.size > 0 ? { previousApprovedByKey } : {}),
+          },
         );
         this.refreshPluginStatus(parsed.manifest.name, nowIso);
         appendAuditLog(this.db, {
@@ -1934,6 +2247,84 @@ export class PluginService {
       this.refreshPluginStatus(pluginName, nowIso);
     });
     return this.requirePlugin(pluginName);
+  }
+
+  /**
+   * After backup restore, runtime trial/quarantine counters are reset (never trusted from a
+   * backup); previous_approved_* pointers are retained only when the restored `.history/<digest>`
+   * snapshot exists and its parsed component digest matches the recorded digest. Otherwise the
+   * pointers are cleared so rollback fails closed.
+   */
+  reconcileRestoredHistory(
+    pluginName: string,
+    backupComponents: readonly Record<string, unknown>[] = [],
+    nowIso = new Date().toISOString(),
+  ): void {
+    this.ensureSchema();
+    const plugin = this.requirePlugin(pluginName);
+    if (plugin.built_in) return;
+    const currentRows = this.db
+      .prepare('SELECT * FROM plugin_components WHERE plugin_name = ?')
+      .all(pluginName) as unknown as ComponentRow[];
+    let changed = false;
+    withImmediateTxIfNeeded(this.db, () => {
+      for (const row of currentRows) {
+        const backup = backupComponents.find(
+          (item) =>
+            String(item['plugin_name'] ?? '') === pluginName &&
+            String(item['component_type'] ?? '') === row.component_type &&
+            String(item['component_key'] ?? '') === row.component_key,
+        );
+        let prevDigest: string | null = null;
+        let prevAt: string | null = null;
+        const candidate =
+          backup && typeof backup['previous_approved_digest'] === 'string'
+            ? backup['previous_approved_digest']
+            : null;
+        if (candidate && /^[a-f0-9]{64}$/.test(candidate)) {
+          const historyFiles = this.readHistorySnapshot(pluginName, candidate);
+          if (historyFiles && historyFiles.size > 0) {
+            try {
+              const parsed = parsePluginFiles(historyFiles);
+              const matched = parsed.components.find(
+                (comp) =>
+                  comp.componentType === row.component_type &&
+                  comp.componentKey === row.component_key &&
+                  comp.digest === candidate,
+              );
+              if (parsed.manifest.name === pluginName && matched) {
+                prevDigest = candidate;
+                prevAt =
+                  typeof backup?.['previous_approved_at'] === 'string'
+                    ? backup['previous_approved_at']
+                    : null;
+              }
+            } catch {
+              prevDigest = null;
+              prevAt = null;
+            }
+          }
+        }
+        this.db
+          .prepare(
+            `UPDATE plugin_components
+             SET previous_approved_digest = ?, previous_approved_at = ?,
+                 consecutive_failures = 0, trial_status = NULL,
+                 trial_result_json = '{}', updated_at = ?
+             WHERE plugin_name = ? AND component_type = ? AND component_key = ?`,
+          )
+          .run(prevDigest, prevAt, nowIso, pluginName, row.component_type, row.component_key);
+        if (
+          prevDigest !== row.previous_approved_digest ||
+          prevAt !== row.previous_approved_at ||
+          row.consecutive_failures !== 0 ||
+          row.trial_status !== null
+        ) {
+          changed = true;
+        }
+      }
+      if (changed) this.refreshPluginStatus(pluginName, nowIso);
+    });
   }
 
   setPluginEnabled(
@@ -2327,6 +2718,363 @@ export class PluginService {
     return this.requirePlugin(pluginName);
   }
 
+  /**
+   * Single-level rollback to the previously approved version of a component. The historical
+   * snapshot is a whole plugin package captured at that approval, so restoring it restores the
+   * plugin's files, components and approvals atomically to that snapshot (other components
+   * return to the same point); requires `.history/<previous_approved_digest>/` to exist and
+   * match the recorded digest, and throws a structured conflict without touching the current
+   * version on any mismatch.
+   */
+  rollbackComponent(
+    pluginName: string,
+    componentType: PluginComponentType,
+    key: string,
+    actor: string,
+    nowIso = new Date().toISOString(),
+  ): PluginDetail {
+    this.ensureMigrated(nowIso);
+    const plugin = this.requirePlugin(pluginName);
+    if (plugin.built_in) {
+      throw new AiloraError('ERR_VALIDATION', 'Built-in plugin components are read-only');
+    }
+    const row = this.getComponentRow(pluginName, componentType, key);
+    const previousDigest = row.previous_approved_digest;
+    if (!previousDigest) {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        'No previous approved version is available to roll back',
+      );
+    }
+    const historyFiles = this.readHistorySnapshot(pluginName, previousDigest);
+    if (!historyFiles || historyFiles.size === 0) {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        'Previous approved snapshot is missing or unreadable; current version was not changed',
+      );
+    }
+    let parsed: ParsedPluginPackage;
+    try {
+      parsed = parsePluginFiles(historyFiles);
+    } catch {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        'Previous approved snapshot is invalid; current version was not changed',
+      );
+    }
+    if (parsed.manifest.name !== pluginName) {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        'Previous approved snapshot belongs to a different plugin; current version was not changed',
+      );
+    }
+    const rolledComponent = parsed.components.find(
+      (comp) => comp.componentType === componentType && comp.componentKey === key,
+    );
+    if (!rolledComponent || rolledComponent.digest !== previousDigest) {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        'Previous approved snapshot digest mismatch; current version was not changed',
+      );
+    }
+    const existingCompRows = this.db
+      .prepare('SELECT * FROM plugin_components WHERE plugin_name = ?')
+      .all(pluginName) as unknown as ComponentRow[];
+    const existingByKey = new Map<string, ComponentRow>();
+    for (const existing of existingCompRows) {
+      existingByKey.set(`${existing.component_type}:${existing.component_key}`, existing);
+    }
+    // Preserve the current version in local history before swapping files, then carry every
+    // existing `.history/` snapshot into the staged tree so rolling back one component never
+    // destroys other components' rollback snapshots or the current version.
+    const currentFiles = this.readSnapshotFiles(pluginName);
+    if (!currentFiles || currentFiles.size === 0) {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        'Current plugin files are missing or unreadable; current version was not changed',
+      );
+    }
+    if (!this.writeHistorySnapshot(pluginName, row.digest, currentFiles)) {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        'Could not preserve the current plugin version in local history; current version was not changed',
+      );
+    }
+    const preservedHistory = this.readHistoryFiles(pluginName);
+    const filesForStaging = new Map<string, Buffer>(historyFiles);
+    for (const [rel, data] of preservedHistory) {
+      filesForStaging.set(rel, data);
+    }
+    const staged = this.stageSnapshotFiles(pluginName, filesForStaging);
+    let snapshotActivated = false;
+    try {
+      withImmediateTxIfNeeded(this.db, () => {
+        this.upsertPluginRow({
+          name: pluginName,
+          displayName: parsed.displayName,
+          description: parsed.description,
+          version: parsed.version,
+          sourceType: plugin.source_type,
+          sourceRef: plugin.source_ref ?? null,
+          archiveSha256: plugin.archive_sha256 ?? null,
+          manifestSha256: parsed.manifestSha256,
+          enabled: plugin.enabled,
+          status: 'ready',
+          error: parsed.warnings.length > 0 ? { warnings: parsed.warnings } : {},
+          nowIso,
+        });
+        this.upsertParsedComponents(pluginName, parsed.version, parsed, nowIso, existingByKey, {
+          preserveApprovals: true,
+        });
+        const enabled = row.enabled === 1;
+        const status: PluginComponentStatus = enabled ? 'ready' : 'disabled';
+        this.db
+          .prepare(
+            `UPDATE plugin_components
+             SET approval_state = 'approved', approved_digest = ?, approved_at = ?,
+                 status = ?, enabled = ?, previous_approved_digest = NULL,
+                 previous_approved_at = NULL, consecutive_failures = 0,
+                 trial_status = NULL, trial_result_json = '{}',
+                 quarantine_reason = NULL, vetting_status = ?,
+                 error_json = '{}', updated_at = ?
+             WHERE plugin_name = ? AND component_type = ? AND component_key = ?`,
+          )
+          .run(
+            previousDigest,
+            row.previous_approved_at ?? nowIso,
+            status,
+            enabled ? 1 : 0,
+            rolledComponent.vettingStatus ?? 'verified',
+            nowIso,
+            pluginName,
+            componentType,
+            key,
+          );
+        // Reconcile rollback pointers for every component after the snapshot swap: any pointer
+        // whose `.history/<digest>` snapshot is missing/unreadable is cleared rather than left
+        // dangling (non-restored components keep valid snapshots preserved above).
+        const pointerRows = this.db
+          .prepare(
+            `SELECT component_type, component_key, previous_approved_digest
+             FROM plugin_components
+             WHERE plugin_name = ? AND previous_approved_digest IS NOT NULL`,
+          )
+          .all(pluginName) as Array<{
+          component_type: string;
+          component_key: string;
+          previous_approved_digest: string;
+        }>;
+        for (const pointerRow of pointerRows) {
+          const pointerSnapshot = this.readHistorySnapshot(
+            pluginName,
+            pointerRow.previous_approved_digest,
+          );
+          if (!pointerSnapshot || pointerSnapshot.size === 0) {
+            this.db
+              .prepare(
+                `UPDATE plugin_components
+                 SET previous_approved_digest = NULL, previous_approved_at = NULL, updated_at = ?
+                 WHERE plugin_name = ? AND component_type = ? AND component_key = ?`,
+              )
+              .run(nowIso, pluginName, pointerRow.component_type, pointerRow.component_key);
+          }
+        }
+        this.refreshPluginStatus(pluginName, nowIso);
+        appendAuditLog(this.db, {
+          actor,
+          plane: 'capabilities',
+          action: 'plugin.component.rolled_back',
+          targetRef: `${pluginName}/${key}`,
+          metadata: {
+            plugin_name: pluginName,
+            component_type: componentType,
+            component_key: key,
+            from_digest: row.digest,
+            to_digest: previousDigest,
+          },
+          timestamp: nowIso,
+        });
+        appendEventLog(this.db, {
+          eventType: 'settings.updated',
+          entityType: 'plugin_component',
+          entityId: `${pluginName}:${key}`,
+          payload: {
+            plugin_name: pluginName,
+            component_key: key,
+            rolled_back_digest: previousDigest,
+          },
+          createdAt: nowIso,
+        });
+        const activated = this.activateStagedSnapshot(staged);
+        snapshotActivated = true;
+        onImmediateTxRollback(this.db, () => this.rollbackActivatedSnapshot(activated));
+        onImmediateTxCommit(this.db, () => {
+          if (activated.hadTarget && existsSync(activated.backupDir)) {
+            rmSync(activated.backupDir, { recursive: true, force: true });
+          }
+        });
+      });
+    } catch (err) {
+      if (!snapshotActivated) {
+        rmSync(staged.stagingDir, { recursive: true, force: true });
+      }
+      throw err;
+    }
+    return this.requirePlugin(pluginName);
+  }
+
+  /**
+   * Manual recovery for runtime consecutive-failure quarantine only. Malicious/static-vetting
+   * quarantine (`untrusted_quarantined`) can never be bypassed here and requires reinstallation
+   * or fresh vetting.
+   */
+  restoreComponent(
+    pluginName: string,
+    componentType: PluginComponentType,
+    key: string,
+    actor: string,
+    nowIso = new Date().toISOString(),
+  ): PluginDetail {
+    this.ensureMigrated(nowIso);
+    const plugin = this.requirePlugin(pluginName);
+    if (plugin.built_in) {
+      throw new AiloraError('ERR_VALIDATION', 'Built-in plugin components are read-only');
+    }
+    const row = this.getComponentRow(pluginName, componentType, key);
+    if (row.vetting_status === 'untrusted_quarantined') {
+      throw new AiloraError(
+        'ERR_APPROVAL_DENIED',
+        'Untrusted-quarantined components cannot be restored manually; reinstall or re-vet them',
+      );
+    }
+    if (row.status !== 'quarantined' || row.quarantine_reason !== 'consecutive_failures_3') {
+      throw new AiloraError('ERR_VALIDATION', 'Component is not quarantined by runtime failures');
+    }
+    const config = parseJson<Record<string, unknown>>(row.config_json, {});
+    withImmediateTxIfNeeded(this.db, () => {
+      const status: PluginComponentStatus =
+        row.enabled === 1
+          ? this.baseComponentStatus(
+              {
+                ...row,
+                status: 'ready',
+                quarantine_reason: null,
+                vetting_status: row.vetting_status ?? 'verified',
+              },
+              plugin.version,
+              config,
+            )
+          : 'disabled';
+      this.db
+        .prepare(
+          `UPDATE plugin_components
+           SET status = ?, quarantine_reason = NULL, consecutive_failures = 0,
+               error_json = '{}', updated_at = ?
+           WHERE plugin_name = ? AND component_type = ? AND component_key = ?`,
+        )
+        .run(status, nowIso, pluginName, componentType, key);
+      this.refreshPluginStatus(pluginName, nowIso);
+      appendAuditLog(this.db, {
+        actor,
+        plane: 'capabilities',
+        action: 'plugin.component.restored',
+        targetRef: `${pluginName}/${key}`,
+        metadata: {
+          plugin_name: pluginName,
+          component_type: componentType,
+          component_key: key,
+          consecutive_failures_reset: true,
+        },
+        timestamp: nowIso,
+      });
+      appendEventLog(this.db, {
+        eventType: 'settings.updated',
+        entityType: 'plugin_component',
+        entityId: `${pluginName}:${key}`,
+        payload: { plugin_name: pluginName, component_key: key, restored: true },
+        createdAt: nowIso,
+      });
+    });
+    return this.requirePlugin(pluginName);
+  }
+
+  /** Persists one plugin dry-run trial result without ever auto-approving or enabling changes. */
+  recordDryRunResult(
+    pluginName: string,
+    componentType: PluginComponentType,
+    key: string,
+    trialStatus: 'pending' | 'passed' | 'failed' | 'unavailable',
+    trialResult: Record<string, unknown>,
+    actor: string,
+    nowIso = new Date().toISOString(),
+    expectedDigest?: string | undefined,
+  ): PluginDetail {
+    this.ensureMigrated(nowIso);
+    const plugin = this.requirePlugin(pluginName);
+    if (plugin.built_in) {
+      throw new AiloraError('ERR_VALIDATION', 'Built-in plugin components are read-only');
+    }
+    this.getComponentRow(pluginName, componentType, key);
+    withImmediateTxIfNeeded(this.db, () => {
+      if (expectedDigest) {
+        const result = this.db
+          .prepare(
+            `UPDATE plugin_components
+             SET trial_status = ?, trial_result_json = ?, updated_at = ?
+             WHERE plugin_name = ? AND component_type = ? AND component_key = ? AND digest = ?`,
+          )
+          .run(
+            trialStatus,
+            JSON.stringify(trialResult),
+            nowIso,
+            pluginName,
+            componentType,
+            key,
+            expectedDigest,
+          );
+        if (Number(result.changes) === 0) {
+          throw new AiloraError(
+            'ERR_CONFLICT',
+            'Plugin component changed while dry-run was executing; the stale trial result was not recorded',
+          );
+        }
+      } else {
+        this.db
+          .prepare(
+            `UPDATE plugin_components
+             SET trial_status = ?, trial_result_json = ?, updated_at = ?
+             WHERE plugin_name = ? AND component_type = ? AND component_key = ?`,
+          )
+          .run(trialStatus, JSON.stringify(trialResult), nowIso, pluginName, componentType, key);
+      }
+      appendAuditLog(this.db, {
+        actor,
+        plane: 'capabilities',
+        action: 'plugin.component.dry_run',
+        targetRef: `${pluginName}/${key}`,
+        metadata: {
+          plugin_name: pluginName,
+          component_type: componentType,
+          component_key: key,
+          trial_status: trialStatus,
+        },
+        timestamp: nowIso,
+      });
+    });
+    return this.requirePlugin(pluginName);
+  }
+
+  /** Records MCP runtime outcomes and auto-quarantines after 3 consecutive failures. */
+  recordMcpOutcome(
+    pluginName: string,
+    componentKey: string,
+    ok: boolean,
+    errorSummary?: string | undefined,
+    nowIso = new Date().toISOString(),
+  ): void {
+    this.recordRuntimeOutcome('mcp', componentKey, ok, errorSummary, nowIso, pluginName);
+  }
+
   setComponentEnabled(
     pluginName: string,
     componentType: PluginComponentType,
@@ -2449,6 +3197,22 @@ export class PluginService {
       String(nextConfig['plugin_version'] ?? plugin.version),
       mcpDigestInputFromConfig(serverKey, nextConfig),
     );
+    const capturePreviousApproved =
+      nextDigest !== row.digest &&
+      row.approval_state === 'approved' &&
+      row.approved_digest === row.digest;
+    let previousDigestForPatch: string | null = row.previous_approved_digest;
+    let previousAtForPatch: string | null = row.previous_approved_at;
+    if (capturePreviousApproved) {
+      const currentFiles = this.readSnapshotFiles(pluginName);
+      if (currentFiles && this.writeHistorySnapshot(pluginName, row.digest, currentFiles)) {
+        previousDigestForPatch = row.digest;
+        previousAtForPatch = row.approved_at ?? nowIso;
+      } else {
+        previousDigestForPatch = null;
+        previousAtForPatch = null;
+      }
+    }
     withImmediateTxIfNeeded(this.db, () => {
       const digestChanged = nextDigest !== row.digest;
       const approvalState = digestChanged ? 'pending' : row.approval_state;
@@ -2460,7 +3224,12 @@ export class PluginService {
       this.db
         .prepare(
           `UPDATE plugin_components SET config_json = ?, digest = ?, approval_state = ?,
-             approved_digest = ?, approved_at = ?, status = ?, updated_at = ?
+             approved_digest = ?, approved_at = ?, status = ?,
+             previous_approved_digest = ?, previous_approved_at = ?,
+             consecutive_failures = CASE WHEN ? THEN 0 ELSE consecutive_failures END,
+             trial_status = CASE WHEN ? THEN NULL ELSE trial_status END,
+             trial_result_json = CASE WHEN ? THEN '{}' ELSE trial_result_json END,
+             updated_at = ?
            WHERE plugin_name = ? AND component_type = ? AND component_key = ?`,
         )
         .run(
@@ -2470,6 +3239,11 @@ export class PluginService {
           digestChanged ? null : row.approved_digest,
           digestChanged ? null : row.approved_at,
           status,
+          previousDigestForPatch,
+          previousAtForPatch,
+          digestChanged ? 1 : 0,
+          digestChanged ? 1 : 0,
+          digestChanged ? 1 : 0,
           nowIso,
           pluginName,
           row.component_type,
@@ -3125,43 +3899,86 @@ export class PluginService {
 
   recordSkillOutcome(slugRaw: string, ok: boolean, nowIso = new Date().toISOString()): void {
     const slug = slugRaw.trim().toLowerCase();
-    const rows = this.db
-      .prepare(
-        `SELECT c.plugin_name, c.component_key, c.usage_count, c.success_count, c.failure_count, c.status, c.enabled,
-                p.source_type
-         FROM plugin_components c JOIN plugins p ON p.name = c.plugin_name
-         WHERE c.component_type = 'skill' AND c.component_key = ? ORDER BY p.source_type = 'builtin' DESC LIMIT 1`,
-      )
-      .all(slug) as Array<{
-      plugin_name: string;
-      component_key: string;
-      usage_count: number;
-      success_count: number;
-      failure_count: number;
-      status: string;
-      enabled: number;
-      source_type: string;
-    }>;
+    this.recordRuntimeOutcome('skill', slug, ok, undefined, nowIso);
+  }
+
+  private recordRuntimeOutcome(
+    componentType: 'skill' | 'mcp',
+    componentKey: string,
+    ok: boolean,
+    errorSummary: string | undefined,
+    nowIso: string,
+    pluginName?: string | undefined,
+  ): void {
+    const rows = (componentType === 'skill'
+      ? this.db
+          .prepare(
+            `SELECT c.*, p.source_type
+               FROM plugin_components c JOIN plugins p ON p.name = c.plugin_name
+               WHERE c.component_type = 'skill' AND c.component_key = ?
+               ORDER BY p.source_type = 'builtin' DESC LIMIT 1`,
+          )
+          .all(componentKey)
+      : this.db
+          .prepare(
+            `SELECT c.*, p.source_type
+               FROM plugin_components c JOIN plugins p ON p.name = c.plugin_name
+               WHERE c.component_type = 'mcp' AND c.plugin_name = ? AND c.component_key = ?
+               LIMIT 1`,
+          )
+          .all(pluginName ?? '', componentKey)) as unknown as Array<
+      ComponentRow & {
+        source_type: string;
+      }
+    >;
     const row = rows[0];
     if (!row) return;
     const usage = row.usage_count + 1;
     const success = row.success_count + (ok ? 1 : 0);
     const failure = row.failure_count + (ok ? 0 : 1);
     const score = success / usage;
+    const consecutive = ok ? 0 : Number(row.consecutive_failures ?? 0) + 1;
     let status = row.status;
-    let errorJson: string | null = null;
+    let error: Record<string, unknown> | null = null;
     let enabled = row.enabled;
-    if (row.source_type !== 'builtin' && usage >= 5 && score < 0.4) {
+    let quarantineReason = row.quarantine_reason;
+    let quarantinedByRuntime = false;
+    if (
+      !ok &&
+      row.source_type !== 'builtin' &&
+      row.vetting_status !== 'untrusted_quarantined' &&
+      row.status !== 'invalid' &&
+      row.status !== 'unsupported' &&
+      consecutive >= PLUGIN_CONSECUTIVE_FAILURE_QUARANTINE_THRESHOLD
+    ) {
+      status = 'quarantined';
+      enabled = 0;
+      quarantineReason = 'consecutive_failures_3';
+      quarantinedByRuntime = true;
+      error = {
+        reason: 'consecutive_failures_3',
+        consecutive_failures: consecutive,
+        ...(errorSummary ? { last_error: errorSummary.slice(0, 200) } : {}),
+      };
+    } else if (
+      componentType === 'skill' &&
+      row.source_type !== 'builtin' &&
+      usage >= 5 &&
+      score < 0.4
+    ) {
       status = 'disabled';
       enabled = 0;
-      errorJson = JSON.stringify({ lifecycle_status: 'deprecated', reason: 'low_success_rate' });
+      error = { lifecycle_status: 'deprecated', reason: 'low_success_rate' };
     }
     withImmediateTxIfNeeded(this.db, () => {
       this.db
         .prepare(
-          `UPDATE plugin_components SET usage_count = ?, success_count = ?, failure_count = ?,
-             score = ?, last_used_at = ?, status = ?, enabled = ?, error_json = COALESCE(?, error_json),
-             updated_at = ? WHERE plugin_name = ? AND component_type = 'skill' AND component_key = ?`,
+          `UPDATE plugin_components
+           SET usage_count = ?, success_count = ?, failure_count = ?,
+               score = ?, last_used_at = ?, status = ?, enabled = ?,
+               consecutive_failures = ?, quarantine_reason = ?,
+               error_json = COALESCE(?, error_json), updated_at = ?
+           WHERE plugin_name = ? AND component_type = ? AND component_key = ?`,
         )
         .run(
           usage,
@@ -3171,25 +3988,57 @@ export class PluginService {
           nowIso,
           status,
           enabled,
-          errorJson,
+          consecutive,
+          quarantineReason,
+          error ? JSON.stringify(error) : null,
           nowIso,
           row.plugin_name,
+          row.component_type,
           row.component_key,
         );
-      if (status !== row.status && status === 'disabled') {
+      if (quarantinedByRuntime) {
+        this.refreshPluginStatus(row.plugin_name, nowIso);
+        appendAuditLog(this.db, {
+          actor: 'system:plugin-runtime',
+          plane: 'capabilities',
+          action: 'plugin.component.quarantined',
+          targetRef: `${row.plugin_name}/${row.component_key}`,
+          metadata: {
+            plugin_name: row.plugin_name,
+            component_type: row.component_type,
+            component_key: row.component_key,
+            failure_count: consecutive,
+            reason: 'consecutive_failures_3',
+            ...(errorSummary ? { last_error: errorSummary.slice(0, 200) } : {}),
+          },
+          timestamp: nowIso,
+        });
+        appendEventLog(this.db, {
+          eventType: 'settings.updated',
+          entityType: 'plugin_component',
+          entityId: `${row.plugin_name}:${row.component_key}`,
+          payload: {
+            plugin_name: row.plugin_name,
+            component_key: row.component_key,
+            status: 'quarantined',
+            quarantine_reason: 'consecutive_failures_3',
+          },
+          createdAt: nowIso,
+        });
+      } else if (status !== row.status && status === 'disabled' && componentType === 'skill') {
         this.refreshPluginStatus(row.plugin_name, nowIso);
         appendEventLog(this.db, {
           eventType: 'skill.updated',
           entityType: 'skill',
-          entityId: slug,
-          payload: { slug, status: 'deprecated', reason: 'low_success_rate' },
+          entityId: componentKey,
+          payload: { slug: componentKey, status: 'deprecated', reason: 'low_success_rate' },
           createdAt: nowIso,
         });
         appendAuditLog(this.db, {
           actor: 'system:skill_steward',
           plane: 'steward',
           action: 'skill.deprecated',
-          targetRef: slug,
+          targetRef: componentKey,
           metadata: { reason: 'low_success_rate' },
           timestamp: nowIso,
         });

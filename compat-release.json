@@ -32,8 +32,7 @@
       "patterns": ["json_extract\\(config_json, '\\$\\.source_run_id'\\)"]
     },
     {
-      "path": "apps/server/src/orchestrator/acceptance-pipeline.ts",
-      "patterns": ["json_extract\\(b\\.config_json, '\\$\\.source_run_id'\\)"]
+      "path": "apps/server/src/orchestrator/acceptance-pipeline.ts"
     },
     {
       "path": "apps/server/src/worker/builtin-agent.ts",

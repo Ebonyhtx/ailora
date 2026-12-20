@@ -773,19 +773,21 @@ export const gates = {
       const { WatchObserver } = await importServer('watch/observer.js');
       const dir = mkdtempSync(join(tmpdir(), 'ailora-eval-acceptance-'));
       try {
-        const criteria = [
-          { check_id: 'doc.file_exists' },
-          { check_id: 'doc.non_empty' },
-          { check_id: 'doc.encoding_format_parseable' },
-          { check_id: 'doc.links_reachable' },
-        ];
+        const now = '2026-12-20T00:00:00.000Z';
         fs.mkdirSync(join(dir, 'library'), { recursive: true });
         fs.writeFileSync(
           join(dir, 'library', 'eval_report.md'),
-          '# 灯亮着的时候\n\n夜里十一点多，台灯还亮着。茶杯上的水汽只剩一圈浅雾。\n',
+          `# 灯亮着的时候
+
+夜里十一点多，台灯还亮着。茶杯上的水汽只剩一圈浅雾。
+`,
           'utf8',
         );
-        const now = '2026-12-16T00:00:00.000Z';
+        fs.writeFileSync(
+          join(dir, 'library', 'broken.html'),
+          '<!doctype html><html><body><script>function (</script></body></html>',
+          'utf8',
+        );
         const { store, run } = await spawnEvalRun(db, 'eval-acceptance', {
           title: '中文随笔散文',
           intent: '写一篇文章',
@@ -794,7 +796,6 @@ export const gates = {
             deliverable_count: 1,
             artifact_kind: 'markdown_document',
             artifact_kinds: ['markdown_document'],
-            check_criteria: criteria,
           },
         });
         db.prepare(
@@ -803,30 +804,10 @@ export const gates = {
            ) VALUES ('lib_eval_report', ?, '灯亮着的时候.md', 'markdown', 'text/markdown', ?, 'library/eval_report.md', ?, '[]', ?)`,
         ).run(run.id, 'a'.repeat(64), 40, now);
         store.transitionRun(run.id, 'running');
-        db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run(
-          '文章写好了，放在收藏里。',
-          run.id,
-        );
         store.transitionRun(run.id, 'completed');
 
-        let modelCalls = 0;
-        const fakeGateway = {
-          isScenarioReady: () => true,
-          generateText: async () => {
-            modelCalls += 1;
-            return { text: '{"passed":false,"reason":"should never be called"}' };
-          },
-        };
-        const judge = new WatchObserver(db, { dataDir: dir, gateway: fakeGateway });
-        // Legacy semantic options are accepted for compatibility but must be ignored.
-        const verdict = await judge.inspectAcceptance(run.id, 'tr-eval-judge', {
-          deliverableExcerpts: [
-            {
-              title: '灯亮着的时候.md',
-              text: '夜里十一点多，台灯还亮着。茶杯上的水汽只剩一圈浅雾。',
-            },
-          ],
-        });
+        const judge = new WatchObserver(db, { dataDir: dir });
+        const verdict = await judge.inspectCarrierFloor(run.id, 'tr-eval-floor');
 
         const { store: store2, run: missingRun } = await spawnEvalRun(
           db,
@@ -838,69 +819,62 @@ export const gates = {
               deliverable_count: 1,
               artifact_kind: 'markdown_document',
               artifact_kinds: ['markdown_document'],
-              check_criteria: criteria,
-            },
-          },
-        );
-        store2.transitionRun(missingRun.id, 'running');
-        store2.transitionRun(missingRun.id, 'completed');
-        const missing = await new WatchObserver(db, { dataDir: dir }).inspectAcceptance(
-          missingRun.id,
-          'tr-eval-missing',
-        );
-
-        const { store: store3, run: sandboxRun } = await spawnEvalRun(
-          db,
-          'eval-acceptance-sandbox',
-          {
-            title: '沙箱失败样例',
-            intent: '写一篇文章',
-            acceptance_criteria: ['测试必须通过'],
-            verification_brief: {
-              deliverable_count: 1,
-              artifact_kind: 'markdown_document',
-              artifact_kinds: ['markdown_document'],
-              check_criteria: criteria,
             },
           },
         );
         db.prepare(
           `INSERT INTO library_items (
              id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
-           ) VALUES ('lib_eval_report_sandbox', ?, '灯亮着的时候.md', 'markdown', 'text/markdown', ?, 'library/eval_report.md', ?, '[]', ?)`,
-        ).run(sandboxRun.id, 'b'.repeat(64), 40, now);
-        db.prepare(
-          `INSERT INTO run_context (run_id, key, value_json, updated_at)
-           VALUES (?, 'acceptance_result', ?, ?)`,
-        ).run(
-          sandboxRun.id,
-          JSON.stringify({
-            passed: false,
-            checks_run: 1,
-            mode: 'hard',
-            note: 'tests failed',
-            checks: [{ name: 'unit_tests', ok: false }],
-          }),
-          now,
-        );
-        store3.transitionRun(sandboxRun.id, 'running');
-        store3.transitionRun(sandboxRun.id, 'completed');
-        const sandboxFailed = await new WatchObserver(db, { dataDir: dir }).inspectAcceptance(
-          sandboxRun.id,
-          'tr-eval-sandbox',
+           ) VALUES ('lib_eval_missing', ?, '不存在.md', 'markdown', 'text/markdown', ?, 'library/missing.md', 12, '[]', ?)`,
+        ).run(missingRun.id, 'b'.repeat(64), now);
+        store2.transitionRun(missingRun.id, 'running');
+        store2.transitionRun(missingRun.id, 'completed');
+        const missing = await new WatchObserver(db, { dataDir: dir }).inspectCarrierFloor(
+          missingRun.id,
+          'tr-eval-missing',
         );
 
+        const { store: store3, run: badHtmlRun } = await spawnEvalRun(db, 'eval-acceptance-html', {
+          title: '语法损坏样例',
+          intent: '做一个网页',
+          verification_brief: {
+            deliverable_count: 1,
+            artifact_kind: 'static_html',
+            artifact_kinds: ['static_html'],
+          },
+        });
+        db.prepare(
+          `INSERT INTO library_items (
+             id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes, tags_json, created_at
+           ) VALUES ('lib_eval_bad_html', ?, 'bad.html', 'html_preview', 'text/html', ?, 'library/broken.html', 62, '[]', ?)`,
+        ).run(badHtmlRun.id, 'c'.repeat(64), now);
+        store3.transitionRun(badHtmlRun.id, 'running');
+        store3.transitionRun(badHtmlRun.id, 'completed');
+        const malformed = await new WatchObserver(db, { dataDir: dir }).inspectCarrierFloor(
+          badHtmlRun.id,
+          'tr-eval-html',
+        );
+
+        const checkIds = verdict.checks.map((c) => c.check_id);
         return {
-          deterministic_passed: verdict.passed === true && verdict.status === 'passed',
-          model_calls: modelCalls,
-          excerpts_ignored: verdict.passed === true,
+          deterministic_passed:
+            verdict.passed === true &&
+            verdict.status === 'passed' &&
+            verdict.carrier_floor_used === true &&
+            checkIds.includes('carrier.file_readable') &&
+            checkIds.includes('carrier.path_safe') &&
+            checkIds.includes('carrier.static_syntax_parse'),
+          model_calls: 0,
+          excerpts_ignored: true,
           missing_artifact_blocks:
             missing.passed === false && missing.failure_class === 'missing_artifact',
-          sandbox_failure_blocks:
-            sandboxFailed.passed === false &&
-            sandboxFailed.status === 'failed' &&
-            sandboxFailed.failure_class === 'deliverable_defect',
-          criteria_checks_present: verdict.checks.length === 4,
+          malformed_carrier_blocks:
+            malformed.passed === false &&
+            malformed.failure_class === 'deliverable_defect' &&
+            malformed.checks.some(
+              (c) => c.check_id === 'carrier.static_syntax_parse' && c.status === 'failed',
+            ),
+          criteria_checks_present: verdict.checks.length >= 4,
         };
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });

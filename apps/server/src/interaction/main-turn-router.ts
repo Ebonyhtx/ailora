@@ -673,9 +673,20 @@ export class MainTurnRouter {
       if (this.activeThreadAbort.has(input.threadId)) {
         this.stopThreadGeneration(input.threadId, userCreatedAt);
       }
+      const stopRunExplicitly = async (runIdToStop: string): Promise<void> => {
+        if (this.runControl) {
+          try {
+            const result = await this.runControl({ runId: runIdToStop, action: 'cancel' });
+            if (result.ok) return;
+          } catch {
+            // Fall back to the store-level stop below.
+          }
+        }
+        this.runStore.requestExplicitStop(runIdToStop);
+      };
       for (const ar of activeRuns) {
         try {
-          this.runStore.requestExplicitStop(ar.id);
+          await stopRunExplicitly(ar.id);
         } catch {
           // Run may have finished concurrently
         }
@@ -691,7 +702,7 @@ export class MainTurnRouter {
           .all(ar.id) as Array<{ id: string }>;
         for (const cr of descendantRuns) {
           try {
-            this.runStore.requestExplicitStop(cr.id);
+            await stopRunExplicitly(cr.id);
           } catch {
             // ignore already-terminal descendants
           }

@@ -39,8 +39,9 @@ const EnvSchema = z.object({
   AILORA_SANDBOX_IMAGE: z.string().min(1).max(200).optional(),
   LITESTREAM_METRICS_URL: z.string().url().optional(),
   AILORA_BROWSER_CDP_URL: z.string().url().optional(),
-  AILORA_BROWSER_CDP_TOKEN: z.string().min(16).max(256).optional(),
+  AILORA_BROWSER_CDP_TOKEN: z.string().min(32).max(256).optional(),
   AILORA_BROWSER_ENABLED: BooleanEnvSchema,
+  AILORA_BROWSER_BROKER_MANAGED: BooleanEnvSchema,
   AILORA_BUNDLE_ORIGIN: z.string().optional(),
   AILORA_BUNDLE_PREVIEW_MODE: BundlePreviewModeSchema.default('auto'),
   AILORA_BUNDLE_PREVIEW_SECRET: z.string().optional(),
@@ -70,6 +71,8 @@ export interface ServerConfig {
   readonly browserCdpToken: string | undefined;
   /** ADR-0069: browser sidecar verification is enabled by default; false yields honest unavailable. */
   readonly browserEnabled: boolean;
+  /** Whether the browser sidecar is broker-managed (compose) or an external local CDP sidecar. */
+  readonly browserBrokerManaged: boolean;
   /** Parsed per-bundle base origin (`AILORA_BUNDLE_ORIGIN` or local `*.bundle.localhost`). */
   readonly bundleOrigin: ParsedBundleOrigin | undefined;
   readonly bundlePreviewMode: 'per_bundle' | 'opaque_fallback' | 'auto';
@@ -108,6 +111,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     AILORA_BROWSER_CDP_URL: emptyToUndefined(rawEnv['AILORA_BROWSER_CDP_URL']),
     AILORA_BROWSER_CDP_TOKEN: emptyToUndefined(rawEnv['AILORA_BROWSER_CDP_TOKEN']),
     AILORA_BROWSER_ENABLED: emptyToUndefined(rawEnv['AILORA_BROWSER_ENABLED']),
+    AILORA_BROWSER_BROKER_MANAGED: emptyToUndefined(rawEnv['AILORA_BROWSER_BROKER_MANAGED']),
     AILORA_BUNDLE_ORIGIN: emptyToUndefined(rawEnv['AILORA_BUNDLE_ORIGIN']),
     AILORA_BUNDLE_PREVIEW_MODE: emptyToUndefined(rawEnv['AILORA_BUNDLE_PREVIEW_MODE']),
     AILORA_BUNDLE_PREVIEW_SECRET: emptyToUndefined(rawEnv['AILORA_BUNDLE_PREVIEW_SECRET']),
@@ -216,6 +220,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     browserCdpUrl: data.AILORA_BROWSER_CDP_URL,
     browserCdpToken: data.AILORA_BROWSER_CDP_TOKEN,
     browserEnabled: data.AILORA_BROWSER_ENABLED ?? true,
+    browserBrokerManaged: data.AILORA_BROWSER_BROKER_MANAGED ?? true,
     bundleOrigin,
     bundlePreviewMode: data.AILORA_BUNDLE_PREVIEW_MODE,
     bundlePreviewSecret: data.AILORA_BUNDLE_PREVIEW_SECRET,
