@@ -7,6 +7,11 @@ export function motionSeconds(value: string): number {
   return match ? Number(match[1]) / 1000 : 0;
 }
 
+export const MOTION_EASINGS = {
+  springFallback: DESIGN_TOKENS.easing.springFallback,
+  calm: DESIGN_TOKENS.easing.calm,
+} as const;
+
 export const MOTION_SECONDS = {
   micro: motionSeconds(DESIGN_TOKENS.duration.micro),
   fast: motionSeconds(DESIGN_TOKENS.duration.fast),

@@ -43,6 +43,7 @@ import {
 import { Tooltip } from './ui/Tooltip.js';
 import type { ThemeId } from '@ailora/design-tokens';
 import {
+  BOARD_BRIDGE_MAX_REPORTED_HEIGHT,
   MICRO_CARD_SANDBOX,
   type AppDeclaredAction,
   type BoardBridgeEnvelope,
@@ -226,6 +227,7 @@ export function CollectionWorkspace({
   const [editingDoc, setEditingDoc] = useState(false);
   const [splitPreview, setSplitPreview] = useState(false);
   const [htmlViewMode, setHtmlViewMode] = useState<'preview' | 'source'>('preview');
+  const [previewFrameHeight, setPreviewFrameHeight] = useState<number | null>(null);
   const [savingDoc, setSavingDoc] = useState(false);
   const [savedDocNotice, setSavedDocNotice] = useState(false);
   const [copiedDoc, setCopiedDoc] = useState(false);
@@ -326,6 +328,10 @@ export function CollectionWorkspace({
       {},
     );
   }, [activeItem?.id, activeItem?.title, activeItemKind, rawText, resolvedTheme]);
+
+  useEffect(() => {
+    setPreviewFrameHeight(null);
+  }, [activeBoard?.id, activeItem?.id, htmlViewMode]);
 
   const resolvePendingActionAck = useCallback((ok: boolean) => {
     const ack = pendingActionAckRef.current;
@@ -467,6 +473,20 @@ export function CollectionWorkspace({
         ack(true);
         return;
       }
+      if (envelope.action === 'report_height') {
+        const supported =
+          Boolean(activeBoard) || (activeItemKind === 'html' && htmlViewMode === 'preview');
+        if (!supported) return;
+        const reported = envelope.payload?.height;
+        if (typeof reported !== 'number' || !Number.isFinite(reported)) return;
+        const bounded = Math.min(
+          BOARD_BRIDGE_MAX_REPORTED_HEIGHT,
+          Math.max(160, Math.round(reported)),
+        );
+        setPreviewFrameHeight(bounded);
+        ack(true);
+        return;
+      }
       if (!activeBoard) return;
       if (envelope.action === 'app_action') {
         const actionId =
@@ -527,6 +547,8 @@ export function CollectionWorkspace({
   }, [
     activeBoard,
     activeBoardActions,
+    activeItemKind,
+    htmlViewMode,
     onCiteToChat,
     onPatchBoard,
     requestBoardAction,
@@ -922,6 +944,7 @@ export function CollectionWorkspace({
       aria-label={copy.collectionTitle}
       className="workspace-surface ailora-scroll relative"
       data-docked={docked ? 'true' : 'false'}
+      data-view={isViewingDetail ? 'detail' : 'browse'}
       onDragEnter={(e) => {
         if (!e.dataTransfer?.types?.includes('Files')) return;
         e.preventDefault();
@@ -1931,9 +1954,11 @@ export function CollectionWorkspace({
                 title={activeBoard.title}
                 sandbox={MICRO_CARD_SANDBOX}
                 srcDoc={stableBoardSrcDoc}
+                data-auto-height={previewFrameHeight !== null ? 'true' : 'false'}
                 className="collection-preview-frame w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
                 style={{
                   background: 'var(--ailora-surface-paper)',
+                  ...(previewFrameHeight !== null ? { height: `${previewFrameHeight}px` } : {}),
                 }}
               />
             )}
@@ -1957,9 +1982,11 @@ export function CollectionWorkspace({
                 title={activeItem.title}
                 sandbox={MICRO_CARD_SANDBOX}
                 srcDoc={htmlItemSrcDoc}
+                data-auto-height={previewFrameHeight !== null ? 'true' : 'false'}
                 className="collection-preview-frame w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
                 style={{
                   background: 'var(--ailora-surface-paper)',
+                  ...(previewFrameHeight !== null ? { height: `${previewFrameHeight}px` } : {}),
                 }}
               />
             ) : editingDoc ? (
@@ -1977,10 +2004,9 @@ export function CollectionWorkspace({
                     }
                   }}
                   rows={14}
-                  className="w-full p-5 border-0 bg-transparent ailora-mono text-[13px] leading-[1.65] resize-y outline-none"
+                  className="collection-editor-textarea w-full p-5 border-0 bg-transparent ailora-mono text-[13px] leading-[1.65] resize-y outline-none"
                   style={{
                     color: 'var(--ailora-text-primary)',
-                    height: 'clamp(280px, calc(100dvh - 285px), 560px)',
                   }}
                 />
               </div>
@@ -2328,14 +2354,13 @@ export function CollectionWorkspace({
                     }
                   }}
                   rows={14}
-                  className="w-full p-5 border-0 bg-transparent ailora-mono text-[13px] leading-[1.65] resize-y outline-none"
+                  className="collection-editor-textarea w-full p-5 border-0 bg-transparent ailora-mono text-[13px] leading-[1.65] resize-y outline-none"
                   style={{
                     color: 'var(--ailora-text-primary)',
-                    height: 'clamp(280px, calc(100dvh - 295px), 560px)',
                   }}
                 />
               ) : (
-                <div className="p-5 overflow-x-auto max-h-[66dvh] ailora-scroll">
+                <div className="collection-code-reader p-5 overflow-x-auto">
                   <pre className="ailora-md-pre m-0 border-0 bg-transparent p-0">
                     <code>{rawText || ' '}</code>
                   </pre>
@@ -2427,17 +2452,13 @@ export function CollectionWorkspace({
                       }
                     }}
                     rows={12}
-                    className="w-full p-5 sm:p-6 border-0 bg-transparent ailora-serif text-[15.5px] leading-[1.82] resize-y outline-none"
+                    className="collection-editor-textarea w-full p-5 sm:p-6 border-0 bg-transparent ailora-serif text-[15.5px] leading-[1.82] resize-y outline-none"
                     style={{
                       color: 'var(--ailora-text-primary)',
-                      height: 'clamp(260px, calc(100dvh - 300px), 520px)',
                     }}
                   />
                   {splitPreview ? (
-                    <div
-                      className="p-5 sm:p-6 ailora-serif text-[15.5px] leading-[1.82] overflow-y-auto ailora-scroll"
-                      style={{ height: 'clamp(260px, calc(100dvh - 300px), 520px)' }}
-                    >
+                    <div className="collection-split-preview p-5 sm:p-6 ailora-serif text-[15.5px] leading-[1.82]">
                       {renderLiteraryMarkdown(rawText || ' ')}
                     </div>
                   ) : null}

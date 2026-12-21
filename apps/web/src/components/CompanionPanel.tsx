@@ -1,4 +1,4 @@
-import { Suspense, lazy, useMemo, useState } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Tabs as BaseTabs } from '@base-ui/react/tabs';
 import {
   Bell,
@@ -18,6 +18,8 @@ import { Tooltip } from './ui/Tooltip.js';
 import type { PresenceState, ProgressState } from '@ailora/protocol';
 import { formatWaitElapsed, formatLongPendingHint } from '../lib/request-queue.js';
 import { buildReminderEntries } from '../lib/attention-reminders.js';
+import { prefersReducedMotion } from '../lib/theme.js';
+import { MOTION_EASINGS } from '../lib/motion.js';
 import { isFinishedOneShot } from '../lib/routine-status.js';
 import {
   formatCommitmentCadence,
@@ -159,6 +161,11 @@ export function CompanionPanel({
   const [dismissingAttention, setDismissingAttention] = useState(false);
   const [dismissingReminderIds, setDismissingReminderIds] = useState<readonly string[]>([]);
   const [dismissingAllReminders, setDismissingAllReminders] = useState(false);
+  const [leavingReminders, setLeavingReminders] = useState<readonly CapsuleItemRecord[]>([]);
+  const reminderListRef = useRef<HTMLUListElement | null>(null);
+  const previousReminderTopsRef = useRef<Map<string, number>>(new Map());
+  const previousVisibleRemindersRef = useRef<readonly CapsuleItemRecord[]>([]);
+  const previousDisplayedItemsRef = useRef<readonly CapsuleItemRecord[]>([]);
 
   // Requests/cards already own the 请示 ledger surface. Merge capsule/digest into one
   // deduplicated reminders list for items not backed by a card or a pending request.
@@ -166,9 +173,188 @@ export function CompanionPanel({
     () => buildReminderEntries(capsuleItems, digestItems, requests),
     [capsuleItems, digestItems, requests],
   );
+  const leavingReminderIds = useMemo(
+    () => new Set(leavingReminders.map((item) => item.id)),
+    [leavingReminders],
+  );
+  const displayedReminders = useMemo(() => {
+    const visibleById = new Map(visibleReminders.map((item) => [item.id, item]));
+    const leavingById = new Map(leavingReminders.map((item) => [item.id, item]));
+    const ordered: Array<{ item: CapsuleItemRecord; leaving: boolean }> = visibleReminders.map(
+      (item) => ({ item, leaving: leavingReminderIds.has(item.id) }),
+    );
+    const indexById = new Map<string, number>();
+    ordered.forEach((entry, index) => indexById.set(entry.item.id, index));
+
+    const previous = previousDisplayedItemsRef.current;
+    // Rows still fading out are absent from visibleReminders; re-insert each one into its
+    // remembered slot relative to the canonical visible order. Visible rows always follow
+    // visibleReminders, so a delayed rollback/no-op reconciliation restores a row to its
+    // original position instead of appending it at the end.
+    const leavingInOrder: CapsuleItemRecord[] = [];
+    const queuedLeaving = new Set<string>();
+    const queueLeaving = (item: CapsuleItemRecord | undefined) => {
+      if (!item || visibleById.has(item.id) || queuedLeaving.has(item.id)) return;
+      if (!leavingReminderIds.has(item.id)) return;
+      queuedLeaving.add(item.id);
+      leavingInOrder.push(item);
+    };
+    for (const prevItem of previous) queueLeaving(leavingById.get(prevItem.id));
+    for (const item of leavingReminders) queueLeaving(item);
+    for (const item of leavingInOrder) {
+      const prevIndex = previous.findIndex((entry) => entry.id === item.id);
+      let insertAt: number | undefined;
+      if (prevIndex >= 0) {
+        for (let i = prevIndex + 1; i < previous.length; i += 1) {
+          const nextEntry = previous[i];
+          if (!nextEntry) continue;
+          const nextIndex = indexById.get(nextEntry.id);
+          if (nextIndex !== undefined) {
+            insertAt = nextIndex;
+            break;
+          }
+        }
+        if (insertAt === undefined) {
+          for (let i = prevIndex - 1; i >= 0; i -= 1) {
+            const priorEntry = previous[i];
+            if (!priorEntry) continue;
+            const priorIndex = indexById.get(priorEntry.id);
+            if (priorIndex !== undefined) {
+              insertAt = priorIndex + 1;
+              break;
+            }
+          }
+        }
+      }
+      const entry = { item, leaving: true };
+      if (insertAt === undefined) {
+        ordered.push(entry);
+      } else {
+        ordered.splice(insertAt, 0, entry);
+      }
+      indexById.clear();
+      ordered.forEach((displayedEntry, index) => indexById.set(displayedEntry.item.id, index));
+    }
+    return ordered;
+  }, [visibleReminders, leavingReminders, leavingReminderIds]);
+  useLayoutEffect(() => {
+    previousDisplayedItemsRef.current = displayedReminders.map((entry) => entry.item);
+  }, [displayedReminders]);
+
+  // Keep dismissed rows in the list long enough to play a GPU-only exit, and drop rows that
+  // return from a failed/rolled-back dismissal immediately.
+  useLayoutEffect(() => {
+    const visibleIds = new Set(visibleReminders.map((item) => item.id));
+    const previous = previousVisibleRemindersRef.current;
+    const removed = previous.filter((item) => !visibleIds.has(item.id));
+    previousVisibleRemindersRef.current = visibleReminders;
+    setLeavingReminders((current) => {
+      const kept = current.filter((item) => !visibleIds.has(item.id));
+      const existing = new Set(kept.map((item) => item.id));
+      const added = removed.filter((item) => !existing.has(item.id));
+      if (kept.length === current.length && added.length === 0) return current;
+      return [...kept, ...added];
+    });
+  }, [visibleReminders]);
+
+  const reminderLeaveTimersRef = useRef<Map<string, number>>(new Map());
+  useEffect(() => {
+    const timers = reminderLeaveTimersRef.current;
+    const leavingIds = new Set(leavingReminders.map((item) => item.id));
+    for (const [id, timer] of timers) {
+      if (!leavingIds.has(id)) {
+        window.clearTimeout(timer);
+        timers.delete(id);
+      }
+    }
+    const reduce = prefersReducedMotion();
+    for (const item of leavingReminders) {
+      if (timers.has(item.id)) continue;
+      const timer = window.setTimeout(
+        () => {
+          timers.delete(item.id);
+          setLeavingReminders((prev) => prev.filter((entry) => entry.id !== item.id));
+        },
+        reduce ? 0 : 190,
+      );
+      timers.set(item.id, timer);
+    }
+  }, [leavingReminders]);
+  useEffect(() => {
+    const timers = reminderLeaveTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+
+  // Drop cached positions while the reminder list is hidden (other tabs / closed panel) so
+  // returning to `请示` never animates from stale off-screen coordinates.
+  useEffect(() => {
+    if (activeTab !== 'requests' || !open) {
+      previousReminderTopsRef.current = new Map();
+    }
+  }, [activeTab, open]);
+
+  // FLIP compensation: when an exiting row finally leaves layout, remaining rows glide into
+  // place with transform-only Web Animations instead of jumping.
+  useLayoutEffect(() => {
+    const list = reminderListRef.current;
+    if (!list) {
+      previousReminderTopsRef.current = new Map();
+      return;
+    }
+    const rows = Array.from(list.querySelectorAll<HTMLElement>('li[data-reminder-id]'));
+    // Measure layout offsets (offsetTop ignores active transforms) so unrelated re-renders
+    // after a removal never cancel or restart an in-flight FLIP animation.
+    const nextTops = new Map<string, number>();
+    for (const row of rows) {
+      const id = row.dataset['reminderId'];
+      if (id) nextTops.set(id, row.offsetTop);
+    }
+    const previous = previousReminderTopsRef.current;
+    if (!prefersReducedMotion()) {
+      for (const row of rows) {
+        if (row.dataset['leaving'] === 'true') continue;
+        const id = row.dataset['reminderId'];
+        if (!id || typeof row.animate !== 'function') continue;
+        const oldTop = previous.get(id);
+        if (oldTop !== undefined) {
+          const delta = oldTop - (nextTops.get(id) ?? oldTop);
+          if (Math.abs(delta) > 0.5) {
+            if (typeof row.getAnimations === 'function') {
+              for (const animation of row.getAnimations()) {
+                if (animation.id === 'reminder-flip') animation.cancel();
+              }
+            }
+            row.animate(
+              [
+                { transform: `translate3d(0, ${delta}px, 0)` },
+                { transform: 'translate3d(0, 0, 0)' },
+              ],
+              { duration: 240, easing: MOTION_EASINGS.calm, id: 'reminder-flip' },
+            );
+          }
+        } else if (previous.size > 0) {
+          row.animate(
+            [
+              { opacity: 0, transform: 'translate3d(0, -4px, 0)' },
+              { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+            ],
+            { duration: 180, easing: MOTION_EASINGS.calm, id: 'reminder-flip' },
+          );
+        }
+      }
+    }
+    previousReminderTopsRef.current = nextTops;
+  }, [displayedReminders]);
+
   const dismissReminder = (item: CapsuleItemRecord) => {
     if (!onDismissReminder || dismissingReminderIds.includes(item.id)) return;
     setDismissingReminderIds((prev) => [...prev, item.id]);
+    setLeavingReminders((prev) =>
+      prev.some((entry) => entry.id === item.id) ? prev : [...prev, item],
+    );
     void Promise.resolve()
       .then(() => onDismissReminder(item))
       .catch(() => undefined)
@@ -177,6 +363,11 @@ export function CompanionPanel({
   const dismissAllReminders = () => {
     if (!onDismissAllReminders || dismissingAllReminders) return;
     setDismissingAllReminders(true);
+    setLeavingReminders((prev) => {
+      const existing = new Set(prev.map((item) => item.id));
+      const added = visibleReminders.filter((item) => !existing.has(item.id));
+      return added.length > 0 ? [...prev, ...added] : prev;
+    });
     void Promise.resolve()
       .then(() => onDismissAllReminders())
       .catch(() => undefined)
@@ -624,8 +815,8 @@ export function CompanionPanel({
 
         {activeTab === 'requests' ? (
           <section className="space-y-3">
-            {visibleReminders.length > 0 ? (
-              <div className="space-y-1.5" data-testid="companion-reminders">
+            {displayedReminders.length > 0 ? (
+              <div className="space-y-2.5" data-testid="companion-reminders">
                 <div className="flex items-center justify-between gap-2 px-1">
                   <div
                     className="text-xs font-medium"
@@ -633,30 +824,32 @@ export function CompanionPanel({
                   >
                     {copy.common.companionReminders}
                   </div>
-                  {onDismissAllReminders ? (
+                  {onDismissAllReminders && visibleReminders.length > 0 ? (
                     <button
                       type="button"
                       disabled={dismissingAllReminders}
                       onClick={dismissAllReminders}
-                      className="inline-flex items-center justify-center rounded-full px-3 text-xs border-0 cursor-pointer disabled:opacity-50"
-                      style={{
-                        minHeight: 44,
-                        background: 'var(--ailora-surface-subtle)',
-                        color: 'var(--ailora-text-secondary)',
-                      }}
+                      className="reminder-mark-all-btn"
                     >
                       {copy.common.companionMarkAllRead}
                     </button>
                   ) : null}
                 </div>
-                <ul className="space-y-1.5 list-none p-0 m-0">
-                  {visibleReminders.map((item) => {
+                <ul ref={reminderListRef} className="space-y-1.5 list-none p-0 m-0">
+                  {displayedReminders.map(({ item, leaving }) => {
                     const linkedRequest =
                       item.kind === 'run_alert' ? undefined : findRequestForAttention(item);
+                    const dismissing = dismissingReminderIds.includes(item.id);
                     return (
-                      <li key={item.id} data-reminder-id={item.id} data-reminder-kind={item.kind}>
+                      <li
+                        key={item.id}
+                        className="reminder-row"
+                        data-reminder-id={item.id}
+                        data-reminder-kind={item.kind}
+                        data-leaving={leaving ? 'true' : 'false'}
+                      >
                         <div
-                          className="flex items-center gap-2 rounded-xl pl-3 pr-1.5 py-1.5 text-xs"
+                          className="reminder-surface flex items-center gap-2 rounded-xl pl-3 pr-1.5 py-1 text-xs"
                           style={{
                             background: 'var(--ailora-surface-elevated)',
                             color: 'var(--ailora-text-primary)',
@@ -691,21 +884,15 @@ export function CompanionPanel({
                           {onDismissReminder ? (
                             <button
                               type="button"
-                              disabled={dismissingReminderIds.includes(item.id)}
+                              disabled={dismissing}
                               aria-label={copy.common.companionReminderDismissAriaTemplate.replace(
                                 '{title}',
                                 item.title,
                               )}
                               onClick={() => dismissReminder(item)}
-                              className="shrink-0 inline-flex items-center justify-center rounded-full px-3 text-xs border-0 cursor-pointer disabled:opacity-50"
-                              style={{
-                                minHeight: 44,
-                                minWidth: 44,
-                                background: 'var(--ailora-surface-subtle)',
-                                color: 'var(--ailora-text-secondary)',
-                              }}
+                              className="reminder-dismiss-icon-btn"
                             >
-                              {copy.common.attentionDismissLabel}
+                              <X size={16} weight="light" aria-hidden="true" />
                             </button>
                           ) : null}
                         </div>
@@ -715,7 +902,7 @@ export function CompanionPanel({
                 </ul>
               </div>
             ) : null}
-            {requests.length === 0 && visibleReminders.length === 0 ? (
+            {requests.length === 0 && displayedReminders.length === 0 ? (
               <div
                 className="py-10 text-center text-xs"
                 style={{ color: 'var(--ailora-text-muted)' }}

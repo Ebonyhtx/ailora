@@ -20,6 +20,100 @@
       opacity var(--ailora-motion-base, 240ms) ease-out;
     transition-timing-function: linear(0, 0.36 16%, 1.03 48%, 1);
   }
+
+  /* Quiet reminder controls: visual footprint stays light while ::before preserves 44px hit areas. */
+  .reminder-mark-all-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 28px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ailora-text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+  }
+  .reminder-mark-all-btn::before {
+    content: '';
+    position: absolute;
+    left: -6px;
+    right: -6px;
+    top: -8px;
+    bottom: -8px;
+  }
+  .reminder-mark-all-btn:hover,
+  .reminder-mark-all-btn:focus-visible {
+    color: var(--ailora-text-primary);
+    background: var(--ailora-surface-subtle);
+  }
+  .reminder-mark-all-btn:focus-visible {
+    outline: 2px solid var(--ailora-accent-seal);
+    outline-offset: 2px;
+  }
+  .reminder-mark-all-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .reminder-dismiss-icon-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--ailora-text-muted);
+    cursor: pointer;
+  }
+  .reminder-dismiss-icon-btn::before {
+    content: '';
+    position: absolute;
+    left: -8px;
+    right: -8px;
+    top: -8px;
+    bottom: -8px;
+  }
+  .reminder-dismiss-icon-btn:hover,
+  .reminder-dismiss-icon-btn:focus-visible {
+    color: var(--ailora-text-primary);
+    background: var(--ailora-surface-subtle);
+  }
+  .reminder-dismiss-icon-btn:focus-visible {
+    outline: 2px solid var(--ailora-accent-seal);
+    outline-offset: 2px;
+  }
+  .reminder-dismiss-icon-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .reminder-surface {
+    min-height: 44px;
+    will-change: transform, opacity;
+  }
+  .reminder-row[data-leaving='true'] .reminder-surface {
+    pointer-events: none;
+    animation: reminder-row-leave 190ms var(--ailora-easing-spring-fallback) both;
+  }
+  @keyframes reminder-row-leave {
+    from {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+    to {
+      opacity: 0;
+      transform: translate3d(0, -4px, 0) scale(0.98);
+    }
+  }
   .companion-panel-close {
     position: absolute !important;
     top: 12px;
@@ -246,6 +340,13 @@
     padding: 84px 20px 24px;
     background: var(--ailora-surface-paper);
   }
+  .workspace-surface[data-view='detail'] {
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+  }
+  .workspace-surface[data-view='detail'] .collection-detail-header {
+    padding-top: 4px;
+    padding-bottom: 7px;
+  }
   @media (max-width: 767px) {
     .workspace-surface {
       padding: 78px max(14px, env(safe-area-inset-right))
@@ -272,19 +373,32 @@
   }
 
   .collection-preview-frame {
-    height: max(520px, calc(100dvh - 225px));
-    min-height: 520px;
+    height: calc(100dvh - 176px);
+    min-height: 460px;
     background: var(--ailora-surface-paper);
   }
   .workspace-surface[data-docked='true'] .collection-preview-frame {
     height: calc(100dvh - 156px);
-    min-height: 440px;
+    min-height: 420px;
   }
   @media (max-width: 640px) {
     .collection-preview-frame {
-      height: max(440px, calc(100dvh - 310px));
+      height: calc(100dvh - 210px);
       min-height: 440px;
     }
+  }
+
+  .collection-editor-textarea {
+    field-sizing: content;
+    min-height: 360px;
+    max-height: none;
+    resize: vertical;
+  }
+  .collection-split-preview {
+    min-height: 360px;
+  }
+  .collection-code-reader {
+    max-height: none;
   }
 
   .collection-doc-sheet {

@@ -842,13 +842,17 @@ describe('Ailora v9.0 Web App', () => {
     const dismissReminderBtn = within(reminderRow).getByRole('button', {
       name: '知道了：划掉提醒「归档已完成提醒」',
     });
-    expect(dismissReminderBtn.style.minHeight).toBe('44px');
+    expect(dismissReminderBtn.className).toContain('reminder-dismiss-icon-btn');
+    expect(dismissReminderBtn.querySelector('svg')).toBeTruthy();
 
     // Optimistic removal rolls back both on a failed request and on a protected no-op response.
     dismissMode = 'fail';
     fireEvent.click(dismissReminderBtn);
     await waitFor(() => expect(dismissAttentionBodies).toHaveLength(1));
-    await waitFor(() => expect(within(reminders()).getByText('归档已完成提醒')).toBeTruthy());
+    await waitFor(() => {
+      const row = within(reminders()).getByText('归档已完成提醒').closest('li');
+      expect(row?.getAttribute('data-leaving')).not.toBe('true');
+    });
     dismissMode = 'empty';
     const noopRow = within(reminders()).getByText('归档已完成提醒').closest('li') as HTMLElement;
     fireEvent.click(
@@ -857,7 +861,10 @@ describe('Ailora v9.0 Web App', () => {
       }),
     );
     await waitFor(() => expect(dismissAttentionBodies).toHaveLength(2));
-    await waitFor(() => expect(within(reminders()).getByText('归档已完成提醒')).toBeTruthy());
+    await waitFor(() => {
+      const row = within(reminders()).getByText('归档已完成提醒').closest('li');
+      expect(row?.getAttribute('data-leaving')).not.toBe('true');
+    });
 
     const successRow = within(reminders()).getByText('归档已完成提醒').closest('li') as HTMLElement;
     fireEvent.click(
@@ -1380,6 +1387,8 @@ describe('Ailora v9.0 Web App', () => {
     });
     const initialSrcDoc = boardIframe.getAttribute('srcdoc');
     expect(initialSrcDoc).toContain('Tea Journal Board');
+    expect(initialSrcDoc).toContain('MutationObserver');
+    expect(initialSrcDoc).toContain('freezeViewportCoupledBoxes');
 
     const dispatchBoardEnvelope = (
       action: string,
@@ -1400,6 +1409,17 @@ describe('Ailora v9.0 Web App', () => {
         }),
       );
     };
+
+    dispatchBoardEnvelope('report_height', { height: 1840 }, 'req_height_1');
+    await waitFor(() => {
+      expect(boardIframe.style.height).toBe('1840px');
+      expect(boardIframe.dataset['autoHeight']).toBe('true');
+    });
+    // Invalid report payloads (including >24000px) are rejected by the strict schema.
+    dispatchBoardEnvelope('report_height', { height: 24001 }, 'req_height_bad');
+    dispatchBoardEnvelope('report_height', { height: 900, extra: true }, 'req_height_extra');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(boardIframe.style.height).toBe('1840px');
 
     dispatchBoardEnvelope('kv_set', { key: 'daily_check', value: 'done' }, 'req_kv_1');
     await waitFor(() => {
@@ -2436,6 +2456,23 @@ describe('Ailora v9.0 Web App', () => {
     });
     expect(htmlIframe).toBeTruthy();
     expect(document.body.textContent).not.toContain('<style>');
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: 'null',
+        source: htmlIframe.contentWindow,
+        data: {
+          channel: 'ailora-board-v1',
+          board_id: 'lib_html_1',
+          action: 'report_height',
+          request_id: 'req_html_height',
+          payload: { height: 1320 },
+        },
+      }),
+    );
+    await waitFor(() => {
+      expect(htmlIframe.style.height).toBe('1320px');
+      expect(htmlIframe.dataset['autoHeight']).toBe('true');
+    });
 
     // Toggle Source view & Promote to Ribbon
     fireEvent.click(screen.getByRole('button', { name: '源码' }));
@@ -2964,6 +3001,21 @@ describe('Ailora v9.0 Web App', () => {
     expect(built).toContain('background-attachment: fixed');
     expect(built).toContain('height: auto !important');
     expect(built).not.toContain('<body class="essay"><body>');
+    expect(built).not.toContain('padding: 18px');
+    expect(built).toContain('report_height');
+    expect(built).toContain('MutationObserver');
+    expect(built).toContain('shouldSkipHeightElement');
+    expect(built).toContain("position === 'fixed'");
+    expect(built).toContain('clipsVerticalOverflow');
+    expect(built).toContain('freezeViewportCoupledBoxes');
+    const builtFragment = buildSandboxedBoardDocument(
+      'brd_fragment',
+      '片段',
+      '<p>片段内容</p>',
+      'cotton-paper',
+    );
+    expect(builtFragment).toContain('padding: 18px');
+    expect(builtFragment).toContain('report_height');
   });
 
   it('folds Bookmark Ribbon cleanly, opens Commitment detail modal with live actions, and renders redesigned Watch rows', async () => {

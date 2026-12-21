@@ -1094,7 +1094,7 @@ describe('请示 reminders: merged, deduplicated, dismissible, and opt-in visibl
     expect(merged.map((item) => item.id)).toEqual(['att_a', 'att_digest_1']);
   });
 
-  it('renders one 提醒 section with run-alert navigation and 44px 知道了/全部已读 controls', async () => {
+  it('renders one quiet 提醒 section with icon dismissal, compact mark-all, and 44px hit-area hooks', async () => {
     const onInspectRun = vi.fn();
     const onDismissReminder = vi.fn().mockResolvedValue(undefined);
     const onDismissAllReminders = vi.fn().mockResolvedValue(undefined);
@@ -1177,18 +1177,198 @@ describe('请示 reminders: merged, deduplicated, dismissible, and opt-in visibl
     const dismissBtn = within(runRow).getByRole('button', {
       name: '知道了：划掉提醒「任务「整理」已完成」',
     });
-    expect(dismissBtn.textContent).toBe('知道了');
-    expect(dismissBtn.style.minHeight).toBe('44px');
-    expect(dismissBtn.style.minWidth).toBe('44px');
+    expect(dismissBtn.className).toContain('reminder-dismiss-icon-btn');
+    expect(dismissBtn.querySelector('svg')).toBeTruthy();
+    expect(dismissBtn.getAttribute('aria-label')).toBe('知道了：划掉提醒「任务「整理」已完成」');
     fireEvent.click(dismissBtn);
+    expect(
+      (within(section).getByText('任务「整理」已完成').closest('li') as HTMLElement).getAttribute(
+        'data-leaving',
+      ),
+    ).toBe('true');
     await waitFor(() => expect(onDismissReminder).toHaveBeenCalledTimes(1));
     expect(onDismissReminder).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'att_run', kind: 'run_alert', ref_id: 'run_a' }),
     );
     const markAll = within(section).getByRole('button', { name: '全部已读' });
-    expect(markAll.style.minHeight).toBe('44px');
+    expect(markAll.className).toContain('reminder-mark-all-btn');
     fireEvent.click(markAll);
     await waitFor(() => expect(onDismissAllReminders).toHaveBeenCalledTimes(1));
+  });
+
+  it('keeps departing reminders in their original row order during optimistic removal', async () => {
+    const itemA = capsuleItem({ id: 'att_a', ref_id: 'run_a', title: '提醒甲' });
+    const itemB = capsuleItem({ id: 'att_b', ref_id: 'run_b', title: '提醒乙' });
+    const itemC = capsuleItem({ id: 'att_c', ref_id: 'run_c', title: '提醒丙' });
+    const onDismissReminder = vi.fn().mockResolvedValue(undefined);
+    const renderPanel = (capsuleItems: readonly CapsuleItemRecord[]) => (
+      <CompanionPanel
+        open
+        activeTab="requests"
+        displayName="清和"
+        presence="idle"
+        progress="idle"
+        liveVideoEnabled={false}
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        routines={[]}
+        runs={[]}
+        requests={[]}
+        capsuleItems={capsuleItems}
+        digestItems={[]}
+        identityDocs={[]}
+        onChangeTab={() => undefined}
+        onClose={() => undefined}
+        onDismissReminder={onDismissReminder}
+        onWhisperEditPortrait={() => undefined}
+        onInspectRun={() => undefined}
+        onInspectRequest={() => undefined}
+        onOpenIdentityDoc={() => undefined}
+      />
+    );
+    const view = render(renderPanel([itemA, itemB, itemC]));
+    const rowIds = () =>
+      Array.from(screen.getByTestId('companion-reminders').querySelectorAll('li')).map((li) =>
+        li.getAttribute('data-reminder-id'),
+      );
+    expect(rowIds()).toEqual(['att_a', 'att_b', 'att_c']);
+    fireEvent.click(screen.getByRole('button', { name: '知道了：划掉提醒「提醒甲」' }));
+    expect(rowIds()).toEqual(['att_a', 'att_b', 'att_c']);
+    expect(screen.getByText('提醒甲').closest('li')?.getAttribute('data-leaving')).toBe('true');
+    // App optimistic removal drops item A from capsuleItems while it is still leaving.
+    view.rerender(renderPanel([itemB, itemC]));
+    expect(rowIds()).toEqual(['att_a', 'att_b', 'att_c']);
+    expect(screen.getByText('提醒甲').closest('li')?.getAttribute('data-leaving')).toBe('true');
+    await waitFor(() => expect(rowIds()).toEqual(['att_b', 'att_c']), { timeout: 1000 });
+  });
+
+  it('restores a reminder to its original slot after a delayed rollback past the exit timer', async () => {
+    const itemA = capsuleItem({ id: 'att_a', ref_id: 'run_a', title: '提醒甲' });
+    const itemB = capsuleItem({ id: 'att_b', ref_id: 'run_b', title: '提醒乙' });
+    const itemC = capsuleItem({ id: 'att_c', ref_id: 'run_c', title: '提醒丙' });
+    const onDismissReminder = vi.fn().mockResolvedValue(undefined);
+    const renderPanel = (capsuleItems: readonly CapsuleItemRecord[]) => (
+      <CompanionPanel
+        open
+        activeTab="requests"
+        displayName="清和"
+        presence="idle"
+        progress="idle"
+        liveVideoEnabled={false}
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        routines={[]}
+        runs={[]}
+        requests={[]}
+        capsuleItems={capsuleItems}
+        digestItems={[]}
+        identityDocs={[]}
+        onChangeTab={() => undefined}
+        onClose={() => undefined}
+        onDismissReminder={onDismissReminder}
+        onWhisperEditPortrait={() => undefined}
+        onInspectRun={() => undefined}
+        onInspectRequest={() => undefined}
+        onOpenIdentityDoc={() => undefined}
+      />
+    );
+    const view = render(renderPanel([itemA, itemB, itemC]));
+    const rowIds = () =>
+      Array.from(screen.getByTestId('companion-reminders').querySelectorAll('li')).map((li) =>
+        li.getAttribute('data-reminder-id'),
+      );
+    fireEvent.click(screen.getByRole('button', { name: '知道了：划掉提醒「提醒甲」' }));
+    // Optimistic removal drops A while it exits in place.
+    view.rerender(renderPanel([itemB, itemC]));
+    expect(rowIds()).toEqual(['att_a', 'att_b', 'att_c']);
+    // Wait until the exit timer has dropped A from the leaving list.
+    await waitFor(() => expect(rowIds()).toEqual(['att_b', 'att_c']), { timeout: 1000 });
+    // A delayed failure rollback / protected no-op reconciliation restores the original list.
+    view.rerender(renderPanel([itemA, itemB, itemC]));
+    expect(rowIds()).toEqual(['att_a', 'att_b', 'att_c']);
+    expect(screen.getByText('提醒甲').closest('li')?.getAttribute('data-leaving')).toBe('false');
+  });
+
+  it('keeps in-flight reminder FLIP animations alive across re-renders without layout shift', async () => {
+    const animateDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
+    const offsetTopDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetTop');
+    const animations: Array<{ readonly id: string; readonly cancel: ReturnType<typeof vi.fn> }> =
+      [];
+    Object.defineProperty(HTMLElement.prototype, 'animate', {
+      configurable: true,
+      writable: true,
+      value: vi.fn((_keyframes: unknown, options?: { id?: string }) => {
+        const cancel = vi.fn();
+        const record = { id: options?.id ?? '', cancel };
+        animations.push(record);
+        return record as unknown as Animation;
+      }),
+    });
+    Object.defineProperty(HTMLElement.prototype, 'offsetTop', {
+      configurable: true,
+      get(this: HTMLElement) {
+        const list = this.parentElement;
+        if (!list) return 0;
+        const rows = Array.from(list.children).filter((child) => child.tagName === 'LI');
+        return Math.max(0, rows.indexOf(this)) * 56;
+      },
+    });
+    const itemA = capsuleItem({ id: 'att_a', ref_id: 'run_a', title: '提醒甲' });
+    const itemB = capsuleItem({ id: 'att_b', ref_id: 'run_b', title: '提醒乙' });
+    const itemC = capsuleItem({ id: 'att_c', ref_id: 'run_c', title: '提醒丙' });
+    const onDismissReminder = vi.fn().mockResolvedValue(undefined);
+    const renderPanel = (capsuleItems: readonly CapsuleItemRecord[]) => (
+      <CompanionPanel
+        open
+        activeTab="requests"
+        displayName="清和"
+        presence="idle"
+        progress="idle"
+        liveVideoEnabled={false}
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        routines={[]}
+        runs={[]}
+        requests={[]}
+        capsuleItems={capsuleItems}
+        digestItems={[]}
+        identityDocs={[]}
+        onChangeTab={() => undefined}
+        onClose={() => undefined}
+        onDismissReminder={onDismissReminder}
+        onWhisperEditPortrait={() => undefined}
+        onInspectRun={() => undefined}
+        onInspectRequest={() => undefined}
+        onOpenIdentityDoc={() => undefined}
+      />
+    );
+    try {
+      const view = render(renderPanel([itemA, itemB, itemC]));
+      fireEvent.click(screen.getByRole('button', { name: '知道了：划掉提醒「提醒甲」' }));
+      expect(animations).toHaveLength(0);
+      view.rerender(renderPanel([itemB, itemC]));
+      // Leaving row stays in flow for 190ms, then removal shifts B/C up and starts two FLIPs.
+      await waitFor(() => expect(animations).toHaveLength(2), { timeout: 1000 });
+      expect(animations.every((animation) => animation.id === 'reminder-flip')).toBe(true);
+      expect(animations.every((animation) => animation.cancel.mock.calls.length === 0)).toBe(true);
+      // Reconciliation renders must not cancel or restart those animations when layout is stable.
+      view.rerender(renderPanel([{ ...itemB }, { ...itemC }]));
+      view.rerender(renderPanel([{ ...itemB, title: '提醒乙' }, { ...itemC }]));
+      expect(animations).toHaveLength(2);
+      expect(animations.every((animation) => animation.cancel.mock.calls.length === 0)).toBe(true);
+    } finally {
+      if (animateDescriptor) {
+        Object.defineProperty(HTMLElement.prototype, 'animate', animateDescriptor);
+      } else {
+        delete (HTMLElement.prototype as { animate?: unknown }).animate;
+      }
+      if (offsetTopDescriptor) {
+        Object.defineProperty(HTMLElement.prototype, 'offsetTop', offsetTopDescriptor);
+      }
+    }
   });
 
   it('renders no reminder area or old section headings when there are no visible reminders', () => {

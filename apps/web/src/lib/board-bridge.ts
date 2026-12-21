@@ -1,5 +1,6 @@
 import { getThemeColors, getThemePolarity, type ThemeId } from '@ailora/design-tokens';
 import {
+  BOARD_BRIDGE_MAX_REPORTED_HEIGHT,
   BoardBridgeEnvelopeSchema,
   MICRO_CARD_CSP,
   type AppDeclaredAction,
@@ -115,6 +116,267 @@ export function buildSandboxedBoardDocument(
       function cloneObj(o) {
         try { return JSON.parse(JSON.stringify(o)); } catch { return {}; }
       }
+      var MAX_REPORTED_HEIGHT = ${BOARD_BRIDGE_MAX_REPORTED_HEIGHT};
+      var MIN_REPORTED_HEIGHT = 160;
+      var lastReportedHeight = -1;
+      var lastInnerHeight = 0;
+      var lastHeightGap = 0;
+      var heightTimer = null;
+      var viewportCoupledLocked = false;
+      var lockedMeasuredHeight = 0;
+      var lockedReportedHeight = 0;
+      var repeatedViewportGapCount = 0;
+      var recentReportTimes = [];
+      function clampReportedHeight(value) {
+        return Math.min(MAX_REPORTED_HEIGHT, Math.max(MIN_REPORTED_HEIGHT, Math.round(value)));
+      }
+      function markHeightMutation() {
+        scheduleHeightReport();
+      }
+      function shouldSkipHeightElement(el, cs) {
+        var tag = el.tagName;
+        if (
+          tag === 'SCRIPT' ||
+          tag === 'STYLE' ||
+          tag === 'LINK' ||
+          tag === 'TEMPLATE' ||
+          tag === 'META'
+        ) {
+          return true;
+        }
+        if (!cs) return true;
+        if (cs.display === 'none' || cs.position === 'fixed') return true;
+        if (cs.visibility === 'hidden' || cs.visibility === 'collapse') return true;
+        return false;
+      }
+      function clipsVerticalOverflow(el, cs) {
+        var overflowY = cs.overflowY || '';
+        if (overflowY === 'hidden' || overflowY === 'clip') return true;
+        if ((overflowY === 'auto' || overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 1) {
+          return true;
+        }
+        return false;
+      }
+      function measureDocumentHeight() {
+        var body = document.body;
+        if (!body) return 0;
+        var scrollY = window.pageYOffset || window.scrollY || 0;
+        var bodyRect = body.getBoundingClientRect();
+        var bodyStyle = null;
+        try { bodyStyle = getComputedStyle(body); } catch (_bodyStyleErr) {}
+        var bodyMarginBottom = bodyStyle ? parseFloat(bodyStyle.marginBottom) || 0 : 0;
+        // bodyRect.bottom already includes body padding (never add padding again); adding the
+        // bottom margin covers margins that collapse outside body.
+        var maxBottom = bodyRect.bottom + scrollY + bodyMarginBottom;
+        // Walk rendered flow subtrees so absolute menus count, while skipping fixed chrome
+        // (and its descendants), invisible branches, and content clipped inside internal
+        // scroll containers. Intrinsic geometry (not scrollHeight) avoids viewport loops.
+        function visit(el) {
+          if (!el || el.nodeType !== 1) return;
+          var cs = null;
+          try { cs = getComputedStyle(el); } catch (_elStyleErr) {}
+          if (shouldSkipHeightElement(el, cs)) return;
+          var rect = el.getBoundingClientRect();
+          if (rect.width !== 0 || rect.height !== 0) {
+            var marginBottom = parseFloat(cs.marginBottom) || 0;
+            var bottom = rect.bottom + scrollY + marginBottom;
+            if (bottom > maxBottom) maxBottom = bottom;
+          }
+          if (clipsVerticalOverflow(el, cs)) return;
+          var children = el.children;
+          for (var i = 0; i < children.length; i++) visit(children[i]);
+        }
+        var bodyChildren = body.children;
+        for (var j = 0; j < bodyChildren.length; j++) visit(bodyChildren[j]);
+        return Math.ceil(maxBottom);
+      }
+      function freezeViewportCoupledBoxes(viewportHeight) {
+        var body = document.body;
+        if (!body || !isFinite(viewportHeight) || viewportHeight <= 0) return false;
+        var changed = false;
+        var target = Math.max(1, Math.round(viewportHeight));
+        var candidates = [body];
+        var all = body.getElementsByTagName('*');
+        for (var i = 0; i < all.length; i++) candidates.push(all[i]);
+        for (var j = 0; j < candidates.length; j++) {
+          var el = candidates[j];
+          if (!el || el.nodeType !== 1) continue;
+          var tag = el.tagName;
+          if (
+            tag === 'SCRIPT' ||
+            tag === 'STYLE' ||
+            tag === 'LINK' ||
+            tag === 'TEMPLATE' ||
+            tag === 'META'
+          ) {
+            continue;
+          }
+          var cs = null;
+          try { cs = getComputedStyle(el); } catch (_freezeStyleErr) { continue; }
+          if (!cs || cs.display === 'none' || cs.position === 'fixed') continue;
+          var minHeight = parseFloat(cs.minHeight);
+          if (isFinite(minHeight) && minHeight >= viewportHeight - 1 && minHeight > 0) {
+            // A viewport-sized minimum grows by the exact resize gap whenever the frame
+            // resizes. Freeze only that resolved pixel floor so the layout keeps its intent
+            // while content height can grow/shrink freely with a single outer scrollbar.
+            el.style.setProperty('min-height', target + 'px', 'important');
+            changed = true;
+            continue;
+          }
+          var heightValue = parseFloat(cs.height);
+          if (
+            cs.height !== 'auto' &&
+            isFinite(heightValue) &&
+            Math.abs(heightValue - viewportHeight) <= 1 &&
+            (!isFinite(minHeight) || minHeight <= 0)
+          ) {
+            el.style.setProperty('height', target + 'px', 'important');
+            changed = true;
+          }
+        }
+        return changed;
+      }
+      function pruneRecentReports() {
+        var now = Date.now();
+        while (recentReportTimes.length > 0 && now - recentReportTimes[0] > 1500) {
+          recentReportTimes.shift();
+        }
+        return recentReportTimes.length >= 10;
+      }
+      function enterViewportLock(measuredHeight, inner) {
+        viewportCoupledLocked = true;
+        lockedMeasuredHeight = measuredHeight;
+        lockedReportedHeight =
+          lastReportedHeight > 0 ? lastReportedHeight : clampReportedHeight(inner);
+      }
+      function emitHeight(height, inner) {
+        recentReportTimes.push(Date.now());
+        lastReportedHeight = height;
+        lastInnerHeight = inner;
+        var gap = height - inner;
+        lastHeightGap = gap > 0 ? gap : 0;
+        emit('report_height', { height: height });
+      }
+      function reportDocumentHeight(force) {
+        if (force) {
+          viewportCoupledLocked = false;
+          lockedMeasuredHeight = 0;
+          lockedReportedHeight = 0;
+          repeatedViewportGapCount = 0;
+          recentReportTimes.length = 0;
+        }
+        var height = measureDocumentHeight();
+        if (!isFinite(height) || height <= 0) return;
+        height = clampReportedHeight(height);
+        var inner = window.innerHeight || 0;
+        if (!force && viewportCoupledLocked) {
+          // Keep tracking genuine content deltas while locked: viewport reflow leaves the
+          // measured height unchanged, whereas DOM growth/shrink moves it by the content delta.
+          var measuredDelta = height - lockedMeasuredHeight;
+          if (Math.abs(measuredDelta) < 1) return;
+          if (pruneRecentReports()) {
+            if (heightTimer === null) {
+              heightTimer = setTimeout(function() {
+                heightTimer = null;
+                reportDocumentHeight(false);
+              }, 160);
+            }
+            return;
+          }
+          var adjusted = clampReportedHeight(lockedReportedHeight + measuredDelta);
+          lockedMeasuredHeight = height;
+          if (Math.abs(adjusted - lastReportedHeight) < 1) return;
+          lockedReportedHeight = adjusted;
+          emitHeight(adjusted, inner);
+          return;
+        }
+        if (!force && Math.abs(height - lastReportedHeight) < 1) return;
+        var gap = height - inner;
+        var justResizedToOurReport =
+          lastReportedHeight > 0 && Math.abs(inner - lastReportedHeight) <= 2;
+        if (!force && justResizedToOurReport && gap > 0 && lastHeightGap > 0) {
+          var innerDelta = inner - lastInnerHeight;
+          var repeatedViewportGap =
+            Math.abs(gap - lastHeightGap) <= 2 && Math.abs(innerDelta - lastHeightGap) <= 2;
+          if (repeatedViewportGap) {
+            repeatedViewportGapCount += 1;
+            if (repeatedViewportGapCount >= 1) {
+              // Freeze first, even when the app mutates text/attributes every frame: only
+              // viewport-sized boxes are touched, so real content growth remains unaffected.
+              if (freezeViewportCoupledBoxes(inner)) {
+                repeatedViewportGapCount = 0;
+                height = measureDocumentHeight();
+                if (!isFinite(height) || height <= 0) return;
+                height = clampReportedHeight(height);
+                if (Math.abs(height - lastReportedHeight) < 1) return;
+                if (pruneRecentReports()) {
+                  enterViewportLock(height, inner);
+                  return;
+                }
+                emitHeight(height, inner);
+                return;
+              }
+              enterViewportLock(height, inner);
+              return;
+            }
+          } else {
+            repeatedViewportGapCount = 0;
+          }
+        } else {
+          repeatedViewportGapCount = 0;
+        }
+        if (!force && pruneRecentReports()) {
+          // Hard fuse: unexpected rapid report loops lock instead of flooding the host.
+          enterViewportLock(height, inner);
+          return;
+        }
+        emitHeight(height, inner);
+      }
+      function scheduleHeightReport() {
+        if (heightTimer !== null) clearTimeout(heightTimer);
+        heightTimer = setTimeout(function() {
+          heightTimer = null;
+          reportDocumentHeight(false);
+        }, 60);
+      }
+      function startHeightObserver() {
+        if (!document.body) return;
+        if (typeof ResizeObserver === 'function') {
+          try {
+            var heightObserver = new ResizeObserver(function() { scheduleHeightReport(); });
+            heightObserver.observe(document.body);
+            if (document.documentElement) heightObserver.observe(document.documentElement);
+          } catch (_heightObserverErr) {}
+        }
+        if (typeof MutationObserver === 'function') {
+          try {
+            var heightMutationObserver = new MutationObserver(markHeightMutation);
+            heightMutationObserver.observe(document.documentElement || document.body, {
+              childList: true,
+              subtree: true,
+              characterData: true,
+              attributes: true,
+              attributeFilter: [
+                'class',
+                'style',
+                'src',
+                'hidden',
+                'open',
+                'aria-hidden',
+                'aria-expanded',
+                'data-open',
+                'data-state',
+                'data-active',
+                'data-visible'
+              ]
+            });
+          } catch (_heightMutationErr) {}
+        }
+        document.addEventListener('load', markHeightMutation, true);
+        document.addEventListener('transitionend', markHeightMutation, true);
+        document.addEventListener('animationend', markHeightMutation, true);
+        scheduleHeightReport();
+      }
       var storageApi = Object.freeze({
         get: function(key, fallback) {
           var k = String(key || '');
@@ -218,8 +480,22 @@ export function buildSandboxedBoardDocument(
         },
         citeToChat: function(text) {
           emit('quote_to_chat', { text: String(text || '').slice(0, 2000) });
+        },
+        reportHeight: function() {
+          reportDocumentHeight(true);
         }
       });
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', startHeightObserver, { once: true });
+      } else {
+        startHeightObserver();
+      }
+      window.addEventListener('load', function() { scheduleHeightReport(); });
+      window.addEventListener('resize', function() { scheduleHeightReport(); });
+      if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === 'function') {
+        document.fonts.ready.then(function() { scheduleHeightReport(); }).catch(function() {});
+      }
 
       document.addEventListener('click', function(e) {
         var tgt = e.target;
@@ -310,7 +586,7 @@ export function buildSandboxedBoardDocument(
       }
       body {
         margin: 0;
-        padding: 18px;
+        ${hasFullDoc ? '' : 'padding: 18px;'}
         background: var(--surface-paper);
         color: var(--text-primary);
         font-family: 'Inter Variable', 'Noto Sans SC Variable', 'PingFang SC', 'Microsoft YaHei',
