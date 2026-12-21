@@ -10,6 +10,7 @@ function resetHead(): void {
     '<meta name="theme-color" content="#f4f1ea">';
   document.documentElement.removeAttribute('data-theme');
   document.documentElement.removeAttribute('data-theme-pref');
+  document.documentElement.removeAttribute('data-motion');
   document.documentElement.style.backgroundColor = '';
 }
 
@@ -41,6 +42,7 @@ describe('theme-init bootstrap', () => {
     expect(document.querySelector('meta[name="color-scheme"]')?.getAttribute('content')).toBe(
       'dark',
     );
+    expect(document.documentElement.dataset.motion).toBe('full');
   });
 
   it('follows system dark preference and falls back for unknown saved values', () => {
@@ -65,5 +67,21 @@ describe('theme-init bootstrap', () => {
     expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
       '#f4f1ea',
     );
+  });
+
+  it('applies saved motion intensity before paint and defaults invalid values to full', () => {
+    window.localStorage.setItem('ailora_motion_intensity', 'soft');
+    window.eval(themeInitScript);
+    expect(document.documentElement.dataset.motion).toBe('soft');
+
+    resetHead();
+    window.localStorage.setItem('ailora_motion_intensity', 'off');
+    window.eval(themeInitScript);
+    expect(document.documentElement.dataset.motion).toBe('off');
+
+    resetHead();
+    window.localStorage.setItem('ailora_motion_intensity', 'turbo');
+    window.eval(themeInitScript);
+    expect(document.documentElement.dataset.motion).toBe('full');
   });
 });

@@ -552,5 +552,78 @@
       "$value": "cubic-bezier(0.16, 1, 0.3, 1)",
       "$description": "Calm ease-out curve for opacity & gentle dissolves"
     }
+  },
+  "shadow": {
+    "$description": "Theme-tinted diffusion elevation for squircle islands, cards, and overlays (warm cotton umber, mineral celadon ink, warm obsidian, cool slate).",
+    "themes": {
+      "cotton-paper": {
+        "soft": {
+          "$value": "0 1px 2px rgba(64, 48, 32, 0.05), 0 2px 8px rgba(64, 48, 32, 0.04)"
+        },
+        "card": {
+          "$value": "0 2px 5px rgba(64, 48, 32, 0.05), 0 10px 26px rgba(64, 48, 32, 0.09)"
+        },
+        "lifted": {
+          "$value": "0 4px 10px rgba(64, 48, 32, 0.07), 0 18px 40px rgba(64, 48, 32, 0.13)"
+        },
+        "island": {
+          "$value": "0 6px 16px rgba(64, 48, 32, 0.07), 0 22px 48px rgba(64, 48, 32, 0.12)"
+        },
+        "overlay": {
+          "$value": "0 18px 48px rgba(52, 38, 24, 0.16), 0 44px 100px rgba(52, 38, 24, 0.18)"
+        }
+      },
+      "celadon-mist": {
+        "soft": {
+          "$value": "0 1px 2px rgba(30, 62, 50, 0.05), 0 2px 8px rgba(30, 62, 50, 0.04)"
+        },
+        "card": {
+          "$value": "0 2px 5px rgba(30, 62, 50, 0.05), 0 10px 26px rgba(30, 62, 50, 0.09)"
+        },
+        "lifted": {
+          "$value": "0 4px 10px rgba(30, 62, 50, 0.07), 0 18px 40px rgba(30, 62, 50, 0.13)"
+        },
+        "island": {
+          "$value": "0 6px 16px rgba(30, 62, 50, 0.07), 0 22px 48px rgba(30, 62, 50, 0.12)"
+        },
+        "overlay": {
+          "$value": "0 18px 48px rgba(22, 48, 38, 0.16), 0 44px 100px rgba(22, 48, 38, 0.18)"
+        }
+      },
+      "midnight-study": {
+        "soft": {
+          "$value": "0 1px 2px rgba(6, 5, 4, 0.34), 0 3px 10px rgba(6, 5, 4, 0.26)"
+        },
+        "card": {
+          "$value": "0 2px 6px rgba(6, 5, 4, 0.36), 0 12px 30px rgba(6, 5, 4, 0.38)"
+        },
+        "lifted": {
+          "$value": "0 4px 12px rgba(6, 5, 4, 0.4), 0 20px 44px rgba(6, 5, 4, 0.46)"
+        },
+        "island": {
+          "$value": "0 6px 18px rgba(6, 5, 4, 0.42), 0 24px 52px rgba(6, 5, 4, 0.48)"
+        },
+        "overlay": {
+          "$value": "0 20px 52px rgba(4, 3, 2, 0.58), 0 48px 108px rgba(4, 3, 2, 0.62)"
+        }
+      },
+      "ink-slate": {
+        "soft": {
+          "$value": "0 1px 2px rgba(4, 12, 18, 0.34), 0 3px 10px rgba(4, 12, 18, 0.26)"
+        },
+        "card": {
+          "$value": "0 2px 6px rgba(4, 12, 18, 0.36), 0 12px 30px rgba(4, 12, 18, 0.38)"
+        },
+        "lifted": {
+          "$value": "0 4px 12px rgba(4, 12, 18, 0.4), 0 20px 44px rgba(4, 12, 18, 0.46)"
+        },
+        "island": {
+          "$value": "0 6px 18px rgba(4, 12, 18, 0.42), 0 24px 52px rgba(4, 12, 18, 0.48)"
+        },
+        "overlay": {
+          "$value": "0 20px 52px rgba(3, 9, 14, 0.58), 0 48px 108px rgba(3, 9, 14, 0.62)"
+        }
+      }
+    }
   }
 }

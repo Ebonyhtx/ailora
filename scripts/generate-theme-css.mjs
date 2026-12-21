@@ -90,9 +90,12 @@ ${surfaceEntries}
       ? resolved
       : '${DEFAULT_THEME}';
     var polarity = valid === 'midnight-study' || valid === 'ink-slate' ? 'dark' : 'light';
+    var motionRaw = window.localStorage.getItem('ailora_motion_intensity');
+    var motion = motionRaw === 'soft' || motionRaw === 'off' ? motionRaw : 'full';
     var root = document.documentElement;
     root.dataset.theme = valid;
     root.dataset.themePref = pref;
+    root.dataset.motion = motion;
     root.style.backgroundColor = surfaces[valid];
     var colorMeta = document.querySelector('meta[name="color-scheme"]');
     if (colorMeta) colorMeta.setAttribute('content', polarity);
@@ -100,6 +103,7 @@ ${surfaceEntries}
     if (themeMeta) themeMeta.setAttribute('content', surfaces[valid]);
   } catch {
     document.documentElement.dataset.theme = '${DEFAULT_THEME}';
+    document.documentElement.dataset.motion = 'full';
   }
 })();
 `;

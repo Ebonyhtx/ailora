@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, m } from 'motion/react';
 import {
   Archive,
   ArrowUUpLeft as ArchiveRestore,
@@ -35,6 +36,9 @@ import type {
   WorkspaceView,
 } from '../lib/types.js';
 import { CompanionVisual } from './PortraitFrame.js';
+import { SoundRibbon, resolveRibbonState } from './motion/SoundRibbon.js';
+import { MOTION_EASE_TUPLES } from '../lib/motion.js';
+import { useAiloraMotion } from '../lib/motion-runtime.js';
 
 function resolveBoardIcon(title: string) {
   const t = title.toLowerCase();
@@ -120,6 +124,13 @@ export function TopCompanionBar({
   const [archivedDeleteId, setArchivedDeleteId] = useState<string | null>(null);
   const [branchActionError, setBranchActionError] = useState<string | null>(null);
   const anchorContainerRef = useRef<HTMLDivElement | null>(null);
+  const motion = useAiloraMotion();
+  const ribbonState = resolveRibbonState({ presence, progress });
+  const captionTransition = motion.reduced
+    ? { duration: 0 }
+    : motion.soft
+      ? { duration: motion.fast, ease: MOTION_EASE_TUPLES.calm }
+      : motion.spring;
 
   const progressActive = progress !== 'idle';
   const captionText = progressActive
@@ -242,7 +253,32 @@ export function TopCompanionBar({
               />
             </span>
           </button>
-          <div className="top-companion-caption">{captionText}</div>
+          <div className="top-companion-caption" data-live={isLiveState ? 'true' : 'false'}>
+            <span className="top-companion-caption-tick" aria-hidden="true" />
+            <m.span
+              key={captionText}
+              className="top-companion-caption-text"
+              initial={motion.reduced ? false : { opacity: 0, y: motion.distance / 2 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={captionTransition}
+            >
+              {captionText}
+            </m.span>
+            <AnimatePresence initial={false}>
+              {ribbonState !== 'idle' ? (
+                <m.span
+                  key="caption-ribbon"
+                  className="top-companion-caption-ribbon"
+                  initial={{ opacity: 0, scaleX: 0.72 }}
+                  animate={{ opacity: 1, scaleX: 1 }}
+                  exit={{ opacity: 0, scaleX: 0.72 }}
+                  transition={captionTransition}
+                >
+                  <SoundRibbon state={ribbonState} variant="caption" />
+                </m.span>
+              ) : null}
+            </AnimatePresence>
+          </div>
         </div>
 
         {/* Pure-Icon Bookmark Ribbon + Unclipped Popover Shell */}
@@ -286,13 +322,21 @@ export function TopCompanionBar({
             <Tooltip label={copy.ribbonDialogue}>
               <button
                 type="button"
-                className="icon-btn"
+                className="icon-btn ribbon-nav-btn"
                 aria-label={copy.ribbonDialogue}
 
                 aria-pressed={workspaceView === 'dialogue'}
                 aria-expanded={workspaceView === 'dialogue' ? branchMenuOpen : undefined}
                 onClick={handleDialogueButtonClick}
               >
+                {workspaceView === 'dialogue' ? (
+                  <m.span
+                    layoutId="ribbon-nav-indicator"
+                    className="ribbon-nav-indicator"
+                    aria-hidden="true"
+                    transition={motion.spring}
+                  />
+                ) : null}
                 <MessageCircle size={18} aria-hidden="true" />
               </button>
             </Tooltip>
@@ -300,7 +344,7 @@ export function TopCompanionBar({
             <Tooltip label={copy.ribbonWatch}>
               <button
                 type="button"
-                className="icon-btn"
+                className="icon-btn ribbon-nav-btn"
                 aria-label={copy.ribbonWatch}
 
                 aria-pressed={workspaceView === 'watch'}
@@ -309,6 +353,14 @@ export function TopCompanionBar({
                   onOpenWatch();
                 }}
               >
+                {workspaceView === 'watch' ? (
+                  <m.span
+                    layoutId="ribbon-nav-indicator"
+                    className="ribbon-nav-indicator"
+                    aria-hidden="true"
+                    transition={motion.spring}
+                  />
+                ) : null}
                 <Compass size={18} aria-hidden="true" />
               </button>
             </Tooltip>
@@ -316,7 +368,7 @@ export function TopCompanionBar({
             <Tooltip label={copy.ribbonCollection}>
               <button
                 type="button"
-                className="icon-btn"
+                className="icon-btn ribbon-nav-btn"
                 aria-label={copy.ribbonCollection}
 
                 aria-pressed={workspaceView === 'collection' && !activeBoardId}
@@ -325,6 +377,14 @@ export function TopCompanionBar({
                   onOpenCollection();
                 }}
               >
+                {workspaceView === 'collection' && !activeBoardId ? (
+                  <m.span
+                    layoutId="ribbon-nav-indicator"
+                    className="ribbon-nav-indicator"
+                    aria-hidden="true"
+                    transition={motion.spring}
+                  />
+                ) : null}
                 <Bookmark size={18} aria-hidden="true" className="ailora-sig sig-bookmark" />
               </button>
             </Tooltip>
@@ -339,7 +399,7 @@ export function TopCompanionBar({
                 <Tooltip key={board.id} label={board.title}>
                   <button
                     type="button"
-                    className="icon-btn"
+                    className="icon-btn ribbon-nav-btn"
                     aria-label={board.title}
                     aria-pressed={workspaceView === 'collection' && activeBoardId === board.id}
                     onClick={() => {
@@ -347,6 +407,14 @@ export function TopCompanionBar({
                       onOpenBoard(board.id);
                     }}
                   >
+                    {workspaceView === 'collection' && activeBoardId === board.id ? (
+                      <m.span
+                        layoutId="ribbon-nav-indicator"
+                        className="ribbon-nav-indicator"
+                        aria-hidden="true"
+                        transition={motion.spring}
+                      />
+                    ) : null}
                     <BoardIcon size={18} aria-hidden="true" />
                   </button>
                 </Tooltip>

@@ -60,6 +60,7 @@ function makeDefaultApiFixtures() {
       runtime: { sandbox_ready: false },
       ui_prefs: {
         font_scale: 'comfortable',
+        motion_intensity: 'full',
         quiet_hours_enabled: true,
         quiet_hours_start: '00:00',
         quiet_hours_end: '00:00',
@@ -775,6 +776,7 @@ describe('Ailora v9.0 Web App', () => {
     const trigger = document.getElementById('topCompanionTrigger') as HTMLButtonElement;
     fireEvent.click(trigger);
     expect(ribbon.dataset.open).toBe('true');
+    expect(ribbon.querySelectorAll('.ribbon-nav-indicator')).toHaveLength(1);
     expect(screen.getByRole('button', { name: '关注' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '收藏' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '新建应用' })).toBeTruthy();
@@ -1246,6 +1248,7 @@ describe('Ailora v9.0 Web App', () => {
           runtime: {},
           ui_prefs: {
             font_scale: 'comfortable',
+            motion_intensity: 'full',
             quiet_hours_enabled: true,
             quiet_hours_start: '00:00',
             quiet_hours_end: '00:00',
@@ -1473,6 +1476,7 @@ describe('Ailora v9.0 Web App', () => {
     const routineSetupBodies: Array<Record<string, unknown>> = [];
     const settingsPatchBodies: Array<Record<string, unknown>> = [];
     let failReceiptPatch = true;
+    let failMotionPatch = true;
     vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
     vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
 
@@ -1536,6 +1540,12 @@ describe('Ailora v9.0 Web App', () => {
           const patch = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
           settingsPatchBodies.push(patch);
           if (patch.show_receipt_entry !== undefined && failReceiptPatch) {
+            return jsonResponse(
+              { error: { code: 'ERR_TEST_PATCH_FAIL', message: 'save failed' } },
+              500,
+            );
+          }
+          if (patch.motion_intensity !== undefined && failMotionPatch) {
             return jsonResponse(
               { error: { code: 'ERR_TEST_PATCH_FAIL', message: 'save failed' } },
               500,
@@ -1721,6 +1731,7 @@ describe('Ailora v9.0 Web App', () => {
       return el as HTMLElement;
     });
     expect(within(dlg).queryByText('所在时区')).toBeNull();
+    expect(dlg.querySelectorAll('.settings-tab-indicator')).toHaveLength(1);
 
     // Appearance previews reflect real paper palettes instead of black blocks.
     const themePreviews = dlg.querySelectorAll('.settings-theme-preview');
@@ -1742,6 +1753,42 @@ describe('Ailora v9.0 Web App', () => {
     });
     expect(document.documentElement.dataset.fontScale).toBe('xlarge');
 
+    // Motion intensity defaults to full, rolls back on failed save, and persists full/soft/off.
+    const motionGroup = within(dlg).getByRole('group', { name: '动效强度' });
+    expect(within(motionGroup).getAllByRole('button')).toHaveLength(3);
+    const motionButton = (name: string) => within(motionGroup).getByRole('button', { name });
+    expect(motionButton('饱满').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(motionButton('柔和'));
+    await waitFor(() => {
+      expect(settingsPatchBodies.some((p) => p.motion_intensity === 'soft')).toBe(true);
+    });
+    await waitFor(() => {
+      expect(motionButton('饱满').getAttribute('aria-pressed')).toBe('true');
+    });
+    expect(document.documentElement.dataset.motion).toBe('full');
+    failMotionPatch = false;
+    fireEvent.click(motionButton('柔和'));
+    await waitFor(() => {
+      expect(document.documentElement.dataset.motion).toBe('soft');
+    });
+    expect(motionButton('柔和').getAttribute('aria-pressed')).toBe('true');
+    expect(window.localStorage.getItem('ailora_motion_intensity')).toBe('soft');
+    fireEvent.click(motionButton('关闭'));
+    await waitFor(() => {
+      expect(document.documentElement.dataset.motion).toBe('off');
+    });
+    expect(motionButton('关闭').getAttribute('aria-pressed')).toBe('true');
+    expect(settingsPatchBodies.some((p) => p.motion_intensity === 'off')).toBe(true);
+    fireEvent.click(motionButton('饱满'));
+    await waitFor(() => {
+      expect(document.documentElement.dataset.motion).toBe('full');
+    });
+    expect(motionButton('饱满').getAttribute('aria-pressed')).toBe('true');
+    try {
+      window.localStorage.removeItem('ailora_motion_intensity');
+    } catch {
+      // ignore
+    }
     // Receipt entry defaults off; failed saves roll back and a later save restores it.
     expect(screen.queryAllByRole('button', { name: '出处' })).toHaveLength(0);
     const receiptSwitch = within(dlg).getByRole('switch', { name: '显示回复出处入口' });

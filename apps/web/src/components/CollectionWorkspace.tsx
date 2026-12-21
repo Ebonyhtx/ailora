@@ -52,6 +52,8 @@ import { ailoraApi } from '../lib/api.js';
 import { buildSandboxedBoardDocument, verifyBoardBridgeMessage } from '../lib/board-bridge.js';
 import { type CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
+import { runCalmViewTransition } from '../lib/motion.js';
+import { useScrollProgress } from '../lib/use-scroll-progress.js';
 import type {
   BoardRecord,
   ComposerContextRef,
@@ -266,6 +268,8 @@ export function CollectionWorkspace({
 
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const surfaceRef = useRef<HTMLElement | null>(null);
+  const { trackRef, barRef } = useScrollProgress(surfaceRef);
 
   const activeBoard = selectedBoardId
     ? (boards.find((b) => b.id === selectedBoardId) ?? null)
@@ -941,6 +945,7 @@ export function CollectionWorkspace({
 
   return (
     <section
+      ref={surfaceRef}
       aria-label={copy.collectionTitle}
       className="workspace-surface ailora-scroll relative"
       data-docked={docked ? 'true' : 'false'}
@@ -969,6 +974,9 @@ export function CollectionWorkspace({
         }
       }}
     >
+      <div ref={trackRef} className="reading-progress" aria-hidden="true">
+        <span ref={barRef} className="reading-progress-bar" />
+      </div>
       {dragOverUpload ? (
         <div
           className="fixed inset-4 z-50 rounded-3xl flex items-center justify-center pointer-events-none backdrop-blur-sm"
@@ -1013,12 +1021,14 @@ export function CollectionWorkspace({
               <button
                 type="button"
                 onClick={() => {
-                  onSelectBoard(null);
-                  setSelectedItemId(null);
-                  setViewingFilesTree(false);
-                  setViewingTrash(false);
-                  setConfirmEmptyTrash(false);
-                  if (docked) onToggleDock();
+                  runCalmViewTransition(() => {
+                    onSelectBoard(null);
+                    setSelectedItemId(null);
+                    setViewingFilesTree(false);
+                    setViewingTrash(false);
+                    setConfirmEmptyTrash(false);
+                    if (docked) onToggleDock();
+                  });
                 }}
                 aria-label={copy.backLabel}
                 className="icon-btn shrink-0"
@@ -2707,8 +2717,8 @@ export function CollectionWorkspace({
                         key={board.id}
                         className={
                           viewMode === 'grid'
-                            ? 'group rounded-2xl p-4 flex flex-col justify-between gap-3 transition-[transform,opacity] duration-[var(--ailora-motion-fast)] hover:-translate-y-0.5 hover:shadow-[0_8px_24px_rgba(38,34,29,0.06)]'
-                            : 'group rounded-2xl px-4 py-3 flex items-center justify-between gap-3 '
+                            ? 'collection-card collection-card-grid group'
+                            : 'collection-card collection-card-list group'
                         }
                         onClick={() => {
                           if (selectMode) toggleBoardSelected(board.id);
@@ -2755,7 +2765,7 @@ export function CollectionWorkspace({
                                 e.stopPropagation();
                                 toggleBoardSelected(board.id);
                               } else {
-                                onSelectBoard(board.id);
+                                runCalmViewTransition(() => onSelectBoard(board.id));
                               }
                             }}
                             className={
@@ -2977,8 +2987,8 @@ export function CollectionWorkspace({
                       data-library-kind={kind}
                       className={
                         viewMode === 'grid'
-                          ? 'collection-card group rounded-2xl p-3.5 flex flex-col justify-between gap-2.5 transition-[transform,opacity] duration-[var(--ailora-motion-fast)] hover:-translate-y-0.5 hover:shadow-[0_8px_24px_rgba(38,34,29,0.06)]'
-                          : 'collection-card group rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 '
+                          ? 'collection-card collection-card-grid group'
+                          : 'collection-card collection-card-list group'
                       }
                       onClick={() => {
                         if (selectMode) toggleItemSelected(item.id);
@@ -2998,7 +3008,7 @@ export function CollectionWorkspace({
                             e.stopPropagation();
                             toggleItemSelected(item.id);
                           } else {
-                            setSelectedItemId(item.id);
+                            runCalmViewTransition(() => setSelectedItemId(item.id));
                           }
                         }}
                         title={item.title}

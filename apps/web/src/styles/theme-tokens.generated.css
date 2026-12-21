@@ -3,6 +3,8 @@
 
 :root {
   color-scheme: light;
+  --ailora-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --ailora-sheen: rgba(255, 255, 255, 0.22);
   --ailora-font-serif:
     'Newsreader Variable', 'Noto Serif SC Variable', 'Noto Serif SC', 'Songti SC', STSong, Georgia,
     serif;
@@ -118,6 +120,11 @@
   --ailora-action-bg: #466a60;
   --ailora-action-ink: #fcfaf5;
   --ailora-action-hover: color-mix(in srgb, #466a60 86%, #282420);
+  --ailora-shadow-soft: 0 1px 2px rgba(64, 48, 32, 0.05), 0 2px 8px rgba(64, 48, 32, 0.04);
+  --ailora-shadow-card: 0 2px 5px rgba(64, 48, 32, 0.05), 0 10px 26px rgba(64, 48, 32, 0.09);
+  --ailora-shadow-lifted: 0 4px 10px rgba(64, 48, 32, 0.07), 0 18px 40px rgba(64, 48, 32, 0.13);
+  --ailora-shadow-island: 0 6px 16px rgba(64, 48, 32, 0.07), 0 22px 48px rgba(64, 48, 32, 0.12);
+  --ailora-shadow-overlay: 0 18px 48px rgba(52, 38, 24, 0.16), 0 44px 100px rgba(52, 38, 24, 0.18);
   --ailora-grain-opacity: 0.026;
 }
 
@@ -166,6 +173,11 @@
   --ailora-action-bg: #466a60;
   --ailora-action-ink: #fcfaf5;
   --ailora-action-hover: color-mix(in srgb, #466a60 86%, #282420);
+  --ailora-shadow-soft: 0 1px 2px rgba(64, 48, 32, 0.05), 0 2px 8px rgba(64, 48, 32, 0.04);
+  --ailora-shadow-card: 0 2px 5px rgba(64, 48, 32, 0.05), 0 10px 26px rgba(64, 48, 32, 0.09);
+  --ailora-shadow-lifted: 0 4px 10px rgba(64, 48, 32, 0.07), 0 18px 40px rgba(64, 48, 32, 0.13);
+  --ailora-shadow-island: 0 6px 16px rgba(64, 48, 32, 0.07), 0 22px 48px rgba(64, 48, 32, 0.12);
+  --ailora-shadow-overlay: 0 18px 48px rgba(52, 38, 24, 0.16), 0 44px 100px rgba(52, 38, 24, 0.18);
   --ailora-grain-opacity: 0.026;
 }
 
@@ -214,6 +226,11 @@
   --ailora-action-bg: #3f6b62;
   --ailora-action-ink: #f9fbf9;
   --ailora-action-hover: color-mix(in srgb, #3f6b62 86%, #222a27);
+  --ailora-shadow-soft: 0 1px 2px rgba(30, 62, 50, 0.05), 0 2px 8px rgba(30, 62, 50, 0.04);
+  --ailora-shadow-card: 0 2px 5px rgba(30, 62, 50, 0.05), 0 10px 26px rgba(30, 62, 50, 0.09);
+  --ailora-shadow-lifted: 0 4px 10px rgba(30, 62, 50, 0.07), 0 18px 40px rgba(30, 62, 50, 0.13);
+  --ailora-shadow-island: 0 6px 16px rgba(30, 62, 50, 0.07), 0 22px 48px rgba(30, 62, 50, 0.12);
+  --ailora-shadow-overlay: 0 18px 48px rgba(22, 48, 38, 0.16), 0 44px 100px rgba(22, 48, 38, 0.18);
   --ailora-grain-opacity: 0.026;
 }
 
@@ -262,6 +279,11 @@
   --ailora-action-bg: #93b6a8;
   --ailora-action-ink: #1d1c19;
   --ailora-action-hover: color-mix(in srgb, #93b6a8 86%, #ece6dc);
+  --ailora-shadow-soft: 0 1px 2px rgba(6, 5, 4, 0.34), 0 3px 10px rgba(6, 5, 4, 0.26);
+  --ailora-shadow-card: 0 2px 6px rgba(6, 5, 4, 0.36), 0 12px 30px rgba(6, 5, 4, 0.38);
+  --ailora-shadow-lifted: 0 4px 12px rgba(6, 5, 4, 0.4), 0 20px 44px rgba(6, 5, 4, 0.46);
+  --ailora-shadow-island: 0 6px 18px rgba(6, 5, 4, 0.42), 0 24px 52px rgba(6, 5, 4, 0.48);
+  --ailora-shadow-overlay: 0 20px 52px rgba(4, 3, 2, 0.58), 0 48px 108px rgba(4, 3, 2, 0.62);
   --ailora-grain-opacity: 0.032;
 }
 
@@ -310,6 +332,11 @@
   --ailora-action-bg: #86b3b0;
   --ailora-action-ink: #171d22;
   --ailora-action-hover: color-mix(in srgb, #86b3b0 86%, #e4eaee);
+  --ailora-shadow-soft: 0 1px 2px rgba(4, 12, 18, 0.34), 0 3px 10px rgba(4, 12, 18, 0.26);
+  --ailora-shadow-card: 0 2px 6px rgba(4, 12, 18, 0.36), 0 12px 30px rgba(4, 12, 18, 0.38);
+  --ailora-shadow-lifted: 0 4px 12px rgba(4, 12, 18, 0.4), 0 20px 44px rgba(4, 12, 18, 0.46);
+  --ailora-shadow-island: 0 6px 18px rgba(4, 12, 18, 0.42), 0 24px 52px rgba(4, 12, 18, 0.48);
+  --ailora-shadow-overlay: 0 20px 52px rgba(3, 9, 14, 0.58), 0 48px 108px rgba(3, 9, 14, 0.62);
   --ailora-grain-opacity: 0.032;
 }
 
@@ -359,6 +386,11 @@
     --ailora-action-bg: #93b6a8;
     --ailora-action-ink: #1d1c19;
     --ailora-action-hover: color-mix(in srgb, #93b6a8 86%, #ece6dc);
+    --ailora-shadow-soft: 0 1px 2px rgba(6, 5, 4, 0.34), 0 3px 10px rgba(6, 5, 4, 0.26);
+    --ailora-shadow-card: 0 2px 6px rgba(6, 5, 4, 0.36), 0 12px 30px rgba(6, 5, 4, 0.38);
+    --ailora-shadow-lifted: 0 4px 12px rgba(6, 5, 4, 0.4), 0 20px 44px rgba(6, 5, 4, 0.46);
+    --ailora-shadow-island: 0 6px 18px rgba(6, 5, 4, 0.42), 0 24px 52px rgba(6, 5, 4, 0.48);
+    --ailora-shadow-overlay: 0 20px 52px rgba(4, 3, 2, 0.58), 0 48px 108px rgba(4, 3, 2, 0.62);
     --ailora-grain-opacity: 0.032;
   }
 }

@@ -16,11 +16,15 @@ import { runCalmViewTransition } from './lib/motion.js';
 import {
   applyClientTheme,
   applyFontScale,
+  applyMotionIntensity,
   FONT_SCALE_STORAGE_KEY,
   getSavedFontScale,
+  getSavedMotionIntensity,
   getSavedThemePreference,
+  MOTION_INTENSITY_STORAGE_KEY,
   THEME_PREF_STORAGE_KEY,
 } from './lib/theme.js';
+import { AiloraMotionProvider } from './lib/motion-runtime.js';
 import type {
   AuthorizationEntry,
   ApprovalPolicyState,
@@ -298,6 +302,7 @@ export function App() {
   );
   const [uiPrefs, setUiPrefs] = useState<UiPrefs>(() => ({
     font_scale: applyFontScale(getSavedFontScale()),
+    motion_intensity: applyMotionIntensity(getSavedMotionIntensity()),
     quiet_hours_enabled: true,
     quiet_hours_start: '23:00',
     quiet_hours_end: '07:30',
@@ -778,6 +783,10 @@ export function App() {
   }, [uiPrefs.font_scale]);
 
   useEffect(() => {
+    applyMotionIntensity(uiPrefs.motion_intensity);
+  }, [uiPrefs.motion_intensity]);
+
+  useEffect(() => {
     document.documentElement.lang = locale;
   }, [locale]);
 
@@ -1072,7 +1081,7 @@ export function App() {
           }
           setUserState(nextUserState);
           if (settingsRes.value.ui_prefs) {
-            setUiPrefs(settingsRes.value.ui_prefs);
+            setUiPrefs((prev) => ({ ...prev, ...settingsRes.value.ui_prefs }));
           }
           try {
             if (
@@ -1419,7 +1428,7 @@ export function App() {
             .getSettings()
             .then((s) => {
               if (s?.user_state) setUserState(s.user_state);
-              if (s?.ui_prefs) setUiPrefs(s.ui_prefs);
+              if (s?.ui_prefs) setUiPrefs((prev) => ({ ...prev, ...s.ui_prefs }));
             })
             .catch(() => undefined);
           void ailoraApi
@@ -2684,1195 +2693,1211 @@ export function App() {
   }
 
   return (
-    <div className="desk-stage">
-      <div className="ailora-grain" aria-hidden="true" />
-      <a href="#ailoraComposer" className="skip-link">
-        {copy.skipToComposer}
-      </a>
+    <AiloraMotionProvider intensity={uiPrefs.motion_intensity}>
+      <div className="desk-stage">
+        <div className="ailora-grain" aria-hidden="true" />
+        <a href="#ailoraComposer" className="skip-link">
+          {copy.skipToComposer}
+        </a>
 
-      {/* Floating Top-Center Living Companion + Pure-Icon Bookmark Ribbon + Top-Right Controls */}
-      <TopCompanionBar
-        copy={copy}
-        displayName={displayName}
-        presence={chromePresence}
-        progress={effectiveProgress}
-        liveVideoEnabled={liveVideoEnabled}
-        presetId={presetId}
-        avatarConfig={avatarConfig}
-        ribbonOpen={ribbonOpen}
-        companionPanelOpen={companionPanelOpen}
-        workspaceView={workspaceView}
-        activeBoardId={activeBoardId}
-        threads={threads}
-        activeThreadId={activeThreadId}
-        pinnedBoards={pinnedBoards}
-        onClickCompanion={handleClickCompanion}
-        onFoldRibbon={() => setRibbonOpen(false)}
-        onClickDialogueIcon={() => {
-          setSplitDocked(false);
-          setActiveBoardId(null);
-          setSelectedLibraryItemId(null);
-          runCalmViewTransition(() => setWorkspaceView('dialogue'));
-        }}
-        onOpenWatch={() => {
-          setActiveBoardId(null);
-          setSelectedLibraryItemId(null);
-          runCalmViewTransition(() => setWorkspaceView('watch'));
-        }}
-        onOpenCollection={() => {
-          setActiveBoardId(null);
-          setSelectedLibraryItemId(null);
-          runCalmViewTransition(() => setWorkspaceView('collection'));
-        }}
-        onOpenBoard={(boardId) => {
-          setSelectedLibraryItemId(null);
-          setActiveBoardId(boardId);
-          runCalmViewTransition(() => setWorkspaceView('collection'));
-        }}
-        onWhisperCreateApp={() => seedComposerIdempotent(copy.whisperCreateApp)}
-        onOpenSearch={() => setSearchOpen(true)}
-        onOpenSettings={handleOpenSettings}
-        onSelectThread={handleSelectThread}
-        onCreateBranch={handleCreateBranch}
-        onRenameBranch={handleRenameBranch}
-        onTogglePinBranch={handleTogglePinBranch}
-        onToggleArchiveBranch={handleToggleArchiveBranch}
-        onDeleteBranch={handleDeleteBranch}
-      />
+        {/* Floating Top-Center Living Companion + Pure-Icon Bookmark Ribbon + Top-Right Controls */}
+        <TopCompanionBar
+          copy={copy}
+          displayName={displayName}
+          presence={chromePresence}
+          progress={effectiveProgress}
+          liveVideoEnabled={liveVideoEnabled}
+          presetId={presetId}
+          avatarConfig={avatarConfig}
+          ribbonOpen={ribbonOpen}
+          companionPanelOpen={companionPanelOpen}
+          workspaceView={workspaceView}
+          activeBoardId={activeBoardId}
+          threads={threads}
+          activeThreadId={activeThreadId}
+          pinnedBoards={pinnedBoards}
+          onClickCompanion={handleClickCompanion}
+          onFoldRibbon={() => setRibbonOpen(false)}
+          onClickDialogueIcon={() => {
+            setSplitDocked(false);
+            setActiveBoardId(null);
+            setSelectedLibraryItemId(null);
+            runCalmViewTransition(() => setWorkspaceView('dialogue'));
+          }}
+          onOpenWatch={() => {
+            setActiveBoardId(null);
+            setSelectedLibraryItemId(null);
+            runCalmViewTransition(() => setWorkspaceView('watch'));
+          }}
+          onOpenCollection={() => {
+            setActiveBoardId(null);
+            setSelectedLibraryItemId(null);
+            runCalmViewTransition(() => setWorkspaceView('collection'));
+          }}
+          onOpenBoard={(boardId) => {
+            setSelectedLibraryItemId(null);
+            setActiveBoardId(boardId);
+            runCalmViewTransition(() => setWorkspaceView('collection'));
+          }}
+          onWhisperCreateApp={() => seedComposerIdempotent(copy.whisperCreateApp)}
+          onOpenSearch={() => setSearchOpen(true)}
+          onOpenSettings={handleOpenSettings}
+          onSelectThread={handleSelectThread}
+          onCreateBranch={handleCreateBranch}
+          onRenameBranch={handleRenameBranch}
+          onTogglePinBranch={handleTogglePinBranch}
+          onToggleArchiveBranch={handleToggleArchiveBranch}
+          onDeleteBranch={handleDeleteBranch}
+        />
 
-      {/* Non-Pushing Floating Left Companion Panel */}
-      <CompanionPanel
-        open={companionPanelOpen}
-        activeTab={companionTab}
-        displayName={displayName}
-        presence={chromePresence}
-        progress={effectiveProgress}
-        liveVideoEnabled={liveVideoEnabled}
-        presetId={presetId}
-        avatarConfig={avatarConfig}
-        copy={copy}
-        locale={locale}
-        timezone={userState.timezone}
-        routines={routines}
-        runs={runs}
-        requests={requests}
-        capsuleItems={capsuleItems}
-        digestItems={digestItems}
-        identityDocs={identityDocs}
-        receiptEntry={showReceiptEntry ? latestReceiptEntry : null}
-        onOpenReceipt={showReceiptEntry ? (messageId) => setReceiptMessageId(messageId) : undefined}
-        showBrowserTab={isMobileViewport}
-        browserSessions={browserSessions}
-        onChangeTab={setCompanionTab}
-        onClose={() =>
-          runCalmViewTransition(() => {
-            setCompanionPanelOpen(false);
-            setRibbonOpen(false);
-          })
-        }
-        onDismissAttention={handleDismissAttention}
-        onDismissReminder={handleDismissReminder}
-        onDismissAllReminders={handleDismissAllReminders}
-        onWhisperEditPortrait={() => seedComposerIdempotent(copy.whisperEditPortrait)}
-        onRestoreDefaultAvatar={async () => {
-          const updated = await ailoraApi.patchCharacter({ restore_default_avatar: true });
-          setAvatarConfig(updated.character.avatar);
-        }}
-        onInspectRun={handleInspectRun}
-        onInspectRoutine={handleInspectRoutine}
-        onInspectRequest={handleInspectRequest}
-        onInspectBrowserSession={handleInspectBrowserSession}
-        onOpenIdentityDoc={(docKey) => setOpenDocKey(docKey)}
-      />
+        {/* Non-Pushing Floating Left Companion Panel */}
+        <CompanionPanel
+          open={companionPanelOpen}
+          activeTab={companionTab}
+          displayName={displayName}
+          presence={chromePresence}
+          progress={effectiveProgress}
+          liveVideoEnabled={liveVideoEnabled}
+          presetId={presetId}
+          avatarConfig={avatarConfig}
+          copy={copy}
+          locale={locale}
+          timezone={userState.timezone}
+          routines={routines}
+          runs={runs}
+          requests={requests}
+          capsuleItems={capsuleItems}
+          digestItems={digestItems}
+          identityDocs={identityDocs}
+          receiptEntry={showReceiptEntry ? latestReceiptEntry : null}
+          onOpenReceipt={
+            showReceiptEntry ? (messageId) => setReceiptMessageId(messageId) : undefined
+          }
+          showBrowserTab={isMobileViewport}
+          browserSessions={browserSessions}
+          onChangeTab={setCompanionTab}
+          onClose={() =>
+            runCalmViewTransition(() => {
+              setCompanionPanelOpen(false);
+              setRibbonOpen(false);
+            })
+          }
+          onDismissAttention={handleDismissAttention}
+          onDismissReminder={handleDismissReminder}
+          onDismissAllReminders={handleDismissAllReminders}
+          onWhisperEditPortrait={() => seedComposerIdempotent(copy.whisperEditPortrait)}
+          onRestoreDefaultAvatar={async () => {
+            const updated = await ailoraApi.patchCharacter({ restore_default_avatar: true });
+            setAvatarConfig(updated.character.avatar);
+          }}
+          onInspectRun={handleInspectRun}
+          onInspectRoutine={handleInspectRoutine}
+          onInspectRequest={handleInspectRequest}
+          onInspectBrowserSession={handleInspectBrowserSession}
+          onOpenIdentityDoc={(docKey) => setOpenDocKey(docKey)}
+        />
 
-      {/* Main Stage (Single-column by default; draggable side-by-side split on wide desktops only) */}
-      <div
-        ref={workspaceContainerRef}
-        className="desk-workspace"
-        data-split={isSplit ? 'true' : 'false'}
-        data-companion-open={companionPanelOpen ? 'true' : 'false'}
-        data-resizing={isResizingSplit ? 'true' : undefined}
-        style={
-          isSplit
-            ? ({ '--ailora-split-left': `${splitLeftPct}%` } as React.CSSProperties)
-            : undefined
-        }
-      >
-        {showDialoguePane ? (
-          <main
-            className="desk-dialogue-pane"
-            data-ribbon-open={ribbonOpen ? 'true' : 'false'}
-            data-compact-top={companionPanelOpen || workspaceView !== 'dialogue' ? 'true' : 'false'}
-            onDragOver={(e) => {
-              if (e.dataTransfer.types.includes('Files')) e.preventDefault();
-            }}
-            onDrop={(e) => {
-              if (e.dataTransfer.files?.length) {
-                e.preventDefault();
-                void handleStageChatFiles(e.dataTransfer.files);
+        {/* Main Stage (Single-column by default; draggable side-by-side split on wide desktops only) */}
+        <div
+          ref={workspaceContainerRef}
+          className="desk-workspace"
+          data-split={isSplit ? 'true' : 'false'}
+          data-companion-open={companionPanelOpen ? 'true' : 'false'}
+          data-resizing={isResizingSplit ? 'true' : undefined}
+          style={
+            isSplit
+              ? ({ '--ailora-split-left': `${splitLeftPct}%` } as React.CSSProperties)
+              : undefined
+          }
+        >
+          {showDialoguePane ? (
+            <main
+              className="desk-dialogue-pane"
+              data-ribbon-open={ribbonOpen ? 'true' : 'false'}
+              data-compact-top={
+                companionPanelOpen || workspaceView !== 'dialogue' ? 'true' : 'false'
               }
-            }}
-          >
-            <div className="chat-top-fade" aria-hidden="true" />
-            <div className="desk-dialogue-column">
-              <ChatStream
-                threadId={activeThreadId}
-                messages={messages}
-                streamingText={streamingText}
-                turnError={turnError}
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+              }}
+              onDrop={(e) => {
+                if (e.dataTransfer.files?.length) {
+                  e.preventDefault();
+                  void handleStageChatFiles(e.dataTransfer.files);
+                }
+              }}
+            >
+              <div className="chat-top-fade" aria-hidden="true" />
+              <div className="desk-dialogue-column">
+                <ChatStream
+                  threadId={activeThreadId}
+                  messages={messages}
+                  streamingText={streamingText}
+                  turnError={turnError}
+                  copy={copy}
+                  locale={locale}
+                  timezone={userState.timezone}
+                  chapterDate={chapterDate}
+                  highlightedMessageId={highlightedMessageId}
+                  scrollTarget={scrollTarget}
+                  onScrollTargetHandled={() => setScrollTarget(null)}
+                  onResolveChoice={(messageId, label, selectedIds, answers) =>
+                    handleResolveChoice(messageId, label, selectedIds, answers)
+                  }
+                  onApproveSlip={handleApproveSlip}
+                  onDecideCheckpoint={(_messageId, checkpointId, decision, comment) =>
+                    handleDecideCheckpoint(checkpointId, decision, comment)
+                  }
+                  onDismissApproval={(_messageId, approvalId) => handleDismissApproval(approvalId)}
+                  onReissueApproval={(_messageId, approvalId) => handleReissueApproval(approvalId)}
+                  onDecideRoutineSetup={handleDecideRoutineSetup}
+                  onDecidePluginCard={handleDecidePluginCard}
+                  onSelectThemeFromSlip={handleSelectThemeFromSlip}
+                  onDecideProposalSlip={handleDecideProposalSlip}
+                  onOpenAttachment={(libraryItemId) => {
+                    setActiveBoardId(null);
+                    setSelectedLibraryItemId(libraryItemId);
+                    runCalmViewTransition(() => setWorkspaceView('collection'));
+                  }}
+                  onOpenBoard={(boardId) => {
+                    setSelectedLibraryItemId(null);
+                    setActiveBoardId(boardId);
+                    runCalmViewTransition(() => setWorkspaceView('collection'));
+                  }}
+                  onReplyToMessage={(quote) => {
+                    setReplyQuote(quote);
+                    window.requestAnimationFrame(() => composerRef.current?.focus());
+                  }}
+                  onOpenReceipt={
+                    showReceiptEntry ? (messageId) => setReceiptMessageId(messageId) : undefined
+                  }
+                  onInspectBrowserSession={handleInspectBrowserSession}
+                  onBrowserSessionAction={(sessionId, action) => {
+                    void handleBrowserSessionAction(sessionId, action);
+                  }}
+                />
+
+                <ComposerDock
+                  composerRef={composerRef}
+                  uploadInputRef={uploadInputRef}
+                  copy={copy}
+                  locale={locale}
+                  value={composerText}
+                  stagedRefs={stagedRefs}
+                  stagedAttachments={stagedAttachments}
+                  transientNote={transientNote}
+                  transientAction={transientAction}
+                  recording={recording}
+                  presence={chromePresence}
+                  progress={effectiveProgress}
+                  onChangeText={setComposerText}
+                  onTypingChange={(typing) => {
+                    setComposerTyping(typing);
+                    if (typingTimerRef.current !== null) {
+                      window.clearTimeout(typingTimerRef.current);
+                    }
+                    if (typing) {
+                      typingTimerRef.current = window.setTimeout(() => {
+                        setComposerTyping(false);
+                        typingTimerRef.current = null;
+                      }, 2200);
+                    }
+                  }}
+                  onRemoveRef={(refId) =>
+                    setStagedRefs((prev) => prev.filter((r) => r.id !== refId))
+                  }
+                  onUpdateSnippetRef={(refId, content) => {
+                    setStagedRefs((prev) =>
+                      prev.map((ref) => (ref.id === refId ? { ...ref, content } : ref)),
+                    );
+                  }}
+                  onAddSnippetRef={(pastedText) => {
+                    const firstLine =
+                      pastedText
+                        .split(/\r?\n/)
+                        .map((line) => line.trim())
+                        .find(Boolean) ?? '';
+                    const refId = `snippet:${Date.now()}`;
+                    setStagedRefs((prev) => [
+                      ...prev.slice(-7),
+                      {
+                        id: refId,
+                        kind: 'snippet',
+                        title: firstLine.slice(0, 40) || copy.composerRefSnippet,
+                        content: pastedText.slice(0, 30_000),
+                      },
+                    ]);
+                  }}
+                  replyQuote={replyQuote}
+                  onClearReplyQuote={() => setReplyQuote(null)}
+                  onStageFiles={handleStageChatFiles}
+                  onRemoveAttachment={(libId) =>
+                    setStagedAttachments((prev) => prev.filter((x) => x.library_item_id !== libId))
+                  }
+                  onToggleVoice={handleToggleVoice}
+                  onSend={() => void sendMessageText()}
+                  onKeyDown={handleComposerKeyDown}
+                />
+              </div>
+            </main>
+          ) : null}
+
+          {isSplit ? (
+            <div
+              role="separator"
+              tabIndex={0}
+              aria-orientation="vertical"
+              aria-label={copy.navDockSplit}
+              aria-valuemin={32}
+              aria-valuemax={68}
+              aria-valuenow={Math.round(splitLeftPct)}
+              onPointerDown={startSplitResize}
+              onKeyDown={onSplitKeyDown}
+              className="split-resizer"
+            />
+          ) : null}
+
+          {workspaceView === 'watch' ? (
+            <SurfaceBoundary
+              loadingLabel={copy.surfaceLoadingLabel}
+              errorLabel={copy.surfaceLoadFailed}
+              reloadLabel={copy.surfaceReloadBtn}
+            >
+              <WatchWorkspace
                 copy={copy}
                 locale={locale}
                 timezone={userState.timezone}
-                chapterDate={chapterDate}
-                highlightedMessageId={highlightedMessageId}
-                scrollTarget={scrollTarget}
-                onScrollTargetHandled={() => setScrollTarget(null)}
-                onResolveChoice={(messageId, label, selectedIds, answers) =>
-                  handleResolveChoice(messageId, label, selectedIds, answers)
-                }
-                onApproveSlip={handleApproveSlip}
-                onDecideCheckpoint={(_messageId, checkpointId, decision, comment) =>
-                  handleDecideCheckpoint(checkpointId, decision, comment)
-                }
-                onDismissApproval={(_messageId, approvalId) => handleDismissApproval(approvalId)}
-                onReissueApproval={(_messageId, approvalId) => handleReissueApproval(approvalId)}
-                onDecideRoutineSetup={handleDecideRoutineSetup}
-                onDecidePluginCard={handleDecidePluginCard}
-                onSelectThemeFromSlip={handleSelectThemeFromSlip}
-                onDecideProposalSlip={handleDecideProposalSlip}
-                onOpenAttachment={(libraryItemId) => {
-                  setActiveBoardId(null);
-                  setSelectedLibraryItemId(libraryItemId);
-                  runCalmViewTransition(() => setWorkspaceView('collection'));
+                docked={isSplit}
+                allowDockSplit={isDesktopViewport}
+                goals={goals}
+                routines={routines}
+                runs={runs}
+                focusGoal={watchFocusRequest}
+                onFocusConsumed={() => setWatchFocusRequest(null)}
+                onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
+                onDiscussInChat={handleCiteToChat}
+                onSelectStarterCategory={handleSelectWatchStarter}
+                onCreateGoal={async (input) => {
+                  const created = await ailoraApi.createGoal({
+                    thread_id: activeThreadId,
+                    ...input,
+                  });
+                  setGoals((prev) => [created, ...prev]);
                 }}
-                onOpenBoard={(boardId) => {
-                  setSelectedLibraryItemId(null);
-                  setActiveBoardId(boardId);
-                  runCalmViewTransition(() => setWorkspaceView('collection'));
-                }}
-                onReplyToMessage={(quote) => {
-                  setReplyQuote(quote);
-                  window.requestAnimationFrame(() => composerRef.current?.focus());
-                }}
-                onOpenReceipt={
-                  showReceiptEntry ? (messageId) => setReceiptMessageId(messageId) : undefined
-                }
-                onInspectBrowserSession={handleInspectBrowserSession}
-                onBrowserSessionAction={(sessionId, action) => {
-                  void handleBrowserSessionAction(sessionId, action);
-                }}
-              />
-
-              <ComposerDock
-                composerRef={composerRef}
-                uploadInputRef={uploadInputRef}
-                copy={copy}
-                locale={locale}
-                value={composerText}
-                stagedRefs={stagedRefs}
-                stagedAttachments={stagedAttachments}
-                transientNote={transientNote}
-                transientAction={transientAction}
-                recording={recording}
-                onChangeText={setComposerText}
-                onTypingChange={(typing) => {
-                  setComposerTyping(typing);
-                  if (typingTimerRef.current !== null) {
-                    window.clearTimeout(typingTimerRef.current);
-                  }
-                  if (typing) {
-                    typingTimerRef.current = window.setTimeout(() => {
-                      setComposerTyping(false);
-                      typingTimerRef.current = null;
-                    }, 2200);
+                onPatchGoal={async (id, input) => {
+                  const updated = await ailoraApi.patchGoal(id, input);
+                  setGoals((prev) => prev.map((g) => (g.id === id ? updated : g)));
+                  if (input.status !== undefined) {
+                    void ailoraApi
+                      .listRoutines()
+                      .then((r) => setRoutines(r.routines))
+                      .catch(() => undefined);
+                    if ((updated.closed_routine_ids?.length ?? 0) > 0) {
+                      showTransientNote(copy.goalRoutinesClosedNote);
+                    } else if ((updated.reopened_routine_ids?.length ?? 0) > 0) {
+                      showTransientNote(copy.goalRoutinesReopenedNote);
+                    }
                   }
                 }}
-                onRemoveRef={(refId) => setStagedRefs((prev) => prev.filter((r) => r.id !== refId))}
-                onUpdateSnippetRef={(refId, content) => {
-                  setStagedRefs((prev) =>
-                    prev.map((ref) => (ref.id === refId ? { ...ref, content } : ref)),
-                  );
-                }}
-                onAddSnippetRef={(pastedText) => {
-                  const firstLine =
-                    pastedText
-                      .split(/\r?\n/)
-                      .map((line) => line.trim())
-                      .find(Boolean) ?? '';
-                  const refId = `snippet:${Date.now()}`;
-                  setStagedRefs((prev) => [
-                    ...prev.slice(-7),
-                    {
-                      id: refId,
-                      kind: 'snippet',
-                      title: firstLine.slice(0, 40) || copy.composerRefSnippet,
-                      content: pastedText.slice(0, 30_000),
-                    },
-                  ]);
-                }}
-                replyQuote={replyQuote}
-                onClearReplyQuote={() => setReplyQuote(null)}
-                onStageFiles={handleStageChatFiles}
-                onRemoveAttachment={(libId) =>
-                  setStagedAttachments((prev) => prev.filter((x) => x.library_item_id !== libId))
-                }
-                onToggleVoice={handleToggleVoice}
-                onSend={() => void sendMessageText()}
-                onKeyDown={handleComposerKeyDown}
-              />
-            </div>
-          </main>
-        ) : null}
-
-        {isSplit ? (
-          <div
-            role="separator"
-            tabIndex={0}
-            aria-orientation="vertical"
-            aria-label={copy.navDockSplit}
-            aria-valuemin={32}
-            aria-valuemax={68}
-            aria-valuenow={Math.round(splitLeftPct)}
-            onPointerDown={startSplitResize}
-            onKeyDown={onSplitKeyDown}
-            className="split-resizer"
-          />
-        ) : null}
-
-        {workspaceView === 'watch' ? (
-          <SurfaceBoundary
-            loadingLabel={copy.surfaceLoadingLabel}
-            errorLabel={copy.surfaceLoadFailed}
-            reloadLabel={copy.surfaceReloadBtn}
-          >
-            <WatchWorkspace
-              copy={copy}
-              locale={locale}
-              timezone={userState.timezone}
-              docked={isSplit}
-              allowDockSplit={isDesktopViewport}
-              goals={goals}
-              routines={routines}
-              runs={runs}
-              focusGoal={watchFocusRequest}
-              onFocusConsumed={() => setWatchFocusRequest(null)}
-              onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
-              onDiscussInChat={handleCiteToChat}
-              onSelectStarterCategory={handleSelectWatchStarter}
-              onCreateGoal={async (input) => {
-                const created = await ailoraApi.createGoal({
-                  thread_id: activeThreadId,
-                  ...input,
-                });
-                setGoals((prev) => [created, ...prev]);
-              }}
-              onPatchGoal={async (id, input) => {
-                const updated = await ailoraApi.patchGoal(id, input);
-                setGoals((prev) => prev.map((g) => (g.id === id ? updated : g)));
-                if (input.status !== undefined) {
+                onDeleteGoal={async (id) => {
+                  const res = await ailoraApi.deleteGoal(id);
+                  setGoals((prev) => prev.filter((g) => g.id !== id && g.parent_id !== id));
                   void ailoraApi
                     .listRoutines()
                     .then((r) => setRoutines(r.routines))
                     .catch(() => undefined);
-                  if ((updated.closed_routine_ids?.length ?? 0) > 0) {
-                    showTransientNote(copy.goalRoutinesClosedNote);
-                  } else if ((updated.reopened_routine_ids?.length ?? 0) > 0) {
-                    showTransientNote(copy.goalRoutinesReopenedNote);
+                  if ((res.deleted_routine_titles?.length ?? 0) > 0) {
+                    showTransientNote(copy.goalDeletedRoutinesNote);
                   }
-                }
-              }}
-              onDeleteGoal={async (id) => {
-                const res = await ailoraApi.deleteGoal(id);
-                setGoals((prev) => prev.filter((g) => g.id !== id && g.parent_id !== id));
-                void ailoraApi
-                  .listRoutines()
-                  .then((r) => setRoutines(r.routines))
-                  .catch(() => undefined);
-                if ((res.deleted_routine_titles?.length ?? 0) > 0) {
-                  showTransientNote(copy.goalDeletedRoutinesNote);
-                }
-              }}
-              onCreateRoutine={async (input) => {
-                const created = await ailoraApi.createRoutine(input);
-                setRoutines((prev) => [created, ...prev]);
-              }}
-              onInspectRoutine={handleInspectRoutine}
-              onInspectRun={handleInspectRun}
-              onLibraryChanged={async () => {
-                const lib = await ailoraApi.listLibrary();
-                setLibraryItems(lib.items);
-              }}
-            />
-          </SurfaceBoundary>
-        ) : null}
+                }}
+                onCreateRoutine={async (input) => {
+                  const created = await ailoraApi.createRoutine(input);
+                  setRoutines((prev) => [created, ...prev]);
+                }}
+                onInspectRoutine={handleInspectRoutine}
+                onInspectRun={handleInspectRun}
+                onLibraryChanged={async () => {
+                  const lib = await ailoraApi.listLibrary();
+                  setLibraryItems(lib.items);
+                }}
+              />
+            </SurfaceBoundary>
+          ) : null}
 
-        {workspaceView === 'collection' ? (
+          {workspaceView === 'collection' ? (
+            <SurfaceBoundary
+              loadingLabel={copy.surfaceLoadingLabel}
+              errorLabel={copy.surfaceLoadFailed}
+              reloadLabel={copy.surfaceReloadBtn}
+            >
+              <CollectionWorkspace
+                copy={copy}
+                locale={locale}
+                timezone={userState.timezone}
+                resolvedTheme={resolvedTheme}
+                docked={isSplit}
+                allowDockSplit={isDesktopViewport}
+                boards={boards}
+                libraryItems={libraryItems}
+                goalRunIds={goalRunIds}
+                trash={libraryTrash}
+                selectedBoardId={activeBoardId}
+                selectedItemId={selectedLibraryItemId}
+                onSelectBoard={setActiveBoardId}
+                onSelectItem={setSelectedLibraryItemId}
+                onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
+                onCiteToChat={handleCiteToChat}
+                onEditAppInChat={(title) =>
+                  seedComposerIdempotent(
+                    `${copy.editAppInChatPrefix}${title}${copy.common.editAppInChatSuffix}`,
+                  )
+                }
+                onUploadFile={handleUploadFile}
+                onLoadTrash={async () => {
+                  const tr = await ailoraApi.listLibraryTrash();
+                  setLibraryTrash(tr);
+                }}
+                onRestoreLibraryItem={async (id) => {
+                  const restored = await ailoraApi.restoreLibraryItem(id);
+                  setLibraryItems((prev) => [
+                    restored,
+                    ...prev.filter((x) => x.id !== restored.id),
+                  ]);
+                  const [tr, br] = await Promise.all([
+                    ailoraApi.listLibraryTrash(),
+                    ailoraApi.listBoards(),
+                  ]);
+                  setLibraryTrash(tr);
+                  setBoards(br.items);
+                  showTransientNote(copy.collectionTrashRestored);
+                }}
+                onRestoreBoard={async (id) => {
+                  const restored = await ailoraApi.restoreBoard(id);
+                  setBoards((prev) => [restored, ...prev.filter((b) => b.id !== restored.id)]);
+                  const [tr, lib] = await Promise.all([
+                    ailoraApi.listLibraryTrash(),
+                    ailoraApi.listLibrary(),
+                  ]);
+                  setLibraryTrash(tr);
+                  setLibraryItems(lib.items);
+                  showTransientNote(copy.collectionTrashRestored);
+                }}
+                onPermanentDeleteLibraryItem={async (id) => {
+                  await ailoraApi.deleteLibraryItem(id, { permanent: true });
+                  const tr = await ailoraApi.listLibraryTrash();
+                  setLibraryTrash(tr);
+                }}
+                onPermanentDeleteBoard={async (id) => {
+                  await ailoraApi.deleteBoard(id, { permanent: true });
+                  const tr = await ailoraApi.listLibraryTrash();
+                  setLibraryTrash(tr);
+                }}
+                onEmptyTrash={async () => {
+                  await ailoraApi.emptyLibraryTrash();
+                  const tr = await ailoraApi.listLibraryTrash();
+                  setLibraryTrash(tr);
+                }}
+                onUpdateLibraryItem={async (id, input) => {
+                  const updated = await ailoraApi.updateLibraryItem(id, input);
+                  setLibraryItems((prev) => prev.map((x) => (x.id === id ? updated : x)));
+                }}
+                onDeleteLibraryItem={async (id) => {
+                  await ailoraApi.deleteLibraryItem(id);
+                  const removedBoardIds = new Set(
+                    boards.filter((b) => b.entry_library_item_id === id).map((b) => b.id),
+                  );
+                  setLibraryItems((prev) => prev.filter((x) => x.id !== id));
+                  if (removedBoardIds.size > 0) {
+                    setBoards((prev) => prev.filter((b) => !removedBoardIds.has(b.id)));
+                    if (activeBoardId && removedBoardIds.has(activeBoardId)) setActiveBoardId(null);
+                  }
+                  if (selectedLibraryItemId === id) setSelectedLibraryItemId(null);
+                  void ailoraApi
+                    .listLibraryTrash()
+                    .then((tr) => setLibraryTrash(tr))
+                    .catch(() => undefined);
+                  showTransientNote(copy.collectionMovedToTrash, {
+                    label: copy.collectionUndoBtn,
+                    onAction: () => {
+                      void ailoraApi
+                        .restoreLibraryItem(id)
+                        .then(async (restored) => {
+                          setLibraryItems((prev) => [
+                            restored,
+                            ...prev.filter((x) => x.id !== restored.id),
+                          ]);
+                          const [tr, br] = await Promise.all([
+                            ailoraApi.listLibraryTrash(),
+                            ailoraApi.listBoards(),
+                          ]);
+                          setLibraryTrash(tr);
+                          setBoards(br.items);
+                          showTransientNote(copy.collectionTrashRestored);
+                        })
+                        .catch(() => undefined);
+                    },
+                  });
+                }}
+                onPatchBoard={async (id, input) => {
+                  const updated = await ailoraApi.patchBoard(id, input);
+                  setBoards((prev) => prev.map((b) => (b.id === id ? updated : b)));
+                  if (input.title && updated.entry_library_item_id) {
+                    setLibraryItems((prev) =>
+                      prev.map((x) =>
+                        x.id === updated.entry_library_item_id ? { ...x, title: updated.title } : x,
+                      ),
+                    );
+                  }
+                }}
+                onReorderBoards={async (orderedIds) => {
+                  const res = await ailoraApi.reorderBoards(orderedIds);
+                  setBoards(res.items);
+                }}
+                onDeleteBoard={async (id) => {
+                  const target = boards.find((b) => b.id === id);
+                  const res = await ailoraApi.deleteBoard(id);
+                  const removedLibIds = new Set<string>(res.deleted_library_item_ids ?? []);
+                  if (res.deleted_library_item_id) removedLibIds.add(res.deleted_library_item_id);
+                  if (target?.entry_library_item_id)
+                    removedLibIds.add(target.entry_library_item_id);
+                  setBoards((prev) => prev.filter((b) => b.id !== id));
+                  if (removedLibIds.size > 0) {
+                    setLibraryItems((prev) => prev.filter((x) => !removedLibIds.has(x.id)));
+                    if (selectedLibraryItemId && removedLibIds.has(selectedLibraryItemId)) {
+                      setSelectedLibraryItemId(null);
+                    }
+                  }
+                  if (activeBoardId === id) setActiveBoardId(null);
+                  void ailoraApi
+                    .listLibraryTrash()
+                    .then((tr) => setLibraryTrash(tr))
+                    .catch(() => undefined);
+                  showTransientNote(copy.collectionMovedToTrash, {
+                    label: copy.collectionUndoBtn,
+                    onAction: () => {
+                      void ailoraApi
+                        .restoreBoard(id)
+                        .then(async (restored) => {
+                          setBoards((prev) => [
+                            restored,
+                            ...prev.filter((b) => b.id !== restored.id),
+                          ]);
+                          const [tr, lib] = await Promise.all([
+                            ailoraApi.listLibraryTrash(),
+                            ailoraApi.listLibrary(),
+                          ]);
+                          setLibraryTrash(tr);
+                          setLibraryItems(lib.items);
+                          showTransientNote(copy.collectionTrashRestored);
+                        })
+                        .catch(() => undefined);
+                    },
+                  });
+                }}
+                onPromoteLibraryToBoard={async (itemId) => {
+                  const board = await ailoraApi.promoteLibraryItemToBoard(itemId);
+                  setBoards((prev) => {
+                    const exists = prev.some((b) => b.id === board.id);
+                    return exists
+                      ? prev.map((b) => (b.id === board.id ? board : b))
+                      : [board, ...prev];
+                  });
+                  setSelectedLibraryItemId(null);
+                  setActiveBoardId(board.id);
+                }}
+                filesTreeRequest={filesTreeRequest}
+                onBulkTrash={async ({ boardIds, libraryItemIds }) => {
+                  const res = await ailoraApi.bulkLibrary({
+                    action: 'trash',
+                    board_ids: [...boardIds],
+                    library_item_ids: [...libraryItemIds],
+                  });
+                  const [br, lib, tr] = await Promise.all([
+                    ailoraApi.listBoards(),
+                    ailoraApi.listLibrary(),
+                    ailoraApi.listLibraryTrash(),
+                  ]);
+                  setBoards(br.items);
+                  setLibraryItems(lib.items);
+                  setLibraryTrash(tr);
+                  if (activeBoardId && boardIds.includes(activeBoardId)) setActiveBoardId(null);
+                  if (selectedLibraryItemId && libraryItemIds.includes(selectedLibraryItemId)) {
+                    setSelectedLibraryItemId(null);
+                  }
+                  const suffix =
+                    res.failed > 0
+                      ? copy.common.bulkFailedSuffixTemplate.replace('{failed}', String(res.failed))
+                      : '';
+                  showTransientNote(`${copy.collectionBulkTrashDone}${suffix}`);
+                }}
+                onBulkRestore={async ({ boardIds, libraryItemIds }) => {
+                  const res = await ailoraApi.bulkLibrary({
+                    action: 'restore',
+                    board_ids: [...boardIds],
+                    library_item_ids: [...libraryItemIds],
+                  });
+                  const [br, lib, tr] = await Promise.all([
+                    ailoraApi.listBoards(),
+                    ailoraApi.listLibrary(),
+                    ailoraApi.listLibraryTrash(),
+                  ]);
+                  setBoards(br.items);
+                  setLibraryItems(lib.items);
+                  setLibraryTrash(tr);
+                  const suffix =
+                    res.failed > 0
+                      ? copy.common.bulkFailedSuffixTemplate.replace('{failed}', String(res.failed))
+                      : '';
+                  showTransientNote(`${copy.collectionBulkRestoreDone}${suffix}`);
+                }}
+                onBulkPermanentDelete={async ({ boardIds, libraryItemIds }) => {
+                  const res = await ailoraApi.bulkLibrary({
+                    action: 'permanent_delete',
+                    board_ids: [...boardIds],
+                    library_item_ids: [...libraryItemIds],
+                  });
+                  const [br, lib, tr] = await Promise.all([
+                    ailoraApi.listBoards(),
+                    ailoraApi.listLibrary(),
+                    ailoraApi.listLibraryTrash(),
+                  ]);
+                  setBoards(br.items);
+                  setLibraryItems(lib.items);
+                  setLibraryTrash(tr);
+                  if (activeBoardId && boardIds.includes(activeBoardId)) setActiveBoardId(null);
+                  if (selectedLibraryItemId && libraryItemIds.includes(selectedLibraryItemId)) {
+                    setSelectedLibraryItemId(null);
+                  }
+                  const suffix =
+                    res.failed > 0
+                      ? copy.common.bulkFailedSuffixTemplate.replace('{failed}', String(res.failed))
+                      : '';
+                  showTransientNote(`${copy.collectionBulkDeleteDone}${suffix}`);
+                }}
+              />
+            </SurfaceBoundary>
+          ) : null}
+        </div>
+
+        {/* Editorial 4-Document Reader & Editor (自述 / 心性 / 关于你 / 记忆) */}
+        {openDocKey !== null ? (
           <SurfaceBoundary
             loadingLabel={copy.surfaceLoadingLabel}
             errorLabel={copy.surfaceLoadFailed}
             reloadLabel={copy.surfaceReloadBtn}
+            overlay
           >
-            <CollectionWorkspace
+            <EditorialDocView
+              open
+              docKey={openDocKey}
+              doc={openDocRecord}
               copy={copy}
-              locale={locale}
-              timezone={userState.timezone}
-              resolvedTheme={resolvedTheme}
-              docked={isSplit}
-              allowDockSplit={isDesktopViewport}
-              boards={boards}
-              libraryItems={libraryItems}
-              goalRunIds={goalRunIds}
-              trash={libraryTrash}
-              selectedBoardId={activeBoardId}
-              selectedItemId={selectedLibraryItemId}
-              onSelectBoard={setActiveBoardId}
-              onSelectItem={setSelectedLibraryItemId}
-              onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
-              onCiteToChat={handleCiteToChat}
-              onEditAppInChat={(title) =>
-                seedComposerIdempotent(
-                  `${copy.editAppInChatPrefix}${title}${copy.common.editAppInChatSuffix}`,
-                )
-              }
-              onUploadFile={handleUploadFile}
-              onLoadTrash={async () => {
-                const tr = await ailoraApi.listLibraryTrash();
-                setLibraryTrash(tr);
-              }}
-              onRestoreLibraryItem={async (id) => {
-                const restored = await ailoraApi.restoreLibraryItem(id);
-                setLibraryItems((prev) => [restored, ...prev.filter((x) => x.id !== restored.id)]);
-                const [tr, br] = await Promise.all([
-                  ailoraApi.listLibraryTrash(),
-                  ailoraApi.listBoards(),
-                ]);
-                setLibraryTrash(tr);
-                setBoards(br.items);
-                showTransientNote(copy.collectionTrashRestored);
-              }}
-              onRestoreBoard={async (id) => {
-                const restored = await ailoraApi.restoreBoard(id);
-                setBoards((prev) => [restored, ...prev.filter((b) => b.id !== restored.id)]);
-                const [tr, lib] = await Promise.all([
-                  ailoraApi.listLibraryTrash(),
-                  ailoraApi.listLibrary(),
-                ]);
-                setLibraryTrash(tr);
-                setLibraryItems(lib.items);
-                showTransientNote(copy.collectionTrashRestored);
-              }}
-              onPermanentDeleteLibraryItem={async (id) => {
-                await ailoraApi.deleteLibraryItem(id, { permanent: true });
-                const tr = await ailoraApi.listLibraryTrash();
-                setLibraryTrash(tr);
-              }}
-              onPermanentDeleteBoard={async (id) => {
-                await ailoraApi.deleteBoard(id, { permanent: true });
-                const tr = await ailoraApi.listLibraryTrash();
-                setLibraryTrash(tr);
-              }}
-              onEmptyTrash={async () => {
-                await ailoraApi.emptyLibraryTrash();
-                const tr = await ailoraApi.listLibraryTrash();
-                setLibraryTrash(tr);
-              }}
-              onUpdateLibraryItem={async (id, input) => {
-                const updated = await ailoraApi.updateLibraryItem(id, input);
-                setLibraryItems((prev) => prev.map((x) => (x.id === id ? updated : x)));
-              }}
-              onDeleteLibraryItem={async (id) => {
-                await ailoraApi.deleteLibraryItem(id);
-                const removedBoardIds = new Set(
-                  boards.filter((b) => b.entry_library_item_id === id).map((b) => b.id),
-                );
-                setLibraryItems((prev) => prev.filter((x) => x.id !== id));
-                if (removedBoardIds.size > 0) {
-                  setBoards((prev) => prev.filter((b) => !removedBoardIds.has(b.id)));
-                  if (activeBoardId && removedBoardIds.has(activeBoardId)) setActiveBoardId(null);
-                }
-                if (selectedLibraryItemId === id) setSelectedLibraryItemId(null);
-                void ailoraApi
-                  .listLibraryTrash()
-                  .then((tr) => setLibraryTrash(tr))
-                  .catch(() => undefined);
-                showTransientNote(copy.collectionMovedToTrash, {
-                  label: copy.collectionUndoBtn,
-                  onAction: () => {
-                    void ailoraApi
-                      .restoreLibraryItem(id)
-                      .then(async (restored) => {
-                        setLibraryItems((prev) => [
-                          restored,
-                          ...prev.filter((x) => x.id !== restored.id),
-                        ]);
-                        const [tr, br] = await Promise.all([
-                          ailoraApi.listLibraryTrash(),
-                          ailoraApi.listBoards(),
-                        ]);
-                        setLibraryTrash(tr);
-                        setBoards(br.items);
-                        showTransientNote(copy.collectionTrashRestored);
-                      })
-                      .catch(() => undefined);
-                  },
-                });
-              }}
-              onPatchBoard={async (id, input) => {
-                const updated = await ailoraApi.patchBoard(id, input);
-                setBoards((prev) => prev.map((b) => (b.id === id ? updated : b)));
-                if (input.title && updated.entry_library_item_id) {
-                  setLibraryItems((prev) =>
-                    prev.map((x) =>
-                      x.id === updated.entry_library_item_id ? { ...x, title: updated.title } : x,
-                    ),
-                  );
-                }
-              }}
-              onReorderBoards={async (orderedIds) => {
-                const res = await ailoraApi.reorderBoards(orderedIds);
-                setBoards(res.items);
-              }}
-              onDeleteBoard={async (id) => {
-                const target = boards.find((b) => b.id === id);
-                const res = await ailoraApi.deleteBoard(id);
-                const removedLibIds = new Set<string>(res.deleted_library_item_ids ?? []);
-                if (res.deleted_library_item_id) removedLibIds.add(res.deleted_library_item_id);
-                if (target?.entry_library_item_id) removedLibIds.add(target.entry_library_item_id);
-                setBoards((prev) => prev.filter((b) => b.id !== id));
-                if (removedLibIds.size > 0) {
-                  setLibraryItems((prev) => prev.filter((x) => !removedLibIds.has(x.id)));
-                  if (selectedLibraryItemId && removedLibIds.has(selectedLibraryItemId)) {
-                    setSelectedLibraryItemId(null);
-                  }
-                }
-                if (activeBoardId === id) setActiveBoardId(null);
-                void ailoraApi
-                  .listLibraryTrash()
-                  .then((tr) => setLibraryTrash(tr))
-                  .catch(() => undefined);
-                showTransientNote(copy.collectionMovedToTrash, {
-                  label: copy.collectionUndoBtn,
-                  onAction: () => {
-                    void ailoraApi
-                      .restoreBoard(id)
-                      .then(async (restored) => {
-                        setBoards((prev) => [
-                          restored,
-                          ...prev.filter((b) => b.id !== restored.id),
-                        ]);
-                        const [tr, lib] = await Promise.all([
-                          ailoraApi.listLibraryTrash(),
-                          ailoraApi.listLibrary(),
-                        ]);
-                        setLibraryTrash(tr);
-                        setLibraryItems(lib.items);
-                        showTransientNote(copy.collectionTrashRestored);
-                      })
-                      .catch(() => undefined);
-                  },
-                });
-              }}
-              onPromoteLibraryToBoard={async (itemId) => {
-                const board = await ailoraApi.promoteLibraryItemToBoard(itemId);
-                setBoards((prev) => {
-                  const exists = prev.some((b) => b.id === board.id);
+              onClose={() => setOpenDocKey(null)}
+              onSave={async (docKey, contentMd) => {
+                const res = await ailoraApi.updateIdentityDoc(docKey, contentMd);
+                setIdentityDocs((prev) => {
+                  const exists = prev.some((d) => d.doc_key === docKey);
                   return exists
-                    ? prev.map((b) => (b.id === board.id ? board : b))
-                    : [board, ...prev];
+                    ? prev.map((d) => (d.doc_key === docKey ? res.doc : d))
+                    : [...prev, res.doc];
                 });
-                setSelectedLibraryItemId(null);
-                setActiveBoardId(board.id);
               }}
-              filesTreeRequest={filesTreeRequest}
-              onBulkTrash={async ({ boardIds, libraryItemIds }) => {
-                const res = await ailoraApi.bulkLibrary({
-                  action: 'trash',
-                  board_ids: [...boardIds],
-                  library_item_ids: [...libraryItemIds],
-                });
-                const [br, lib, tr] = await Promise.all([
-                  ailoraApi.listBoards(),
-                  ailoraApi.listLibrary(),
-                  ailoraApi.listLibraryTrash(),
-                ]);
-                setBoards(br.items);
-                setLibraryItems(lib.items);
-                setLibraryTrash(tr);
-                if (activeBoardId && boardIds.includes(activeBoardId)) setActiveBoardId(null);
-                if (selectedLibraryItemId && libraryItemIds.includes(selectedLibraryItemId)) {
-                  setSelectedLibraryItemId(null);
+              onUndo={async (docKey) => {
+                const res = await ailoraApi.undoIdentityDoc(docKey);
+                if (res.doc) {
+                  setIdentityDocs((prev) => prev.map((d) => (d.doc_key === docKey ? res.doc! : d)));
                 }
-                const suffix =
-                  res.failed > 0
-                    ? copy.common.bulkFailedSuffixTemplate.replace('{failed}', String(res.failed))
-                    : '';
-                showTransientNote(`${copy.collectionBulkTrashDone}${suffix}`);
-              }}
-              onBulkRestore={async ({ boardIds, libraryItemIds }) => {
-                const res = await ailoraApi.bulkLibrary({
-                  action: 'restore',
-                  board_ids: [...boardIds],
-                  library_item_ids: [...libraryItemIds],
-                });
-                const [br, lib, tr] = await Promise.all([
-                  ailoraApi.listBoards(),
-                  ailoraApi.listLibrary(),
-                  ailoraApi.listLibraryTrash(),
-                ]);
-                setBoards(br.items);
-                setLibraryItems(lib.items);
-                setLibraryTrash(tr);
-                const suffix =
-                  res.failed > 0
-                    ? copy.common.bulkFailedSuffixTemplate.replace('{failed}', String(res.failed))
-                    : '';
-                showTransientNote(`${copy.collectionBulkRestoreDone}${suffix}`);
-              }}
-              onBulkPermanentDelete={async ({ boardIds, libraryItemIds }) => {
-                const res = await ailoraApi.bulkLibrary({
-                  action: 'permanent_delete',
-                  board_ids: [...boardIds],
-                  library_item_ids: [...libraryItemIds],
-                });
-                const [br, lib, tr] = await Promise.all([
-                  ailoraApi.listBoards(),
-                  ailoraApi.listLibrary(),
-                  ailoraApi.listLibraryTrash(),
-                ]);
-                setBoards(br.items);
-                setLibraryItems(lib.items);
-                setLibraryTrash(tr);
-                if (activeBoardId && boardIds.includes(activeBoardId)) setActiveBoardId(null);
-                if (selectedLibraryItemId && libraryItemIds.includes(selectedLibraryItemId)) {
-                  setSelectedLibraryItemId(null);
-                }
-                const suffix =
-                  res.failed > 0
-                    ? copy.common.bulkFailedSuffixTemplate.replace('{failed}', String(res.failed))
-                    : '';
-                showTransientNote(`${copy.collectionBulkDeleteDone}${suffix}`);
               }}
             />
           </SurfaceBoundary>
         ) : null}
-      </div>
 
-      {/* Editorial 4-Document Reader & Editor (自述 / 心性 / 关于你 / 记忆) */}
-      {openDocKey !== null ? (
-        <SurfaceBoundary
-          loadingLabel={copy.surfaceLoadingLabel}
-          errorLabel={copy.surfaceLoadFailed}
-          reloadLabel={copy.surfaceReloadBtn}
-          overlay
-        >
-          <EditorialDocView
-            open
-            docKey={openDocKey}
-            doc={openDocRecord}
-            copy={copy}
-            onClose={() => setOpenDocKey(null)}
-            onSave={async (docKey, contentMd) => {
-              const res = await ailoraApi.updateIdentityDoc(docKey, contentMd);
-              setIdentityDocs((prev) => {
-                const exists = prev.some((d) => d.doc_key === docKey);
-                return exists
-                  ? prev.map((d) => (d.doc_key === docKey ? res.doc : d))
-                  : [...prev, res.doc];
-              });
-            }}
-            onUndo={async (docKey) => {
-              const res = await ailoraApi.undoIdentityDoc(docKey);
-              if (res.doc) {
-                setIdentityDocs((prev) => prev.map((d) => (d.doc_key === docKey ? res.doc! : d)));
-              }
-            }}
-          />
-        </SurfaceBoundary>
-      ) : null}
+        {/* Search Modal */}
+        {searchOpen ? (
+          <SurfaceBoundary
+            loadingLabel={copy.surfaceLoadingLabel}
+            errorLabel={copy.surfaceLoadFailed}
+            reloadLabel={copy.surfaceReloadBtn}
+            overlay
+          >
+            <SearchDialog
+              open
+              copy={copy}
+              locale={locale}
+              onClose={() => setSearchOpen(false)}
+              onRunSearch={(q) => ailoraApi.search(q)}
+              onSelectThread={handleSelectThread}
+              onSelectLibraryItem={(itemId) => {
+                setActiveBoardId(null);
+                setSelectedLibraryItemId(itemId);
+                runCalmViewTransition(() => setWorkspaceView('collection'));
+              }}
+              onSelectBoard={(boardId) => {
+                setSelectedLibraryItemId(null);
+                setActiveBoardId(boardId);
+                runCalmViewTransition(() => setWorkspaceView('collection'));
+              }}
+              onSelectGoal={(goalId) => {
+                setActiveBoardId(null);
+                setSelectedLibraryItemId(null);
+                setWatchFocusRequest((prev) => ({
+                  goalId,
+                  nonce: (prev?.nonce ?? 0) + 1,
+                }));
+                runCalmViewTransition(() => setWorkspaceView('watch'));
+              }}
+              onSelectFile={(path) => openCollectionFile(path)}
+            />
+          </SurfaceBoundary>
+        ) : null}
 
-      {/* Search Modal */}
-      {searchOpen ? (
-        <SurfaceBoundary
-          loadingLabel={copy.surfaceLoadingLabel}
-          errorLabel={copy.surfaceLoadFailed}
-          reloadLabel={copy.surfaceReloadBtn}
-          overlay
-        >
-          <SearchDialog
-            open
-            copy={copy}
-            locale={locale}
-            onClose={() => setSearchOpen(false)}
-            onRunSearch={(q) => ailoraApi.search(q)}
-            onSelectThread={handleSelectThread}
-            onSelectLibraryItem={(itemId) => {
-              setActiveBoardId(null);
-              setSelectedLibraryItemId(itemId);
-              runCalmViewTransition(() => setWorkspaceView('collection'));
-            }}
-            onSelectBoard={(boardId) => {
-              setSelectedLibraryItemId(null);
-              setActiveBoardId(boardId);
-              runCalmViewTransition(() => setWorkspaceView('collection'));
-            }}
-            onSelectGoal={(goalId) => {
-              setActiveBoardId(null);
-              setSelectedLibraryItemId(null);
-              setWatchFocusRequest((prev) => ({
-                goalId,
-                nonce: (prev?.nonce ?? 0) + 1,
-              }));
-              runCalmViewTransition(() => setWorkspaceView('watch'));
-            }}
-            onSelectFile={(path) => openCollectionFile(path)}
-          />
-        </SurfaceBoundary>
-      ) : null}
-
-      {/* Quiet Settings Modal */}
-      {settingsOpen ? (
-        <SurfaceBoundary
-          loadingLabel={copy.surfaceLoadingLabel}
-          errorLabel={copy.surfaceLoadFailed}
-          reloadLabel={copy.surfaceReloadBtn}
-          overlay
-        >
-          <SettingsDialog
-            open={settingsOpen}
-            copy={copy}
-            themePref={themePref}
-            locale={locale}
-            uiPrefs={uiPrefs}
-            liveVideoEnabled={liveVideoEnabled}
-            isCustomAvatar={avatarConfig?.kind === 'custom_file'}
-            memoryPaused={Boolean(userState.memory_paused)}
-            devices={devices}
-            currentDeviceId={currentDeviceId}
-            latestInvite={latestInvite}
-            modelConfig={modelConfig}
-            modelConfigError={modelConfigError}
-            catalog={bundledCatalog}
-            vaultCredentials={vaultCredentials}
-            personalVault={personalVault}
-            plugins={plugins}
-            backupPreview={backupPreview}
-            approvalPolicy={approvalPolicy}
-            authorizations={authorizations}
-            usageBreakdown={usageBreakdown}
-            usageRange={usageRange}
-            onClose={() => setSettingsOpen(false)}
-            onSelectTheme={handleSelectTheme}
-            onSelectLocale={async (loc) => {
-              const prev = userState.locale;
-              setUserState((cur) => ({ ...cur, locale: loc }));
-              try {
-                await ailoraApi.patchSettings({ locale: loc });
-              } catch (err) {
-                setUserState((cur) => ({ ...cur, locale: prev }));
-                throw err;
-              }
-            }}
-            onPatchUiPrefs={async (patch) => {
-              const previous = uiPrefsRef.current;
-              const optimistic = { ...previous, ...patch };
-              uiPrefsRef.current = optimistic;
-              setUiPrefs(optimistic);
-              const seq = ++uiPrefsSeqRef.current;
-              const run = uiPrefsQueueRef.current
-                .catch(() => undefined)
-                .then(() => ailoraApi.patchSettings(patch));
-              uiPrefsQueueRef.current = run;
-              try {
-                const res = await run;
-                if (seq === uiPrefsSeqRef.current && res.ui_prefs) {
-                  uiPrefsRef.current = res.ui_prefs;
-                  setUiPrefs(res.ui_prefs);
+        {/* Quiet Settings Modal */}
+        {settingsOpen ? (
+          <SurfaceBoundary
+            loadingLabel={copy.surfaceLoadingLabel}
+            errorLabel={copy.surfaceLoadFailed}
+            reloadLabel={copy.surfaceReloadBtn}
+            overlay
+          >
+            <SettingsDialog
+              open={settingsOpen}
+              copy={copy}
+              themePref={themePref}
+              locale={locale}
+              uiPrefs={uiPrefs}
+              liveVideoEnabled={liveVideoEnabled}
+              isCustomAvatar={avatarConfig?.kind === 'custom_file'}
+              memoryPaused={Boolean(userState.memory_paused)}
+              devices={devices}
+              currentDeviceId={currentDeviceId}
+              latestInvite={latestInvite}
+              modelConfig={modelConfig}
+              modelConfigError={modelConfigError}
+              catalog={bundledCatalog}
+              vaultCredentials={vaultCredentials}
+              personalVault={personalVault}
+              plugins={plugins}
+              backupPreview={backupPreview}
+              approvalPolicy={approvalPolicy}
+              authorizations={authorizations}
+              usageBreakdown={usageBreakdown}
+              usageRange={usageRange}
+              onClose={() => setSettingsOpen(false)}
+              onSelectTheme={handleSelectTheme}
+              onSelectLocale={async (loc) => {
+                const prev = userState.locale;
+                setUserState((cur) => ({ ...cur, locale: loc }));
+                try {
+                  await ailoraApi.patchSettings({ locale: loc });
+                } catch (err) {
+                  setUserState((cur) => ({ ...cur, locale: prev }));
+                  throw err;
                 }
-              } catch (err) {
-                if (seq === uiPrefsSeqRef.current) {
-                  uiPrefsRef.current = previous;
-                  setUiPrefs(previous);
+              }}
+              onPatchUiPrefs={async (patch) => {
+                const previous = uiPrefsRef.current;
+                const optimistic = { ...previous, ...patch };
+                uiPrefsRef.current = optimistic;
+                setUiPrefs(optimistic);
+                const seq = ++uiPrefsSeqRef.current;
+                const run = uiPrefsQueueRef.current
+                  .catch(() => undefined)
+                  .then(() => ailoraApi.patchSettings(patch));
+                uiPrefsQueueRef.current = run;
+                try {
+                  const res = await run;
+                  if (seq === uiPrefsSeqRef.current && res.ui_prefs) {
+                    uiPrefsRef.current = res.ui_prefs;
+                    setUiPrefs(res.ui_prefs);
+                  }
+                } catch (err) {
+                  if (seq === uiPrefsSeqRef.current) {
+                    uiPrefsRef.current = previous;
+                    setUiPrefs(previous);
+                  }
+                  throw err;
                 }
-                throw err;
-              }
-            }}
-            onToggleLiveVideo={async (enabled) => {
-              const prev = liveVideoEnabled;
-              setLiveVideoEnabled(enabled);
-              try {
-                const updated = await ailoraApi.patchCharacter({
-                  video_companion_enabled: enabled,
-                });
-                setLiveVideoEnabled(Boolean(updated.character.avatar?.video_companion_enabled));
+              }}
+              onToggleLiveVideo={async (enabled) => {
+                const prev = liveVideoEnabled;
+                setLiveVideoEnabled(enabled);
+                try {
+                  const updated = await ailoraApi.patchCharacter({
+                    video_companion_enabled: enabled,
+                  });
+                  setLiveVideoEnabled(Boolean(updated.character.avatar?.video_companion_enabled));
+                  setAvatarConfig(updated.character.avatar);
+                } catch (err) {
+                  setLiveVideoEnabled(prev);
+                  throw err;
+                }
+              }}
+              onRestoreDefaultAvatar={async () => {
+                const updated = await ailoraApi.patchCharacter({ restore_default_avatar: true });
                 setAvatarConfig(updated.character.avatar);
-              } catch (err) {
-                setLiveVideoEnabled(prev);
-                throw err;
-              }
-            }}
-            onRestoreDefaultAvatar={async () => {
-              const updated = await ailoraApi.patchCharacter({ restore_default_avatar: true });
-              setAvatarConfig(updated.character.avatar);
-            }}
-            onToggleMemoryPaused={async (paused) => {
-              const prev = userState.memory_paused;
-              setUserState((cur) => ({ ...cur, memory_paused: paused ? 1 : 0 }));
-              try {
-                await ailoraApi.patchSettings({ memory_paused: paused });
-              } catch (err) {
-                setUserState((cur) => ({ ...cur, memory_paused: prev }));
-                throw err;
-              }
-            }}
-            onCreateInvite={async () => {
-              const invite = await ailoraApi.createPairingInvite(300);
-              setLatestInvite(invite);
-            }}
-            onRevokeDevice={async (id) => {
-              await ailoraApi.revokeDevice(id);
-              const res = await ailoraApi.listDevices();
-              setDevices(res.items);
-            }}
-            onRefreshDevices={async () => {
-              const [res, runnerRes] = await Promise.all([
-                ailoraApi.listDevices(),
-                ailoraApi.listRunnerDevices().catch(() => null),
-              ]);
-              setDevices(res.items);
-              if (runnerRes) {
-                setRunnerEnabled(Boolean(runnerRes.runner_enabled));
-                setRunnerDevices(Array.isArray(runnerRes.items) ? [...runnerRes.items] : []);
-              }
-            }}
-            runnerEnabled={runnerEnabled}
-            runnerDevices={runnerDevices}
-            latestRunnerPairing={latestRunnerPairing}
-            onCreateRunnerPairing={async () => {
-              const pairing = await ailoraApi.createRunnerPairingCode(300);
-              setLatestRunnerPairing(pairing);
-            }}
-            onRevokeRunnerDevice={async (id) => {
-              await ailoraApi.revokeRunnerDevice(id);
-              const res = await ailoraApi.listRunnerDevices();
-              setRunnerEnabled(Boolean(res.runner_enabled));
-              setRunnerDevices(Array.isArray(res.items) ? [...res.items] : []);
-            }}
-            onSaveModelConfig={async (payload) => {
-              const res = await ailoraApi.saveModelConfig(payload);
-              setModelConfig({
-                vault_unlocked: res.vault_unlocked,
-                configured_handles: res.configured_handles,
-                providers_v2: res.providers_v2,
-              });
-              setModelConfigError(null);
-              void ailoraApi
-                .getVaultCredentials()
-                .then((v) => setVaultCredentials(v))
-                .catch(() => undefined);
-            }}
-            onTestModel={(draft) => ailoraApi.testModelConnection(draft)}
-            onSaveCredential={async (handle, secret) => {
-              await ailoraApi.saveCredential(handle, secret);
-              const v = await ailoraApi.getVaultCredentials();
-              setVaultCredentials(v);
-            }}
-            onDeleteCredential={async (alias) => {
-              await ailoraApi.deleteCredential(alias);
-              const v = await ailoraApi.getVaultCredentials();
-              setVaultCredentials(v);
-            }}
-            onCreatePersonalVaultItem={async (input) => {
-              const res = await ailoraApi.createPersonalVaultItem(input);
-              const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
-              if (nextPv) setPersonalVault(nextPv);
-              return res.item;
-            }}
-            onUpdatePersonalVaultItem={async (id, input) => {
-              const res = await ailoraApi.updatePersonalVaultItem(id, input);
-              const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
-              if (nextPv) setPersonalVault(nextPv);
-              return res.item;
-            }}
-            onDeletePersonalVaultItem={async (id) => {
-              await ailoraApi.deletePersonalVaultItem(id);
-              const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
-              if (nextPv) setPersonalVault(nextPv);
-            }}
-            onImportPlugin={async (input) => {
-              const preview = await ailoraApi.importPlugin(input);
-              return preview;
-            }}
-            onConfirmPluginImport={async (ticketId, decision) => {
-              const res = await ailoraApi.confirmPluginImport(ticketId, decision);
-              const list = await ailoraApi.listPlugins().catch(() => null);
-              if (list) setPlugins(list.items);
-              return res;
-            }}
-            onTogglePlugin={async (name, enabled) => {
-              const res = await ailoraApi.setPluginEnabled(name, enabled);
-              const list = await ailoraApi.listPlugins().catch(() => null);
-              if (list) setPlugins(list.items);
-              else setPlugins((prev) => prev.map((p) => (p.name === name ? res.plugin : p)));
-            }}
-            onDeletePlugin={async (name) => {
-              await ailoraApi.deletePlugin(name);
-              const list = await ailoraApi.listPlugins().catch(() => null);
-              if (list) setPlugins(list.items);
-            }}
-            onPluginComponentAction={async (name, type, key, action) => {
-              await ailoraApi.pluginComponentAction(name, type, key, action);
-              const list = await ailoraApi.listPlugins().catch(() => null);
-              if (list) setPlugins(list.items);
-            }}
-            onDryRunPluginComponent={async (name, type, key, request) => {
-              const res = await ailoraApi.dryRunPluginComponent(name, type, key, request);
-              const list = await ailoraApi.listPlugins().catch(() => null);
-              if (list) setPlugins(list.items);
-              else if (res.plugin) {
-                setPlugins((prev) => prev.map((p) => (p.name === name ? res.plugin! : p)));
-              }
-              return res;
-            }}
-            onPatchPluginComponent={async (name, key, patch) => {
-              await ailoraApi.patchPluginComponent(name, key, patch);
-              const list = await ailoraApi.listPlugins().catch(() => null);
-              if (list) setPlugins(list.items);
-            }}
-            onAuditPlugins={() => ailoraApi.auditPlugins()}
-            onPatchApprovalPolicy={async (patch) => {
-              const next = await ailoraApi.patchApprovalPolicy(patch);
-              setApprovalPolicy(next);
-            }}
-            onRevokeAuthorization={async (id) => {
-              await ailoraApi.revokeAuthorization(id);
-              const res = await ailoraApi.listAuthorizations();
-              setAuthorizations(Array.isArray(res?.items) ? res.items : []);
-            }}
-            onResetPermissions={async () => {
-              const reset = await ailoraApi.resetPermissions();
-              if (reset?.approval_policy) setApprovalPolicy(reset.approval_policy);
-              const res = await ailoraApi.listAuthorizations();
-              setAuthorizations(Array.isArray(res?.items) ? res.items : []);
-            }}
-            onChangeUsageRange={async (nextRange) => {
-              setUsageRange(nextRange);
-              const u = await ailoraApi.getUsageBreakdown(nextRange);
-              setUsageBreakdown(u);
-            }}
-            onExportBackup={async () => {
-              const bundle = await ailoraApi.exportBackup();
-              const blob = new Blob([JSON.stringify(bundle, null, 2)], {
-                type: 'application/json',
-              });
-              const url = URL.createObjectURL(blob);
-              const anchor = document.createElement('a');
-              anchor.href = url;
-              anchor.download = `ailora-backup-${new Date().toISOString().slice(0, 10)}.json`;
-              anchor.click();
-              URL.revokeObjectURL(url);
-            }}
-            onExportBackupZip={async (scopes) => {
-              const { blob, filename } = await ailoraApi.exportBackupZip(scopes);
-              const url = URL.createObjectURL(blob);
-              const anchor = document.createElement('a');
-              anchor.href = url;
-              anchor.download = filename;
-              anchor.click();
-              URL.revokeObjectURL(url);
-            }}
-            onRestoreBackup={async (bundle) => {
-              await ailoraApi.restoreBackup(bundle);
-              await hydrateDeskData();
-            }}
-            onRestoreBackupArchive={async (input) => {
-              const res = await ailoraApi.restoreBackupArchive(input);
-              if (!input.dryRun) {
+              }}
+              onToggleMemoryPaused={async (paused) => {
+                const prev = userState.memory_paused;
+                setUserState((cur) => ({ ...cur, memory_paused: paused ? 1 : 0 }));
+                try {
+                  await ailoraApi.patchSettings({ memory_paused: paused });
+                } catch (err) {
+                  setUserState((cur) => ({ ...cur, memory_paused: prev }));
+                  throw err;
+                }
+              }}
+              onCreateInvite={async () => {
+                const invite = await ailoraApi.createPairingInvite(300);
+                setLatestInvite(invite);
+              }}
+              onRevokeDevice={async (id) => {
+                await ailoraApi.revokeDevice(id);
+                const res = await ailoraApi.listDevices();
+                setDevices(res.items);
+              }}
+              onRefreshDevices={async () => {
+                const [res, runnerRes] = await Promise.all([
+                  ailoraApi.listDevices(),
+                  ailoraApi.listRunnerDevices().catch(() => null),
+                ]);
+                setDevices(res.items);
+                if (runnerRes) {
+                  setRunnerEnabled(Boolean(runnerRes.runner_enabled));
+                  setRunnerDevices(Array.isArray(runnerRes.items) ? [...runnerRes.items] : []);
+                }
+              }}
+              runnerEnabled={runnerEnabled}
+              runnerDevices={runnerDevices}
+              latestRunnerPairing={latestRunnerPairing}
+              onCreateRunnerPairing={async () => {
+                const pairing = await ailoraApi.createRunnerPairingCode(300);
+                setLatestRunnerPairing(pairing);
+              }}
+              onRevokeRunnerDevice={async (id) => {
+                await ailoraApi.revokeRunnerDevice(id);
+                const res = await ailoraApi.listRunnerDevices();
+                setRunnerEnabled(Boolean(res.runner_enabled));
+                setRunnerDevices(Array.isArray(res.items) ? [...res.items] : []);
+              }}
+              onSaveModelConfig={async (payload) => {
+                const res = await ailoraApi.saveModelConfig(payload);
+                setModelConfig({
+                  vault_unlocked: res.vault_unlocked,
+                  configured_handles: res.configured_handles,
+                  providers_v2: res.providers_v2,
+                });
+                setModelConfigError(null);
+                void ailoraApi
+                  .getVaultCredentials()
+                  .then((v) => setVaultCredentials(v))
+                  .catch(() => undefined);
+              }}
+              onTestModel={(draft) => ailoraApi.testModelConnection(draft)}
+              onSaveCredential={async (handle, secret) => {
+                await ailoraApi.saveCredential(handle, secret);
+                const v = await ailoraApi.getVaultCredentials();
+                setVaultCredentials(v);
+              }}
+              onDeleteCredential={async (alias) => {
+                await ailoraApi.deleteCredential(alias);
+                const v = await ailoraApi.getVaultCredentials();
+                setVaultCredentials(v);
+              }}
+              onCreatePersonalVaultItem={async (input) => {
+                const res = await ailoraApi.createPersonalVaultItem(input);
+                const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
+                if (nextPv) setPersonalVault(nextPv);
+                return res.item;
+              }}
+              onUpdatePersonalVaultItem={async (id, input) => {
+                const res = await ailoraApi.updatePersonalVaultItem(id, input);
+                const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
+                if (nextPv) setPersonalVault(nextPv);
+                return res.item;
+              }}
+              onDeletePersonalVaultItem={async (id) => {
+                await ailoraApi.deletePersonalVaultItem(id);
+                const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
+                if (nextPv) setPersonalVault(nextPv);
+              }}
+              onImportPlugin={async (input) => {
+                const preview = await ailoraApi.importPlugin(input);
+                return preview;
+              }}
+              onConfirmPluginImport={async (ticketId, decision) => {
+                const res = await ailoraApi.confirmPluginImport(ticketId, decision);
+                const list = await ailoraApi.listPlugins().catch(() => null);
+                if (list) setPlugins(list.items);
+                return res;
+              }}
+              onTogglePlugin={async (name, enabled) => {
+                const res = await ailoraApi.setPluginEnabled(name, enabled);
+                const list = await ailoraApi.listPlugins().catch(() => null);
+                if (list) setPlugins(list.items);
+                else setPlugins((prev) => prev.map((p) => (p.name === name ? res.plugin : p)));
+              }}
+              onDeletePlugin={async (name) => {
+                await ailoraApi.deletePlugin(name);
+                const list = await ailoraApi.listPlugins().catch(() => null);
+                if (list) setPlugins(list.items);
+              }}
+              onPluginComponentAction={async (name, type, key, action) => {
+                await ailoraApi.pluginComponentAction(name, type, key, action);
+                const list = await ailoraApi.listPlugins().catch(() => null);
+                if (list) setPlugins(list.items);
+              }}
+              onDryRunPluginComponent={async (name, type, key, request) => {
+                const res = await ailoraApi.dryRunPluginComponent(name, type, key, request);
+                const list = await ailoraApi.listPlugins().catch(() => null);
+                if (list) setPlugins(list.items);
+                else if (res.plugin) {
+                  setPlugins((prev) => prev.map((p) => (p.name === name ? res.plugin! : p)));
+                }
+                return res;
+              }}
+              onPatchPluginComponent={async (name, key, patch) => {
+                await ailoraApi.patchPluginComponent(name, key, patch);
+                const list = await ailoraApi.listPlugins().catch(() => null);
+                if (list) setPlugins(list.items);
+              }}
+              onAuditPlugins={() => ailoraApi.auditPlugins()}
+              onPatchApprovalPolicy={async (patch) => {
+                const next = await ailoraApi.patchApprovalPolicy(patch);
+                setApprovalPolicy(next);
+              }}
+              onRevokeAuthorization={async (id) => {
+                await ailoraApi.revokeAuthorization(id);
+                const res = await ailoraApi.listAuthorizations();
+                setAuthorizations(Array.isArray(res?.items) ? res.items : []);
+              }}
+              onResetPermissions={async () => {
+                const reset = await ailoraApi.resetPermissions();
+                if (reset?.approval_policy) setApprovalPolicy(reset.approval_policy);
+                const res = await ailoraApi.listAuthorizations();
+                setAuthorizations(Array.isArray(res?.items) ? res.items : []);
+              }}
+              onChangeUsageRange={async (nextRange) => {
+                setUsageRange(nextRange);
+                const u = await ailoraApi.getUsageBreakdown(nextRange);
+                setUsageBreakdown(u);
+              }}
+              onExportBackup={async () => {
+                const bundle = await ailoraApi.exportBackup();
+                const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+                  type: 'application/json',
+                });
+                const url = URL.createObjectURL(blob);
+                const anchor = document.createElement('a');
+                anchor.href = url;
+                anchor.download = `ailora-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                anchor.click();
+                URL.revokeObjectURL(url);
+              }}
+              onExportBackupZip={async (scopes) => {
+                const { blob, filename } = await ailoraApi.exportBackupZip(scopes);
+                const url = URL.createObjectURL(blob);
+                const anchor = document.createElement('a');
+                anchor.href = url;
+                anchor.download = filename;
+                anchor.click();
+                URL.revokeObjectURL(url);
+              }}
+              onRestoreBackup={async (bundle) => {
+                await ailoraApi.restoreBackup(bundle);
                 await hydrateDeskData();
-                const bp = await ailoraApi.previewBackup().catch(() => null);
-                if (bp) setBackupPreview(bp);
+              }}
+              onRestoreBackupArchive={async (input) => {
+                const res = await ailoraApi.restoreBackupArchive(input);
+                if (!input.dryRun) {
+                  await hydrateDeskData();
+                  const bp = await ailoraApi.previewBackup().catch(() => null);
+                  if (bp) setBackupPreview(bp);
+                }
+                return res;
+              }}
+              onPreviewReset={() => ailoraApi.previewSystemReset()}
+              onSystemReset={async (input) => {
+                await ailoraApi.systemReset(input);
+                try {
+                  window.sessionStorage.removeItem(PENDING_SENDS_STORAGE_KEY);
+                  window.localStorage.removeItem(SPLIT_LEFT_STORAGE_KEY);
+                  window.localStorage.removeItem(THEME_PREF_STORAGE_KEY);
+                  window.localStorage.removeItem(FONT_SCALE_STORAGE_KEY);
+                  window.localStorage.removeItem(MOTION_INTENSITY_STORAGE_KEY);
+                } catch {
+                  // ignore
+                }
+                setThemePref('cotton-paper');
+                applyClientTheme('cotton-paper');
+                applyFontScale('comfortable');
+                applyMotionIntensity('full');
+                setMessages([]);
+                setStreamingByThread({});
+                setRuns([]);
+                setRoutines([]);
+                setRequests([]);
+                setGoals([]);
+                setBoards([]);
+                setLibraryItems([]);
+                setLibraryTrash(null);
+                setStagedRefs([]);
+                setStagedAttachments([]);
+                setUsageBreakdown(null);
+                closeInspectRun();
+                closeInspectRoutine();
+                setInspectRequestDetail(null);
+                setInspectRequestLoading(false);
+                setInspectBrowserSession(null);
+                setBrowserSessions([]);
+                setActiveBoardId(null);
+                setSelectedLibraryItemId(null);
+                setWorkspaceView('dialogue');
+                setSplitDocked(false);
+                setCompanionPanelOpen(false);
+                setActiveThreadId('thread_main');
+                setSettingsOpen(false);
+                await hydrateDeskData('thread_main');
+              }}
+            />
+          </SurfaceBoundary>
+        ) : null}
+
+        {/* Receipt Drawer */}
+        {showReceiptEntry && receiptMessageId ? (
+          <SurfaceBoundary
+            loadingLabel={copy.surfaceLoadingLabel}
+            errorLabel={copy.surfaceLoadFailed}
+            reloadLabel={copy.surfaceReloadBtn}
+            overlay
+          >
+            <ReceiptDrawer
+              open
+              messageId={receiptMessageId}
+              copy={copy}
+              locale={locale}
+              timezone={userState.timezone}
+              onClose={() => setReceiptMessageId(null)}
+            />
+          </SurfaceBoundary>
+        ) : null}
+
+        {/* Footprint Floating Detail Modal */}
+        {inspectRunDetail !== null || inspectRunLoading || inspectRunError !== null ? (
+          <SurfaceBoundary
+            loadingLabel={copy.surfaceLoadingLabel}
+            errorLabel={copy.surfaceLoadFailed}
+            reloadLabel={copy.surfaceReloadBtn}
+            overlay
+          >
+            <FootprintDetailDialog
+              open
+              detail={inspectRunDetail}
+              loading={inspectRunLoading}
+              error={inspectRunError}
+              onRetry={retryInspectRun}
+              displayName={displayName}
+              copy={copy}
+              locale={locale}
+              timezone={userState.timezone}
+              onClose={closeInspectRun}
+              onStopRun={(runId) => {
+                void ailoraApi
+                  .stopRun(runId)
+                  .then(async () => {
+                    const [detail, list] = await Promise.all([
+                      ailoraApi.getRunDetails(runId),
+                      ailoraApi.listRuns(),
+                    ]);
+                    setInspectRunDetail(detail);
+                    setRuns(list.items);
+                  })
+                  .catch(() => showTransientNote(copy.collectionActionFailed));
+              }}
+              onOpenLibraryItem={(libraryItemId) => {
+                closeInspectRun();
+                setActiveBoardId(null);
+                setSelectedLibraryItemId(libraryItemId);
+                runCalmViewTransition(() => setWorkspaceView('collection'));
+              }}
+              onOpenBoard={(boardId) => {
+                closeInspectRun();
+                setSelectedLibraryItemId(null);
+                setActiveBoardId(boardId);
+                runCalmViewTransition(() => setWorkspaceView('collection'));
+              }}
+              onDecideCheckpoint={(checkpointId, decision, comment) =>
+                handleDecideCheckpoint(checkpointId, decision, comment)
               }
-              return res;
-            }}
-            onPreviewReset={() => ailoraApi.previewSystemReset()}
-            onSystemReset={async (input) => {
-              await ailoraApi.systemReset(input);
-              try {
-                window.sessionStorage.removeItem(PENDING_SENDS_STORAGE_KEY);
-                window.localStorage.removeItem(SPLIT_LEFT_STORAGE_KEY);
-                window.localStorage.removeItem(THEME_PREF_STORAGE_KEY);
-                window.localStorage.removeItem(FONT_SCALE_STORAGE_KEY);
-              } catch {
-                // ignore
+              onReissueApproval={(approvalId) => handleReissueApproval(approvalId)}
+              onDismissApproval={(approvalId) => handleDismissApproval(approvalId)}
+            />
+          </SurfaceBoundary>
+        ) : null}
+
+        {/* Request Ledger Detail Floating Modal */}
+        {inspectRequestDetail !== null || inspectRequestLoading ? (
+          <SurfaceBoundary
+            loadingLabel={copy.surfaceLoadingLabel}
+            errorLabel={copy.surfaceLoadFailed}
+            reloadLabel={copy.surfaceReloadBtn}
+            overlay
+          >
+            <RequestDetailDialog
+              open
+              detail={inspectRequestDetail}
+              loading={inspectRequestLoading}
+              locale={locale}
+              timezone={userState.timezone}
+              copy={copy}
+              onClose={() => {
+                setInspectRequestDetail(null);
+                setInspectRequestLoading(false);
+              }}
+              onJumpToThread={handleJumpToRequestMessage}
+              onOpenRun={(runId) => {
+                setInspectRequestDetail(null);
+                setInspectRequestLoading(false);
+                handleInspectRun(runId);
+              }}
+              onDecideProposal={async (proposalId, decision) => {
+                await ailoraApi.decidePersonalityProposal(proposalId, decision);
+                const [detailRes, reqRes, docsRes] = await Promise.all([
+                  ailoraApi.getRequestDetail(proposalId).catch(() => null),
+                  ailoraApi.listRequests().catch(() => null),
+                  ailoraApi.listIdentityDocs().catch(() => null),
+                ]);
+                if (detailRes) setInspectRequestDetail(detailRes);
+                if (reqRes) setRequests(reqRes.items);
+                if (docsRes) setIdentityDocs(docsRes.items);
+                await loadMessagesForThread(activeThreadIdRef.current, {
+                  clearStreamOnSettled: true,
+                });
+              }}
+              onDecideCheckpoint={(checkpointId, decision, comment) =>
+                handleDecideCheckpoint(checkpointId, decision, comment)
               }
-              setThemePref('cotton-paper');
-              applyClientTheme('cotton-paper');
-              applyFontScale('comfortable');
-              setMessages([]);
-              setStreamingByThread({});
-              setRuns([]);
-              setRoutines([]);
-              setRequests([]);
-              setGoals([]);
-              setBoards([]);
-              setLibraryItems([]);
-              setLibraryTrash(null);
-              setStagedRefs([]);
-              setStagedAttachments([]);
-              setUsageBreakdown(null);
-              closeInspectRun();
-              closeInspectRoutine();
-              setInspectRequestDetail(null);
-              setInspectRequestLoading(false);
-              setInspectBrowserSession(null);
-              setBrowserSessions([]);
-              setActiveBoardId(null);
-              setSelectedLibraryItemId(null);
-              setWorkspaceView('dialogue');
-              setSplitDocked(false);
-              setCompanionPanelOpen(false);
-              setActiveThreadId('thread_main');
-              setSettingsOpen(false);
-              await hydrateDeskData('thread_main');
-            }}
-          />
-        </SurfaceBoundary>
-      ) : null}
+              onReissueApproval={(approvalId) => handleReissueApproval(approvalId)}
+              onDismissApproval={(approvalId) => handleDismissApproval(approvalId)}
+              onDecidePluginCard={async (messageId, cardId, decision) => {
+                await handleDecidePluginCard(messageId, cardId, decision);
+                const detailRes = await ailoraApi.getRequestDetail(messageId).catch(() => null);
+                if (detailRes) setInspectRequestDetail(detailRes);
+              }}
+              onDecideApproval={async (approvalId, decision, options) => {
+                await ailoraApi.decideApproval(approvalId, {
+                  decision,
+                  scope: 'once',
+                  ...(options?.elicitationContent
+                    ? { elicitation_content: { ...options.elicitationContent } }
+                    : {}),
+                });
+                const [detailRes, reqRes, runRes] = await Promise.all([
+                  ailoraApi.getRequestDetail(approvalId).catch(() => null),
+                  ailoraApi.listRequests().catch(() => null),
+                  ailoraApi.listRuns().catch(() => null),
+                ]);
+                if (detailRes) setInspectRequestDetail(detailRes);
+                if (reqRes) setRequests(reqRes.items);
+                if (runRes) setRuns(runRes.items);
+                await loadMessagesForThread(activeThreadIdRef.current, {
+                  clearStreamOnSettled: true,
+                }).catch(() => undefined);
+              }}
+              onOpenAttachment={(libraryItemId) => {
+                setInspectRequestDetail(null);
+                setActiveBoardId(null);
+                setSelectedLibraryItemId(libraryItemId);
+                runCalmViewTransition(() => setWorkspaceView('collection'));
+              }}
+            />
+          </SurfaceBoundary>
+        ) : null}
 
-      {/* Receipt Drawer */}
-      {showReceiptEntry && receiptMessageId ? (
-        <SurfaceBoundary
-          loadingLabel={copy.surfaceLoadingLabel}
-          errorLabel={copy.surfaceLoadFailed}
-          reloadLabel={copy.surfaceReloadBtn}
-          overlay
-        >
-          <ReceiptDrawer
-            open
-            messageId={receiptMessageId}
-            copy={copy}
-            locale={locale}
-            timezone={userState.timezone}
-            onClose={() => setReceiptMessageId(null)}
-          />
-        </SurfaceBoundary>
-      ) : null}
+        {/* Browser Session Detail Floating Modal */}
+        {inspectBrowserSession !== null ? (
+          <SurfaceBoundary
+            loadingLabel={copy.surfaceLoadingLabel}
+            errorLabel={copy.surfaceLoadFailed}
+            reloadLabel={copy.surfaceReloadBtn}
+            overlay
+          >
+            <BrowserSessionDialog
+              session={inspectBrowserSession}
+              copy={copy}
+              busy={browserSessionBusy}
+              onClose={() => setInspectBrowserSession(null)}
+              onAction={(sessionId, action) => {
+                void handleBrowserSessionAction(sessionId, action);
+              }}
+            />
+          </SurfaceBoundary>
+        ) : null}
 
-      {/* Footprint Floating Detail Modal */}
-      {inspectRunDetail !== null || inspectRunLoading || inspectRunError !== null ? (
-        <SurfaceBoundary
-          loadingLabel={copy.surfaceLoadingLabel}
-          errorLabel={copy.surfaceLoadFailed}
-          reloadLabel={copy.surfaceReloadBtn}
-          overlay
-        >
-          <FootprintDetailDialog
-            open
-            detail={inspectRunDetail}
-            loading={inspectRunLoading}
-            error={inspectRunError}
-            onRetry={retryInspectRun}
-            displayName={displayName}
-            copy={copy}
-            locale={locale}
-            timezone={userState.timezone}
-            onClose={closeInspectRun}
-            onStopRun={(runId) => {
-              void ailoraApi
-                .stopRun(runId)
-                .then(async () => {
-                  const [detail, list] = await Promise.all([
-                    ailoraApi.getRunDetails(runId),
-                    ailoraApi.listRuns(),
-                  ]);
-                  setInspectRunDetail(detail);
-                  setRuns(list.items);
-                })
-                .catch(() => showTransientNote(copy.collectionActionFailed));
-            }}
-            onOpenLibraryItem={(libraryItemId) => {
-              closeInspectRun();
-              setActiveBoardId(null);
-              setSelectedLibraryItemId(libraryItemId);
-              runCalmViewTransition(() => setWorkspaceView('collection'));
-            }}
-            onOpenBoard={(boardId) => {
-              closeInspectRun();
-              setSelectedLibraryItemId(null);
-              setActiveBoardId(boardId);
-              runCalmViewTransition(() => setWorkspaceView('collection'));
-            }}
-            onDecideCheckpoint={(checkpointId, decision, comment) =>
-              handleDecideCheckpoint(checkpointId, decision, comment)
-            }
-            onReissueApproval={(approvalId) => handleReissueApproval(approvalId)}
-            onDismissApproval={(approvalId) => handleDismissApproval(approvalId)}
-          />
-        </SurfaceBoundary>
-      ) : null}
-
-      {/* Request Ledger Detail Floating Modal */}
-      {inspectRequestDetail !== null || inspectRequestLoading ? (
-        <SurfaceBoundary
-          loadingLabel={copy.surfaceLoadingLabel}
-          errorLabel={copy.surfaceLoadFailed}
-          reloadLabel={copy.surfaceReloadBtn}
-          overlay
-        >
-          <RequestDetailDialog
-            open
-            detail={inspectRequestDetail}
-            loading={inspectRequestLoading}
-            locale={locale}
-            timezone={userState.timezone}
-            copy={copy}
-            onClose={() => {
-              setInspectRequestDetail(null);
-              setInspectRequestLoading(false);
-            }}
-            onJumpToThread={handleJumpToRequestMessage}
-            onOpenRun={(runId) => {
-              setInspectRequestDetail(null);
-              setInspectRequestLoading(false);
-              handleInspectRun(runId);
-            }}
-            onDecideProposal={async (proposalId, decision) => {
-              await ailoraApi.decidePersonalityProposal(proposalId, decision);
-              const [detailRes, reqRes, docsRes] = await Promise.all([
-                ailoraApi.getRequestDetail(proposalId).catch(() => null),
-                ailoraApi.listRequests().catch(() => null),
-                ailoraApi.listIdentityDocs().catch(() => null),
-              ]);
-              if (detailRes) setInspectRequestDetail(detailRes);
-              if (reqRes) setRequests(reqRes.items);
-              if (docsRes) setIdentityDocs(docsRes.items);
-              await loadMessagesForThread(activeThreadIdRef.current, {
-                clearStreamOnSettled: true,
-              });
-            }}
-            onDecideCheckpoint={(checkpointId, decision, comment) =>
-              handleDecideCheckpoint(checkpointId, decision, comment)
-            }
-            onReissueApproval={(approvalId) => handleReissueApproval(approvalId)}
-            onDismissApproval={(approvalId) => handleDismissApproval(approvalId)}
-            onDecidePluginCard={async (messageId, cardId, decision) => {
-              await handleDecidePluginCard(messageId, cardId, decision);
-              const detailRes = await ailoraApi.getRequestDetail(messageId).catch(() => null);
-              if (detailRes) setInspectRequestDetail(detailRes);
-            }}
-            onDecideApproval={async (approvalId, decision, options) => {
-              await ailoraApi.decideApproval(approvalId, {
-                decision,
-                scope: 'once',
-                ...(options?.elicitationContent
-                  ? { elicitation_content: { ...options.elicitationContent } }
-                  : {}),
-              });
-              const [detailRes, reqRes, runRes] = await Promise.all([
-                ailoraApi.getRequestDetail(approvalId).catch(() => null),
-                ailoraApi.listRequests().catch(() => null),
-                ailoraApi.listRuns().catch(() => null),
-              ]);
-              if (detailRes) setInspectRequestDetail(detailRes);
-              if (reqRes) setRequests(reqRes.items);
-              if (runRes) setRuns(runRes.items);
-              await loadMessagesForThread(activeThreadIdRef.current, {
-                clearStreamOnSettled: true,
-              }).catch(() => undefined);
-            }}
-            onOpenAttachment={(libraryItemId) => {
-              setInspectRequestDetail(null);
-              setActiveBoardId(null);
-              setSelectedLibraryItemId(libraryItemId);
-              runCalmViewTransition(() => setWorkspaceView('collection'));
-            }}
-          />
-        </SurfaceBoundary>
-      ) : null}
-
-      {/* Browser Session Detail Floating Modal */}
-      {inspectBrowserSession !== null ? (
-        <SurfaceBoundary
-          loadingLabel={copy.surfaceLoadingLabel}
-          errorLabel={copy.surfaceLoadFailed}
-          reloadLabel={copy.surfaceReloadBtn}
-          overlay
-        >
-          <BrowserSessionDialog
-            session={inspectBrowserSession}
-            copy={copy}
-            busy={browserSessionBusy}
-            onClose={() => setInspectBrowserSession(null)}
-            onAction={(sessionId, action) => {
-              void handleBrowserSessionAction(sessionId, action);
-            }}
-          />
-        </SurfaceBoundary>
-      ) : null}
-
-      {/* Commitment Detail Floating Modal */}
-      {inspectRoutineDetail !== null || inspectRoutineLoading || inspectRoutineError !== null ? (
-        <SurfaceBoundary
-          loadingLabel={copy.surfaceLoadingLabel}
-          errorLabel={copy.surfaceLoadFailed}
-          reloadLabel={copy.surfaceReloadBtn}
-          overlay
-        >
-          <CommitmentDetailDialog
-            open
-            detail={inspectRoutineDetail}
-            loading={inspectRoutineLoading}
-            error={inspectRoutineError}
-            onRetry={retryInspectRoutine}
-            copy={copy}
-            locale={locale}
-            timezone={userState.timezone}
-            onClose={closeInspectRoutine}
-            onToggleEnabled={async (routineId, enabled) => {
-              await ailoraApi.updateRoutine(routineId, { enabled });
-              const [detail, list] = await Promise.all([
-                ailoraApi.getRoutineDetail(routineId),
-                ailoraApi.listRoutines(),
-              ]);
-              setInspectRoutineDetail(detail);
-              setRoutines(list.routines);
-            }}
-            onChangePermission={async (routineId, permissionMode) => {
-              await ailoraApi.updateRoutine(routineId, { permission_mode: permissionMode });
-              const [detail, list] = await Promise.all([
-                ailoraApi.getRoutineDetail(routineId),
-                ailoraApi.listRoutines(),
-              ]);
-              setInspectRoutineDetail(detail);
-              setRoutines(list.routines);
-            }}
-            onEditInChat={(seed) => {
-              seedComposerIdempotent(seed);
-            }}
-            onTriggerNow={async (routineId) => {
-              await ailoraApi.triggerRoutine(routineId);
-              const [detail, routineRes, runsRes] = await Promise.all([
-                ailoraApi.getRoutineDetail(routineId),
-                ailoraApi.listRoutines(),
-                ailoraApi.listRuns(),
-              ]);
-              setInspectRoutineDetail(detail);
-              setRoutines(routineRes.routines);
-              setRuns(runsRes.items);
-            }}
-            onDelete={async (routineId) => {
-              await ailoraApi.deleteRoutine(routineId);
-              closeInspectRoutine();
-              const [routineRes, goalsRes] = await Promise.all([
-                ailoraApi.listRoutines(),
-                ailoraApi.listGoals(),
-              ]);
-              setRoutines(routineRes.routines);
-              setGoals(goalsRes.items);
-            }}
-            onInspectRun={handleInspectRun}
-          />
-        </SurfaceBoundary>
-      ) : null}
-    </div>
+        {/* Commitment Detail Floating Modal */}
+        {inspectRoutineDetail !== null || inspectRoutineLoading || inspectRoutineError !== null ? (
+          <SurfaceBoundary
+            loadingLabel={copy.surfaceLoadingLabel}
+            errorLabel={copy.surfaceLoadFailed}
+            reloadLabel={copy.surfaceReloadBtn}
+            overlay
+          >
+            <CommitmentDetailDialog
+              open
+              detail={inspectRoutineDetail}
+              loading={inspectRoutineLoading}
+              error={inspectRoutineError}
+              onRetry={retryInspectRoutine}
+              copy={copy}
+              locale={locale}
+              timezone={userState.timezone}
+              onClose={closeInspectRoutine}
+              onToggleEnabled={async (routineId, enabled) => {
+                await ailoraApi.updateRoutine(routineId, { enabled });
+                const [detail, list] = await Promise.all([
+                  ailoraApi.getRoutineDetail(routineId),
+                  ailoraApi.listRoutines(),
+                ]);
+                setInspectRoutineDetail(detail);
+                setRoutines(list.routines);
+              }}
+              onChangePermission={async (routineId, permissionMode) => {
+                await ailoraApi.updateRoutine(routineId, { permission_mode: permissionMode });
+                const [detail, list] = await Promise.all([
+                  ailoraApi.getRoutineDetail(routineId),
+                  ailoraApi.listRoutines(),
+                ]);
+                setInspectRoutineDetail(detail);
+                setRoutines(list.routines);
+              }}
+              onEditInChat={(seed) => {
+                seedComposerIdempotent(seed);
+              }}
+              onTriggerNow={async (routineId) => {
+                await ailoraApi.triggerRoutine(routineId);
+                const [detail, routineRes, runsRes] = await Promise.all([
+                  ailoraApi.getRoutineDetail(routineId),
+                  ailoraApi.listRoutines(),
+                  ailoraApi.listRuns(),
+                ]);
+                setInspectRoutineDetail(detail);
+                setRoutines(routineRes.routines);
+                setRuns(runsRes.items);
+              }}
+              onDelete={async (routineId) => {
+                await ailoraApi.deleteRoutine(routineId);
+                closeInspectRoutine();
+                const [routineRes, goalsRes] = await Promise.all([
+                  ailoraApi.listRoutines(),
+                  ailoraApi.listGoals(),
+                ]);
+                setRoutines(routineRes.routines);
+                setGoals(goalsRes.items);
+              }}
+              onInspectRun={handleInspectRun}
+            />
+          </SurfaceBoundary>
+        ) : null}
+      </div>
+    </AiloraMotionProvider>
   );
 }

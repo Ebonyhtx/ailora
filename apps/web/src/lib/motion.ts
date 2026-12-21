@@ -7,9 +7,27 @@ export function motionSeconds(value: string): number {
   return match ? Number(match[1]) / 1000 : 0;
 }
 
+function cubicBezierTuple(value: string): [number, number, number, number] {
+  const match = /^cubic-bezier\(([^)]+)\)$/.exec(value.trim());
+  const parts = match?.[1]?.split(',').map((part) => Number(part.trim())) ?? [];
+  const a = parts[0] ?? 0.16;
+  const b = parts[1] ?? 1;
+  const c = parts[2] ?? 0.3;
+  const d = parts[3] ?? 1;
+  return parts.length === 4 && [a, b, c, d].every(Number.isFinite)
+    ? [a, b, c, d]
+    : [0.16, 1, 0.3, 1];
+}
+
 export const MOTION_EASINGS = {
   springFallback: DESIGN_TOKENS.easing.springFallback,
   calm: DESIGN_TOKENS.easing.calm,
+} as const;
+
+/** Motion's JS transitions accept numeric cubic-bezier tuples, unlike CSS strings. */
+export const MOTION_EASE_TUPLES = {
+  springFallback: cubicBezierTuple(DESIGN_TOKENS.easing.springFallback),
+  calm: cubicBezierTuple(DESIGN_TOKENS.easing.calm),
 } as const;
 
 export const MOTION_SECONDS = {

@@ -44,6 +44,7 @@ import type {
   MessageReceipt,
   MessageRecord,
   ModelConfigState,
+  MotionIntensity,
   PairingInvitePayload,
   PersonalVaultItem,
   PersonalVaultPayload,
@@ -890,6 +891,7 @@ export const ailoraApi = {
     memory_paused?: boolean | undefined;
     theme_id?: string | undefined;
     font_scale?: FontScale | undefined;
+    motion_intensity?: MotionIntensity | undefined;
     quiet_hours_enabled?: boolean | undefined;
     quiet_hours_start?: string | undefined;
     quiet_hours_end?: string | undefined;

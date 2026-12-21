@@ -11,6 +11,7 @@
 @import './desk-settings.css';
 @import './desk-onboarding.css';
 @import './desk-checkpoints.css';
+@import './desk-material.css';
 
 @theme inline {
   --font-sans: var(--ailora-font-sans);

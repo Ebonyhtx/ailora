@@ -86,6 +86,7 @@ const RestoredUiPrefsSchema = z
     font_scale: z
       .enum(['small', 'compact', 'comfortable', 'large', 'xlarge'])
       .default('comfortable'),
+    motion_intensity: z.enum(['full', 'soft', 'off']).default('full'),
     quiet_hours_enabled: z.boolean().default(true),
     quiet_hours_start: z
       .string()

@@ -1,4 +1,10 @@
-import type { BackupScope, DeviceRecord, FontScale, LocaleCode } from '../types.js';
+import type {
+  BackupScope,
+  DeviceRecord,
+  FontScale,
+  LocaleCode,
+  MotionIntensity,
+} from '../types.js';
 
 /**
  * Settings-page copy domain (Appearance, Security & Credentials, Plugins, Devices & Backup, shell).
@@ -28,6 +34,10 @@ export interface SettingsCopy {
     readonly fontSizeAria: string;
     readonly fontScales: Readonly<Record<FontScale, string>>;
     readonly fontSample: string;
+    readonly motionTitle: string;
+    readonly motionDesc: string;
+    readonly motionAria: string;
+    readonly motionLevels: Readonly<Record<MotionIntensity, string>>;
     readonly receiptEntryTitle: string;
     readonly receiptEntryDesc: string;
     readonly liveAvatarDesc: string;
@@ -387,6 +397,14 @@ export const SETTINGS_ZH: SettingsCopy = {
       xlarge: '特大',
     },
     fontSample: '案头灯下，字迹舒展。',
+    motionTitle: '动效强度',
+    motionDesc: '调整声波丝带、卡片与页面转场的动势；系统开启「减少动态效果」时始终自动收敛。',
+    motionAria: '动效强度',
+    motionLevels: {
+      full: '饱满',
+      soft: '柔和',
+      off: '关闭',
+    },
     receiptEntryTitle: '显示回复出处入口',
     receiptEntryDesc: '在「性格」页和消息操作中显示「出处」，查看回复引用的原话与来源。',
     liveAvatarDesc: '肖像随对话神态轻轻回应，不抢话也不打扰。',
@@ -782,6 +800,15 @@ export const SETTINGS_EN: SettingsCopy = {
       xlarge: 'XL',
     },
     fontSample: 'Ailora · calm words at your desk',
+    motionTitle: 'Motion level',
+    motionDesc:
+      'Adjust the movement of the sound ribbon, cards, and page transitions; system Reduce Motion always wins.',
+    motionAria: 'Motion level',
+    motionLevels: {
+      full: 'Full',
+      soft: 'Soft',
+      off: 'Off',
+    },
     receiptEntryTitle: 'Show reply source entry',
     receiptEntryDesc:
       'Show a Receipt entry on the personality panel and message actions to review the quoted words and sources behind a reply.',

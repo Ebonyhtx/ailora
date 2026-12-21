@@ -65,4 +65,4 @@
 2. `pnpm typecheck` (`tsc --noEmit` across workspace)
 3. `pnpm lint` (ESLint flat config + `eslint-plugin-boundaries` + Prettier check)
 4. `pnpm test` (Vitest unit, migration, security red-team, and sync tests)
-5. **Release Budgets**: `apps/web` initial JS `<= 300 KiB` (`307,200 B`) gzip; `ailora-core` image `<= 250 MB`; `pnpm eval` 18 offline runtime-contract gates (`evals/run-evals.mjs`) 100% pass on prompt/model/routing changes.
+5. **Release Budgets**: `apps/web` initial JS `<= 332 KiB` (`339,968 B`) gzip (ADR-0073; layout/animation features lazy-loaded); `ailora-core` image `<= 250 MB`; `pnpm eval` 18 offline runtime-contract gates (`evals/run-evals.mjs`) 100% pass on prompt/model/routing changes.

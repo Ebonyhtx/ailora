@@ -630,6 +630,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         body: JSON.stringify({
           timezone: 'Asia/Shanghai',
           font_scale: 'large',
+          motion_intensity: 'soft',
           quiet_hours_start: '22:30',
           max_proactive_per_day: 6,
           heartbeat_enabled: false,
@@ -643,6 +644,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       const prefState = (await prefGet.json()) as {
         ui_prefs: {
           font_scale: string;
+          motion_intensity: string;
           quiet_hours_start: string;
           max_proactive_per_day: number;
           heartbeat_enabled: boolean;
@@ -652,12 +654,20 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         runtime: { sandbox_ready: boolean };
       };
       expect(prefState.ui_prefs.font_scale).toBe('large');
+      expect(prefState.ui_prefs.motion_intensity).toBe('soft');
       expect(prefState.ui_prefs.quiet_hours_start).toBe('22:30');
       expect(prefState.ui_prefs.max_proactive_per_day).toBe(6);
       expect(prefState.ui_prefs.heartbeat_enabled).toBe(false);
       expect(prefState.ui_prefs.heartbeat_checks_per_day).toBe(2);
       expect(prefState.ui_prefs.show_receipt_entry).toBe(true);
       expect(prefState.runtime.sandbox_ready).toBe(false);
+
+      const invalidMotionPatch = await ctx.app.request('/api/settings', {
+        method: 'PATCH',
+        headers: ctx.headers,
+        body: JSON.stringify({ motion_intensity: 'turbo' }),
+      });
+      expect(invalidMotionPatch.status).toBe(400);
 
       const legacyPolicyPatch = await ctx.app.request('/api/approval-policy', {
         method: 'PATCH',
@@ -2230,6 +2240,63 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       ctx.cleanup();
     }
   });
+  it('persists motion intensity through settings backup export and restore with a legacy default', async () => {
+    const ctx = setupLiveHarness();
+    try {
+      const setRes = await ctx.app.request('/api/settings', {
+        method: 'PATCH',
+        headers: ctx.headers,
+        body: JSON.stringify({ motion_intensity: 'off' }),
+      });
+      expect(setRes.status).toBe(200);
+      const exportRes = await ctx.app.request('/api/backup/export', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ scopes: ['settings'], format: 'json' }),
+      });
+      expect(exportRes.status).toBe(200);
+      const exported = (await exportRes.json()) as { zip_b64: string };
+
+      await ctx.app.request('/api/settings', {
+        method: 'PATCH',
+        headers: ctx.headers,
+        body: JSON.stringify({ motion_intensity: 'full' }),
+      });
+      const restoreRes = await ctx.app.request('/api/backup/restore', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          format: 'zip',
+          zip_b64: exported.zip_b64,
+          scopes: ['settings'],
+        }),
+      });
+      expect(restoreRes.status).toBe(200);
+      const restoredSettings = (await (
+        await ctx.app.request('/api/settings', { headers: ctx.headers })
+      ).json()) as { ui_prefs: { motion_intensity: string } };
+      expect(restoredSettings.ui_prefs.motion_intensity).toBe('off');
+
+      const legacyRestore = await ctx.app.request('/api/backup/restore', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({
+          format: 'json',
+          data: { theme_id: 'cotton-paper', ui_prefs: { font_scale: 'large' } },
+          scopes: ['settings'],
+        }),
+      });
+      expect(legacyRestore.status).toBe(200);
+      const legacySettings = (await (
+        await ctx.app.request('/api/settings', { headers: ctx.headers })
+      ).json()) as { ui_prefs: { font_scale: string; motion_intensity: string } };
+      expect(legacySettings.ui_prefs.font_scale).toBe('large');
+      expect(legacySettings.ui_prefs.motion_intensity).toBe('full');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it('restores canonical model config from settings backup and reloads gateway projections', async () => {
     const ctx = setupLiveHarness();
     try {

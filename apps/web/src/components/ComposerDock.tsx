@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, RefObject } from 'react';
+import type { PresenceState, ProgressState } from '@ailora/protocol';
 import {
   AlignLeft,
   ArrowUp,
@@ -19,6 +20,7 @@ import {
 } from '@phosphor-icons/react';
 import { Tooltip } from './ui/Tooltip.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
+import { SoundRibbon, resolveRibbonState } from './motion/SoundRibbon.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import type {
   ComposerContextRef,
@@ -46,6 +48,8 @@ export interface ComposerDockProps {
     | null
     | undefined;
   readonly recording: boolean;
+  readonly presence?: PresenceState | undefined;
+  readonly progress?: ProgressState | undefined;
   readonly onChangeText: (next: string) => void;
   readonly onTypingChange: (typing: boolean) => void;
   readonly onRemoveRef: (id: string) => void;
@@ -96,6 +100,8 @@ export function ComposerDock({
   transientNote,
   transientAction,
   recording,
+  presence,
+  progress,
   onChangeText,
   onTypingChange,
   onRemoveRef,
@@ -127,6 +133,7 @@ export function ComposerDock({
   const lineBreaks = useMemo(() => (value.match(/\n/g) ?? []).length, [value]);
   const showExpandToggle = expanded || value.length >= 90 || lineBreaks >= 2;
   const canSend = Boolean(value.trim() || stagedAttachments.length > 0 || stagedRefs.length > 0);
+  const ribbonState = resolveRibbonState({ recording, presence, progress });
 
   useEffect(() => {
     const el = composerRef.current;
@@ -484,6 +491,13 @@ export function ComposerDock({
               <ArrowUp size={18} aria-hidden="true" className="ailora-sig sig-send" />
             </button>
           </Tooltip>
+        </div>
+        <div
+          className="composer-ribbon-slot"
+          data-active={ribbonState !== 'idle' ? 'true' : 'false'}
+          aria-hidden="true"
+        >
+          <SoundRibbon state={ribbonState} variant="dock" />
         </div>
       </div>
 

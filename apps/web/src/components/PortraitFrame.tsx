@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PresenceState } from '@ailora/protocol';
-import { prefersReducedMotion } from '../lib/theme.js';
+import { useAiloraMotion } from '../lib/motion-runtime.js';
 import type { CharacterAvatarConfig, PresetAvatarId } from '../lib/types.js';
 
 const VALID_VIDEO_STATES = new Set<PresenceState>([
@@ -60,7 +60,15 @@ export function CompanionVisual({
   className = '',
 }: CompanionVisualProps) {
   const videoRefs = useRef<[HTMLVideoElement | null, HTMLVideoElement | null]>([null, null]);
-  const [reduced, setReduced] = useState<boolean>(() => prefersReducedMotion());
+  const motionPreference = useAiloraMotion();
+  // Track only the OS preference here; app-level motion intensity is applied via motionPreference.
+  const [systemReduced, setSystemReduced] = useState<boolean>(
+    () =>
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  );
+  const reduced = systemReduced || motionPreference.reduced;
   const [pageHidden, setPageHidden] = useState<boolean>(() =>
     typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false,
   );
@@ -214,7 +222,7 @@ export function CompanionVisual({
       typeof window.matchMedia === 'function'
         ? window.matchMedia('(prefers-reduced-motion: reduce)')
         : null;
-    const onMq = () => setReduced(mq?.matches ?? false);
+    const onMq = () => setSystemReduced(mq?.matches ?? false);
     mq?.addEventListener('change', onMq);
 
     return () => {

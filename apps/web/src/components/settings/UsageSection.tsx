@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ChartBar } from '@phosphor-icons/react';
 import { LazyMotion, domAnimation, m, useReducedMotion, type MotionStyle } from 'motion/react';
 import { MOTION_SECONDS } from '../../lib/motion.js';
+import { useAiloraMotion } from '../../lib/motion-runtime.js';
 import { getSettingsCopy } from '../../lib/copy/settings-bundle.js';
 import { Empty, EmptyMedia } from '../ui/Empty.js';
 import type { LocaleCode, UsageBreakdownPayload, UsageRange } from '../../lib/types.js';
@@ -84,7 +85,8 @@ export function UsageSection({
   onChangeUsageRange,
 }: UsageSectionProps) {
   const copy = getSettingsCopy(locale);
-  const reduceMotion = useReducedMotion();
+  const appMotion = useAiloraMotion();
+  const reduceMotion = useReducedMotion() || appMotion.reduced;
   const [showInputSeries, setShowInputSeries] = useState(true);
   const [showOutputSeries, setShowOutputSeries] = useState(true);
   const [showCacheSeries, setShowCacheSeries] = useState(true);

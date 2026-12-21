@@ -5,7 +5,7 @@ import { formatLocalizedError } from '../../lib/errors.js';
 import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
 import { THEME_OPTIONS, type ThemeOptionMeta, type ThemePreviewPalette } from '../../lib/theme.js';
 import { Switch } from '../ui/Switch.js';
-import type { FontScale, LocaleCode, UiPrefs } from '../../lib/types.js';
+import type { FontScale, LocaleCode, MotionIntensity, UiPrefs } from '../../lib/types.js';
 
 export interface AppearanceSectionProps {
   readonly copy: SettingsCopyBundle;
@@ -206,6 +206,42 @@ export function AppearanceSection({
             <div className="settings-font-sample" aria-hidden="true">
               {copy.settings.appearance.fontSample}
             </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="settings-card settings-row-inline settings-motion-row">
+        <div className="settings-row-copy">
+          <div className="settings-row-title">{copy.settings.appearance.motionTitle}</div>
+          <div className="settings-row-desc">{copy.settings.appearance.motionDesc}</div>
+        </div>
+        <div className="settings-row-actions">
+          <div
+            className="settings-segmented settings-segmented-motion"
+            role="group"
+            aria-label={copy.settings.appearance.motionAria}
+          >
+            {(['full', 'soft', 'off'] as const satisfies ReadonlyArray<MotionIntensity>).map(
+              (level) => {
+                const active = uiPrefs.motion_intensity === level;
+                return (
+                  <button
+                    key={level}
+                    type="button"
+                    aria-pressed={active}
+                    disabled={pending === 'motion'}
+                    onClick={() => {
+                      if (active) return;
+                      void run('motion', () => onPatchUiPrefs({ motion_intensity: level }));
+                    }}
+                    className="settings-seg"
+                    data-active={active}
+                  >
+                    {copy.settings.appearance.motionLevels[level]}
+                  </button>
+                );
+              },
+            )}
           </div>
         </div>
       </section>

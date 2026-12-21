@@ -37,6 +37,7 @@ import {
   type CopyBundle,
 } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
+import { useScrollProgress } from '../lib/use-scroll-progress.js';
 import { isFinishedOneShot } from '../lib/routine-status.js';
 import { TimeField } from './ui/TimeField.js';
 import { ConfirmDialog } from './ui/ConfirmDialog.js';
@@ -128,6 +129,8 @@ export function WatchWorkspace({
   onInspectRun,
   onLibraryChanged,
 }: WatchWorkspaceProps) {
+  const surfaceRef = useRef<HTMLElement | null>(null);
+  const { trackRef, barRef } = useScrollProgress(surfaceRef);
   const [showCompleted, setShowCompleted] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -581,10 +584,14 @@ export function WatchWorkspace({
 
   return (
     <section
+      ref={surfaceRef}
       aria-label={copy.watchTitle}
       className="workspace-surface ailora-scroll"
       data-docked={docked ? 'true' : 'false'}
     >
+      <div ref={trackRef} className="reading-progress" aria-hidden="true">
+        <span ref={barRef} className="reading-progress-bar" />
+      </div>
       <div className={containerClass}>
         {actionError ? (
           <div
@@ -1523,13 +1530,9 @@ export function WatchWorkspace({
                       )}
                     </div>
                     {detailData.subgoals.length > 0 ? (
-                      <ul className="space-y-1.5 list-none p-0 m-0">
+                      <ul className="watch-detail-list">
                         {detailData.subgoals.map((sub) => (
-                          <li
-                            key={sub.id}
-                            className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-                            style={{ background: 'var(--ailora-surface-elevated)' }}
-                          >
+                          <li key={sub.id} className="watch-detail-row text-xs">
                             <button
                               type="button"
                               onClick={() =>
@@ -1627,7 +1630,7 @@ export function WatchWorkspace({
                       </button>
                     </div>
                     {detailData.routines.length > 0 ? (
-                      <ul className="space-y-1.5 list-none p-0 m-0">
+                      <ul className="watch-detail-list">
                         {detailData.routines.map((rt) => {
                           const isEnabled = rt.enabled === 1;
                           const nextRunLabel = formatCommitmentNextRun(
@@ -1646,8 +1649,7 @@ export function WatchWorkspace({
                                 type="button"
                                 onClick={() => onInspectRoutine?.(rt.id)}
                                 aria-label={copy.watch.openRoutineAria(rt.title)}
-                                className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer "
-                                style={{ background: 'var(--ailora-surface-elevated)' }}
+                                className="watch-detail-row watch-detail-row-button text-left text-xs"
                               >
                                 <span className="min-w-0 flex-1 space-y-0.5">
                                   <span className="flex items-center gap-1.5 min-w-0">
@@ -1760,7 +1762,7 @@ export function WatchWorkspace({
                         {copy.watch.recentActivityEmpty}
                       </p>
                     ) : (
-                      <ul className="space-y-1.5 list-none p-0 m-0">
+                      <ul className="watch-detail-list">
                         {timelineItems.map((item) => {
                           const isOutput = item.kind === 'deliverable' || item.kind === 'board';
                           const isEvent = item.kind === 'event';
@@ -1833,18 +1835,12 @@ export function WatchWorkspace({
                                     if (item.run_id) onInspectRun?.(runId);
                                   }}
                                   aria-label={copy.watch.openRunAria(heading)}
-                                  className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs border-0 cursor-pointer "
-                                  style={{ background: 'var(--ailora-surface-elevated)' }}
+                                  className="watch-detail-row watch-detail-row-button text-left text-xs"
                                 >
                                   {rowInner}
                                 </button>
                               ) : (
-                                <div
-                                  className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-                                  style={{ background: 'var(--ailora-surface-elevated)' }}
-                                >
-                                  {rowInner}
-                                </div>
+                                <div className="watch-detail-row text-xs">{rowInner}</div>
                               )}
                             </li>
                           );

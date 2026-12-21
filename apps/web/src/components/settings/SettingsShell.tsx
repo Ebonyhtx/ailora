@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { m } from 'motion/react';
 import { Tabs as BaseTabs } from '@base-ui/react/tabs';
 import {
   ChartBar,
@@ -13,6 +14,7 @@ import {
 } from '@phosphor-icons/react';
 import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
 import type { LocaleCode } from '../../lib/types.js';
+import { useAiloraMotion } from '../../lib/motion-runtime.js';
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { filterSettingsTabs, type SettingsTabId } from './search-index.js';
 
@@ -50,6 +52,7 @@ export function SettingsShell({
   dialogProps,
   children,
 }: SettingsShellProps) {
+  const motion = useAiloraMotion();
   const tabs: ReadonlyArray<{
     readonly id: SettingsTabId;
     readonly label: string;
@@ -175,6 +178,14 @@ export function SettingsShell({
                         aria-label={t.label}
                         className="settings-tab"
                       >
+                        {active ? (
+                          <m.span
+                            layoutId="settings-tab-indicator"
+                            className="settings-tab-indicator"
+                            aria-hidden="true"
+                            transition={motion.spring}
+                          />
+                        ) : null}
                         <span className="settings-tab-icon" aria-hidden="true">
                           <t.icon size={18} weight={active ? 'fill' : 'regular'} />
                         </span>

@@ -58,9 +58,10 @@ const THEME_CARDS = [
   { id: 'midnight-study', label: '夜读 · 炭纸' },
   { id: 'ink-slate', label: '墨岩 · 深蓝' },
 ];
-// Raised from 250 KiB to 300 KiB gzip on 2026-12-17 (cake-approved 1217 plan §3.2)
-// to give Phase 2 checkpoint/board UI real headroom without gaming bundle accounting.
-const INITIAL_JS_BUDGET_BYTES = 300 * 1024;
+// Raised from 250 KiB to 300 KiB gzip on 2026-12-17 (cake-approved 1217 plan §3.2),
+// then modestly to 332 KiB (339,968 B) by ADR-0073 for the Motion ribbon/material layer
+// while layout/animation features remain in the lazy domLayout chunk.
+const INITIAL_JS_BUDGET_BYTES = 332 * 1024;
 const SMALL_TEXT_PX = 12;
 const MIN_TARGET_PX = 44;
 

@@ -1415,8 +1415,11 @@ export interface ModelCapabilities {
   readonly midConversationSystem?: boolean | undefined;
 }
 
+export type MotionIntensity = 'full' | 'soft' | 'off';
+
 export interface UiPrefs {
   readonly font_scale: FontScale;
+  readonly motion_intensity: MotionIntensity;
   readonly quiet_hours_enabled: boolean;
   readonly quiet_hours_start: string;
   readonly quiet_hours_end: string;

@@ -7,10 +7,35 @@ import {
   type ThemePreference,
 } from '@ailora/design-tokens';
 
-import type { FontScale } from './types.js';
+import type { FontScale, MotionIntensity } from './types.js';
 
 export const THEME_PREF_STORAGE_KEY = 'ailora_theme_pref';
 export const FONT_SCALE_STORAGE_KEY = 'ailora_font_scale';
+export const MOTION_INTENSITY_STORAGE_KEY = 'ailora_motion_intensity';
+
+export function getSavedMotionIntensity(): MotionIntensity {
+  try {
+    const raw = window.localStorage.getItem(MOTION_INTENSITY_STORAGE_KEY);
+    if (raw === 'full' || raw === 'soft' || raw === 'off') {
+      return raw;
+    }
+  } catch {
+    // Storage access blocked
+  }
+  return 'full';
+}
+
+export function applyMotionIntensity(intensity: MotionIntensity): MotionIntensity {
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.motion = intensity;
+  }
+  try {
+    window.localStorage.setItem(MOTION_INTENSITY_STORAGE_KEY, intensity);
+  } catch {
+    // Non-fatal in private browsing
+  }
+  return intensity;
+}
 
 export function getSavedFontScale(): FontScale {
   try {
@@ -128,6 +153,9 @@ export function prefersDarkScheme(): boolean {
 }
 
 export function prefersReducedMotion(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.motion === 'off') {
+    return true;
+  }
   return (
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches

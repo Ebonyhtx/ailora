@@ -27,6 +27,7 @@ const SettingsPatchSchema = z
     theme_id: z.string().optional(),
     custom_palette: z.record(z.string()).optional(),
     font_scale: z.enum(['small', 'compact', 'comfortable', 'large', 'xlarge']).optional(),
+    motion_intensity: z.enum(['full', 'soft', 'off']).optional(),
     quiet_hours_enabled: z.boolean().optional(),
     quiet_hours_start: z
       .string()
@@ -50,6 +51,7 @@ const UiPrefsSchema = z
     font_scale: z
       .enum(['small', 'compact', 'comfortable', 'large', 'xlarge'])
       .default('comfortable'),
+    motion_intensity: z.enum(['full', 'soft', 'off']).default('full'),
     quiet_hours_enabled: z.boolean().default(true),
     quiet_hours_start: z
       .string()
@@ -149,6 +151,7 @@ export function registerSettingsCharRoutes(app: Hono<HonoEnv>, deps: Interaction
     const nextPrefs = UiPrefsSchema.parse({
       ...currentPrefs,
       ...(body.font_scale !== undefined ? { font_scale: body.font_scale } : {}),
+      ...(body.motion_intensity !== undefined ? { motion_intensity: body.motion_intensity } : {}),
       ...(body.quiet_hours_enabled !== undefined
         ? { quiet_hours_enabled: body.quiet_hours_enabled }
         : {}),
@@ -202,6 +205,7 @@ export function registerSettingsCharRoutes(app: Hono<HonoEnv>, deps: Interaction
       }
       if (
         body.font_scale !== undefined ||
+        body.motion_intensity !== undefined ||
         body.quiet_hours_enabled !== undefined ||
         body.quiet_hours_start !== undefined ||
         body.quiet_hours_end !== undefined ||

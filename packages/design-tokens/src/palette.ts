@@ -48,6 +48,23 @@ interface DtcgLeaf<T> {
 
 type RawPalette = Readonly<Record<ColorTokenKey, DtcgLeaf<string>>>;
 
+export const SHADOW_TOKEN_KEYS = ['soft', 'card', 'lifted', 'island', 'overlay'] as const;
+
+export type ShadowTokenKey = (typeof SHADOW_TOKEN_KEYS)[number];
+export type ThemeShadowTokens = Readonly<Record<ShadowTokenKey, string>>;
+
+type RawShadow = Readonly<Record<ShadowTokenKey, DtcgLeaf<string>>>;
+
+function unwrapShadow(raw: RawShadow): ThemeShadowTokens {
+  return {
+    soft: raw.soft.$value,
+    card: raw.card.$value,
+    lifted: raw.lifted.$value,
+    island: raw.island.$value,
+    overlay: raw.overlay.$value,
+  };
+}
+
 function unwrapPalette(raw: RawPalette): ThemeColorTokens {
   return {
     bg: raw.bg.$value,
@@ -89,6 +106,14 @@ export const DESIGN_TOKENS = {
     'midnight-study': unwrapPalette(rawTokens.color.themes['midnight-study']),
     'ink-slate': unwrapPalette(rawTokens.color.themes['ink-slate']),
   } satisfies Readonly<Record<ThemeId, ThemeColorTokens>>,
+  shadow: {
+    themes: {
+      'cotton-paper': unwrapShadow(rawTokens.shadow.themes['cotton-paper']),
+      'celadon-mist': unwrapShadow(rawTokens.shadow.themes['celadon-mist']),
+      'midnight-study': unwrapShadow(rawTokens.shadow.themes['midnight-study']),
+      'ink-slate': unwrapShadow(rawTokens.shadow.themes['ink-slate']),
+    } satisfies Readonly<Record<ThemeId, ThemeShadowTokens>>,
+  },
   font: {
     serif: rawTokens.font.serif.$value as readonly string[],
     sans: rawTokens.font.sans.$value as readonly string[],
@@ -159,6 +184,10 @@ export function getThemeColors(themeId: ThemeId): ThemeColorTokens {
   return DESIGN_TOKENS.themes[themeId];
 }
 
+export function getThemeShadows(themeId: ThemeId): ThemeShadowTokens {
+  return DESIGN_TOKENS.shadow.themes[themeId];
+}
+
 function formatFontFamily(families: readonly string[]): string {
   return families.map((name) => (/\s/.test(name) ? `"${name}"` : name)).join(', ');
 }
@@ -168,6 +197,7 @@ function formatFontFamily(families: readonly string[]): string {
  */
 export function toCssVariables(themeId: ThemeId): Readonly<Record<string, string>> {
   const colors = getThemeColors(themeId);
+  const shadows = getThemeShadows(themeId);
   const polarity = getThemePolarity(themeId);
   const grainOpacity =
     polarity === 'dark'
@@ -218,6 +248,13 @@ export function toCssVariables(themeId: ThemeId): Readonly<Record<string, string
     '--ailora-action-bg': colors.accent,
     '--ailora-action-ink': colors.panel,
     '--ailora-action-hover': `color-mix(in srgb, ${colors.accent} 86%, ${colors.ink})`,
+    '--ailora-shadow-soft': shadows.soft,
+    '--ailora-shadow-card': shadows.card,
+    '--ailora-shadow-lifted': shadows.lifted,
+    '--ailora-shadow-island': shadows.island,
+    '--ailora-shadow-overlay': shadows.overlay,
+    '--ailora-highlight-top': 'inset 0 1px 0 rgba(255, 255, 255, 0.22)',
+    '--ailora-sheen': 'rgba(255, 255, 255, 0.22)',
 
     '--ailora-font-serif': formatFontFamily(DESIGN_TOKENS.font.serif),
     '--ailora-font-sans': formatFontFamily(DESIGN_TOKENS.font.sans),

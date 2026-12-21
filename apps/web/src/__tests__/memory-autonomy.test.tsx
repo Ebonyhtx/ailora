@@ -9,6 +9,7 @@ import type { MessageRecord, UiPrefs } from '../lib/types.js';
 function makePrefs(overrides: Partial<UiPrefs> = {}): UiPrefs {
   return {
     font_scale: 'comfortable',
+    motion_intensity: 'full',
     quiet_hours_enabled: true,
     quiet_hours_start: '23:00',
     quiet_hours_end: '07:30',

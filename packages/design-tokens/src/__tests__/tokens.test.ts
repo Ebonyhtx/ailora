@@ -6,6 +6,7 @@ import {
   contrastRatio,
   getThemeColors,
   getThemePolarity,
+  getThemeShadows,
   resolveThemeId,
   toCssVariables,
 } from '../index.js';
@@ -42,6 +43,10 @@ describe('@ailora/design-tokens palette & themes', () => {
     expect(lightVars['--ailora-action-bg']).toBeTruthy();
     expect(lightVars['--ailora-selection-bg']).toBeTruthy();
     expect(lightVars['--ailora-scrollbar-thumb']).toBeTruthy();
+    expect(lightVars['--ailora-shadow-card']).toBe(getThemeShadows('cotton-paper').card);
+    expect(lightVars['--ailora-shadow-overlay']).toContain('rgba(52, 38, 24');
+    expect(lightVars['--ailora-highlight-top']).toBe('inset 0 1px 0 rgba(255, 255, 255, 0.22)');
+    expect(lightVars['--ailora-sheen']).toBe('rgba(255, 255, 255, 0.22)');
 
     const darkVars = toCssVariables('ink-slate');
     expect(darkVars['--ailora-bg']).toBe('#101418');
@@ -75,6 +80,16 @@ describe('@ailora/design-tokens palette & themes', () => {
     }
     const signatures = new Set(themes.map((p) => `${p.bg}:${p.panel}:${p.accentSeal}:${p.ink}`));
     expect(signatures.size).toBe(THEME_IDS.length);
+    const shadowSignatures = new Set(
+      THEME_IDS.map((id) => {
+        const shadows = getThemeShadows(id);
+        for (const key of ['soft', 'card', 'lifted', 'island', 'overlay'] as const) {
+          expect(shadows[key].length, `${id} shadow ${key}`).toBeGreaterThan(20);
+        }
+        return `${shadows.card}:${shadows.overlay}`;
+      }),
+    );
+    expect(shadowSignatures.size).toBe(THEME_IDS.length);
   });
 
   it('passes WCAG 2.1 AA contrast checks on all 4 built-in themes', () => {
