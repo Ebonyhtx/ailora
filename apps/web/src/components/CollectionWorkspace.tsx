@@ -33,6 +33,7 @@ import {
   PresentationChart as Presentation,
   Quotes as Quote,
   ArrowCounterClockwise as RotateCcw,
+  Square,
   UploadSimple as Upload,
   MagnifyingGlassPlus as ZoomIn,
   MagnifyingGlassMinus as ZoomOut,
@@ -1094,7 +1095,7 @@ export function CollectionWorkspace({
             className={
               hasEntityDetailHeader
                 ? 'collection-detail-header flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5'
-                : 'collection-browse-header flex flex-wrap items-center justify-between gap-3'
+                : 'collection-browse-header flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3'
             }
           >
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -1153,7 +1154,7 @@ export function CollectionWorkspace({
                     {activeBoard && activeBoardIconSpec ? (
                       <AppSquircleIcon
                         spec={activeBoardIconSpec}
-                        size={32}
+                        size={34}
                         className="collection-detail-app-icon"
                       />
                     ) : null}
@@ -1169,7 +1170,7 @@ export function CollectionWorkspace({
                     />
                   </button>
                 ) : (
-                  <h1 className="ailora-serif text-xl font-medium m-0 truncate">
+                  <h1 className="ailora-serif collection-browse-title font-semibold m-0 truncate">
                     {activeHeaderTitle}
                   </h1>
                 )}
@@ -1185,7 +1186,7 @@ export function CollectionWorkspace({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 sm:justify-end sm:shrink-0">
+            <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 sm:justify-end sm:shrink-0">
               {!isViewingDetail ? (
                 <>
                   <input
@@ -1205,14 +1206,9 @@ export function CollectionWorkspace({
                   <button
                     type="button"
                     onClick={() => uploadInputRef.current?.click()}
-                    className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer "
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-subtle)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
+                    className="collection-primary-btn rounded-full px-2.5 sm:px-4 py-1.5 text-xs font-medium inline-flex items-center gap-1 sm:gap-1.5 cursor-pointer border-0 shrink-0 whitespace-nowrap"
                   >
-                    <Upload size={16} weight="duotone" aria-hidden="true" />
+                    <Upload size={16} weight="regular" aria-hidden="true" />
                     <span>{copy.collectionUpload}</span>
                   </button>
                   <button
@@ -1224,12 +1220,7 @@ export function CollectionWorkspace({
                       setFilesFocusTarget((prev) => ({ nonce: (prev?.nonce ?? 0) + 1 }));
                       setViewingFilesTree(true);
                     }}
-                    className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer "
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-subtle)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
+                    className="collection-ghost-btn rounded-full px-2 sm:px-3 py-1.5 text-xs inline-flex items-center gap-1 sm:gap-1.5 cursor-pointer border-0 shrink-0 whitespace-nowrap"
                   >
                     <FolderTree size={16} aria-hidden="true" />
                     <span>{copy.collectionDeviceFiles}</span>
@@ -1247,12 +1238,7 @@ export function CollectionWorkspace({
                         void onLoadTrash().catch(() => setActionError(copy.collectionActionFailed));
                       }
                     }}
-                    className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer "
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-subtle)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
+                    className="collection-ghost-btn rounded-full px-2 sm:px-3 py-1.5 text-xs inline-flex items-center gap-1 sm:gap-1.5 cursor-pointer border-0 shrink-0 whitespace-nowrap"
                   >
                     <AnimatedTrash size={16} weight="duotone" />
                     <span>{copy.collectionTrashBtn}</span>
@@ -1279,18 +1265,13 @@ export function CollectionWorkspace({
                           setSelectMode(true);
                         }
                       }}
-                      className="rounded-full px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer "
-                      style={{
-                        background: selectMode
-                          ? 'var(--ailora-accent-seal)'
-                          : 'var(--ailora-surface-elevated)',
-                        border: '1px solid var(--ailora-border-subtle)',
-                        color: selectMode
-                          ? 'var(--ailora-accent-seal-ink)'
-                          : 'var(--ailora-text-primary)',
-                      }}
+                      className={`rounded-full px-2 sm:px-3 py-1.5 text-xs inline-flex items-center gap-1 sm:gap-1.5 cursor-pointer border-0 shrink-0 whitespace-nowrap ${selectMode ? 'collection-primary-btn font-medium' : 'collection-ghost-btn'}`}
                     >
-                      <Check size={16} weight="fill" aria-hidden="true" />
+                      {selectMode ? (
+                        <Check size={16} weight="fill" aria-hidden="true" />
+                      ) : (
+                        <Square size={16} aria-hidden="true" />
+                      )}
                       <span>
                         {selectMode ? copy.collectionSelectDoneBtn : copy.collectionSelectBtn}
                       </span>
@@ -1321,7 +1302,11 @@ export function CollectionWorkspace({
                           : 'var(--ailora-text-primary)',
                       }}
                     >
-                      <Check size={16} weight="fill" aria-hidden="true" />
+                      {selectMode ? (
+                        <Check size={16} weight="fill" aria-hidden="true" />
+                      ) : (
+                        <Square size={16} aria-hidden="true" />
+                      )}
                       <span>
                         {selectMode ? copy.collectionSelectDoneBtn : copy.collectionSelectBtn}
                       </span>
@@ -1384,12 +1369,7 @@ export function CollectionWorkspace({
                     <button
                       type="button"
                       onClick={() => onEditAppInChat(activeBoard.title)}
-                      className="rounded-full px-3 min-h-[44px] text-xs inline-flex items-center gap-1.5 cursor-pointer"
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        border: '1px solid var(--ailora-border-subtle)',
-                        color: 'var(--ailora-text-primary)',
-                      }}
+                      className="collection-primary-btn rounded-full px-4 min-h-[44px] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer border-0"
                     >
                       <AnimatedSparkle size={16} weight="duotone" />
                       <span>{copy.editAppBtn}</span>
@@ -1419,11 +1399,7 @@ export function CollectionWorkspace({
                           : {}),
                       })
                     }
-                    className="rounded-full px-3 min-h-[44px] text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
-                    style={{
-                      background: 'var(--ailora-surface-subtle)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
+                    className="collection-ghost-btn rounded-full px-3 min-h-[44px] text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
                   >
                     <Quote size={16} weight="duotone" aria-hidden="true" />
                     <span>{copy.citeToChat}</span>
@@ -1437,12 +1413,7 @@ export function CollectionWorkspace({
                           activeBoard.pinned_to_rail === 1 ? new Date().toISOString() : null,
                       }).catch(() => setActionError(copy.collectionActionFailed))
                     }
-                    className="rounded-full px-3 min-h-[44px] text-xs inline-flex items-center gap-1.5 cursor-pointer"
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      border: '1px solid var(--ailora-border-subtle)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
+                    className="collection-ghost-btn rounded-full px-3 min-h-[44px] text-xs inline-flex items-center gap-1.5 cursor-pointer border-0"
                   >
                     {activeBoard.pinned_to_rail === 1 ? (
                       <PinOff size={16} weight="duotone" aria-hidden="true" />
@@ -2628,7 +2599,7 @@ export function CollectionWorkspace({
           ) : (
             /* Collection Gallery Landing: Filter Bar with Counts + Apps + Deliverables */
             <div className="space-y-5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div className="collection-filter-bar flex items-center gap-1.5 overflow-x-auto pb-0.5 flex-1 min-w-0">
                   {(
                     [
@@ -2646,19 +2617,10 @@ export function CollectionWorkspace({
                         key={key}
                         type="button"
                         aria-label={label}
+                        aria-pressed={active}
                         onClick={() => setFilter(key)}
-                        className="shrink-0 rounded-full px-3 py-1 sm:px-3.5 sm:py-1.5 text-xs font-medium cursor-pointer inline-flex items-center gap-1.5"
-                        style={{
-                          background: active
-                            ? 'var(--ailora-surface-subtle)'
-                            : 'var(--ailora-surface-paper)',
-                          color: active
-                            ? 'var(--ailora-text-primary)'
-                            : 'var(--ailora-text-secondary)',
-                          border: active
-                            ? '1.5px solid var(--ailora-accent-seal)'
-                            : '1px solid var(--ailora-border-subtle)',
-                        }}
+                        className="collection-filter-pill shrink-0 rounded-full px-2.5 py-1 sm:px-3.5 sm:py-1.5 text-xs font-medium cursor-pointer inline-flex items-center gap-1 sm:gap-1.5 border-0"
+                        data-active={active ? 'true' : 'false'}
                       >
                         <span>{label}</span>
                         {cnt > 0 && key !== 'all' ? (
@@ -2671,7 +2633,7 @@ export function CollectionWorkspace({
                   })}
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center justify-end gap-1.5 shrink-0">
                   {sourceChoicesAvailable ? (
                     <div ref={sourceMenuRef} className="relative">
                       <button
@@ -2699,7 +2661,7 @@ export function CollectionWorkspace({
                               : 'var(--ailora-text-secondary)',
                           border:
                             sourceFilter !== 'all'
-                              ? '1.5px solid var(--ailora-accent-seal)'
+                              ? '1.5px solid var(--ailora-accent-indigo)'
                               : '1px solid var(--ailora-border-subtle)',
                         }}
                       >
@@ -2955,7 +2917,7 @@ export function CollectionWorkspace({
                               >
                                 <AppSquircleIcon
                                   spec={boardIconSpec}
-                                  size={viewMode === 'grid' ? 48 : 36}
+                                  size={viewMode === 'grid' ? 56 : 36}
                                 />
                                 <span className="min-w-0 flex-1">
                                   <span className="flex items-center gap-1.5 min-w-0">

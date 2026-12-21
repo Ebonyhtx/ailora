@@ -8,9 +8,9 @@
       window.matchMedia('(prefers-color-scheme: dark)').matches;
     var resolved = pref === 'system' ? (darkMedia ? 'midnight-study' : 'cotton-paper') : pref;
     var surfaces = {
-      'cotton-paper': '#f4f1ea',
-      'celadon-mist': '#f0f4f1',
-      'midnight-study': '#141413',
+      'cotton-paper': '#f8f6f1',
+      'celadon-mist': '#f2f6f4',
+      'midnight-study': '#131211',
       'ink-slate': '#101418',
     };
     var valid = Object.prototype.hasOwnProperty.call(surfaces, resolved)

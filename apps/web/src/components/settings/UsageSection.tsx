@@ -284,7 +284,9 @@ export function UsageSection({
               </article>
               <article className="usage-metric">
                 <div className="usage-metric-label">{copy.models.usageMetricCache}</div>
-                <div className="usage-metric-value usage-metric-value-sage">
+                <div
+                  className={`usage-metric-value${(totals?.calls ?? 0) > 0 ? ' usage-metric-value-sage' : ''}`}
+                >
                   <SlidingNumber
                     value={Math.round((totals?.cache_hit_rate ?? 0) * 100)}
                     format={(value) => `${value}%`}

@@ -7,7 +7,7 @@ const themeInitScript = readFileSync(resolve(process.cwd(), 'public/theme-init.j
 function resetHead(): void {
   document.head.innerHTML =
     '<meta name="color-scheme" content="light dark">' +
-    '<meta name="theme-color" content="#f4f1ea">';
+    '<meta name="theme-color" content="#f8f6f1">';
   document.documentElement.removeAttribute('data-theme');
   document.documentElement.removeAttribute('data-theme-pref');
   document.documentElement.removeAttribute('data-motion');
@@ -35,9 +35,9 @@ describe('theme-init bootstrap', () => {
 
     expect(document.documentElement.dataset.theme).toBe('midnight-study');
     expect(document.documentElement.dataset.themePref).toBe('midnight-study');
-    expect(document.documentElement.style.backgroundColor).toBe('rgb(20, 20, 19)');
+    expect(document.documentElement.style.backgroundColor).toBe('rgb(19, 18, 17)');
     expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
-      '#141413',
+      '#131211',
     );
     expect(document.querySelector('meta[name="color-scheme"]')?.getAttribute('content')).toBe(
       'dark',
@@ -56,7 +56,7 @@ describe('theme-init bootstrap', () => {
 
     expect(document.documentElement.dataset.theme).toBe('midnight-study');
     expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
-      '#141413',
+      '#131211',
     );
 
     resetHead();
@@ -65,7 +65,7 @@ describe('theme-init bootstrap', () => {
 
     expect(document.documentElement.dataset.theme).toBe('cotton-paper');
     expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
-      '#f4f1ea',
+      '#f8f6f1',
     );
   });
 

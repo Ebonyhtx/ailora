@@ -887,11 +887,7 @@ export function ModelsSection({
                         type="button"
                         disabled={!keyDraftInput.trim()}
                         onClick={() => void commitApiKey()}
-                        className="ailora-hit rounded-xl px-3 py-1.5 text-xs font-medium border-0 cursor-pointer shrink-0 disabled:opacity-45"
-                        style={{
-                          background: 'var(--ailora-action-bg)',
-                          color: 'var(--ailora-action-ink)',
-                        }}
+                        className="ailora-hit models-seal-key-btn rounded-xl px-3 py-1.5 text-xs font-medium border-0 cursor-pointer shrink-0"
                       >
                         {copy.models.sealKey}
                       </button>

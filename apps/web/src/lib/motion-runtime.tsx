@@ -18,7 +18,7 @@ export interface AiloraMotionValue {
   readonly spring: Transition;
 }
 
-const FULL_SPRING: Transition = { type: 'spring', stiffness: 380, damping: 32, mass: 0.72 };
+const FULL_SPRING: Transition = { type: 'spring', stiffness: 460, damping: 38, mass: 0.75 };
 const SOFT_TRANSITION: Transition = {
   duration: MOTION_SECONDS.fast,
   ease: MOTION_EASE_TUPLES.calm,

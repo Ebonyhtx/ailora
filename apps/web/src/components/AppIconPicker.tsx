@@ -92,7 +92,7 @@ export function AppIconPicker({
         <BasePopover.Positioner
           sideOffset={8}
           align="end"
-          collisionPadding={12}
+          collisionPadding={20}
           className="app-icon-picker-positioner"
         >
           <BasePopover.Popup

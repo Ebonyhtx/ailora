@@ -334,6 +334,366 @@ export function safeAppIconAssetId(spec: AppIconSpec): string | null {
   return assetId;
 }
 
+const TONE_ACCENT_HEX: Readonly<Record<AppIconTone, string>> = {
+  vermilion: '#C44530',
+  celadon: '#1D7A5E',
+  ochre: '#B08D57',
+  cobalt: '#3D6EC4',
+  plum: '#93587D',
+  slate: '#7E8791',
+  forest: '#0E5A47',
+  espresso: '#A67C52',
+};
+
+const TONE_OBSIDIAN_BASE: Readonly<Record<AppIconTone, string>> = {
+  vermilion: '#1B1817',
+  celadon: '#161A19',
+  ochre: '#1A1916',
+  cobalt: '#17191C',
+  plum: '#1A171B',
+  slate: '#17181A',
+  forest: '#161A18',
+  espresso: '#1A1816',
+};
+
+// Glyphs whose signature Panel A architectural composition naturally lives on a dark anodized
+// obsidian face; all others default to warm matte chalk porcelain when `finish === 'paper'`.
+const OBSIDIAN_ARCHETYPE_GLYPHS = new Set<AppIconGlyph>([
+  'scroll',
+  'mountain',
+  'map',
+  'boat',
+  'check',
+  'layers',
+  'calc',
+  'cube',
+  'puzzle',
+  'code',
+  'terminal',
+  'music',
+  'headphones',
+  'moon',
+  'compass',
+  'globe',
+  'bell',
+  'shield',
+  'key',
+  'camera',
+  'film',
+]);
+
+function renderPanelAArtwork(
+  glyph: AppIconGlyph,
+  tone: AppIconTone,
+  isDarkBase: boolean,
+  GlyphIcon: Icon,
+) {
+  const accent = TONE_ACCENT_HEX[tone];
+  const rule = isDarkBase ? 'rgba(255, 255, 255, 0.14)' : '#C5BFB3';
+  const strokeMain = isDarkBase ? 'rgba(255, 255, 255, 0.84)' : '#1D1C1A';
+  const strokeSoft = isDarkBase ? 'rgba(255, 255, 255, 0.40)' : '#8D877B';
+
+  switch (glyph) {
+    case 'book':
+    case 'note':
+    case 'feather':
+    case 'pen':
+      return (
+        <svg
+          className="app-sq-glyph app-sq-vector"
+          viewBox="0 0 64 64"
+          width="100%"
+          height="100%"
+          fill="none"
+          aria-hidden="true"
+        >
+          <g stroke={rule} strokeWidth="1.15">
+            <line x1="13" y1="0" x2="13" y2="64" />
+            <line x1="17.5" y1="0" x2="17.5" y2="64" />
+            <line x1="0" y1="45" x2="64" y2="45" />
+            <line x1="0" y1="49.5" x2="64" y2="49.5" />
+            <line x1="47" y1="0" x2="47" y2="19" />
+            <line x1="47" y1="19" x2="64" y2="19" />
+          </g>
+          <line
+            x1="24"
+            y1="22"
+            x2="40"
+            y2="22"
+            stroke={strokeSoft}
+            strokeWidth="1.35"
+            strokeLinecap="round"
+          />
+          <line
+            x1="24"
+            y1="29"
+            x2="36"
+            y2="29"
+            stroke={strokeSoft}
+            strokeWidth="1.35"
+            strokeLinecap="round"
+          />
+          <circle cx="52.5" cy="54.5" r="3" fill={accent} />
+        </svg>
+      );
+    case 'scroll':
+    case 'mountain':
+    case 'map':
+    case 'boat':
+      return (
+        <svg
+          className="app-sq-glyph app-sq-vector"
+          viewBox="0 0 64 64"
+          width="100%"
+          height="100%"
+          fill="none"
+          aria-hidden="true"
+        >
+          <circle cx="44" cy="20" r="4.2" fill={accent} />
+          <path
+            d="M-2 46 L17 26.5 L31 41 L43 28.5 L66 50"
+            stroke={strokeMain}
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M-2 53 L14 38.5 L27 50 L39 40.5 L66 58"
+            stroke={strokeSoft}
+            strokeWidth="1.35"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case 'check':
+    case 'layers':
+    case 'bell':
+      return (
+        <svg
+          className="app-sq-glyph app-sq-vector"
+          viewBox="0 0 64 64"
+          width="100%"
+          height="100%"
+          fill="none"
+          aria-hidden="true"
+        >
+          <line x1="10" y1="20" x2="54" y2="20" stroke={rule} strokeWidth="0.9" />
+          <line x1="10" y1="32" x2="54" y2="32" stroke={rule} strokeWidth="0.9" />
+          <line x1="10" y1="44" x2="54" y2="44" stroke={rule} strokeWidth="0.9" />
+          <circle cx="16.5" cy="20" r="3.6" stroke={strokeSoft} strokeWidth="1.4" />
+          <circle cx="16.5" cy="32" r="3.8" fill={accent} />
+          <circle cx="16.5" cy="44" r="3.6" stroke={strokeSoft} strokeWidth="1.4" />
+          <line
+            x1="26"
+            y1="20"
+            x2="46"
+            y2="20"
+            stroke={strokeSoft}
+            strokeWidth="1.8"
+            strokeLinecap="round"
+          />
+          <line
+            x1="26"
+            y1="32"
+            x2="51"
+            y2="32"
+            stroke={strokeMain}
+            strokeWidth="1.9"
+            strokeLinecap="round"
+          />
+          <line
+            x1="26"
+            y1="44"
+            x2="43"
+            y2="44"
+            stroke={strokeSoft}
+            strokeWidth="1.8"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
+    case 'calendar':
+    case 'flag':
+      return (
+        <svg
+          className="app-sq-glyph app-sq-vector"
+          viewBox="0 0 64 64"
+          width="100%"
+          height="100%"
+          fill="none"
+          aria-hidden="true"
+        >
+          <rect
+            x="0"
+            y="0"
+            width="64"
+            height="14"
+            fill={isDarkBase ? 'rgba(255,255,255,0.06)' : '#EAE7E0'}
+          />
+          <g stroke={rule} strokeWidth="1.15">
+            <line x1="16" y1="14" x2="16" y2="64" />
+            <line x1="32" y1="14" x2="32" y2="64" />
+            <line x1="48" y1="14" x2="48" y2="64" />
+            <line x1="0" y1="14" x2="64" y2="14" />
+            <line x1="0" y1="30" x2="64" y2="30" />
+            <line x1="0" y1="46" x2="64" y2="46" />
+          </g>
+          <rect x="52.5" y="51.5" width="6.5" height="6.5" rx="1.4" fill={accent} />
+        </svg>
+      );
+    case 'calc':
+    case 'cube':
+    case 'puzzle':
+      return (
+        <svg
+          className="app-sq-glyph app-sq-vector"
+          viewBox="0 0 64 64"
+          width="100%"
+          height="100%"
+          fill="none"
+          aria-hidden="true"
+        >
+          {[20, 32, 44].map((cy, rIdx) =>
+            [20, 32, 44].map((cx, cIdx) => {
+              const isAccent = rIdx === 2 && cIdx === 2;
+              return (
+                <circle
+                  key={`${cx}-${cy}`}
+                  cx={cx}
+                  cy={cy}
+                  r={isAccent ? 4.4 : 3.4}
+                  fill={isAccent ? accent : strokeSoft}
+                  opacity={isAccent ? 1 : rIdx === 0 ? 0.96 : 0.72}
+                />
+              );
+            }),
+          )}
+        </svg>
+      );
+    case 'code':
+    case 'terminal':
+      return (
+        <svg
+          className="app-sq-glyph app-sq-vector"
+          viewBox="0 0 64 64"
+          width="100%"
+          height="100%"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M17 22 L28 32 L17 42"
+            stroke={strokeMain}
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <rect x="33" y="38.5" width="15" height="3.2" rx="1.6" fill={accent} />
+          <line x1="0" y1="12" x2="64" y2="12" stroke={rule} strokeWidth="1" />
+        </svg>
+      );
+    case 'music':
+    case 'headphones':
+      return (
+        <svg
+          className="app-sq-glyph app-sq-vector"
+          viewBox="0 0 64 64"
+          width="100%"
+          height="100%"
+          fill="none"
+          aria-hidden="true"
+        >
+          {[
+            [18, 28, 8],
+            [25, 22, 20],
+            [32, 16, 32],
+            [39, 24, 16],
+            [46, 29, 6],
+          ].map(([x, y, h], idx) => (
+            <rect
+              key={x}
+              x={(x ?? 0) - 1.6}
+              y={y}
+              width="3.2"
+              height={h}
+              rx="1.6"
+              fill={idx === 2 ? accent : strokeMain}
+              opacity={idx === 2 ? 1 : 0.72}
+            />
+          ))}
+        </svg>
+      );
+    case 'chart':
+      return (
+        <svg
+          className="app-sq-glyph app-sq-vector"
+          viewBox="0 0 64 64"
+          width="100%"
+          height="100%"
+          fill="none"
+          aria-hidden="true"
+        >
+          <g stroke={rule} strokeWidth="1">
+            <line x1="10" y1="46" x2="54" y2="46" />
+            <line x1="10" y1="32" x2="54" y2="32" />
+            <line x1="10" y1="18" x2="54" y2="18" />
+          </g>
+          <path
+            d="M12 43 L24 34 L34 38 L49 20"
+            stroke={strokeMain}
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="49" cy="20" r="3.4" fill={accent} />
+        </svg>
+      );
+    case 'compass':
+    case 'globe':
+      return (
+        <svg
+          className="app-sq-glyph app-sq-vector"
+          viewBox="0 0 64 64"
+          width="100%"
+          height="100%"
+          fill="none"
+          aria-hidden="true"
+        >
+          <circle cx="32" cy="32" r="19" stroke={rule} strokeWidth="1.2" />
+          <line x1="32" y1="10" x2="32" y2="54" stroke={rule} strokeWidth="0.9" />
+          <line x1="10" y1="32" x2="54" y2="32" stroke={rule} strokeWidth="0.9" />
+          <path d="M26 38 L30 26 L38 26 L34 38 Z" stroke={strokeMain} strokeWidth="1.35" />
+          <circle cx="38" cy="26" r="2.6" fill={accent} />
+        </svg>
+      );
+    default:
+      return (
+        <>
+          <svg
+            className="app-sq-grid-bg"
+            viewBox="0 0 64 64"
+            width="100%"
+            height="100%"
+            fill="none"
+            aria-hidden="true"
+          >
+            <line x1="0" y1="48" x2="64" y2="48" stroke={rule} strokeWidth="0.95" />
+            <line x1="48" y1="0" x2="48" y2="64" stroke={rule} strokeWidth="0.95" />
+            <circle cx="53.5" cy="53.5" r="2.4" fill={accent} />
+          </svg>
+          <GlyphIcon
+            className="app-sq-glyph app-sq-monoline"
+            size="52%"
+            weight="regular"
+            style={{ color: strokeMain }}
+            aria-hidden="true"
+          />
+        </>
+      );
+  }
+}
+
 export interface AppSquircleIconProps {
   readonly spec: AppIconSpec;
   readonly size?: number;
@@ -342,9 +702,9 @@ export interface AppSquircleIconProps {
 }
 
 /**
- * App-specific squircle identity: continuous corner squircle where supported, layered
- * satin/matte/porcelain gradients, polarity-aware inner highlight, tone-tinted shadow,
- * centered Phosphor duotone/fill glyph or a validated local library PNG/WebP asset.
+ * Panel A architectural hardware squircle identity: crisp matte chalk porcelain or anodized
+ * obsidian vector geometry with ultra-fine hairlines and a single jewel pigment touch (zero
+ * jelly bevels, zero pastel washes, zero blurry raster scaling). Supports validated local PNG/WebP.
  */
 export function AppSquircleIcon({ spec, size = 44, className = '', label }: AppSquircleIconProps) {
   const safeSpec = parseStoredAppIcon(spec) ?? {
@@ -356,17 +716,34 @@ export function AppSquircleIcon({ spec, size = 44, className = '', label }: AppS
   const assetId = safeAppIconAssetId(safeSpec);
   const [failedAssetId, setFailedAssetId] = useState<string | null>(null);
   const showAsset = Boolean(assetId) && failedAssetId !== assetId;
-  const glyphSize = Math.max(16, Math.round(size * 0.55));
   const tone = TONE_ALIASES[safeSpec.tone];
+  const isDarkBase =
+    safeSpec.finish === 'matte' ||
+    safeSpec.finish === 'gloss' ||
+    OBSIDIAN_ARCHETYPE_GLYPHS.has(safeSpec.glyph);
+  const baseBg = isDarkBase
+    ? safeSpec.finish === 'gloss'
+      ? TONE_OBSIDIAN_BASE[safeSpec.tone]
+      : '#161618'
+    : '#F6F5F1';
   return (
     <span
-      className={`app-sq-icon app-sq-finish-${safeSpec.finish} app-sq-tone-${tone} ${className}`.trim()}
+      className={`app-sq-icon app-sq-panel-a app-sq-finish-${safeSpec.finish} app-sq-tone-${tone} ${className}`.trim()}
       data-app-squircle="true"
       data-glyph={safeSpec.glyph}
       data-tone={safeSpec.tone}
       data-finish={safeSpec.finish}
+      data-base={isDarkBase ? 'obsidian' : 'chalk'}
       data-asset={showAsset ? 'true' : 'false'}
-      style={{ width: size, height: size, '--app-sq-size': `${size}px` } as CSSProperties}
+      style={
+        {
+          width: size,
+          height: size,
+          '--app-sq-size': `${size}px`,
+          '--app-sq-bg': baseBg,
+          '--app-sq-accent': TONE_ACCENT_HEX[safeSpec.tone],
+        } as CSSProperties
+      }
       role={label ? 'img' : undefined}
       aria-label={label}
       aria-hidden={label ? undefined : true}
@@ -381,12 +758,7 @@ export function AppSquircleIcon({ spec, size = 44, className = '', label }: AppS
           onError={() => setFailedAssetId(assetId)}
         />
       ) : (
-        <GlyphIcon
-          className="app-sq-glyph"
-          size={glyphSize}
-          weight={safeSpec.finish === 'paper' ? 'duotone' : 'fill'}
-          aria-hidden="true"
-        />
+        renderPanelAArtwork(safeSpec.glyph, safeSpec.tone, isDarkBase, GlyphIcon)
       )}
       <span className="app-sq-sheen" aria-hidden="true" />
     </span>

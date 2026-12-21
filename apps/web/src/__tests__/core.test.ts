@@ -156,6 +156,6 @@ describe('web core run machine & theme resolver', () => {
 
     const theme = resolveClientTheme('system', true);
     expect(theme.themeId).toBe('midnight-study');
-    expect(theme.cssVariables['--ailora-bg']).toBe('#141413');
+    expect(theme.cssVariables['--ailora-bg']).toBe('#131211');
   });
 });

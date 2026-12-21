@@ -711,4 +711,33 @@ describe('Batch 2.2 collection mobile + polish contracts', () => {
     expect(collectionSource).not.toContain('ailora-sig sig-eye');
     expect(collectionSource).not.toContain('ailora-sig sig-sparkle');
   });
+
+  it('guards Batch 3 dark-mode switch/gloss parity, finish differentiation, 44px hit targets, and reduced motion', () => {
+    const css = readWebFile('src/styles/desk-batch22.css').replace(/\s+/g, ' ');
+    expect(css).toContain(".ailora-switch:not([aria-checked='true']):not([data-checked])::before");
+    expect(css).toContain(
+      ":root[data-theme='midnight-study'] .ailora-switch[aria-checked='true']::before",
+    );
+    expect(css).toContain(
+      ":root[data-theme='ink-slate'] .app-sq-panel-a.app-sq-finish-gloss[data-base='obsidian']",
+    );
+    expect(css).toContain(".app-sq-panel-a.app-sq-finish-paper[data-base='obsidian']");
+    expect(css).toContain('border-color: rgba(255, 255, 255, 0.38)');
+    expect(css).toContain(
+      '.collection-primary-btn { position: relative; z-index: 0; min-height: 44px; min-width: 44px;',
+    );
+    expect(css).toContain(
+      '.collection-ghost-btn { position: relative; z-index: 0; min-height: 44px; min-width: 44px;',
+    );
+    expect(css).toContain(
+      '.collection-filter-pill { position: relative; z-index: 0; min-height: 44px; min-width: 44px;',
+    );
+    expect(css).toContain(":root[data-motion='off'] .collection-primary-btn:hover");
+    expect(css).toContain(".collection-ghost-btn:active, .tilt-spotlight[data-tilt-active='true']");
+    const appIconSrc = readWebFile('src/components/AppSquircleIcon.tsx');
+    expect(appIconSrc).toContain("celadon: '#1D7A5E'");
+    expect(appIconSrc).toContain("forest: '#0E5A47'");
+    const collectionSrc = readWebFile('src/components/CollectionWorkspace.tsx');
+    expect(collectionSrc).toContain('aria-pressed={active}');
+  });
 });

@@ -587,7 +587,7 @@ function BoardPreviewCard({
       </span>
       <span className="board-preview-body">
         <span className="board-preview-title-row">
-          <AppSquircleIcon spec={appIconSpec} size={44} />
+          <AppSquircleIcon spec={appIconSpec} size={48} />
           <span className="board-preview-title">{block.title}</span>
         </span>
         <span className="board-preview-summary">{summary}</span>
@@ -601,7 +601,6 @@ function BoardPreviewCard({
       ) : null}
       <span className="board-preview-foot">
         <span className="board-preview-badge">
-          <AppSquircleIcon spec={appIconSpec} size={20} />
           <span>{copy.chat.boardBadgeApp}</span>
         </span>
         <span className="board-preview-open">{copy.chat.openApp}</span>

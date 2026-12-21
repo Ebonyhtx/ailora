@@ -82,8 +82,8 @@
   .companion-halo {
     inset: -6px;
     border-radius: 35px;
-    border-color: color-mix(in srgb, var(--ailora-accent-seal) 58%, transparent);
-    box-shadow: 0 0 22px color-mix(in srgb, var(--ailora-accent-seal) 20%, transparent);
+    border-color: color-mix(in srgb, var(--ailora-accent-indigo) 64%, transparent);
+    box-shadow: 0 0 24px color-mix(in srgb, var(--ailora-accent-indigo) 24%, transparent);
   }
   @media (max-width: 640px) {
     .top-companion-trigger {
@@ -122,7 +122,7 @@
     transform-origin: center;
   }
   .top-companion-caption[data-live='true'] .top-companion-caption-tick {
-    background: var(--ailora-accent-seal);
+    background: var(--ailora-accent-indigo);
     animation: companion-tick-breathe 1.8s ease-in-out infinite;
   }
   @keyframes companion-tick-breathe {
@@ -290,11 +290,11 @@
   }
   .composer-pill:focus-within {
     transform: translateY(-2px);
-    border-color: color-mix(in srgb, var(--ailora-accent-seal) 42%, var(--ailora-border-strong));
+    border-color: color-mix(in srgb, var(--ailora-accent-indigo) 46%, var(--ailora-border-strong));
     box-shadow:
       var(--ailora-shadow-lifted),
       var(--ailora-highlight-top),
-      0 0 0 3px color-mix(in srgb, var(--ailora-accent-seal) 10%, transparent);
+      0 0 0 3px color-mix(in srgb, var(--ailora-accent-indigo) 12%, transparent);
   }
 
   /* ---------------------------------------------------------------- Chat, cards & sheen */
@@ -548,9 +548,9 @@
     flex-shrink: 0;
     padding: 1px 6px;
     border-radius: 999px;
-    border: 1px solid color-mix(in srgb, var(--ailora-accent-seal) 24%, transparent);
-    background: color-mix(in srgb, var(--ailora-accent-seal) 10%, var(--ailora-surface-paper));
-    color: var(--ailora-accent-seal);
+    border: 1px solid var(--ailora-border-subtle);
+    background: var(--ailora-surface-subtle);
+    color: var(--ailora-text-secondary);
     font-family: var(--ailora-font-sans);
     font-size: 10px;
     font-weight: 600;
@@ -737,8 +737,8 @@
     border-radius: 999px;
     transform: scaleX(0);
     transform-origin: left center;
-    background: color-mix(in srgb, var(--ailora-accent-seal) 72%, transparent);
-    box-shadow: 0 0 10px color-mix(in srgb, var(--ailora-accent-seal) 22%, transparent);
+    background: color-mix(in srgb, var(--ailora-accent-indigo) 78%, transparent);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--ailora-accent-indigo) 20%, transparent);
   }
   /* Soft top scrim under the floating top-bar capsules once the workspace scrolls. */
   .workspace-top-scrim {
@@ -812,7 +812,7 @@
     background: color-mix(in srgb, var(--ailora-surface-subtle) 62%, transparent);
   }
   .watch-detail-row-button:focus-visible {
-    outline: 2px solid var(--ailora-accent-seal);
+    outline: 2px solid var(--ailora-accent-indigo);
     outline-offset: -2px;
   }
 
@@ -888,10 +888,11 @@
   }
   .settings-seg[data-active='true'] {
     background: var(--ailora-surface-elevated);
-    color: var(--ailora-accent-seal);
+    color: var(--ailora-accent-indigo);
     box-shadow:
       var(--ailora-shadow-soft),
-      inset 0 0 0 1px var(--ailora-border-subtle);
+      inset 0 0 0 1px
+        color-mix(in srgb, var(--ailora-accent-indigo) 28%, var(--ailora-border-subtle));
   }
   .settings-segmented-motion {
     min-width: 204px;

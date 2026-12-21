@@ -207,7 +207,7 @@
   }
 
   :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
-    outline: 2px solid var(--ailora-accent-seal);
+    outline: 2px solid var(--ailora-accent-indigo);
     outline-offset: 2px;
   }
 
@@ -2263,7 +2263,7 @@
     font-family: var(--ailora-font-sans);
   }
   .board-preview-card:focus-visible {
-    outline: 2px solid var(--ailora-accent-seal);
+    outline: 2px solid var(--ailora-accent-indigo);
     outline-offset: 2px;
   }
   .board-preview-thumb {
@@ -2297,8 +2297,8 @@
     background:
       radial-gradient(
         circle at 20% 20%,
-        color-mix(in srgb, var(--ailora-accent-seal) 9%, transparent),
-        transparent 55%
+        color-mix(in srgb, var(--ailora-accent-indigo) 6%, transparent),
+        transparent 58%
       ),
       var(--ailora-surface-elevated);
   }

@@ -215,7 +215,7 @@
     border-color: var(--ailora-border-subtle);
   }
   .model-edit-advanced-toggle:focus-visible {
-    outline: 2px solid var(--ailora-accent-seal);
+    outline: 2px solid var(--ailora-accent-indigo);
     outline-offset: 1px;
   }
   .model-edit-advanced-label {
@@ -411,8 +411,8 @@
   }
   .settings-tab[aria-selected='true'] .settings-tab-icon {
     background: var(--ailora-selection-bg);
-    color: var(--ailora-accent-seal);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ailora-accent-seal) 24%, transparent);
+    color: var(--ailora-accent-indigo);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ailora-accent-indigo) 26%, transparent);
   }
   .settings-tab-copy {
     display: flex;
@@ -815,9 +815,9 @@
     cursor: default;
   }
   .settings-theme-card[data-active='true'] {
-    border-color: var(--ailora-accent-seal);
+    border-color: var(--ailora-accent-indigo);
     background: var(--ailora-selection-bg);
-    box-shadow: inset 0 0 0 1px var(--ailora-accent-seal);
+    box-shadow: inset 0 0 0 1px var(--ailora-accent-indigo);
     color: var(--ailora-text-primary);
   }
   .settings-theme-preview {
@@ -896,10 +896,10 @@
   }
   .settings-theme-check {
     position: absolute;
-    top: 6px;
-    right: 6px;
-    color: var(--ailora-accent-seal-ink);
-    background: var(--ailora-accent-seal);
+    bottom: 9px;
+    right: 9px;
+    color: var(--ailora-action-ink);
+    background: var(--ailora-accent-indigo);
     border-radius: 999px;
     padding: 2px;
   }
@@ -1789,7 +1789,20 @@
       flex-direction: row;
       gap: 5px;
       overflow-x: auto;
+      padding-right: 28px;
       padding-bottom: 2px;
+      -webkit-mask-image: linear-gradient(
+        to right,
+        var(--ailora-mask-ink) 0%,
+        var(--ailora-mask-ink) calc(100% - 28px),
+        transparent 100%
+      );
+      mask-image: linear-gradient(
+        to right,
+        var(--ailora-mask-ink) 0%,
+        var(--ailora-mask-ink) calc(100% - 28px),
+        transparent 100%
+      );
     }
     .settings-tab {
       width: auto;
@@ -1845,8 +1858,7 @@
     }
     .settings-theme-card:last-child:nth-child(odd) {
       grid-column: 1 / -1;
-      width: calc(50% - 4.5px);
-      justify-self: center;
+      width: 100%;
     }
     .settings-sidebar-foot {
       display: none;

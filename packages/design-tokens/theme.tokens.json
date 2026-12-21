@@ -6,272 +6,272 @@
     "themes": {
       "cotton-paper": {
         "bg": {
-          "$value": "#f4f1ea",
-          "$description": "Warm cotton paper study canvas"
+          "$value": "#f8f6f1",
+          "$description": "Luminous warm alabaster atelier canvas"
         },
         "chatBg": {
-          "$value": "#f4f1ea"
+          "$value": "#f8f6f1"
         },
         "panel": {
-          "$value": "#fcfaf5"
+          "$value": "#ffffff"
         },
         "panelSubtle": {
-          "$value": "#efeae0"
+          "$value": "#f1eee8"
         },
         "meBubble": {
-          "$value": "#282420"
+          "$value": "#1e1d1b"
         },
         "ink": {
-          "$value": "#282420"
+          "$value": "#191816"
         },
         "muted": {
-          "$value": "#6a6258"
+          "$value": "#69635a"
         },
         "faint": {
-          "$value": "#9c9387"
+          "$value": "#969086"
         },
         "line": {
-          "$value": "rgba(40, 36, 32, 0.09)"
+          "$value": "rgba(25, 24, 22, 0.08)"
         },
         "accent": {
-          "$value": "#466a60"
+          "$value": "#0e5a47"
         },
         "accentSoft": {
-          "$value": "#e7efea"
+          "$value": "#e6f0ec"
         },
         "coral": {
-          "$value": "#b55b48"
+          "$value": "#b6422e"
         },
         "coralDeep": {
-          "$value": "#974436"
+          "$value": "#963524"
         },
         "coralSoft": {
-          "$value": "#f7ece7"
+          "$value": "#f8ece9"
         },
         "success": {
-          "$value": "#3b7059"
+          "$value": "#0e5a47"
         },
         "danger": {
-          "$value": "#a3463f"
-        },
-        "elevated": {
-          "$value": "#fffefb"
-        },
-        "surfaceSubtle": {
-          "$value": "#ece6da"
-        },
-        "ribbon": {
-          "$value": "rgba(252, 250, 245, 0.92)"
-        },
-        "meBubbleInk": {
-          "$value": "#faf7f0"
-        },
-        "textSecondary": {
-          "$value": "#5b544b"
-        },
-        "textMuted": {
-          "$value": "#6a6258"
-        },
-        "accentSeal": {
-          "$value": "#a54738"
-        },
-        "accentSealInk": {
-          "$value": "#fffdf8"
-        },
-        "accentInk": {
-          "$value": "#282420"
-        },
-        "accentAmber": {
-          "$value": "#875d21"
-        },
-        "borderSubtle": {
-          "$value": "rgba(40, 36, 32, 0.09)"
-        },
-        "borderStrong": {
-          "$value": "rgba(40, 36, 32, 0.18)"
-        },
-        "scrollbarThumb": {
-          "$value": "rgba(98, 91, 82, 0.24)"
-        }
-      },
-      "celadon-mist": {
-        "bg": {
-          "$value": "#f0f4f1",
-          "$description": "Cool mineral celadon mist paper canvas"
-        },
-        "chatBg": {
-          "$value": "#f0f4f1"
-        },
-        "panel": {
-          "$value": "#f9fbf9"
-        },
-        "panelSubtle": {
-          "$value": "#e5ede8"
-        },
-        "meBubble": {
-          "$value": "#27312d"
-        },
-        "ink": {
-          "$value": "#222a27"
-        },
-        "muted": {
-          "$value": "#5f6a64"
-        },
-        "faint": {
-          "$value": "#8d9993"
-        },
-        "line": {
-          "$value": "rgba(34, 42, 39, 0.09)"
-        },
-        "accent": {
-          "$value": "#3f6b62"
-        },
-        "accentSoft": {
-          "$value": "#dcebe5"
-        },
-        "coral": {
-          "$value": "#b15844"
-        },
-        "coralDeep": {
-          "$value": "#934534"
-        },
-        "coralSoft": {
-          "$value": "#f5ebe7"
-        },
-        "success": {
-          "$value": "#34705a"
-        },
-        "danger": {
-          "$value": "#9e463f"
+          "$value": "#a33a2c"
         },
         "elevated": {
           "$value": "#ffffff"
         },
         "surfaceSubtle": {
-          "$value": "#e2ebe5"
+          "$value": "#f0ede7"
         },
         "ribbon": {
-          "$value": "rgba(249, 251, 249, 0.92)"
+          "$value": "rgba(255, 255, 255, 0.92)"
         },
         "meBubbleInk": {
-          "$value": "#f8fbf9"
+          "$value": "#faf8f4"
         },
         "textSecondary": {
-          "$value": "#4e5954"
+          "$value": "#504b44"
         },
         "textMuted": {
-          "$value": "#5f6a64"
+          "$value": "#69635a"
         },
         "accentSeal": {
-          "$value": "#a44b3a"
+          "$value": "#b63e2a"
         },
         "accentSealInk": {
-          "$value": "#fffdf9"
+          "$value": "#ffffff"
         },
         "accentInk": {
-          "$value": "#27312d"
+          "$value": "#191816"
         },
         "accentAmber": {
-          "$value": "#835e22"
+          "$value": "#845a1e"
         },
         "borderSubtle": {
-          "$value": "rgba(34, 42, 39, 0.09)"
+          "$value": "rgba(25, 24, 22, 0.08)"
         },
         "borderStrong": {
-          "$value": "rgba(34, 42, 39, 0.19)"
+          "$value": "rgba(25, 24, 22, 0.16)"
         },
         "scrollbarThumb": {
-          "$value": "rgba(78, 89, 84, 0.24)"
+          "$value": "rgba(25, 24, 22, 0.18)"
+        }
+      },
+      "celadon-mist": {
+        "bg": {
+          "$value": "#f2f6f4",
+          "$description": "Cool mineral porcelain mist canvas"
+        },
+        "chatBg": {
+          "$value": "#f2f6f4"
+        },
+        "panel": {
+          "$value": "#ffffff"
+        },
+        "panelSubtle": {
+          "$value": "#e6eeea"
+        },
+        "meBubble": {
+          "$value": "#182320"
+        },
+        "ink": {
+          "$value": "#141f1c"
+        },
+        "muted": {
+          "$value": "#55645e"
+        },
+        "faint": {
+          "$value": "#84948e"
+        },
+        "line": {
+          "$value": "rgba(20, 31, 28, 0.08)"
+        },
+        "accent": {
+          "$value": "#14594a"
+        },
+        "accentSoft": {
+          "$value": "#e0eee8"
+        },
+        "coral": {
+          "$value": "#ad4b38"
+        },
+        "coralDeep": {
+          "$value": "#8f3c2c"
+        },
+        "coralSoft": {
+          "$value": "#f6ebe8"
+        },
+        "success": {
+          "$value": "#14594a"
+        },
+        "danger": {
+          "$value": "#9c3e35"
+        },
+        "elevated": {
+          "$value": "#ffffff"
+        },
+        "surfaceSubtle": {
+          "$value": "#e5ede9"
+        },
+        "ribbon": {
+          "$value": "rgba(255, 255, 255, 0.92)"
+        },
+        "meBubbleInk": {
+          "$value": "#f6faf8"
+        },
+        "textSecondary": {
+          "$value": "#42504a"
+        },
+        "textMuted": {
+          "$value": "#55645e"
+        },
+        "accentSeal": {
+          "$value": "#a74230"
+        },
+        "accentSealInk": {
+          "$value": "#ffffff"
+        },
+        "accentInk": {
+          "$value": "#141f1c"
+        },
+        "accentAmber": {
+          "$value": "#7d591f"
+        },
+        "borderSubtle": {
+          "$value": "rgba(20, 31, 28, 0.08)"
+        },
+        "borderStrong": {
+          "$value": "rgba(20, 31, 28, 0.16)"
+        },
+        "scrollbarThumb": {
+          "$value": "rgba(20, 31, 28, 0.18)"
         }
       },
       "midnight-study": {
         "bg": {
-          "$value": "#141413",
-          "$description": "Warm obsidian linen midnight study canvas"
+          "$value": "#131211",
+          "$description": "Warm lamp-lit obsidian studio canvas"
         },
         "chatBg": {
-          "$value": "#141413"
+          "$value": "#131211"
         },
         "panel": {
-          "$value": "#1d1c19"
+          "$value": "#1c1b19"
         },
         "panelSubtle": {
           "$value": "#181715"
         },
         "meBubble": {
-          "$value": "#34302a"
+          "$value": "#2d2a26"
         },
         "ink": {
-          "$value": "#ece6dc"
+          "$value": "#f0ece4"
         },
         "muted": {
-          "$value": "#aaa298"
+          "$value": "#a9a196"
         },
         "faint": {
-          "$value": "#7c756c"
+          "$value": "#7a736a"
         },
         "line": {
-          "$value": "rgba(236, 230, 220, 0.09)"
+          "$value": "rgba(240, 236, 228, 0.085)"
         },
         "accent": {
-          "$value": "#93b6a8"
+          "$value": "#8ec0ac"
         },
         "accentSoft": {
-          "$value": "#1b2a25"
+          "$value": "#1a2823"
         },
         "coral": {
-          "$value": "#d3927d"
+          "$value": "#db9680"
         },
         "coralDeep": {
-          "$value": "#e3a793"
+          "$value": "#e6aa96"
         },
         "coralSoft": {
           "$value": "#2d201c"
         },
         "success": {
-          "$value": "#7ab99a"
+          "$value": "#7cc0a0"
         },
         "danger": {
-          "$value": "#df9288"
+          "$value": "#e09489"
         },
         "elevated": {
-          "$value": "#252320"
+          "$value": "#242220"
         },
         "surfaceSubtle": {
-          "$value": "#292723"
+          "$value": "#262421"
         },
         "ribbon": {
-          "$value": "rgba(29, 28, 25, 0.92)"
+          "$value": "rgba(28, 27, 25, 0.92)"
         },
         "meBubbleInk": {
-          "$value": "#f4efe6"
+          "$value": "#f6f3ed"
         },
         "textSecondary": {
-          "$value": "#c7c0b5"
+          "$value": "#c8c1b6"
         },
         "textMuted": {
-          "$value": "#aaa298"
+          "$value": "#a9a196"
         },
         "accentSeal": {
-          "$value": "#d3927d"
+          "$value": "#db9680"
         },
         "accentSealInk": {
-          "$value": "#1a1613"
+          "$value": "#191512"
         },
         "accentInk": {
-          "$value": "#efe9df"
+          "$value": "#f2eee6"
         },
         "accentAmber": {
-          "$value": "#d5b17c"
+          "$value": "#d8b47f"
         },
         "borderSubtle": {
-          "$value": "rgba(236, 230, 220, 0.10)"
+          "$value": "rgba(240, 236, 228, 0.09)"
         },
         "borderStrong": {
-          "$value": "rgba(236, 230, 220, 0.22)"
+          "$value": "rgba(240, 236, 228, 0.19)"
         },
         "scrollbarThumb": {
-          "$value": "rgba(199, 192, 181, 0.26)"
+          "$value": "rgba(200, 193, 182, 0.24)"
         }
       },
       "ink-slate": {
@@ -541,36 +541,36 @@
   "easing": {
     "$type": "string",
     "spring": {
-      "$value": "linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1)",
-      "$description": "Physics-based spring timing curve for transform-only motion"
+      "$value": "linear(0, 0.015, 0.06 2.8%, 0.24 7.6%, 0.54 15%, 0.79 25%, 0.92 36%, 0.975 48%, 0.996 64%, 1.001 80%, 1)",
+      "$description": "Tightly damped hardware-precision spring curve (zero cartoon overshoot)"
     },
     "springFallback": {
-      "$value": "cubic-bezier(0.22, 1.12, 0.36, 1)",
-      "$description": "Fallback spring curve for browsers without CSS linear()"
+      "$value": "cubic-bezier(0.22, 1, 0.36, 1)",
+      "$description": "Quint ease-out curve for crisp, silky deceleration without wobble"
     },
     "calm": {
-      "$value": "cubic-bezier(0.16, 1, 0.3, 1)",
-      "$description": "Calm ease-out curve for opacity & gentle dissolves"
+      "$value": "cubic-bezier(0.32, 0.72, 0, 1)",
+      "$description": "Smooth drawer/dissolve curve for sheets, chrome and fades"
     }
   },
   "shadow": {
-    "$description": "Theme-tinted diffusion elevation for squircle islands, cards, and overlays (warm cotton umber, mineral celadon ink, warm obsidian, cool slate).",
+    "$description": "Theme-tinted diffusion elevation for squircle islands, cards, and overlays (clean neutral-warm stone, mineral celadon ink, warm obsidian, cool slate).",
     "themes": {
       "cotton-paper": {
         "soft": {
-          "$value": "0 1px 2px rgba(64, 48, 32, 0.05), 0 2px 8px rgba(64, 48, 32, 0.04)"
+          "$value": "0 1px 2px rgba(25, 24, 22, 0.04), 0 3px 10px rgba(25, 24, 22, 0.04)"
         },
         "card": {
-          "$value": "0 2px 5px rgba(64, 48, 32, 0.05), 0 10px 26px rgba(64, 48, 32, 0.09)"
+          "$value": "0 1px 3px rgba(25, 24, 22, 0.05), 0 8px 24px rgba(25, 24, 22, 0.06)"
         },
         "lifted": {
-          "$value": "0 4px 10px rgba(64, 48, 32, 0.07), 0 18px 40px rgba(64, 48, 32, 0.13)"
+          "$value": "0 3px 8px rgba(25, 24, 22, 0.06), 0 16px 36px rgba(25, 24, 22, 0.09)"
         },
         "island": {
-          "$value": "0 6px 16px rgba(64, 48, 32, 0.07), 0 22px 48px rgba(64, 48, 32, 0.12)"
+          "$value": "0 2px 6px rgba(25, 24, 22, 0.05), 0 14px 36px rgba(25, 24, 22, 0.085)"
         },
         "overlay": {
-          "$value": "0 18px 48px rgba(52, 38, 24, 0.16), 0 44px 100px rgba(52, 38, 24, 0.18)"
+          "$value": "0 18px 48px rgba(25, 24, 22, 0.14), 0 40px 96px rgba(25, 24, 22, 0.16)"
         }
       },
       "celadon-mist": {

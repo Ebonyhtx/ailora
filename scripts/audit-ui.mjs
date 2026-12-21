@@ -1182,11 +1182,24 @@ async function main() {
                 r.bottom <= cardRect.bottom + 1
               );
             });
+          const browseButtons = Array.from(
+            document.querySelectorAll(
+              '.collection-browse-header button, .collection-filter-bar button',
+            ),
+          );
+          const browseTargetsOk =
+            browseButtons.length >= 6 &&
+            browseButtons.every((button) => {
+              const r = button.getBoundingClientRect();
+              return r.width >= 44 && r.height >= 44;
+            });
           return {
             cardCount: document.querySelectorAll('.collection-app-card.collection-card-list')
               .length,
             buttonCount: buttons.length,
             buttonsInside,
+            browseTargetsOk,
+            browseButtonCount: browseButtons.length,
             cardRight: cardRect ? Math.round(cardRect.right) : null,
             actionsRight: actionsRect ? Math.round(actionsRect.right) : null,
             mainWidth: mainRect ? Math.round(mainRect.width) : 0,
@@ -1205,6 +1218,7 @@ async function main() {
         m.cardCount >= 1 &&
         m.buttonCount === 6 &&
         m.buttonsInside &&
+        m.browseTargetsOk &&
         m.mainWidth >= 150 &&
         m.titleWidth >= 40 &&
         m.actionsRight !== null &&

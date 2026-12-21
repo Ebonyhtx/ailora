@@ -407,7 +407,7 @@ export function TopCompanionBar({
                         transition={motion.spring}
                       />
                     ) : null}
-                    <AppSquircleIcon spec={boardIconSpec} size={28} className="ribbon-app-sq" />
+                    <AppSquircleIcon spec={boardIconSpec} size={30} className="ribbon-app-sq" />
                   </button>
                 </Tooltip>
               );

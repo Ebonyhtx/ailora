@@ -250,7 +250,7 @@ export function toCssVariables(themeId: ThemeId): Readonly<Record<string, string
     '--ailora-chart-input': colors.accentSeal,
     '--ailora-chart-output': colors.accent,
     '--ailora-chart-cache': colors.accentAmber,
-    '--ailora-selection-bg': `color-mix(in srgb, ${colors.accentSeal} 12%, ${colors.panel})`,
+    '--ailora-selection-bg': `color-mix(in srgb, ${colors.accent} 10%, ${colors.panel})`,
     '--ailora-action-bg': colors.accent,
     '--ailora-action-ink': colors.panel,
     '--ailora-action-hover': `color-mix(in srgb, ${colors.accent} 86%, ${colors.ink})`,
