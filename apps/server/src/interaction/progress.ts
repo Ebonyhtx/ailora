@@ -143,6 +143,25 @@ export class ThreadProgressCoordinator {
     return this.displayed.state;
   }
 
+  /**
+   * Clears settled `needs_attention` prompts when the user acknowledges them. Active
+   * working/checking runs and real awaiting-user gates remain untouched, and the resulting
+   * state is published immediately so reconnects do not resurrect the dismissed prompt.
+   */
+  dismissNeedsAttention(threadId?: string): ProgressSnapshot {
+    let removed = false;
+    for (const [runId, entry] of this.entries) {
+      if (threadId && entry.threadId !== threadId) continue;
+      if (entry.state !== 'needs_attention') continue;
+      this.entries.delete(runId);
+      removed = true;
+    }
+    if (removed) {
+      this.flush();
+    }
+    return this.computeDesired();
+  }
+
   /** Forces any dwell-deferred transition to publish immediately (tests / shutdown flush). */
   flush(): void {
     if (this.pendingTimer) {

@@ -281,6 +281,123 @@ describe('apps/server Phase 5 five-state progress coordinator', () => {
     }
   });
 
+  it('dismisses settled needs_attention prompts on user acknowledgement without clearing active work', () => {
+    const emissions: Array<{ state: string; activeRunId: string | null }> = [];
+    const coordinator = new ThreadProgressCoordinator({
+      minDwellMs: 0,
+      onEmit: (snapshot) => {
+        emissions.push({ state: snapshot.state, activeRunId: snapshot.activeRunId });
+      },
+    });
+    try {
+      coordinator.note({
+        threadId: 'thread_main',
+        runId: 'run_failed_env',
+        state: 'needs_attention',
+        reason: 'env_unavailable',
+        isRoot: true,
+        terminal: true,
+      });
+      coordinator.note({
+        threadId: 'thread_main',
+        runId: 'run_live',
+        state: 'working',
+        reason: 'repair_retry',
+        isRoot: true,
+      });
+      expect(coordinator.getSnapshot()).toMatchObject({
+        state: 'needs_attention',
+        activeRunId: 'run_failed_env',
+      });
+
+      // Another thread's dismissal never clears this thread's prompt.
+      expect(coordinator.dismissNeedsAttention('thread_other')).toMatchObject({
+        state: 'needs_attention',
+        activeRunId: 'run_failed_env',
+      });
+
+      expect(coordinator.dismissNeedsAttention('thread_main')).toMatchObject({
+        state: 'working',
+        activeRunId: 'run_live',
+      });
+      expect(emissions.at(-1)).toEqual({ state: 'working', activeRunId: 'run_live' });
+
+      // Dismissal is scoped to needs_attention: real awaiting-user gates stay visible.
+      coordinator.note({
+        threadId: 'thread_main',
+        runId: 'run_live',
+        state: 'awaiting_user',
+        reason: 'approval_required',
+        isRoot: true,
+      });
+      expect(coordinator.dismissNeedsAttention('thread_main')).toMatchObject({
+        state: 'awaiting_user',
+        activeRunId: 'run_live',
+      });
+
+      coordinator.note({
+        threadId: 'thread_main',
+        runId: 'run_live',
+        state: 'idle',
+        reason: 'delivery_complete',
+        isRoot: true,
+        terminal: true,
+      });
+      expect(coordinator.getSnapshot()).toMatchObject({ state: 'idle', activeRunId: null });
+      expect(emissions.at(-1)).toEqual({ state: 'idle', activeRunId: null });
+    } finally {
+      coordinator.dispose();
+    }
+  });
+
+  it('publishes dismissal immediately even inside the default 220ms downgrade dwell', () => {
+    vi.useFakeTimers();
+    const emissions: Array<{ state: string; activeRunId: string | null }> = [];
+    const coordinator = new ThreadProgressCoordinator({
+      onEmit: (snapshot) => {
+        emissions.push({ state: snapshot.state, activeRunId: snapshot.activeRunId });
+      },
+    });
+    try {
+      vi.setSystemTime(new Date('2026-12-17T09:00:00.000Z'));
+      coordinator.note({
+        threadId: 'thread_main',
+        runId: 'run_failed_env',
+        state: 'needs_attention',
+        reason: 'env_unavailable',
+        isRoot: true,
+        terminal: true,
+      });
+      expect(emissions.at(-1)).toEqual({ state: 'needs_attention', activeRunId: 'run_failed_env' });
+
+      vi.advanceTimersByTime(50);
+      coordinator.note({
+        threadId: 'thread_main',
+        runId: 'run_live',
+        state: 'working',
+        reason: 'repair_retry',
+        isRoot: true,
+      });
+      // The working downgrade is still queued behind the default dwell.
+      expect(coordinator.getDisplayedState()).toBe('needs_attention');
+      expect(emissions).toHaveLength(1);
+
+      expect(coordinator.dismissNeedsAttention('thread_main')).toMatchObject({
+        state: 'working',
+        activeRunId: 'run_live',
+      });
+      expect(coordinator.getDisplayedState()).toBe('working');
+      expect(emissions.at(-1)).toEqual({ state: 'working', activeRunId: 'run_live' });
+
+      // The cancelled dwell timer must not republish or flicker later.
+      vi.advanceTimersByTime(220);
+      expect(emissions).toHaveLength(2);
+    } finally {
+      coordinator.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('ws hub broadcasts progress.state frames and exposes the latest progress frame', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     runMigrations(db);

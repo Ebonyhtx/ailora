@@ -40,6 +40,8 @@ export interface CommonCopy {
   readonly activeExpiresInTemplate: string;
   readonly activeConfirmationIgnored: string;
   readonly activeConfirmationExpired: string;
+  readonly attentionDismissLabel: string;
+  readonly attentionDismissAria: string;
   readonly companionQuietDesk: string;
   readonly companionStepsDoneTemplate: string;
   readonly companionWaitingBadge: string;
@@ -184,6 +186,8 @@ export const COMMON_ZH: CommonCopy = {
   activeExpiresInTemplate: '即将过期 {time}',
   activeConfirmationIgnored: '确认已忽略',
   activeConfirmationExpired: '确认已过期',
+  attentionDismissLabel: '知道了',
+  attentionDismissAria: '知道了：消掉「需要你看一下」提示',
   companionQuietDesk: '眼下清净，暂无足迹记录',
   companionStepsDoneTemplate: '已办 {done}/{total} 步',
   companionWaitingBadge: '等确认',
@@ -346,6 +350,8 @@ export const COMMON_EN: CommonCopy = {
   activeExpiresInTemplate: 'expires in {time}',
   activeConfirmationIgnored: 'confirmation ignored',
   activeConfirmationExpired: 'confirmation expired',
+  attentionDismissLabel: 'Got it',
+  attentionDismissAria: 'Got it: dismiss the needs-attention prompt',
   companionQuietDesk: 'Quiet desk — nothing recorded yet.',
   companionStepsDoneTemplate: '{done}/{total} steps done',
   companionWaitingBadge: 'Waiting',

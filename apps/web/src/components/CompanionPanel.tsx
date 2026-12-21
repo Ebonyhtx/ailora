@@ -68,6 +68,7 @@ export interface CompanionPanelProps {
   readonly browserSessions?: readonly BrowserSessionRecord[] | undefined;
   readonly onChangeTab: (tab: CompanionTab) => void;
   readonly onClose: () => void;
+  readonly onDismissAttention?: (() => void | Promise<void>) | undefined;
   readonly onWhisperEditPortrait: () => void;
   readonly onRestoreDefaultAvatar?: (() => void) | undefined;
   readonly onInspectRun: (runId: string) => void;
@@ -146,6 +147,7 @@ export function CompanionPanel({
   browserSessions = [],
   onChangeTab,
   onClose,
+  onDismissAttention,
   onWhisperEditPortrait,
   onRestoreDefaultAvatar,
   onInspectRun,
@@ -156,6 +158,7 @@ export function CompanionPanel({
 }: CompanionPanelProps) {
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [collapsedDays, setCollapsedDays] = useState<Record<string, boolean>>({});
+  const [dismissingAttention, setDismissingAttention] = useState(false);
 
   // Requests/cards already own the 请示 ledger surface. Keep capsule/digest for items that
   // are not backed by a card, and make any item that maps to a request/run clickable.
@@ -297,7 +300,7 @@ export function CompanionPanel({
           </Tooltip>
         </div>
 
-        <div className="mt-2.5 flex items-center gap-2">
+        <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
           <span className="ailora-serif text-base font-medium">{displayName || 'Ailora'}</span>
           {progress !== 'idle' ? (
             <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
@@ -307,6 +310,29 @@ export function CompanionPanel({
             <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
               · {copy.presenceLabels[presence]}
             </span>
+          ) : null}
+          {progress === 'needs_attention' && onDismissAttention ? (
+            <button
+              type="button"
+              disabled={dismissingAttention}
+              aria-label={copy.common.attentionDismissAria}
+              onClick={() => {
+                if (dismissingAttention) return;
+                setDismissingAttention(true);
+                void Promise.resolve()
+                  .then(() => onDismissAttention())
+                  .catch(() => undefined)
+                  .finally(() => setDismissingAttention(false));
+              }}
+              className="inline-flex items-center justify-center rounded-full px-2.5 text-xs border-0 cursor-pointer disabled:opacity-50"
+              style={{
+                minHeight: 44,
+                background: 'var(--ailora-surface-subtle)',
+                color: 'var(--ailora-text-secondary)',
+              }}
+            >
+              {copy.common.attentionDismissLabel}
+            </button>
           ) : null}
         </div>
         {avatarConfig?.kind === 'custom_file' && onRestoreDefaultAvatar ? (

@@ -17,6 +17,7 @@ import {
   AuthAndPairingService,
   MainTurnRouter,
   RealtimeWsHub,
+  ThreadProgressCoordinator,
   createInteractionApp,
   presentMainAcceptance,
 } from '../interaction/index.js';
@@ -56,6 +57,7 @@ function createTestServer(
     readonly bundlePreviewSecret?: string | undefined;
     readonly bundleMainOrigin?: string | undefined;
     readonly secureCookies?: boolean | undefined;
+    readonly withProgress?: boolean | undefined;
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'ailora-http-'));
@@ -134,6 +136,13 @@ function createTestServer(
 
   const auth = new AuthAndPairingService(db);
   const wsHub = new RealtimeWsHub(db);
+  const progress = options.withProgress
+    ? new ThreadProgressCoordinator({
+        minDwellMs: 0,
+        onEmit: (snapshot) =>
+          wsHub.emitProgress(snapshot.state, snapshot.updatedAt, snapshot.activeRunId),
+      })
+    : undefined;
   const router = new MainTurnRouter(
     db,
     runStore,
@@ -141,7 +150,12 @@ function createTestServer(
     gateway,
     wsHub,
     undefined,
-    options.runControl ? { runControl: options.runControl } : undefined,
+    options.runControl || progress
+      ? {
+          ...(options.runControl ? { runControl: options.runControl } : {}),
+          ...(progress ? { progress } : {}),
+        }
+      : undefined,
   );
   const { app, injectWebSocket } = createInteractionApp({
     db,
@@ -161,6 +175,7 @@ function createTestServer(
     ...(options.bundlePreviewSecret ? { bundlePreviewSecret: options.bundlePreviewSecret } : {}),
     ...(options.bundleMainOrigin ? { bundleMainOrigin: options.bundleMainOrigin } : {}),
     ...(options.secureCookies !== undefined ? { secureCookies: options.secureCookies } : {}),
+    ...(progress ? { progress } : {}),
   });
 
   return {
@@ -172,9 +187,11 @@ function createTestServer(
     runStore,
     auth,
     wsHub,
+    progress,
     app,
     injectWebSocket,
     cleanup: () => {
+      progress?.dispose();
       vault.lock();
       db.close();
       rmSync(dir, { recursive: true, force: true });
@@ -6893,6 +6910,156 @@ describe('ADR-0069 app bundle HTTP preview surfaces', () => {
       } finally {
         ctx.cleanup();
       }
+    }
+  });
+});
+
+describe('POST /api/progress/dismiss', () => {
+  it('enforces auth/Origin/strict schema and clears only settled needs_attention prompts', async () => {
+    const ctx = createTestServer({ withProgress: true });
+    try {
+      const progress = ctx.progress!;
+      progress.note({
+        threadId: 'thread_a',
+        runId: 'run_failed_env',
+        state: 'needs_attention',
+        reason: 'env_unavailable',
+        isRoot: true,
+        terminal: true,
+      });
+      progress.note({
+        threadId: 'thread_b',
+        runId: 'run_bg',
+        state: 'working',
+        reason: 'repair_retry',
+        isRoot: true,
+      });
+      expect(progress.getSnapshot()).toMatchObject({
+        state: 'needs_attention',
+        activeRunId: 'run_failed_env',
+      });
+
+      const unauth = await ctx.app.request('/api/progress/dismiss', {
+        method: 'POST',
+        body: '{}',
+      });
+      expect(unauth.status).toBe(401);
+
+      const inviteRes = await ctx.app.request('/api/pairing/invites', {
+        method: 'POST',
+        body: '{}',
+      });
+      const invite = (await inviteRes.json()) as { invite_id: string; one_time_secret: string };
+      const redeem = await ctx.app.request('/api/pairing/redeem', {
+        method: 'POST',
+        body: JSON.stringify({
+          invite_id: invite.invite_id,
+          one_time_secret: invite.one_time_secret,
+          device_name: 'Desk Browser',
+          platform: 'web',
+        }),
+      });
+      expect(redeem.status).toBe(200);
+      const sessionCookie = (redeem.headers.get('set-cookie') ?? '').split(';')[0]!;
+
+      const badOrigin = await ctx.app.request('/api/progress/dismiss', {
+        method: 'POST',
+        headers: {
+          cookie: sessionCookie,
+          host: 'ailora.local',
+          origin: 'https://evil.example.com',
+        },
+        body: '{}',
+      });
+      expect(badOrigin.status).toBe(403);
+
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'CLI', platform: 'cli' });
+      const authHeaders = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      for (const badBody of ['{"unexpected":true}', '{"thread_id":""}', '{"thread_id":123}']) {
+        const invalid = await ctx.app.request('/api/progress/dismiss', {
+          method: 'POST',
+          headers: authHeaders,
+          body: badBody,
+        });
+        expect(invalid.status).toBe(400);
+        expect(((await invalid.json()) as { error: { code: string } }).error.code).toBe(
+          'ERR_VALIDATION',
+        );
+      }
+
+      const wrongThread = await ctx.app.request('/api/progress/dismiss', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ thread_id: 'thread_other' }),
+      });
+      expect(wrongThread.status).toBe(200);
+      expect(await wrongThread.json()).toMatchObject({
+        ok: true,
+        progress: { state: 'needs_attention', activeRunId: 'run_failed_env', threadId: 'thread_a' },
+      });
+      expect(progress.getDisplayedState()).toBe('needs_attention');
+      expect(ctx.wsHub.getProgressFrame().state).toBe('needs_attention');
+
+      const cleared = await ctx.app.request('/api/progress/dismiss', {
+        method: 'POST',
+        headers: {
+          cookie: sessionCookie,
+          host: 'ailora.local',
+          origin: 'https://ailora.local',
+        },
+        body: '{}',
+      });
+      expect(cleared.status).toBe(200);
+      expect(await cleared.json()).toMatchObject({
+        ok: true,
+        progress: { state: 'working', activeRunId: 'run_bg', threadId: 'thread_b' },
+      });
+      expect(progress.getDisplayedState()).toBe('working');
+      expect(ctx.wsHub.getProgressFrame().state).toBe('working');
+
+      progress.note({
+        threadId: 'thread_b',
+        runId: 'run_bg',
+        state: 'idle',
+        reason: 'delivery_complete',
+        isRoot: true,
+        terminal: true,
+      });
+      expect(progress.getDisplayedState()).toBe('idle');
+
+      // Active work stays visible while a fresh settled prompt is cleared via Bearer + empty body.
+      progress.note({
+        threadId: 'thread_a',
+        runId: 'run_live',
+        state: 'working',
+        reason: 'repair_retry',
+        isRoot: true,
+      });
+      progress.note({
+        threadId: 'thread_a',
+        runId: 'run_failed_env_2',
+        state: 'needs_attention',
+        reason: 'env_unavailable',
+        isRoot: true,
+        terminal: true,
+      });
+      expect(progress.getDisplayedState()).toBe('needs_attention');
+      const bearerCleared = await ctx.app.request('/api/progress/dismiss', {
+        method: 'POST',
+        headers: authHeaders,
+        body: '',
+      });
+      expect(bearerCleared.status).toBe(200);
+      expect(await bearerCleared.json()).toMatchObject({
+        ok: true,
+        progress: { state: 'working', activeRunId: 'run_live', threadId: 'thread_a' },
+      });
+      expect(progress.getDisplayedState()).toBe('working');
+    } finally {
+      ctx.cleanup();
     }
   });
 });

@@ -3,6 +3,7 @@ import {
   type DeliveryIntent,
   type EventLogEntry,
   type OutboxMutation,
+  type ProgressState,
   type SystemNotice,
   type TurnErrorState,
 } from '@ailora/protocol';
@@ -195,6 +196,21 @@ export const ailoraApi = {
     readonly generated_at: string;
   }> {
     return requestJson('/api/attention/digest');
+  },
+
+  dismissProgressAttention(threadId?: string): Promise<{
+    readonly ok: boolean;
+    readonly progress: {
+      readonly state: ProgressState;
+      readonly activeRunId: string | null;
+      readonly threadId: string | null;
+      readonly updatedAt: string;
+    } | null;
+  }> {
+    return requestJson('/api/progress/dismiss', {
+      method: 'POST',
+      body: JSON.stringify(threadId ? { thread_id: threadId } : {}),
+    });
   },
 
   listThreads(includeArchived = false): Promise<{ items: ThreadRecord[] }> {

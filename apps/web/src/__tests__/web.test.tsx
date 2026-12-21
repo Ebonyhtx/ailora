@@ -2800,6 +2800,8 @@ describe('Ailora v9.0 Web App', () => {
     let routineDeleted = false;
     let triggerCount = 0;
     let triggerStatus: 'running' | 'completed' = 'running';
+    let dismissProgressCalls = 0;
+    const dismissProgressBodies: unknown[] = [];
 
     const customRoutines = [
       {
@@ -2878,6 +2880,21 @@ describe('Ailora v9.0 Web App', () => {
         routineDeleted = true;
         return jsonResponse({ ok: true });
       }
+      if (url === '/api/progress/dismiss' && init?.method === 'POST') {
+        dismissProgressCalls += 1;
+        dismissProgressBodies.push(
+          typeof init.body === 'string' && init.body ? JSON.parse(init.body) : init.body,
+        );
+        return jsonResponse({
+          ok: true,
+          progress: {
+            state: 'idle',
+            activeRunId: null,
+            threadId: 'thread_main',
+            updatedAt: '2026-12-17T09:00:00.000Z',
+          },
+        });
+      }
       if (url === '/api/requests') return jsonResponse({ items: fixtures.requests });
       if (url === '/api/goals') return jsonResponse({ items: fixtures.goals });
       if (url === '/api/boards') return jsonResponse({ items: fixtures.boards });
@@ -2939,6 +2956,18 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.click(document.querySelector('#topCompanionTrigger')!);
     fireEvent.click(document.querySelector('#topCompanionTrigger')!);
     const panel = container.querySelector('.companion-panel') as HTMLElement;
+    await pushProgress('needs_attention', 'run_progress');
+    const dismissAttentionBtn = within(panel).getByRole('button', {
+      name: '知道了：消掉「需要你看一下」提示',
+    });
+    expect(dismissAttentionBtn.textContent).toBe('知道了');
+    fireEvent.click(dismissAttentionBtn);
+    await waitFor(() => {
+      expect(dismissProgressCalls).toBe(1);
+      expect(dismissProgressBodies).toEqual([{}]);
+      expect(trigger().getAttribute('data-progress')).toBe('idle');
+    });
+
     const routineBtn = within(panel).getByRole('button', { name: /每天早上七点早安/ });
     expect(within(panel).getByText('每日')).toBeTruthy();
     fireEvent.click(routineBtn);

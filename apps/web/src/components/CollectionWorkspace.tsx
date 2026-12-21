@@ -1920,10 +1920,8 @@ export function CollectionWorkspace({
                 libraryItemId={activeBoard.entry_library_item_id}
                 title={activeBoard.title}
                 copy={copy}
-                frameClassName="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+                frameClassName="collection-preview-frame w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
                 frameStyle={{
-                  height: docked ? 'calc(100dvh - 156px)' : 'max(580px, calc(100dvh - 160px))',
-                  minHeight: docked ? '440px' : '580px',
                   background: 'var(--ailora-surface-paper)',
                 }}
               />
@@ -1933,10 +1931,8 @@ export function CollectionWorkspace({
                 title={activeBoard.title}
                 sandbox={MICRO_CARD_SANDBOX}
                 srcDoc={stableBoardSrcDoc}
-                className="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+                className="collection-preview-frame w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
                 style={{
-                  height: docked ? 'calc(100dvh - 156px)' : 'max(580px, calc(100dvh - 160px))',
-                  minHeight: docked ? '440px' : '580px',
                   background: 'var(--ailora-surface-paper)',
                 }}
               />
@@ -1950,10 +1946,8 @@ export function CollectionWorkspace({
                 libraryItemId={activeItem.id}
                 title={activeItem.title}
                 copy={copy}
-                frameClassName="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+                frameClassName="collection-preview-frame w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
                 frameStyle={{
-                  height: docked ? 'calc(100dvh - 156px)' : 'max(580px, calc(100dvh - 160px))',
-                  minHeight: docked ? '440px' : '580px',
                   background: 'var(--ailora-surface-paper)',
                 }}
               />
@@ -1963,10 +1957,8 @@ export function CollectionWorkspace({
                 title={activeItem.title}
                 sandbox={MICRO_CARD_SANDBOX}
                 srcDoc={htmlItemSrcDoc}
-                className="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+                className="collection-preview-frame w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
                 style={{
-                  height: docked ? 'calc(100dvh - 156px)' : 'max(580px, calc(100dvh - 160px))',
-                  minHeight: docked ? '440px' : '580px',
                   background: 'var(--ailora-surface-paper)',
                 }}
               />
@@ -2301,9 +2293,8 @@ export function CollectionWorkspace({
             <iframe
               title={activeItem.title}
               src={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
-              className="w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+              className="collection-preview-frame w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
               style={{
-                height: docked ? 'calc(100dvh - 156px)' : 'max(580px, calc(100dvh - 160px))',
                 background: 'var(--ailora-surface-paper)',
               }}
             />

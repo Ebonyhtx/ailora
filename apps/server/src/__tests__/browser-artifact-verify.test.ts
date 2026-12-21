@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { BrowserArtifactStepSchema } from '@ailora/protocol';
@@ -424,6 +425,17 @@ describe('Playwright artifact verification assertions', () => {
     expect(result.layout?.horizontal_overflow).toBe(true);
     expect(result.layout?.overflow_x).toBe(120);
     expect(result.findings.join(' ')).toContain('Horizontal overflow detected');
+  });
+
+  it('declares playwright-core as a production dependency so pruned deploys can verify artifacts', () => {
+    const pkg = JSON.parse(
+      readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
+    ) as {
+      readonly dependencies?: Readonly<Record<string, string>>;
+      readonly devDependencies?: Readonly<Record<string, string>>;
+    };
+    expect(pkg.dependencies?.['playwright-core']).toBeTruthy();
+    expect(pkg.devDependencies?.['playwright-core']).toBeUndefined();
   });
 
   it('bounds hung page evaluations by the verification deadline and abort signal', async () => {

@@ -523,6 +523,18 @@ export function App() {
     [],
   );
 
+  const handleDismissAttention = useCallback(async () => {
+    const previous = progress;
+    setProgress('idle');
+    try {
+      const result = await ailoraApi.dismissProgressAttention();
+      setProgress(result.progress?.state ?? 'idle');
+    } catch (err) {
+      setProgress(previous);
+      showTransientNote(formatLocalizedError(err, locale));
+    }
+  }, [locale, progress, showTransientNote]);
+
   const handleInspectRun = useCallback(
     (runId: string) => {
       const seq = ++inspectRunSeqRef.current;
@@ -2717,6 +2729,7 @@ export function App() {
             setRibbonOpen(false);
           })
         }
+        onDismissAttention={handleDismissAttention}
         onWhisperEditPortrait={() => seedComposerIdempotent(copy.whisperEditPortrait)}
         onRestoreDefaultAvatar={async () => {
           const updated = await ailoraApi.patchCharacter({ restore_default_avatar: true });

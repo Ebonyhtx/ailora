@@ -1,6 +1,13 @@
 import { Hono } from 'hono';
+import { z } from 'zod';
 import { getLatestLookCandidates } from '../../steward/index.js';
-import type { HonoEnv, InteractionRouteDeps } from './shared.js';
+import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
+
+const DismissProgressSchema = z
+  .object({
+    thread_id: z.string().min(1).max(128).optional(),
+  })
+  .strict();
 
 export function registerAttentionRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
   app.get('/api/attention/capsule', (c) => {
@@ -63,5 +70,11 @@ export function registerAttentionRoutes(app: Hono<HonoEnv>, deps: InteractionRou
 
   app.get('/api/attention/look-candidates', (c) => {
     return c.json({ latest: getLatestLookCandidates(deps.db) });
+  });
+
+  app.post('/api/progress/dismiss', async (c) => {
+    const body = await parseJsonRequest(c, DismissProgressSchema);
+    const snapshot = deps.progress?.dismissNeedsAttention(body.thread_id);
+    return c.json({ ok: true, progress: snapshot ?? null });
   });
 }

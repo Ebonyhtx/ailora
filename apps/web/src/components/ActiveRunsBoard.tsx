@@ -48,10 +48,7 @@ export function ActiveRunsBoard({
     return () => window.clearInterval(id);
   }, [nowMs]);
   const currentNow = nowMs ?? clock;
-  const entries = useMemo(
-    () => selectActiveRuns(runs, requests, currentNow),
-    [currentNow, requests, runs],
-  );
+  const entries = useMemo(() => selectActiveRuns(runs, requests), [requests, runs]);
   if (entries.length === 0) return null;
   return (
     <section className="active-runs-board space-y-2" data-section="active">

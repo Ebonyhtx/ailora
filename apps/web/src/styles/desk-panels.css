@@ -259,23 +259,31 @@
       padding-left: 344px;
     }
   }
-  /* Detail headers stay below the fixed top-center capsule ribbon while the workspace scrolls. */
+  /* Detail headers sit in normal flow above the preview; they never overlay scrolled content. */
   .collection-detail-header {
-    position: sticky;
-    top: 72px;
-    z-index: 20;
+    position: relative;
     padding: 8px 10px;
-    border-radius: 16px;
-    background: color-mix(in srgb, var(--ailora-surface-canvas) 94%, transparent);
-    backdrop-filter: blur(10px);
-  }
-  .workspace-surface[data-docked='true'] .collection-detail-header {
-    background: color-mix(in srgb, var(--ailora-surface-paper) 94%, transparent);
+    border-bottom: 1px solid var(--ailora-border-subtle);
   }
   @media (max-width: 640px) {
     .collection-detail-header {
-      top: 68px;
       padding: 6px;
+    }
+  }
+
+  .collection-preview-frame {
+    height: max(520px, calc(100dvh - 225px));
+    min-height: 520px;
+    background: var(--ailora-surface-paper);
+  }
+  .workspace-surface[data-docked='true'] .collection-preview-frame {
+    height: calc(100dvh - 156px);
+    min-height: 440px;
+  }
+  @media (max-width: 640px) {
+    .collection-preview-frame {
+      height: max(440px, calc(100dvh - 310px));
+      min-height: 440px;
     }
   }
 

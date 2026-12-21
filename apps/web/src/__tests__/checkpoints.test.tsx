@@ -802,6 +802,14 @@ describe('ADR-0049 active runs board', () => {
         title: '很久前失败',
         updated_at: '2026-12-10T11:58:00.000Z',
       }),
+      runRecord({
+        id: 'run_failed_recent_env',
+        status: 'failed',
+        acceptance_status: 'env_unavailable',
+        title: '刚结束但未完成自动检查',
+        created_at: '2026-12-17T11:50:00.000Z',
+        updated_at: '2026-12-17T11:59:00.000Z',
+      }),
     ];
     const requests: RequestEntry[] = [
       requestEntry({
@@ -815,7 +823,7 @@ describe('ADR-0049 active runs board', () => {
         title: '等待确认',
       }),
     ];
-    const ordered = selectActiveRuns(runs, requests, NOW);
+    const ordered = selectActiveRuns(runs, requests);
     expect(ordered.map((entry) => entry.run.id)).toEqual([
       'run_wait',
       'run_paused',
@@ -926,5 +934,84 @@ describe('ADR-0049 active runs board', () => {
     ).toBeTruthy();
     expect(board.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(history).getByText('等确认')).toBeTruthy();
+  });
+
+  it('keeps terminal env_unavailable failures out of the in-progress board and in history', async () => {
+    const copy = getCopy('zh-CN');
+    const live = runRecord({
+      id: 'run_live',
+      status: 'running',
+      title: '正在修改应用',
+      created_at: '2026-12-17T11:00:00.000Z',
+    });
+    const failedEnv = runRecord({
+      id: 'run_failed_env',
+      status: 'failed',
+      acceptance_status: 'env_unavailable',
+      title: '已结束的待检应用',
+      created_at: '2026-12-17T09:00:00.000Z',
+      updated_at: '2026-12-17T09:01:00.000Z',
+    });
+    render(
+      <CompanionPanel
+        open
+        activeTab="tracks"
+        displayName="清和"
+        presence="idle"
+        progress="idle"
+        liveVideoEnabled={false}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        routines={[]}
+        runs={[live, failedEnv]}
+        requests={[]}
+        identityDocs={[]}
+        onChangeTab={() => undefined}
+        onClose={() => undefined}
+        onWhisperEditPortrait={() => undefined}
+        onInspectRun={() => undefined}
+        onInspectRequest={() => undefined}
+        onOpenIdentityDoc={() => undefined}
+      />,
+    );
+    const board = (await screen.findByText('进行中')).closest('section') as HTMLElement;
+    expect(within(board).getByText('正在修改应用')).toBeTruthy();
+    expect(within(board).queryByText('已结束的待检应用')).toBeNull();
+    const history = document.querySelector('[data-section="footprint-dates"]') as HTMLElement;
+    expect(within(history).getByText('已结束的待检应用')).toBeTruthy();
+  });
+
+  it('lets the user dismiss a settled needs_attention prompt from the companion header', async () => {
+    const onDismissAttention = vi.fn().mockRejectedValueOnce(new Error('network down'));
+    render(
+      <CompanionPanel
+        open
+        activeTab="tracks"
+        displayName="清和"
+        presence="wait"
+        progress="needs_attention"
+        liveVideoEnabled={false}
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        routines={[]}
+        runs={[]}
+        requests={[]}
+        identityDocs={[]}
+        onChangeTab={() => undefined}
+        onClose={() => undefined}
+        onDismissAttention={onDismissAttention}
+        onWhisperEditPortrait={() => undefined}
+        onInspectRun={() => undefined}
+        onInspectRequest={() => undefined}
+        onOpenIdentityDoc={() => undefined}
+      />,
+    );
+    const dismissBtn = screen.getByRole('button', { name: '知道了：消掉「需要你看一下」提示' });
+    expect(dismissBtn.textContent).toBe('知道了');
+    fireEvent.click(dismissBtn);
+    await waitFor(() => expect(onDismissAttention).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect((dismissBtn as HTMLButtonElement).disabled).toBe(false));
   });
 });

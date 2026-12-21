@@ -92,6 +92,9 @@ importers:
       pino:
         specifier: ^10.4.0
         version: 10.4.0
+      playwright-core:
+        specifier: ^1.66.0
+        version: 1.66.0
       ws:
         specifier: ^8.23.2
         version: 8.23.2

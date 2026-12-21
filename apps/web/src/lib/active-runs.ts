@@ -10,38 +10,31 @@ export interface ActiveRunEntry {
   readonly headCreatedAtMs: number;
 }
 
-const RECENT_FAILURE_WINDOW_MS = 24 * 60 * 60 * 1000;
-
 function isWaitingRunStatus(status: RunRecord['status']): boolean {
   return status === 'awaiting_user' || status === 'awaiting_approval';
 }
 
 function priorityForRun(run: RunRecord): 0 | 1 | 2 | 3 {
   if (isWaitingRunStatus(run.status)) return 0;
-  if (run.status === 'paused' || run.status === 'interrupted' || run.status === 'failed') {
+  if (run.status === 'paused' || run.status === 'interrupted') {
     return 1;
   }
   if (run.status === 'running') return 2;
   return 3;
 }
 
-function isActiveRun(run: RunRecord, nowMs: number): boolean {
+function isActiveRun(run: RunRecord): boolean {
   if (run.parent_run_id) return false;
-  if (
+  // Terminal runs (completed/failed/cancelled) belong to date-grouped history. A failed
+  // automatic check must never masquerade as an in-progress task with a running timer.
+  return (
     run.status === 'running' ||
     run.status === 'queued' ||
     run.status === 'awaiting_approval' ||
     run.status === 'awaiting_user' ||
     run.status === 'paused' ||
     run.status === 'interrupted'
-  ) {
-    return true;
-  }
-  if (run.status === 'failed') {
-    const updatedMs = Date.parse(run.updated_at);
-    return Number.isFinite(updatedMs) && nowMs - updatedMs <= RECENT_FAILURE_WINDOW_MS;
-  }
-  return false;
+  );
 }
 
 function requestBelongsToRun(request: RequestEntry, runId: string): boolean {
@@ -51,11 +44,10 @@ function requestBelongsToRun(request: RequestEntry, runId: string): boolean {
 export function selectActiveRuns(
   runs: readonly RunRecord[],
   requests: readonly RequestEntry[],
-  nowMs: number,
 ): ActiveRunEntry[] {
   const entries: ActiveRunEntry[] = [];
   for (const run of runs) {
-    if (!isActiveRun(run, nowMs)) continue;
+    if (!isActiveRun(run)) continue;
     const runRequests = requests.filter((request) => requestBelongsToRun(request, run.id));
     const pendingRequests = runRequests
       .filter(
