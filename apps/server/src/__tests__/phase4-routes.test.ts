@@ -819,6 +819,55 @@ describe('ADR-0072 Phase 4 HTTP routes', () => {
     ).toEqual({ cnt: 0 });
   });
 
+  it('preserves overflow legacy state and custom fields when promote-board updates app_icon', async () => {
+    const h = createRouteServer();
+    cleanupFn = h.cleanup;
+    mkdirSync(join(h.dir, 'library'), { recursive: true });
+    writeFileSync(
+      join(h.dir, 'library', 'lib_promote_overflow.html'),
+      '<style>body{color:#26221d}</style><main><h1>Overflow</h1></main>',
+      'utf8',
+    );
+    h.db
+      .prepare(
+        `INSERT INTO library_items (id, title, artifact_kind, mime_type, storage_path, content_hash, bytes, created_at)
+         VALUES ('lib_promote_overflow', '溢出应用', 'html_preview', 'text/html', 'library/lib_promote_overflow.html', 'hash', 10, ?)`,
+      )
+      .run(NOW);
+    const rawConfig =
+      '{"html":"<p>frozen</p>","state":{"big":9.0e+999},"custom_field":{"keep":true}}';
+    h.db
+      .prepare(
+        `INSERT INTO boards (
+         id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id,
+         config_json, created_at, updated_at
+       ) VALUES ('brd_promote_overflow', 'promote-overflow', '溢出应用', 'layout-grid', 'html_app', 0, 0, 'lib_promote_overflow', ?, ?, ?)`,
+      )
+      .run(rawConfig, NOW, NOW);
+    const promoted = await h.app.request('/api/library/lib_promote_overflow/promote-board', {
+      method: 'POST',
+      headers: h.headers,
+      body: JSON.stringify({
+        app_icon: { glyph: 'scroll', tone: 'ochre', finish: 'paper' },
+      }),
+    });
+    expect(promoted.status).toBe(200);
+    const row = h.db
+      .prepare("SELECT config_json FROM boards WHERE id = 'brd_promote_overflow'")
+      .get() as { config_json: string };
+    expect(row.config_json).toContain('"big":9.0e+999');
+    expect(row.config_json).toContain('"custom_field":{"keep":true}');
+    expect(row.config_json).toContain('"html":"<p>frozen</p>"');
+    const parsed = parseJsonPreservingOverflow(row.config_json);
+    expect(parsed.ok).toBe(true);
+    const cfg = parsed.value as {
+      state: Record<string, unknown>;
+      app_icon: { glyph: string };
+    };
+    expect(stringifyJsonPreservingOverflow(cfg.state['big'])).toBe('9.0e+999');
+    expect(cfg.app_icon).toEqual({ glyph: 'scroll', tone: 'ochre', finish: 'paper' });
+  });
+
   it('preserves a trashed App entry item while its workspace has active runs during trash empty', async () => {
     const h = createRouteServer();
     cleanupFn = h.cleanup;
@@ -980,4 +1029,101 @@ describe('ADR-0072 Phase 4 HTTP routes', () => {
       existsSync(join(h.dir, 'data', 'workspaces', 'board', 'brd_big', 'blobs', pointer.sha256)),
     ).toBe(true);
   }, 30_000);
+
+  it('persists board app_icon on POST/PATCH/promote and rejects invalid specs without mutation', async () => {
+    const h = createRouteServer();
+    cleanupFn = h.cleanup;
+    const icon = { glyph: 'scroll', tone: 'ochre', finish: 'paper' };
+    const created = await h.app.request('/api/boards', {
+      method: 'POST',
+      headers: h.headers,
+      body: JSON.stringify({
+        schema_version: '1.0',
+        id: 'brd_icon_http',
+        slug: 'icon-http',
+        title: '图标应用',
+        icon: 'check',
+        app_icon: icon,
+        kind: 'html_app',
+        pinned_to_rail: true,
+        entry_path: 'library/icon-http.html',
+      }),
+    });
+    expect(created.status).toBe(201);
+    const createdBody = (await created.json()) as { config_json: string };
+    expect(JSON.parse(createdBody.config_json).app_icon).toEqual(icon);
+
+    const patched = await h.app.request('/api/boards/brd_icon_http', {
+      method: 'PATCH',
+      headers: h.headers,
+      body: JSON.stringify({
+        app_icon: { glyph: 'book', tone: 'celadon', finish: 'matte', asset_id: 'lib_ok_1' },
+      }),
+    });
+    expect(patched.status).toBe(200);
+    const patchedBody = (await patched.json()) as { config_json: string };
+    expect(JSON.parse(patchedBody.config_json).app_icon).toEqual({
+      glyph: 'book',
+      tone: 'celadon',
+      finish: 'matte',
+      asset_id: 'lib_ok_1',
+    });
+
+    const beforeInvalid = (
+      h.db.prepare("SELECT config_json FROM boards WHERE id = 'brd_icon_http'").get() as {
+        config_json: string;
+      }
+    ).config_json;
+    for (const bad of [
+      { glyph: 'rocket', tone: 'celadon', finish: 'matte' },
+      { glyph: 'book', tone: 'neon', finish: 'matte' },
+      { glyph: 'book', tone: 'celadon', finish: 'glass' },
+      { glyph: 'book', tone: 'celadon', finish: 'matte', asset_id: '/etc/passwd' },
+      { glyph: 'book', tone: 'celadon', finish: 'matte', unknown: 1 },
+    ]) {
+      const rejected = await h.app.request('/api/boards/brd_icon_http', {
+        method: 'PATCH',
+        headers: h.headers,
+        body: JSON.stringify({ app_icon: bad }),
+      });
+      expect(rejected.status).toBe(400);
+    }
+    expect(
+      (
+        h.db.prepare("SELECT config_json FROM boards WHERE id = 'brd_icon_http'").get() as {
+          config_json: string;
+        }
+      ).config_json,
+    ).toBe(beforeInvalid);
+
+    mkdirSync(join(h.dir, 'library'), { recursive: true });
+    writeFileSync(join(h.dir, 'library', 'lib_promote_icon.html'), '<p>promote</p>', 'utf8');
+    h.db
+      .prepare(
+        `INSERT INTO library_items (id, title, artifact_kind, mime_type, storage_path, content_hash, bytes, created_at)
+         VALUES ('lib_promote_icon', '待提升', 'html_preview', 'text/html', 'library/lib_promote_icon.html', 'h', 8, ?)`,
+      )
+      .run(NOW);
+    const promoted = await h.app.request('/api/library/lib_promote_icon/promote-board', {
+      method: 'POST',
+      headers: h.headers,
+      body: JSON.stringify({ app_icon: { glyph: 'mountain', tone: 'forest', finish: 'paper' } }),
+    });
+    expect(promoted.status).toBe(201);
+    const promotedBody = (await promoted.json()) as { config_json: string };
+    expect(JSON.parse(promotedBody.config_json).app_icon).toEqual({
+      glyph: 'mountain',
+      tone: 'forest',
+      finish: 'paper',
+    });
+
+    const cleared = await h.app.request('/api/boards/brd_icon_http', {
+      method: 'PATCH',
+      headers: h.headers,
+      body: JSON.stringify({ app_icon: null }),
+    });
+    expect(cleared.status).toBe(200);
+    const clearedBody = (await cleared.json()) as { config_json: string };
+    expect(JSON.parse(clearedBody.config_json)).not.toHaveProperty('app_icon');
+  });
 });

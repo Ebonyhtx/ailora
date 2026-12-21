@@ -1,5 +1,6 @@
 import {
   ApiErrorEnvelopeSchema,
+  type AppIconSpec,
   type DeliveryIntent,
   type EventLogEntry,
   type OutboxMutation,
@@ -648,6 +649,8 @@ export const ailoraApi = {
     id: string,
     input: {
       title?: string | undefined;
+      icon?: string | undefined;
+      app_icon?: AppIconSpec | null | undefined;
       pinned_to_rail?: boolean | undefined;
       sort_order?: number | undefined;
       archived_to_home_at?: string | null | undefined;

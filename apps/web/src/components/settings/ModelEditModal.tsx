@@ -5,10 +5,10 @@ import {
   CaretDown as ChevronDown,
   CaretRight as ChevronRight,
   CircleNotch as Loader2,
-  Lock,
   Plus,
   X,
 } from '@phosphor-icons/react';
+import { AnimatedLock } from '../motion/icons/index.js';
 import { NumberField } from '../ui/NumberField.js';
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { Switch } from '../ui/Switch.js';
@@ -612,11 +612,11 @@ export function ModelEditModal({
                     >
                       <Check size={16} aria-hidden="true" />
                       <span>{copy.models.textModality}</span>
-                      <Lock
+                      <AnimatedLock
                         size={16}
+                        weight="duotone"
                         aria-hidden="true"
-                        style={{ color: 'var(--ailora-text-muted)' }}
-                        className="ailora-sig sig-lock"
+                        className="model-lock-chip"
                       />
                     </button>
                     {(

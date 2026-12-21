@@ -3,12 +3,12 @@ import { isReversibleWriteGrantUseCase, normalizeOrigin } from '@ailora/protocol
 import {
   ArrowLeft,
   CaretRight as ChevronRight,
-  Eye,
   EyeSlash as EyeOff,
   Globe,
   Plus,
   Trash as Trash2,
 } from '@phosphor-icons/react';
+import { AnimatedEye } from '../motion/icons/index.js';
 import { Switch } from '../ui/Switch.js';
 import { ConfirmDialog } from '../ui/ConfirmDialog.js';
 import { formatLocalizedError } from '../../lib/errors.js';
@@ -549,9 +549,9 @@ export function SecuritySection({
                     className="settings-secret-toggle"
                   >
                     {showSecret ? (
-                      <EyeOff size={16} aria-hidden="true" className="ailora-sig sig-eye" />
+                      <EyeOff size={16} weight="duotone" aria-hidden="true" />
                     ) : (
-                      <Eye size={16} aria-hidden="true" className="ailora-sig sig-eye" />
+                      <AnimatedEye size={16} weight="duotone" />
                     )}
                   </button>
                 </div>

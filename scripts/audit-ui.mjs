@@ -60,9 +60,10 @@ const THEME_CARDS = [
   { id: 'ink-slate', label: '墨岩 · 深蓝' },
 ];
 // Raised from 250 KiB to 300 KiB gzip on 2026-12-17 (cake-approved 1217 plan §3.2),
-// then modestly to 332 KiB (339,968 B) by ADR-0073 for the Motion ribbon/material layer
+// then modestly to 332 KiB (339,968 B) by ADR-0073 for the Motion ribbon/material layer,
+// and temporarily to 480 KiB (491,520 B) for Batch 2.2 icons/micro-interactions/loading.
 // while layout/animation features remain in the lazy domLayout chunk.
-const INITIAL_JS_BUDGET_BYTES = 332 * 1024;
+const INITIAL_JS_BUDGET_BYTES = 480 * 1024;
 const SMALL_TEXT_PX = 12;
 const MIN_TARGET_PX = 44;
 
@@ -846,20 +847,30 @@ async function main() {
 
     await page.setViewportSize({ width: 1360, height: 860 });
     await page.waitForTimeout(250);
-    const gearButton = page.locator('.top-right-corner button').last();
-    await gearButton.hover();
+    const gearIcon = page.locator('.motion-icon-gear-six');
+    await gearIcon.dispatchEvent('pointerdown', {
+      pointerType: 'mouse',
+      button: 0,
+      bubbles: true,
+    });
     await page.waitForTimeout(90);
     const readGearMotion = () =>
       page.evaluate(() => {
-        const gear = document.querySelector('.ailora-sig.sig-gear');
+        const gear = document.querySelector('.motion-icon-gear-six .mi-gear');
         if (!gear) return null;
         const cs = getComputedStyle(gear);
         return { animationName: cs.animationName, transform: cs.transform };
       });
     const normalMotion = await readGearMotion();
+    await page.waitForTimeout(820);
     await page.mouse.move(4, 4);
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await gearButton.hover();
+    await page.waitForTimeout(120);
+    await gearIcon.dispatchEvent('pointerdown', {
+      pointerType: 'mouse',
+      button: 0,
+      bubbles: true,
+    });
     await page.waitForTimeout(90);
     const reducedMotion = await readGearMotion();
     await page.mouse.move(4, 4);
@@ -889,7 +900,7 @@ async function main() {
       reduced: reducedMotion,
       reducedSearchCentering: searchCentering,
       ok:
-        Boolean(normalMotion?.animationName.includes('sig-gear-turn')) &&
+        Boolean(normalMotion?.animationName.includes('mi-gear-turn')) &&
         reducedMotion?.animationName === 'none' &&
         reducedMotion?.transform === 'none' &&
         Boolean(searchCentering && searchCentering.delta <= 2),
@@ -970,6 +981,20 @@ async function main() {
           new Date(base + index * 1000).toISOString(),
         );
       });
+      seedDb
+        .prepare(
+          `INSERT INTO boards (
+             id, slug, title, icon, kind, pinned_to_rail, sort_order, config_json, created_at, updated_at
+           ) VALUES ('brd_audit_mobile', 'audit-mobile', '素笺三篇', 'layout-grid', 'html_app', 1, 0, ?, ?, ?)`,
+        )
+        .run(
+          JSON.stringify({
+            html: '<main><h1>素笺三篇</h1></main>',
+            app_icon: { glyph: 'book', tone: 'celadon', finish: 'paper' },
+          }),
+          new Date(base).toISOString(),
+          new Date(base).toISOString(),
+        );
       seedDb.close();
 
       const rowWait = () =>
@@ -1115,6 +1140,86 @@ async function main() {
       await page.waitForTimeout(200);
     }
 
+    // Real-browser mobile Collection layout regression: the six 44px app-card actions must
+    // stay inside the card and the title/main region must remain readable at 390px and 320px.
+    {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.waitForTimeout(200);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
+      await page.waitForTimeout(500);
+      await page.locator('#topCompanionTrigger').click({ force: true });
+      await page.waitForTimeout(350);
+      await page.getByRole('button', { name: '收藏', exact: true }).click();
+      await page.locator('.collection-app-card').waitFor({ state: 'visible', timeout: 10_000 });
+      await page.getByRole('button', { name: '列表视图', exact: true }).click();
+      await page.waitForTimeout(350);
+      const measureCollection = () =>
+        page.evaluate(() => {
+          const card = document.querySelector('.collection-app-card.collection-card-list');
+          const actions = card?.querySelector('.collection-card-actions');
+          const actionsInner = actions?.querySelector('div');
+          const main = card?.querySelector('.collection-app-main');
+          const title = main?.querySelector('.ailora-serif');
+          const buttons = Array.from(
+            card?.querySelectorAll('.collection-card-actions button') ?? [],
+          );
+          const cardRect = card?.getBoundingClientRect();
+          const actionsRect = actions?.getBoundingClientRect();
+          const mainRect = main?.getBoundingClientRect();
+          const titleRect = title?.getBoundingClientRect();
+          const buttonsInside =
+            buttons.length === 6 &&
+            buttons.every((button) => {
+              const r = button.getBoundingClientRect();
+              return (
+                Boolean(cardRect) &&
+                r.width >= 44 &&
+                r.height >= 44 &&
+                r.left >= cardRect.left - 1 &&
+                r.right <= cardRect.right + 1 &&
+                r.top >= cardRect.top - 1 &&
+                r.bottom <= cardRect.bottom + 1
+              );
+            });
+          return {
+            cardCount: document.querySelectorAll('.collection-app-card.collection-card-list')
+              .length,
+            buttonCount: buttons.length,
+            buttonsInside,
+            cardRight: cardRect ? Math.round(cardRect.right) : null,
+            actionsRight: actionsRect ? Math.round(actionsRect.right) : null,
+            mainWidth: mainRect ? Math.round(mainRect.width) : 0,
+            titleWidth: titleRect ? Math.round(titleRect.width) : 0,
+            pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
+            actionsWrap: actionsInner ? getComputedStyle(actionsInner).flexWrap : null,
+          };
+        });
+      const at390 = await measureCollection();
+      report.scenarios.push('collection-mobile-390');
+      await shot('collection-mobile-390.png');
+      await page.setViewportSize({ width: 320, height: 700 });
+      await page.waitForTimeout(320);
+      const at320 = await measureCollection();
+      const collectionOk = (m) =>
+        m.cardCount >= 1 &&
+        m.buttonCount === 6 &&
+        m.buttonsInside &&
+        m.mainWidth >= 150 &&
+        m.titleWidth >= 40 &&
+        m.actionsRight !== null &&
+        m.cardRight !== null &&
+        m.actionsRight <= m.cardRight + 1 &&
+        m.pageOverflow <= 1;
+      report.mobileCollection = {
+        at390,
+        at320,
+        ok: collectionOk(at390) && collectionOk(at320),
+      };
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await page.waitForTimeout(200);
+    }
+
     report.aggregated = {
       smallText: dedupeFindings(agg.smallText, (x) => `${x.selector}|${x.size}|${x.text}`),
       lowContrast: dedupeFindings(
@@ -1209,6 +1314,9 @@ async function main() {
       },
       chatInkMask: {
         pass: report.chatInkMask.ok,
+      },
+      mobileCollection: {
+        pass: report.mobileCollection.ok,
       },
       buildBudget: {
         pass: buildOk,

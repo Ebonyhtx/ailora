@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, CircleNotch as Loader2, Lock } from '@phosphor-icons/react';
+import { Check, CircleNotch as Loader2 } from '@phosphor-icons/react';
+import { AnimatedLock } from '../motion/icons/index.js';
 import { ailoraApi } from '../../lib/api.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import { getSettingsCopy } from '../../lib/copy/settings-bundle.js';
@@ -337,7 +338,12 @@ export function DecisionPortSection({ locale, onNotify }: DecisionPortSectionPro
             <label className="settings-field settings-field-wide">
               <span>{copy.models.decisionPortCredentialRef}</span>
               <div className="inline-flex items-center gap-2">
-                <Lock size={16} aria-hidden="true" style={{ color: 'var(--ailora-text-muted)' }} />
+                <AnimatedLock
+                  size={16}
+                  weight="duotone"
+                  className="settings-lock-icon"
+                  aria-hidden="true"
+                />
                 <input
                   type="text"
                   className="ailora-field ailora-mono"

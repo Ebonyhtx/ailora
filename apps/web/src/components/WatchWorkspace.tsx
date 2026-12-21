@@ -8,7 +8,6 @@ import {
   CheckCircle as CheckCircle2,
   CaretDown as ChevronDown,
   CaretRight as ChevronRight,
-  CircleNotch as Loader2,
   Clock,
   DownloadSimple as Download,
   FileText,
@@ -23,12 +22,14 @@ import {
   Plus,
   ArrowCounterClockwise as RotateCcw,
   Sparkle as Sparkles,
-  Trash as Trash2,
   Users,
   Wallet,
   X,
 } from '@phosphor-icons/react';
 import { Tooltip } from './ui/Tooltip.js';
+import { Spinner } from './ui/Spinner.js';
+import { DeskSkeleton } from './ui/DeskSkeleton.js';
+import { AnimatedCheck, AnimatedTrash, AnimatedX } from './motion/icons/index.js';
 import { ailoraApi } from '../lib/api.js';
 import {
   formatCommitmentCadence,
@@ -56,6 +57,17 @@ import type {
   RunRecord,
 } from '../lib/types.js';
 
+function stripTerminalPeriod(value: string): string {
+  return value.replace(/[。.\s]+$/u, '');
+}
+
+function joinWatchMeta(...parts: ReadonlyArray<string | null | undefined>): string {
+  return parts
+    .map((part) => (part ? stripTerminalPeriod(part.trim()) : ''))
+    .filter((part) => part.length > 0)
+    .join(' · ');
+}
+
 export interface WatchWorkspaceProps {
   readonly copy: CopyBundle;
   readonly locale: LocaleCode;
@@ -63,6 +75,7 @@ export interface WatchWorkspaceProps {
   readonly docked: boolean;
   readonly allowDockSplit?: boolean | undefined;
   readonly goals: readonly GoalRecord[];
+  readonly loading?: boolean | undefined;
   readonly routines?: readonly RoutineRecord[] | undefined;
   readonly runs?: readonly RunRecord[] | undefined;
   readonly focusGoal?: { readonly goalId: string; readonly nonce: number } | null | undefined;
@@ -114,7 +127,8 @@ export function WatchWorkspace({
   docked,
   allowDockSplit = true,
   goals,
-  routines,
+  loading = false,
+  routines = [],
   runs,
   focusGoal,
   onFocusConsumed,
@@ -659,7 +673,9 @@ export function WatchWorkspace({
 
           {/* Active or Completed/Archived Tracking Rows */}
           <div className="space-y-4">
-            {visibleList.length === 0 ? (
+            {loading && goals.length === 0 ? (
+              <DeskSkeleton variant="watch" rows={3} label={copy.surfaceLoadingLabel} />
+            ) : visibleList.length === 0 ? (
               <p className="text-sm px-1 py-4 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
                 {showCompleted ? copy.watch.emptyCompleted : copy.watchEmptyHint}
               </p>
@@ -729,7 +745,7 @@ export function WatchWorkspace({
                                 aria-label={copy.saveAction}
                                 className="icon-btn"
                               >
-                                <Check size={16} aria-hidden="true" />
+                                <AnimatedCheck size={16} weight="fill" />
                               </button>
                             </form>
                           ) : (
@@ -838,9 +854,10 @@ export function WatchWorkspace({
                                     className="text-xs leading-relaxed line-clamp-2"
                                     style={{ color: 'var(--ailora-text-secondary)' }}
                                   >
-                                    {goal.subtitle}
-                                    {goal.subtitle && subCount > 0 ? ' · ' : ''}
-                                    {subCount > 0 ? copy.watch.subgoalsCount(subCount) : ''}
+                                    {joinWatchMeta(
+                                      goal.subtitle,
+                                      subCount > 0 ? copy.watch.subgoalsCount(subCount) : '',
+                                    )}
                                   </div>
                                 ) : null}
                                 {goal.current_state && !isClosed ? (
@@ -852,10 +869,12 @@ export function WatchWorkspace({
                                       {goal.current_state[copy.watch.stateLabelField]}
                                     </span>
                                     {' · '}
-                                    {goal.current_state[copy.watch.stateReasonField]}
+                                    {stripTerminalPeriod(
+                                      goal.current_state[copy.watch.stateReasonField],
+                                    )}
                                     <span style={{ color: 'var(--ailora-text-muted)' }}>
                                       {goal.current_state.provenance?.at
-                                        ? ` · ${stateSourceLabel(goal.current_state.provenance.source)} · ${formatDeskDate(goal.current_state.provenance.at, locale, timezone)}`
+                                        ? ` · ${joinWatchMeta(stateSourceLabel(goal.current_state.provenance.source), formatDeskDate(goal.current_state.provenance.at, locale, timezone))}`
                                         : ''}
                                     </span>
                                   </div>
@@ -1004,11 +1023,7 @@ export function WatchWorkspace({
                                       className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
                                       style={{ color: 'var(--ailora-accent-danger)' }}
                                     >
-                                      <Trash2
-                                        size={16}
-                                        aria-hidden="true"
-                                        className="ailora-sig sig-trash"
-                                      />
+                                      <AnimatedTrash size={16} weight="duotone" />
                                       <span>{copy.branchDelete}</span>
                                     </button>
                                   </div>
@@ -1140,7 +1155,7 @@ export function WatchWorkspace({
         <dialog
           ref={detailDialogRef}
           aria-label={detailData?.goal.title ?? copy.watchTitle}
-          className="ailora-dialog"
+          className="ailora-dialog ailora-dialog-spring"
           onCancel={onDetailCancel}
           onClick={onDetailBackdrop}
           {...dialogProps}
@@ -1247,7 +1262,7 @@ export function WatchWorkspace({
                     aria-label={copy.closeLabel}
                     className="icon-btn"
                   >
-                    <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
+                    <AnimatedX size={18} weight="duotone" />
                   </button>
                 </div>
               </header>
@@ -1571,11 +1586,7 @@ export function WatchWorkspace({
                                 onClick={() => beginDeleteGoal(sub.id)}
                                 className="icon-btn"
                               >
-                                <Trash2
-                                  size={16}
-                                  aria-hidden="true"
-                                  className="ailora-sig sig-trash"
-                                />
+                                <AnimatedTrash size={16} weight="duotone" />
                               </button>
                             </li>
                           ))}
@@ -1839,8 +1850,11 @@ export function WatchWorkspace({
                                       className="block text-xs"
                                       style={{ color: 'var(--ailora-text-muted)' }}
                                     >
-                                      {meta.label} · {sourceLabel} ·{' '}
-                                      {formatDeskDate(item.created_at, locale, timezone)}
+                                      {joinWatchMeta(
+                                        meta.label,
+                                        sourceLabel,
+                                        formatDeskDate(item.created_at, locale, timezone),
+                                      )}
                                     </span>
                                   </span>
                                 </span>
@@ -1908,11 +1922,7 @@ export function WatchWorkspace({
                         className="py-6 flex items-center justify-center"
                         style={{ color: 'var(--ailora-text-muted)' }}
                       >
-                        <Loader2
-                          size={16}
-                          className="animate-spin motion-reduce:animate-none"
-                          aria-hidden="true"
-                        />
+                        <Spinner size={16} />
                       </div>
                     ) : workspaceError && !workspaceData ? (
                       <div
@@ -2292,7 +2302,7 @@ export function WatchWorkspace({
                   aria-label={copy.closeLabel}
                   className="icon-btn shrink-0"
                 >
-                  <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
+                  <AnimatedX size={18} weight="duotone" />
                 </button>
               </header>
               <div className="px-5 py-8">
@@ -2303,11 +2313,7 @@ export function WatchWorkspace({
                     className="py-6 flex flex-col items-center gap-2 text-xs"
                     style={{ color: 'var(--ailora-text-muted)' }}
                   >
-                    <Loader2
-                      size={16}
-                      className="animate-spin motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
+                    <Spinner size={16} />
                     <span>{copy.detailLoadingLabel}</span>
                   </div>
                 ) : detailError ? (

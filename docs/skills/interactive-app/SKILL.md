@@ -35,12 +35,15 @@ Use this playbook whenever the task asks for an interactive micro-app, dashboard
       "html_path": "apps/app/index.html",
       "title": "App title",
       "summary": "Short one-line card summary",
-      "app_mode": "interactive"
+      "app_mode": "interactive",
+      "app_icon": { "glyph": "book", "tone": "celadon", "finish": "paper" }
     }
   ]
 }
 ```
 
 Use `bundle_dir` instead of `html_path` for a folder bundle; `finish` statically scans and verifies stored bundles (including managed-browser ESM/WASM/Worker checks) itself, so do not call `smoke_test_html` on a folder bundle.
+
+Give each app a distinctive `app_icon` that matches its purpose. `glyph` is one of: book, scroll, pen, feather, spark, calc, chart, calendar, clock, check, compass, map, globe, sun, moon, cloud, coffee, tea, leaf, flower, mountain, music, headphones, camera, film, palette, wallet, coin, flame, heart, code, terminal, layers, trophy, bag, bell, shield, key, home, lamp, mail, note, puzzle, cube, flag, gift, boat, star. `tone` is one of: vermilion, celadon, ochre, cobalt, plum, slate, forest, espresso. `finish` is one of: gloss, matte, paper. Do not default to the generic grid when a semantic glyph fits. `asset_id` is optional and may reference only an existing local library PNG/WebP item id (`lib_...`).
 
 If updating an existing app, preserve its working state and visual identity, publish with the same `deliverable_key` and title, and keep any prior interactive features working.

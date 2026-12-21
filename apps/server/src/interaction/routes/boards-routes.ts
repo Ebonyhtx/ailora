@@ -1,6 +1,11 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { AiloraError, AppDeclaredActionsSchema, BoardManifestSchema } from '@ailora/protocol';
+import {
+  AiloraError,
+  AppDeclaredActionsSchema,
+  AppIconSpecSchema,
+  BoardManifestSchema,
+} from '@ailora/protocol';
 import {
   appendEventLog,
   archiveBoardLifecycle,
@@ -25,6 +30,7 @@ const BoardPatchSchema = z
   .object({
     title: z.string().min(1).max(48).optional(),
     icon: z.string().min(1).max(32).optional(),
+    app_icon: AppIconSpecSchema.nullable().optional(),
     pinned_to_rail: z.boolean().optional(),
     sort_order: z.number().int().optional(),
     archived_to_home_at: z.string().datetime({ offset: true }).nullable().optional(),
@@ -66,7 +72,10 @@ export function registerBoardsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
           body.kind,
           body.pinned_to_rail ? 1 : 0,
           body.sort_order ?? 0,
-          JSON.stringify(body.actions && body.actions.length > 0 ? { actions: body.actions } : {}),
+          JSON.stringify({
+            ...(body.actions && body.actions.length > 0 ? { actions: body.actions } : {}),
+            ...(body.app_icon !== undefined ? { app_icon: body.app_icon } : {}),
+          }),
           nowIso,
           nowIso,
         );
@@ -172,7 +181,7 @@ export function registerBoardsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
           nowMs: Date.parse(nowIso),
         });
       }
-      if (body.actions !== undefined) {
+      if (body.actions !== undefined || body.app_icon !== undefined) {
         let prevCfg: Record<string, unknown> = {};
         const parsed = parseJsonPreservingOverflow(row.config_json);
         if (
@@ -183,17 +192,25 @@ export function registerBoardsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         ) {
           prevCfg = parsed.value as Record<string, unknown>;
         }
-        if (body.actions.length > 0) prevCfg['actions'] = body.actions;
-        else delete prevCfg['actions'];
+        if (body.actions !== undefined) {
+          if (body.actions.length > 0) prevCfg['actions'] = body.actions;
+          else delete prevCfg['actions'];
+        }
+        if (body.app_icon !== undefined) {
+          if (body.app_icon === null) delete prevCfg['app_icon'];
+          else prevCfg['app_icon'] = body.app_icon;
+        }
         deps.db
           .prepare('UPDATE boards SET config_json = ?, updated_at = ? WHERE id = ?')
           .run(stringifyJsonPreservingOverflow(prevCfg), nowIso, id);
-        syncBoardActionRoutines(deps.db, {
-          boardId: id,
-          boardTitle: body.title ?? row.title,
-          actions: body.actions,
-          nowMs: Date.parse(nowIso),
-        });
+        if (body.actions !== undefined) {
+          syncBoardActionRoutines(deps.db, {
+            boardId: id,
+            boardTitle: body.title ?? row.title,
+            actions: body.actions,
+            nowMs: Date.parse(nowIso),
+          });
+        }
       }
       appendEventLog(deps.db, {
         eventType: 'board.updated',

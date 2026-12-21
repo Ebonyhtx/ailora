@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   AiloraError,
+  APP_ICON_GLYPHS,
+  AppIconSpecSchema,
+  BoardManifestSchema,
   AgentRoleSchema,
   AgentToolProfileSchema,
   ApiErrorEnvelopeSchema,
@@ -27,6 +30,7 @@ import {
   TERMINAL_RUN_STATUSES,
   SUBAGENT_DISPATCH_MATRIX,
   SkillManifestSchema,
+  TOOL_REGISTRY,
   CHECK_CATALOG_VERSION,
   CHECK_ONLY_ARTIFACT_KINDS,
   CHECK_IDS_BY_FAMILY,
@@ -2608,5 +2612,90 @@ describe('@ailora/protocol ADR-0069 Phase 3 evaluator, carrier floor & plugin sc
     expect(
       PluginComponentRecordSchema.safeParse({ ...component, consecutive_failures: -1 }).success,
     ).toBe(false);
+  });
+
+  describe('Batch 2.2 app icon schema', () => {
+    it('accepts strict glyph/tone/finish/spec assets and rejects invalid fields', () => {
+      expect(APP_ICON_GLYPHS.length).toBeGreaterThanOrEqual(40);
+      expect(APP_ICON_GLYPHS.length).toBeLessThanOrEqual(48);
+      expect(
+        AppIconSpecSchema.safeParse({ glyph: 'scroll', tone: 'ochre', finish: 'paper' }).success,
+      ).toBe(true);
+      expect(
+        AppIconSpecSchema.safeParse({
+          glyph: 'book',
+          tone: 'celadon',
+          finish: 'gloss',
+          asset_id: 'lib_abcd1234',
+        }).success,
+      ).toBe(true);
+      for (const invalid of [
+        { glyph: 'rocket', tone: 'ochre', finish: 'paper' },
+        { glyph: 'book', tone: 'neon', finish: 'paper' },
+        { glyph: 'book', tone: 'ochre', finish: 'plastic' },
+        { glyph: 'book', tone: 'ochre', finish: 'paper', asset_id: 'https://evil.test/x.png' },
+        { glyph: 'book', tone: 'ochre', finish: 'paper', asset_id: 'lib_../secret' },
+        { glyph: 'book', tone: 'ochre', finish: 'paper', extra: true },
+        { glyph: 'book', tone: 'ochre' },
+      ]) {
+        expect(AppIconSpecSchema.safeParse(invalid).success).toBe(false);
+      }
+      const manifest = {
+        schema_version: '1.0',
+        id: 'brd_icon',
+        slug: 'icon-app',
+        title: '图标应用',
+        icon: 'check',
+        app_icon: { glyph: 'leaf', tone: 'forest', finish: 'matte' },
+        kind: 'html_app',
+        entry_path: 'library/icon-app.html',
+      };
+      expect(BoardManifestSchema.safeParse(manifest).success).toBe(true);
+      expect(
+        BoardManifestSchema.safeParse({
+          ...manifest,
+          app_icon: { glyph: 'leaf', tone: 'acid', finish: 'matte' },
+        }).success,
+      ).toBe(false);
+    });
+
+    it('keeps app_icon in the unified finish.publish_boards registry schema', () => {
+      const finish = TOOL_REGISTRY['finish'];
+      expect(finish).toBeDefined();
+      const valid = finish!.inputSchema.safeParse({
+        summary: '应用已经做好。',
+        publish_boards: [
+          {
+            deliverable_key: 'icon-app',
+            html_path: 'index.html',
+            title: '图标应用',
+            summary: '可交互应用。',
+            app_mode: 'interactive',
+            app_icon: { glyph: 'scroll', tone: 'ochre', finish: 'paper' },
+          },
+        ],
+      });
+      expect(valid.success).toBe(true);
+      if (valid.success) {
+        expect(valid.data.publish_boards?.[0]?.app_icon).toEqual({
+          glyph: 'scroll',
+          tone: 'ochre',
+          finish: 'paper',
+        });
+      }
+      const invalid = finish!.inputSchema.safeParse({
+        summary: '应用已经做好。',
+        publish_boards: [
+          {
+            deliverable_key: 'icon-app',
+            html_path: 'index.html',
+            title: '图标应用',
+            summary: '可交互应用。',
+            app_icon: { glyph: 'rocket', tone: 'ochre', finish: 'paper' },
+          },
+        ],
+      });
+      expect(invalid.success).toBe(false);
+    });
   });
 });

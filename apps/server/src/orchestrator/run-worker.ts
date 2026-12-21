@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
+  AppIconSpecSchema,
   BoardManifestSchema,
   DEFAULT_SANDBOX_IMAGE,
   MAX_BOARD_HTML_BYTES,
@@ -607,12 +608,15 @@ export function createSqliteFallbackDeskBridge(
         byteCount = boardHtmlBytes;
       }
 
+      const validatedAppIcon =
+        input.appIcon !== undefined ? AppIconSpecSchema.parse(input.appIcon) : undefined;
       BoardManifestSchema.parse({
         schema_version: '1.0',
         id: boardId,
         slug,
         title: targetTitle.slice(0, 48),
         icon: 'layout-grid',
+        ...(validatedAppIcon ? { app_icon: validatedAppIcon } : {}),
         kind: 'html_app',
         pinned_to_rail: true,
         entry_path: storagePath,
@@ -647,6 +651,7 @@ export function createSqliteFallbackDeskBridge(
       // fields, declared `actions`, and any frozen legacy archive values (including overflow
       // numeric lexemes) stay byte-faithful via the overflow-preserving serializer.
       const nextConfig: Record<string, unknown> = { ...existingConfig };
+      if (validatedAppIcon) nextConfig['app_icon'] = validatedAppIcon;
       if (surface === 'app_bundle') {
         delete nextConfig['html'];
         nextConfig['summary'] = input.summary;

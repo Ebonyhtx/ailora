@@ -218,6 +218,92 @@ export const SkillManifestSchema = z
 
 export type SkillManifest = z.infer<typeof SkillManifestSchema>;
 
+export const APP_ICON_GLYPHS = [
+  'book',
+  'scroll',
+  'pen',
+  'feather',
+  'spark',
+  'calc',
+  'chart',
+  'calendar',
+  'clock',
+  'check',
+  'compass',
+  'map',
+  'globe',
+  'sun',
+  'moon',
+  'cloud',
+  'coffee',
+  'tea',
+  'leaf',
+  'flower',
+  'mountain',
+  'music',
+  'headphones',
+  'camera',
+  'film',
+  'palette',
+  'wallet',
+  'coin',
+  'flame',
+  'heart',
+  'code',
+  'terminal',
+  'layers',
+  'trophy',
+  'bag',
+  'bell',
+  'shield',
+  'key',
+  'home',
+  'lamp',
+  'mail',
+  'note',
+  'puzzle',
+  'cube',
+  'flag',
+  'gift',
+  'boat',
+  'star',
+] as const;
+
+export const APP_ICON_TONES = [
+  'vermilion',
+  'celadon',
+  'ochre',
+  'cobalt',
+  'plum',
+  'slate',
+  'forest',
+  'espresso',
+] as const;
+
+export const APP_ICON_FINISHES = ['gloss', 'matte', 'paper'] as const;
+
+export const APP_ICON_ASSET_ID_REGEX = /^lib_[a-zA-Z0-9_-]{2,96}$/;
+
+export type AppIconGlyph = (typeof APP_ICON_GLYPHS)[number];
+export type AppIconTone = (typeof APP_ICON_TONES)[number];
+export type AppIconFinish = (typeof APP_ICON_FINISHES)[number];
+
+/**
+ * Optional squircle identity for custom apps stored under `boards.config_json.app_icon`.
+ * `asset_id` is a local library item id only (resolved through `/api/library/:id/raw`), never a
+ * remote URL or raw SVG payload.
+ */
+export const AppIconSpecSchema = z
+  .object({
+    glyph: z.enum(APP_ICON_GLYPHS),
+    tone: z.enum(APP_ICON_TONES),
+    finish: z.enum(APP_ICON_FINISHES),
+    asset_id: z.string().regex(APP_ICON_ASSET_ID_REGEX).optional(),
+  })
+  .strict();
+
+export type AppIconSpec = z.infer<typeof AppIconSpecSchema>;
+
 export const BoardActionSchema = z.enum([
   'quote_to_chat',
   'update_board_state',
@@ -239,6 +325,7 @@ export const BoardManifestSchema = z
     slug: z.string().regex(/^[a-z0-9-]{2,48}$/),
     title: z.string().min(1).max(48),
     icon: z.string().min(1).max(32),
+    app_icon: AppIconSpecSchema.optional(),
     kind: z.literal('html_app'),
     pinned_to_rail: z.boolean().default(true),
     entry_path: z.string().regex(/^(?:library|bundles)\/[a-zA-Z0-9._/-]+$/),

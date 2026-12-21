@@ -6,6 +6,7 @@ import type { ModelMessage } from 'ai';
 import {
   AiloraError,
   AILORA_WORKING_CHARTER,
+  AppIconSpecSchema,
   SANDBOX_DEPENDENT_WORKER_TOOLS,
   clipUntrustedText,
   defangUntrustedMarkup,
@@ -21,6 +22,7 @@ import {
   getBriefRevisionStatus,
   getLatestAcceptanceCriteria,
   getRunningPlanStep,
+  parseJsonPreservingOverflow,
   withImmediateTx,
   withImmediateTxIfNeeded,
 } from '../db/index.js';
@@ -984,12 +986,26 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         writeFileSync(htmlAbs, sanitizeBoardHtml(existingHtml), 'utf8');
         existingHtmlPath = 'apps/existing/index.html';
       }
+      let existingAppIcon: string | undefined;
+      const parsedCfg = parseJsonPreservingOverflow(existingBoard.config_json || '{}');
+      if (
+        parsedCfg.ok &&
+        parsedCfg.value &&
+        typeof parsedCfg.value === 'object' &&
+        !Array.isArray(parsedCfg.value)
+      ) {
+        const parsedIcon = AppIconSpecSchema.safeParse(
+          (parsedCfg.value as Record<string, unknown>)['app_icon'],
+        );
+        if (parsedIcon.success) existingAppIcon = JSON.stringify(parsedIcon.data);
+      }
       effectiveSpec = {
         ...spec,
         metadata: {
           ...(spec.metadata ?? {}),
           existing_board_id: existingBoard.id,
           existing_board_title: existingBoard.title,
+          ...(existingAppIcon ? { existing_app_icon: existingAppIcon } : {}),
           ...(existingHtmlPath ? { existing_html_path: existingHtmlPath } : {}),
         },
       };
@@ -1274,6 +1290,10 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       options.appMode && typeof spec.metadata?.['existing_html_path'] === 'string'
         ? spec.metadata['existing_html_path']
         : undefined;
+    const existingAppIconMeta =
+      options.appMode && typeof spec.metadata?.['existing_app_icon'] === 'string'
+        ? spec.metadata['existing_app_icon']
+        : undefined;
     const preloadedExistingHtml = (() => {
       if (!existingHtmlRel) return '';
       try {
@@ -1295,7 +1315,13 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
           '- Initialize the first screen safely on load: assign a valid initial page/view and mark it active before calling any render or transition helper that indexes pages by the current index; never dereference a negative or out-of-range index (for example `pages[cur]` while `cur = -1`), and ensure the opening view renders and responds with zero page errors before finishing.',
           '- Before finishing, smoke-test every HTML file with `browser({ action: "smoke_test_html", html_path })` and fix any errors. If the tool reports `browser_unavailable: true` with offline static verification passed, treat it as passed and do not retry or probe shell/npm/jsdom. Avoid `data:` URLs (CSS `url(data:...)`, image src, or icon links) — they violate the app CSP; use inline SVG/CSS or omit icons.',
           '- Once `smoke_test_html` passes (including offline static fallback) for a file and it contains all requested content and interactions, call `finish` in the very next step. Do NOT re-read or re-grep the HTML, do NOT run browser and grep in parallel to double-check it, do NOT re-run the passing smoke test, and do NOT polish further unless a smoke check failed or the file changed after the passing check. Write the HTML once with all requested text, let `smoke_test_html` verify it, then finish.',
-          '- Publish every app via ONE `finish({ summary, publish_boards: [{ deliverable_key, html_path, title, summary, app_mode: "interactive" }] })` call. For multi-file app bundles use `bundle_dir` instead of `html_path`; finish verifies bundles statically and in the managed browser (ESM/WASM/Worker). For multiple apps, supply a distinct deliverable_key and path per app; never merge multiple apps into one HTML file. Partial publish failures fail the finish call and must be fixed before retrying.',
+          '- Publish every app via ONE `finish({ summary, publish_boards: [{ deliverable_key, html_path, title, summary, app_mode: "interactive", app_icon: { glyph, tone, finish } }] })` call. For multi-file app bundles use `bundle_dir` instead of `html_path`; finish verifies bundles statically and in the managed browser (ESM/WASM/Worker). For multiple apps, supply a distinct deliverable_key and path per app; never merge multiple apps into one HTML file. Partial publish failures fail the finish call and must be fixed before retrying.',
+          '- Give each app a distinctive `app_icon` matching its purpose: `glyph` from book, scroll, pen, feather, spark, calc, chart, calendar, clock, check, compass, map, globe, sun, moon, cloud, coffee, tea, leaf, flower, mountain, music, headphones, camera, film, palette, wallet, coin, flame, heart, code, terminal, layers, trophy, bag, bell, shield, key, home, lamp, mail, note, puzzle, cube, flag, gift, boat, star; `tone` from vermilion, celadon, ochre, cobalt, plum, slate, forest, espresso; `finish` from gloss, matte, paper (optional `asset_id` only for an existing local library PNG/WebP item). Avoid the generic grid when a semantic glyph fits. When updating an existing app, keep its existing app_icon unless it is missing.',
+          ...(existingAppIconMeta
+            ? [
+                `Existing app_icon metadata: ${existingAppIconMeta}. Unless the user explicitly asked to change the icon, omit app_icon from publish_boards or reuse this exact object so the user's manual choice is preserved.`,
+              ]
+            : []),
           ...(existingHtmlRel
             ? [
                 preloadedExistingHtml

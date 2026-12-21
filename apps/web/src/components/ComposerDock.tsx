@@ -3,7 +3,6 @@ import type { KeyboardEvent, RefObject } from 'react';
 import type { PresenceState, ProgressState } from '@ailora/protocol';
 import {
   AlignLeft,
-  ArrowUp,
   Clock,
   FileText,
   FilmStrip as Film,
@@ -11,16 +10,20 @@ import {
   SquaresFour as LayoutGrid,
   LinkSimple as Link2,
   CornersOut as Maximize2,
-  Microphone as Mic,
   Stop,
   CornersIn as Minimize2,
-  Plus,
   Target,
-  X,
 } from '@phosphor-icons/react';
 import { Tooltip } from './ui/Tooltip.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import { SoundRibbon, resolveRibbonState } from './motion/SoundRibbon.js';
+import {
+  AnimatedArrowUp,
+  AnimatedMicrophone,
+  AnimatedPlus,
+  AnimatedX,
+} from './motion/icons/index.js';
+import { useMagnetic } from '../lib/use-magnetic.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import type {
   ComposerContextRef,
@@ -66,20 +69,20 @@ export interface ComposerDockProps {
 function renderRefIcon(kind: ComposerContextRefKind) {
   switch (kind) {
     case 'board':
-      return <LayoutGrid size={16} aria-hidden="true" />;
+      return <LayoutGrid size={16} weight="duotone" aria-hidden="true" />;
     case 'goal':
-      return <Target size={16} aria-hidden="true" />;
+      return <Target size={16} weight="duotone" aria-hidden="true" />;
     case 'commitment':
-      return <Clock size={16} aria-hidden="true" />;
+      return <Clock size={16} weight="duotone" aria-hidden="true" />;
     case 'file':
-      return <FolderOpen size={16} aria-hidden="true" />;
+      return <FolderOpen size={16} weight="duotone" aria-hidden="true" />;
     case 'link':
-      return <Link2 size={16} aria-hidden="true" />;
+      return <Link2 size={16} weight="duotone" aria-hidden="true" />;
     case 'snippet':
-      return <AlignLeft size={16} aria-hidden="true" />;
+      return <AlignLeft size={16} weight="duotone" aria-hidden="true" />;
     case 'library':
     default:
-      return <FileText size={16} aria-hidden="true" />;
+      return <FileText size={16} weight="duotone" aria-hidden="true" />;
   }
 }
 
@@ -134,6 +137,7 @@ export function ComposerDock({
   const showExpandToggle = expanded || value.length >= 90 || lineBreaks >= 2;
   const canSend = Boolean(value.trim() || stagedAttachments.length > 0 || stagedRefs.length > 0);
   const ribbonState = resolveRibbonState({ recording, presence, progress });
+  const sendMagnet = useMagnetic<HTMLButtonElement>();
 
   useEffect(() => {
     const el = composerRef.current;
@@ -248,7 +252,7 @@ export function ComposerDock({
               onClick={onClearReplyQuote}
               className="composer-quote-close"
             >
-              <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
+              <AnimatedX size={16} weight="duotone" />
             </button>
           </div>
         ) : null}
@@ -293,7 +297,7 @@ export function ComposerDock({
                   }}
                   className="composer-token-remove"
                 >
-                  <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
+                  <AnimatedX size={16} weight="duotone" />
                 </button>
               </div>
             ))}
@@ -329,7 +333,7 @@ export function ComposerDock({
                       {isVid ? (
                         <Film size={16} aria-hidden="true" />
                       ) : (
-                        <FileText size={16} aria-hidden="true" />
+                        <FileText size={16} weight="duotone" aria-hidden="true" />
                       )}
                     </span>
                   )}
@@ -340,7 +344,7 @@ export function ComposerDock({
                     onClick={() => onRemoveAttachment(att.library_item_id)}
                     className="composer-token-remove"
                   >
-                    <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
+                    <AnimatedX size={16} weight="duotone" />
                   </button>
                 </div>
               );
@@ -404,7 +408,7 @@ export function ComposerDock({
               aria-label={copy.composerAttachChat}
               onClick={() => uploadInputRef.current?.click()}
             >
-              <Plus size={18} aria-hidden="true" className="ailora-sig sig-plus" />
+              <AnimatedPlus size={20} weight="duotone" />
             </button>
           </Tooltip>
 
@@ -449,9 +453,9 @@ export function ComposerDock({
                 onClick={() => setExpanded((v) => !v)}
               >
                 {expanded ? (
-                  <Minimize2 size={16} aria-hidden="true" />
+                  <Minimize2 size={16} weight="duotone" aria-hidden="true" />
                 ) : (
-                  <Maximize2 size={16} aria-hidden="true" />
+                  <Maximize2 size={16} weight="duotone" aria-hidden="true" />
                 )}
               </button>
             </Tooltip>
@@ -468,14 +472,17 @@ export function ComposerDock({
             >
               {recording ? (
                 <Stop
-                  size={15}
+                  size={16}
                   weight="fill"
                   aria-hidden="true"
                   style={{ color: 'var(--ailora-accent-seal)' }}
-                  className="ailora-sig sig-mic"
                 />
               ) : (
-                <Mic size={18} aria-hidden="true" className="ailora-sig sig-mic" />
+                <AnimatedMicrophone
+                  size={20}
+                  weight="duotone"
+                  recording={presence === 'listening'}
+                />
               )}
             </button>
           </Tooltip>
@@ -483,13 +490,16 @@ export function ComposerDock({
           <Tooltip label={copy.composerSend}>
             <button
               type="button"
-              className="icon-btn icon-btn-seal shrink-0"
-
+              className="icon-btn icon-btn-seal composer-send-btn shrink-0"
               aria-label={copy.composerSend}
               disabled={!canSend}
               onClick={onSend}
+              onPointerMove={sendMagnet.onPointerMove}
+              onPointerLeave={sendMagnet.onPointerLeave}
             >
-              <ArrowUp size={18} aria-hidden="true" className="ailora-sig sig-send" />
+              <span className="composer-send-magnet">
+                <AnimatedArrowUp size={20} weight="fill" />
+              </span>
             </button>
           </Tooltip>
         </div>
@@ -528,7 +538,7 @@ export function ComposerDock({
                 setRefPreview(null);
               }}
             >
-              <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
+              <AnimatedX size={16} weight="duotone" />
             </button>
           </div>
           {imagePreview ? (

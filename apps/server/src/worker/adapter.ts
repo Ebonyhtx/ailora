@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError } from '@ailora/protocol';
 import type {
+  AppIconSpec,
   ApprovalScope,
   BrowserSessionPort,
   CheckpointSpend,
@@ -106,6 +107,7 @@ export interface WorkerDeskBridge {
     readonly title: string;
     readonly summary: string;
     readonly appMode?: 'static' | 'interactive' | undefined;
+    readonly appIcon?: AppIconSpec | undefined;
     readonly html: string;
     readonly presentationSurface?: 'micro_card' | 'app_bundle' | undefined;
     readonly bundleStoragePath?: string | undefined;

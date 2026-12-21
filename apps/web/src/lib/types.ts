@@ -1,5 +1,6 @@
 import type {
   AppDeclaredAction,
+  AppIconSpec,
   ContentBlock,
   DecisionPortConfig,
   DeliveryIntent,
@@ -9,7 +10,7 @@ import type {
   WorkerAdapterKind,
 } from '@ailora/protocol';
 
-export type { AppDeclaredAction };
+export type { AppDeclaredAction, AppIconSpec };
 
 export type {
   ContentBlock,
@@ -915,6 +916,7 @@ export interface BoardConfig {
   readonly presentation_surface?: 'micro_card' | 'app_bundle' | undefined;
   readonly bundle_id?: string | undefined;
   readonly entry_path?: string | undefined;
+  readonly app_icon?: AppIconSpec | undefined;
 }
 
 export interface FsEntryRecord {

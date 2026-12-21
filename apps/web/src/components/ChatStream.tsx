@@ -19,7 +19,6 @@ import {
   FileXls as FileSpreadsheet,
   FileText,
   FilmStrip as Film,
-  SquaresFour as LayoutGrid,
   PresentationChart as Presentation,
   Quotes,
   ArrowBendUpLeft as Reply,
@@ -28,6 +27,8 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { Tooltip } from './ui/Tooltip.js';
+import { AppSquircleIcon, deriveAppIconSpec, resolveAppIconSpec } from './AppSquircleIcon.js';
+import { useTiltSpotlight } from '../lib/use-tilt-spotlight.js';
 import { useModalOverlay } from './ui/useAiloraDialog.js';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
@@ -382,6 +383,8 @@ function InlineStreamFileCard({
     return { heading: undefined, body: undefined };
   }, [preview]);
 
+  const docTilt = useTiltSpotlight<HTMLButtonElement>();
+
   const openItemFull = () => {
     if (libraryItemId && onOpenAttachment) {
       onOpenAttachment(libraryItemId);
@@ -398,7 +401,10 @@ function InlineStreamFileCard({
       <button
         type="button"
         onClick={openItemFull}
-        className="deliverable-doc-card"
+        ref={docTilt.ref}
+        onPointerMove={docTilt.onPointerMove}
+        onPointerLeave={docTilt.onPointerLeave}
+        className="deliverable-doc-card tilt-spotlight"
         aria-label={`${copy.chat.openItemAriaPrefix}${title}`}
       >
         <span className="deliverable-doc-body">
@@ -459,6 +465,27 @@ function InlineStreamFileCard({
   );
 }
 
+type BoardListResult = Awaited<ReturnType<typeof ailoraApi.listBoards>>;
+let previewBoardsCache: { readonly at: number; readonly promise: Promise<BoardListResult> } | null =
+  null;
+
+/** Test/account-switch reset for the short-lived shared board-identity lookup. */
+export function resetBoardPreviewCache(): void {
+  previewBoardsCache = null;
+}
+
+function loadBoardsForPreview(): Promise<BoardListResult> {
+  const now = Date.now();
+  if (!previewBoardsCache || now - previewBoardsCache.at > 2000) {
+    const promise = ailoraApi.listBoards();
+    previewBoardsCache = { at: now, promise };
+    promise.catch(() => {
+      if (previewBoardsCache?.promise === promise) previewBoardsCache = null;
+    });
+  }
+  return previewBoardsCache.promise;
+}
+
 function BoardPreviewCard({
   block,
   locale,
@@ -472,20 +499,24 @@ function BoardPreviewCard({
   const isBundle = block.presentation_surface === 'app_bundle';
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
   const [resolvedLibId, setResolvedLibId] = useState<string | null>(block.library_item_id ?? null);
+  const [appIconSpec, setAppIconSpec] = useState(() =>
+    deriveAppIconSpec(block.title, block.board_id),
+  );
+  const previewTilt = useTiltSpotlight<HTMLDivElement>();
 
   useEffect(() => {
     let active = true;
     const loadPreview = async () => {
       let libId = block.library_item_id;
-      if (!libId) {
-        try {
-          const boards = await ailoraApi.listBoards();
-          libId =
-            boards.items.find((item) => item.id === block.board_id)?.entry_library_item_id ??
-            undefined;
-        } catch {
-          libId = undefined;
+      try {
+        const boards = await loadBoardsForPreview();
+        const board = boards.items.find((item) => item.id === block.board_id);
+        if (board) {
+          if (active) setAppIconSpec(resolveAppIconSpec(board));
+          libId = libId ?? board.entry_library_item_id ?? undefined;
         }
+      } catch {
+        libId = libId ?? undefined;
       }
       if (!libId) return;
       if (active) setResolvedLibId(libId);
@@ -514,7 +545,10 @@ function BoardPreviewCard({
 
   return (
     <div
-      className="deliverable-doc-card board-preview-card"
+      ref={previewTilt.ref}
+      onPointerMove={previewTilt.onPointerMove}
+      onPointerLeave={previewTilt.onPointerLeave}
+      className="deliverable-doc-card board-preview-card tilt-spotlight"
       role="button"
       tabIndex={0}
       aria-label={`${copy.chat.openApp} ${block.title}${pendingCheck ? ` · ${copy.chat.pendingCheckBadge}` : ''}`}
@@ -548,13 +582,14 @@ function BoardPreviewCard({
             className="board-preview-frame"
           />
         ) : (
-          <span className="board-preview-placeholder">
-            <LayoutGrid size={24} aria-hidden="true" />
-          </span>
+          <span className="board-preview-placeholder" />
         )}
       </span>
       <span className="board-preview-body">
-        <span className="board-preview-title">{block.title}</span>
+        <span className="board-preview-title-row">
+          <AppSquircleIcon spec={appIconSpec} size={44} />
+          <span className="board-preview-title">{block.title}</span>
+        </span>
         <span className="board-preview-summary">{summary}</span>
       </span>
       {pendingCheck ? (
@@ -566,7 +601,7 @@ function BoardPreviewCard({
       ) : null}
       <span className="board-preview-foot">
         <span className="board-preview-badge">
-          <LayoutGrid size={16} aria-hidden="true" />
+          <AppSquircleIcon spec={appIconSpec} size={20} />
           <span>{copy.chat.boardBadgeApp}</span>
         </span>
         <span className="board-preview-open">{copy.chat.openApp}</span>

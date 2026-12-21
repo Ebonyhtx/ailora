@@ -84,6 +84,7 @@ export interface SettingsDialogProps {
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
   readonly authorizations?: readonly AuthorizationEntry[] | undefined;
   readonly usageBreakdown?: UsageBreakdownPayload | null | undefined;
+  readonly usageLoading?: boolean | undefined;
   readonly usageRange?: UsageRange | undefined;
   readonly onClose: () => void;
   readonly onSelectTheme: (pref: ThemePreference) => void;
@@ -253,6 +254,7 @@ export function SettingsDialog({
   approvalPolicy = null,
   authorizations = [],
   usageBreakdown = null,
+  usageLoading = false,
   usageRange = '30d',
   onClose,
   onSelectTheme,
@@ -461,6 +463,7 @@ export function SettingsDialog({
         <UsageSection
           locale={locale}
           usageBreakdown={usageBreakdown}
+          loading={usageLoading}
           usageRange={usageRange}
           onChangeUsageRange={onChangeUsageRange}
         />,

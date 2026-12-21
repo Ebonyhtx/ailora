@@ -1,5 +1,3 @@
-import { CircleNotch } from '@phosphor-icons/react';
-
 export interface SpinnerProps {
   readonly size?: number;
   readonly className?: string | undefined;
@@ -7,18 +5,39 @@ export interface SpinnerProps {
 }
 
 /**
- * Shared busy indicator aligned with shadcn's Spinner contract, using Phosphor
- * and Ailora's reduced-motion rules.
+ * Minimal inline-SVG arc spinner (no Shadow DOM, no extra packages).
+ * Inherits `currentColor`, stays <=20px, and freezes completely under
+ * `data-motion="off"` / `prefers-reduced-motion`.
  */
 export function Spinner({ size = 16, className = '', label }: SpinnerProps) {
+  const dimension = Math.min(20, Math.max(12, size));
   return (
-    <CircleNotch
+    <svg
       data-slot="spinner"
-      size={size}
+      className={`spinner-svg ${className}`.trim()}
+      width={dimension}
+      height={dimension}
+      viewBox="0 0 20 20"
+      fill="none"
       role={label ? 'status' : undefined}
       aria-label={label}
       aria-hidden={label ? undefined : true}
-      className={`animate-spin motion-reduce:animate-none shrink-0 ${className}`.trim()}
-    />
+      focusable="false"
+    >
+      <circle
+        className="spinner-track"
+        cx="10"
+        cy="10"
+        r="7.5"
+        stroke="currentColor"
+        strokeWidth="1.8"
+      />
+      <path
+        className="spinner-arc"
+        d="M10 2.5a7.5 7.5 0 0 1 6.5 3.75"
+        stroke="currentColor"
+        strokeWidth="1.8"
+      />
+    </svg>
   );
 }

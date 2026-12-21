@@ -29,7 +29,7 @@ function systemPrefersReducedMotion(): boolean {
   return (
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    window.matchMedia('(prefers-reduced-motion: reduce)')?.matches === true
   );
 }
 
@@ -61,10 +61,11 @@ export function AiloraMotionProvider({
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return;
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const onChange = () => setSystemReduced(mq.matches);
-    setSystemReduced(mq.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
+    if (!mq) return;
+    const onChange = () => setSystemReduced(mq.matches === true);
+    setSystemReduced(mq.matches === true);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
   }, []);
 
   useEffect(() => {

@@ -3,12 +3,12 @@ import { BUNDLED_CATALOG, lookupModelPrice } from '@ailora/model-option-map';
 import {
   Check,
   CircleNotch as Loader2,
-  Lock,
   PencilSimple as Pencil,
   Plus,
   Sparkle as Sparkles,
   Trash as Trash2,
 } from '@phosphor-icons/react';
+import { AnimatedLock } from '../motion/icons/index.js';
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { Select } from '../ui/Select.js';
 import { Switch } from '../ui/Switch.js';
@@ -921,11 +921,11 @@ export function ModelsSection({
                       }}
                     >
                       <div className="flex items-center gap-2 min-w-0">
-                        <Lock
+                        <AnimatedLock
                           size={16}
+                          weight="duotone"
                           aria-hidden="true"
-                          style={{ color: 'var(--ailora-accent-sage)' }}
-                          className="ailora-sig sig-lock"
+                          className="settings-key-sealed-lock"
                         />
                         <span className="ailora-mono tracking-widest text-xs">••••••••••••</span>
                         <span

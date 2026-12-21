@@ -422,6 +422,7 @@ export function App() {
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicyState | null>(null);
   const [authorizations, setAuthorizations] = useState<AuthorizationEntry[]>([]);
   const [usageBreakdown, setUsageBreakdown] = useState<UsageBreakdownPayload | null>(null);
+  const [usageLoading, setUsageLoading] = useState(false);
   const [usageRange, setUsageRange] = useState<UsageRange>('30d');
   const [bundledCatalog, setBundledCatalog] = useState<BundledCatalogPayload | null>(null);
   const [personalVault, setPersonalVault] = useState<PersonalVaultPayload | null>(null);
@@ -705,10 +706,12 @@ export function App() {
       .listAuthorizations()
       .then((a) => setAuthorizations(Array.isArray(a?.items) ? a.items : []))
       .catch(() => undefined);
+    setUsageLoading(true);
     void ailoraApi
       .getUsageBreakdown(usageRange)
       .then((u) => setUsageBreakdown(u))
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => setUsageLoading(false));
     void ailoraApi
       .getSettingsCatalog()
       .then((c) => setBundledCatalog(c))
@@ -2986,6 +2989,7 @@ export function App() {
                 goals={goals}
                 routines={routines}
                 runs={runs}
+                loading={!deskHydrated}
                 focusGoal={watchFocusRequest}
                 onFocusConsumed={() => setWatchFocusRequest(null)}
                 onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
@@ -3053,6 +3057,7 @@ export function App() {
                 allowDockSplit={isDesktopViewport}
                 boards={boards}
                 libraryItems={libraryItems}
+                loading={!deskHydrated}
                 goalRunIds={goalRunIds}
                 trash={libraryTrash}
                 selectedBoardId={activeBoardId}
@@ -3395,6 +3400,7 @@ export function App() {
               approvalPolicy={approvalPolicy}
               authorizations={authorizations}
               usageBreakdown={usageBreakdown}
+              usageLoading={usageLoading}
               usageRange={usageRange}
               onClose={() => setSettingsOpen(false)}
               onSelectTheme={handleSelectTheme}
@@ -3592,8 +3598,13 @@ export function App() {
               }}
               onChangeUsageRange={async (nextRange) => {
                 setUsageRange(nextRange);
-                const u = await ailoraApi.getUsageBreakdown(nextRange);
-                setUsageBreakdown(u);
+                setUsageLoading(true);
+                try {
+                  const u = await ailoraApi.getUsageBreakdown(nextRange);
+                  setUsageBreakdown(u);
+                } finally {
+                  setUsageLoading(false);
+                }
               }}
               onExportBackup={async () => {
                 const bundle = await ailoraApi.exportBackup();
@@ -3657,6 +3668,7 @@ export function App() {
                 setStagedRefs([]);
                 setStagedAttachments([]);
                 setUsageBreakdown(null);
+                setUsageLoading(false);
                 closeInspectRun();
                 closeInspectRoutine();
                 setInspectRequestDetail(null);

@@ -3,26 +3,10 @@ import { AnimatePresence, m } from 'motion/react';
 import {
   Archive,
   ArrowUUpLeft as ArchiveRestore,
-  BookmarkSimple as Bookmark,
-  BookOpen,
-  Calculator,
-  CalendarBlank as CalendarDays,
-  Check,
-  CheckSquare,
   CaretUp as ChevronUp,
-  Compass,
-  SquaresFour as LayoutGrid,
-  ChatCircle as MessageCircle,
   PencilSimple as Pencil,
   PushPin as Pin,
   PushPinSlash as PinOff,
-  Plus,
-  PresentationChart as Presentation,
-  MagnifyingGlass as Search,
-  GearSix as Settings,
-  DeviceMobile as Smartphone,
-  Sparkle as Sparkles,
-  Trash as Trash2,
 } from '@phosphor-icons/react';
 import { Tooltip } from './ui/Tooltip.js';
 import { ConfirmDialog } from './ui/ConfirmDialog.js';
@@ -37,20 +21,21 @@ import type {
 } from '../lib/types.js';
 import { CompanionVisual } from './PortraitFrame.js';
 import { SoundRibbon, resolveRibbonState } from './motion/SoundRibbon.js';
+import { TextMorph } from './motion/TextMorph.js';
+import {
+  AnimatedBookmark,
+  AnimatedChatCircle,
+  AnimatedCheck,
+  AnimatedCompass,
+  AnimatedGearSix,
+  AnimatedMagnifyingGlass,
+  AnimatedPlus,
+  AnimatedTrash,
+} from './motion/icons/index.js';
+import { AppSquircleIcon, resolveAppIconSpec } from './AppSquircleIcon.js';
 import { MOTION_EASE_TUPLES } from '../lib/motion.js';
 import { useAiloraMotion } from '../lib/motion-runtime.js';
-
-function resolveBoardIcon(title: string) {
-  const t = title.toLowerCase();
-  if (/计算|math|calc|算/.test(t)) return Calculator;
-  if (/清单|待办|打卡|todo|check|任务/.test(t)) return CheckSquare;
-  if (/ppt|幻灯片|简报|slide|演示/.test(t)) return Presentation;
-  if (/手机|phone|mobile|屏幕|机型/.test(t)) return Smartphone;
-  if (/日记|手记|笔记|书|阅读|散文|doc|note/.test(t)) return BookOpen;
-  if (/日程|日历|排期|calendar|schedule|计划/.test(t)) return CalendarDays;
-  if (/灵感|想法|画板|spark|idea/.test(t)) return Sparkles;
-  return LayoutGrid;
-}
+import { useMagnetic } from '../lib/use-magnetic.js';
 
 export interface TopCompanionBarProps {
   readonly copy: CopyBundle;
@@ -125,6 +110,7 @@ export function TopCompanionBar({
   const [branchActionError, setBranchActionError] = useState<string | null>(null);
   const anchorContainerRef = useRef<HTMLDivElement | null>(null);
   const motion = useAiloraMotion();
+  const companionMagnet = useMagnetic<HTMLButtonElement>();
   const ribbonState = resolveRibbonState({ presence, progress });
   const captionTransition = motion.reduced
     ? { duration: 0 }
@@ -240,6 +226,8 @@ export function TopCompanionBar({
             data-progress={progress}
             aria-label={companionAriaLabel}
             onClick={onClickCompanion}
+            onPointerMove={companionMagnet.onPointerMove}
+            onPointerLeave={companionMagnet.onPointerLeave}
           >
             <span className="companion-halo" aria-hidden="true" />
             <span className="top-companion-media-wrap">
@@ -255,15 +243,7 @@ export function TopCompanionBar({
           </button>
           <div className="top-companion-caption" data-live={isLiveState ? 'true' : 'false'}>
             <span className="top-companion-caption-tick" aria-hidden="true" />
-            <m.span
-              key={captionText}
-              className="top-companion-caption-text"
-              initial={motion.reduced ? false : { opacity: 0, y: motion.distance / 2 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={captionTransition}
-            >
-              {captionText}
-            </m.span>
+            <TextMorph text={captionText} className="top-companion-caption-text" />
             <AnimatePresence initial={false}>
               {ribbonState !== 'idle' ? (
                 <m.span
@@ -337,7 +317,11 @@ export function TopCompanionBar({
                     transition={motion.spring}
                   />
                 ) : null}
-                <MessageCircle size={18} aria-hidden="true" />
+                <AnimatedChatCircle
+                  size={20}
+                  weight={workspaceView === 'dialogue' ? 'fill' : 'duotone'}
+                  active={workspaceView === 'dialogue'}
+                />
               </button>
             </Tooltip>
 
@@ -361,7 +345,11 @@ export function TopCompanionBar({
                     transition={motion.spring}
                   />
                 ) : null}
-                <Compass size={18} aria-hidden="true" />
+                <AnimatedCompass
+                  size={20}
+                  weight={workspaceView === 'watch' ? 'fill' : 'duotone'}
+                  active={workspaceView === 'watch'}
+                />
               </button>
             </Tooltip>
 
@@ -385,7 +373,11 @@ export function TopCompanionBar({
                     transition={motion.spring}
                   />
                 ) : null}
-                <Bookmark size={18} aria-hidden="true" className="ailora-sig sig-bookmark" />
+                <AnimatedBookmark
+                  size={20}
+                  weight={workspaceView === 'collection' && !activeBoardId ? 'fill' : 'duotone'}
+                  active={workspaceView === 'collection' && !activeBoardId}
+                />
               </button>
             </Tooltip>
 
@@ -394,12 +386,12 @@ export function TopCompanionBar({
             ) : null}
 
             {pinnedBoards.map((board) => {
-              const BoardIcon = resolveBoardIcon(board.title);
+              const boardIconSpec = resolveAppIconSpec(board);
               return (
                 <Tooltip key={board.id} label={board.title}>
                   <button
                     type="button"
-                    className="icon-btn ribbon-nav-btn"
+                    className="icon-btn ribbon-nav-btn ribbon-app-btn"
                     aria-label={board.title}
                     aria-pressed={workspaceView === 'collection' && activeBoardId === board.id}
                     onClick={() => {
@@ -415,7 +407,7 @@ export function TopCompanionBar({
                         transition={motion.spring}
                       />
                     ) : null}
-                    <BoardIcon size={18} aria-hidden="true" />
+                    <AppSquircleIcon spec={boardIconSpec} size={28} className="ribbon-app-sq" />
                   </button>
                 </Tooltip>
               );
@@ -434,7 +426,7 @@ export function TopCompanionBar({
                   onWhisperCreateApp();
                 }}
               >
-                <Plus size={18} aria-hidden="true" className="ailora-sig sig-plus" />
+                <AnimatedPlus size={20} weight="duotone" />
               </button>
             </Tooltip>
 
@@ -452,200 +444,282 @@ export function TopCompanionBar({
                       onFoldRibbon();
                     }}
                   >
-                    <ChevronUp size={16} aria-hidden="true" />
+                    <ChevronUp size={16} weight="duotone" aria-hidden="true" />
                   </button>
                 </Tooltip>
               </>
             ) : null}
           </nav>
 
-          {branchMenuOpen && effectiveRibbonOpen && workspaceView === 'dialogue' ? (
-            <div
-              className="anchored-popover space-y-2"
-              role="region"
-              aria-label={copy.branchHeading}
-            >
-              <div
-                className="px-2 py-1 text-xs font-medium"
-                style={{ color: 'var(--ailora-text-muted)' }}
+          <AnimatePresence>
+            {branchMenuOpen && effectiveRibbonOpen && workspaceView === 'dialogue' ? (
+              <m.div
+                key="branch-menu"
+                className="anchored-popover space-y-2"
+                role="region"
+                aria-label={copy.branchHeading}
+                initial={motion.reduced ? false : { opacity: 0, y: -8, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={motion.reduced ? { opacity: 1 } : { opacity: 0, y: -6, scale: 0.97 }}
+                transition={motion.spring}
               >
-                {copy.branchHeading}
-              </div>
-              {branchActionError ? (
                 <div
-                  role="alert"
-                  className="rounded-xl px-2.5 py-1.5 text-xs"
-                  style={{
-                    background: 'var(--ailora-surface-paper)',
-                    border: '1px solid var(--ailora-accent-danger)',
-                    color: 'var(--ailora-accent-danger)',
-                  }}
+                  className="px-2 py-1 text-xs font-medium"
+                  style={{ color: 'var(--ailora-text-muted)' }}
                 >
-                  {branchActionError}
+                  {copy.branchHeading}
                 </div>
-              ) : null}
+                {branchActionError ? (
+                  <div
+                    role="alert"
+                    className="rounded-xl px-2.5 py-1.5 text-xs"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-accent-danger)',
+                      color: 'var(--ailora-accent-danger)',
+                    }}
+                  >
+                    {branchActionError}
+                  </div>
+                ) : null}
 
-              {/* Main Thread pinned at top (shown always or as anchor above branches) */}
-              {mainThread ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSelectThread(mainThread.id);
-                    setBranchMenuOpen(false);
-                  }}
-                  className="w-full flex items-center justify-between rounded-xl px-3 py-2 text-sm text-left cursor-pointer border-0"
-                  style={{
-                    background:
-                      activeThreadId === mainThread.id
-                        ? 'var(--ailora-surface-subtle)'
-                        : 'transparent',
-                    color: 'var(--ailora-text-primary)',
-                  }}
-                >
-                  <span className="ailora-serif font-medium">{copy.branchMain}</span>
-                  {activeThreadId === mainThread.id ? (
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{ background: 'var(--ailora-accent-seal)' }}
-                    />
-                  ) : null}
-                </button>
-              ) : null}
+                {/* Main Thread pinned at top (shown always or as anchor above branches) */}
+                {mainThread ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectThread(mainThread.id);
+                      setBranchMenuOpen(false);
+                    }}
+                    className="w-full flex items-center justify-between rounded-xl px-3 py-2 text-sm text-left cursor-pointer border-0"
+                    style={{
+                      background:
+                        activeThreadId === mainThread.id
+                          ? 'var(--ailora-surface-subtle)'
+                          : 'transparent',
+                      color: 'var(--ailora-text-primary)',
+                    }}
+                  >
+                    <span className="ailora-serif font-medium">{copy.branchMain}</span>
+                    {activeThreadId === mainThread.id ? (
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ background: 'var(--ailora-accent-seal)' }}
+                      />
+                    ) : null}
+                  </button>
+                ) : null}
 
-              {/* Branches list (shown only once branches exist) */}
-              {activeBranches.length > 0 ? (
-                <ul className="branch-list-quiet space-y-1 list-none p-0 m-0 max-h-60 overflow-y-auto">
-                  {activeBranches.map((br) => {
-                    const isEditing = editingBranchId === br.id;
-                    const isConfirmingDel = confirmDeleteId === br.id;
-                    return (
-                      <li
-                        key={br.id}
-                        className="group rounded-xl px-2 py-1.5"
-                        style={{
-                          background:
-                            activeThreadId === br.id
-                              ? 'var(--ailora-surface-subtle)'
-                              : 'transparent',
-                        }}
-                      >
-                        {isEditing ? (
-                          <form
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              void commitRename(br.id);
-                            }}
-                            className="flex items-center gap-1"
-                          >
-                            <input
-                              type="text"
-                              value={editingTitle}
-                              aria-label={copy.branchRename}
-                              onChange={(e) => setEditingTitle(e.target.value)}
-                              autoFocus
-                              className="flex-1 min-w-0 rounded-lg px-2 py-1 text-xs"
-                              style={{
-                                background: 'var(--ailora-surface-elevated)',
-                                border: '1px solid var(--ailora-border-strong)',
-                                color: 'var(--ailora-text-primary)',
+                {/* Branches list (shown only once branches exist) */}
+                {activeBranches.length > 0 ? (
+                  <ul className="branch-list-quiet space-y-1 list-none p-0 m-0 max-h-60 overflow-y-auto">
+                    {activeBranches.map((br) => {
+                      const isEditing = editingBranchId === br.id;
+                      const isConfirmingDel = confirmDeleteId === br.id;
+                      return (
+                        <li
+                          key={br.id}
+                          className="group rounded-xl px-2 py-1.5"
+                          style={{
+                            background:
+                              activeThreadId === br.id
+                                ? 'var(--ailora-surface-subtle)'
+                                : 'transparent',
+                          }}
+                        >
+                          {isEditing ? (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void commitRename(br.id);
                               }}
-                            />
-                            <button type="submit" className="icon-btn" aria-label={copy.docSaveBtn}>
-                              <Check size={16} aria-hidden="true" />
-                            </button>
-                          </form>
-                        ) : isConfirmingDel ? (
-                          <div className="space-y-1.5 px-1 py-1 text-xs">
-                            <div style={{ color: 'var(--ailora-text-secondary)' }}>
-                              {copy.memoryHonesty}
+                              className="flex items-center gap-1"
+                            >
+                              <input
+                                type="text"
+                                value={editingTitle}
+                                aria-label={copy.branchRename}
+                                onChange={(e) => setEditingTitle(e.target.value)}
+                                autoFocus
+                                className="flex-1 min-w-0 rounded-lg px-2 py-1 text-xs"
+                                style={{
+                                  background: 'var(--ailora-surface-elevated)',
+                                  border: '1px solid var(--ailora-border-strong)',
+                                  color: 'var(--ailora-text-primary)',
+                                }}
+                              />
+                              <button
+                                type="submit"
+                                className="icon-btn"
+                                aria-label={copy.docSaveBtn}
+                              >
+                                <AnimatedCheck size={16} weight="fill" />
+                              </button>
+                            </form>
+                          ) : isConfirmingDel ? (
+                            <div className="space-y-1.5 px-1 py-1 text-xs">
+                              <div style={{ color: 'var(--ailora-text-secondary)' }}>
+                                {copy.memoryHonesty}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDeleteId(null);
+                                    setBranchActionError(null);
+                                    void onDeleteBranch(br.id).catch(() =>
+                                      setBranchActionError(copy.collectionActionFailed),
+                                    );
+                                  }}
+                                  className="rounded-lg px-2.5 py-1 text-xs border-0 cursor-pointer"
+                                  style={{
+                                    background: 'var(--ailora-accent-seal)',
+                                    color: 'var(--ailora-accent-seal-ink)',
+                                  }}
+                                >
+                                  {copy.branchDelete}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="rounded-lg px-2 py-1 text-xs border-0 bg-transparent cursor-pointer"
+                                  style={{ color: 'var(--ailora-text-muted)' }}
+                                >
+                                  {copy.cancelAction}
+                                </button>
+                              </div>
                             </div>
-                            <div className="flex items-center gap-2">
+                          ) : (
+                            <div className="flex items-center justify-between gap-1">
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setConfirmDeleteId(null);
-                                  setBranchActionError(null);
-                                  void onDeleteBranch(br.id).catch(() =>
-                                    setBranchActionError(copy.collectionActionFailed),
-                                  );
+                                  onSelectThread(br.id);
+                                  setBranchMenuOpen(false);
                                 }}
-                                className="rounded-lg px-2.5 py-1 text-xs border-0 cursor-pointer"
-                                style={{
-                                  background: 'var(--ailora-accent-seal)',
-                                  color: 'var(--ailora-accent-seal-ink)',
-                                }}
+                                className="flex-1 min-w-0 text-left text-sm px-1.5 py-1 border-0 bg-transparent cursor-pointer truncate flex items-center gap-1.5"
+                                style={{ color: 'var(--ailora-text-primary)' }}
                               >
-                                {copy.branchDelete}
+                                {br.pinned === 1 ? (
+                                  <Pin
+                                    size={16}
+                                    aria-hidden="true"
+                                    style={{ color: 'var(--ailora-accent-seal)' }}
+                                  />
+                                ) : null}
+                                <span className="truncate">{br.title}</span>
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="rounded-lg px-2 py-1 text-xs border-0 bg-transparent cursor-pointer"
-                                style={{ color: 'var(--ailora-text-muted)' }}
-                              >
-                                {copy.cancelAction}
-                              </button>
+                              <div className="flex items-center gap-0.5 shrink-0 opacity-45 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                                <Tooltip
+                                  label={br.pinned === 1 ? copy.branchUnpin : copy.branchPin}
+                                >
+                                  <button
+                                    type="button"
+                                    aria-label={br.pinned === 1 ? copy.branchUnpin : copy.branchPin}
+
+                                    onClick={() => void onTogglePinBranch(br.id, br.pinned !== 1)}
+                                    className="icon-btn"
+                                  >
+                                    {br.pinned === 1 ? (
+                                      <PinOff size={16} weight="duotone" aria-hidden="true" />
+                                    ) : (
+                                      <Pin size={16} weight="duotone" aria-hidden="true" />
+                                    )}
+                                  </button>
+                                </Tooltip>
+                                <Tooltip label={copy.branchRename}>
+                                  <button
+                                    type="button"
+                                    aria-label={copy.branchRename}
+
+                                    onClick={() => {
+                                      setEditingBranchId(br.id);
+                                      setEditingTitle(br.title);
+                                    }}
+                                    className="icon-btn"
+                                  >
+                                    <Pencil size={16} weight="duotone" aria-hidden="true" />
+                                  </button>
+                                </Tooltip>
+                                <Tooltip label={copy.branchArchive}>
+                                  <button
+                                    type="button"
+                                    aria-label={copy.branchArchive}
+
+                                    onClick={() => void onToggleArchiveBranch(br.id, true)}
+                                    className="icon-btn"
+                                  >
+                                    <Archive size={16} weight="duotone" aria-hidden="true" />
+                                  </button>
+                                </Tooltip>
+                                <Tooltip label={copy.branchDelete}>
+                                  <button
+                                    type="button"
+                                    aria-label={copy.branchDelete}
+
+                                    onClick={() => setConfirmDeleteId(br.id)}
+                                    className="icon-btn"
+                                  >
+                                    <AnimatedTrash size={16} weight="duotone" />
+                                  </button>
+                                </Tooltip>
+                              </div>
                             </div>
-                          </div>
-                        ) : (
-                          <div className="flex items-center justify-between gap-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onSelectThread(br.id);
-                                setBranchMenuOpen(false);
-                              }}
-                              className="flex-1 min-w-0 text-left text-sm px-1.5 py-1 border-0 bg-transparent cursor-pointer truncate flex items-center gap-1.5"
-                              style={{ color: 'var(--ailora-text-primary)' }}
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : null}
+
+                {/* 1-Click Create New Branch (zero manual naming friction; auto-titles on first message) */}
+                <button
+                  type="button"
+                  disabled={creatingBranch}
+                  onClick={() => void handleCreateBranch()}
+                  className="ailora-btn ailora-btn-pine ailora-btn-sm w-full"
+                >
+                  <AnimatedPlus size={16} weight="duotone" />
+                  <span>{copy.branchCreateBtn}</span>
+                </button>
+
+                {/* Archived branches collapsible disclosure */}
+                {archivedBranches.length > 0 ? (
+                  <div
+                    className="pt-1"
+                    style={{ borderTop: '1px solid var(--ailora-border-subtle)' }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setShowArchived((s) => !s)}
+                      className="w-full text-left text-xs px-2 py-1 border-0 bg-transparent cursor-pointer"
+                      style={{ color: 'var(--ailora-text-muted)' }}
+                    >
+                      {copy.branchArchivedSection} ({archivedBranches.length})
+                    </button>
+                    {showArchived ? (
+                      <ul className="space-y-1 list-none p-0 m-0 mt-1">
+                        {archivedBranches.map((ab) => (
+                          <li
+                            key={ab.id}
+                            className="flex items-center justify-between gap-1 px-2 py-1 text-xs"
+                          >
+                            <span
+                              className="truncate"
+                              style={{ color: 'var(--ailora-text-secondary)' }}
                             >
-                              {br.pinned === 1 ? (
-                                <Pin
-                                  size={16}
-                                  aria-hidden="true"
-                                  style={{ color: 'var(--ailora-accent-seal)' }}
-                                />
-                              ) : null}
-                              <span className="truncate">{br.title}</span>
-                            </button>
-                            <div className="flex items-center gap-0.5 shrink-0 opacity-45 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                              <Tooltip label={br.pinned === 1 ? copy.branchUnpin : copy.branchPin}>
+                              {ab.title}
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <Tooltip label={copy.branchRestore}>
                                 <button
                                   type="button"
-                                  aria-label={br.pinned === 1 ? copy.branchUnpin : copy.branchPin}
+                                  aria-label={copy.branchRestore}
 
-                                  onClick={() => void onTogglePinBranch(br.id, br.pinned !== 1)}
+                                  onClick={() => void onToggleArchiveBranch(ab.id, false)}
                                   className="icon-btn"
                                 >
-                                  {br.pinned === 1 ? (
-                                    <PinOff size={16} aria-hidden="true" />
-                                  ) : (
-                                    <Pin size={16} aria-hidden="true" />
-                                  )}
-                                </button>
-                              </Tooltip>
-                              <Tooltip label={copy.branchRename}>
-                                <button
-                                  type="button"
-                                  aria-label={copy.branchRename}
-
-                                  onClick={() => {
-                                    setEditingBranchId(br.id);
-                                    setEditingTitle(br.title);
-                                  }}
-                                  className="icon-btn"
-                                >
-                                  <Pencil size={16} aria-hidden="true" />
-                                </button>
-                              </Tooltip>
-                              <Tooltip label={copy.branchArchive}>
-                                <button
-                                  type="button"
-                                  aria-label={copy.branchArchive}
-
-                                  onClick={() => void onToggleArchiveBranch(br.id, true)}
-                                  className="icon-btn"
-                                >
-                                  <Archive size={16} aria-hidden="true" />
+                                  <ArchiveRestore size={16} weight="duotone" aria-hidden="true" />
                                 </button>
                               </Tooltip>
                               <Tooltip label={copy.branchDelete}>
@@ -653,99 +727,22 @@ export function TopCompanionBar({
                                   type="button"
                                   aria-label={copy.branchDelete}
 
-                                  onClick={() => setConfirmDeleteId(br.id)}
+                                  onClick={() => setArchivedDeleteId(ab.id)}
                                   className="icon-btn"
                                 >
-                                  <Trash2
-                                    size={16}
-                                    aria-hidden="true"
-                                    className="ailora-sig sig-trash"
-                                  />
+                                  <AnimatedTrash size={16} weight="duotone" />
                                 </button>
                               </Tooltip>
                             </div>
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              ) : null}
-
-              {/* 1-Click Create New Branch (zero manual naming friction; auto-titles on first message) */}
-              <button
-                type="button"
-                disabled={creatingBranch}
-                onClick={() => void handleCreateBranch()}
-                className="ailora-btn ailora-btn-pine ailora-btn-sm w-full"
-              >
-                <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
-                <span>{copy.branchCreateBtn}</span>
-              </button>
-
-              {/* Archived branches collapsible disclosure */}
-              {archivedBranches.length > 0 ? (
-                <div
-                  className="pt-1"
-                  style={{ borderTop: '1px solid var(--ailora-border-subtle)' }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setShowArchived((s) => !s)}
-                    className="w-full text-left text-xs px-2 py-1 border-0 bg-transparent cursor-pointer"
-                    style={{ color: 'var(--ailora-text-muted)' }}
-                  >
-                    {copy.branchArchivedSection} ({archivedBranches.length})
-                  </button>
-                  {showArchived ? (
-                    <ul className="space-y-1 list-none p-0 m-0 mt-1">
-                      {archivedBranches.map((ab) => (
-                        <li
-                          key={ab.id}
-                          className="flex items-center justify-between gap-1 px-2 py-1 text-xs"
-                        >
-                          <span
-                            className="truncate"
-                            style={{ color: 'var(--ailora-text-secondary)' }}
-                          >
-                            {ab.title}
-                          </span>
-                          <div className="flex items-center gap-1">
-                            <Tooltip label={copy.branchRestore}>
-                              <button
-                                type="button"
-                                aria-label={copy.branchRestore}
-
-                                onClick={() => void onToggleArchiveBranch(ab.id, false)}
-                                className="icon-btn"
-                              >
-                                <ArchiveRestore size={16} aria-hidden="true" />
-                              </button>
-                            </Tooltip>
-                            <Tooltip label={copy.branchDelete}>
-                              <button
-                                type="button"
-                                aria-label={copy.branchDelete}
-
-                                onClick={() => setArchivedDeleteId(ab.id)}
-                                className="icon-btn"
-                              >
-                                <Trash2
-                                  size={16}
-                                  aria-hidden="true"
-                                  className="ailora-sig sig-trash"
-                                />
-                              </button>
-                            </Tooltip>
-                          </div>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </div>
+                ) : null}
+              </m.div>
+            ) : null}
+          </AnimatePresence>
         </div>
       </div>
 
@@ -759,7 +756,7 @@ export function TopCompanionBar({
 
             onClick={onOpenSearch}
           >
-            <Search size={18} aria-hidden="true" className="ailora-sig sig-search" />
+            <AnimatedMagnifyingGlass size={20} weight="duotone" />
           </button>
         </Tooltip>
         <Tooltip label={copy.navSettings}>
@@ -770,7 +767,7 @@ export function TopCompanionBar({
 
             onClick={onOpenSettings}
           >
-            <Settings size={18} aria-hidden="true" className="ailora-sig sig-gear" />
+            <AnimatedGearSix size={20} weight="duotone" />
           </button>
         </Tooltip>
       </div>

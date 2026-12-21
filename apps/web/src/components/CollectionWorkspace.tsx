@@ -10,7 +10,6 @@ import {
   Code as Code2,
   Columns as Columns2,
   DownloadSimple as Download,
-  Eye,
   FileCode as FileCode2,
   FileXls as FileSpreadsheet,
   FileText,
@@ -34,13 +33,21 @@ import {
   PresentationChart as Presentation,
   Quotes as Quote,
   ArrowCounterClockwise as RotateCcw,
-  Sparkle as Sparkles,
-  Trash as Trash2,
   UploadSimple as Upload,
   MagnifyingGlassPlus as ZoomIn,
   MagnifyingGlassMinus as ZoomOut,
 } from '@phosphor-icons/react';
 import { Tooltip } from './ui/Tooltip.js';
+import { AppIconPicker } from './AppIconPicker.js';
+import { AppSquircleIcon, resolveAppIconSpec } from './AppSquircleIcon.js';
+import { DeskSkeleton } from './ui/DeskSkeleton.js';
+import { TiltCard } from './motion/TiltCard.js';
+import {
+  AnimatedCheck,
+  AnimatedEye,
+  AnimatedSparkle,
+  AnimatedTrash,
+} from './motion/icons/index.js';
 import type { ThemeId } from '@ailora/design-tokens';
 import {
   BOARD_BRIDGE_MAX_REPORTED_HEIGHT,
@@ -55,6 +62,7 @@ import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { runCalmViewTransition } from '../lib/motion.js';
 import { useScrollProgress } from '../lib/use-scroll-progress.js';
 import type {
+  AppIconSpec,
   BoardRecord,
   ComposerContextRef,
   LibraryItemRecord,
@@ -78,7 +86,6 @@ import {
   parseDeclaredActions,
   resolveBoardAccentTone,
   resolveCodeBadge,
-  resolveCollectionBoardIcon,
   resolveItemFormatBadge,
   type CategoryFilter,
   type CollectionSourceFilter,
@@ -94,6 +101,7 @@ export interface CollectionWorkspaceProps {
   readonly allowDockSplit?: boolean | undefined;
   readonly boards: readonly BoardRecord[];
   readonly libraryItems: readonly LibraryItemRecord[];
+  readonly loading?: boolean | undefined;
   readonly selectedBoardId: string | null;
   readonly selectedItemId?: string | null | undefined;
   readonly onSelectBoard: (boardId: string | null) => void;
@@ -111,6 +119,8 @@ export interface CollectionWorkspaceProps {
     id: string,
     input: {
       title?: string | undefined;
+      icon?: string | undefined;
+      app_icon?: AppIconSpec | null | undefined;
       pinned_to_rail?: boolean | undefined;
       archived_to_home_at?: string | null | undefined;
       state?: Record<string, unknown> | undefined;
@@ -165,6 +175,7 @@ export function CollectionWorkspace({
   allowDockSplit = true,
   boards,
   libraryItems,
+  loading = false,
   selectedBoardId,
   selectedItemId: externalSelectedItemId,
   onSelectBoard,
@@ -244,6 +255,7 @@ export function CollectionWorkspace({
   const [officePreviewLoading, setOfficePreviewLoading] = useState(false);
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
   const docTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const splitPreviewRef = useRef<HTMLDivElement | null>(null);
   const codeReaderRef = useRef<HTMLDivElement | null>(null);
 
   // Inline renaming state (cards + detail header)
@@ -967,6 +979,50 @@ export function CollectionWorkspace({
         ? copy.collectionTrashHint
         : null;
 
+  const activeBoardIconSpec = activeBoard ? resolveAppIconSpec(activeBoard) : null;
+
+  useEffect(() => {
+    if (!editingDoc || !splitPreview) return;
+    const surface = surfaceRef.current;
+    const preview = splitPreviewRef.current;
+    if (!surface || !preview) return;
+    const sync = () => {
+      const max = surface.scrollHeight - surface.clientHeight;
+      const ratio = max > 0 ? Math.min(1, Math.max(0, surface.scrollTop / max)) : 0;
+      const previewMax = preview.scrollHeight - preview.clientHeight;
+      if (previewMax > 0) preview.scrollTop = Math.round(ratio * previewMax);
+    };
+    sync();
+    surface.addEventListener('scroll', sync, { passive: true });
+    return () => surface.removeEventListener('scroll', sync);
+  }, [editingDoc, splitPreview, rawText]);
+
+  if (
+    loading &&
+    boards.length === 0 &&
+    libraryItems.length === 0 &&
+    !activeBoard &&
+    !activeItem &&
+    !viewingTrash &&
+    !viewingFilesTree
+  ) {
+    return (
+      <div className="workspace-shell" data-docked={docked ? 'true' : 'false'}>
+        <section
+          aria-label={copy.collectionTitle}
+          aria-busy="true"
+          className="workspace-surface ailora-scroll"
+          data-docked={docked ? 'true' : 'false'}
+          data-view="browse"
+        >
+          <div className="mx-auto max-w-[960px] space-y-5">
+            <DeskSkeleton variant="collection" rows={4} label={copy.surfaceLoadingLabel} />
+          </div>
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="workspace-shell" data-docked={docked ? 'true' : 'false'}>
       <div ref={trackRef} className="reading-progress" aria-hidden="true">
@@ -1080,7 +1136,7 @@ export function CollectionWorkspace({
                       className="ailora-field ailora-serif text-lg font-medium px-3 py-1 w-full max-w-[360px]"
                     />
                     <button type="submit" aria-label={copy.docSaveBtn} className="icon-btn">
-                      <Check size={16} aria-hidden="true" />
+                      <AnimatedCheck size={16} weight="fill" />
                     </button>
                   </form>
                 ) : activeBoard || activeItem ? (
@@ -1091,14 +1147,22 @@ export function CollectionWorkspace({
                       setRenamingDetail(true);
                     }}
                     title={activeBoard?.title ?? activeItem?.title}
-                    className="group/title inline-flex items-center gap-1.5 border-0 bg-transparent p-0 text-left cursor-pointer max-w-full"
+                    className="group/title inline-flex items-center gap-2 border-0 bg-transparent p-0 text-left cursor-pointer max-w-full"
                     style={{ color: 'var(--ailora-text-primary)' }}
                   >
+                    {activeBoard && activeBoardIconSpec ? (
+                      <AppSquircleIcon
+                        spec={activeBoardIconSpec}
+                        size={32}
+                        className="collection-detail-app-icon"
+                      />
+                    ) : null}
                     <h1 className="ailora-serif text-xl font-medium m-0 truncate">
                       {activeHeaderTitle}
                     </h1>
                     <Pencil
                       size={16}
+                      weight="duotone"
                       aria-hidden="true"
                       className="shrink-0 opacity-0 group-hover/title:opacity-65 transition-opacity"
                       style={{ color: 'var(--ailora-text-muted)' }}
@@ -1148,7 +1212,7 @@ export function CollectionWorkspace({
                       color: 'var(--ailora-text-primary)',
                     }}
                   >
-                    <Upload size={16} aria-hidden="true" />
+                    <Upload size={16} weight="duotone" aria-hidden="true" />
                     <span>{copy.collectionUpload}</span>
                   </button>
                   <button
@@ -1190,7 +1254,7 @@ export function CollectionWorkspace({
                       color: 'var(--ailora-text-primary)',
                     }}
                   >
-                    <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
+                    <AnimatedTrash size={16} weight="duotone" />
                     <span>{copy.collectionTrashBtn}</span>
                     {trashCount > 0 ? (
                       <span
@@ -1226,7 +1290,7 @@ export function CollectionWorkspace({
                           : 'var(--ailora-text-primary)',
                       }}
                     >
-                      <Check size={16} aria-hidden="true" />
+                      <Check size={16} weight="fill" aria-hidden="true" />
                       <span>
                         {selectMode ? copy.collectionSelectDoneBtn : copy.collectionSelectBtn}
                       </span>
@@ -1257,7 +1321,7 @@ export function CollectionWorkspace({
                           : 'var(--ailora-text-primary)',
                       }}
                     >
-                      <Check size={16} aria-hidden="true" />
+                      <Check size={16} weight="fill" aria-hidden="true" />
                       <span>
                         {selectMode ? copy.collectionSelectDoneBtn : copy.collectionSelectBtn}
                       </span>
@@ -1308,7 +1372,7 @@ export function CollectionWorkspace({
                           color: 'var(--ailora-accent-danger)',
                         }}
                       >
-                        <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
+                        <AnimatedTrash size={16} weight="duotone" />
                         <span>{copy.collectionEmptyTrashBtn}</span>
                       </button>
                     )
@@ -1327,9 +1391,19 @@ export function CollectionWorkspace({
                         color: 'var(--ailora-text-primary)',
                       }}
                     >
-                      <Sparkles size={16} aria-hidden="true" className="ailora-sig sig-sparkle" />
+                      <AnimatedSparkle size={16} weight="duotone" />
                       <span>{copy.editAppBtn}</span>
                     </button>
+                  ) : null}
+                  {activeBoardIconSpec ? (
+                    <AppIconPicker
+                      boardId={activeBoard.id}
+                      spec={activeBoardIconSpec}
+                      copy={copy.collection}
+                      errorLabel={copy.collectionActionFailed}
+                      showLabel
+                      onSave={(boardId, spec) => onPatchBoard(boardId, { app_icon: spec })}
+                    />
                   ) : null}
                   <button
                     type="button"
@@ -1351,7 +1425,7 @@ export function CollectionWorkspace({
                       color: 'var(--ailora-text-primary)',
                     }}
                   >
-                    <Quote size={16} aria-hidden="true" />
+                    <Quote size={16} weight="duotone" aria-hidden="true" />
                     <span>{copy.citeToChat}</span>
                   </button>
                   <button
@@ -1371,9 +1445,9 @@ export function CollectionWorkspace({
                     }}
                   >
                     {activeBoard.pinned_to_rail === 1 ? (
-                      <PinOff size={16} aria-hidden="true" />
+                      <PinOff size={16} weight="duotone" aria-hidden="true" />
                     ) : (
-                      <Pin size={16} aria-hidden="true" />
+                      <Pin size={16} weight="duotone" aria-hidden="true" />
                     )}
                     <span>
                       {activeBoard.pinned_to_rail === 1 ? copy.moveToCollection : copy.pinToRibbon}
@@ -1389,7 +1463,7 @@ export function CollectionWorkspace({
                       }
                       className="icon-btn"
                     >
-                      <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
+                      <AnimatedTrash size={16} weight="duotone" />
                     </button>
                   </Tooltip>
                 </>
@@ -1423,7 +1497,7 @@ export function CollectionWorkspace({
                                   : 'var(--ailora-text-secondary)',
                             }}
                           >
-                            <Eye size={16} aria-hidden="true" className="ailora-sig sig-eye" />
+                            <AnimatedEye size={16} weight="duotone" />
                             <span>{copy.collection.previewTab}</span>
                           </button>
                           <button
@@ -1613,7 +1687,7 @@ export function CollectionWorkspace({
                           className="inline-flex items-center gap-1 text-xs px-2"
                           style={{ color: 'var(--ailora-accent-sage)' }}
                         >
-                          <Check size={16} aria-hidden="true" />
+                          <Check size={16} weight="fill" aria-hidden="true" />
                           {copy.docSaved}
                         </span>
                       ) : null}
@@ -1658,7 +1732,7 @@ export function CollectionWorkspace({
                         color: 'var(--ailora-text-primary)',
                       }}
                     >
-                      <Quote size={16} aria-hidden="true" />
+                      <Quote size={16} weight="duotone" aria-hidden="true" />
                       <span>{copy.citeToChat}</span>
                     </button>
 
@@ -1671,7 +1745,7 @@ export function CollectionWorkspace({
                             aria-label={copy.collection.downloadLabel}
                             className="icon-btn"
                           >
-                            <Download size={16} aria-hidden="true" />
+                            <Download size={16} weight="duotone" aria-hidden="true" />
                           </a>
                         </Tooltip>
                       )}
@@ -1686,7 +1760,7 @@ export function CollectionWorkspace({
                           }
                           className="icon-btn"
                         >
-                          <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
+                          <AnimatedTrash size={16} weight="duotone" />
                         </button>
                       </Tooltip>
                     </div>
@@ -1827,7 +1901,7 @@ export function CollectionWorkspace({
                       color: 'var(--ailora-text-primary)',
                     }}
                   >
-                    <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
+                    <AnimatedTrash size={16} weight="duotone" />
                     <span>{copy.collectionBulkTrashBtn}</span>
                   </button>
                 )}
@@ -1914,11 +1988,7 @@ export function CollectionWorkspace({
                           }}
                           title={needsConfirm ? copy.collection.appActionsHint : undefined}
                         >
-                          <Sparkles
-                            size={14}
-                            aria-hidden="true"
-                            className="ailora-sig sig-sparkle"
-                          />
+                          <AnimatedSparkle size={14} weight="duotone" />
                           <span>{action.label}</span>
                         </button>
                       );
@@ -2423,7 +2493,11 @@ export function CollectionWorkspace({
             ) : activeItemKind === 'markdown' ? (
               /* Editorial Markdown Manuscript Reader + Quiet Formatting Editor */
               editingDoc ? (
-                <div className="collection-doc-sheet rounded-[22px] overflow-hidden">
+                <div
+                  className={`collection-doc-sheet rounded-[22px] ${
+                    splitPreview ? 'collection-doc-sheet-split' : 'overflow-hidden'
+                  }`}
+                >
                   <div className="collection-format-toolbar">
                     <button
                       type="button"
@@ -2463,7 +2537,7 @@ export function CollectionWorkspace({
                       onClick={() => applyDocFormat('> ', '', true)}
                       className="icon-btn"
                     >
-                      <Quote size={16} aria-hidden="true" />
+                      <Quote size={16} weight="duotone" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
@@ -2506,7 +2580,10 @@ export function CollectionWorkspace({
                       }}
                     />
                     {splitPreview ? (
-                      <div className="collection-split-preview p-5 sm:p-6 ailora-serif text-[15.5px] leading-[1.82]">
+                      <div
+                        ref={splitPreviewRef}
+                        className="collection-split-preview p-5 sm:p-6 ailora-serif text-[15.5px] leading-[1.82]"
+                      >
                         {renderLiteraryMarkdown(rawText || ' ')}
                       </div>
                     ) : null}
@@ -2626,7 +2703,7 @@ export function CollectionWorkspace({
                               : '1px solid var(--ailora-border-subtle)',
                         }}
                       >
-                        <FunnelSimple size={16} aria-hidden="true" />
+                        <FunnelSimple size={16} weight="duotone" aria-hidden="true" />
                         <span>
                           {sourceFilter !== 'all'
                             ? activeSourceLabel
@@ -2718,7 +2795,11 @@ export function CollectionWorkspace({
                           viewMode === 'grid' ? 'var(--ailora-surface-subtle)' : 'transparent',
                       }}
                     >
-                      <LayoutGrid size={16} aria-hidden="true" />
+                      <LayoutGrid
+                        size={16}
+                        weight={viewMode === 'grid' ? 'fill' : 'duotone'}
+                        aria-hidden="true"
+                      />
                     </button>
                     <button
                       type="button"
@@ -2731,7 +2812,11 @@ export function CollectionWorkspace({
                           viewMode === 'list' ? 'var(--ailora-surface-subtle)' : 'transparent',
                       }}
                     >
-                      <List size={16} aria-hidden="true" />
+                      <List
+                        size={16}
+                        weight={viewMode === 'list' ? 'fill' : 'duotone'}
+                        aria-hidden="true"
+                      />
                     </button>
                   </div>
                 </div>
@@ -2751,7 +2836,7 @@ export function CollectionWorkspace({
                       const cfg = parseBoardConfig(board.config_json);
                       const isPinned = board.pinned_to_rail === 1 && !board.archived_to_home_at;
                       const isRenaming = renamingBoardId === board.id;
-                      const CardBoardIcon = resolveCollectionBoardIcon(board.title);
+                      const boardIconSpec = resolveAppIconSpec(board);
                       const selected = selectedBoardIds.includes(board.id);
                       const boardPreview = extractBoardCardPreview(cfg);
                       const boardAccentTone = resolveBoardAccentTone(board.title);
@@ -2762,12 +2847,12 @@ export function CollectionWorkspace({
                           : copy.collection.interactiveApp;
 
                       return (
-                        <div
+                        <TiltCard
                           key={board.id}
                           className={
                             viewMode === 'grid'
-                              ? 'collection-card collection-card-grid group'
-                              : 'collection-card collection-card-list group'
+                              ? 'collection-card collection-card-grid collection-app-card group'
+                              : 'collection-card collection-card-list collection-app-card group'
                           }
                           onClick={() => {
                             if (selectMode) toggleBoardSelected(board.id);
@@ -2807,7 +2892,7 @@ export function CollectionWorkspace({
                                 className="icon-btn"
                                 aria-label={copy.saveAction}
                               >
-                                <Check size={16} aria-hidden="true" />
+                                <Check size={16} weight="fill" aria-hidden="true" />
                               </button>
                             </form>
                           ) : (
@@ -2823,8 +2908,8 @@ export function CollectionWorkspace({
                               }}
                               className={
                                 viewMode === 'grid'
-                                  ? 'collection-board-main text-left border-0 bg-transparent p-0 cursor-pointer min-w-0 w-full'
-                                  : 'text-left border-0 bg-transparent p-0 cursor-pointer flex items-center gap-3 min-w-0 flex-1'
+                                  ? 'collection-app-main collection-board-main text-left border-0 bg-transparent p-0 cursor-pointer min-w-0 w-full'
+                                  : 'collection-app-main text-left border-0 bg-transparent p-0 cursor-pointer flex items-center gap-3 min-w-0 flex-1'
                               }
                               style={{ color: 'var(--ailora-text-primary)' }}
                             >
@@ -2847,18 +2932,18 @@ export function CollectionWorkspace({
                                         {boardPreview.body}
                                       </span>
                                     ) : null}
-                                    {(!boardPreview.heading ||
-                                      boardPreview.heading === board.title) &&
-                                    !boardPreview.body ? (
-                                      <span className="collection-app-cover-lines">
-                                        <span />
-                                        <span />
-                                      </span>
-                                    ) : null}
                                   </span>
-                                  <span className="collection-app-cover-icon">
-                                    <CardBoardIcon size={15} aria-hidden="true" />
-                                  </span>
+                                  {!boardPreview.heading || boardPreview.heading === board.title ? (
+                                    <span
+                                      className="collection-app-cover-fallback"
+                                      data-has-excerpt={boardPreview.body ? 'true' : 'false'}
+                                    >
+                                      <span
+                                        className="collection-app-cover-wordmark"
+                                        data-wordmark={board.title}
+                                      />
+                                    </span>
+                                  ) : null}
                                 </span>
                               ) : null}
                               <span
@@ -2868,19 +2953,10 @@ export function CollectionWorkspace({
                                     : 'flex items-center gap-3 min-w-0 flex-1'
                                 }
                               >
-                                <span
-                                  className={
-                                    viewMode === 'grid'
-                                      ? 'hidden'
-                                      : 'w-9 h-9 rounded-xl shrink-0 flex items-center justify-center'
-                                  }
-                                  style={{
-                                    background: 'var(--ailora-surface-subtle)',
-                                    color: 'var(--ailora-accent-seal)',
-                                  }}
-                                >
-                                  <CardBoardIcon size={18} aria-hidden="true" />
-                                </span>
+                                <AppSquircleIcon
+                                  spec={boardIconSpec}
+                                  size={viewMode === 'grid' ? 48 : 36}
+                                />
                                 <span className="min-w-0 flex-1">
                                   <span className="flex items-center gap-1.5 min-w-0">
                                     <span className="ailora-serif text-[15px] font-medium truncate">
@@ -2943,12 +3019,23 @@ export function CollectionWorkspace({
                                   color: 'var(--ailora-accent-seal-ink)',
                                 }}
                               >
-                                {selected ? <Check size={16} aria-hidden="true" /> : null}
+                                {selected ? (
+                                  <Check size={16} weight="fill" aria-hidden="true" />
+                                ) : null}
                               </button>
                             </div>
                           ) : (
                             <div className="collection-card-actions flex items-center pt-0.5 shrink-0 gap-0.5">
                               <div className="flex items-center gap-0.5">
+                                <AppIconPicker
+                                  boardId={board.id}
+                                  spec={boardIconSpec}
+                                  copy={copy.collection}
+                                  errorLabel={copy.collectionActionFailed}
+                                  onSave={(boardId, spec) =>
+                                    onPatchBoard(boardId, { app_icon: spec })
+                                  }
+                                />
                                 <Tooltip
                                   label={isPinned ? copy.moveToCollection : copy.pinToRibbon}
                                 >
@@ -2967,9 +3054,9 @@ export function CollectionWorkspace({
                                     className="icon-btn"
                                   >
                                     {isPinned ? (
-                                      <PinOff size={16} aria-hidden="true" />
+                                      <PinOff size={16} weight="duotone" aria-hidden="true" />
                                     ) : (
-                                      <Pin size={16} aria-hidden="true" />
+                                      <Pin size={16} weight="duotone" aria-hidden="true" />
                                     )}
                                   </button>
                                 </Tooltip>
@@ -2984,7 +3071,7 @@ export function CollectionWorkspace({
                                     }}
                                     className="icon-btn"
                                   >
-                                    <Pencil size={16} aria-hidden="true" />
+                                    <Pencil size={16} weight="duotone" aria-hidden="true" />
                                   </button>
                                 </Tooltip>
                                 <Tooltip label={copy.collection.moveEarlier}>
@@ -2998,6 +3085,7 @@ export function CollectionWorkspace({
                                   >
                                     <ArrowUp
                                       size={16}
+                                      weight="duotone"
                                       aria-hidden="true"
                                       className="ailora-sig sig-lift"
                                     />
@@ -3012,7 +3100,7 @@ export function CollectionWorkspace({
                                     onClick={() => void handleMoveBoard(board.id, 1)}
                                     className="icon-btn disabled:opacity-35"
                                   >
-                                    <ArrowDown size={16} aria-hidden="true" />
+                                    <ArrowDown size={16} weight="duotone" aria-hidden="true" />
                                   </button>
                                 </Tooltip>
                                 <Tooltip label={copy.branchDelete}>
@@ -3029,17 +3117,13 @@ export function CollectionWorkspace({
                                     }
                                     className="icon-btn"
                                   >
-                                    <Trash2
-                                      size={16}
-                                      aria-hidden="true"
-                                      className="ailora-sig sig-trash"
-                                    />
+                                    <AnimatedTrash size={16} weight="duotone" />
                                   </button>
                                 </Tooltip>
                               </div>
                             </div>
                           )}
-                        </div>
+                        </TiltCard>
                       );
                     })}
                   </div>
@@ -3244,7 +3328,9 @@ export function CollectionWorkspace({
                                 color: 'var(--ailora-accent-seal-ink)',
                               }}
                             >
-                              {selected ? <Check size={16} aria-hidden="true" /> : null}
+                              {selected ? (
+                                <Check size={16} weight="fill" aria-hidden="true" />
+                              ) : null}
                             </button>
                           </div>
                         ) : (
@@ -3263,7 +3349,7 @@ export function CollectionWorkspace({
                                     }
                                     className="icon-btn"
                                   >
-                                    <Pin size={16} aria-hidden="true" />
+                                    <Pin size={16} weight="duotone" aria-hidden="true" />
                                   </button>
                                 </Tooltip>
                               ) : null}
@@ -3277,11 +3363,7 @@ export function CollectionWorkspace({
                                   }
                                   className="icon-btn"
                                 >
-                                  <Trash2
-                                    size={16}
-                                    aria-hidden="true"
-                                    className="ailora-sig sig-trash"
-                                  />
+                                  <AnimatedTrash size={16} weight="duotone" />
                                 </button>
                               </Tooltip>
                             </div>

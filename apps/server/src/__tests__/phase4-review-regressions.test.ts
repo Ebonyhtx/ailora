@@ -1533,4 +1533,52 @@ describe('ADR-0072 fifth-review hardening', () => {
       db.prepare("SELECT key FROM app_kv WHERE owner_id = 'brd_replace' ORDER BY key").all(),
     ).toEqual([{ key: 'seed' }]);
   });
+
+  it('validates and preserves app_icon across worker publishBoard create/republish', () => {
+    const { dir, db } = makeDb();
+    insertRun(db, { id: 'run_icon_create', threadId: 'thread_main' });
+    insertRun(db, { id: 'run_icon_update', threadId: 'thread_main' });
+    const bridge = createSqliteFallbackDeskBridge(db, dir, () => undefined);
+    const created = bridge.publishBoard({
+      runId: 'run_icon_create',
+      deliverableKey: 'icon-app',
+      title: '图标应用',
+      summary: '首次发布',
+      html: '<p>icon</p>',
+      appIcon: { glyph: 'book', tone: 'celadon', finish: 'paper' },
+    });
+    const row1 = db.prepare('SELECT config_json FROM boards WHERE id = ?').get(created.boardId) as {
+      config_json: string;
+    };
+    expect(JSON.parse(row1.config_json).app_icon).toEqual({
+      glyph: 'book',
+      tone: 'celadon',
+      finish: 'paper',
+    });
+    bridge.publishBoard({
+      runId: 'run_icon_update',
+      boardId: created.boardId,
+      title: '图标应用',
+      summary: '再次发布',
+      html: '<p>icon v2</p>',
+    });
+    const row2 = db.prepare('SELECT config_json FROM boards WHERE id = ?').get(created.boardId) as {
+      config_json: string;
+    };
+    expect(JSON.parse(row2.config_json).app_icon).toEqual({
+      glyph: 'book',
+      tone: 'celadon',
+      finish: 'paper',
+    });
+    expect(() =>
+      bridge.publishBoard({
+        runId: 'run_icon_update',
+        boardId: created.boardId,
+        title: '图标应用',
+        summary: '非法图标',
+        html: '<p>bad</p>',
+        appIcon: { glyph: 'rocket', tone: 'celadon', finish: 'paper' } as never,
+      }),
+    ).toThrow();
+  });
 });

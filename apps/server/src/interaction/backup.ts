@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isThemeId } from '@ailora/design-tokens';
-import { AiloraError, PluginNameSchema, safeJsonParse } from '@ailora/protocol';
+import { AiloraError, AppIconSpecSchema, PluginNameSchema, safeJsonParse } from '@ailora/protocol';
 import { z } from 'zod';
 import {
   APP_KV_SPILL_THRESHOLD_BYTES,
@@ -1615,6 +1615,11 @@ export async function planAndRestoreBackup(
     const rawLegacyState = cfgObj['state'];
     delete cfgObj['data_bindings'];
     delete cfgObj['allowed_actions'];
+    if ('app_icon' in cfgObj) {
+      const parsedIcon = AppIconSpecSchema.safeParse(cfgObj['app_icon']);
+      if (parsedIcon.success) cfgObj['app_icon'] = parsedIcon.data;
+      else delete cfgObj['app_icon'];
+    }
     preparedBoardConfigJson.set(
       boardId,
       parsedCfg.ok ? stringifyJsonPreservingOverflow(cfgObj) : '{}',

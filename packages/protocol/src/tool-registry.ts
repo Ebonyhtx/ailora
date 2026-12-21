@@ -12,6 +12,7 @@ import { EVALUATOR_TOOL_DESCRIPTIONS, EVALUATOR_TOOL_INPUT_SCHEMAS } from './eva
 import { AiloraError } from './errors.js';
 import { MAX_USER_REQUEST_CHARS } from './runs.js';
 import { ContentBlockSchema, InteractionQuestionSchema } from './content.js';
+import { AppIconSpecSchema } from './manifests.js';
 import { ManagePluginInputSchema } from './plugins.js';
 import { GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS } from './workspace.js';
 
@@ -165,6 +166,7 @@ const publishBoardTargetSchema = z
     title: z.string().min(1).max(60),
     summary: z.string().max(300),
     app_mode: z.enum(['static', 'interactive']).default('interactive'),
+    app_icon: AppIconSpecSchema.optional(),
   })
   .refine((value) => Number(Boolean(value.html_path)) + Number(Boolean(value.bundle_dir)) === 1, {
     message:

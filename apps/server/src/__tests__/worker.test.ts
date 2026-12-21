@@ -2259,6 +2259,83 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     }
   });
 
+  it('injects the validated existing app_icon into the update prompt so manual icons survive', async () => {
+    const capture: unknown[] = [];
+    const appHtml = validAppHtml('静心清单');
+    const h = setupWorkerHarness(
+      [
+        toolResponse('write', { path: 'apps/app/index.html', content: appHtml }),
+        toolResponse('finish', {
+          summary: '清单已经更新好。',
+          publish_boards: [
+            {
+              deliverable_key: 'app',
+              html_path: 'apps/app/index.html',
+              title: '静心清单',
+              summary: '可交互应用，点击卡片即可打开使用。',
+              app_mode: 'interactive',
+            },
+          ],
+        }),
+        textResponse('清单已经更新好。'),
+      ],
+      capture,
+    );
+    try {
+      const now = new Date().toISOString();
+      h.db
+        .prepare(
+          `INSERT INTO boards (
+             id, slug, title, icon, kind, pinned_to_rail, sort_order, config_json, created_at, updated_at
+           ) VALUES ('brd_existing_icon', 'existing-icon', '静心清单', 'layout-grid', 'html_app', 1, 0, ?, ?, ?)`,
+        )
+        .run(
+          `{"html":${JSON.stringify(appHtml)},"app_icon":{"glyph":"scroll","tone":"ochre","finish":"paper"},"state":{"big":9.0e+999}}`,
+          now,
+          now,
+        );
+      const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const res = await adapter.execute(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_existing_icon',
+          title: '静心清单',
+          intent: '更新这个应用，保留原来的图标',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+          metadata: { task_kind: 'interactive_app', board_id: 'brd_existing_icon' },
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          browserSessionManager: createFakeBrowserSessionPort(),
+          deskBridge: bridge,
+        },
+      );
+      expect(res.status).toBe('completed');
+      const blob = JSON.stringify(capture);
+      expect(blob).toContain('Existing app_icon metadata:');
+      expect(blob).toContain(
+        '{\\"glyph\\":\\"scroll\\",\\"tone\\":\\"ochre\\",\\"finish\\":\\"paper\\"}',
+      );
+      expect(blob).toContain('omit app_icon from publish_boards');
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('caches library reads across rounds and nudges a read-only loop into producing output', async () => {
     const capture: unknown[] = [];
     const h = setupWorkerHarness(

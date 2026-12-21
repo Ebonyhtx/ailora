@@ -2,15 +2,17 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { AiloraError, MICRO_CARD_CSP } from '@ailora/protocol';
+import { AiloraError, AppIconSpecSchema, MICRO_CARD_CSP } from '@ailora/protocol';
 import { validateMicroCardHtml } from '../../config/board-static.js';
 import {
   appendEventLog,
   archiveBoardLifecycle,
   deleteBoardWorkspaceResources,
   isActiveWorkspaceRunConflict,
+  parseJsonPreservingOverflow,
   restoreBoardLifecycle,
   serializeBoardWithAppKv,
+  stringifyJsonPreservingOverflow,
   withImmediateTx,
 } from '../../db/index.js';
 import {
@@ -907,7 +909,11 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     });
   });
 
-  app.post('/api/library/:id/promote-board', (c) => {
+  app.post('/api/library/:id/promote-board', async (c) => {
+    const body = await parseJsonRequest(
+      c,
+      z.object({ app_icon: AppIconSpecSchema.optional() }).strict(),
+    );
     const id = c.req.param('id');
     const item = deps.db
       .prepare('SELECT * FROM library_items WHERE id = ? AND deleted_at IS NULL')
@@ -940,8 +946,10 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
 
     const nowIso = new Date().toISOString();
     const existingBoard = deps.db
-      .prepare('SELECT id FROM boards WHERE entry_library_item_id = ? AND deleted_at IS NULL')
-      .get(id) as { id: string } | undefined;
+      .prepare(
+        'SELECT id, config_json FROM boards WHERE entry_library_item_id = ? AND deleted_at IS NULL',
+      )
+      .get(id) as { id: string; config_json: string } | undefined;
 
     if (existingBoard) {
       withImmediateTx(deps.db, () => {
@@ -950,6 +958,22 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
             'UPDATE boards SET pinned_to_rail = 1, archived_to_home_at = NULL, updated_at = ? WHERE id = ?',
           )
           .run(nowIso, existingBoard.id);
+        if (body.app_icon !== undefined) {
+          let nextCfg: Record<string, unknown> = {};
+          const parsed = parseJsonPreservingOverflow(existingBoard.config_json || '{}');
+          if (
+            parsed.ok &&
+            parsed.value &&
+            typeof parsed.value === 'object' &&
+            !Array.isArray(parsed.value)
+          ) {
+            nextCfg = parsed.value as Record<string, unknown>;
+          }
+          nextCfg['app_icon'] = body.app_icon;
+          deps.db
+            .prepare('UPDATE boards SET config_json = ?, updated_at = ? WHERE id = ?')
+            .run(stringifyJsonPreservingOverflow(nextCfg), nowIso, existingBoard.id);
+        }
         appendEventLog(deps.db, {
           eventType: 'board.updated',
           entityType: 'board',
@@ -986,6 +1010,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     const nextConfigJson = JSON.stringify({
       html: cleanedHtml,
       app_mode: 'interactive',
+      ...(body.app_icon !== undefined ? { app_icon: body.app_icon } : {}),
     });
 
     withImmediateTx(deps.db, () => {

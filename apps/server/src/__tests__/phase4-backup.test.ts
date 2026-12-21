@@ -1045,4 +1045,61 @@ describe('ADR-0072 backup/restore/Day-0 workspace protections', () => {
     expect(restoredKv?.data_class).toBe('user_data');
     expect(restoredKv?.value).toBe(huge);
   });
+
+  it('round-trips a valid board app_icon and drops invalid app_icon payloads during restore', async () => {
+    const src = sourceFixture();
+    const backup = exportBackupZip(src.db, src.dir, ['conversations', 'memories', 'boards_apps']);
+    const entries = readZipArchive(backup.buffer).map((entry) => ({
+      path: entry.path,
+      data: entry.data,
+    }));
+    const validIcon = { glyph: 'scroll', tone: 'ochre', finish: 'paper' };
+    const validZip = rebuildZipSnapshot(entries, (snapshot) => {
+      const board = snapshot.boards_apps.boards.find((row) => row['id'] === 'brd_bak')!;
+      board['config_json'] = JSON.stringify({
+        html: '<p>bak</p>',
+        custom_field: { keep: true },
+        app_icon: validIcon,
+      });
+    });
+    const target = targetDb();
+    const restored = await planAndRestoreBackup(
+      target.db,
+      target.dir,
+      { format: 'zip', zipBuffer: validZip },
+      false,
+    );
+    expect(restored.ok).toBe(true);
+    const row = target.db.prepare("SELECT config_json FROM boards WHERE id = 'brd_bak'").get() as {
+      config_json: string;
+    };
+    expect(JSON.parse(row.config_json)).toMatchObject({
+      html: '<p>bak</p>',
+      custom_field: { keep: true },
+      app_icon: validIcon,
+    });
+
+    const invalidZip = rebuildZipSnapshot(entries, (snapshot) => {
+      const board = snapshot.boards_apps.boards.find((row) => row['id'] === 'brd_bak')!;
+      board['config_json'] = JSON.stringify({
+        html: '<p>bak</p>',
+        custom_field: { keep: true },
+        app_icon: { glyph: 'rocket', tone: 'neon', finish: 'paper' },
+      });
+    });
+    const target2 = targetDb();
+    const restored2 = await planAndRestoreBackup(
+      target2.db,
+      target2.dir,
+      { format: 'zip', zipBuffer: invalidZip },
+      false,
+    );
+    expect(restored2.ok).toBe(true);
+    const row2 = target2.db
+      .prepare("SELECT config_json FROM boards WHERE id = 'brd_bak'")
+      .get() as { config_json: string };
+    const cfg2 = JSON.parse(row2.config_json) as Record<string, unknown>;
+    expect(cfg2).not.toHaveProperty('app_icon');
+    expect(cfg2).toMatchObject({ html: '<p>bak</p>', custom_field: { keep: true } });
+  });
 });

@@ -1,22 +1,13 @@
 import type { ReactNode } from 'react';
 import { m } from 'motion/react';
 import { Tabs as BaseTabs } from '@base-ui/react/tabs';
-import {
-  ChartBar,
-  Cpu,
-  Laptop,
-  MagnifyingGlass,
-  Palette,
-  Plug,
-  ShieldCheck,
-  Sparkle,
-  X,
-} from '@phosphor-icons/react';
+import { ChartBar, Cpu, Laptop, Palette, Plug, ShieldCheck, Sparkle } from '@phosphor-icons/react';
 import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
 import type { LocaleCode } from '../../lib/types.js';
 import { useAiloraMotion } from '../../lib/motion-runtime.js';
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { filterSettingsTabs, type SettingsTabId } from './search-index.js';
+import { AnimatedMagnifyingGlass, AnimatedX } from '../motion/icons/index.js';
 
 export interface SettingsShellProps {
   readonly open: boolean;
@@ -107,7 +98,7 @@ export function SettingsShell({
       ref={dialogRef}
       tabIndex={-1}
       aria-labelledby="ailora-settings-heading"
-      className="desk-modal ailora-modal ailora-dialog ailora-dialog-settings m-auto border-0 p-0 overflow-hidden"
+      className="desk-modal ailora-modal ailora-dialog ailora-dialog-settings ailora-dialog-spring m-auto border-0 p-0 overflow-hidden"
       style={{
         background: 'var(--ailora-surface-paper)',
         color: 'var(--ailora-text-primary)',
@@ -132,11 +123,7 @@ export function SettingsShell({
           </div>
 
           <label className="settings-search">
-            <MagnifyingGlass
-              size={16}
-              aria-hidden="true"
-              className="ailora-sig sig-search settings-search-icon"
-            />
+            <AnimatedMagnifyingGlass size={16} weight="duotone" className="settings-search-icon" />
             <input
               type="search"
               value={searchQuery}
@@ -188,7 +175,7 @@ export function SettingsShell({
                           />
                         ) : null}
                         <span className="settings-tab-icon" aria-hidden="true">
-                          <t.icon size={18} weight={active ? 'fill' : 'regular'} />
+                          <t.icon size={19} weight={active ? 'fill' : 'duotone'} />
                         </span>
                         <span className="settings-tab-copy">
                           <span className="settings-tab-label">{t.label}</span>
@@ -213,7 +200,7 @@ export function SettingsShell({
               aria-label={copy.closeLabel}
               className="settings-close-btn"
             >
-              <X size={20} weight="regular" aria-hidden="true" className="ailora-sig sig-close" />
+              <AnimatedX size={20} weight="duotone" />
             </button>
           </header>
 

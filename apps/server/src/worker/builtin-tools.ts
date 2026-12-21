@@ -5,6 +5,7 @@ import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import {
   AiloraError,
+  AppIconSpecSchema,
   DEFAULT_SANDBOX_IMAGE,
   EVALUATOR_TOOL_DESCRIPTIONS,
   EVALUATOR_TOOL_INPUT_SCHEMAS,
@@ -4206,6 +4207,7 @@ export function createBuiltinWorkerTools(
                 title: z.string().min(1).max(60),
                 summary: z.string().max(300),
                 app_mode: z.enum(['static', 'interactive']).default('interactive'),
+                app_icon: AppIconSpecSchema.optional(),
               })
               .refine(
                 (value) =>
@@ -4385,6 +4387,7 @@ export function createBuiltinWorkerTools(
                   title: req.title,
                   summary: req.summary,
                   appMode: req.app_mode,
+                  ...(req.app_icon ? { appIcon: req.app_icon } : {}),
                   presentationSurface: 'app_bundle',
                   html: '',
                   bundleStoragePath: stored.storagePath,
@@ -4471,6 +4474,7 @@ export function createBuiltinWorkerTools(
                 title: req.title,
                 summary: req.summary,
                 appMode: req.app_mode,
+                ...(req.app_icon ? { appIcon: req.app_icon } : {}),
                 presentationSurface: 'micro_card',
                 html: sanitizeBoardHtml(rawHtml),
               });
