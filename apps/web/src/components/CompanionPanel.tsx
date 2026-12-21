@@ -17,6 +17,7 @@ import {
 import { Tooltip } from './ui/Tooltip.js';
 import type { PresenceState, ProgressState } from '@ailora/protocol';
 import { formatWaitElapsed, formatLongPendingHint } from '../lib/request-queue.js';
+import { buildReminderEntries } from '../lib/attention-reminders.js';
 import { isFinishedOneShot } from '../lib/routine-status.js';
 import {
   formatCommitmentCadence,
@@ -69,6 +70,8 @@ export interface CompanionPanelProps {
   readonly onChangeTab: (tab: CompanionTab) => void;
   readonly onClose: () => void;
   readonly onDismissAttention?: (() => void | Promise<void>) | undefined;
+  readonly onDismissReminder?: ((item: CapsuleItemRecord) => void | Promise<void>) | undefined;
+  readonly onDismissAllReminders?: (() => void | Promise<void>) | undefined;
   readonly onWhisperEditPortrait: () => void;
   readonly onRestoreDefaultAvatar?: (() => void) | undefined;
   readonly onInspectRun: (runId: string) => void;
@@ -116,13 +119,6 @@ function stripDocExcerpt(md: string): string {
   return first.slice(0, 54).replace(/[:：]+$/, '');
 }
 
-function isCardBackedAttentionItem(item: CapsuleItemRecord): boolean {
-  return (
-    typeof item.dedupe_key === 'string' &&
-    (item.dedupe_key.startsWith('worker_card:') || item.dedupe_key.startsWith('trash_reminder:'))
-  );
-}
-
 export function CompanionPanel({
   open,
   activeTab,
@@ -148,6 +144,8 @@ export function CompanionPanel({
   onChangeTab,
   onClose,
   onDismissAttention,
+  onDismissReminder,
+  onDismissAllReminders,
   onWhisperEditPortrait,
   onRestoreDefaultAvatar,
   onInspectRun,
@@ -159,34 +157,31 @@ export function CompanionPanel({
   const [showAllCommitments, setShowAllCommitments] = useState(false);
   const [collapsedDays, setCollapsedDays] = useState<Record<string, boolean>>({});
   const [dismissingAttention, setDismissingAttention] = useState(false);
+  const [dismissingReminderIds, setDismissingReminderIds] = useState<readonly string[]>([]);
+  const [dismissingAllReminders, setDismissingAllReminders] = useState(false);
 
-  // Requests/cards already own the 请示 ledger surface. Keep capsule/digest for items that
-  // are not backed by a card, and make any item that maps to a request/run clickable.
-  const pendingRequestTitles = useMemo(
-    () =>
-      new Set(
-        requests.filter((r) => r.status === 'pending').map((r) => r.title.trim().toLowerCase()),
-      ),
-    [requests],
+  // Requests/cards already own the 请示 ledger surface. Merge capsule/digest into one
+  // deduplicated reminders list for items not backed by a card or a pending request.
+  const visibleReminders = useMemo(
+    () => buildReminderEntries(capsuleItems, digestItems, requests),
+    [capsuleItems, digestItems, requests],
   );
-  const visibleCapsuleItems = useMemo(
-    () =>
-      capsuleItems.filter(
-        (item) =>
-          !isCardBackedAttentionItem(item) &&
-          !pendingRequestTitles.has(item.title.trim().toLowerCase()),
-      ),
-    [capsuleItems, pendingRequestTitles],
-  );
-  const visibleDigestItems = useMemo(
-    () =>
-      digestItems.filter(
-        (item) =>
-          !isCardBackedAttentionItem(item) &&
-          !pendingRequestTitles.has(item.title.trim().toLowerCase()),
-      ),
-    [digestItems, pendingRequestTitles],
-  );
+  const dismissReminder = (item: CapsuleItemRecord) => {
+    if (!onDismissReminder || dismissingReminderIds.includes(item.id)) return;
+    setDismissingReminderIds((prev) => [...prev, item.id]);
+    void Promise.resolve()
+      .then(() => onDismissReminder(item))
+      .catch(() => undefined)
+      .finally(() => setDismissingReminderIds((prev) => prev.filter((entry) => entry !== item.id)));
+  };
+  const dismissAllReminders = () => {
+    if (!onDismissAllReminders || dismissingAllReminders) return;
+    setDismissingAllReminders(true);
+    void Promise.resolve()
+      .then(() => onDismissAllReminders())
+      .catch(() => undefined)
+      .finally(() => setDismissingAllReminders(false));
+  };
   const findRequestForAttention = (item: CapsuleItemRecord): RequestEntry | undefined =>
     requests.find(
       (r) =>
@@ -629,98 +624,98 @@ export function CompanionPanel({
 
         {activeTab === 'requests' ? (
           <section className="space-y-3">
-            {visibleCapsuleItems.length > 0 ? (
-              <div className="space-y-1.5">
-                <div
-                  className="text-xs font-medium px-1"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  {copy.common.companionGentleNudges}
+            {visibleReminders.length > 0 ? (
+              <div className="space-y-1.5" data-testid="companion-reminders">
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <div
+                    className="text-xs font-medium"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    {copy.common.companionReminders}
+                  </div>
+                  {onDismissAllReminders ? (
+                    <button
+                      type="button"
+                      disabled={dismissingAllReminders}
+                      onClick={dismissAllReminders}
+                      className="inline-flex items-center justify-center rounded-full px-3 text-xs border-0 cursor-pointer disabled:opacity-50"
+                      style={{
+                        minHeight: 44,
+                        background: 'var(--ailora-surface-subtle)',
+                        color: 'var(--ailora-text-secondary)',
+                      }}
+                    >
+                      {copy.common.companionMarkAllRead}
+                    </button>
+                  ) : null}
                 </div>
                 <ul className="space-y-1.5 list-none p-0 m-0">
-                  {visibleCapsuleItems.map((item) => {
-                    const linkedRequest = findRequestForAttention(item);
-                    const linkedRun =
-                      !linkedRequest && item.kind === 'run_alert'
-                        ? runs.find((run) => run.id === item.ref_id)
-                        : undefined;
-                    const itemClass = 'rounded-xl px-3 py-2.5 text-xs';
-                    const itemStyle = {
-                      background: 'var(--ailora-surface-elevated)',
-                      color: 'var(--ailora-text-primary)',
-                    };
+                  {visibleReminders.map((item) => {
+                    const linkedRequest =
+                      item.kind === 'run_alert' ? undefined : findRequestForAttention(item);
                     return (
-                      <li key={item.id}>
-                        {linkedRequest ? (
-                          <button
-                            type="button"
-                            onClick={() => onInspectRequest(linkedRequest.id)}
-                            className={`w-full text-left cursor-pointer border-0 ${itemClass}`}
-                            style={itemStyle}
-                          >
-                            {item.title}
-                          </button>
-                        ) : linkedRun ? (
-                          <button
-                            type="button"
-                            onClick={() => onInspectRun(linkedRun.id)}
-                            className={`w-full text-left cursor-pointer border-0 ${itemClass}`}
-                            style={itemStyle}
-                          >
-                            {item.title}
-                          </button>
-                        ) : (
-                          <div className={itemClass} style={itemStyle}>
-                            {item.title}
-                          </div>
-                        )}
+                      <li key={item.id} data-reminder-id={item.id} data-reminder-kind={item.kind}>
+                        <div
+                          className="flex items-center gap-2 rounded-xl pl-3 pr-1.5 py-1.5 text-xs"
+                          style={{
+                            background: 'var(--ailora-surface-elevated)',
+                            color: 'var(--ailora-text-primary)',
+                          }}
+                        >
+                          {item.kind === 'run_alert' ? (
+                            <button
+                              type="button"
+                              onClick={() => onInspectRun(item.ref_id)}
+                              className="min-w-0 flex-1 text-left border-0 bg-transparent p-0 cursor-pointer"
+                              style={{ color: 'inherit', minHeight: 44 }}
+                            >
+                              <span className="block break-words">{item.title}</span>
+                            </button>
+                          ) : linkedRequest ? (
+                            <button
+                              type="button"
+                              onClick={() => onInspectRequest(linkedRequest.id)}
+                              className="min-w-0 flex-1 text-left border-0 bg-transparent p-0 cursor-pointer"
+                              style={{ color: 'inherit', minHeight: 44 }}
+                            >
+                              <span className="block break-words">{item.title}</span>
+                            </button>
+                          ) : (
+                            <span
+                              className="min-w-0 flex-1 flex items-center"
+                              style={{ minHeight: 44 }}
+                            >
+                              <span className="block break-words">{item.title}</span>
+                            </span>
+                          )}
+                          {onDismissReminder ? (
+                            <button
+                              type="button"
+                              disabled={dismissingReminderIds.includes(item.id)}
+                              aria-label={copy.common.companionReminderDismissAriaTemplate.replace(
+                                '{title}',
+                                item.title,
+                              )}
+                              onClick={() => dismissReminder(item)}
+                              className="shrink-0 inline-flex items-center justify-center rounded-full px-3 text-xs border-0 cursor-pointer disabled:opacity-50"
+                              style={{
+                                minHeight: 44,
+                                minWidth: 44,
+                                background: 'var(--ailora-surface-subtle)',
+                                color: 'var(--ailora-text-secondary)',
+                              }}
+                            >
+                              {copy.common.attentionDismissLabel}
+                            </button>
+                          ) : null}
+                        </div>
                       </li>
                     );
                   })}
                 </ul>
               </div>
             ) : null}
-            {visibleDigestItems.length > 0 ? (
-              <div className="space-y-1.5">
-                <div
-                  className="text-xs font-medium px-1"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  {copy.common.companionSavedForLater}
-                </div>
-                <ul className="space-y-1.5 list-none p-0 m-0">
-                  {visibleDigestItems.map((item) => {
-                    const linkedRequest = findRequestForAttention(item);
-                    const itemClass = 'rounded-xl px-3 py-2.5 text-xs';
-                    const itemStyle = {
-                      background: 'var(--ailora-surface-elevated)',
-                      color: 'var(--ailora-text-secondary)',
-                    };
-                    return (
-                      <li key={item.id}>
-                        {linkedRequest ? (
-                          <button
-                            type="button"
-                            onClick={() => onInspectRequest(linkedRequest.id)}
-                            className={`w-full text-left cursor-pointer border-0 ${itemClass}`}
-                            style={itemStyle}
-                          >
-                            {item.title}
-                          </button>
-                        ) : (
-                          <div className={itemClass} style={itemStyle}>
-                            {item.title}
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            ) : null}
-            {requests.length === 0 &&
-            visibleCapsuleItems.length === 0 &&
-            visibleDigestItems.length === 0 ? (
+            {requests.length === 0 && visibleReminders.length === 0 ? (
               <div
                 className="py-10 text-center text-xs"
                 style={{ color: 'var(--ailora-text-muted)' }}
@@ -753,26 +748,42 @@ export function CompanionPanel({
                       <button
                         type="button"
                         onClick={() => onInspectRequest(req.id)}
-                        className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs border-0 cursor-pointer "
+                        className="w-full flex flex-col gap-1.5 rounded-xl px-3 py-2.5 text-left text-xs border-0 cursor-pointer "
                         style={{
                           background: 'var(--ailora-surface-elevated)',
                           color: 'var(--ailora-text-primary)',
                         }}
                       >
-                        <span className="min-w-0 flex-1 space-y-0.5">
-                          <span className="block truncate font-medium">{req.title}</span>
-                          {req.subtitle ? (
+                        <span className="flex items-start justify-between gap-2">
+                          <span className="min-w-0 flex-1 break-words font-medium">
+                            {req.title}
+                          </span>
+                          <span className="flex items-center gap-1.5 shrink-0">
                             <span
-                              className="block truncate text-xs"
-                              style={{ color: 'var(--ailora-text-muted)' }}
+                              className="rounded-full px-2 py-0.5 text-xs font-medium"
+                              style={{ background: pillBg, color: pillInk }}
                             >
-                              {req.subtitle}
+                              {req.dismissed_at
+                                ? copy.requestStatus.dismissed
+                                : ((copy.requestStatus as Record<string, string>)[req.status] ??
+                                  req.status)}
                             </span>
-                          ) : null}
+                            <ChevronRight
+                              size={16}
+                              aria-hidden="true"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            />
+                          </span>
                         </span>
-                        <span className="flex items-center gap-1.5 shrink-0">
+                        <span className="flex items-start justify-between gap-2">
                           <span
-                            className="text-right"
+                            className="min-w-0 flex-1 break-words text-xs"
+                            style={{ color: 'var(--ailora-text-muted)' }}
+                          >
+                            {req.subtitle ?? ''}
+                          </span>
+                          <span
+                            className="shrink-0 text-right"
                             style={{
                               color: 'var(--ailora-text-muted)',
                               fontSize: 'var(--ailora-text-xs)',
@@ -796,20 +807,6 @@ export function CompanionPanel({
                               </span>
                             ) : null}
                           </span>
-                          <span
-                            className="rounded-full px-2 py-0.5 text-xs font-medium"
-                            style={{ background: pillBg, color: pillInk }}
-                          >
-                            {req.dismissed_at
-                              ? copy.requestStatus.dismissed
-                              : ((copy.requestStatus as Record<string, string>)[req.status] ??
-                                req.status)}
-                          </span>
-                          <ChevronRight
-                            size={16}
-                            aria-hidden="true"
-                            style={{ color: 'var(--ailora-text-muted)' }}
-                          />
                         </span>
                       </button>
                     </li>

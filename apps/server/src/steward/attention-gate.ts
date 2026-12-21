@@ -22,6 +22,20 @@ export interface AttentionQueueRow {
   readonly suppressed_reason?: string | null;
 }
 
+export interface DismissAttentionInput {
+  readonly id?: string | undefined;
+  readonly all?: boolean | undefined;
+}
+
+export interface DismissAttentionResult {
+  readonly dismissed: number;
+  readonly dismissed_ids: readonly string[];
+}
+
+export function normalizeAttentionTitle(title: string): string {
+  return title.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
 export interface AttentionCandidateInput {
   readonly kind: AttentionKind;
   readonly refId: string;
@@ -286,6 +300,110 @@ export class AttentionGate {
         .run(nowIso, reason, ...params);
       return Number(res.changes);
     });
+  }
+
+  /**
+   * Resolves unread capsule/digest reminders when the user acknowledges them. Rows tied to
+   * pending approvals/checkpoints, pending request cards, or legacy card-backed reminders are
+   * always protected: dismissing reminds the user, it never dismisses a pending request or
+   * weakens an approval boundary. A single-item dismissal also resolves duplicate copies that
+   * share `(kind, ref_id)` or the normalized title so the same alert cannot reappear.
+   */
+  dismissUnread(
+    input: DismissAttentionInput,
+    nowIso = new Date().toISOString(),
+    reason = 'user_read',
+  ): DismissAttentionResult {
+    return withImmediateTx(this.db, () => {
+      const protectedIds = this.loadProtectedAttentionIds();
+      const unresolved = this.db
+        .prepare(
+          `SELECT id, kind, ref_id, title FROM attention_queue
+           WHERE resolved_at IS NULL AND surface_target IN ('capsule', 'digest')
+           ORDER BY created_at DESC, rowid DESC`,
+        )
+        .all() as unknown as Array<{
+        id: string;
+        kind: AttentionKind;
+        ref_id: string;
+        title: string;
+      }>;
+      let candidates: typeof unresolved;
+      if (input.all === true) {
+        candidates = unresolved;
+      } else if (input.id) {
+        const target = unresolved.find((row) => row.id === input.id);
+        if (!target || protectedIds.has(target.id)) return { dismissed: 0, dismissed_ids: [] };
+        const targetTitle = normalizeAttentionTitle(target.title);
+        candidates = unresolved.filter(
+          (row) =>
+            (row.kind === target.kind && row.ref_id === target.ref_id) ||
+            normalizeAttentionTitle(row.title) === targetTitle,
+        );
+      } else {
+        return { dismissed: 0, dismissed_ids: [] };
+      }
+      const dismissableIds = candidates.map((row) => row.id).filter((id) => !protectedIds.has(id));
+      if (dismissableIds.length === 0) return { dismissed: 0, dismissed_ids: [] };
+      const dismissedIds: string[] = [];
+      const update = this.db.prepare(
+        `UPDATE attention_queue
+         SET resolved_at = ?, suppressed_reason = COALESCE(suppressed_reason, ?)
+         WHERE id = ? AND resolved_at IS NULL`,
+      );
+      for (const id of dismissableIds) {
+        const res = update.run(nowIso, reason, id);
+        if (Number(res.changes) === 0) continue;
+        dismissedIds.push(id);
+        appendEventLog(this.db, {
+          eventType: 'capsule.updated',
+          entityType: 'attention',
+          entityId: id,
+          payload: { attention_id: id, dismissed: true, reason },
+          createdAt: nowIso,
+        });
+        appendAuditLog(this.db, {
+          actor: 'user',
+          plane: 'steward',
+          action: 'attention.dismissed',
+          targetRef: id,
+          metadata: { reason },
+          timestamp: nowIso,
+        });
+      }
+      return { dismissed: dismissedIds.length, dismissed_ids: dismissedIds };
+    });
+  }
+
+  private loadProtectedAttentionIds(): Set<string> {
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM attention_queue WHERE kind = 'approval'
+         UNION
+         SELECT aq.id FROM attention_queue aq
+           JOIN approvals a ON a.status = 'pending'
+            AND (aq.ref_id = a.id OR aq.ref_id = a.run_id OR aq.ref_id = a.card_message_id)
+         UNION
+         SELECT aq.id FROM attention_queue aq
+           JOIN human_checkpoints h ON h.status = 'pending'
+            AND (aq.ref_id = h.id OR aq.ref_id = h.run_id OR aq.ref_id = h.card_message_id)
+         UNION
+         SELECT aq.id FROM attention_queue aq
+           JOIN messages m ON m.id IN (
+             SELECT card_message_id FROM approvals WHERE status = 'pending'
+             UNION
+             SELECT card_message_id FROM human_checkpoints WHERE status = 'pending'
+             UNION
+             SELECT message_id FROM interaction_cards WHERE status = 'pending'
+           )
+           AND CASE WHEN json_valid(m.content_json) = 1
+                    THEN json_extract(m.content_json, '$.attention_id') END = aq.id
+         UNION
+         SELECT id FROM attention_queue
+           WHERE dedupe_key LIKE 'worker_card:%' OR dedupe_key LIKE 'trash_reminder:%'`,
+      )
+      .all() as Array<{ id: string }>;
+    return new Set(rows.map((row) => row.id));
   }
 
   /** Marks expired unread items resolved so they cannot surface late. */

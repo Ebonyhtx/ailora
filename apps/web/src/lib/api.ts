@@ -198,6 +198,17 @@ export const ailoraApi = {
     return requestJson('/api/attention/digest');
   },
 
+  dismissAttention(input: { readonly id: string } | { readonly all: true }): Promise<{
+    readonly ok: boolean;
+    readonly dismissed: number;
+    readonly dismissed_ids: readonly string[];
+  }> {
+    return requestJson('/api/attention/dismiss', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
   dismissProgressAttention(threadId?: string): Promise<{
     readonly ok: boolean;
     readonly progress: {

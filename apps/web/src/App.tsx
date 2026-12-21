@@ -8,6 +8,7 @@ import type {
 } from '@ailora/protocol';
 import type { ThemeId, ThemePreference } from '@ailora/design-tokens';
 import { ailoraApi, ApiRequestError } from './lib/api.js';
+import { reminderIdentityMatches } from './lib/attention-reminders.js';
 import { formatLocalizedError } from './lib/errors.js';
 import { getCopy } from './lib/i18n.js';
 import { WebOutboxService } from './lib/idb-outbox.js';
@@ -534,6 +535,46 @@ export function App() {
       showTransientNote(formatLocalizedError(err, locale));
     }
   }, [locale, progress, showTransientNote]);
+
+  const handleDismissReminder = useCallback(
+    async (item: CapsuleItemRecord) => {
+      const previousCapsule = capsuleItems;
+      const previousDigest = digestItems;
+      const matches = (candidate: CapsuleItemRecord) => reminderIdentityMatches(candidate, item);
+      setCapsuleItems((prev) => prev.filter((candidate) => !matches(candidate)));
+      setDigestItems((prev) => prev.filter((candidate) => !matches(candidate)));
+      try {
+        const result = await ailoraApi.dismissAttention({ id: item.id });
+        const dismissed = new Set(result.dismissed_ids);
+        // Reconcile from the snapshot: a protected/no-op response restores the row instead of
+        // letting the optimistic removal silently drop it until the next refresh.
+        setCapsuleItems(previousCapsule.filter((candidate) => !dismissed.has(candidate.id)));
+        setDigestItems(previousDigest.filter((candidate) => !dismissed.has(candidate.id)));
+      } catch (err) {
+        setCapsuleItems(previousCapsule);
+        setDigestItems(previousDigest);
+        showTransientNote(formatLocalizedError(err, locale));
+      }
+    },
+    [capsuleItems, digestItems, locale, showTransientNote],
+  );
+
+  const handleDismissAllReminders = useCallback(async () => {
+    const previousCapsule = capsuleItems;
+    const previousDigest = digestItems;
+    setCapsuleItems([]);
+    setDigestItems([]);
+    try {
+      const result = await ailoraApi.dismissAttention({ all: true });
+      const dismissed = new Set(result.dismissed_ids);
+      setCapsuleItems(previousCapsule.filter((candidate) => !dismissed.has(candidate.id)));
+      setDigestItems(previousDigest.filter((candidate) => !dismissed.has(candidate.id)));
+    } catch (err) {
+      setCapsuleItems(previousCapsule);
+      setDigestItems(previousDigest);
+      showTransientNote(formatLocalizedError(err, locale));
+    }
+  }, [capsuleItems, digestItems, locale, showTransientNote]);
 
   const handleInspectRun = useCallback(
     (runId: string) => {
@@ -2730,6 +2771,8 @@ export function App() {
           })
         }
         onDismissAttention={handleDismissAttention}
+        onDismissReminder={handleDismissReminder}
+        onDismissAllReminders={handleDismissAllReminders}
         onWhisperEditPortrait={() => seedComposerIdempotent(copy.whisperEditPortrait)}
         onRestoreDefaultAvatar={async () => {
           const updated = await ailoraApi.patchCharacter({ restore_default_avatar: true });

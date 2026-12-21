@@ -45,8 +45,9 @@ export interface CommonCopy {
   readonly companionQuietDesk: string;
   readonly companionStepsDoneTemplate: string;
   readonly companionWaitingBadge: string;
-  readonly companionGentleNudges: string;
-  readonly companionSavedForLater: string;
+  readonly companionReminders: string;
+  readonly companionMarkAllRead: string;
+  readonly companionReminderDismissAriaTemplate: string;
   readonly companionRequestsEmpty: string;
   readonly companionRequestWaitingTemplate: string;
   readonly companionPanelAriaLabel: string;
@@ -191,8 +192,9 @@ export const COMMON_ZH: CommonCopy = {
   companionQuietDesk: '眼下清净，暂无足迹记录',
   companionStepsDoneTemplate: '已办 {done}/{total} 步',
   companionWaitingBadge: '等确认',
-  companionGentleNudges: '轻声提醒',
-  companionSavedForLater: '稍后回顾',
+  companionReminders: '提醒',
+  companionMarkAllRead: '全部已读',
+  companionReminderDismissAriaTemplate: '知道了：划掉提醒「{title}」',
   companionRequestsEmpty: '案头清净，没有待你过目的请示',
   companionRequestWaitingTemplate: '已等 {elapsed}',
   companionPanelAriaLabel: 'Companion Panel',
@@ -355,8 +357,9 @@ export const COMMON_EN: CommonCopy = {
   companionQuietDesk: 'Quiet desk — nothing recorded yet.',
   companionStepsDoneTemplate: '{done}/{total} steps done',
   companionWaitingBadge: 'Waiting',
-  companionGentleNudges: 'Gentle nudges',
-  companionSavedForLater: 'Saved for later',
+  companionReminders: 'Reminders',
+  companionMarkAllRead: 'Mark all read',
+  companionReminderDismissAriaTemplate: 'Got it: dismiss reminder "{title}"',
   companionRequestsEmpty: 'All quiet — nothing awaits your word.',
   companionRequestWaitingTemplate: 'waiting {elapsed}',
   companionPanelAriaLabel: 'Companion Panel',

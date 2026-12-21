@@ -7064,6 +7064,377 @@ describe('POST /api/progress/dismiss', () => {
   });
 });
 
+describe('POST /api/attention/dismiss', () => {
+  it('enforces auth/CSRF/strict schema, dedupes reminders, and never dismisses pending approvals/checkpoints/cards', async () => {
+    const ctx = createTestServer();
+    try {
+      const gate = new AttentionGate(ctx.db);
+      const nowIso = '2026-12-21T10:00:00.000Z';
+      const a1 = gate.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: 'run_demo',
+        title: '任务快完成了',
+        urgency: 0.8,
+        actionability: 0.8,
+        dedupeKey: 'probe:a1',
+        nowIso,
+      });
+      const a2 = gate.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: 'run_demo',
+        title: '任务重复告警',
+        urgency: 0.8,
+        actionability: 0.8,
+        dedupeKey: 'probe:a2',
+        nowIso,
+      });
+      const a3 = gate.evaluateAndEnqueue({
+        kind: 'digest',
+        refId: 'digest_title_dup',
+        title: '  任务快完成了  ',
+        urgency: 0.6,
+        actionability: 0.6,
+        dedupeKey: 'probe:a3',
+        nowIso,
+      });
+      const d1 = gate.evaluateAndEnqueue({
+        kind: 'digest',
+        refId: 'digest_1',
+        title: '稍后看看这个',
+        urgency: 0.5,
+        actionability: 0.5,
+        preferredSurface: 'digest',
+        dedupeKey: 'probe:d1',
+        nowIso,
+      });
+      expect(a1.surface_target).toBe('capsule');
+      expect(d1.surface_target).toBe('digest');
+      const approvalTitleDup = gate.evaluateAndEnqueue({
+        kind: 'digest',
+        refId: 'digest_approval_dup',
+        title: ' 待你确认的付款 ',
+        urgency: 0.5,
+        actionability: 0.5,
+        preferredSurface: 'digest',
+        dedupeKey: 'probe:approval-dup',
+        nowIso,
+      });
+
+      const run = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'attn_dismiss_pending_run',
+        trace_id: 'tr_attn_dismiss',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '待确认任务',
+        intent: 'test',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: { max_rounds: 4, max_cost_usd: 1, timeout_ms: 60_000, durability: 'async' },
+        input_refs: [],
+      });
+      const runId = run.run.id;
+      const approvalAttention = gate.evaluateAndEnqueue({
+        kind: 'approval',
+        refId: 'apr_pending_1',
+        title: '待你确认的付款',
+        urgency: 0.99,
+        actionability: 0.99,
+        requiresExplicitApproval: true,
+        dedupeKey: 'probe:approval',
+        nowIso,
+      });
+      ctx.db
+        .prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
+           VALUES ('msg_apr_pending', 'thread_main', 'card', ?, NULL, ?, 1, ?)`,
+        )
+        .run(
+          JSON.stringify({
+            id: 'msg_apr_pending',
+            kind: 'approval',
+            card_kind: 'approval',
+            approval_id: 'apr_pending_1',
+            attention_id: approvalAttention.id,
+            status: 'pending',
+          }),
+          runId,
+          nowIso,
+        );
+      ctx.db
+        .prepare(
+          `INSERT INTO approvals (
+             id, run_id, card_message_id, idempotency_key, connector, destination, use_case,
+             impact_summary, script_preview, scope, risk_tier, biometric_verified, status,
+             expires_at, created_at
+           ) VALUES ('apr_pending_1', ?, 'msg_apr_pending', NULL, 'http', 'example.com',
+                     'worker_web_fetch', '待确认操作', NULL, 'once', 'medium', 0, 'pending', ?, ?)`,
+        )
+        .run(runId, '2027-01-01T00:00:00.000Z', nowIso);
+
+      const checkpointAttention = gate.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: runId,
+        title: '等待检查点确认',
+        urgency: 0.9,
+        actionability: 0.9,
+        dedupeKey: 'probe:checkpoint',
+        nowIso,
+      });
+      ctx.db
+        .prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
+           VALUES ('msg_hcp_pending', 'thread_main', 'card', ?, NULL, ?, 1, ?)`,
+        )
+        .run(
+          JSON.stringify({
+            id: 'msg_hcp_pending',
+            kind: 'checkpoint',
+            attention_id: checkpointAttention.id,
+            status: 'pending',
+          }),
+          runId,
+          nowIso,
+        );
+      ctx.db
+        .prepare(
+          `INSERT INTO human_checkpoints (
+             id, run_id, thread_id, card_message_id, kind, title, prompt, status, created_at, updated_at
+           ) VALUES ('hcp_pending_1', ?, 'thread_main', 'msg_hcp_pending', 'delivery',
+                     '交付确认', '请确认交付', 'pending', ?, ?)`,
+        )
+        .run(runId, nowIso, nowIso);
+
+      const cardAttention = gate.evaluateAndEnqueue({
+        kind: 'digest',
+        refId: 'card_backed_ref',
+        title: '卡片关联提醒',
+        urgency: 0.7,
+        actionability: 0.7,
+        preferredSurface: 'digest',
+        dedupeKey: 'probe:card',
+        nowIso,
+      });
+      ctx.db
+        .prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
+           VALUES ('msg_crd_pending', 'thread_main', 'card', ?, NULL, ?, 1, ?)`,
+        )
+        .run(
+          JSON.stringify({
+            id: 'msg_crd_pending',
+            kind: 'card',
+            card_kind: 'question',
+            attention_id: cardAttention.id,
+            status: 'pending',
+          }),
+          runId,
+          nowIso,
+        );
+      ctx.db
+        .prepare(
+          `INSERT INTO interaction_cards (
+             id, thread_id, message_id, run_id, card_kind, title, questions_json,
+             status, blocks_presence, created_at, updated_at
+           ) VALUES ('crd_pending_1', 'thread_main', 'msg_crd_pending', ?, 'question',
+                     '等待选择', '[]', 'pending', 0, ?, ?)`,
+        )
+        .run(runId, nowIso, nowIso);
+
+      const unauth = await ctx.app.request('/api/attention/dismiss', {
+        method: 'POST',
+        body: JSON.stringify({ all: true }),
+      });
+      expect(unauth.status).toBe(401);
+
+      const inviteRes = await ctx.app.request('/api/pairing/invites', {
+        method: 'POST',
+        body: '{}',
+      });
+      const invite = (await inviteRes.json()) as { invite_id: string; one_time_secret: string };
+      const redeem = await ctx.app.request('/api/pairing/redeem', {
+        method: 'POST',
+        body: JSON.stringify({
+          invite_id: invite.invite_id,
+          one_time_secret: invite.one_time_secret,
+          device_name: 'Desk Browser',
+          platform: 'web',
+        }),
+      });
+      expect(redeem.status).toBe(200);
+      const sessionCookie = (redeem.headers.get('set-cookie') ?? '').split(';')[0]!;
+      const badOrigin = await ctx.app.request('/api/attention/dismiss', {
+        method: 'POST',
+        headers: {
+          cookie: sessionCookie,
+          host: 'ailora.local',
+          origin: 'https://evil.example.com',
+        },
+        body: JSON.stringify({ all: true }),
+      });
+      expect(badOrigin.status).toBe(403);
+
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Attention Dismiss', platform: 'cli' });
+      const authHeaders = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      for (const badBody of [
+        '{}',
+        '{"all":false}',
+        '{"id":""}',
+        '{"id":"att_1","all":true}',
+        '{"unexpected":true}',
+      ]) {
+        const invalid = await ctx.app.request('/api/attention/dismiss', {
+          method: 'POST',
+          headers: authHeaders,
+          body: badBody,
+        });
+        expect(invalid.status).toBe(400);
+        expect(((await invalid.json()) as { error: { code: string } }).error.code).toBe(
+          'ERR_VALIDATION',
+        );
+      }
+
+      const resolved = (id: string) =>
+        (
+          ctx.db.prepare('SELECT resolved_at FROM attention_queue WHERE id = ?').get(id) as {
+            resolved_at: string | null;
+          }
+        ).resolved_at;
+
+      // Clicking a protected row by id is a complete no-op: even an unprotected duplicate that
+      // shares its normalized title must stay unread.
+      const protectedAttempt = await ctx.app.request('/api/attention/dismiss', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ id: approvalAttention.id }),
+      });
+      expect(protectedAttempt.status).toBe(200);
+      expect(await protectedAttempt.json()).toMatchObject({
+        ok: true,
+        dismissed: 0,
+        dismissed_ids: [],
+      });
+      expect(resolved(approvalAttention.id)).toBeNull();
+      expect(resolved(approvalTitleDup.id)).toBeNull();
+      const duplicateSingle = await ctx.app.request('/api/attention/dismiss', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ id: approvalTitleDup.id }),
+      });
+      expect(duplicateSingle.status).toBe(200);
+      expect(await duplicateSingle.json()).toMatchObject({
+        ok: true,
+        dismissed: 1,
+        dismissed_ids: [approvalTitleDup.id],
+      });
+      expect(resolved(approvalTitleDup.id)).toBeTruthy();
+      expect(resolved(approvalAttention.id)).toBeNull();
+
+      // Single dismissal also resolves duplicates sharing (kind, ref_id) or normalized title.
+      const single = await ctx.app.request('/api/attention/dismiss', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ id: a1.id }),
+      });
+      expect(single.status).toBe(200);
+      expect(await single.json()).toMatchObject({
+        ok: true,
+        dismissed: 3,
+        dismissed_ids: expect.arrayContaining([a1.id, a2.id, a3.id]),
+      });
+      expect(resolved(a1.id)).toBeTruthy();
+      expect(resolved(a2.id)).toBeTruthy();
+      expect(resolved(a3.id)).toBeTruthy();
+      expect(resolved(d1.id)).toBeNull();
+      expect(resolved(approvalAttention.id)).toBeNull();
+      expect(resolved(checkpointAttention.id)).toBeNull();
+      expect(resolved(cardAttention.id)).toBeNull();
+
+      const capsuleAfterSingle = (await (
+        await ctx.app.request('/api/attention/capsule', { headers: authHeaders })
+      ).json()) as {
+        capsule_items?: Array<{ id: string }>;
+        digest_items?: Array<{ id: string }>;
+      };
+      expect(capsuleAfterSingle.capsule_items?.some((i) => i.id === a1.id)).toBeFalsy();
+      expect(capsuleAfterSingle.digest_items?.some((i) => i.id === d1.id)).toBe(true);
+
+      const singleRest = await ctx.app.request('/api/attention/dismiss', {
+        method: 'POST',
+        headers: {
+          cookie: sessionCookie,
+          host: 'ailora.local',
+          origin: 'https://ailora.local',
+        },
+        body: JSON.stringify({ id: d1.id }),
+      });
+      expect(singleRest.status).toBe(200);
+      expect(await singleRest.json()).toMatchObject({
+        ok: true,
+        dismissed: 1,
+        dismissed_ids: [d1.id],
+      });
+      const digestAfterSingle = (await (
+        await ctx.app.request('/api/attention/digest', { headers: authHeaders })
+      ).json()) as { items: Array<{ id: string }> };
+      expect(digestAfterSingle.items.some((i) => i.id === d1.id)).toBe(false);
+
+      // Another unprotected item is cleared by all=true, while protected rows stay untouched.
+      const b1 = gate.evaluateAndEnqueue({
+        kind: 'run_alert',
+        refId: 'run_other',
+        title: '另一个任务完成提醒',
+        urgency: 0.7,
+        actionability: 0.7,
+        dedupeKey: 'probe:b1',
+        nowIso,
+      });
+      const allRes = await ctx.app.request('/api/attention/dismiss', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ all: true }),
+      });
+      expect(allRes.status).toBe(200);
+      expect(await allRes.json()).toMatchObject({
+        ok: true,
+        dismissed: 1,
+        dismissed_ids: [b1.id],
+      });
+      expect(resolved(b1.id)).toBeTruthy();
+      expect(resolved(approvalAttention.id)).toBeNull();
+      expect(resolved(checkpointAttention.id)).toBeNull();
+      expect(resolved(cardAttention.id)).toBeNull();
+      expect(
+        (
+          ctx.db.prepare("SELECT status FROM approvals WHERE id = 'apr_pending_1'").get() as {
+            status: string;
+          }
+        ).status,
+      ).toBe('pending');
+      expect(
+        (
+          ctx.db
+            .prepare("SELECT status FROM human_checkpoints WHERE id = 'hcp_pending_1'")
+            .get() as { status: string }
+        ).status,
+      ).toBe('pending');
+      expect(
+        (
+          ctx.db
+            .prepare("SELECT status FROM interaction_cards WHERE id = 'crd_pending_1'")
+            .get() as { status: string }
+        ).status,
+      ).toBe('pending');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+});
+
 describe('deriveDelegatedTitle', () => {
   it('strips internal machine IDs and ID-only clauses from user-visible task titles', () => {
     expect(

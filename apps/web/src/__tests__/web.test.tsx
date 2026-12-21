@@ -374,6 +374,81 @@ describe('Ailora v9.0 Web App', () => {
     const deletedThreadMessageRequests: string[] = [];
     const deletedThreadIds = new Set<string>();
     const wsConnectSeqs: number[] = [];
+    const dismissAttentionBodies: unknown[] = [];
+    type ReminderFixture = {
+      id: string;
+      kind: 'run_alert' | 'digest' | 'approval';
+      ref_id: string;
+      title: string;
+      surface_target: string;
+      expires_at: null;
+    };
+    const attentionCapsule: {
+      capsule_items: ReminderFixture[];
+      digest_items: ReminderFixture[];
+    } = {
+      capsule_items: [
+        {
+          id: 'att_run_1',
+          kind: 'run_alert',
+          ref_id: 'run_1',
+          title: '归档已完成提醒',
+          surface_target: 'capsule',
+          expires_at: null,
+        },
+        {
+          id: 'att_run_dup',
+          kind: 'run_alert',
+          ref_id: 'run_1',
+          title: '归档重复告警',
+          surface_target: 'capsule',
+          expires_at: null,
+        },
+        {
+          id: 'att_pending_dup',
+          kind: 'run_alert',
+          ref_id: 'run_other',
+          title: '外发本周书单邮件',
+          surface_target: 'capsule',
+          expires_at: null,
+        },
+        {
+          id: 'att_approval_wait',
+          kind: 'approval',
+          ref_id: 'apr_wait',
+          title: '等待你确认：外发本周书单邮件',
+          surface_target: 'capsule',
+          expires_at: null,
+        },
+      ],
+      digest_items: [
+        {
+          id: 'att_pending_ref_dup',
+          kind: 'digest',
+          ref_id: 'apr_1',
+          title: '同一请求的重复提醒',
+          surface_target: 'digest',
+          expires_at: null,
+        },
+        {
+          id: 'att_title_dup',
+          kind: 'digest',
+          ref_id: 'digest_title_dup',
+          title: '  归档已完成提醒  ',
+          surface_target: 'digest',
+          expires_at: null,
+        },
+        {
+          id: 'att_digest_1',
+          kind: 'digest',
+          ref_id: 'digest_1',
+          title: '稍后再读的资料',
+          surface_target: 'digest',
+          expires_at: null,
+        },
+      ],
+    };
+    let dismissMode: 'normal' | 'fail' | 'empty' = 'normal';
     vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation((sinceSeq: number) => {
       wsConnectSeqs.push(sinceSeq);
     });
@@ -474,6 +549,48 @@ describe('Ailora v9.0 Web App', () => {
         });
       }
       if (url === '/api/requests') return jsonResponse({ items: fixtures.requests });
+      if (url === '/api/attention/capsule') return jsonResponse(attentionCapsule);
+      if (url === '/api/attention/dismiss' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { id?: string; all?: boolean };
+        dismissAttentionBodies.push(body);
+        if (dismissMode === 'fail') {
+          dismissMode = 'normal';
+          return jsonResponse({ error: { code: 'ERR_INTERNAL', message: 'dismiss failed' } }, 500);
+        }
+        if (dismissMode === 'empty') {
+          dismissMode = 'normal';
+          return jsonResponse({ ok: true, dismissed: 0, dismissed_ids: [] });
+        }
+        const allItems = [...attentionCapsule.capsule_items, ...attentionCapsule.digest_items];
+        const normalize = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
+        let ids: string[];
+        if (body.all === true) {
+          ids = ['att_run_1', 'att_run_dup', 'att_title_dup', 'att_digest_1'];
+          attentionCapsule.capsule_items = attentionCapsule.capsule_items.filter(
+            (item) => item.id === 'att_pending_dup',
+          );
+          attentionCapsule.digest_items = [];
+        } else {
+          const target = allItems.find((item) => item.id === body.id);
+          ids = target
+            ? allItems
+                .filter(
+                  (item) =>
+                    item.id === target.id ||
+                    (item.kind === target.kind && item.ref_id === target.ref_id) ||
+                    normalize(item.title) === normalize(target.title),
+                )
+                .map((item) => item.id)
+            : [];
+          attentionCapsule.capsule_items = attentionCapsule.capsule_items.filter(
+            (item) => !ids.includes(item.id),
+          );
+          attentionCapsule.digest_items = attentionCapsule.digest_items.filter(
+            (item) => !ids.includes(item.id),
+          );
+        }
+        return jsonResponse({ ok: true, dismissed: ids.length, dismissed_ids: ids });
+      }
       if (url === '/api/requests/req_expired') {
         return jsonResponse({
           id: 'req_expired',
@@ -707,8 +824,71 @@ describe('Ailora v9.0 Web App', () => {
     const openDialog = document.querySelector('dialog[open]') as HTMLDialogElement;
     fireEvent.click(within(openDialog).getByRole('button', { name: '收合' }));
 
-    // Panel Tab 2 (请示): shows statuses and disables expired button
+    // Panel Tab 2 (请示): merged reminders + ledger; dismissing reminders never touches approvals
     fireEvent.click(within(panel).getByRole('tab', { name: '请示' }));
+    expect(within(panel).queryByText('轻声提醒')).toBeNull();
+    expect(within(panel).queryByText('稍后回顾')).toBeNull();
+    const reminders = () => within(panel).getByTestId('companion-reminders');
+    expect(within(reminders()).getByText('提醒')).toBeTruthy();
+    expect(within(reminders()).getByText('归档已完成提醒')).toBeTruthy();
+    expect(within(reminders()).queryByText('归档重复告警')).toBeNull();
+    expect(within(reminders()).queryByText('外发本周书单邮件')).toBeNull();
+    expect(within(reminders()).queryByText('等待你确认：外发本周书单邮件')).toBeNull();
+    expect(within(reminders()).queryByText('同一请求的重复提醒')).toBeNull();
+    expect(within(reminders()).getByText('稍后再读的资料')).toBeTruthy();
+    const reminderRow = within(reminders())
+      .getByText('归档已完成提醒')
+      .closest('li') as HTMLElement;
+    const dismissReminderBtn = within(reminderRow).getByRole('button', {
+      name: '知道了：划掉提醒「归档已完成提醒」',
+    });
+    expect(dismissReminderBtn.style.minHeight).toBe('44px');
+
+    // Optimistic removal rolls back both on a failed request and on a protected no-op response.
+    dismissMode = 'fail';
+    fireEvent.click(dismissReminderBtn);
+    await waitFor(() => expect(dismissAttentionBodies).toHaveLength(1));
+    await waitFor(() => expect(within(reminders()).getByText('归档已完成提醒')).toBeTruthy());
+    dismissMode = 'empty';
+    const noopRow = within(reminders()).getByText('归档已完成提醒').closest('li') as HTMLElement;
+    fireEvent.click(
+      within(noopRow).getByRole('button', {
+        name: '知道了：划掉提醒「归档已完成提醒」',
+      }),
+    );
+    await waitFor(() => expect(dismissAttentionBodies).toHaveLength(2));
+    await waitFor(() => expect(within(reminders()).getByText('归档已完成提醒')).toBeTruthy());
+
+    const successRow = within(reminders()).getByText('归档已完成提醒').closest('li') as HTMLElement;
+    fireEvent.click(
+      within(successRow).getByRole('button', {
+        name: '知道了：划掉提醒「归档已完成提醒」',
+      }),
+    );
+    await waitFor(() => expect(dismissAttentionBodies).toHaveLength(3));
+    expect(dismissAttentionBodies[2]).toEqual({ id: 'att_run_1' });
+    await waitFor(() => expect(within(reminders()).queryByText('归档已完成提醒')).toBeNull());
+    expect(within(reminders()).getByText('稍后再读的资料')).toBeTruthy();
+    expect(within(panel).getByText('外发本周书单邮件')).toBeTruthy();
+
+    // Mark-all rolls back when the server reports the rows as protected/no-op.
+    dismissMode = 'empty';
+    fireEvent.click(within(reminders()).getByRole('button', { name: '全部已读' }));
+    await waitFor(() => expect(dismissAttentionBodies).toHaveLength(4));
+    await waitFor(() => expect(within(reminders()).getByText('稍后再读的资料')).toBeTruthy());
+    await waitFor(() =>
+      expect(
+        (within(reminders()).getByRole('button', { name: '全部已读' }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    );
+    fireEvent.click(within(reminders()).getByRole('button', { name: '全部已读' }));
+    await waitFor(() => {
+      expect(dismissAttentionBodies).toHaveLength(5);
+      expect(within(panel).queryByTestId('companion-reminders')).toBeNull();
+    });
+    expect(dismissAttentionBodies[4]).toEqual({ all: true });
+    expect(within(panel).getByText('外发本周书单邮件')).toBeTruthy();
     expect(within(panel).getByText('待定')).toBeTruthy();
     expect(within(panel).getByText('已同意')).toBeTruthy();
     expect(within(panel).getByText('已过期')).toBeTruthy();

@@ -9,6 +9,11 @@ const DismissProgressSchema = z
   })
   .strict();
 
+const DismissAttentionSchema = z.union([
+  z.object({ id: z.string().min(1).max(128) }).strict(),
+  z.object({ all: z.literal(true) }).strict(),
+]);
+
 export function registerAttentionRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
   app.get('/api/attention/capsule', (c) => {
     const state = deps.db
@@ -70,6 +75,13 @@ export function registerAttentionRoutes(app: Hono<HonoEnv>, deps: InteractionRou
 
   app.get('/api/attention/look-candidates', (c) => {
     return c.json({ latest: getLatestLookCandidates(deps.db) });
+  });
+
+  app.post('/api/attention/dismiss', async (c) => {
+    const body = await parseJsonRequest(c, DismissAttentionSchema);
+    const result = deps.attentionGate.dismissUnread('id' in body ? { id: body.id } : { all: true });
+    if (result.dismissed > 0) deps.wsHub.flushPendingEvents();
+    return c.json({ ok: true, dismissed: result.dismissed, dismissed_ids: result.dismissed_ids });
   });
 
   app.post('/api/progress/dismiss', async (c) => {

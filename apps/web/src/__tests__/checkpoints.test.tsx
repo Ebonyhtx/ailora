@@ -10,7 +10,9 @@ import { ApiRequestError } from '../lib/api.js';
 import { getCopy } from '../lib/i18n.js';
 import { buildWaitQueue } from '../lib/request-queue.js';
 import { selectActiveRuns } from '../lib/active-runs.js';
+import { buildReminderEntries } from '../lib/attention-reminders.js';
 import type {
+  CapsuleItemRecord,
   EphemeralSlipPayload,
   MessageRecord,
   RequestDetailPayload,
@@ -1013,5 +1015,219 @@ describe('ADR-0049 active runs board', () => {
     fireEvent.click(dismissBtn);
     await waitFor(() => expect(onDismissAttention).toHaveBeenCalledTimes(1));
     await waitFor(() => expect((dismissBtn as HTMLButtonElement).disabled).toBe(false));
+  });
+});
+
+function capsuleItem(overrides: Partial<CapsuleItemRecord>): CapsuleItemRecord {
+  return {
+    id: 'att_1',
+    kind: 'run_alert',
+    ref_id: 'run_1',
+    title: '任务提醒',
+    surface_target: 'capsule',
+    expires_at: null,
+    ...overrides,
+  };
+}
+
+describe('请示 reminders: merged, deduplicated, dismissible, and opt-in visible', () => {
+  it('merges capsule and digest reminders, dedupes by (kind, ref_id) and normalized title, and filters cards/pending requests', () => {
+    const merged = buildReminderEntries(
+      [
+        capsuleItem({ id: 'att_a', title: '任务「整理」已完成' }),
+        capsuleItem({
+          id: 'att_a_dup',
+          title: '同一条任务的重复告警',
+        }),
+        capsuleItem({
+          id: 'att_card',
+          kind: 'digest',
+          ref_id: 'trash:item:1',
+          title: '回收站提醒',
+          dedupe_key: 'trash_reminder:item:1',
+        }),
+        capsuleItem({
+          id: 'att_pending_dup',
+          ref_id: 'run_other',
+          title: '外发本周书单邮件',
+        }),
+        capsuleItem({
+          id: 'att_approval_wait',
+          kind: 'approval',
+          ref_id: 'apr_wait',
+          title: '等待你确认：外发本周书单邮件',
+        }),
+        capsuleItem({
+          id: 'att_pending_ref',
+          kind: 'digest',
+          ref_id: 'apr_pending_ref',
+          title: '不同标题但同一请求',
+          surface_target: 'digest',
+        }),
+      ],
+      [
+        capsuleItem({
+          id: 'att_digest_title_dup',
+          kind: 'digest',
+          ref_id: 'digest_dup',
+          title: '  任务「整理」已完成  ',
+          surface_target: 'digest',
+        }),
+        capsuleItem({
+          id: 'att_digest_1',
+          kind: 'digest',
+          ref_id: 'digest_1',
+          title: '稍后再读的资料',
+          surface_target: 'digest',
+        }),
+      ],
+      [
+        requestEntry({
+          id: 'req_pending',
+          status: 'pending',
+          title: '外发本周书单邮件',
+          approval_id: 'apr_pending_ref',
+        }),
+        requestEntry({ id: 'req_done', status: 'approved', title: '已办完的请示' }),
+      ],
+    );
+    expect(merged.map((item) => item.id)).toEqual(['att_a', 'att_digest_1']);
+  });
+
+  it('renders one 提醒 section with run-alert navigation and 44px 知道了/全部已读 controls', async () => {
+    const onInspectRun = vi.fn();
+    const onDismissReminder = vi.fn().mockResolvedValue(undefined);
+    const onDismissAllReminders = vi.fn().mockResolvedValue(undefined);
+    render(
+      <CompanionPanel
+        open
+        activeTab="requests"
+        displayName="清和"
+        presence="idle"
+        progress="idle"
+        liveVideoEnabled={false}
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        routines={[]}
+        runs={[runRecord({ id: 'run_a', title: '整理任务', status: 'completed' })]}
+        requests={[
+          requestEntry({
+            id: 'req_pending',
+            status: 'pending',
+            title: '外发本周书单邮件',
+          }),
+        ]}
+        capsuleItems={[
+          capsuleItem({ id: 'att_run', ref_id: 'run_a', title: '任务「整理」已完成' }),
+          capsuleItem({ id: 'att_run_dup', ref_id: 'run_a', title: '重复的任务告警' }),
+          capsuleItem({
+            id: 'att_pending_dup',
+            ref_id: 'run_other',
+            title: '外发本周书单邮件',
+          }),
+          capsuleItem({
+            id: 'att_card',
+            kind: 'digest',
+            ref_id: 'trash:item:1',
+            title: '回收站提醒',
+            dedupe_key: 'trash_reminder:item:1',
+          }),
+          capsuleItem({
+            id: 'att_approval_wait',
+            kind: 'approval',
+            ref_id: 'apr_wait',
+            title: '等待你确认：外发本周书单邮件',
+          }),
+        ]}
+        digestItems={[
+          capsuleItem({
+            id: 'att_digest',
+            kind: 'digest',
+            ref_id: 'digest_1',
+            title: '稍后再读的资料',
+            surface_target: 'digest',
+          }),
+        ]}
+        identityDocs={[]}
+        onChangeTab={() => undefined}
+        onClose={() => undefined}
+        onDismissReminder={onDismissReminder}
+        onDismissAllReminders={onDismissAllReminders}
+        onWhisperEditPortrait={() => undefined}
+        onInspectRun={onInspectRun}
+        onInspectRequest={() => undefined}
+        onOpenIdentityDoc={() => undefined}
+      />,
+    );
+    expect(screen.queryByText('轻声提醒')).toBeNull();
+    expect(screen.queryByText('稍后回顾')).toBeNull();
+    const section = screen.getByTestId('companion-reminders');
+    expect(within(section).getByText('提醒')).toBeTruthy();
+    expect(within(section).getAllByRole('listitem')).toHaveLength(2);
+    expect(within(section).queryByText('重复的任务告警')).toBeNull();
+    expect(within(section).queryByText('回收站提醒')).toBeNull();
+    expect(within(section).queryByText('等待你确认：外发本周书单邮件')).toBeNull();
+    // Pending-request duplicates stay in the ledger below, not in reminders.
+    expect(screen.getAllByText('外发本周书单邮件')).toHaveLength(1);
+
+    const runRow = within(section).getByText('任务「整理」已完成').closest('li') as HTMLElement;
+    fireEvent.click(within(runRow).getByRole('button', { name: '任务「整理」已完成' }));
+    expect(onInspectRun).toHaveBeenCalledWith('run_a');
+    const dismissBtn = within(runRow).getByRole('button', {
+      name: '知道了：划掉提醒「任务「整理」已完成」',
+    });
+    expect(dismissBtn.textContent).toBe('知道了');
+    expect(dismissBtn.style.minHeight).toBe('44px');
+    expect(dismissBtn.style.minWidth).toBe('44px');
+    fireEvent.click(dismissBtn);
+    await waitFor(() => expect(onDismissReminder).toHaveBeenCalledTimes(1));
+    expect(onDismissReminder).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'att_run', kind: 'run_alert', ref_id: 'run_a' }),
+    );
+    const markAll = within(section).getByRole('button', { name: '全部已读' });
+    expect(markAll.style.minHeight).toBe('44px');
+    fireEvent.click(markAll);
+    await waitFor(() => expect(onDismissAllReminders).toHaveBeenCalledTimes(1));
+  });
+
+  it('renders no reminder area or old section headings when there are no visible reminders', () => {
+    render(
+      <CompanionPanel
+        open
+        activeTab="requests"
+        displayName="清和"
+        presence="idle"
+        progress="idle"
+        liveVideoEnabled={false}
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        routines={[]}
+        runs={[]}
+        requests={[]}
+        capsuleItems={[
+          capsuleItem({
+            id: 'att_card_only',
+            kind: 'digest',
+            title: '回收站提醒',
+            dedupe_key: 'trash_reminder:item:1',
+          }),
+        ]}
+        digestItems={[capsuleItem({ id: 'att_worker_only', dedupe_key: 'worker_card:run:title' })]}
+        identityDocs={[]}
+        onChangeTab={() => undefined}
+        onClose={() => undefined}
+        onWhisperEditPortrait={() => undefined}
+        onInspectRun={() => undefined}
+        onInspectRequest={() => undefined}
+        onOpenIdentityDoc={() => undefined}
+      />,
+    );
+    expect(screen.queryByTestId('companion-reminders')).toBeNull();
+    expect(screen.queryByText('提醒')).toBeNull();
+    expect(screen.queryByText('轻声提醒')).toBeNull();
+    expect(screen.queryByText('稍后回顾')).toBeNull();
+    expect(screen.getByText('案头清净，没有待你过目的请示')).toBeTruthy();
   });
 });
