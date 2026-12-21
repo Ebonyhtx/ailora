@@ -203,6 +203,12 @@ export function toCssVariables(themeId: ThemeId): Readonly<Record<string, string
     polarity === 'dark'
       ? DESIGN_TOKENS.texture.paperGrainOpacityDark
       : DESIGN_TOKENS.texture.paperGrainOpacityLight;
+  // Dark glass should not catch a white etching line; keep only a whisper of top rim light.
+  const highlightTop =
+    polarity === 'dark'
+      ? 'inset 0 1px 0 rgba(255, 255, 255, 0.07)'
+      : 'inset 0 1px 0 rgba(255, 255, 255, 0.22)';
+  const sheen = polarity === 'dark' ? 'rgba(255, 255, 255, 0.07)' : 'rgba(255, 255, 255, 0.22)';
 
   return {
     '--ailora-bg': colors.bg,
@@ -253,8 +259,8 @@ export function toCssVariables(themeId: ThemeId): Readonly<Record<string, string
     '--ailora-shadow-lifted': shadows.lifted,
     '--ailora-shadow-island': shadows.island,
     '--ailora-shadow-overlay': shadows.overlay,
-    '--ailora-highlight-top': 'inset 0 1px 0 rgba(255, 255, 255, 0.22)',
-    '--ailora-sheen': 'rgba(255, 255, 255, 0.22)',
+    '--ailora-highlight-top': highlightTop,
+    '--ailora-sheen': sheen,
 
     '--ailora-font-serif': formatFontFamily(DESIGN_TOKENS.font.serif),
     '--ailora-font-sans': formatFontFamily(DESIGN_TOKENS.font.sans),

@@ -398,7 +398,7 @@ export const SETTINGS_ZH: SettingsCopy = {
     },
     fontSample: '案头灯下，字迹舒展。',
     motionTitle: '动效强度',
-    motionDesc: '调整声波丝带、卡片与页面转场的动势；系统开启「减少动态效果」时始终自动收敛。',
+    motionDesc: '调整声波丝带、卡片与转场的动势；系统开启「减少动态效果」时自动收敛。',
     motionAria: '动效强度',
     motionLevels: {
       full: '饱满',

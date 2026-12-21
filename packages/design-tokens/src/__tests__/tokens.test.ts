@@ -53,6 +53,18 @@ describe('@ailora/design-tokens palette & themes', () => {
     expect(darkVars['--ailora-grain-opacity']).toBe(
       String(DESIGN_TOKENS.texture.paperGrainOpacityDark),
     );
+    expect(darkVars['--ailora-highlight-top']).toBe('inset 0 1px 0 rgba(255, 255, 255, 0.07)');
+    expect(darkVars['--ailora-sheen']).toBe('rgba(255, 255, 255, 0.07)');
+
+    const midnightVars = toCssVariables('midnight-study');
+    expect(midnightVars['--ailora-highlight-top']).toBe('inset 0 1px 0 rgba(255, 255, 255, 0.07)');
+    expect(midnightVars['--ailora-sheen']).toBe('rgba(255, 255, 255, 0.07)');
+    for (const lightTheme of ['cotton-paper', 'celadon-mist'] as const) {
+      expect(toCssVariables(lightTheme)['--ailora-highlight-top']).toBe(
+        'inset 0 1px 0 rgba(255, 255, 255, 0.22)',
+      );
+      expect(toCssVariables(lightTheme)['--ailora-sheen']).toBe('rgba(255, 255, 255, 0.22)');
+    }
   });
 
   it('defines the full semantic token set and distinct previews on all 4 themes', () => {

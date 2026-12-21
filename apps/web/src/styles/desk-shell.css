@@ -431,7 +431,7 @@
   :root[data-theme='midnight-study'] .companion-portrait-media,
   :root[data-theme='ink-slate'] .companion-portrait-media {
     mix-blend-mode: normal;
-    filter: brightness(0.84) contrast(1.04) sepia(0.06);
+    filter: brightness(0.93) saturate(0.92) sepia(0.06);
   }
 
   /* Desk Full-Viewport Shell (never compressed vertically by top bar) */
@@ -469,7 +469,8 @@
       left: 12px;
       transform: none;
       align-items: flex-start;
-      max-width: calc(100vw - 114px);
+      /* 12px left + right corner (102px) + 12px right + >=12px breathing gap. */
+      max-width: calc(100vw - 138px);
     }
   }
 
@@ -633,20 +634,21 @@
       height: 44px;
     }
     .top-companion-anchor[data-compact='true'] .bookmark-ribbon {
-      max-width: calc(100vw - 114px);
+      /* Stay clear of .top-right-corner (102px wide, 12px inset) with >=12px gap at 390px. */
+      max-width: calc(100vw - 138px);
       gap: 2px;
-      padding: 3px 24px 3px 5px;
-      scroll-padding-right: 24px;
+      padding: 3px 18px 3px 5px;
+      scroll-padding-right: 18px;
       -webkit-mask-image: linear-gradient(
         to right,
         var(--ailora-mask-ink) 0%,
-        var(--ailora-mask-ink) calc(100% - 26px),
+        var(--ailora-mask-ink) calc(100% - 20px),
         transparent 100%
       );
       mask-image: linear-gradient(
         to right,
         var(--ailora-mask-ink) 0%,
-        var(--ailora-mask-ink) calc(100% - 26px),
+        var(--ailora-mask-ink) calc(100% - 20px),
         transparent 100%
       );
     }
@@ -807,39 +809,27 @@
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
+    /* Ribbon-open top-clearance changes scrollHeight; never let browser anchoring shift content. */
+    overflow-anchor: none;
     padding: var(--chat-scroll-top) 6px 48px;
     scrollbar-width: none;
+    /* Fade ends at y=160px (44px above --chat-scroll-top), below the top companion chrome,
+       so any first visible bubble at rest stays 100% ink on desktop and mobile. */
     -webkit-mask-image: linear-gradient(
       to bottom,
       transparent 0px,
-      transparent calc(var(--chat-scroll-top) - 36px),
-      rgba(0, 0, 0, 0.18) calc(var(--chat-scroll-top) - 16px),
-      rgba(0, 0, 0, 0.78) var(--chat-scroll-top),
-      var(--ailora-mask-ink) calc(var(--chat-scroll-top) + 18px)
+      transparent calc(var(--chat-scroll-top) - 84px),
+      rgba(0, 0, 0, 0.58) calc(var(--chat-scroll-top) - 64px),
+      var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 44px),
+      var(--ailora-mask-ink) 100%
     );
     mask-image: linear-gradient(
       to bottom,
       transparent 0px,
-      transparent calc(var(--chat-scroll-top) - 36px),
-      rgba(0, 0, 0, 0.18) calc(var(--chat-scroll-top) - 16px),
-      rgba(0, 0, 0, 0.78) var(--chat-scroll-top),
-      var(--ailora-mask-ink) calc(var(--chat-scroll-top) + 18px)
-    );
-  }
-  .desk-dialogue-pane[data-ribbon-open='true'][data-compact-top='false'] .chat-scroll {
-    -webkit-mask-image: linear-gradient(
-      to bottom,
-      transparent 0px,
-      transparent 216px,
-      rgba(0, 0, 0, 0.22) 236px,
-      var(--ailora-mask-ink) 264px
-    );
-    mask-image: linear-gradient(
-      to bottom,
-      transparent 0px,
-      transparent 216px,
-      rgba(0, 0, 0, 0.22) 236px,
-      var(--ailora-mask-ink) 264px
+      transparent calc(var(--chat-scroll-top) - 84px),
+      rgba(0, 0, 0, 0.58) calc(var(--chat-scroll-top) - 64px),
+      var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 44px),
+      var(--ailora-mask-ink) 100%
     );
   }
   @media (max-width: 640px) {
@@ -853,34 +843,18 @@
       -webkit-mask-image: linear-gradient(
         to bottom,
         transparent 0px,
-        transparent calc(var(--chat-scroll-top) - 42px),
-        rgba(0, 0, 0, 0.16) calc(var(--chat-scroll-top) - 20px),
-        rgba(0, 0, 0, 0.78) var(--chat-scroll-top),
-        var(--ailora-mask-ink) calc(var(--chat-scroll-top) + 16px)
+        transparent calc(var(--chat-scroll-top) - 76px),
+        rgba(0, 0, 0, 0.58) calc(var(--chat-scroll-top) - 56px),
+        var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 36px),
+        var(--ailora-mask-ink) 100%
       );
       mask-image: linear-gradient(
         to bottom,
         transparent 0px,
-        transparent calc(var(--chat-scroll-top) - 42px),
-        rgba(0, 0, 0, 0.16) calc(var(--chat-scroll-top) - 20px),
-        rgba(0, 0, 0, 0.78) var(--chat-scroll-top),
-        var(--ailora-mask-ink) calc(var(--chat-scroll-top) + 16px)
-      );
-    }
-    .desk-dialogue-pane[data-ribbon-open='true'][data-compact-top='false'] .chat-scroll {
-      -webkit-mask-image: linear-gradient(
-        to bottom,
-        transparent 0px,
-        transparent 184px,
-        rgba(0, 0, 0, 0.22) 204px,
-        var(--ailora-mask-ink) 230px
-      );
-      mask-image: linear-gradient(
-        to bottom,
-        transparent 0px,
-        transparent 184px,
-        rgba(0, 0, 0, 0.22) 204px,
-        var(--ailora-mask-ink) 230px
+        transparent calc(var(--chat-scroll-top) - 76px),
+        rgba(0, 0, 0, 0.58) calc(var(--chat-scroll-top) - 56px),
+        var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 36px),
+        var(--ailora-mask-ink) 100%
       );
     }
   }
@@ -894,16 +868,16 @@
       -webkit-mask-image: linear-gradient(
         to bottom,
         transparent 0px,
-        transparent calc(var(--chat-scroll-top) - 38px),
-        rgba(0, 0, 0, 0.5) calc(var(--chat-scroll-top) - 20px),
-        var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 2px)
+        transparent calc(var(--chat-scroll-top) - 42px),
+        rgba(0, 0, 0, 0.5) calc(var(--chat-scroll-top) - 28px),
+        var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 18px)
       );
       mask-image: linear-gradient(
         to bottom,
         transparent 0px,
-        transparent calc(var(--chat-scroll-top) - 38px),
-        rgba(0, 0, 0, 0.5) calc(var(--chat-scroll-top) - 20px),
-        var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 2px)
+        transparent calc(var(--chat-scroll-top) - 42px),
+        rgba(0, 0, 0, 0.5) calc(var(--chat-scroll-top) - 28px),
+        var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 18px)
       );
     }
   }
@@ -913,17 +887,61 @@
     -webkit-mask-image: linear-gradient(
       to bottom,
       transparent 0px,
-      transparent 62px,
-      rgba(0, 0, 0, 0.45) 78px,
-      var(--ailora-mask-ink) 94px
+      transparent 46px,
+      rgba(0, 0, 0, 0.45) 60px,
+      var(--ailora-mask-ink) 74px
     );
     mask-image: linear-gradient(
       to bottom,
       transparent 0px,
-      transparent 62px,
-      rgba(0, 0, 0, 0.45) 78px,
-      var(--ailora-mask-ink) 94px
+      transparent 46px,
+      rgba(0, 0, 0, 0.45) 60px,
+      var(--ailora-mask-ink) 74px
     );
+  }
+  @media (min-width: 641px) {
+    .desk-dialogue-pane[data-ribbon-open='true'][data-compact-top='false'] .chat-scroll {
+      /* Clear the open desktop ribbon (~223px bottom): content begins below it and the mask
+         fully hides scrolled content behind it so no readable text overlaps the ribbon. */
+      --chat-scroll-top: 240px;
+      -webkit-mask-image: linear-gradient(
+        to bottom,
+        transparent 0px,
+        transparent calc(var(--chat-scroll-top) - 12px),
+        rgba(0, 0, 0, 0.58) calc(var(--chat-scroll-top) - 6px),
+        var(--ailora-mask-ink) var(--chat-scroll-top),
+        var(--ailora-mask-ink) 100%
+      );
+      mask-image: linear-gradient(
+        to bottom,
+        transparent 0px,
+        transparent calc(var(--chat-scroll-top) - 12px),
+        rgba(0, 0, 0, 0.58) calc(var(--chat-scroll-top) - 6px),
+        var(--ailora-mask-ink) var(--chat-scroll-top),
+        var(--ailora-mask-ink) 100%
+      );
+    }
+  }
+  @media (max-width: 640px) {
+    .desk-dialogue-pane[data-ribbon-open='true'][data-compact-top='false'] .chat-scroll {
+      /* Mobile open ribbon bottoms out below the fade stop; hide content behind it too. */
+      -webkit-mask-image: linear-gradient(
+        to bottom,
+        transparent 0px,
+        transparent calc(var(--chat-scroll-top) - 4px),
+        rgba(0, 0, 0, 0.58) calc(var(--chat-scroll-top) - 2px),
+        var(--ailora-mask-ink) var(--chat-scroll-top),
+        var(--ailora-mask-ink) 100%
+      );
+      mask-image: linear-gradient(
+        to bottom,
+        transparent 0px,
+        transparent calc(var(--chat-scroll-top) - 4px),
+        rgba(0, 0, 0, 0.58) calc(var(--chat-scroll-top) - 2px),
+        var(--ailora-mask-ink) var(--chat-scroll-top),
+        var(--ailora-mask-ink) 100%
+      );
+    }
   }
 
   .chat-flow-list {

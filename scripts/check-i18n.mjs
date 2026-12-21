@@ -33,6 +33,7 @@ const TECHNICAL_WORDS = new Set(
     'URL',
     'JSON',
     'PDF',
+    'TXT',
     'HTML',
     'Markdown',
     'SHA-256',

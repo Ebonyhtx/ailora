@@ -1,4 +1,4 @@
-import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   EventLogEntry,
   PresenceState,
@@ -1731,6 +1731,20 @@ export function App() {
       workspaceView,
     ],
   );
+
+  // Scrolling the conversation folds an open ribbon. Listen from the first frame (no delay) so
+  // even a quick scroll during the opening animation closes it; the ribbon-open mask hides content
+  // behind the ribbon while it stays open for navigation on an already-scrolled thread.
+  useLayoutEffect(() => {
+    if (!ribbonOpen || workspaceView !== 'dialogue') return;
+    const chat = document.getElementById('chatScroll');
+    if (!chat) return;
+    const foldIfScrolled = () => {
+      if (chat.scrollTop > 0) setRibbonOpen(false);
+    };
+    chat.addEventListener('scroll', foldIfScrolled, { passive: true });
+    return () => chat.removeEventListener('scroll', foldIfScrolled);
+  }, [ribbonOpen, workspaceView]);
 
   // Two-click companion progression: Click 1 -> unfold ribbon; Click 2 -> open Left Companion Panel
   const handleClickCompanion = useCallback(() => {

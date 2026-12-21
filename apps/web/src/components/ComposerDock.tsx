@@ -12,7 +12,7 @@ import {
   LinkSimple as Link2,
   CornersOut as Maximize2,
   Microphone as Mic,
-  MicrophoneSlash as MicOff,
+  Stop,
   CornersIn as Minimize2,
   Plus,
   Target,
@@ -461,14 +461,15 @@ export function ComposerDock({
             <button
               type="button"
               className={`icon-btn shrink-0 ${recording ? 'is-active' : ''}`}
-
+              data-recording={recording ? 'true' : 'false'}
               aria-label={copy.composerVoice}
               aria-pressed={recording}
               onClick={onToggleVoice}
             >
               {recording ? (
-                <MicOff
-                  size={18}
+                <Stop
+                  size={15}
+                  weight="fill"
                   aria-hidden="true"
                   style={{ color: 'var(--ailora-accent-seal)' }}
                   className="ailora-sig sig-mic"

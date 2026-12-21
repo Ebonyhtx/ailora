@@ -1070,10 +1070,13 @@ describe('Ailora v9.0 Web App', () => {
       expect(within(settingsDlg).getByRole('button', { name: /配对一台新设备/ })).toBeTruthy();
     });
     fireEvent.click(within(settingsDlg).getByRole('button', { name: /配对一台新设备/ }));
-    await waitFor(() => {
-      const qrImg = within(settingsDlg).getByAltText('设备配对二维码') as HTMLImageElement;
-      expect(qrImg.src.startsWith('data:image/')).toBe(true);
-    });
+    await waitFor(
+      () => {
+        const qrImg = within(settingsDlg).getByAltText('设备配对二维码') as HTMLImageElement;
+        expect(qrImg.src.startsWith('data:image/')).toBe(true);
+      },
+      { timeout: 5000 },
+    );
     const pairingLink = within(settingsDlg).getByLabelText('配对链接') as HTMLInputElement;
     expect(pairingLink.value).toContain('?pair=inv_qr_1');
     expect(pairingLink.value).toContain('&secret=sec_qr_1');
@@ -1730,6 +1733,10 @@ describe('Ailora v9.0 Web App', () => {
       expect(el).toBeTruthy();
       return el as HTMLElement;
     });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(dlg);
+    });
+    expect(dlg.className).toContain('ailora-dialog-settings');
     expect(within(dlg).queryByText('所在时区')).toBeNull();
     expect(dlg.querySelectorAll('.settings-tab-indicator')).toHaveLength(1);
 

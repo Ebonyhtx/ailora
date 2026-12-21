@@ -295,6 +295,11 @@ export function SettingsDialog({
 }: SettingsDialogProps) {
   const settingsCopy = getSettingsCopy(locale);
   const { ref: dialogRef, dialogProps } = useAiloraDialog(open, onClose);
+  useEffect(() => {
+    if (!open) return;
+    const el = dialogRef.current;
+    if (el?.open) el.focus({ preventScroll: true });
+  }, [dialogRef, open]);
   const backdropMouseDownTargetRef = useRef<EventTarget | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsTabId>('appearance');
   const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<SettingsTabId>>(

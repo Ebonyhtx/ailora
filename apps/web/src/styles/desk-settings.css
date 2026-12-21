@@ -340,10 +340,13 @@
     background: color-mix(in srgb, var(--ailora-surface-paper) 82%, transparent);
     color: var(--ailora-text-primary);
   }
-  .settings-search-input:focus {
+  .settings-search-input:focus-visible {
     border-color: var(--ailora-accent-indigo);
     background: var(--ailora-surface-paper);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--ailora-accent-indigo) 14%, transparent);
+  }
+  .ailora-dialog-settings:focus {
+    outline: none;
   }
   .settings-nav-wrap {
     display: flex;
@@ -619,6 +622,7 @@
     font-size: var(--ailora-text-sm, 14px);
     line-height: 1.65;
     color: var(--ailora-text-secondary);
+    text-wrap: pretty;
   }
   .settings-row-desc-mono {
     font-family: var(--ailora-font-mono);

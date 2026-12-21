@@ -28,6 +28,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomBytes } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { chromium } from 'playwright-core';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -567,6 +568,56 @@ async function selectTheme(page, label) {
   await page.waitForTimeout(380);
 }
 
+async function measureChatInk(page) {
+  return page.evaluate(() => {
+    const chat = document.querySelector('#chatScroll');
+    const chatRect = chat?.getBoundingClientRect();
+    const rows = Array.from(document.querySelectorAll('.bubble-row'));
+    const visibleRow =
+      rows.find((row) => row.getBoundingClientRect().top >= (chatRect?.top ?? 0) - 1) ?? null;
+    const rowRect = visibleRow?.getBoundingClientRect();
+    const mask = chat
+      ? getComputedStyle(chat).maskImage || getComputedStyle(chat).webkitMaskImage
+      : '';
+    const solidMatch = /rgb\(0, 0, 0\)\s+(\d+(?:\.\d+)?)px/.exec(mask);
+    const transparentMatches = [
+      ...mask.matchAll(/(?:rgba\(0, 0, 0, 0\)|transparent)\s+(\d+(?:\.\d+)?)px/g),
+    ];
+    const transparentStop = transparentMatches.length
+      ? Math.max(...transparentMatches.map((match) => Number(match[1])))
+      : null;
+    const ribbon = document.querySelector('nav.bookmark-ribbon');
+    const ribbonRect = ribbon?.getBoundingClientRect();
+    const corner = document.querySelector('.top-right-corner');
+    const cornerRect = corner?.getBoundingClientRect();
+    const chapter = document.querySelector('#chatScroll .chapter-block');
+    const chapterRect = chapter?.getBoundingClientRect();
+    return {
+      rowCount: rows.length,
+      scrollTop: chat ? Math.round(chat.scrollTop) : null,
+      scrollHeight: chat ? Math.round(chat.scrollHeight) : null,
+      clientHeight: chat ? Math.round(chat.clientHeight) : null,
+      chatPaddingTop: chat ? getComputedStyle(chat).paddingTop : '',
+      firstVisibleTopRel: rowRect && chatRect ? Math.round(rowRect.top - chatRect.top) : null,
+      mask,
+      solidStop: solidMatch ? Number(solidMatch[1]) : null,
+      transparentStop,
+      ribbonOpen: ribbon?.getAttribute('data-open') ?? null,
+      ribbonRight: ribbonRect ? Math.round(ribbonRect.right) : null,
+      ribbonBottom: ribbonRect ? Math.round(ribbonRect.bottom) : null,
+      cornerLeft: cornerRect ? Math.round(cornerRect.left) : null,
+      chapterTop: chapterRect ? Math.round(chapterRect.top) : null,
+    };
+  });
+}
+
+async function openAuditRibbon(page) {
+  const nav = page.locator('nav.bookmark-ribbon');
+  if ((await nav.getAttribute('data-open')) === 'true') return;
+  await page.locator('#topCompanionTrigger').click({ force: true });
+  await page.waitForTimeout(420);
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const screenshotsDir = join(opts.outDir, 'screenshots');
@@ -887,6 +938,183 @@ async function main() {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(260);
 
+    // Real-browser regression for the chat ink mask and ribbon clearance (ADR-0073 §2.6):
+    // seed a conversation that overflows the desktop viewport so auto-bottom starts scrolled,
+    // assert the computed mask solid stop stays <=160px and above the first visible bubble,
+    // verify desktop ribbon-open clears the chapter, test quick scroll inside the old 300ms
+    // opening window, test opening while already scrolled, and repeat the mask checks at 390px.
+    {
+      const seedDb = new DatabaseSync(join(dataDir, 'data', 'ailora.db'));
+      const thread = seedDb.prepare("SELECT id FROM threads WHERE kind = 'main' LIMIT 1").get();
+      if (!thread) throw new Error('main thread missing for chat mask audit');
+      const insertMessage = seedDb.prepare(
+        `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
+         VALUES (?, ?, ?, ?, NULL, NULL, 0, ?)`,
+      );
+      const base = Date.now() - 30_000;
+      const lines = [
+        ['user', '帮我记一下今天读书的进展。'],
+        ['ailora', '已经记好了，纸灯还温着，山里的风从瓦檐下穿过。'],
+        ['user', '再帮我看看窗外的竹影。'],
+        ['ailora', '竹影慢慢移到书页边缘，我把这一刻也写进了笔记里。'],
+        ['user', '好，那今天的笔记就先留在这里。'],
+        ['ailora', '好的，等你想继续时再翻开这一页。'],
+        ['user', '那明天也照这样记。'],
+      ];
+      lines.forEach(([role, text], index) => {
+        insertMessage.run(
+          `msg_audit_chat_${index + 1}`,
+          thread.id,
+          role,
+          JSON.stringify({ text }),
+          new Date(base + index * 1000).toISOString(),
+        );
+      });
+      seedDb.close();
+
+      const rowWait = () =>
+        page.waitForFunction(
+          () => document.querySelectorAll('.bubble-row').length >= 7,
+          undefined,
+          { timeout: 10_000 },
+        );
+      const navOpen = () =>
+        page.evaluate(
+          () => document.querySelector('nav.bookmark-ribbon')?.getAttribute('data-open') ?? null,
+        );
+
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
+      await rowWait();
+      await page.waitForTimeout(800);
+
+      const chatInitial = await measureChatInk(page);
+      // Opening the ribbon while the thread is scrolled keeps it usable for navigation; the
+      // ribbon-open mask must fully hide content behind it, and a later scroll folds it.
+      await page.locator('#topCompanionTrigger').click({ force: true });
+      await page.waitForTimeout(500);
+      const desktopScrolledRibbon = await measureChatInk(page);
+      await page
+        .locator('#chatScroll')
+        .evaluate((el) => el.scrollTo(0, Math.max(1, Math.floor(el.scrollTop / 2))));
+      await page.waitForTimeout(550);
+      const desktopScrolledRibbonAfterScroll = await navOpen();
+      await page.locator('#chatScroll').evaluate((el) => el.scrollTo(0, 0));
+      await page.waitForTimeout(350);
+      const chatTop = await measureChatInk(page);
+      // Opening at the top and scrolling within the old 300ms guard must still fold the ribbon.
+      await page.locator('#topCompanionTrigger').click({ force: true });
+      await page.waitForTimeout(80);
+      await page.locator('#chatScroll').evaluate((el) => el.scrollTo(0, 140));
+      await page.waitForTimeout(600);
+      const desktopRapidScrollRibbon = {
+        ribbonOpen: await navOpen(),
+        scrollTop: Math.round(await page.locator('#chatScroll').evaluate((el) => el.scrollTop)),
+      };
+      await page.locator('#chatScroll').evaluate((el) => el.scrollTo(0, 0));
+      await page.waitForTimeout(350);
+      await openAuditRibbon(page);
+      await page.waitForTimeout(250);
+      const ribbonOpen = await measureChatInk(page);
+      await page.locator('#chatScroll').evaluate((el) => el.scrollTo(0, el.scrollHeight));
+      await page.waitForTimeout(550);
+      const ribbonAfterScroll = await navOpen();
+
+      const MAX_CHAT_MASK_SOLID_STOP = 160;
+      const baseInkOk = (snap) =>
+        snap.rowCount >= 7 &&
+        snap.solidStop !== null &&
+        snap.solidStop <= MAX_CHAT_MASK_SOLID_STOP &&
+        snap.firstVisibleTopRel !== null &&
+        snap.solidStop <= snap.firstVisibleTopRel;
+      const ribbonInkOk = (snap) =>
+        snap.rowCount >= 7 &&
+        snap.solidStop !== null &&
+        snap.firstVisibleTopRel !== null &&
+        snap.solidStop <= snap.firstVisibleTopRel;
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
+      await rowWait();
+      await page.waitForTimeout(700);
+      const mobileInitial = await measureChatInk(page);
+      await page.locator('#chatScroll').evaluate((el) => el.scrollTo(0, 0));
+      await page.waitForTimeout(350);
+      const mobileTop = await measureChatInk(page);
+      await page.locator('#topCompanionTrigger').click({ force: true });
+      await page.waitForTimeout(80);
+      await page.locator('#chatScroll').evaluate((el) => el.scrollTo(0, 140));
+      await page.waitForTimeout(600);
+      const mobileRapidScrollRibbon = {
+        ribbonOpen: await navOpen(),
+        scrollTop: Math.round(await page.locator('#chatScroll').evaluate((el) => el.scrollTop)),
+      };
+      await page.locator('#chatScroll').evaluate((el) => el.scrollTo(0, 0));
+      await page.waitForTimeout(350);
+      await openAuditRibbon(page);
+      await page.waitForTimeout(250);
+      const mobileRibbonOpen = await measureChatInk(page);
+      await page.locator('#chatScroll').evaluate((el) => el.scrollTo(0, el.scrollHeight));
+      await page.waitForTimeout(550);
+      const mobileRibbonAfterScroll = await navOpen();
+
+      report.chatInkMask = {
+        desktopInitial: chatInitial,
+        desktopScrolledRibbon,
+        desktopScrolledRibbonAfterScroll,
+        desktopTop: chatTop,
+        desktopRapidScrollRibbon,
+        desktopRibbonOpen: ribbonOpen,
+        desktopRibbonAfterScroll: ribbonAfterScroll,
+        mobileInitial,
+        mobileTop,
+        mobileRapidScrollRibbon,
+        mobileRibbonOpen,
+        mobileRibbonAfterScroll,
+        ok:
+          chatInitial.scrollTop !== null &&
+          chatInitial.scrollTop > 0 &&
+          baseInkOk(chatInitial) &&
+          desktopScrolledRibbon.ribbonOpen === 'true' &&
+          desktopScrolledRibbon.scrollTop !== null &&
+          desktopScrolledRibbon.scrollTop > 0 &&
+          desktopScrolledRibbon.ribbonBottom !== null &&
+          desktopScrolledRibbon.transparentStop !== null &&
+          desktopScrolledRibbon.transparentStop >= desktopScrolledRibbon.ribbonBottom &&
+          desktopScrolledRibbonAfterScroll === 'false' &&
+          baseInkOk(chatTop) &&
+          desktopRapidScrollRibbon.ribbonOpen === 'false' &&
+          desktopRapidScrollRibbon.scrollTop > 0 &&
+          ribbonInkOk(ribbonOpen) &&
+          ribbonOpen.ribbonOpen === 'true' &&
+          ribbonOpen.ribbonBottom !== null &&
+          ribbonOpen.chapterTop !== null &&
+          ribbonOpen.ribbonBottom <= ribbonOpen.chapterTop &&
+          ribbonOpen.transparentStop !== null &&
+          ribbonOpen.transparentStop >= ribbonOpen.ribbonBottom &&
+          ribbonAfterScroll === 'false' &&
+          mobileInitial.scrollTop !== null &&
+          mobileInitial.scrollTop > 0 &&
+          mobileInitial.solidStop !== null &&
+          mobileInitial.solidStop <= MAX_CHAT_MASK_SOLID_STOP &&
+          baseInkOk(mobileTop) &&
+          mobileRapidScrollRibbon.ribbonOpen === 'false' &&
+          mobileRapidScrollRibbon.scrollTop > 0 &&
+          ribbonInkOk(mobileRibbonOpen) &&
+          mobileRibbonOpen.ribbonOpen === 'true' &&
+          mobileRibbonOpen.ribbonBottom !== null &&
+          mobileRibbonOpen.chapterTop !== null &&
+          mobileRibbonOpen.ribbonBottom <= mobileRibbonOpen.chapterTop &&
+          mobileRibbonOpen.transparentStop !== null &&
+          mobileRibbonOpen.transparentStop >= mobileRibbonOpen.ribbonBottom &&
+          mobileRibbonAfterScroll === 'false',
+      };
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await page.waitForTimeout(200);
+    }
+
     report.aggregated = {
       smallText: dedupeFindings(agg.smallText, (x) => `${x.selector}|${x.size}|${x.text}`),
       lowContrast: dedupeFindings(
@@ -979,6 +1207,9 @@ async function main() {
       signatureMotion: {
         pass: report.signatureMotion.ok,
       },
+      chatInkMask: {
+        pass: report.chatInkMask.ok,
+      },
       buildBudget: {
         pass: buildOk,
         initialJsGzipBytes: report.build.initialJsGzipBytes,
@@ -1041,6 +1272,10 @@ async function main() {
     md.push('## Signature motion');
     md.push('');
     md.push(`- Triggered gear motion: ${JSON.stringify(report.signatureMotion)}`);
+    md.push('');
+    md.push('## Chat ink mask & ribbon clearance');
+    md.push('');
+    md.push(`- Geometry: ${JSON.stringify(report.chatInkMask)}`);
     md.push('');
     md.push('## Findings');
     md.push('');

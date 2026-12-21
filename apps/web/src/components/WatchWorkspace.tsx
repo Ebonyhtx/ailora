@@ -583,1114 +583,1268 @@ export function WatchWorkspace({
   const containerClass = docked ? 'space-y-6' : 'mx-auto max-w-[700px] space-y-6';
 
   return (
-    <section
-      ref={surfaceRef}
-      aria-label={copy.watchTitle}
-      className="workspace-surface ailora-scroll"
-      data-docked={docked ? 'true' : 'false'}
-    >
+    <div className="workspace-shell" data-docked={docked ? 'true' : 'false'}>
       <div ref={trackRef} className="reading-progress" aria-hidden="true">
         <span ref={barRef} className="reading-progress-bar" />
       </div>
-      <div className={containerClass}>
-        {actionError ? (
-          <div
-            role="alert"
-            className="rounded-xl px-3 py-2 text-xs"
-            style={{
-              background: 'var(--ailora-surface-paper)',
-              border: '1px solid var(--ailora-accent-danger)',
-              color: 'var(--ailora-accent-danger)',
-            }}
-          >
-            {actionError}
-          </div>
-        ) : null}
-        {/* Quiet Header */}
-        <header className="flex items-center justify-between gap-3 pb-1">
-          <h1 className="ailora-serif text-[26px] font-medium m-0 tracking-[-0.01em]">
-            {showCompleted ? copy.watchCompletedTitle : copy.watchTitle}
-          </h1>
+      <section
+        ref={surfaceRef}
+        aria-label={copy.watchTitle}
+        className="workspace-surface ailora-scroll"
+        data-docked={docked ? 'true' : 'false'}
+      >
+        <div className={containerClass}>
+          {actionError ? (
+            <div
+              role="alert"
+              className="rounded-xl px-3 py-2 text-xs"
+              style={{
+                background: 'var(--ailora-surface-paper)',
+                border: '1px solid var(--ailora-accent-danger)',
+                color: 'var(--ailora-accent-danger)',
+              }}
+            >
+              {actionError}
+            </div>
+          ) : null}
+          {/* Quiet Header */}
+          <header className="flex items-center justify-between gap-3 pb-1">
+            <h1 className="ailora-serif text-[26px] font-medium m-0 tracking-[-0.01em]">
+              {showCompleted ? copy.watchCompletedTitle : copy.watchTitle}
+            </h1>
 
-          <div className="flex items-center gap-1.5">
-            {historyGoals.length > 0 || showCompleted ? (
-              <button
-                type="button"
-                onClick={() => setShowCompleted((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer "
-                style={{
-                  background: showCompleted
-                    ? 'var(--ailora-surface-elevated)'
-                    : 'var(--ailora-surface-paper)',
-                  borderColor: 'var(--ailora-border-subtle)',
-                  color: 'var(--ailora-text-secondary)',
-                }}
-              >
-                <CheckCircle2 size={16} aria-hidden="true" />
-                <span>
-                  {showCompleted
-                    ? copy.backLabel
-                    : `${copy.watchCompletedTitle} (${historyGoals.length})`}
-                </span>
-              </button>
-            ) : null}
-
-            {allowDockSplit ? (
-              <Tooltip label={docked ? copy.navExpandFull : copy.navDockSplit}>
+            <div className="flex items-center gap-1.5">
+              {historyGoals.length > 0 || showCompleted ? (
                 <button
                   type="button"
-                  aria-label={docked ? copy.navExpandFull : copy.navDockSplit}
-
-                  onClick={onToggleDock}
-                  className="icon-btn"
-                  aria-pressed={docked}
+                  onClick={() => setShowCompleted((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer "
+                  style={{
+                    background: showCompleted
+                      ? 'var(--ailora-surface-elevated)'
+                      : 'var(--ailora-surface-paper)',
+                    borderColor: 'var(--ailora-border-subtle)',
+                    color: 'var(--ailora-text-secondary)',
+                  }}
                 >
-                  {docked ? (
-                    <Maximize2 size={16} aria-hidden="true" />
-                  ) : (
-                    <PanelRight size={16} aria-hidden="true" />
-                  )}
-                </button>
-              </Tooltip>
-            ) : null}
-          </div>
-        </header>
-
-        {/* Active or Completed/Archived Tracking Rows */}
-        <div className="space-y-4">
-          {visibleList.length === 0 ? (
-            <p className="text-sm px-1 py-4 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-              {showCompleted ? copy.watch.emptyCompleted : copy.watchEmptyHint}
-            </p>
-          ) : (
-            goalGroups.map((group) => (
-              <section key={group.key} className="space-y-2">
-                <div className="flex items-center gap-2 px-1">
-                  <span
-                    className="inline-block rounded-full shrink-0"
-                    style={{
-                      width: 6,
-                      height: 6,
-                      background:
-                        group.key === 'active'
-                          ? 'var(--ailora-accent-sage)'
-                          : 'var(--ailora-text-muted)',
-                    }}
-                    aria-hidden="true"
-                  />
-                  <span
-                    className="text-xs font-medium tracking-[0.02em]"
-                    style={{ color: 'var(--ailora-text-muted)' }}
-                  >
-                    {showCompleted ? `${group.label} · ${group.items.length}` : group.label}
+                  <CheckCircle2 size={16} aria-hidden="true" />
+                  <span>
+                    {showCompleted
+                      ? copy.backLabel
+                      : `${copy.watchCompletedTitle} (${historyGoals.length})`}
                   </span>
-                </div>
-                <ul className="space-y-1 list-none p-0 m-0">
-                  {group.items.map((goal) => {
-                    const subCount = subgoalsCountByParent[goal.id] ?? 0;
-                    const isRenaming = renamingId === goal.id;
-                    const isAddingSub = quickSubgoalParentId === goal.id;
-                    const isMenuOpen = openMenuId === goal.id;
-                    const isDone = goal.status === 'done';
-                    const isArchived = goal.status === 'archived';
-                    const isClosed = isDone || isArchived;
+                </button>
+              ) : null}
 
-                    return (
-                      <li key={goal.id} className="space-y-1">
-                        {isRenaming ? (
-                          <form
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              const trimmed = renameText.trim();
-                              if (trimmed) {
-                                void onPatchGoal(goal.id, { title: trimmed });
-                              }
-                              setRenamingId(null);
-                            }}
-                            className="flex items-center gap-2 rounded-2xl px-3.5 py-2.5"
-                            style={{ background: 'var(--ailora-surface-elevated)' }}
-                          >
-                            <input
-                              type="text"
-                              value={renameText}
-                              aria-label={copy.fieldTitleLabel}
-                              onChange={(e) => setRenameText(e.target.value)}
-                              autoFocus
-                              className="flex-1 min-w-0 rounded-lg px-2.5 py-1.5 text-sm"
-                              style={{
-                                background: 'var(--ailora-surface-paper)',
-                                border: '1px solid var(--ailora-border-strong)',
-                                color: 'var(--ailora-text-primary)',
-                              }}
-                            />
-                            <button type="submit" aria-label={copy.saveAction} className="icon-btn">
-                              <Check size={16} aria-hidden="true" />
-                            </button>
-                          </form>
-                        ) : (
-                          <div
-                            className="group relative flex items-start gap-2.5 rounded-2xl px-3 py-2.5 "
-                            style={{
-                              background: isMenuOpen
-                                ? 'var(--ailora-surface-elevated)'
-                                : 'var(--ailora-surface-paper)',
-                            }}
-                          >
-                            {/* Tactile Square Check Toggle */}
-                            <button
-                              type="button"
-                              aria-label={
-                                isClosed
-                                  ? copy.watch.reopenGoalAria(goal.title)
-                                  : copy.watch.markGoalDoneAria(goal.title)
-                              }
-                              onClick={() =>
-                                void onPatchGoal(goal.id, {
-                                  status: isClosed ? 'active' : 'done',
-                                })
-                              }
-                              className="mt-0.5 flex items-center justify-center rounded-md shrink-0 cursor-pointer border "
-                              style={{
-                                width: 20,
-                                height: 20,
-                                borderColor: isClosed
-                                  ? 'var(--ailora-accent-indigo)'
-                                  : 'var(--ailora-border-strong)',
-                                background: isClosed
-                                  ? 'var(--ailora-accent-indigo)'
-                                  : 'transparent',
-                                color: '#ffffff',
-                              }}
-                            >
-                              {isArchived ? (
-                                <ArchiveIcon size={14} weight="bold" aria-hidden="true" />
-                              ) : isClosed ? (
-                                <Check size={16} weight="bold" aria-hidden="true" />
-                              ) : null}
-                            </button>
+              {allowDockSplit ? (
+                <Tooltip label={docked ? copy.navExpandFull : copy.navDockSplit}>
+                  <button
+                    type="button"
+                    aria-label={docked ? copy.navExpandFull : copy.navDockSplit}
 
-                            {/* Clean Borderless Clickable Title + One-Line Summary */}
-                            <button
-                              type="button"
-                              onClick={() => openDetail(goal.id)}
-                              className="flex-1 min-w-0 text-left border-0 bg-transparent p-0 cursor-pointer space-y-0.5"
-                              style={{ color: 'var(--ailora-text-primary)' }}
+                    onClick={onToggleDock}
+                    className="icon-btn"
+                    aria-pressed={docked}
+                  >
+                    {docked ? (
+                      <Maximize2 size={16} aria-hidden="true" />
+                    ) : (
+                      <PanelRight size={16} aria-hidden="true" />
+                    )}
+                  </button>
+                </Tooltip>
+              ) : null}
+            </div>
+          </header>
+
+          {/* Active or Completed/Archived Tracking Rows */}
+          <div className="space-y-4">
+            {visibleList.length === 0 ? (
+              <p className="text-sm px-1 py-4 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                {showCompleted ? copy.watch.emptyCompleted : copy.watchEmptyHint}
+              </p>
+            ) : (
+              goalGroups.map((group) => (
+                <section key={group.key} className="space-y-2">
+                  <div className="flex items-center gap-2 px-1">
+                    <span
+                      className="inline-block rounded-full shrink-0"
+                      style={{
+                        width: 6,
+                        height: 6,
+                        background:
+                          group.key === 'active'
+                            ? 'var(--ailora-accent-sage)'
+                            : 'var(--ailora-text-muted)',
+                      }}
+                      aria-hidden="true"
+                    />
+                    <span
+                      className="text-xs font-medium tracking-[0.02em]"
+                      style={{ color: 'var(--ailora-text-muted)' }}
+                    >
+                      {showCompleted ? `${group.label} · ${group.items.length}` : group.label}
+                    </span>
+                  </div>
+                  <ul className="space-y-1 list-none p-0 m-0">
+                    {group.items.map((goal) => {
+                      const subCount = subgoalsCountByParent[goal.id] ?? 0;
+                      const isRenaming = renamingId === goal.id;
+                      const isAddingSub = quickSubgoalParentId === goal.id;
+                      const isMenuOpen = openMenuId === goal.id;
+                      const isDone = goal.status === 'done';
+                      const isArchived = goal.status === 'archived';
+                      const isClosed = isDone || isArchived;
+
+                      return (
+                        <li key={goal.id} className="space-y-1">
+                          {isRenaming ? (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                const trimmed = renameText.trim();
+                                if (trimmed) {
+                                  void onPatchGoal(goal.id, { title: trimmed });
+                                }
+                                setRenamingId(null);
+                              }}
+                              className="flex items-center gap-2 rounded-2xl px-3.5 py-2.5"
+                              style={{ background: 'var(--ailora-surface-elevated)' }}
                             >
-                              <div
-                                className="text-[14.5px] font-medium leading-snug flex items-center gap-1.5 flex-wrap"
+                              <input
+                                type="text"
+                                value={renameText}
+                                aria-label={copy.fieldTitleLabel}
+                                onChange={(e) => setRenameText(e.target.value)}
+                                autoFocus
+                                className="flex-1 min-w-0 rounded-lg px-2.5 py-1.5 text-sm"
                                 style={{
-                                  textDecoration: isDone ? 'line-through' : 'none',
-                                  color: isClosed
-                                    ? 'var(--ailora-text-muted)'
-                                    : 'var(--ailora-text-primary)',
+                                  background: 'var(--ailora-surface-paper)',
+                                  border: '1px solid var(--ailora-border-strong)',
+                                  color: 'var(--ailora-text-primary)',
+                                }}
+                              />
+                              <button
+                                type="submit"
+                                aria-label={copy.saveAction}
+                                className="icon-btn"
+                              >
+                                <Check size={16} aria-hidden="true" />
+                              </button>
+                            </form>
+                          ) : (
+                            <div
+                              className="group relative flex items-start gap-2.5 rounded-2xl px-3 py-2.5 "
+                              style={{
+                                background: isMenuOpen
+                                  ? 'var(--ailora-surface-elevated)'
+                                  : 'var(--ailora-surface-paper)',
+                              }}
+                            >
+                              {/* Tactile Square Check Toggle */}
+                              <button
+                                type="button"
+                                aria-label={
+                                  isClosed
+                                    ? copy.watch.reopenGoalAria(goal.title)
+                                    : copy.watch.markGoalDoneAria(goal.title)
+                                }
+                                onClick={() =>
+                                  void onPatchGoal(goal.id, {
+                                    status: isClosed ? 'active' : 'done',
+                                  })
+                                }
+                                className="mt-0.5 flex items-center justify-center rounded-md shrink-0 cursor-pointer border "
+                                style={{
+                                  width: 20,
+                                  height: 20,
+                                  borderColor: isClosed
+                                    ? 'var(--ailora-accent-indigo)'
+                                    : 'var(--ailora-border-strong)',
+                                  background: isClosed
+                                    ? 'var(--ailora-accent-indigo)'
+                                    : 'transparent',
+                                  color: '#ffffff',
                                 }}
                               >
-                                <span>{goal.title}</span>
-                                {goal.kind === 'tracker' ? (
-                                  <span
-                                    className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
-                                    style={{
-                                      background: 'var(--ailora-surface-paper)',
-                                      color: 'var(--ailora-text-muted)',
-                                    }}
-                                  >
-                                    {copy.watch.trackerBadge}
-                                  </span>
-                                ) : null}
                                 {isArchived ? (
-                                  <span
-                                    className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
-                                    style={{
-                                      background: 'var(--ailora-surface-subtle)',
-                                      color: 'var(--ailora-text-muted)',
-                                    }}
-                                  >
-                                    {copy.watch.statusArchived}
-                                  </span>
+                                  <ArchiveIcon size={14} weight="bold" aria-hidden="true" />
+                                ) : isClosed ? (
+                                  <Check size={16} weight="bold" aria-hidden="true" />
                                 ) : null}
-                                {goal.current_state &&
-                                goal.current_state.attention !== 'none' &&
-                                !isClosed ? (
-                                  <span
-                                    className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
+                              </button>
+
+                              {/* Clean Borderless Clickable Title + One-Line Summary */}
+                              <button
+                                type="button"
+                                onClick={() => openDetail(goal.id)}
+                                className="flex-1 min-w-0 text-left border-0 bg-transparent p-0 cursor-pointer space-y-0.5"
+                                style={{ color: 'var(--ailora-text-primary)' }}
+                              >
+                                <div
+                                  className="text-[14.5px] font-medium leading-snug flex items-center gap-1.5 flex-wrap"
+                                  style={{
+                                    textDecoration: isDone ? 'line-through' : 'none',
+                                    color: isClosed
+                                      ? 'var(--ailora-text-muted)'
+                                      : 'var(--ailora-text-primary)',
+                                  }}
+                                >
+                                  <span>{goal.title}</span>
+                                  {goal.kind === 'tracker' ? (
+                                    <span
+                                      className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
+                                      style={{
+                                        background: 'var(--ailora-surface-paper)',
+                                        color: 'var(--ailora-text-muted)',
+                                      }}
+                                    >
+                                      {copy.watch.trackerBadge}
+                                    </span>
+                                  ) : null}
+                                  {isArchived ? (
+                                    <span
+                                      className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
+                                      style={{
+                                        background: 'var(--ailora-surface-subtle)',
+                                        color: 'var(--ailora-text-muted)',
+                                      }}
+                                    >
+                                      {copy.watch.statusArchived}
+                                    </span>
+                                  ) : null}
+                                  {goal.current_state &&
+                                  goal.current_state.attention !== 'none' &&
+                                  !isClosed ? (
+                                    <span
+                                      className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
+                                      style={{
+                                        background: 'var(--ailora-surface-elevated)',
+                                        border: '1px solid var(--ailora-border-subtle)',
+                                        color:
+                                          goal.current_state.attention === 'needs_action'
+                                            ? 'var(--ailora-accent-amber)'
+                                            : 'var(--ailora-accent-sage)',
+                                      }}
+                                    >
+                                      {goal.current_state.attention === 'needs_action'
+                                        ? copy.watch.attentionNeedsActionShort
+                                        : copy.watch.attentionNewInfoShort}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                {goal.subtitle || subCount > 0 ? (
+                                  <div
+                                    className="text-xs leading-relaxed line-clamp-2"
+                                    style={{ color: 'var(--ailora-text-secondary)' }}
+                                  >
+                                    {goal.subtitle}
+                                    {goal.subtitle && subCount > 0 ? ' · ' : ''}
+                                    {subCount > 0 ? copy.watch.subgoalsCount(subCount) : ''}
+                                  </div>
+                                ) : null}
+                                {goal.current_state && !isClosed ? (
+                                  <div
+                                    className="text-[11px] leading-relaxed line-clamp-2"
+                                    style={{ color: 'var(--ailora-text-secondary)' }}
+                                  >
+                                    <span style={{ color: 'var(--ailora-text-primary)' }}>
+                                      {goal.current_state[copy.watch.stateLabelField]}
+                                    </span>
+                                    {' · '}
+                                    {goal.current_state[copy.watch.stateReasonField]}
+                                    <span style={{ color: 'var(--ailora-text-muted)' }}>
+                                      {goal.current_state.provenance?.at
+                                        ? ` · ${stateSourceLabel(goal.current_state.provenance.source)} · ${formatDeskDate(goal.current_state.provenance.at, locale, timezone)}`
+                                        : ''}
+                                    </span>
+                                  </div>
+                                ) : null}
+                              </button>
+
+                              {/* Subtle Contextual Overflow Popover (no cramped 5-icon strip) */}
+                              <div className="relative shrink-0" data-watch-menu>
+                                <button
+                                  type="button"
+                                  aria-label={copy.watch.moreOptionsAria}
+                                  aria-expanded={isMenuOpen}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setOpenMenuId((cur) => (cur === goal.id ? null : goal.id));
+                                  }}
+                                  className="icon-btn opacity-70 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity"
+                                  style={{ opacity: isMenuOpen ? 1 : undefined }}
+                                >
+                                  <MoreHorizontal size={16} aria-hidden="true" />
+                                </button>
+
+                                {isMenuOpen ? (
+                                  <div
+                                    role="menu"
+                                    aria-label={goal.title}
+                                    className="absolute right-0 top-9 z-30 min-w-[164px] rounded-2xl p-1.5 shadow-lg space-y-0.5"
                                     style={{
                                       background: 'var(--ailora-surface-elevated)',
                                       border: '1px solid var(--ailora-border-subtle)',
-                                      color:
-                                        goal.current_state.attention === 'needs_action'
-                                          ? 'var(--ailora-accent-amber)'
-                                          : 'var(--ailora-accent-sage)',
                                     }}
                                   >
-                                    {goal.current_state.attention === 'needs_action'
-                                      ? copy.watch.attentionNeedsActionShort
-                                      : copy.watch.attentionNewInfoShort}
-                                  </span>
-                                ) : null}
-                              </div>
-                              {goal.subtitle || subCount > 0 ? (
-                                <div
-                                  className="text-xs leading-relaxed line-clamp-2"
-                                  style={{ color: 'var(--ailora-text-secondary)' }}
-                                >
-                                  {goal.subtitle}
-                                  {goal.subtitle && subCount > 0 ? ' · ' : ''}
-                                  {subCount > 0 ? copy.watch.subgoalsCount(subCount) : ''}
-                                </div>
-                              ) : null}
-                              {goal.current_state && !isClosed ? (
-                                <div
-                                  className="text-[11px] leading-relaxed line-clamp-2"
-                                  style={{ color: 'var(--ailora-text-secondary)' }}
-                                >
-                                  <span style={{ color: 'var(--ailora-text-primary)' }}>
-                                    {goal.current_state[copy.watch.stateLabelField]}
-                                  </span>
-                                  {' · '}
-                                  {goal.current_state[copy.watch.stateReasonField]}
-                                  <span style={{ color: 'var(--ailora-text-muted)' }}>
-                                    {goal.current_state.provenance?.at
-                                      ? ` · ${stateSourceLabel(goal.current_state.provenance.source)} · ${formatDeskDate(goal.current_state.provenance.at, locale, timezone)}`
-                                      : ''}
-                                  </span>
-                                </div>
-                              ) : null}
-                            </button>
-
-                            {/* Subtle Contextual Overflow Popover (no cramped 5-icon strip) */}
-                            <div className="relative shrink-0" data-watch-menu>
-                              <button
-                                type="button"
-                                aria-label={copy.watch.moreOptionsAria}
-                                aria-expanded={isMenuOpen}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setOpenMenuId((cur) => (cur === goal.id ? null : goal.id));
-                                }}
-                                className="icon-btn opacity-70 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity"
-                                style={{ opacity: isMenuOpen ? 1 : undefined }}
-                              >
-                                <MoreHorizontal size={16} aria-hidden="true" />
-                              </button>
-
-                              {isMenuOpen ? (
-                                <div
-                                  role="menu"
-                                  aria-label={goal.title}
-                                  className="absolute right-0 top-9 z-30 min-w-[164px] rounded-2xl p-1.5 shadow-lg space-y-0.5"
-                                  style={{
-                                    background: 'var(--ailora-surface-elevated)',
-                                    border: '1px solid var(--ailora-border-subtle)',
-                                  }}
-                                >
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      setOpenMenuId(null);
-                                      onDiscussInChat({
-                                        id: `goal:${goal.id}`,
-                                        kind: 'goal',
-                                        title: goal.title,
-                                        ...(goal.subtitle ? { subtitle: goal.subtitle } : {}),
-                                        ...(goal.notes_md
-                                          ? { content: goal.notes_md.slice(0, 4000) }
-                                          : {}),
-                                      });
-                                    }}
-                                    className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
-                                    style={{ color: 'var(--ailora-text-primary)' }}
-                                  >
-                                    <MessageCircle size={16} aria-hidden="true" />
-                                    <span>{copy.citeToChat}</span>
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      setOpenMenuId(null);
-                                      setRenamingId(goal.id);
-                                      setRenameText(goal.title);
-                                    }}
-                                    className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
-                                    style={{ color: 'var(--ailora-text-primary)' }}
-                                  >
-                                    <Pencil size={16} aria-hidden="true" />
-                                    <span>{copy.branchRename}</span>
-                                  </button>
-
-                                  {!isClosed ? (
                                     <button
                                       type="button"
                                       role="menuitem"
                                       onClick={() => {
                                         setOpenMenuId(null);
-                                        setQuickSubgoalParentId(goal.id);
-                                        setQuickSubgoalTitle('');
+                                        onDiscussInChat({
+                                          id: `goal:${goal.id}`,
+                                          kind: 'goal',
+                                          title: goal.title,
+                                          ...(goal.subtitle ? { subtitle: goal.subtitle } : {}),
+                                          ...(goal.notes_md
+                                            ? { content: goal.notes_md.slice(0, 4000) }
+                                            : {}),
+                                        });
                                       }}
                                       className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
                                       style={{ color: 'var(--ailora-text-primary)' }}
                                     >
-                                      <ListPlus size={16} aria-hidden="true" />
-                                      <span>{copy.watch.addSubgoal}</span>
+                                      <MessageCircle size={16} aria-hidden="true" />
+                                      <span>{copy.citeToChat}</span>
                                     </button>
-                                  ) : null}
 
-                                  {!isClosed ? (
-                                    <>
-                                      <button
-                                        type="button"
-                                        role="menuitem"
-                                        onClick={() => {
-                                          setOpenMenuId(null);
-                                          void onPatchGoal(goal.id, { status: 'done' });
-                                        }}
-                                        className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
-                                        style={{ color: 'var(--ailora-text-primary)' }}
-                                      >
-                                        <Check size={16} aria-hidden="true" />
-                                        <span>{copy.watch.markDone}</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        role="menuitem"
-                                        onClick={() => {
-                                          setOpenMenuId(null);
-                                          void onPatchGoal(goal.id, { status: 'archived' });
-                                        }}
-                                        className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
-                                        style={{ color: 'var(--ailora-text-primary)' }}
-                                      >
-                                        <ArchiveIcon size={16} aria-hidden="true" />
-                                        <span>{copy.watch.archiveGoal}</span>
-                                      </button>
-                                    </>
-                                  ) : (
                                     <button
                                       type="button"
                                       role="menuitem"
                                       onClick={() => {
                                         setOpenMenuId(null);
-                                        void onPatchGoal(goal.id, { status: 'active' });
+                                        setRenamingId(goal.id);
+                                        setRenameText(goal.title);
                                       }}
                                       className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
                                       style={{ color: 'var(--ailora-text-primary)' }}
                                     >
-                                      <RotateCcw
+                                      <Pencil size={16} aria-hidden="true" />
+                                      <span>{copy.branchRename}</span>
+                                    </button>
+
+                                    {!isClosed ? (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => {
+                                          setOpenMenuId(null);
+                                          setQuickSubgoalParentId(goal.id);
+                                          setQuickSubgoalTitle('');
+                                        }}
+                                        className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
+                                        style={{ color: 'var(--ailora-text-primary)' }}
+                                      >
+                                        <ListPlus size={16} aria-hidden="true" />
+                                        <span>{copy.watch.addSubgoal}</span>
+                                      </button>
+                                    ) : null}
+
+                                    {!isClosed ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          role="menuitem"
+                                          onClick={() => {
+                                            setOpenMenuId(null);
+                                            void onPatchGoal(goal.id, { status: 'done' });
+                                          }}
+                                          className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
+                                          style={{ color: 'var(--ailora-text-primary)' }}
+                                        >
+                                          <Check size={16} aria-hidden="true" />
+                                          <span>{copy.watch.markDone}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          role="menuitem"
+                                          onClick={() => {
+                                            setOpenMenuId(null);
+                                            void onPatchGoal(goal.id, { status: 'archived' });
+                                          }}
+                                          className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
+                                          style={{ color: 'var(--ailora-text-primary)' }}
+                                        >
+                                          <ArchiveIcon size={16} aria-hidden="true" />
+                                          <span>{copy.watch.archiveGoal}</span>
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => {
+                                          setOpenMenuId(null);
+                                          void onPatchGoal(goal.id, { status: 'active' });
+                                        }}
+                                        className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
+                                        style={{ color: 'var(--ailora-text-primary)' }}
+                                      >
+                                        <RotateCcw
+                                          size={16}
+                                          aria-hidden="true"
+                                          className="ailora-sig sig-refresh"
+                                        />
+                                        <span>
+                                          {isArchived
+                                            ? copy.watch.unarchiveGoal
+                                            : copy.watch.resumeWatching}
+                                        </span>
+                                      </button>
+                                    )}
+
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        beginDeleteGoal(goal.id);
+                                      }}
+                                      className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
+                                      style={{ color: 'var(--ailora-accent-danger)' }}
+                                    >
+                                      <Trash2
                                         size={16}
                                         aria-hidden="true"
-                                        className="ailora-sig sig-refresh"
+                                        className="ailora-sig sig-trash"
                                       />
-                                      <span>
-                                        {isArchived
-                                          ? copy.watch.unarchiveGoal
-                                          : copy.watch.resumeWatching}
-                                      </span>
+                                      <span>{copy.branchDelete}</span>
                                     </button>
-                                  )}
-
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      beginDeleteGoal(goal.id);
-                                    }}
-                                    className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
-                                    style={{ color: 'var(--ailora-accent-danger)' }}
-                                  >
-                                    <Trash2
-                                      size={16}
-                                      aria-hidden="true"
-                                      className="ailora-sig sig-trash"
-                                    />
-                                    <span>{copy.branchDelete}</span>
-                                  </button>
-                                </div>
-                              ) : null}
+                                  </div>
+                                ) : null}
+                              </div>
                             </div>
-                          </div>
-                        )}
+                          )}
 
-                        {isAddingSub ? (
-                          <form
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              void handleAddSubgoal(goal.id, quickSubgoalTitle).then(() => {
-                                setQuickSubgoalParentId(null);
-                                setQuickSubgoalTitle('');
-                              });
-                            }}
-                            className="flex items-center gap-2 pl-8 pr-2 py-1"
-                          >
-                            <input
-                              type="text"
-                              value={quickSubgoalTitle}
-                              aria-label={copy.fieldSubgoalTitleLabel}
-                              onChange={(e) => setQuickSubgoalTitle(e.target.value)}
-                              placeholder={copy.watch.subgoalPlaceholder}
-                              autoFocus
-                              className="flex-1 min-w-0 rounded-xl px-3 py-1.5 text-xs"
-                              style={{
-                                background: 'var(--ailora-surface-elevated)',
-                                border: '1px solid var(--ailora-border-subtle)',
-                                color: 'var(--ailora-text-primary)',
+                          {isAddingSub ? (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void handleAddSubgoal(goal.id, quickSubgoalTitle).then(() => {
+                                  setQuickSubgoalParentId(null);
+                                  setQuickSubgoalTitle('');
+                                });
                               }}
-                            />
-                            <button type="submit" aria-label={copy.saveAction} className="icon-btn">
-                              <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setQuickSubgoalParentId(null)}
-                              aria-label={copy.closeLabel}
-                              className="icon-btn"
+                              className="flex items-center gap-2 pl-8 pr-2 py-1"
                             >
-                              <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
-                            </button>
-                          </form>
-                        ) : null}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </section>
-            ))
-          )}
-        </div>
-
-        {/* Conversational Starter Rows (clean stacked vertical list with trailing chevron) */}
-        {!showCompleted ? (
-          <div className="pt-2 space-y-2">
-            <h2
-              className="text-xs font-medium m-0 px-1 tracking-[0.02em]"
-              style={{ color: 'var(--ailora-text-muted)' }}
-            >
-              {copy.watchStarterHeading}
-            </h2>
-
-            <div
-              className="rounded-2xl overflow-hidden divide-y"
-              style={{
-                background: 'var(--ailora-surface-paper)',
-                border: '1px solid var(--ailora-border-subtle)',
-                borderColor: 'var(--ailora-border-subtle)',
-              }}
-            >
-              {copy.watchCategories.map((cat) => {
-                const Icon = WATCH_CATEGORY_ICONS[cat.id] ?? Sparkles;
-                const hintText = copy.watch.categoryHints[cat.id] ?? '';
-                return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    aria-label={cat.label}
-                    onClick={() => onSelectStarterCategory(cat.id, cat.label)}
-                    className="w-full flex items-center gap-3 px-4 py-3 text-left border-0 bg-transparent cursor-pointer hover:bg-black/[0.025]"
-                    style={{
-                      color: 'var(--ailora-text-primary)',
-                      borderColor: 'var(--ailora-border-subtle)',
-                    }}
-                  >
-                    <Icon
-                      size={18}
-                      aria-hidden="true"
-                      style={{ color: 'var(--ailora-text-secondary)', flexShrink: 0 }}
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-[14px] font-medium leading-snug">
-                        {cat.label}
-                      </span>
-                      {hintText ? (
-                        <span
-                          className="block text-xs mt-0.5 truncate"
-                          style={{ color: 'var(--ailora-text-muted)' }}
-                        >
-                          {hintText}
-                        </span>
-                      ) : null}
-                    </span>
-                    <ChevronRight
-                      size={16}
-                      aria-hidden="true"
-                      style={{ color: 'var(--ailora-text-muted)', flexShrink: 0 }}
-                    />
-                  </button>
-                );
-              })}
-            </div>
+                              <input
+                                type="text"
+                                value={quickSubgoalTitle}
+                                aria-label={copy.fieldSubgoalTitleLabel}
+                                onChange={(e) => setQuickSubgoalTitle(e.target.value)}
+                                placeholder={copy.watch.subgoalPlaceholder}
+                                autoFocus
+                                className="flex-1 min-w-0 rounded-xl px-3 py-1.5 text-xs"
+                                style={{
+                                  background: 'var(--ailora-surface-elevated)',
+                                  border: '1px solid var(--ailora-border-subtle)',
+                                  color: 'var(--ailora-text-primary)',
+                                }}
+                              />
+                              <button
+                                type="submit"
+                                aria-label={copy.saveAction}
+                                className="icon-btn"
+                              >
+                                <Plus
+                                  size={16}
+                                  aria-hidden="true"
+                                  className="ailora-sig sig-plus"
+                                />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setQuickSubgoalParentId(null)}
+                                aria-label={copy.closeLabel}
+                                className="icon-btn"
+                              >
+                                <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
+                              </button>
+                            </form>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              ))
+            )}
           </div>
-        ) : null}
-      </div>
 
-      {/* Floating Watch Item Detail Modal */}
-      <dialog
-        ref={detailDialogRef}
-        aria-label={detailData?.goal.title ?? copy.watchTitle}
-        className="ailora-dialog"
-        onCancel={onDetailCancel}
-        onClick={onDetailBackdrop}
-        {...dialogProps}
-      >
-        {detailData ? (
-          <div className="flex flex-col max-h-[84dvh]">
-            <header
-              className="flex items-center justify-between gap-2 px-5 py-4"
-              style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
-            >
-              <div className="min-w-0">
-                <h2 className="ailora-serif text-lg font-medium m-0 truncate">
-                  {detailData.goal.title}
-                </h2>
-                {detailData.goal.subtitle ? (
-                  <p className="text-xs m-0 mt-0.5" style={{ color: 'var(--ailora-text-muted)' }}>
-                    {detailData.goal.subtitle}
-                  </p>
-                ) : null}
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
-                  <span
-                    className="inline-flex items-center rounded-full px-2 py-0.5 font-medium"
-                    style={{
-                      background: 'var(--ailora-surface-subtle)',
-                      color: 'var(--ailora-text-secondary)',
-                    }}
-                  >
-                    {lifecycleLabel(detailData.goal.status)}
-                  </span>
-                  {workspaceHeadRev !== null && workspaceHeadRev > 0 ? (
-                    <span
-                      className="inline-flex items-center rounded-full px-2 py-0.5 font-medium tabular-nums"
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        border: '1px solid var(--ailora-border-subtle)',
-                        color: 'var(--ailora-text-secondary)',
-                      }}
-                    >
-                      {copy.watch.currentRevLabel(workspaceHeadRev)}
-                    </span>
-                  ) : null}
-                  {detailDerivedStatus &&
-                  detailDerivedStatus !== 'active' &&
-                  detailDerivedStatus !== detailData.goal.status ? (
-                    <span
-                      className="inline-flex items-center rounded-full px-2 py-0.5 font-medium"
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        border: '1px solid var(--ailora-border-subtle)',
-                        color: 'var(--ailora-text-secondary)',
-                      }}
-                    >
-                      {derivedStatusLabel(detailDerivedStatus)}
-                    </span>
-                  ) : null}
-                  {detailNextRunAt ? (
-                    <span style={{ color: 'var(--ailora-text-muted)' }}>
-                      {copy.watch.nextRunPrefix(
-                        formatCommitmentNextRun(detailNextRunAt, true, locale, timezone),
-                      )}
-                    </span>
-                  ) : null}
-                  {detailData.goal.kind === 'tracker' ? (
-                    <span
-                      className="inline-flex items-center rounded-full px-2 py-0.5 font-medium"
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        border: '1px solid var(--ailora-border-subtle)',
-                        color: 'var(--ailora-text-muted)',
-                      }}
-                    >
-                      {copy.watch.trackerBadge}
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const g = detailData.goal;
-                    closeDetail();
-                    onDiscussInChat({
-                      id: `goal:${g.id}`,
-                      kind: 'goal',
-                      title: g.title,
-                      ...(g.subtitle ? { subtitle: g.subtitle } : {}),
-                      ...(g.notes_md ? { content: g.notes_md.slice(0, 4000) } : {}),
-                    });
-                  }}
-                  className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer"
-                  style={{
-                    background: 'var(--ailora-surface-elevated)',
-                    borderColor: 'var(--ailora-border-subtle)',
-                    color: 'var(--ailora-text-primary)',
-                  }}
-                >
-                  <MessageCircle size={16} aria-hidden="true" />
-                  <span>{copy.citeToChat}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={closeDetail}
-                  aria-label={copy.closeLabel}
-                  className="icon-btn"
-                >
-                  <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
-                </button>
-              </div>
-            </header>
+          {/* Conversational Starter Rows (clean stacked vertical list with trailing chevron) */}
+          {!showCompleted ? (
+            <div className="pt-2 space-y-2">
+              <h2
+                className="text-xs font-medium m-0 px-1 tracking-[0.02em]"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                {copy.watchStarterHeading}
+              </h2>
 
-            <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 ailora-scroll space-y-5">
-              {actionError ? (
-                <div
-                  role="alert"
-                  className="rounded-xl px-3 py-2 text-xs"
-                  style={{
-                    background: 'var(--ailora-surface-paper)',
-                    border: '1px solid var(--ailora-accent-danger)',
-                    color: 'var(--ailora-accent-danger)',
-                  }}
-                >
-                  {actionError}
-                </div>
-              ) : null}
-              {detailError ? (
-                <div
-                  role="alert"
-                  className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-                  style={{
-                    background: 'var(--ailora-surface-paper)',
-                    border: '1px solid var(--ailora-accent-danger)',
-                    color: 'var(--ailora-accent-danger)',
-                  }}
-                >
-                  <span>{copy.detailLoadError}</span>
-                  <button
-                    type="button"
-                    onClick={() => setDetailReloadKey((v) => v + 1)}
-                    className="ailora-btn ailora-btn-paper min-h-[44px] px-3 text-xs shrink-0"
-                  >
-                    {copy.retryAction}
-                  </button>
-                </div>
-              ) : null}
               <div
-                role="tablist"
-                aria-label={copy.watch.goalTabsAria}
-                className="inline-flex rounded-full p-0.5"
+                className="rounded-2xl overflow-hidden divide-y"
                 style={{
-                  background: 'var(--ailora-surface-subtle)',
+                  background: 'var(--ailora-surface-paper)',
                   border: '1px solid var(--ailora-border-subtle)',
+                  borderColor: 'var(--ailora-border-subtle)',
                 }}
               >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={detailTab === 'overview'}
-                  onClick={() => setDetailTab('overview')}
-                  className="inline-flex min-h-[44px] items-center justify-center rounded-full px-3 py-2 text-xs border-0 cursor-pointer"
-                  style={{
-                    background:
-                      detailTab === 'overview' ? 'var(--ailora-surface-elevated)' : 'transparent',
-                    color:
-                      detailTab === 'overview'
-                        ? 'var(--ailora-text-primary)'
-                        : 'var(--ailora-text-secondary)',
-                  }}
-                >
-                  {copy.watch.overviewTab}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={detailTab === 'files'}
-                  onClick={() => setDetailTab('files')}
-                  className="inline-flex min-h-[44px] items-center justify-center rounded-full px-3 py-2 text-xs border-0 cursor-pointer"
-                  style={{
-                    background:
-                      detailTab === 'files' ? 'var(--ailora-surface-elevated)' : 'transparent',
-                    color:
-                      detailTab === 'files'
-                        ? 'var(--ailora-text-primary)'
-                        : 'var(--ailora-text-secondary)',
-                  }}
-                >
-                  {copy.watch.filesTab}
-                </button>
-              </div>
-              {detailTab === 'overview' ? (
-                <>
-                  {detailData.goal.notes_md && detailData.goal.notes_md.trim() ? (
-                    <section
-                      className="rounded-2xl p-4 text-[13.5px] leading-relaxed"
+                {copy.watchCategories.map((cat) => {
+                  const Icon = WATCH_CATEGORY_ICONS[cat.id] ?? Sparkles;
+                  const hintText = copy.watch.categoryHints[cat.id] ?? '';
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      aria-label={cat.label}
+                      onClick={() => onSelectStarterCategory(cat.id, cat.label)}
+                      className="w-full flex items-center gap-3 px-4 py-3 text-left border-0 bg-transparent cursor-pointer hover:bg-black/[0.025]"
                       style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        border: '1px solid var(--ailora-border-subtle)',
+                        color: 'var(--ailora-text-primary)',
+                        borderColor: 'var(--ailora-border-subtle)',
                       }}
                     >
-                      <div
-                        className="text-xs font-medium mb-2"
-                        style={{ color: 'var(--ailora-text-muted)' }}
-                      >
-                        {copy.watch.ongoingNotes}
-                      </div>
-                      <div className="ailora-md">
-                        {renderLiteraryMarkdown(detailData.goal.notes_md)}
-                      </div>
-                    </section>
-                  ) : null}
-
-                  {detailData.current_state && detailData.current_state.attention !== 'none' ? (
-                    <section
-                      aria-label={copy.watch.currentStateHeading}
-                      className="rounded-2xl p-4 space-y-2"
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        border: '1px solid var(--ailora-border-subtle)',
-                      }}
-                    >
-                      <div className="flex items-center flex-wrap gap-1.5 text-xs">
-                        <span
-                          className="font-medium"
-                          style={{ color: 'var(--ailora-text-primary)' }}
-                        >
-                          {detailData.current_state[copy.watch.stateLabelField]}
+                      <Icon
+                        size={18}
+                        aria-hidden="true"
+                        style={{ color: 'var(--ailora-text-secondary)', flexShrink: 0 }}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[14px] font-medium leading-snug">
+                          {cat.label}
                         </span>
-                        <span
-                          className="rounded-full px-2 py-0.5 text-[10px]"
-                          style={{
-                            background: 'var(--ailora-surface-paper)',
-                            color:
-                              detailData.current_state.attention === 'needs_action'
-                                ? 'var(--ailora-accent-amber)'
-                                : 'var(--ailora-accent-sage)',
-                          }}
-                        >
-                          {detailData.current_state.attention === 'needs_action'
-                            ? copy.watch.attentionNeedsAction
-                            : copy.watch.attentionNewInfo}
-                        </span>
-                        {detailData.current_state.provenance ? (
+                        {hintText ? (
                           <span
-                            className="text-[11px]"
+                            className="block text-xs mt-0.5 truncate"
                             style={{ color: 'var(--ailora-text-muted)' }}
                           >
-                            {copy.watch.stateSourcePrefix}
-                            {stateSourceLabel(detailData.current_state.provenance.source)}
-                            {detailData.current_state.provenance.at
-                              ? ` · ${formatDeskDate(detailData.current_state.provenance.at, locale, timezone)}`
-                              : ''}
+                            {hintText}
                           </span>
                         ) : null}
-                      </div>
-                      <p
-                        className="text-xs m-0 leading-relaxed"
-                        style={{ color: 'var(--ailora-text-secondary)' }}
-                      >
-                        {detailData.current_state[copy.watch.stateReasonField]}
-                      </p>
-                    </section>
-                  ) : null}
+                      </span>
+                      <ChevronRight
+                        size={16}
+                        aria-hidden="true"
+                        style={{ color: 'var(--ailora-text-muted)', flexShrink: 0 }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+        </div>
 
-                  {workspaceConflict ? (
-                    <section
-                      className="rounded-2xl overflow-hidden"
+        {/* Floating Watch Item Detail Modal */}
+        <dialog
+          ref={detailDialogRef}
+          aria-label={detailData?.goal.title ?? copy.watchTitle}
+          className="ailora-dialog"
+          onCancel={onDetailCancel}
+          onClick={onDetailBackdrop}
+          {...dialogProps}
+        >
+          {detailData ? (
+            <div className="flex flex-col max-h-[84dvh]">
+              <header
+                className="flex items-center justify-between gap-2 px-5 py-4"
+                style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
+              >
+                <div className="min-w-0">
+                  <h2 className="ailora-serif text-lg font-medium m-0 truncate">
+                    {detailData.goal.title}
+                  </h2>
+                  {detailData.goal.subtitle ? (
+                    <p className="text-xs m-0 mt-0.5" style={{ color: 'var(--ailora-text-muted)' }}>
+                      {detailData.goal.subtitle}
+                    </p>
+                  ) : null}
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+                    <span
+                      className="inline-flex items-center rounded-full px-2 py-0.5 font-medium"
                       style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        border: '1px solid var(--ailora-border-subtle)',
+                        background: 'var(--ailora-surface-subtle)',
+                        color: 'var(--ailora-text-secondary)',
                       }}
                     >
-                      <button
-                        type="button"
-                        aria-expanded={conflictOpen}
-                        onClick={() => void loadConflictDiff()}
-                        className="w-full min-h-[44px] flex items-center gap-2 px-3.5 py-2.5 text-left border-0 bg-transparent cursor-pointer"
-                        style={{ color: 'var(--ailora-text-primary)' }}
+                      {lifecycleLabel(detailData.goal.status)}
+                    </span>
+                    {workspaceHeadRev !== null && workspaceHeadRev > 0 ? (
+                      <span
+                        className="inline-flex items-center rounded-full px-2 py-0.5 font-medium tabular-nums"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          border: '1px solid var(--ailora-border-subtle)',
+                          color: 'var(--ailora-text-secondary)',
+                        }}
                       >
-                        <AlertCircle
-                          size={16}
-                          aria-hidden="true"
-                          className="shrink-0"
-                          style={{ color: 'var(--ailora-accent-amber)' }}
-                        />
-                        <span className="flex-1 min-w-0 text-xs font-medium">
-                          {copy.watch.conflictHeading(
-                            workspaceConflict.base_rev,
-                            workspaceConflict.head_rev,
-                            workspaceConflict.diff_entries,
-                          )}
-                        </span>
-                        {conflictOpen ? (
-                          <ChevronDown
-                            size={16}
-                            aria-hidden="true"
-                            style={{ color: 'var(--ailora-text-muted)' }}
-                          />
-                        ) : (
-                          <ChevronRight
-                            size={16}
-                            aria-hidden="true"
-                            style={{ color: 'var(--ailora-text-muted)' }}
-                          />
+                        {copy.watch.currentRevLabel(workspaceHeadRev)}
+                      </span>
+                    ) : null}
+                    {detailDerivedStatus &&
+                    detailDerivedStatus !== 'active' &&
+                    detailDerivedStatus !== detailData.goal.status ? (
+                      <span
+                        className="inline-flex items-center rounded-full px-2 py-0.5 font-medium"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          border: '1px solid var(--ailora-border-subtle)',
+                          color: 'var(--ailora-text-secondary)',
+                        }}
+                      >
+                        {derivedStatusLabel(detailDerivedStatus)}
+                      </span>
+                    ) : null}
+                    {detailNextRunAt ? (
+                      <span style={{ color: 'var(--ailora-text-muted)' }}>
+                        {copy.watch.nextRunPrefix(
+                          formatCommitmentNextRun(detailNextRunAt, true, locale, timezone),
                         )}
-                      </button>
-                      {conflictOpen ? (
+                      </span>
+                    ) : null}
+                    {detailData.goal.kind === 'tracker' ? (
+                      <span
+                        className="inline-flex items-center rounded-full px-2 py-0.5 font-medium"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          border: '1px solid var(--ailora-border-subtle)',
+                          color: 'var(--ailora-text-muted)',
+                        }}
+                      >
+                        {copy.watch.trackerBadge}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const g = detailData.goal;
+                      closeDetail();
+                      onDiscussInChat({
+                        id: `goal:${g.id}`,
+                        kind: 'goal',
+                        title: g.title,
+                        ...(g.subtitle ? { subtitle: g.subtitle } : {}),
+                        ...(g.notes_md ? { content: g.notes_md.slice(0, 4000) } : {}),
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer"
+                    style={{
+                      background: 'var(--ailora-surface-elevated)',
+                      borderColor: 'var(--ailora-border-subtle)',
+                      color: 'var(--ailora-text-primary)',
+                    }}
+                  >
+                    <MessageCircle size={16} aria-hidden="true" />
+                    <span>{copy.citeToChat}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeDetail}
+                    aria-label={copy.closeLabel}
+                    className="icon-btn"
+                  >
+                    <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
+                  </button>
+                </div>
+              </header>
+
+              <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 ailora-scroll space-y-5">
+                {actionError ? (
+                  <div
+                    role="alert"
+                    className="rounded-xl px-3 py-2 text-xs"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-accent-danger)',
+                      color: 'var(--ailora-accent-danger)',
+                    }}
+                  >
+                    {actionError}
+                  </div>
+                ) : null}
+                {detailError ? (
+                  <div
+                    role="alert"
+                    className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+                    style={{
+                      background: 'var(--ailora-surface-paper)',
+                      border: '1px solid var(--ailora-accent-danger)',
+                      color: 'var(--ailora-accent-danger)',
+                    }}
+                  >
+                    <span>{copy.detailLoadError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setDetailReloadKey((v) => v + 1)}
+                      className="ailora-btn ailora-btn-paper min-h-[44px] px-3 text-xs shrink-0"
+                    >
+                      {copy.retryAction}
+                    </button>
+                  </div>
+                ) : null}
+                <div
+                  role="tablist"
+                  aria-label={copy.watch.goalTabsAria}
+                  className="-mt-2 inline-flex rounded-full p-0.5"
+                  style={{
+                    background: 'var(--ailora-surface-subtle)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={detailTab === 'overview'}
+                    onClick={() => setDetailTab('overview')}
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-full px-3 py-2 text-xs border-0 cursor-pointer"
+                    style={{
+                      background:
+                        detailTab === 'overview' ? 'var(--ailora-surface-elevated)' : 'transparent',
+                      color:
+                        detailTab === 'overview'
+                          ? 'var(--ailora-text-primary)'
+                          : 'var(--ailora-text-secondary)',
+                    }}
+                  >
+                    {copy.watch.overviewTab}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={detailTab === 'files'}
+                    onClick={() => setDetailTab('files')}
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-full px-3 py-2 text-xs border-0 cursor-pointer"
+                    style={{
+                      background:
+                        detailTab === 'files' ? 'var(--ailora-surface-elevated)' : 'transparent',
+                      color:
+                        detailTab === 'files'
+                          ? 'var(--ailora-text-primary)'
+                          : 'var(--ailora-text-secondary)',
+                    }}
+                  >
+                    {copy.watch.filesTab}
+                  </button>
+                </div>
+                {detailTab === 'overview' ? (
+                  <>
+                    {detailData.goal.notes_md && detailData.goal.notes_md.trim() ? (
+                      <section
+                        className="rounded-2xl p-4 text-[13.5px] leading-relaxed"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          border: '1px solid var(--ailora-border-subtle)',
+                        }}
+                      >
                         <div
-                          className="px-3.5 pb-3 pt-2 space-y-2 text-xs"
-                          style={{ borderTop: '1px solid var(--ailora-border-subtle)' }}
+                          className="text-xs font-medium mb-2"
+                          style={{ color: 'var(--ailora-text-muted)' }}
                         >
-                          {workspaceConflict.attempted_paths.length > 0 ? (
-                            <p
-                              className="m-0 text-[11px] leading-relaxed break-words"
+                          {copy.watch.ongoingNotes}
+                        </div>
+                        <div className="ailora-md">
+                          {renderLiteraryMarkdown(detailData.goal.notes_md)}
+                        </div>
+                      </section>
+                    ) : null}
+
+                    {detailData.current_state && detailData.current_state.attention !== 'none' ? (
+                      <section
+                        aria-label={copy.watch.currentStateHeading}
+                        className="rounded-2xl p-4 space-y-2"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          border: '1px solid var(--ailora-border-subtle)',
+                        }}
+                      >
+                        <div className="flex items-center flex-wrap gap-1.5 text-xs">
+                          <span
+                            className="font-medium"
+                            style={{ color: 'var(--ailora-text-primary)' }}
+                          >
+                            {detailData.current_state[copy.watch.stateLabelField]}
+                          </span>
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[10px]"
+                            style={{
+                              background: 'var(--ailora-surface-paper)',
+                              color:
+                                detailData.current_state.attention === 'needs_action'
+                                  ? 'var(--ailora-accent-amber)'
+                                  : 'var(--ailora-accent-sage)',
+                            }}
+                          >
+                            {detailData.current_state.attention === 'needs_action'
+                              ? copy.watch.attentionNeedsAction
+                              : copy.watch.attentionNewInfo}
+                          </span>
+                          {detailData.current_state.provenance ? (
+                            <span
+                              className="text-[11px]"
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
-                              {copy.watch.conflictAttemptedLabel}
-                              {workspaceConflict.attempted_paths.join(' · ')}
-                            </p>
-                          ) : null}
-                          {conflictLoading ? (
-                            <p className="m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                              {copy.watch.conflictLoading}
-                            </p>
-                          ) : conflictError ? (
-                            <p
-                              role="alert"
-                              className="m-0"
-                              style={{ color: 'var(--ailora-accent-danger)' }}
-                            >
-                              {copy.watch.conflictLoadFailed}
-                            </p>
-                          ) : conflictDiff ? (
-                            conflictDiff.entries.length === 0 ? (
-                              <p className="m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                                {copy.watch.conflictDiffEmpty}
-                              </p>
-                            ) : (
-                              <ul className="space-y-1 list-none p-0 m-0">
-                                {conflictDiff.entries.map((entry) => (
-                                  <li
-                                    key={entry.path}
-                                    className="rounded-lg px-2.5 py-1.5 flex items-start justify-between gap-2"
-                                    style={{ background: 'var(--ailora-surface-paper)' }}
-                                  >
-                                    <span className="min-w-0 break-all">
-                                      <span
-                                        className="font-medium mr-1.5"
-                                        style={{ color: 'var(--ailora-text-secondary)' }}
-                                      >
-                                        {entry.change === 'added'
-                                          ? copy.watch.diffChangeAdded
-                                          : entry.change === 'removed'
-                                            ? copy.watch.diffChangeRemoved
-                                            : copy.watch.diffChangeModified}
-                                      </span>
-                                      <span style={{ color: 'var(--ailora-text-primary)' }}>
-                                        {entry.path}
-                                      </span>
-                                    </span>
-                                    <span
-                                      className="shrink-0 tabular-nums text-[11px]"
-                                      style={{ color: 'var(--ailora-text-muted)' }}
-                                    >
-                                      {entry.change === 'modified'
-                                        ? `${formatBytes(entry.base_bytes ?? 0)} -> ${formatBytes(entry.head_bytes ?? 0)}`
-                                        : formatBytes(entry.head_bytes ?? entry.base_bytes ?? 0)}
-                                    </span>
-                                  </li>
-                                ))}
-                              </ul>
-                            )
+                              {copy.watch.stateSourcePrefix}
+                              {stateSourceLabel(detailData.current_state.provenance.source)}
+                              {detailData.current_state.provenance.at
+                                ? ` · ${formatDeskDate(detailData.current_state.provenance.at, locale, timezone)}`
+                                : ''}
+                            </span>
                           ) : null}
                         </div>
-                      ) : null}
-                    </section>
-                  ) : null}
+                        <p
+                          className="text-xs m-0 leading-relaxed"
+                          style={{ color: 'var(--ailora-text-secondary)' }}
+                        >
+                          {detailData.current_state[copy.watch.stateReasonField]}
+                        </p>
+                      </section>
+                    ) : null}
 
-                  {/* Subgoals */}
-                  <section className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div
-                        className="text-xs font-medium"
-                        style={{ color: 'var(--ailora-text-muted)' }}
+                    {workspaceConflict ? (
+                      <section
+                        className="rounded-2xl overflow-hidden"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          border: '1px solid var(--ailora-border-subtle)',
+                        }}
                       >
-                        {copy.watch.subgoalsHeading}
+                        <button
+                          type="button"
+                          aria-expanded={conflictOpen}
+                          onClick={() => void loadConflictDiff()}
+                          className="w-full min-h-[44px] flex items-center gap-2 px-3.5 py-2.5 text-left border-0 bg-transparent cursor-pointer"
+                          style={{ color: 'var(--ailora-text-primary)' }}
+                        >
+                          <AlertCircle
+                            size={16}
+                            aria-hidden="true"
+                            className="shrink-0"
+                            style={{ color: 'var(--ailora-accent-amber)' }}
+                          />
+                          <span className="flex-1 min-w-0 text-xs font-medium">
+                            {copy.watch.conflictHeading(
+                              workspaceConflict.base_rev,
+                              workspaceConflict.head_rev,
+                              workspaceConflict.diff_entries,
+                            )}
+                          </span>
+                          {conflictOpen ? (
+                            <ChevronDown
+                              size={16}
+                              aria-hidden="true"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            />
+                          ) : (
+                            <ChevronRight
+                              size={16}
+                              aria-hidden="true"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            />
+                          )}
+                        </button>
+                        {conflictOpen ? (
+                          <div
+                            className="px-3.5 pb-3 pt-2 space-y-2 text-xs"
+                            style={{ borderTop: '1px solid var(--ailora-border-subtle)' }}
+                          >
+                            {workspaceConflict.attempted_paths.length > 0 ? (
+                              <p
+                                className="m-0 text-[11px] leading-relaxed break-words"
+                                style={{ color: 'var(--ailora-text-muted)' }}
+                              >
+                                {copy.watch.conflictAttemptedLabel}
+                                {workspaceConflict.attempted_paths.join(' · ')}
+                              </p>
+                            ) : null}
+                            {conflictLoading ? (
+                              <p className="m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                                {copy.watch.conflictLoading}
+                              </p>
+                            ) : conflictError ? (
+                              <p
+                                role="alert"
+                                className="m-0"
+                                style={{ color: 'var(--ailora-accent-danger)' }}
+                              >
+                                {copy.watch.conflictLoadFailed}
+                              </p>
+                            ) : conflictDiff ? (
+                              conflictDiff.entries.length === 0 ? (
+                                <p className="m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                                  {copy.watch.conflictDiffEmpty}
+                                </p>
+                              ) : (
+                                <ul className="space-y-1 list-none p-0 m-0">
+                                  {conflictDiff.entries.map((entry) => (
+                                    <li
+                                      key={entry.path}
+                                      className="rounded-lg px-2.5 py-1.5 flex items-start justify-between gap-2"
+                                      style={{ background: 'var(--ailora-surface-paper)' }}
+                                    >
+                                      <span className="min-w-0 break-all">
+                                        <span
+                                          className="font-medium mr-1.5"
+                                          style={{ color: 'var(--ailora-text-secondary)' }}
+                                        >
+                                          {entry.change === 'added'
+                                            ? copy.watch.diffChangeAdded
+                                            : entry.change === 'removed'
+                                              ? copy.watch.diffChangeRemoved
+                                              : copy.watch.diffChangeModified}
+                                        </span>
+                                        <span style={{ color: 'var(--ailora-text-primary)' }}>
+                                          {entry.path}
+                                        </span>
+                                      </span>
+                                      <span
+                                        className="shrink-0 tabular-nums text-[11px]"
+                                        style={{ color: 'var(--ailora-text-muted)' }}
+                                      >
+                                        {entry.change === 'modified'
+                                          ? `${formatBytes(entry.base_bytes ?? 0)} -> ${formatBytes(entry.head_bytes ?? 0)}`
+                                          : formatBytes(entry.head_bytes ?? entry.base_bytes ?? 0)}
+                                      </span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </section>
+                    ) : null}
+
+                    {/* Subgoals */}
+                    <section className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div
+                          className="text-xs font-medium"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {copy.watch.subgoalsHeading}
+                        </div>
+                        {detailData.goal.parent_id ? null : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const g = detailData.goal;
+                              closeDetail();
+                              onDiscussInChat(copy.watch.planSubgoalsSeed(g.title));
+                            }}
+                            className="text-[11px] border-0 bg-transparent p-0 cursor-pointer"
+                            style={{ color: 'var(--ailora-text-secondary)' }}
+                          >
+                            {copy.watch.planSubgoalsBtn}
+                          </button>
+                        )}
                       </div>
-                      {detailData.goal.parent_id ? null : (
+                      {detailData.subgoals.length > 0 ? (
+                        <ul className="watch-detail-list">
+                          {detailData.subgoals.map((sub) => (
+                            <li key={sub.id} className="watch-detail-row text-xs">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onPatchGoal(sub.id, {
+                                    status: sub.status === 'done' ? 'active' : 'done',
+                                  })
+                                }
+                                className="inline-flex items-center gap-2 border-0 bg-transparent p-0 text-left cursor-pointer"
+                                style={{
+                                  color:
+                                    sub.status === 'done'
+                                      ? 'var(--ailora-text-muted)'
+                                      : 'var(--ailora-text-primary)',
+                                  textDecoration: sub.status === 'done' ? 'line-through' : 'none',
+                                }}
+                              >
+                                <CheckCircle2 size={16} aria-hidden="true" />
+                                <span>{sub.title}</span>
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={copy.branchDelete}
+                                onClick={() => beginDeleteGoal(sub.id)}
+                                className="icon-btn"
+                              >
+                                <Trash2
+                                  size={16}
+                                  aria-hidden="true"
+                                  className="ailora-sig sig-trash"
+                                />
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+
+                      {detailData.goal.parent_id ? (
+                        <p
+                          className="text-[11px] m-0"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {copy.watch.subgoalsOneLevelNote}
+                        </p>
+                      ) : (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleAddSubgoal(detailData.goal.id, detailSubTitle).then(() =>
+                              setDetailSubTitle(''),
+                            );
+                          }}
+                          className="flex gap-2"
+                        >
+                          <input
+                            type="text"
+                            value={detailSubTitle}
+                            aria-label={copy.fieldSubgoalTitleLabel}
+                            onChange={(e) => setDetailSubTitle(e.target.value)}
+                            placeholder={copy.watch.addSubgoalPlaceholder}
+                            className="flex-1 min-w-0 rounded-xl px-3 py-2 text-xs"
+                            style={{
+                              background: 'var(--ailora-surface-elevated)',
+                              border: '1px solid var(--ailora-border-subtle)',
+                              color: 'var(--ailora-text-primary)',
+                            }}
+                          />
+                          <button
+                            type="submit"
+                            aria-label={copy.watch.addSubgoal}
+                            className="icon-btn"
+                          >
+                            <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
+                          </button>
+                        </form>
+                      )}
+                    </section>
+
+                    {/* Related Commitments / Routines */}
+                    <section className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div
+                          className="text-xs font-medium"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {copy.companionCommitments}
+                        </div>
                         <button
                           type="button"
                           onClick={() => {
                             const g = detailData.goal;
                             closeDetail();
-                            onDiscussInChat(copy.watch.planSubgoalsSeed(g.title));
+                            onDiscussInChat(copy.watch.addRoutineSeed(g.title));
                           }}
                           className="text-[11px] border-0 bg-transparent p-0 cursor-pointer"
                           style={{ color: 'var(--ailora-text-secondary)' }}
                         >
-                          {copy.watch.planSubgoalsBtn}
+                          {copy.watch.addRoutineBtn}
                         </button>
-                      )}
-                    </div>
-                    {detailData.subgoals.length > 0 ? (
-                      <ul className="watch-detail-list">
-                        {detailData.subgoals.map((sub) => (
-                          <li key={sub.id} className="watch-detail-row text-xs">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void onPatchGoal(sub.id, {
-                                  status: sub.status === 'done' ? 'active' : 'done',
-                                })
-                              }
-                              className="inline-flex items-center gap-2 border-0 bg-transparent p-0 text-left cursor-pointer"
-                              style={{
-                                color:
-                                  sub.status === 'done'
-                                    ? 'var(--ailora-text-muted)'
-                                    : 'var(--ailora-text-primary)',
-                                textDecoration: sub.status === 'done' ? 'line-through' : 'none',
-                              }}
-                            >
-                              <CheckCircle2 size={16} aria-hidden="true" />
-                              <span>{sub.title}</span>
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={copy.branchDelete}
-                              onClick={() => beginDeleteGoal(sub.id)}
-                              className="icon-btn"
-                            >
-                              <Trash2
-                                size={16}
-                                aria-hidden="true"
-                                className="ailora-sig sig-trash"
-                              />
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-
-                    {detailData.goal.parent_id ? (
-                      <p className="text-[11px] m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                        {copy.watch.subgoalsOneLevelNote}
-                      </p>
-                    ) : (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void handleAddSubgoal(detailData.goal.id, detailSubTitle).then(() =>
-                            setDetailSubTitle(''),
-                          );
-                        }}
-                        className="flex gap-2"
-                      >
-                        <input
-                          type="text"
-                          value={detailSubTitle}
-                          aria-label={copy.fieldSubgoalTitleLabel}
-                          onChange={(e) => setDetailSubTitle(e.target.value)}
-                          placeholder={copy.watch.addSubgoalPlaceholder}
-                          className="flex-1 min-w-0 rounded-xl px-3 py-2 text-xs"
-                          style={{
-                            background: 'var(--ailora-surface-elevated)',
-                            border: '1px solid var(--ailora-border-subtle)',
-                            color: 'var(--ailora-text-primary)',
-                          }}
-                        />
-                        <button
-                          type="submit"
-                          aria-label={copy.watch.addSubgoal}
-                          className="icon-btn"
-                        >
-                          <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
-                        </button>
-                      </form>
-                    )}
-                  </section>
-
-                  {/* Related Commitments / Routines */}
-                  <section className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div
-                        className="text-xs font-medium"
-                        style={{ color: 'var(--ailora-text-muted)' }}
-                      >
-                        {copy.companionCommitments}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const g = detailData.goal;
-                          closeDetail();
-                          onDiscussInChat(copy.watch.addRoutineSeed(g.title));
-                        }}
-                        className="text-[11px] border-0 bg-transparent p-0 cursor-pointer"
-                        style={{ color: 'var(--ailora-text-secondary)' }}
-                      >
-                        {copy.watch.addRoutineBtn}
-                      </button>
-                    </div>
-                    {detailData.routines.length > 0 ? (
-                      <ul className="watch-detail-list">
-                        {detailData.routines.map((rt) => {
-                          const isEnabled = rt.enabled === 1;
-                          const nextRunLabel = formatCommitmentNextRun(
-                            rt.next_run_at,
-                            isEnabled,
-                            locale,
-                            timezone,
-                          );
-                          const cadenceLabel = formatCommitmentCadence(rt.cron_expr, locale);
-                          const lastStatusLabel = rt.last_status
-                            ? routineLastStatusLabel(rt.last_status)
-                            : null;
-                          return (
-                            <li key={rt.id}>
-                              <button
-                                type="button"
-                                onClick={() => onInspectRoutine?.(rt.id)}
-                                aria-label={copy.watch.openRoutineAria(rt.title)}
-                                className="watch-detail-row watch-detail-row-button text-left text-xs"
-                              >
-                                <span className="min-w-0 flex-1 space-y-0.5">
-                                  <span className="flex items-center gap-1.5 min-w-0">
-                                    <Clock
+                      {detailData.routines.length > 0 ? (
+                        <ul className="watch-detail-list">
+                          {detailData.routines.map((rt) => {
+                            const isEnabled = rt.enabled === 1;
+                            const nextRunLabel = formatCommitmentNextRun(
+                              rt.next_run_at,
+                              isEnabled,
+                              locale,
+                              timezone,
+                            );
+                            const cadenceLabel = formatCommitmentCadence(rt.cron_expr, locale);
+                            const lastStatusLabel = rt.last_status
+                              ? routineLastStatusLabel(rt.last_status)
+                              : null;
+                            return (
+                              <li key={rt.id}>
+                                <button
+                                  type="button"
+                                  onClick={() => onInspectRoutine?.(rt.id)}
+                                  aria-label={copy.watch.openRoutineAria(rt.title)}
+                                  className="watch-detail-row watch-detail-row-button text-left text-xs"
+                                >
+                                  <span className="min-w-0 flex-1 space-y-0.5">
+                                    <span className="flex items-center gap-1.5 min-w-0">
+                                      <Clock
+                                        size={16}
+                                        aria-hidden="true"
+                                        className="shrink-0"
+                                        style={{ color: 'var(--ailora-text-muted)' }}
+                                      />
+                                      <span
+                                        className="truncate font-medium"
+                                        style={{ color: 'var(--ailora-text-primary)' }}
+                                      >
+                                        {rt.title}
+                                      </span>
+                                      <span
+                                        className="shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium"
+                                        style={{
+                                          background: isEnabled
+                                            ? 'var(--ailora-surface-paper)'
+                                            : 'var(--ailora-surface-subtle)',
+                                          color: isEnabled
+                                            ? 'var(--ailora-text-secondary)'
+                                            : 'var(--ailora-text-muted)',
+                                        }}
+                                      >
+                                        {routineBadgeLabel(rt)}
+                                      </span>
+                                    </span>
+                                    <span
+                                      className="block pl-[18px] text-xs"
+                                      style={{ color: 'var(--ailora-text-muted)' }}
+                                    >
+                                      {cadenceLabel}
+                                      {isEnabled
+                                        ? ` · ${copy.watch.nextRunPrefix(nextRunLabel)}`
+                                        : ''}
+                                      {lastStatusLabel ? ` · ${lastStatusLabel}` : ''}
+                                    </span>
+                                  </span>
+                                  {onInspectRoutine ? (
+                                    <ChevronRight
                                       size={16}
                                       aria-hidden="true"
                                       className="shrink-0"
                                       style={{ color: 'var(--ailora-text-muted)' }}
                                     />
+                                  ) : null}
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : (
+                        <p
+                          className="text-xs px-1 m-0"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {copy.watch.noRoutinesHint}
+                        </p>
+                      )}
+
+                      {detailData.routines.some((rt) => rt.closed_by_goal === true) ? (
+                        <p
+                          className="text-xs px-1 m-0"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {copy.goalRoutinesClosedNote}
+                        </p>
+                      ) : null}
+
+                      {detailData.goal.status === 'active' ? (
+                        <form
+                          onSubmit={(e) => void handleAddDetailRoutine(e)}
+                          className="flex gap-2"
+                        >
+                          <input
+                            type="text"
+                            value={detailRoutineTitle}
+                            aria-label={copy.fieldRoutineTitleLabel}
+                            onChange={(e) => setDetailRoutineTitle(e.target.value)}
+                            placeholder={copy.watch.routineTitlePlaceholder}
+                            className="flex-1 min-w-0 rounded-xl px-3 py-2 text-xs"
+                            style={{
+                              background: 'var(--ailora-surface-elevated)',
+                              border: '1px solid var(--ailora-border-subtle)',
+                              color: 'var(--ailora-text-primary)',
+                            }}
+                          />
+                          <TimeField
+                            value={detailRoutineTime}
+                            onChange={setDetailRoutineTime}
+                            ariaLabel={copy.watch.reminderTimeAria}
+                            hourLabel={copy.timeHour}
+                            minuteLabel={copy.timeMinute}
+                            nowLabel={copy.timeNow}
+                          />
+                          <button
+                            type="submit"
+                            aria-label={copy.watch.addDailyRoutineAria}
+                            className="icon-btn"
+                          >
+                            <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
+                          </button>
+                        </form>
+                      ) : null}
+                    </section>
+
+                    {/* Activity timeline: runs + deliverables + apps */}
+                    <section className="space-y-2">
+                      <div
+                        className="text-xs font-medium"
+                        style={{ color: 'var(--ailora-text-muted)' }}
+                      >
+                        {copy.watch.recentActivityHeading}
+                      </div>
+                      {timelineItems.length === 0 ? (
+                        <p
+                          className="text-xs px-1 m-0"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {copy.watch.recentActivityEmpty}
+                        </p>
+                      ) : (
+                        <ul className="watch-detail-list">
+                          {timelineItems.map((item) => {
+                            const isOutput = item.kind === 'deliverable' || item.kind === 'board';
+                            const isEvent = item.kind === 'event';
+                            const meta = isEvent
+                              ? {
+                                  dot: 'var(--ailora-text-muted)',
+                                  label: copy.watch.timelineEventLabel,
+                                }
+                              : isOutput
+                                ? {
+                                    dot: 'var(--ailora-accent-sage)',
+                                    label:
+                                      item.kind === 'board'
+                                        ? copy.watch.timelineBoardLabel
+                                        : copy.watch.timelineDeliverableLabel,
+                                  }
+                                : activityStatusMeta(item.status);
+                            const runId = item.run_id ?? item.id;
+                            const heading = isEvent
+                              ? item.title || item.summary
+                              : item.routine_title || item.title || item.summary;
+                            const sourceLabel = isEvent
+                              ? item.summary
+                              : isOutput
+                                ? item.summary
+                                : item.trigger_source === 'manual'
+                                  ? copy.watch.triggerManual
+                                  : copy.watch.triggerScheduled;
+                            const interactive = Boolean(item.run_id && onInspectRun);
+                            const rowInner = (
+                              <>
+                                <span className="inline-flex items-center gap-2 min-w-0">
+                                  <span
+                                    className="inline-block rounded-full shrink-0"
+                                    style={{ width: 6, height: 6, background: meta.dot }}
+                                    aria-hidden="true"
+                                  />
+                                  <span className="min-w-0">
                                     <span
-                                      className="truncate font-medium"
+                                      className="block truncate font-medium"
                                       style={{ color: 'var(--ailora-text-primary)' }}
                                     >
-                                      {rt.title}
+                                      {heading}
                                     </span>
                                     <span
-                                      className="shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium"
-                                      style={{
-                                        background: isEnabled
-                                          ? 'var(--ailora-surface-paper)'
-                                          : 'var(--ailora-surface-subtle)',
-                                        color: isEnabled
-                                          ? 'var(--ailora-text-secondary)'
-                                          : 'var(--ailora-text-muted)',
-                                      }}
+                                      className="block text-xs"
+                                      style={{ color: 'var(--ailora-text-muted)' }}
                                     >
-                                      {routineBadgeLabel(rt)}
+                                      {meta.label} · {sourceLabel} ·{' '}
+                                      {formatDeskDate(item.created_at, locale, timezone)}
                                     </span>
                                   </span>
-                                  <span
-                                    className="block pl-[18px] text-xs"
-                                    style={{ color: 'var(--ailora-text-muted)' }}
-                                  >
-                                    {cadenceLabel}
-                                    {isEnabled
-                                      ? ` · ${copy.watch.nextRunPrefix(nextRunLabel)}`
-                                      : ''}
-                                    {lastStatusLabel ? ` · ${lastStatusLabel}` : ''}
-                                  </span>
                                 </span>
-                                {onInspectRoutine ? (
+                                {interactive ? (
                                   <ChevronRight
                                     size={16}
                                     aria-hidden="true"
@@ -1698,394 +1852,167 @@ export function WatchWorkspace({
                                     style={{ color: 'var(--ailora-text-muted)' }}
                                   />
                                 ) : null}
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    ) : (
-                      <p className="text-xs px-1 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                        {copy.watch.noRoutinesHint}
-                      </p>
-                    )}
-
-                    {detailData.routines.some((rt) => rt.closed_by_goal === true) ? (
-                      <p className="text-xs px-1 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                        {copy.goalRoutinesClosedNote}
-                      </p>
-                    ) : null}
-
-                    {detailData.goal.status === 'active' ? (
-                      <form onSubmit={(e) => void handleAddDetailRoutine(e)} className="flex gap-2">
-                        <input
-                          type="text"
-                          value={detailRoutineTitle}
-                          aria-label={copy.fieldRoutineTitleLabel}
-                          onChange={(e) => setDetailRoutineTitle(e.target.value)}
-                          placeholder={copy.watch.routineTitlePlaceholder}
-                          className="flex-1 min-w-0 rounded-xl px-3 py-2 text-xs"
-                          style={{
-                            background: 'var(--ailora-surface-elevated)',
-                            border: '1px solid var(--ailora-border-subtle)',
-                            color: 'var(--ailora-text-primary)',
-                          }}
-                        />
-                        <TimeField
-                          value={detailRoutineTime}
-                          onChange={setDetailRoutineTime}
-                          ariaLabel={copy.watch.reminderTimeAria}
-                          hourLabel={copy.timeHour}
-                          minuteLabel={copy.timeMinute}
-                          nowLabel={copy.timeNow}
-                        />
-                        <button
-                          type="submit"
-                          aria-label={copy.watch.addDailyRoutineAria}
-                          className="icon-btn"
-                        >
-                          <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
-                        </button>
-                      </form>
-                    ) : null}
-                  </section>
-
-                  {/* Activity timeline: runs + deliverables + apps */}
-                  <section className="space-y-2">
-                    <div
-                      className="text-xs font-medium"
-                      style={{ color: 'var(--ailora-text-muted)' }}
-                    >
-                      {copy.watch.recentActivityHeading}
-                    </div>
-                    {timelineItems.length === 0 ? (
-                      <p className="text-xs px-1 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                        {copy.watch.recentActivityEmpty}
-                      </p>
-                    ) : (
-                      <ul className="watch-detail-list">
-                        {timelineItems.map((item) => {
-                          const isOutput = item.kind === 'deliverable' || item.kind === 'board';
-                          const isEvent = item.kind === 'event';
-                          const meta = isEvent
-                            ? {
-                                dot: 'var(--ailora-text-muted)',
-                                label: copy.watch.timelineEventLabel,
-                              }
-                            : isOutput
-                              ? {
-                                  dot: 'var(--ailora-accent-sage)',
-                                  label:
-                                    item.kind === 'board'
-                                      ? copy.watch.timelineBoardLabel
-                                      : copy.watch.timelineDeliverableLabel,
-                                }
-                              : activityStatusMeta(item.status);
-                          const runId = item.run_id ?? item.id;
-                          const heading = isEvent
-                            ? item.title || item.summary
-                            : item.routine_title || item.title || item.summary;
-                          const sourceLabel = isEvent
-                            ? item.summary
-                            : isOutput
-                              ? item.summary
-                              : item.trigger_source === 'manual'
-                                ? copy.watch.triggerManual
-                                : copy.watch.triggerScheduled;
-                          const interactive = Boolean(item.run_id && onInspectRun);
-                          const rowInner = (
-                            <>
-                              <span className="inline-flex items-center gap-2 min-w-0">
-                                <span
-                                  className="inline-block rounded-full shrink-0"
-                                  style={{ width: 6, height: 6, background: meta.dot }}
-                                  aria-hidden="true"
-                                />
-                                <span className="min-w-0">
-                                  <span
-                                    className="block truncate font-medium"
-                                    style={{ color: 'var(--ailora-text-primary)' }}
+                              </>
+                            );
+                            return (
+                              <li key={item.id}>
+                                {interactive ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (item.run_id) onInspectRun?.(runId);
+                                    }}
+                                    aria-label={copy.watch.openRunAria(heading)}
+                                    className="watch-detail-row watch-detail-row-button text-left text-xs"
                                   >
-                                    {heading}
-                                  </span>
-                                  <span
-                                    className="block text-xs"
-                                    style={{ color: 'var(--ailora-text-muted)' }}
-                                  >
-                                    {meta.label} · {sourceLabel} ·{' '}
-                                    {formatDeskDate(item.created_at, locale, timezone)}
-                                  </span>
-                                </span>
-                              </span>
-                              {interactive ? (
-                                <ChevronRight
-                                  size={16}
-                                  aria-hidden="true"
-                                  className="shrink-0"
-                                  style={{ color: 'var(--ailora-text-muted)' }}
-                                />
-                              ) : null}
-                            </>
-                          );
-                          return (
-                            <li key={item.id}>
-                              {interactive ? (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (item.run_id) onInspectRun?.(runId);
-                                  }}
-                                  aria-label={copy.watch.openRunAria(heading)}
-                                  className="watch-detail-row watch-detail-row-button text-left text-xs"
-                                >
-                                  {rowInner}
-                                </button>
-                              ) : (
-                                <div className="watch-detail-row text-xs">{rowInner}</div>
-                              )}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
-                  </section>
-                  {detailData.goal.status === 'active' &&
-                  detailData.routines.some((rt) => rt.cron_expr.trim() !== '@once') ? (
-                    <p
-                      className="text-[11px] leading-relaxed m-0 px-1"
-                      style={{ color: 'var(--ailora-text-muted)' }}
-                    >
-                      {copy.watch.stateRefreshNote}
-                    </p>
-                  ) : null}
-                </>
-              ) : (
-                <div role="tabpanel" aria-label={copy.watch.filesTab} className="space-y-4">
-                  {workspaceNotice ? (
-                    <p
-                      role="status"
-                      className="rounded-xl px-3 py-2 text-xs m-0"
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        border: '1px solid var(--ailora-border-subtle)',
-                        color: 'var(--ailora-text-secondary)',
-                      }}
-                    >
-                      {workspaceNotice}
-                    </p>
-                  ) : null}
-                  {workspaceLoading && !workspaceData ? (
-                    <div
-                      role="status"
-                      aria-busy="true"
-                      className="py-6 flex items-center justify-center"
-                      style={{ color: 'var(--ailora-text-muted)' }}
-                    >
-                      <Loader2
-                        size={16}
-                        className="animate-spin motion-reduce:animate-none"
-                        aria-hidden="true"
-                      />
-                    </div>
-                  ) : workspaceError && !workspaceData ? (
-                    <div
-                      role="alert"
-                      className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-                      style={{
-                        background: 'var(--ailora-surface-paper)',
-                        border: '1px solid var(--ailora-accent-danger)',
-                        color: 'var(--ailora-accent-danger)',
-                      }}
-                    >
-                      <span>{copy.detailLoadError}</span>
-                      <button
-                        type="button"
-                        onClick={() => setWorkspaceReloadKey((value) => value + 1)}
-                        className="ailora-btn ailora-btn-paper min-h-[44px] px-3 text-xs shrink-0"
+                                    {rowInner}
+                                  </button>
+                                ) : (
+                                  <div className="watch-detail-row text-xs">{rowInner}</div>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </section>
+                    {detailData.goal.status === 'active' &&
+                    detailData.routines.some((rt) => rt.cron_expr.trim() !== '@once') ? (
+                      <p
+                        className="text-[11px] leading-relaxed m-0 px-1"
+                        style={{ color: 'var(--ailora-text-muted)' }}
                       >
-                        {copy.retryAction}
-                      </button>
-                    </div>
-                  ) : workspaceData ? (
-                    <>
-                      <section className="space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <div
-                            className="text-xs font-medium"
-                            style={{ color: 'var(--ailora-text-muted)' }}
-                          >
-                            {copy.watch.revisionsHeading}
+                        {copy.watch.stateRefreshNote}
+                      </p>
+                    ) : null}
+                  </>
+                ) : (
+                  <div role="tabpanel" aria-label={copy.watch.filesTab} className="space-y-4">
+                    {workspaceNotice ? (
+                      <p
+                        role="status"
+                        className="rounded-xl px-3 py-2 text-xs m-0"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          border: '1px solid var(--ailora-border-subtle)',
+                          color: 'var(--ailora-text-secondary)',
+                        }}
+                      >
+                        {workspaceNotice}
+                      </p>
+                    ) : null}
+                    {workspaceLoading && !workspaceData ? (
+                      <div
+                        role="status"
+                        aria-busy="true"
+                        className="py-6 flex items-center justify-center"
+                        style={{ color: 'var(--ailora-text-muted)' }}
+                      >
+                        <Loader2
+                          size={16}
+                          className="animate-spin motion-reduce:animate-none"
+                          aria-hidden="true"
+                        />
+                      </div>
+                    ) : workspaceError && !workspaceData ? (
+                      <div
+                        role="alert"
+                        className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+                        style={{
+                          background: 'var(--ailora-surface-paper)',
+                          border: '1px solid var(--ailora-accent-danger)',
+                          color: 'var(--ailora-accent-danger)',
+                        }}
+                      >
+                        <span>{copy.detailLoadError}</span>
+                        <button
+                          type="button"
+                          onClick={() => setWorkspaceReloadKey((value) => value + 1)}
+                          className="ailora-btn ailora-btn-paper min-h-[44px] px-3 text-xs shrink-0"
+                        >
+                          {copy.retryAction}
+                        </button>
+                      </div>
+                    ) : workspaceData ? (
+                      <>
+                        <section className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div
+                              className="text-xs font-medium"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {copy.watch.revisionsHeading}
+                            </div>
+                            <div
+                              className="text-[11px] tabular-nums"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {copy.watch.currentRevLabel(workspaceData.head_rev)}
+                              {workspaceData.updated_at
+                                ? ` · ${formatDeskDate(workspaceData.updated_at, locale, timezone)}`
+                                : ''}
+                            </div>
                           </div>
-                          <div
-                            className="text-[11px] tabular-nums"
-                            style={{ color: 'var(--ailora-text-muted)' }}
-                          >
-                            {copy.watch.currentRevLabel(workspaceData.head_rev)}
-                            {workspaceData.updated_at
-                              ? ` · ${formatDeskDate(workspaceData.updated_at, locale, timezone)}`
-                              : ''}
-                          </div>
-                        </div>
-                        {workspaceRevisions.length === 0 ? (
-                          <p
-                            className="text-xs px-1 m-0"
-                            style={{ color: 'var(--ailora-text-muted)' }}
-                          >
-                            {copy.watch.emptyRevisions}
-                          </p>
-                        ) : (
-                          <ul className="space-y-1.5 list-none p-0 m-0">
-                            {workspaceRevisions.map((revision) => {
-                              const isHead = revision.rev === workspaceData.head_rev;
-                              const isSelected = revision.rev === selectedRev;
-                              return (
-                                <li
-                                  key={revision.rev}
-                                  className="rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2"
-                                  style={{
-                                    background: isSelected
-                                      ? 'var(--ailora-surface-paper)'
-                                      : 'var(--ailora-surface-elevated)',
-                                    border: isSelected
-                                      ? '1px solid var(--ailora-accent-seal)'
-                                      : '1px solid var(--ailora-border-subtle)',
-                                  }}
-                                >
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                      <span
-                                        className="text-xs font-medium tabular-nums"
-                                        style={{ color: 'var(--ailora-text-primary)' }}
-                                      >
-                                        {copy.watch.revLabel(revision.rev)}
-                                      </span>
-                                      {isHead ? (
+                          {workspaceRevisions.length === 0 ? (
+                            <p
+                              className="text-xs px-1 m-0"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {copy.watch.emptyRevisions}
+                            </p>
+                          ) : (
+                            <ul className="space-y-1.5 list-none p-0 m-0">
+                              {workspaceRevisions.map((revision) => {
+                                const isHead = revision.rev === workspaceData.head_rev;
+                                const isSelected = revision.rev === selectedRev;
+                                return (
+                                  <li
+                                    key={revision.rev}
+                                    className="rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                                    style={{
+                                      background: isSelected
+                                        ? 'var(--ailora-surface-paper)'
+                                        : 'var(--ailora-surface-elevated)',
+                                      border: isSelected
+                                        ? '1px solid var(--ailora-accent-seal)'
+                                        : '1px solid var(--ailora-border-subtle)',
+                                    }}
+                                  >
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
                                         <span
-                                          className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
-                                          style={{
-                                            background: 'var(--ailora-surface-subtle)',
-                                            color: 'var(--ailora-text-secondary)',
-                                          }}
+                                          className="text-xs font-medium tabular-nums"
+                                          style={{ color: 'var(--ailora-text-primary)' }}
                                         >
-                                          {copy.watch.currentBadge}
+                                          {copy.watch.revLabel(revision.rev)}
                                         </span>
-                                      ) : null}
-                                    </div>
-                                    <div
-                                      className="text-[11px] mt-0.5 break-words"
-                                      style={{ color: 'var(--ailora-text-muted)' }}
-                                    >
-                                      {revision.message_md
-                                        ? `${revision.message_md.slice(0, 140)} · `
-                                        : ''}
-                                      {formatDeskDate(revision.created_at, locale, timezone)}
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    <button
-                                      type="button"
-                                      aria-pressed={isSelected}
-                                      onClick={() => handleSelectRevision(revision.rev)}
-                                      className="rounded-full px-2.5 min-h-[44px] text-[11px] border cursor-pointer"
-                                      style={{
-                                        background: 'transparent',
-                                        borderColor: 'var(--ailora-border-subtle)',
-                                        color: 'var(--ailora-text-secondary)',
-                                      }}
-                                    >
-                                      {copy.watch.viewRevBtn}
-                                    </button>
-                                    {detailData.goal.status === 'active' && !isHead ? (
-                                      <button
-                                        type="button"
-                                        disabled={rollingBack}
-                                        onClick={() => void handleRollback(revision.rev)}
-                                        className="inline-flex items-center gap-1 rounded-full px-2.5 min-h-[44px] text-[11px] border cursor-pointer disabled:opacity-50"
-                                        style={{
-                                          background: 'var(--ailora-surface-paper)',
-                                          borderColor: 'var(--ailora-border-subtle)',
-                                          color: 'var(--ailora-text-primary)',
-                                        }}
-                                      >
-                                        <RotateCcw size={14} aria-hidden="true" />
-                                        <span>{copy.watch.rollbackToRevBtn}</span>
-                                      </button>
-                                    ) : null}
-                                  </div>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        )}
-                      </section>
-
-                      <section className="space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <div
-                            className="text-xs font-medium"
-                            style={{ color: 'var(--ailora-text-muted)' }}
-                          >
-                            {copy.watch.filesHeading}
-                          </div>
-                          <span
-                            className="text-[11px] tabular-nums"
-                            style={{ color: 'var(--ailora-text-muted)' }}
-                          >
-                            {displayedFiles.length}
-                          </span>
-                        </div>
-                        {displayedFiles.length === 0 ? (
-                          <p
-                            className="text-xs px-1 m-0"
-                            style={{ color: 'var(--ailora-text-muted)' }}
-                          >
-                            {copy.watch.emptyFiles}
-                          </p>
-                        ) : (
-                          <ul className="space-y-1.5 list-none p-0 m-0">
-                            {displayedFiles.map((file) => {
-                              const revForFile = selectedRev ?? workspaceData.head_rev;
-                              const isSelected = selectedFilePath === file.path;
-                              return (
-                                <li
-                                  key={file.path}
-                                  className="rounded-xl px-3 py-2 space-y-2"
-                                  style={{
-                                    background: isSelected
-                                      ? 'var(--ailora-surface-paper)'
-                                      : 'var(--ailora-surface-elevated)',
-                                    border: isSelected
-                                      ? '1px solid var(--ailora-accent-seal)'
-                                      : '1px solid var(--ailora-border-subtle)',
-                                  }}
-                                >
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <button
-                                      type="button"
-                                      aria-pressed={isSelected}
-                                      onClick={() => void handlePreviewFile(file.path, revForFile)}
-                                      className="inline-flex items-center gap-1.5 min-w-0 border-0 bg-transparent p-0 cursor-pointer text-left"
-                                      style={{ color: 'var(--ailora-text-primary)' }}
-                                    >
-                                      <FileText
-                                        size={15}
-                                        aria-hidden="true"
-                                        className="shrink-0"
-                                        style={{ color: 'var(--ailora-text-muted)' }}
-                                      />
-                                      <span className="text-xs break-all">{file.path}</span>
-                                      <span
-                                        className="text-[11px] shrink-0 tabular-nums"
+                                        {isHead ? (
+                                          <span
+                                            className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                                            style={{
+                                              background: 'var(--ailora-surface-subtle)',
+                                              color: 'var(--ailora-text-secondary)',
+                                            }}
+                                          >
+                                            {copy.watch.currentBadge}
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                      <div
+                                        className="text-[11px] mt-0.5 break-words"
                                         style={{ color: 'var(--ailora-text-muted)' }}
                                       >
-                                        {formatBytes(file.bytes)}
-                                      </span>
-                                    </button>
+                                        {revision.message_md
+                                          ? `${revision.message_md.slice(0, 140)} · `
+                                          : ''}
+                                        {formatDeskDate(revision.created_at, locale, timezone)}
+                                      </div>
+                                    </div>
                                     <div className="flex items-center gap-1.5 shrink-0">
                                       <button
                                         type="button"
-                                        onClick={() =>
-                                          void handlePreviewFile(file.path, revForFile)
-                                        }
+                                        aria-pressed={isSelected}
+                                        onClick={() => handleSelectRevision(revision.rev)}
                                         className="rounded-full px-2.5 min-h-[44px] text-[11px] border cursor-pointer"
                                         style={{
                                           background: 'transparent',
@@ -2093,246 +2020,351 @@ export function WatchWorkspace({
                                           color: 'var(--ailora-text-secondary)',
                                         }}
                                       >
-                                        {copy.watch.viewFileBtn}
+                                        {copy.watch.viewRevBtn}
                                       </button>
-                                      <a
-                                        href={ailoraApi.goalWorkspaceFileUrl(
-                                          detailData.goal.id,
-                                          file.path,
-                                          revForFile,
-                                          true,
-                                        )}
-                                        download
-                                        aria-label={copy.watch.downloadFileAria(file.path)}
-                                        className="icon-btn"
-                                        style={{ textDecoration: 'none' }}
-                                      >
-                                        <Download size={16} aria-hidden="true" />
-                                      </a>
-                                      <button
-                                        type="button"
-                                        disabled={savingFilePath === file.path}
-                                        onClick={() =>
-                                          void handleSaveToCollection(file.path, revForFile)
-                                        }
-                                        className="rounded-full px-2.5 min-h-[44px] text-[11px] border cursor-pointer disabled:opacity-50"
-                                        style={{
-                                          background: 'var(--ailora-surface-paper)',
-                                          borderColor: 'var(--ailora-border-subtle)',
-                                          color: 'var(--ailora-text-primary)',
-                                        }}
-                                      >
-                                        {savingFilePath === file.path
-                                          ? copy.watch.savingToCollection
-                                          : copy.watch.saveToCollectionBtn}
-                                      </button>
-                                    </div>
-                                  </div>
-                                  {isSelected && filePreview ? (
-                                    <div
-                                      className="rounded-lg p-3"
-                                      style={{
-                                        background: 'var(--ailora-surface-paper)',
-                                        border: '1px solid var(--ailora-border-subtle)',
-                                      }}
-                                    >
-                                      {filePreview.state === 'loading' ? (
-                                        <p
-                                          className="text-xs m-0"
-                                          style={{ color: 'var(--ailora-text-muted)' }}
+                                      {detailData.goal.status === 'active' && !isHead ? (
+                                        <button
+                                          type="button"
+                                          disabled={rollingBack}
+                                          onClick={() => void handleRollback(revision.rev)}
+                                          className="inline-flex items-center gap-1 rounded-full px-2.5 min-h-[44px] text-[11px] border cursor-pointer disabled:opacity-50"
+                                          style={{
+                                            background: 'var(--ailora-surface-paper)',
+                                            borderColor: 'var(--ailora-border-subtle)',
+                                            color: 'var(--ailora-text-primary)',
+                                          }}
                                         >
-                                          {copy.watch.previewLoading}
-                                        </p>
-                                      ) : filePreview.state === 'error' ? (
-                                        <p
-                                          role="alert"
-                                          className="text-xs m-0"
-                                          style={{ color: 'var(--ailora-accent-danger)' }}
-                                        >
-                                          {copy.collectionActionFailed}
-                                        </p>
-                                      ) : filePreview.content?.kind === 'binary' ? (
-                                        <p
-                                          className="text-xs m-0"
-                                          style={{ color: 'var(--ailora-text-muted)' }}
-                                        >
-                                          {copy.watch.previewBinary}
-                                        </p>
-                                      ) : filePreview.content?.kind === 'text' ? (
-                                        <>
-                                          {filePreview.content.truncated ? (
-                                            <p
-                                              className="text-[11px] m-0 mb-1.5"
-                                              style={{ color: 'var(--ailora-text-muted)' }}
-                                            >
-                                              {copy.watch.previewTruncated}
-                                            </p>
-                                          ) : null}
-                                          <pre className="ailora-mono text-[11px] leading-relaxed m-0 whitespace-pre-wrap break-words max-h-64 overflow-auto ailora-scroll">
-                                            {filePreview.content.text}
-                                          </pre>
-                                        </>
+                                          <RotateCcw size={14} aria-hidden="true" />
+                                          <span>{copy.watch.rollbackToRevBtn}</span>
+                                        </button>
                                       ) : null}
                                     </div>
-                                  ) : null}
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        )}
-                        {!selectedFilePath && displayedFiles.length > 0 ? (
-                          <p
-                            className="text-[11px] m-0 px-1"
-                            style={{ color: 'var(--ailora-text-muted)' }}
-                          >
-                            {copy.watch.previewChooseHint}
-                          </p>
-                        ) : null}
-                      </section>
-                    </>
-                  ) : null}
-                </div>
-              )}
-            </div>
-            <footer
-              className="flex items-center justify-end gap-2 px-5 py-3 shrink-0"
-              style={{ borderTop: '1px solid var(--ailora-border-subtle)' }}
-            >
-              {detailData.goal.status === 'active' ? (
-                <>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
+                        </section>
+
+                        <section className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div
+                              className="text-xs font-medium"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {copy.watch.filesHeading}
+                            </div>
+                            <span
+                              className="text-[11px] tabular-nums"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {displayedFiles.length}
+                            </span>
+                          </div>
+                          {displayedFiles.length === 0 ? (
+                            <p
+                              className="text-xs px-1 m-0"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {copy.watch.emptyFiles}
+                            </p>
+                          ) : (
+                            <ul className="space-y-1.5 list-none p-0 m-0">
+                              {displayedFiles.map((file) => {
+                                const revForFile = selectedRev ?? workspaceData.head_rev;
+                                const isSelected = selectedFilePath === file.path;
+                                return (
+                                  <li
+                                    key={file.path}
+                                    className="rounded-xl px-3 py-2 space-y-2"
+                                    style={{
+                                      background: isSelected
+                                        ? 'var(--ailora-surface-paper)'
+                                        : 'var(--ailora-surface-elevated)',
+                                      border: isSelected
+                                        ? '1px solid var(--ailora-accent-seal)'
+                                        : '1px solid var(--ailora-border-subtle)',
+                                    }}
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <button
+                                        type="button"
+                                        aria-pressed={isSelected}
+                                        onClick={() =>
+                                          void handlePreviewFile(file.path, revForFile)
+                                        }
+                                        className="inline-flex items-center gap-1.5 min-w-0 border-0 bg-transparent p-0 cursor-pointer text-left"
+                                        style={{ color: 'var(--ailora-text-primary)' }}
+                                      >
+                                        <FileText
+                                          size={15}
+                                          aria-hidden="true"
+                                          className="shrink-0"
+                                          style={{ color: 'var(--ailora-text-muted)' }}
+                                        />
+                                        <span className="text-xs break-all">{file.path}</span>
+                                        <span
+                                          className="text-[11px] shrink-0 tabular-nums"
+                                          style={{ color: 'var(--ailora-text-muted)' }}
+                                        >
+                                          {formatBytes(file.bytes)}
+                                        </span>
+                                      </button>
+                                      <div className="flex items-center gap-1.5 shrink-0">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void handlePreviewFile(file.path, revForFile)
+                                          }
+                                          className="rounded-full px-2.5 min-h-[44px] text-[11px] border cursor-pointer"
+                                          style={{
+                                            background: 'transparent',
+                                            borderColor: 'var(--ailora-border-subtle)',
+                                            color: 'var(--ailora-text-secondary)',
+                                          }}
+                                        >
+                                          {copy.watch.viewFileBtn}
+                                        </button>
+                                        <a
+                                          href={ailoraApi.goalWorkspaceFileUrl(
+                                            detailData.goal.id,
+                                            file.path,
+                                            revForFile,
+                                            true,
+                                          )}
+                                          download
+                                          aria-label={copy.watch.downloadFileAria(file.path)}
+                                          className="icon-btn"
+                                          style={{ textDecoration: 'none' }}
+                                        >
+                                          <Download size={16} aria-hidden="true" />
+                                        </a>
+                                        <button
+                                          type="button"
+                                          disabled={savingFilePath === file.path}
+                                          onClick={() =>
+                                            void handleSaveToCollection(file.path, revForFile)
+                                          }
+                                          className="rounded-full px-2.5 min-h-[44px] text-[11px] border cursor-pointer disabled:opacity-50"
+                                          style={{
+                                            background: 'var(--ailora-surface-paper)',
+                                            borderColor: 'var(--ailora-border-subtle)',
+                                            color: 'var(--ailora-text-primary)',
+                                          }}
+                                        >
+                                          {savingFilePath === file.path
+                                            ? copy.watch.savingToCollection
+                                            : copy.watch.saveToCollectionBtn}
+                                        </button>
+                                      </div>
+                                    </div>
+                                    {isSelected && filePreview ? (
+                                      <div
+                                        className="rounded-lg p-3"
+                                        style={{
+                                          background: 'var(--ailora-surface-paper)',
+                                          border: '1px solid var(--ailora-border-subtle)',
+                                        }}
+                                      >
+                                        {filePreview.state === 'loading' ? (
+                                          <p
+                                            className="text-xs m-0"
+                                            style={{ color: 'var(--ailora-text-muted)' }}
+                                          >
+                                            {copy.watch.previewLoading}
+                                          </p>
+                                        ) : filePreview.state === 'error' ? (
+                                          <p
+                                            role="alert"
+                                            className="text-xs m-0"
+                                            style={{ color: 'var(--ailora-accent-danger)' }}
+                                          >
+                                            {copy.collectionActionFailed}
+                                          </p>
+                                        ) : filePreview.content?.kind === 'binary' ? (
+                                          <p
+                                            className="text-xs m-0"
+                                            style={{ color: 'var(--ailora-text-muted)' }}
+                                          >
+                                            {copy.watch.previewBinary}
+                                          </p>
+                                        ) : filePreview.content?.kind === 'text' ? (
+                                          <>
+                                            {filePreview.content.truncated ? (
+                                              <p
+                                                className="text-[11px] m-0 mb-1.5"
+                                                style={{ color: 'var(--ailora-text-muted)' }}
+                                              >
+                                                {copy.watch.previewTruncated}
+                                              </p>
+                                            ) : null}
+                                            <pre className="ailora-mono text-[11px] leading-relaxed m-0 whitespace-pre-wrap break-words max-h-64 overflow-auto ailora-scroll">
+                                              {filePreview.content.text}
+                                            </pre>
+                                          </>
+                                        ) : null}
+                                      </div>
+                                    ) : null}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
+                          {!selectedFilePath && displayedFiles.length > 0 ? (
+                            <p
+                              className="text-[11px] m-0 px-1"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {copy.watch.previewChooseHint}
+                            </p>
+                          ) : null}
+                        </section>
+                      </>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+              <footer
+                className="flex items-center justify-end gap-2 px-5 py-3 shrink-0"
+                style={{ borderTop: '1px solid var(--ailora-border-subtle)' }}
+              >
+                {detailData.goal.status === 'active' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void onPatchGoal(detailData.goal.id, { status: 'archived' })}
+                      className="inline-flex items-center gap-1.5 rounded-full px-3 min-h-[44px] text-xs font-medium border cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        borderColor: 'var(--ailora-border-subtle)',
+                        color: 'var(--ailora-text-secondary)',
+                      }}
+                    >
+                      <ArchiveIcon size={16} aria-hidden="true" />
+                      <span>{copy.watch.archiveGoal}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void onPatchGoal(detailData.goal.id, { status: 'done' })}
+                      className="inline-flex items-center gap-1.5 rounded-full px-4 min-h-[44px] text-xs font-medium border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-accent-ink)',
+                        color: 'var(--ailora-user-bubble-ink)',
+                      }}
+                    >
+                      <Check size={16} aria-hidden="true" />
+                      <span>{copy.watch.markDone}</span>
+                    </button>
+                  </>
+                ) : (
                   <button
                     type="button"
-                    onClick={() => void onPatchGoal(detailData.goal.id, { status: 'archived' })}
-                    className="inline-flex items-center gap-1.5 rounded-full px-3 min-h-[44px] text-xs font-medium border cursor-pointer"
+                    onClick={() => void onPatchGoal(detailData.goal.id, { status: 'active' })}
+                    className="inline-flex items-center gap-1.5 rounded-full px-4 min-h-[44px] text-xs font-medium border cursor-pointer"
                     style={{
-                      background: 'var(--ailora-surface-paper)',
+                      background: 'var(--ailora-surface-elevated)',
                       borderColor: 'var(--ailora-border-subtle)',
-                      color: 'var(--ailora-text-secondary)',
+                      color: 'var(--ailora-text-primary)',
                     }}
                   >
-                    <ArchiveIcon size={16} aria-hidden="true" />
-                    <span>{copy.watch.archiveGoal}</span>
+                    <RotateCcw size={16} aria-hidden="true" className="ailora-sig sig-refresh" />
+                    <span>
+                      {detailData.goal.status === 'archived'
+                        ? copy.watch.unarchiveGoal
+                        : copy.watch.reopenTracking}
+                    </span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void onPatchGoal(detailData.goal.id, { status: 'done' })}
-                    className="inline-flex items-center gap-1.5 rounded-full px-4 min-h-[44px] text-xs font-medium border-0 cursor-pointer"
-                    style={{
-                      background: 'var(--ailora-accent-ink)',
-                      color: 'var(--ailora-user-bubble-ink)',
-                    }}
-                  >
-                    <Check size={16} aria-hidden="true" />
-                    <span>{copy.watch.markDone}</span>
-                  </button>
-                </>
-              ) : (
+                )}
+              </footer>
+            </div>
+          ) : (
+            <div className="flex flex-col max-h-[84dvh]">
+              <header
+                className="flex items-center justify-between gap-2 px-5 py-4"
+                style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
+              >
+                <h2 className="ailora-serif text-lg font-medium m-0 truncate">
+                  {detailLoading ? copy.detailLoadingLabel : copy.watchTitle}
+                </h2>
                 <button
                   type="button"
-                  onClick={() => void onPatchGoal(detailData.goal.id, { status: 'active' })}
-                  className="inline-flex items-center gap-1.5 rounded-full px-4 min-h-[44px] text-xs font-medium border cursor-pointer"
-                  style={{
-                    background: 'var(--ailora-surface-elevated)',
-                    borderColor: 'var(--ailora-border-subtle)',
-                    color: 'var(--ailora-text-primary)',
-                  }}
+                  onClick={closeDetail}
+                  aria-label={copy.closeLabel}
+                  className="icon-btn shrink-0"
                 >
-                  <RotateCcw size={16} aria-hidden="true" className="ailora-sig sig-refresh" />
-                  <span>
-                    {detailData.goal.status === 'archived'
-                      ? copy.watch.unarchiveGoal
-                      : copy.watch.reopenTracking}
-                  </span>
+                  <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
                 </button>
-              )}
-            </footer>
-          </div>
-        ) : (
-          <div className="flex flex-col max-h-[84dvh]">
-            <header
-              className="flex items-center justify-between gap-2 px-5 py-4"
-              style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
-            >
-              <h2 className="ailora-serif text-lg font-medium m-0 truncate">
-                {detailLoading ? copy.detailLoadingLabel : copy.watchTitle}
-              </h2>
-              <button
-                type="button"
-                onClick={closeDetail}
-                aria-label={copy.closeLabel}
-                className="icon-btn shrink-0"
-              >
-                <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
-              </button>
-            </header>
-            <div className="px-5 py-8">
-              {detailLoading ? (
-                <div
-                  role="status"
-                  aria-busy="true"
-                  className="py-6 flex flex-col items-center gap-2 text-xs"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  <Loader2
-                    size={16}
-                    className="animate-spin motion-reduce:animate-none"
-                    aria-hidden="true"
-                  />
-                  <span>{copy.detailLoadingLabel}</span>
-                </div>
-              ) : detailError ? (
-                <div
-                  role="alert"
-                  className="py-6 flex flex-col items-center gap-3 text-xs text-center"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  <AlertCircle
-                    size={20}
-                    style={{ color: 'var(--ailora-accent-danger)' }}
-                    aria-hidden="true"
-                  />
-                  <span>{copy.detailLoadError}</span>
-                  <button
-                    type="button"
-                    onClick={() => setDetailReloadKey((v) => v + 1)}
-                    className="ailora-btn ailora-btn-paper min-h-[44px] px-4 text-xs"
+              </header>
+              <div className="px-5 py-8">
+                {detailLoading ? (
+                  <div
+                    role="status"
+                    aria-busy="true"
+                    className="py-6 flex flex-col items-center gap-2 text-xs"
+                    style={{ color: 'var(--ailora-text-muted)' }}
                   >
-                    {copy.retryAction}
-                  </button>
-                </div>
-              ) : null}
+                    <Loader2
+                      size={16}
+                      className="animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                    <span>{copy.detailLoadingLabel}</span>
+                  </div>
+                ) : detailError ? (
+                  <div
+                    role="alert"
+                    className="py-6 flex flex-col items-center gap-3 text-xs text-center"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    <AlertCircle
+                      size={20}
+                      style={{ color: 'var(--ailora-accent-danger)' }}
+                      aria-hidden="true"
+                    />
+                    <span>{copy.detailLoadError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setDetailReloadKey((v) => v + 1)}
+                      className="ailora-btn ailora-btn-paper min-h-[44px] px-4 text-xs"
+                    >
+                      {copy.retryAction}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
             </div>
-          </div>
-        )}
-      </dialog>
-      <ConfirmDialog
-        open={pendingDelete !== null}
-        title={copy.confirmDeleteGoalTitle}
-        body={
-          pendingDelete === null
-            ? ''
-            : pendingDelete.loading
-              ? copy.confirmDeleteGoalLoading
-              : pendingDelete.error
-                ? copy.confirmDeleteGoalLoadError
-                : pendingDelete.routines.length === 0
-                  ? copy.confirmDeleteGoalNoRoutines
-                  : `${copy.confirmDeleteGoalWithRoutines}${pendingDelete.routines
-                      .map((rt) => copy.watch.routineNameQuoted(rt.title))
-                      .join(copy.watch.routineListSeparator)}`
-        }
-        confirmLabel={copy.confirmDeleteConfirm}
-        cancelLabel={copy.cancelAction}
-        confirmDisabled={pendingDelete === null || pendingDelete.loading || pendingDelete.error}
-        onCancel={() => setPendingDelete(null)}
-        onConfirm={() => {
-          if (!pendingDelete || pendingDelete.loading || pendingDelete.error) return;
-          const id = pendingDelete.goalId;
-          setPendingDelete(null);
-          setActionError(null);
-          void onDeleteGoal(id).catch(() => setActionError(copy.collectionActionFailed));
-        }}
-      />
-    </section>
+          )}
+        </dialog>
+        <ConfirmDialog
+          open={pendingDelete !== null}
+          title={copy.confirmDeleteGoalTitle}
+          body={
+            pendingDelete === null
+              ? ''
+              : pendingDelete.loading
+                ? copy.confirmDeleteGoalLoading
+                : pendingDelete.error
+                  ? copy.confirmDeleteGoalLoadError
+                  : pendingDelete.routines.length === 0
+                    ? copy.confirmDeleteGoalNoRoutines
+                    : `${copy.confirmDeleteGoalWithRoutines}${pendingDelete.routines
+                        .map((rt) => copy.watch.routineNameQuoted(rt.title))
+                        .join(copy.watch.routineListSeparator)}`
+          }
+          confirmLabel={copy.confirmDeleteConfirm}
+          cancelLabel={copy.cancelAction}
+          confirmDisabled={pendingDelete === null || pendingDelete.loading || pendingDelete.error}
+          onCancel={() => setPendingDelete(null)}
+          onConfirm={() => {
+            if (!pendingDelete || pendingDelete.loading || pendingDelete.error) return;
+            const id = pendingDelete.goalId;
+            setPendingDelete(null);
+            setActionError(null);
+            void onDeleteGoal(id).catch(() => setActionError(copy.collectionActionFailed));
+          }}
+        />
+      </section>
+      <div className="workspace-top-scrim" aria-hidden="true" />
+    </div>
   );
 }

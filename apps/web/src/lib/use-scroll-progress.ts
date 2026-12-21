@@ -26,8 +26,12 @@ export function useScrollProgress(
       const bar = barRef.current;
       if (!track || !bar) return;
       const max = scroller.scrollHeight - scroller.clientHeight;
-      const scrollable = max > 24;
+      // Near-viewport reading apps (e.g. a page-flip book whose iframe fits inside the
+      // viewport) only have a small padding/header overflow; do not put a progress line there.
+      const minScrollable = Math.max(96, scroller.clientHeight * 0.18);
+      const scrollable = max > minScrollable;
       const progress = scrollable ? Math.min(1, Math.max(0, scroller.scrollTop / max)) : 0;
+      scroller.dataset['scrolled'] = scroller.scrollTop > 2 ? 'true' : 'false';
       track.dataset['visible'] = scrollable && progress > 0.004 ? 'true' : 'false';
       bar.style.transform = `scaleX(${progress.toFixed(4)})`;
     };

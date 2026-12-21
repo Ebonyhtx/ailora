@@ -105,6 +105,7 @@ export function SettingsShell({
   return (
     <dialog
       ref={dialogRef}
+      tabIndex={-1}
       aria-labelledby="ailora-settings-heading"
       className="desk-modal ailora-modal ailora-dialog ailora-dialog-settings m-auto border-0 p-0 overflow-hidden"
       style={{

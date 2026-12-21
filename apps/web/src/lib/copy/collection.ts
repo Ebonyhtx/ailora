@@ -65,6 +65,7 @@ export interface CollectionCopy {
   readonly gridViewLabel: string;
   readonly listViewLabel: string;
   readonly pinnedToRibbonTitle: string;
+  readonly pinnedBadge: string;
   readonly selectedStateLabel: string;
   readonly tapToSelectLabel: string;
   readonly moveEarlier: string;
@@ -146,6 +147,7 @@ export const COLLECTION_ZH: CollectionCopy = {
   gridViewLabel: '网格视图',
   listViewLabel: '列表视图',
   pinnedToRibbonTitle: '已置顶在书签栏',
+  pinnedBadge: '置顶',
   selectedStateLabel: '已选中',
   tapToSelectLabel: '点击选择',
   moveEarlier: '前移',
@@ -228,6 +230,7 @@ export const COLLECTION_EN: CollectionCopy = {
   gridViewLabel: 'Grid view',
   listViewLabel: 'List view',
   pinnedToRibbonTitle: 'Pinned to ribbon',
+  pinnedBadge: 'Pinned',
   selectedStateLabel: 'Selected',
   tapToSelectLabel: 'Tap to select',
   moveEarlier: 'Move earlier',

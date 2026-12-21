@@ -793,6 +793,8 @@ export function ChatStream({
   const nearBottomRef = useRef(true);
   const prevScrollTopRef = useRef(0);
   const prevScrollHeightRef = useRef(0);
+  const prevInnerHeightRef = useRef(0);
+  const prevClientHeightRef = useRef(0);
   const [showScrollDown, setShowScrollDown] = useState(false);
   const [formAnswers, setFormAnswers] = useState<Record<string, Record<string, string | string[]>>>(
     {},
@@ -1094,13 +1096,24 @@ export function ChatStream({
     const el = scrollRef.current;
     const inner = contentRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
+    const innerHeight = () => inner?.getBoundingClientRect().height ?? 0;
+    prevInnerHeightRef.current = innerHeight();
+    prevClientHeightRef.current = el.clientHeight;
     const ro = new ResizeObserver(() => {
-      if (nearBottomRef.current) {
-        el.scrollTop = el.scrollHeight;
-        prevScrollTopRef.current = el.scrollTop;
-        prevScrollHeightRef.current = el.scrollHeight;
-        setShowScrollDown(false);
-      }
+      const nextInnerHeight = innerHeight();
+      const nextClientHeight = el.clientHeight;
+      const contentResized = Math.abs(nextInnerHeight - prevInnerHeightRef.current) > 0.5;
+      const viewportResized = Math.abs(nextClientHeight - prevClientHeightRef.current) > 0.5;
+      prevInnerHeightRef.current = nextInnerHeight;
+      prevClientHeightRef.current = nextClientHeight;
+      if (!nearBottomRef.current) return;
+      // Ignore padding-only chrome changes (for example opening the ribbon) so the reader is not
+      // yanked to the bottom; real content or viewport growth still sticks to the bottom.
+      if (!contentResized && !viewportResized) return;
+      el.scrollTop = el.scrollHeight;
+      prevScrollTopRef.current = el.scrollTop;
+      prevScrollHeightRef.current = el.scrollHeight;
+      setShowScrollDown(false);
     });
     ro.observe(el);
     if (inner) ro.observe(inner);
@@ -2789,6 +2802,17 @@ export function ChatStream({
     const canHoverAct =
       (bubbleText.length > 0 || deliveryItems.length > 0) &&
       (msg.role === 'user' || msg.role === 'ailora');
+    // A message that is only one delivery card or board preview should render as a single
+    // squircle card, without an extra bubble-paper frame and doubled shadow around it.
+    const firstBlock = blocks.length === 1 ? blocks[0] : undefined;
+    const soloCard =
+      msg.role === 'ailora' &&
+      !bubbleText &&
+      !parsed.quote &&
+      refs.length === 0 &&
+      attachments.length === 0 &&
+      (firstBlock?.type === 'board_preview' ||
+        (firstBlock?.type === 'delivery_group' && firstBlock.items.length === 1));
 
     /* Pure serif dialogue bubble: zero per-message avatars or timestamps */
     const rowKey = msg.client_mutation_id || msg.id;
@@ -2803,6 +2827,7 @@ export function ChatStream({
           className="bubble-row"
           data-role={msg.role === 'user' ? 'user' : 'ailora'}
           data-delivery={hasDeliveryGroup ? 'true' : undefined}
+          data-solo-card={soloCard ? 'true' : undefined}
           data-message-id={msg.id}
           data-menu-active={messageMenu?.messageId === msg.id ? 'true' : undefined}
           data-download-menu-active={downloadMenu?.messageId === msg.id ? 'true' : undefined}

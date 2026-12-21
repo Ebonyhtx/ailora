@@ -326,10 +326,17 @@
   }
 
   /* Fullscreen & Split-Docked Workspaces (关注 / 收藏) */
-  .workspace-surface {
+  .workspace-shell {
     position: relative;
     isolation: isolate;
     z-index: 5;
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+  }
+  .workspace-surface {
+    position: relative;
+    z-index: 1;
     height: 100%;
     width: 100%;
     overflow-y: auto;
@@ -484,7 +491,7 @@
     inset: -12px;
   }
   .collection-card-actions {
-    opacity: 0;
+    opacity: 0.62;
     transition: opacity var(--ailora-motion-fast, 160ms) ease;
   }
   .group:hover .collection-card-actions,
