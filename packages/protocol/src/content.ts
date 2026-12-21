@@ -106,6 +106,11 @@ export const ContentBlockSchema = z.discriminatedUnion('type', [
       summary: z.string().max(320).optional(),
       library_item_id: z.string().min(1).max(128).optional(),
       presentation_surface: z.enum(['micro_card', 'app_bundle']).optional(),
+      // Honest delivery state when the card is shown even though automatic verification did
+      // not complete (for example `env_unavailable`). Never used to claim `verified_pass`.
+      acceptance_status: z
+        .enum(['verified_pass', 'surface_only_unverified', 'failed', 'env_unavailable'])
+        .optional(),
     })
     .strict(),
   z
@@ -137,6 +142,9 @@ export const ContentBlockSchema = z.discriminatedUnion('type', [
         )
         .min(1)
         .max(100),
+      acceptance_status: z
+        .enum(['verified_pass', 'surface_only_unverified', 'failed', 'env_unavailable'])
+        .optional(),
     })
     .strict(),
 ]);

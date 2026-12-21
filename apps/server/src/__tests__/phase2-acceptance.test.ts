@@ -881,7 +881,9 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(handoff.failure?.failure_class).toBe('env_unavailable');
       expect(handoff.failure?.user_safe_summary_key).toBe('env_unavailable');
       expect(handoff.verification_refs).toBeDefined();
-      expect(handoff.presentation_context.has_deliverables).toBe(false);
+      // Completed deliverables stay visible as honest pending-check work even when the
+      // evaluator is unavailable; presentation failure below still prevents any chat post.
+      expect(handoff.presentation_context.has_deliverables).toBe(true);
 
       const decision = h.db
         .prepare('SELECT action, safe_summary_key FROM acceptance_decisions WHERE run_id = ?')
@@ -913,6 +915,226 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         reason: 'presentation_unavailable',
       });
       expect(progressEvents.some((e) => e.state === 'idle')).toBe(false);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('shows an honest pending-check app card when evaluation is unavailable instead of hiding deliverables', async () => {
+    const h = createPhase2Harness((options) => {
+      const raw = JSON.stringify(options);
+      if (raw.includes('Ailora Clean-Room Evaluator')) {
+        return textResponse('this is not a json verdict');
+      }
+      if (raw.includes('Main-Agent acceptance/presentation turn')) {
+        return textResponse(
+          JSON.stringify({
+            action: 'report_env_unavailable',
+            safe_summary_key: 'env_unavailable',
+            reply_text: '「素笺三篇」先放在这里了；这次自动检查没能完成，你可以先打开看看。',
+          }),
+        );
+      }
+      return textResponse('unexpected');
+    });
+    try {
+      const registry = new WorkerRegistry();
+      registry.register({
+        kind: 'builtin',
+        label: 'Board Worker',
+        isAvailable: () => true,
+        execute: async (spec, ctx) => {
+          const html =
+            '<!doctype html><html><body><button type="button">翻开第一页</button></body></html>';
+          const pub = ctx.deskBridge?.publishBoard({
+            runId: spec.runId,
+            title: '素笺三篇',
+            summary: '一册可以翻开的三篇短文',
+            appMode: 'interactive',
+            html,
+          });
+          ctx.deskBridge?.flushEvents();
+          return {
+            status: 'completed',
+            summary: '完成。',
+            artifacts: pub
+              ? [
+                  {
+                    path: 'apps/app/index.html',
+                    title: '素笺三篇',
+                    artifactKind: 'html_preview',
+                    mimeType: 'text/html',
+                    bytes: Buffer.byteLength(html, 'utf8'),
+                    isBoard: true,
+                    boardId: pub.boardId,
+                    libraryItemId: pub.libraryItemId,
+                  },
+                ]
+              : [],
+            acceptancePassed: true,
+          };
+        },
+      });
+      const records: unknown[] = [];
+      const worker = new RunWorker(h.db, h.store, h.gateway, undefined, {
+        dataDir: h.dir,
+        workerRegistry: registry,
+        onPresentation: makeRealPresenterCallback({ gateway: h.gateway, records }),
+      });
+      const run = spawnPhase2Run(h.store, {
+        key: 'p2:env-unavailable-pending-app',
+        title: '把三篇随笔做成一册应用书册',
+        criteria: ['可以翻开、切换文章'],
+        brief: {
+          deliverable_count: 1,
+          artifact_kind: 'static_html',
+          artifact_kinds: ['static_html'],
+        },
+      });
+      await worker.drainQueuedRuns(3);
+
+      const after = h.store.requireRun(run.id);
+      expect(after.acceptance_status).toBe('env_unavailable');
+      const decision = h.db
+        .prepare('SELECT action, safe_summary_key FROM acceptance_decisions WHERE run_id = ?')
+        .get(run.id) as { action: string; safe_summary_key: string };
+      expect(decision.action).toBe('report_env_unavailable');
+      expect(decision.safe_summary_key).toBe('env_unavailable');
+      const handoffRow = h.db
+        .prepare('SELECT structured_json FROM subagent_handoffs WHERE run_id = ?')
+        .get(run.id) as { structured_json: string };
+      const handoff = SubagentHandoffSchema.parse(JSON.parse(handoffRow.structured_json));
+      expect(handoff.status).toBe('blocked_needs_user');
+      expect(handoff.failure?.failure_class).toBe('env_unavailable');
+      expect(handoff.presentation_context.has_deliverables).toBe(true);
+      expect(handoff.presentation_context.is_interactive_app).toBe(true);
+
+      const messages = h.db
+        .prepare("SELECT content_json FROM messages WHERE role = 'ailora' ORDER BY created_at ASC")
+        .all() as Array<{ content_json: string }>;
+      expect(messages.length).toBeGreaterThanOrEqual(1);
+      const joined = messages.map((m) => m.content_json).join('\n');
+      expect(joined).toContain('自动检查没能完成');
+      expect(joined).toContain('"type":"board_preview"');
+      expect(joined).toContain('"acceptance_status":"env_unavailable"');
+      expect(joined).not.toContain('"acceptance_status":"verified_pass"');
+      expect(joined).not.toContain('"action":"deliver"');
+      const blocks = messages.flatMap((message) => {
+        const parsed = JSON.parse(message.content_json) as {
+          blocks?: Array<{ type?: string; acceptance_status?: string }>;
+        };
+        return parsed.blocks ?? [];
+      });
+      const boardPreview = blocks.find((block) => block.type === 'board_preview');
+      const deliveryGroup = blocks.find((block) => block.type === 'delivery_group');
+      expect(boardPreview?.acceptance_status).toBe('env_unavailable');
+      // Board entry items are represented by board_preview; a single-app run has no raw
+      // delivery_group duplicate block.
+      expect(deliveryGroup).toBeUndefined();
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('shows an honest pending-check app card when a worker fails after publishing an app in an unavailable environment', async () => {
+    const h = createPhase2Harness((options) => {
+      const raw = JSON.stringify(options);
+      if (raw.includes('Main-Agent acceptance/presentation turn')) {
+        return textResponse(
+          JSON.stringify({
+            action: 'report_env_unavailable',
+            safe_summary_key: 'env_unavailable',
+            reply_text: '应用已经保存下来了；这次自动检查环境没准备好，你可以先打开看看。',
+          }),
+        );
+      }
+      return textResponse('unexpected');
+    });
+    try {
+      const registry = new WorkerRegistry();
+      registry.register({
+        kind: 'builtin',
+        label: 'Board Worker',
+        isAvailable: () => true,
+        execute: async (spec, ctx) => {
+          const html =
+            '<!doctype html><html><body><button type="button">翻开第一页</button></body></html>';
+          const pub = ctx.deskBridge?.publishBoard({
+            runId: spec.runId,
+            title: '素笺三篇',
+            summary: '一册可以翻开的三篇短文',
+            appMode: 'interactive',
+            html,
+          });
+          ctx.deskBridge?.flushEvents();
+          return {
+            status: 'failed',
+            summary: '浏览器预览环境不可用。',
+            errorCode: 'ERR_BROWSER_UNAVAILABLE',
+            errorMessage: 'browser sidecar unavailable',
+            artifacts: pub
+              ? [
+                  {
+                    path: 'apps/app/index.html',
+                    title: '素笺三篇',
+                    artifactKind: 'html_preview',
+                    mimeType: 'text/html',
+                    bytes: Buffer.byteLength(html, 'utf8'),
+                    isBoard: true,
+                    boardId: pub.boardId,
+                    libraryItemId: pub.libraryItemId,
+                  },
+                ]
+              : [],
+            acceptancePassed: false,
+          };
+        },
+      });
+      const records: unknown[] = [];
+      const worker = new RunWorker(h.db, h.store, h.gateway, undefined, {
+        dataDir: h.dir,
+        workerRegistry: registry,
+        onPresentation: makeRealPresenterCallback({ gateway: h.gateway, records }),
+      });
+      const run = spawnPhase2Run(h.store, {
+        key: 'p2:early-env-unavailable-pending-app',
+        title: '把三篇随笔做成一册应用书册',
+        criteria: ['可以翻开、切换文章'],
+        brief: {
+          deliverable_count: 1,
+          artifact_kind: 'static_html',
+          artifact_kinds: ['static_html'],
+        },
+      });
+      await worker.drainQueuedRuns(3);
+
+      const after = h.store.requireRun(run.id);
+      expect(after.acceptance_status).toBe('env_unavailable');
+      const handoffRow = h.db
+        .prepare('SELECT structured_json FROM subagent_handoffs WHERE run_id = ?')
+        .get(run.id) as { structured_json: string };
+      const handoff = SubagentHandoffSchema.parse(JSON.parse(handoffRow.structured_json));
+      expect(handoff.status).toBe('blocked_needs_user');
+      expect(handoff.failure?.failure_class).toBe('env_unavailable');
+      expect(handoff.presentation_context.has_deliverables).toBe(true);
+      expect(handoff.presentation_context.is_interactive_app).toBe(true);
+
+      const messages = h.db
+        .prepare("SELECT content_json FROM messages WHERE role = 'ailora' ORDER BY created_at ASC")
+        .all() as Array<{ content_json: string }>;
+      const joined = messages.map((m) => m.content_json).join('\n');
+      expect(joined).toContain('"type":"board_preview"');
+      expect(joined).toContain('"acceptance_status":"env_unavailable"');
+      expect(joined).not.toContain('"acceptance_status":"verified_pass"');
+      const blocks = messages.flatMap((message) => {
+        const parsed = JSON.parse(message.content_json) as {
+          blocks?: Array<{ type?: string; acceptance_status?: string }>;
+        };
+        return parsed.blocks ?? [];
+      });
+      expect(blocks.find((block) => block.type === 'board_preview')?.acceptance_status).toBe(
+        'env_unavailable',
+      );
     } finally {
       h.cleanup();
     }

@@ -17,6 +17,7 @@ function makePrefs(overrides: Partial<UiPrefs> = {}): UiPrefs {
     heartbeat_enabled: true,
     heartbeat_checks_per_day: 3,
     auto_approve_personality_edits: true,
+    show_receipt_entry: false,
     ...overrides,
   };
 }

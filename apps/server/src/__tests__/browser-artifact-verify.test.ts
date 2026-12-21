@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { BrowserArtifactStepSchema } from '@ailora/protocol';
 import { PlaywrightCdpBrowserEngine } from '../capabilities/browser-engine.js';
@@ -56,6 +57,17 @@ function createFakeLocator(
   return locator;
 }
 
+type FakeRouteFulfill = {
+  readonly body?: string | Buffer;
+  readonly headers?: Record<string, string>;
+};
+
+type FakeRouteHandler = (route: {
+  request(): { url(): string };
+  fulfill(input: FakeRouteFulfill): Promise<void>;
+  abort(reason?: string): Promise<void>;
+}) => Promise<void>;
+
 function createEngine(
   textBySelector: TextBySelector,
   options: {
@@ -63,6 +75,11 @@ function createEngine(
     readonly onTimeout?: (timeout: number | undefined) => void;
     readonly layoutOverflow?: boolean;
     readonly evaluateHangs?: boolean;
+    readonly onSetContent?: (
+      html: string,
+      options?: { readonly waitUntil?: string; readonly timeout?: number },
+    ) => void;
+    readonly onRoute?: (handler: FakeRouteHandler) => void;
   } = {},
 ) {
   const engine = new PlaywrightCdpBrowserEngine();
@@ -70,7 +87,12 @@ function createEngine(
     async goto() {
       return { status: () => 200 };
     },
-    async setContent() {},
+    async setContent(
+      html: string,
+      setContentOptions?: { readonly waitUntil?: string; readonly timeout?: number },
+    ) {
+      options.onSetContent?.(html, setContentOptions);
+    },
     url() {
       return 'http://artifact.verify.ailora.invalid/index.html';
     },
@@ -131,7 +153,9 @@ function createEngine(
       return page;
     },
     async close() {},
-    async route() {},
+    async route(_pattern: string, handler: FakeRouteHandler) {
+      options.onRoute?.(handler);
+    },
   };
   const browser = {
     async newContext() {
@@ -185,6 +209,105 @@ describe('Playwright artifact verification assertions', () => {
     expect(result.ok).toBe(true);
     expect(result.step_results?.map((step) => step.ok)).toEqual([true, true, true, true]);
     expect(result.page_excerpt?.length).toBeLessThanOrEqual(240);
+  });
+
+  it('injects the BoardBridge bootstrap before app scripts in HTML and artifact verification', async () => {
+    const htmlDocs: string[] = [];
+    const htmlSetOptions: Array<
+      { readonly waitUntil?: string; readonly timeout?: number } | undefined
+    > = [];
+    let routeHandler: FakeRouteHandler | null = null;
+    const engine = createEngine(
+      { body: '桥接正常' },
+      {
+        onSetContent: (html, options) => {
+          htmlDocs.push(html);
+          htmlSetOptions.push(options);
+        },
+        onRoute: (handler) => {
+          routeHandler = handler;
+        },
+      },
+    );
+    const htmlResult = await engine.verifyHtml(
+      's1',
+      '<div id="app">ok</div><script>window.started = !!window.ailoraBoard;</script>',
+    );
+    expect(htmlResult.ok).toBe(true);
+    expect(htmlSetOptions[0]?.waitUntil).toBe('load');
+    expect(htmlDocs[0]).toContain('window.__AILORA_BOARD_STATE__');
+    expect(htmlDocs[0]?.indexOf('window.__AILORA_BOARD_STATE__')).toBeLessThan(
+      htmlDocs[0]?.indexOf('window.started = !!window.ailoraBoard;') ?? -1,
+    );
+
+    const artifactResult = await engine.verifyArtifact('s1', {
+      runId: 'run_verify_1',
+      bundleId: 'bundle_1',
+      entry: 'index.html',
+      files: [
+        {
+          ...FILES[0]!,
+          bytes: Buffer.from(
+            '<!doctype html><html><head><script>window.started = !!window.ailoraBoard;</script></head><body>桥接正常</body></html>',
+          ),
+        },
+      ],
+      steps: [],
+    });
+    expect(artifactResult.ok).toBe(true);
+    expect(routeHandler).toBeTruthy();
+    let fulfilledBody = '';
+    await routeHandler!({
+      request: () => ({ url: () => 'http://artifact.verify.ailora.invalid/index.html' }),
+      fulfill: async (input) => {
+        fulfilledBody = Buffer.isBuffer(input.body)
+          ? input.body.toString('utf8')
+          : String(input.body ?? '');
+      },
+      abort: async () => undefined,
+    });
+    expect(fulfilledBody).toContain('window.__AILORA_BOARD_STATE__');
+    expect(fulfilledBody.indexOf('window.__AILORA_BOARD_STATE__')).toBeLessThan(
+      fulfilledBody.indexOf('window.started = !!window.ailoraBoard;'),
+    );
+  });
+
+  it('provides a localStorage-compatible BoardBridge storage shim during verification', async () => {
+    const docs: string[] = [];
+    const engine = createEngine(
+      { body: 'shim' },
+      {
+        onSetContent: (html) => docs.push(html),
+      },
+    );
+    await engine.verifyHtml('s1', '<button type="button">ok</button>');
+    const script = /<script>([\s\S]*?)<\/script>/.exec(docs[0] ?? '')?.[1];
+    expect(script).toBeTruthy();
+    const windowLike: Record<string, unknown> = {};
+    Object.defineProperty(windowLike, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new Error('opaque origin');
+      },
+    });
+    runInNewContext(script!, { window: windowLike });
+    const storage = windowLike['ailoraStorage'] as {
+      setItem(key: string, value: string): void;
+      getItem(key: string): string | null;
+    };
+    const board = windowLike['ailoraBoard'] as {
+      storage: {
+        get(key: string, fallback: unknown): unknown;
+        set(key: string, value: unknown): void;
+      };
+    };
+    storage.setItem('tab', '2');
+    expect(storage.getItem('tab')).toBe('2');
+    expect(
+      (windowLike['localStorage'] as { getItem(key: string): string | null }).getItem('tab'),
+    ).toBe('2');
+    board.storage.set('count', 3);
+    expect(board.storage.get('count', 0)).toBe(3);
   });
 
   it('reports a failed assertion as a finding with selector context', async () => {

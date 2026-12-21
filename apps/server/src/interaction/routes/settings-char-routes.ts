@@ -41,6 +41,7 @@ const SettingsPatchSchema = z
     heartbeat_enabled: z.boolean().optional(),
     heartbeat_checks_per_day: z.number().int().min(1).max(4).optional(),
     auto_approve_personality_edits: z.boolean().optional(),
+    show_receipt_entry: z.boolean().optional(),
   })
   .strict();
 
@@ -63,6 +64,7 @@ const UiPrefsSchema = z
     heartbeat_enabled: z.boolean().default(true),
     heartbeat_checks_per_day: z.number().int().min(1).max(4).default(3),
     auto_approve_personality_edits: z.boolean().default(true),
+    show_receipt_entry: z.boolean().default(false),
   })
   .strict();
 
@@ -169,6 +171,9 @@ export function registerSettingsCharRoutes(app: Hono<HonoEnv>, deps: Interaction
       ...(body.auto_approve_personality_edits !== undefined
         ? { auto_approve_personality_edits: body.auto_approve_personality_edits }
         : {}),
+      ...(body.show_receipt_entry !== undefined
+        ? { show_receipt_entry: body.show_receipt_entry }
+        : {}),
     });
 
     withImmediateTx(deps.db, () => {
@@ -204,7 +209,8 @@ export function registerSettingsCharRoutes(app: Hono<HonoEnv>, deps: Interaction
         body.max_proactive_per_day !== undefined ||
         body.heartbeat_enabled !== undefined ||
         body.heartbeat_checks_per_day !== undefined ||
-        body.auto_approve_personality_edits !== undefined
+        body.auto_approve_personality_edits !== undefined ||
+        body.show_receipt_entry !== undefined
       ) {
         deps.db
           .prepare(

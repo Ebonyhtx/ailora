@@ -1,9 +1,7 @@
-import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { CollectionWorkspace } from '../components/CollectionWorkspace.js';
 import { WatchWorkspace } from '../components/WatchWorkspace.js';
-import { WorkspaceAskStrip } from '../components/WorkspaceAskStrip.js';
 import { getCopy } from '../lib/i18n.js';
 import type { BoardRecord, GoalRecord, LibraryItemRecord } from '../lib/types.js';
 
@@ -145,38 +143,66 @@ describe('ADR-0072 Phase 4 minimal workspace UI', () => {
       />,
     );
 
-    const sourceGroup = screen.getByRole('group', { name: '来源' });
-    expect(within(sourceGroup).getByRole('button', { name: '来源：对话' }).className).toContain(
-      'min-h-[44px]',
-    );
+    // The old second source pill row is gone; the compact dropdown sits beside view toggle.
+    expect(screen.queryByRole('group', { name: '来源' })).toBeNull();
+    // Category filter buttons keep their own names and are not collided with source items.
+    expect(screen.getByRole('button', { name: '应用' })).toBeTruthy();
+    const trigger = screen.getByRole('button', { name: '按来源筛选（当前：全部）' });
+    expect(trigger.className).toContain('min-h-[44px]');
+    const pickSource = (label: string) => {
+      fireEvent.click(screen.getByRole('button', { name: /按来源筛选/ }));
+      const menu = screen.getByRole('menu', { name: '来源' });
+      fireEvent.click(within(menu).getByRole('menuitemradio', { name: `来源：${label}` }));
+    };
     expect(getCopy('zh-CN').confirmDeleteGoalNoRoutines).toContain('收藏');
     expect(getCopy('en-US').confirmDeleteGoalNoRoutines).toContain('Collection');
     expect(getCopy('en-US').goalDeletedRoutinesNote).toContain('Collection');
-    fireEvent.click(within(sourceGroup).getByRole('button', { name: '来源：关注' }));
+
+    pickSource('关注');
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(screen.getByRole('button', { name: '按来源筛选（当前：关注）' })).toBeTruthy();
     expect(screen.getByText('关注报告.md')).toBeTruthy();
     expect(screen.getByText('关注运行成品.md')).toBeTruthy();
     expect(screen.queryByText('聊天摘录.md')).toBeNull();
     expect(screen.queryByText('统计小应用')).toBeNull();
 
-    fireEvent.click(within(sourceGroup).getByRole('button', { name: '来源：应用' }));
+    pickSource('应用');
     expect(screen.getByText('统计小应用')).toBeTruthy();
     expect(screen.getByText('应用导出.html')).toBeTruthy();
     expect(screen.getByText('应用动作成品.md')).toBeTruthy();
     expect(screen.queryByText('关注报告.md')).toBeNull();
 
-    fireEvent.click(within(sourceGroup).getByRole('button', { name: '来源：对话' }));
+    pickSource('对话');
     expect(screen.getByText('聊天摘录.md')).toBeTruthy();
     expect(screen.queryByText('关注报告.md')).toBeNull();
     expect(screen.queryByText('统计小应用')).toBeNull();
     expect(screen.queryByText('应用动作成品.md')).toBeNull();
 
-    fireEvent.click(within(sourceGroup).getByRole('button', { name: '来源：全部' }));
+    pickSource('全部');
     expect(screen.getByText('聊天摘录.md')).toBeTruthy();
     expect(screen.getByText('关注报告.md')).toBeTruthy();
     expect(screen.getByText('统计小应用')).toBeTruthy();
   });
 
-  it('exposes declared App actions with confirmation, bridge app_action dispatch, and App ask entry', async () => {
+  it('hides the source dropdown when the library only contains chat items', () => {
+    render(
+      <CollectionWorkspace
+        {...collectionProps({
+          libraryItems: [
+            makeItem({
+              id: 'lib_only_chat',
+              title: '聊天摘录.md',
+              tags_json: JSON.stringify(['chat_attachment', 'markdown']),
+            }),
+          ],
+        })}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: /按来源筛选/ })).toBeNull();
+    expect(screen.queryByRole('group', { name: '来源' })).toBeNull();
+  });
+
+  it('exposes declared App actions with confirmation and bridge app_action dispatch', async () => {
     const board = makeBoard({
       config_json: JSON.stringify({
         html: '<p>App body</p>',
@@ -219,37 +245,14 @@ describe('ADR-0072 Phase 4 minimal workspace UI', () => {
           201,
         );
       }
-      if (url.startsWith('/api/threads/thr_ws_board/messages') && method === 'GET') {
-        return jsonResponse({
-          items: [
-            {
-              id: 'msg_board_user',
-              thread_id: 'thr_ws_board',
-              role: 'user',
-              content_json: JSON.stringify({ text: '把汇总口径改成按周' }),
-              client_mutation_id: null,
-              run_id: null,
-              unread: 0,
-              created_at: NOW,
-            },
-          ],
-          next_cursor: null,
-          active_stream: null,
-        });
-      }
-      if (url.startsWith('/api/threads/thr_ws_board/messages') && method === 'POST') {
-        return jsonResponse({ ok: true }, 201);
-      }
       return jsonResponse({});
     });
     vi.stubGlobal('fetch', fetchMock);
-    const ensureBoardWorkspace = vi.fn(async () => 'thr_ws_board');
     render(
       <CollectionWorkspace
         {...collectionProps({
           boards: [board],
           selectedBoardId: board.id,
-          onEnsureBoardWorkspace: ensureBoardWorkspace,
         })}
       />,
     );
@@ -301,37 +304,10 @@ describe('ADR-0072 Phase 4 minimal workspace UI', () => {
         actionPosts.filter((entry) => entry.url.endsWith('/actions/refresh_now')),
       ).toHaveLength(2);
     });
-
-    // Collapsible App ask entry ensures its workspace thread and posts there.
-    expect(ensureBoardWorkspace).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '对此应用提要求' }));
-    await waitFor(() => {
-      expect(ensureBoardWorkspace).toHaveBeenCalledWith('brd_actions');
-      expect(screen.getByText('把汇总口径改成按周')).toBeTruthy();
-    });
-    const input = screen.getByPlaceholderText('问一句，或说说你想调整的方向…');
-    fireEvent.change(input, { target: { value: '再加一列环比' } });
-    fireEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => {
-      const postCall = fetchMock.mock.calls.find(([, init]) => {
-        const method = (init?.method ?? 'GET').toUpperCase();
-        return method === 'POST';
-      });
-      expect(postCall).toBeTruthy();
-      const allCalls = fetchMock.mock.calls;
-      const posted = allCalls.some(([inputArg, init]) => {
-        const url = typeof inputArg === 'string' ? inputArg : inputArg.toString();
-        return (
-          url.startsWith('/api/threads/thr_ws_board/messages') &&
-          (init?.method ?? 'GET').toUpperCase() === 'POST' &&
-          String(init?.body ?? '').includes('再加一列环比')
-        );
-      });
-      expect(posted).toBe(true);
-    });
+    expect(screen.queryByRole('button', { name: '对此应用提要求' })).toBeNull();
   });
 
-  it('shows Goal revisions, conflict diff, file preview/download/save-to-collection, rollback, and collapsible ask', async () => {
+  it('shows Goal revisions, conflict diff, file preview/download/save-to-collection, and rollback', async () => {
     const goal = makeGoal();
     const revisions = [
       {
@@ -517,12 +493,8 @@ describe('ADR-0072 Phase 4 minimal workspace UI', () => {
       expect(within(dialog).getByText('修改')).toBeTruthy();
     });
 
-    // Collapsible ask strip defaults collapsed and connects to workspace_thread_id.
-    fireEvent.click(within(dialog).getByRole('button', { name: '围绕此关注追问' }));
-    await waitFor(() => {
-      expect(within(dialog).getByText('这份提纲先按三章排')).toBeTruthy();
-      expect(within(dialog).getByText('已经按三章整理好了。')).toBeTruthy();
-    });
+    // Redundant ask strip is gone; Watch header already offers the discuss entry.
+    expect(within(dialog).queryByRole('button', { name: '围绕此关注追问' })).toBeNull();
 
     // Files tab: revisions, versioned preview, download link, save to collection, rollback.
     expect(
@@ -556,8 +528,71 @@ describe('ADR-0072 Phase 4 minimal workspace UI', () => {
     await waitFor(() => {
       expect(within(dialog).getByText('当前第 1 版')).toBeTruthy();
     });
-    // The ask strip loads exactly once even when threadId starts null and ensure is needed.
-    expect(messageCallsBeforeOpen()).toBeGreaterThanOrEqual(1);
+    expect(messageCallsBeforeOpen()).toBe(0);
+  });
+
+  it('hides the header revision badge when a Goal has no versioned files yet', async () => {
+    const goal = makeGoal();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === `/api/goals/${goal.id}/detail`) {
+        return jsonResponse({
+          goal,
+          subgoals: [],
+          routines: [],
+          activity: [],
+          events: [],
+          derived_status: 'active',
+        });
+      }
+      if (url === `/api/goals/${goal.id}/workspace`) {
+        return jsonResponse({
+          goal_id: goal.id,
+          head_rev: 0,
+          workspace_thread_id: 'thr_ws_goal',
+          updated_at: NOW,
+          files: [],
+          revisions: [],
+          latest_conflict: null,
+        });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <WatchWorkspace
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        docked={false}
+        goals={[goal]}
+        routines={[]}
+        runs={[]}
+        onToggleDock={() => undefined}
+        onDiscussInChat={() => undefined}
+        onSelectStarterCategory={() => undefined}
+        onCreateGoal={async () => undefined}
+        onPatchGoal={async () => undefined}
+        onDeleteGoal={async () => undefined}
+        onCreateRoutine={async () => undefined}
+        onLibraryChanged={async () => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByText('整理书稿').closest('button')!);
+    const dialog = await waitFor(() => {
+      const el = document.querySelector('dialog[open]') as HTMLElement | null;
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([arg]) => String(arg).includes(`/workspace`))).toBe(true);
+    });
+    expect(within(dialog).queryByText('当前第 0 版')).toBeNull();
+    // The file area itself may still describe the current revision.
+    fireEvent.click(within(dialog).getByRole('tab', { name: '文件区' }));
+    await waitFor(() => {
+      expect(within(dialog).getByText(/当前第 0 版/)).toBeTruthy();
+    });
   });
 
   it('holds a sandboxed App action acknowledgement until confirmation or cancellation resolves', async () => {
@@ -608,7 +643,6 @@ describe('ADR-0072 Phase 4 minimal workspace UI', () => {
         {...collectionProps({
           boards: [board],
           selectedBoardId: board.id,
-          onEnsureBoardWorkspace: async () => 'thr_ws_board',
         })}
       />,
     );
@@ -751,7 +785,6 @@ describe('ADR-0072 Phase 4 minimal workspace UI', () => {
         {...collectionProps({
           boards: [board],
           selectedBoardId: board.id,
-          onEnsureBoardWorkspace: async () => 'thr_ws_board',
         })}
       />,
     );
@@ -826,112 +859,5 @@ describe('ADR-0072 Phase 4 minimal workspace UI', () => {
     await waitFor(() => {
       expect(hasAck('req_second_confirm', true)).toBe(true);
     });
-  });
-
-  it('ensures a missing workspace thread once and loads its ask messages once', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url.startsWith('/api/threads/thr_ws_ensured/messages')) {
-        return jsonResponse({
-          items: [
-            {
-              id: 'msg_ensured',
-              thread_id: 'thr_ws_ensured',
-              role: 'user',
-              content_json: JSON.stringify({ text: '第一条工作区消息' }),
-              client_mutation_id: null,
-              run_id: null,
-              unread: 0,
-              created_at: NOW,
-            },
-          ],
-          next_cursor: null,
-          active_stream: null,
-        });
-      }
-      return jsonResponse({});
-    });
-    vi.stubGlobal('fetch', fetchMock);
-    const onEnsureThread = vi.fn(async () => 'thr_ws_ensured');
-    render(
-      <WorkspaceAskStrip
-        copy={getCopy('zh-CN')}
-        locale="zh-CN"
-        title="问问这个应用"
-        hint="在这里补充你的想法。"
-        threadId={null}
-        onEnsureThread={onEnsureThread}
-      />,
-    );
-    const askToggle = screen.getByRole('button', { name: '问问这个应用' });
-    expect(askToggle.className).toContain('min-h-[44px]');
-    fireEvent.click(askToggle);
-    await waitFor(() => {
-      expect(onEnsureThread).toHaveBeenCalledTimes(1);
-      expect(screen.getByText('第一条工作区消息')).toBeTruthy();
-    });
-    const messageCalls = fetchMock.mock.calls.filter(([input]) =>
-      String(input).startsWith('/api/threads/thr_ws_ensured/messages'),
-    );
-    expect(messageCalls).toHaveLength(1);
-    expect(onEnsureThread).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps ask-strip loading stable across parent rerenders with inline callbacks', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url.startsWith('/api/threads/thr_ws_inline/messages')) {
-        return jsonResponse({
-          items: [
-            {
-              id: 'msg_inline',
-              thread_id: 'thr_ws_inline',
-              role: 'user',
-              content_json: JSON.stringify({ text: '稳定加载消息' }),
-              client_mutation_id: null,
-              run_id: null,
-              unread: 0,
-              created_at: NOW,
-            },
-          ],
-          next_cursor: null,
-          active_stream: null,
-        });
-      }
-      return jsonResponse({});
-    });
-    vi.stubGlobal('fetch', fetchMock);
-    const onEnsureThread = vi.fn(async () => 'thr_ws_inline');
-    function Parent() {
-      const [, setTick] = useState(0);
-      return (
-        <div>
-          <button type="button" onClick={() => setTick((value) => value + 1)}>
-            刷新父组件
-          </button>
-          <WorkspaceAskStrip
-            copy={getCopy('zh-CN')}
-            locale="zh-CN"
-            title="问问这个应用"
-            hint="在这里补充你的想法。"
-            threadId={null}
-            onEnsureThread={() => onEnsureThread()}
-          />
-        </div>
-      );
-    }
-    render(<Parent />);
-    fireEvent.click(screen.getByRole('button', { name: '问问这个应用' }));
-    await waitFor(() => {
-      expect(screen.getByText('稳定加载消息')).toBeTruthy();
-    });
-    fireEvent.click(screen.getByRole('button', { name: '刷新父组件' }));
-    fireEvent.click(screen.getByRole('button', { name: '刷新父组件' }));
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(onEnsureThread).toHaveBeenCalledTimes(1);
-    const messageCalls = fetchMock.mock.calls.filter(([input]) =>
-      String(input).startsWith('/api/threads/thr_ws_inline/messages'),
-    );
-    expect(messageCalls).toHaveLength(1);
   });
 });

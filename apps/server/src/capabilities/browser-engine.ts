@@ -211,6 +211,110 @@ export function resolveArtifactVerificationCsp(
   return surface === 'micro_card' ? MICRO_CARD_CSP : buildPrimaryBundleCsp(verifyOrigin);
 }
 
+/**
+ * Minimal BoardBridge-compatible bootstrap for isolated micro-card verification. The live
+ * preview iframe injects `window.ailoraBoard`, `window.ailoraStorage` and
+ * `window.__AILORA_BOARD_STATE__` before any app script runs; the worker smoke check and
+ * Clean-Room Evaluator must provide the same startup surface or legitimate bridge-using apps
+ * would fail with ReferenceError only in verification.
+ */
+const MICRO_CARD_BRIDGE_BOOTSTRAP = `<script>(function () {
+  var stateStore = {};
+  function clone(o) { try { return JSON.parse(JSON.stringify(o)); } catch (e) { return {}; } }
+  var storageApi = Object.freeze({
+    get: function (k, f) {
+      var key = String(k || '');
+      if (!key) return f === undefined ? null : f;
+      return Object.prototype.hasOwnProperty.call(stateStore, key)
+        ? stateStore[key]
+        : (f === undefined ? null : f);
+    },
+    set: function (k, v) {
+      var key = String(k || '').slice(0, 180);
+      if (key) stateStore[key] = v;
+    },
+    remove: function (k) { delete stateStore[String(k || '')]; },
+    clear: function () {
+      for (var p in stateStore) {
+        if (Object.prototype.hasOwnProperty.call(stateStore, p)) delete stateStore[p];
+      }
+    },
+    keys: function () { return Object.keys(stateStore); },
+    all: function () { return clone(stateStore); }
+  });
+  var LS_PREFIX = '__ls:';
+  var lsShim = {
+    get length() {
+      return Object.keys(stateStore).filter(function (k) { return k.indexOf(LS_PREFIX) === 0; }).length;
+    },
+    key: function (index) {
+      var lsKeys = Object.keys(stateStore).filter(function (k) { return k.indexOf(LS_PREFIX) === 0; });
+      var rawKey = lsKeys[index];
+      return typeof rawKey === 'string' ? rawKey.slice(LS_PREFIX.length) : null;
+    },
+    getItem: function (k) {
+      var key = LS_PREFIX + String(k);
+      if (!Object.prototype.hasOwnProperty.call(stateStore, key)) return null;
+      var val = stateStore[key];
+      return val === undefined || val === null ? null : String(val);
+    },
+    setItem: function (k, v) { storageApi.set(LS_PREFIX + String(k), String(v)); },
+    removeItem: function (k) { storageApi.remove(LS_PREFIX + String(k)); },
+    clear: function () {
+      var toDelete = Object.keys(stateStore).filter(function (k) { return k.indexOf(LS_PREFIX) === 0; });
+      toDelete.forEach(function (k) { storageApi.remove(k); });
+    }
+  };
+  try {
+    var nativeLs = window.localStorage;
+    nativeLs.setItem('__ailora_probe__', '1');
+    nativeLs.removeItem('__ailora_probe__');
+  } catch (e) {
+    try {
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        enumerable: true,
+        get: function () { return lsShim; }
+      });
+    } catch (e2) {}
+  }
+  window.__AILORA_BOARD_STATE__ = stateStore;
+  window.ailoraStorage = lsShim;
+  window.ailoraBoard = Object.freeze({
+    theme: 'cotton-paper',
+    actions: Object.freeze([]),
+    get state() { return clone(stateStore); },
+    getState: function () { return clone(stateStore); },
+    storage: storageApi,
+    emitAction: function () {},
+    triggerAction: function () { return false; },
+    updateState: function (patch) {
+      if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
+        for (var pk in patch) {
+          if (Object.prototype.hasOwnProperty.call(patch, pk)) stateStore[pk] = patch[pk];
+        }
+      }
+    },
+    citeToChat: function () {}
+  });
+})();</script>`;
+
+function injectMicroCardBridge(html: string): string {
+  if (/<head\b[^>]*>/i.test(html)) {
+    return html.replace(/<head\b[^>]*>/i, (match) => `${match}${MICRO_CARD_BRIDGE_BOOTSTRAP}`);
+  }
+  if (/<html\b[^>]*>/i.test(html)) {
+    return html.replace(
+      /<html\b[^>]*>/i,
+      (match) => `${match}<head>${MICRO_CARD_BRIDGE_BOOTSTRAP}</head>`,
+    );
+  }
+  if (/<!doctype[^>]*>/i.test(html)) {
+    return html.replace(/<!doctype[^>]*>/i, (match) => `${match}${MICRO_CARD_BRIDGE_BOOTSTRAP}`);
+  }
+  return `${MICRO_CARD_BRIDGE_BOOTSTRAP}${html}`;
+}
+
 const LOGIN_PATH_RE = /(?:^|\/)(?:login|signin|sign-in|auth|sso|account\/login)(?:\/|$|\?)/i;
 const PAYMENT_URL_RE = /(?:^|\/)(?:checkout|payment|pay|billing|order\/confirm|cart)(?:\/|$|\?)/i;
 const PAYMENT_TEXT_RE =
@@ -585,8 +689,12 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     page.on('pageerror', onPageError);
     page.on('console', onConsole);
     try {
-      const doc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${MICRO_CARD_CSP}"></head><body><script>window.__AILORA_BOARD_STATE__={};window.ailoraBoard={storage:{get:function(k,d){return d;},set:function(){},remove:function(){}},updateState:function(){},citeToChat:function(){}};</script>${html}</body></html>`;
-      await page.setContent(doc, { waitUntil: 'domcontentloaded', timeout: 15_000 });
+      const doc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${MICRO_CARD_CSP}">${MICRO_CARD_BRIDGE_BOOTSTRAP}</head><body>${html}</body></html>`;
+      await page.setContent(doc, { waitUntil: 'load', timeout: 15_000 });
+      // Let deferred initializers and microtasks run so startup crashes (for example a
+      // render() call after `cur = -1` that throws before marking the first page active) are
+      // captured as real page errors instead of slipping through static-only syntax checks.
+      await new Promise((resolve) => setTimeout(resolve, 100));
       const interactiveCount = await page.locator('button, input, select').count();
       if (interactiveCount === 0) {
         warnings.push('No interactive button/input elements detected in DOM.');
@@ -780,6 +888,9 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
           error: 'Artifact browser verification unavailable: route interception is unsupported',
         };
       }
+      const artifactSurface =
+        input.presentation_surface ?? (input.files.length === 1 ? 'micro_card' : 'app_bundle');
+      const normalizedEntry = input.entry.replace(/^\/+/, '');
       const csp = resolveArtifactVerificationCsp(
         input.presentation_surface,
         input.files.length,
@@ -806,7 +917,6 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
         }
         let relPath: string;
         try {
-          const normalizedEntry = input.entry.replace(/^\/+/, '');
           relPath =
             parsed.pathname === '/'
               ? normalizedEntry
@@ -824,6 +934,11 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
         const mime = file.mime_type.startsWith('text/javascript')
           ? 'text/javascript; charset=utf-8'
           : file.mime_type;
+        const rawBody = Buffer.from(file.bytes);
+        const body =
+          artifactSurface === 'micro_card' && relPath === normalizedEntry && mime.includes('html')
+            ? Buffer.from(injectMicroCardBridge(rawBody.toString('utf8')), 'utf8')
+            : rawBody;
         await route.fulfill({
           status: 200,
           headers: {
@@ -832,7 +947,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
             'x-content-type-options': 'nosniff',
             'cache-control': 'no-store',
           },
-          body: Buffer.from(file.bytes),
+          body,
         });
       });
       const overallTimeout = Math.min(Math.max(input.timeout_ms ?? 60_000, 1000), 90_000);
@@ -944,7 +1059,6 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
           setTimeout(resolve, Math.min(120, remainingVerificationBudgetMs())),
         );
       };
-      const normalizedEntry = input.entry.replace(/^\/+/, '');
       await bounded(() =>
         page!.goto(`${verifyOrigin}/${encodeURI(normalizedEntry).replace(/#/g, '%23')}`, {
           waitUntil: 'load',

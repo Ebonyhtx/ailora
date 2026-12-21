@@ -139,6 +139,28 @@ export interface CopyBundle {
   readonly receiptOriginalQuote: string;
   readonly receiptSourceMessage: string;
   readonly receiptSourceLink: string;
+  readonly receiptSourceConversation: string;
+  readonly receiptTopics: {
+    readonly preference: string;
+    readonly fact: string;
+    readonly person: string;
+    readonly group: string;
+    readonly rule: string;
+    readonly project: string;
+    readonly other: string;
+  };
+  readonly receiptRunStatuses: {
+    readonly queued: string;
+    readonly running: string;
+    readonly completed: string;
+    readonly failed: string;
+    readonly cancelled: string;
+    readonly interrupted: string;
+    readonly paused: string;
+    readonly other: string;
+  };
+  readonly receiptDetailsSummary: string;
+  readonly receiptRawStatusLabel: string;
   readonly receiptProvenanceHeading: string;
   readonly receiptRunLabel: string;
   readonly receiptRunStatus: string;
@@ -455,6 +477,28 @@ const ZH: CopyBundle = {
   receiptOriginalQuote: '原话',
   receiptSourceMessage: '来自消息',
   receiptSourceLink: '来源',
+  receiptSourceConversation: '来自这段对话',
+  receiptTopics: {
+    preference: '偏好',
+    fact: '事实',
+    person: '人物',
+    group: '群组',
+    rule: '约定',
+    project: '项目',
+    other: '其他',
+  },
+  receiptRunStatuses: {
+    queued: '排队中',
+    running: '处理中',
+    completed: '已完成',
+    failed: '未完成',
+    cancelled: '已取消',
+    interrupted: '已中断',
+    paused: '已暂停',
+    other: '其他',
+  },
+  receiptDetailsSummary: '查看详情',
+  receiptRawStatusLabel: '原始状态',
   receiptProvenanceHeading: '生成足迹',
   receiptRunLabel: '运行',
   receiptRunStatus: '状态',
@@ -834,6 +878,28 @@ const EN: CopyBundle = {
   receiptOriginalQuote: 'Original quote',
   receiptSourceMessage: 'From message',
   receiptSourceLink: 'Source',
+  receiptSourceConversation: 'From this conversation',
+  receiptTopics: {
+    preference: 'Preference',
+    fact: 'Fact',
+    person: 'Person',
+    group: 'Group',
+    rule: 'Rule',
+    project: 'Project',
+    other: 'Other',
+  },
+  receiptRunStatuses: {
+    queued: 'Queued',
+    running: 'Running',
+    completed: 'Completed',
+    failed: 'Failed',
+    cancelled: 'Cancelled',
+    interrupted: 'Interrupted',
+    paused: 'Paused',
+    other: 'Other',
+  },
+  receiptDetailsSummary: 'Details',
+  receiptRawStatusLabel: 'Raw status',
   receiptProvenanceHeading: 'Provenance',
   receiptRunLabel: 'Run',
   receiptRunStatus: 'Status',

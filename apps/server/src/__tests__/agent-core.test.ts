@@ -2604,9 +2604,10 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       const defaultRes = await ctx.app.request('/api/settings', { headers });
       expect(defaultRes.status).toBe(200);
       const defaultSettings = (await defaultRes.json()) as {
-        ui_prefs: { auto_approve_personality_edits: boolean };
+        ui_prefs: { auto_approve_personality_edits: boolean; show_receipt_entry: boolean };
       };
       expect(defaultSettings.ui_prefs.auto_approve_personality_edits).toBe(true);
+      expect(defaultSettings.ui_prefs.show_receipt_entry).toBe(false);
       const pausedBefore = ctx.db
         .prepare('SELECT memory_paused FROM user_state WHERE id = 1')
         .get() as { memory_paused: number };

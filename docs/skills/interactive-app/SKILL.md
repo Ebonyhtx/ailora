@@ -15,6 +15,7 @@ Use this playbook whenever the task asks for an interactive micro-app, dashboard
    - Inline `<style>` and `<script>` only; no external CDN scripts, styles or URLs.
    - Never use `eval()`, `new Function()`, `Function(...)`, or string timers passed to `setTimeout`/`setInterval`.
    - Use `button type="button"` plus click/keydown handlers; do not rely on native `<form>` submission (sandboxed iframes omit `allow-forms`).
+   - Initialize the opening view safely on first load: assign a valid initial page/view and mark it active before calling any render or transition helper that indexes pages by the current index. Never dereference a negative or out-of-range index (for example `pages[cur]` while `cur = -1`); the first paint must render and respond with zero page errors.
    - Do not call `.focus()` on initial load.
 4. **Persistence & integration**:
    - Inline micro-cards (`html_path`) persist state via `window.ailoraBoard.storage.get(key, fallback)`, `.set(key, value)`, `.remove(key)` or `window.ailoraBoard.updateState(obj)`.

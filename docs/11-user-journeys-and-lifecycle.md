@@ -46,7 +46,7 @@ Every step ships with sensible defaults and a clear skip/continue path—users n
 ### 2.4 Evening Correction & Receipt Mode (receipt drawer shipped, ADR-0070)
 - User notices a slight mistake in a reply's assumption and corrects it in chat (“不是周六，是周日，改过来”); Steward writes a new version linked via `supersedes_claim_id` + `claim_versions` (`actor = 'user'`).
 - **Shipped backend**: replies persist `messages.cited_claim_ids_json` from actually recalled claims; `GET /api/messages/:id/receipt` returns cited claims (`source_quote`, `source_uri`, status/version) plus provenance (run, steps, sources, attachments, approval ids).
-- **Shipped UI**: a lazy `ReceiptDrawer` opens from the Ailora-message ghost-action bar (`出处`), the touch long-press menu, or the Companion `性格` receipt entry. It shows cited claims with original quotes, provenance, safe `http(s)` source links, and a local privacy note — with no top-level Receipt page, no persistent chip, and no `[1][2]` inline markers, keeping the literary bubble surface clean.
+- **Shipped UI**: a lazy `ReceiptDrawer` opens from the Ailora-message ghost-action bar (`出处`), the touch long-press menu, or the Companion `性格` receipt entry, all hidden by default until `设置 → 外观` → `显示回复出处入口` (`ui_prefs.show_receipt_entry`) is enabled. Its default view shows cited claims with original quotes, localized topics/statuses, compact source links, and a local privacy note; raw `msg_*`/`run_*`/approval identifiers and raw status strings live inside a collapsed details disclosure — with no top-level Receipt page, no persistent chip, and no `[1][2]` inline markers, keeping the literary bubble surface clean.
 
 ---
 

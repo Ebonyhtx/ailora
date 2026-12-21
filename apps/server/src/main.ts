@@ -677,6 +677,7 @@ export function startAiloraServer(
         }
         const needsAttention =
           presented.action === 'report_verifier_unavailable' ||
+          presented.action === 'report_env_unavailable' ||
           presented.action === 'pause_billing' ||
           presented.action === 'ask_user';
         const aligned = alignPresentedHandoffOutcome({

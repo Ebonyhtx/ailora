@@ -760,13 +760,6 @@ export type GoalWorkspaceFileContent =
     }
   | { readonly kind: 'binary'; readonly mime_type: string };
 
-export interface BoardEnsureWorkspaceResult {
-  readonly ok: boolean;
-  readonly board_id: string;
-  readonly workspace_thread_id: string;
-  readonly created: boolean;
-}
-
 export interface TriggerBoardActionResult {
   readonly ok: boolean;
   readonly action_id: string;
@@ -1432,6 +1425,7 @@ export interface UiPrefs {
   readonly heartbeat_enabled: boolean;
   readonly heartbeat_checks_per_day: number;
   readonly auto_approve_personality_edits: boolean;
+  readonly show_receipt_entry: boolean;
 }
 
 export interface ModelConfigState {

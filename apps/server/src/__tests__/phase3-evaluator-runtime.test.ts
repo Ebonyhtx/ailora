@@ -2164,7 +2164,8 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
     expect(result['step_results']).toBeUndefined();
     expect(result['steps_total']).toBe(1);
     expect(result['steps_passed']).toBe(1);
-    expect(result['page_excerpt']).toBeDefined();
+    // Clean success omits the excerpt; the complete frozen preview is already in context.
+    expect(result['page_excerpt']).toBeUndefined();
     expect(result['layout']).toEqual({
       horizontal_overflow: false,
       overflow_x: 0,
@@ -2190,6 +2191,7 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
           'step 1: assert_text failed (selector=#tab, exists=false, visible=false, text="")',
           'Horizontal overflow detected: scrollWidth 900px > viewport 800px.',
         ],
+        page_excerpt: '失'.repeat(400),
         step_results: [
           {
             step: 1,
@@ -2216,12 +2218,87 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
     const stepResults = result['step_results'] as Array<{ detail: string }>;
     expect(stepResults).toHaveLength(1);
     expect(untrustedBody(stepResults[0]?.detail)).toContain('assert_text failed (selector=#tab');
+    expect(untrustedBody(result['page_excerpt'])).toHaveLength(80);
     expect(JSON.stringify(result)).not.toContain('step 1: assert_text failed');
     expect(h.session.ledger.get(String(result['evidence_ref']))).toMatchObject({
       kind: 'verify_browser',
       ok: false,
       availability: 'partial',
     });
+  });
+
+  it('bounds submit_verdict rejection payloads for cache-safe correction turns', async () => {
+    const h = createEvaluatorHarness({
+      content: '<!doctype html><html><body>ok</body></html>',
+      title: 'index.html',
+      artifactKind: 'static_html',
+      mimeType: 'text/html',
+    });
+    cleanups.push(h.cleanup);
+    const packet = h.spec.metadata?.['verification_packet'] as Record<string, unknown>;
+    packet['criteria'] = Array.from(
+      { length: 4 },
+      (_, index) => `很长的验收标准 ${'字'.repeat(80)} ${index}`,
+    );
+    const rejected = h.session.submitVerdict({
+      verdict: 'pass',
+      summary: 'missing criteria',
+      criteria: [],
+      evidence_refs: [],
+    });
+    expect(rejected).toMatchObject({
+      ok: false,
+      accepted: false,
+      error_code: 'ERR_VERDICT_INVALID',
+    });
+    expect(String(rejected['message']).length).toBeLessThanOrEqual(180);
+    expect(String(rejected['guidance']).length).toBeLessThanOrEqual(180);
+    expect(JSON.stringify(rejected).length).toBeLessThan(700);
+  });
+
+  it('keeps ordinary findings that merely start with "step 1: " while removing exact failed step duplicates', async () => {
+    const browserManager = {
+      verifyArtifact: async (): Promise<BrowserArtifactVerificationResult> => ({
+        ok: false,
+        verifiable: true,
+        url: 'http://artifact-preview.local/index.html',
+        title: 'Partial App',
+        console_errors: [],
+        page_errors: [],
+        failed_requests: [],
+        screenshots: [],
+        findings: [
+          'step 1: assert_text failed (selector=#tab, exists=false, visible=false, text="")',
+          'step 1: ordinary journey note that must stay visible to the evaluator',
+          'Horizontal overflow detected: scrollWidth 900px > viewport 800px.',
+        ],
+        step_results: [
+          {
+            step: 1,
+            action: 'assert_text',
+            ok: false,
+            detail: 'assert_text failed (selector=#tab, exists=false, visible=false, text="")',
+          },
+        ],
+      }),
+    };
+    const h = createEvaluatorHarness({
+      content: '<!doctype html><html><body>partial</body></html>',
+      title: 'index.html',
+      artifactKind: 'static_html',
+      mimeType: 'text/html',
+      browserManager,
+    });
+    cleanups.push(h.cleanup);
+
+    const result = await h.session.verifyBrowser({});
+    expect(result['ok']).toBe(false);
+    const findings = (result['findings'] as string[]).map(untrustedBody);
+    expect(findings).toEqual([
+      'step 1: ordinary journey note that must stay visible to the evaluator',
+      'Horizontal overflow detected: scrollWidth 900px > viewport 800px.',
+    ]);
+    expect(JSON.stringify(result)).not.toContain('step 1: assert_text failed');
   });
 
   it('publishes grouped criterion evidence requirements in the evaluation packet', () => {
@@ -3138,7 +3215,7 @@ describe('ADR-0069 Phase 3 Clean-Room Evaluator primitives', () => {
       const browser = await h.session.verifyBrowser({});
       const browserRef = String(browser['evidence_ref']);
       expect(browser['ok']).toBe(true);
-      expect(untrustedBody(browser['page_excerpt'])).toHaveLength(160);
+      expect(browser['page_excerpt']).toBeUndefined();
       const library = await h.session.readLibrary({ item_id: h.libraryId });
       const libraryRef = String(library['evidence_ref']);
 

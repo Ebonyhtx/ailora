@@ -28,6 +28,8 @@ export interface SettingsCopy {
     readonly fontSizeAria: string;
     readonly fontScales: Readonly<Record<FontScale, string>>;
     readonly fontSample: string;
+    readonly receiptEntryTitle: string;
+    readonly receiptEntryDesc: string;
     readonly liveAvatarDesc: string;
     readonly restoreDefaultPortraitToast: string;
     readonly defaultPortraitBtn: string;
@@ -385,6 +387,8 @@ export const SETTINGS_ZH: SettingsCopy = {
       xlarge: '特大',
     },
     fontSample: '案头灯下，字迹舒展。',
+    receiptEntryTitle: '显示回复出处入口',
+    receiptEntryDesc: '在「性格」页和消息操作中显示「出处」，查看回复引用的原话与来源。',
     liveAvatarDesc: '肖像随对话神态轻轻回应，不抢话也不打扰。',
     restoreDefaultPortraitToast: '已恢复默认肖像。',
     defaultPortraitBtn: '恢复默认',
@@ -778,6 +782,9 @@ export const SETTINGS_EN: SettingsCopy = {
       xlarge: 'XL',
     },
     fontSample: 'Ailora · calm words at your desk',
+    receiptEntryTitle: 'Show reply source entry',
+    receiptEntryDesc:
+      'Show a Receipt entry on the personality panel and message actions to review the quoted words and sources behind a reply.',
     liveAvatarDesc: 'Her portrait answers conversation with a soft, fading expression.',
     restoreDefaultPortraitToast: 'Default portrait restored.',
     defaultPortraitBtn: 'Default',

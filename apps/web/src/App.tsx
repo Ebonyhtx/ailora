@@ -305,6 +305,7 @@ export function App() {
     heartbeat_enabled: true,
     heartbeat_checks_per_day: 3,
     auto_approve_personality_edits: true,
+    show_receipt_entry: false,
   }));
   const uiPrefsRef = useRef(uiPrefs);
   const uiPrefsQueueRef = useRef<Promise<unknown>>(Promise.resolve());
@@ -385,6 +386,10 @@ export function App() {
     }
     return { messageId: msg.id, ...(excerpt ? { excerpt } : {}) };
   }, [messages]);
+  const showReceiptEntry = uiPrefs.show_receipt_entry === true;
+  useEffect(() => {
+    if (!showReceiptEntry) setReceiptMessageId(null);
+  }, [showReceiptEntry]);
 
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [routines, setRoutines] = useState<RoutineRecord[]>([]);
@@ -2701,8 +2706,8 @@ export function App() {
         capsuleItems={capsuleItems}
         digestItems={digestItems}
         identityDocs={identityDocs}
-        receiptEntry={latestReceiptEntry}
-        onOpenReceipt={(messageId) => setReceiptMessageId(messageId)}
+        receiptEntry={showReceiptEntry ? latestReceiptEntry : null}
+        onOpenReceipt={showReceiptEntry ? (messageId) => setReceiptMessageId(messageId) : undefined}
         showBrowserTab={isMobileViewport}
         browserSessions={browserSessions}
         onChangeTab={setCompanionTab}
@@ -2793,7 +2798,9 @@ export function App() {
                   setReplyQuote(quote);
                   window.requestAnimationFrame(() => composerRef.current?.focus());
                 }}
-                onOpenReceipt={(messageId) => setReceiptMessageId(messageId)}
+                onOpenReceipt={
+                  showReceiptEntry ? (messageId) => setReceiptMessageId(messageId) : undefined
+                }
                 onInspectBrowserSession={handleInspectBrowserSession}
                 onBrowserSessionAction={(sessionId, action) => {
                   void handleBrowserSessionAction(sessionId, action);
@@ -2962,17 +2969,6 @@ export function App() {
               trash={libraryTrash}
               selectedBoardId={activeBoardId}
               selectedItemId={selectedLibraryItemId}
-              onEnsureBoardWorkspace={async (boardId) => {
-                const res = await ailoraApi.ensureBoardWorkspace(boardId);
-                setBoards((prev) =>
-                  prev.map((board) =>
-                    board.id === boardId
-                      ? { ...board, workspace_thread_id: res.workspace_thread_id }
-                      : board,
-                  ),
-                );
-                return res.workspace_thread_id;
-              }}
               onSelectBoard={setActiveBoardId}
               onSelectItem={setSelectedLibraryItemId}
               onToggleDock={() => runCalmViewTransition(() => setSplitDocked((v) => !v))}
@@ -3587,7 +3583,7 @@ export function App() {
       ) : null}
 
       {/* Receipt Drawer */}
-      {receiptMessageId ? (
+      {showReceiptEntry && receiptMessageId ? (
         <SurfaceBoundary
           loadingLabel={copy.surfaceLoadingLabel}
           errorLabel={copy.surfaceLoadFailed}

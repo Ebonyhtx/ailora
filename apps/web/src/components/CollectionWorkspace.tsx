@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowUp,
   TextB as Bold,
+  CaretDown,
   Check,
   Code as Code2,
   Columns as Columns2,
@@ -14,6 +15,7 @@ import {
   FileXls as FileSpreadsheet,
   FileText,
   FilmStrip as Film,
+  FunnelSimple,
   TreeStructure as FolderTree,
   TextHOne as Heading1,
   TextHTwo as Heading2,
@@ -61,7 +63,6 @@ import { DeviceFileTree } from './DeviceFileTree.js';
 import { CollectionTrashGrid } from './CollectionTrashGrid.js';
 import { CollectionOfficePreview } from './CollectionOfficePreview.js';
 import { BundlePreviewFrame } from './BundlePreviewFrame.js';
-import { WorkspaceAskStrip } from './WorkspaceAskStrip.js';
 import {
   classifyLibraryItem,
   classifyLibrarySource,
@@ -145,7 +146,6 @@ export interface CollectionWorkspaceProps {
       }) => Promise<void>)
     | undefined;
   readonly goalRunIds?: readonly string[] | undefined;
-  readonly onEnsureBoardWorkspace?: ((boardId: string) => Promise<string | null>) | undefined;
 }
 
 export function CollectionWorkspace({
@@ -182,10 +182,11 @@ export function CollectionWorkspace({
   onBulkRestore,
   onBulkPermanentDelete,
   goalRunIds,
-  onEnsureBoardWorkspace,
 }: CollectionWorkspaceProps) {
   const [filter, setFilter] = useState<CategoryFilter>('all');
   const [sourceFilter, setSourceFilter] = useState<CollectionSourceFilter>('all');
+  const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
+  const sourceMenuRef = useRef<HTMLDivElement | null>(null);
   const [pendingBoardActionId, setPendingBoardActionId] = useState<string | null>(null);
   const [busyBoardActionId, setBusyBoardActionId] = useState<string | null>(null);
   const pendingActionAckRef = useRef<((ok: boolean) => void) | null>(null);
@@ -681,6 +682,61 @@ export function CollectionWorkspace({
   );
 
   const goalRunIdSet = useMemo(() => new Set(goalRunIds ?? []), [goalRunIds]);
+  const sourceChoicesAvailable = useMemo(
+    () =>
+      boards.length > 0 ||
+      unlinkedLibraryItems.some((item) => classifyLibrarySource(item, goalRunIdSet) !== 'chat'),
+    [boards.length, goalRunIdSet, unlinkedLibraryItems],
+  );
+  const sourceOptions: ReadonlyArray<{
+    readonly key: CollectionSourceFilter;
+    readonly label: string;
+  }> = [
+    { key: 'all', label: copy.collection.sourceAll },
+    { key: 'chat', label: copy.collection.sourceChat },
+    { key: 'watch', label: copy.collection.sourceWatch },
+    { key: 'apps', label: copy.collection.sourceApps },
+  ];
+  const activeSourceLabel =
+    sourceOptions.find((option) => option.key === sourceFilter)?.label ?? copy.collection.sourceAll;
+
+  useEffect(() => {
+    if (!sourceChoicesAvailable && sourceFilter !== 'all') {
+      setSourceFilter('all');
+    }
+  }, [sourceChoicesAvailable, sourceFilter]);
+
+  useEffect(() => {
+    if (!sourceMenuOpen) return;
+    const trigger =
+      sourceMenuRef.current?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
+    const activeItem = sourceMenuRef.current?.querySelector<HTMLButtonElement>(
+      '[role="menuitemradio"][aria-checked="true"]',
+    );
+    activeItem?.focus();
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        sourceMenuRef.current &&
+        event.target instanceof Node &&
+        !sourceMenuRef.current.contains(event.target)
+      ) {
+        setSourceMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSourceMenuOpen(false);
+        trigger?.focus();
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sourceMenuOpen]);
+
   const sourcedItems = useMemo(
     () =>
       sourceFilter === 'all'
@@ -825,6 +881,7 @@ export function CollectionWorkspace({
 
   const trashCount = (trash?.boards?.length ?? 0) + (trash?.library_items?.length ?? 0);
   const isViewingDetail = Boolean(activeBoard || activeItem || viewingFilesTree || viewingTrash);
+  const hasEntityDetailHeader = Boolean(activeBoard || activeItem);
   const docDirty = rawText !== savedRawText;
   const docCharCount = useMemo(() => rawText.replace(/\s/g, '').length, [rawText]);
   const docLineCount = useMemo(() => (rawText ? rawText.split(/\r\n|\r|\n/).length : 1), [rawText]);
@@ -923,9 +980,9 @@ export function CollectionWorkspace({
         {/* Single Unified Studio Header */}
         <header
           className={
-            isViewingDetail
-              ? 'flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5'
-              : 'flex flex-wrap items-center justify-between gap-3'
+            hasEntityDetailHeader
+              ? 'collection-detail-header flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5'
+              : 'collection-browse-header flex flex-wrap items-center justify-between gap-3'
           }
         >
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -1205,7 +1262,7 @@ export function CollectionWorkspace({
                   <button
                     type="button"
                     onClick={() => onEditAppInChat(activeBoard.title)}
-                    className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    className="rounded-full px-3 min-h-[44px] text-xs inline-flex items-center gap-1.5 cursor-pointer"
                     style={{
                       background: 'var(--ailora-surface-elevated)',
                       border: '1px solid var(--ailora-border-subtle)',
@@ -1230,7 +1287,7 @@ export function CollectionWorkspace({
                         : {}),
                     })
                   }
-                  className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
+                  className="rounded-full px-3 min-h-[44px] text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
                   style={{
                     background: 'var(--ailora-surface-subtle)',
                     color: 'var(--ailora-text-primary)',
@@ -1248,7 +1305,7 @@ export function CollectionWorkspace({
                         activeBoard.pinned_to_rail === 1 ? new Date().toISOString() : null,
                     }).catch(() => setActionError(copy.collectionActionFailed))
                   }
-                  className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  className="rounded-full px-3 min-h-[44px] text-xs inline-flex items-center gap-1.5 cursor-pointer"
                   style={{
                     background: 'var(--ailora-surface-elevated)',
                     border: '1px solid var(--ailora-border-subtle)',
@@ -1535,7 +1592,7 @@ export function CollectionWorkspace({
                       ...(rawText ? { content: rawText.slice(0, 8000) } : {}),
                     })
                   }
-                  className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
+                  className="rounded-full px-3 min-h-[44px] text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
                   style={{
                     background: 'var(--ailora-surface-subtle)',
                     color: 'var(--ailora-text-primary)',
@@ -1858,19 +1915,6 @@ export function CollectionWorkspace({
                 ) : null}
               </section>
             ) : null}
-            <WorkspaceAskStrip
-              key={`board-ask:${activeBoard.id}`}
-              copy={copy}
-              locale={locale}
-              title={copy.collection.askAppTitle}
-              hint={copy.collection.askAppHint}
-              threadId={activeBoard.workspace_thread_id ?? null}
-              onEnsureThread={async () => {
-                if (onEnsureBoardWorkspace) return onEnsureBoardWorkspace(activeBoard.id);
-                const res = await ailoraApi.ensureBoardWorkspace(activeBoard.id);
-                return res.workspace_thread_id;
-              }}
-            />
             {activeBoardIsBundle && activeBoard.entry_library_item_id ? (
               <BundlePreviewFrame
                 libraryItemId={activeBoard.entry_library_item_id}
@@ -2490,85 +2534,143 @@ export function CollectionWorkspace({
                 })}
               </div>
 
-              <div
-                className="flex items-center gap-0.5 shrink-0 rounded-full p-0.5"
-                style={{
-                  background: 'var(--ailora-surface-paper)',
-                  border: '1px solid var(--ailora-border-subtle)',
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setViewMode('grid')}
-                  aria-label={copy.collection.gridViewLabel}
-                  aria-pressed={viewMode === 'grid'}
-                  className="icon-btn"
-                  style={{
-                    background:
-                      viewMode === 'grid' ? 'var(--ailora-surface-subtle)' : 'transparent',
-                  }}
-                >
-                  <LayoutGrid size={16} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('list')}
-                  aria-label={copy.collection.listViewLabel}
-                  aria-pressed={viewMode === 'list'}
-                  className="icon-btn"
-                  style={{
-                    background:
-                      viewMode === 'list' ? 'var(--ailora-surface-subtle)' : 'transparent',
-                  }}
-                >
-                  <List size={16} aria-hidden="true" />
-                </button>
-              </div>
-            </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {sourceChoicesAvailable ? (
+                  <div ref={sourceMenuRef} className="relative">
+                    <button
+                      type="button"
+                      aria-label={copy.collection.sourceFilterTriggerAria(activeSourceLabel)}
+                      aria-haspopup="menu"
+                      aria-expanded={sourceMenuOpen}
+                      data-active={sourceFilter !== 'all' ? 'true' : undefined}
+                      onClick={() => setSourceMenuOpen((open) => !open)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                          event.preventDefault();
+                          setSourceMenuOpen(true);
+                        }
+                      }}
+                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-full px-2.5 text-[11px] font-medium cursor-pointer"
+                      style={{
+                        background:
+                          sourceFilter !== 'all'
+                            ? 'var(--ailora-surface-subtle)'
+                            : 'var(--ailora-surface-paper)',
+                        color:
+                          sourceFilter !== 'all'
+                            ? 'var(--ailora-text-primary)'
+                            : 'var(--ailora-text-secondary)',
+                        border:
+                          sourceFilter !== 'all'
+                            ? '1.5px solid var(--ailora-accent-seal)'
+                            : '1px solid var(--ailora-border-subtle)',
+                      }}
+                    >
+                      <FunnelSimple size={16} aria-hidden="true" />
+                      {sourceFilter !== 'all' ? <span>{activeSourceLabel}</span> : null}
+                      <CaretDown size={12} aria-hidden="true" />
+                    </button>
+                    {sourceMenuOpen ? (
+                      <div
+                        role="menu"
+                        aria-label={copy.collection.sourceFilterLabel}
+                        className="source-filter-menu"
+                        onKeyDown={(event) => {
+                          const items = Array.from(
+                            event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                              '[role="menuitemradio"]',
+                            ),
+                          );
+                          if (items.length === 0) return;
+                          const current = items.findIndex(
+                            (item) => item === document.activeElement,
+                          );
+                          let next = current;
+                          if (event.key === 'ArrowDown') {
+                            next = current < 0 ? 0 : (current + 1) % items.length;
+                          } else if (event.key === 'ArrowUp') {
+                            next =
+                              current < 0
+                                ? items.length - 1
+                                : (current - 1 + items.length) % items.length;
+                          } else if (event.key === 'Home') {
+                            next = 0;
+                          } else if (event.key === 'End') {
+                            next = items.length - 1;
+                          } else if (event.key === 'Tab') {
+                            setSourceMenuOpen(false);
+                            return;
+                          } else {
+                            return;
+                          }
+                          event.preventDefault();
+                          items[next]?.focus();
+                        }}
+                      >
+                        {sourceOptions.map((option) => {
+                          const active = sourceFilter === option.key;
+                          return (
+                            <button
+                              key={option.key}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={active}
+                              aria-label={copy.collection.sourceFilterOptionAria(option.label)}
+                              onClick={() => {
+                                setSourceFilter(option.key);
+                                setSourceMenuOpen(false);
+                                sourceMenuRef.current
+                                  ?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')
+                                  ?.focus();
+                              }}
+                              className="source-filter-item"
+                              data-active={active ? 'true' : undefined}
+                            >
+                              <span>{option.label}</span>
+                              {active ? <Check size={14} aria-hidden="true" /> : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
 
-            {/* Lightweight source filter (all / chat / watch / apps) */}
-            <div
-              role="group"
-              aria-label={copy.collection.sourceFilterLabel}
-              className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
-            >
-              <span
-                className="text-[11px] shrink-0 px-1"
-                style={{ color: 'var(--ailora-text-muted)' }}
-              >
-                {copy.collection.sourceFilterLabel}
-              </span>
-              {(
-                [
-                  ['all', copy.collection.sourceAll],
-                  ['chat', copy.collection.sourceChat],
-                  ['watch', copy.collection.sourceWatch],
-                  ['apps', copy.collection.sourceApps],
-                ] as const
-              ).map(([key, label]) => {
-                const active = sourceFilter === key;
-                return (
+                <div
+                  className="flex items-center gap-0.5 shrink-0 rounded-full p-0.5"
+                  style={{
+                    background: 'var(--ailora-surface-paper)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                  }}
+                >
                   <button
-                    key={key}
                     type="button"
-                    aria-label={copy.collection.sourceFilterOptionAria(label)}
-                    aria-pressed={active}
-                    onClick={() => setSourceFilter(key)}
-                    className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-full px-3 py-2 text-[11px] font-medium cursor-pointer"
+                    onClick={() => setViewMode('grid')}
+                    aria-label={copy.collection.gridViewLabel}
+                    aria-pressed={viewMode === 'grid'}
+                    className="icon-btn"
                     style={{
-                      background: active
-                        ? 'var(--ailora-surface-subtle)'
-                        : 'var(--ailora-surface-paper)',
-                      color: active ? 'var(--ailora-text-primary)' : 'var(--ailora-text-secondary)',
-                      border: active
-                        ? '1.5px solid var(--ailora-accent-seal)'
-                        : '1px solid var(--ailora-border-subtle)',
+                      background:
+                        viewMode === 'grid' ? 'var(--ailora-surface-subtle)' : 'transparent',
                     }}
                   >
-                    {label}
+                    <LayoutGrid size={16} aria-hidden="true" />
                   </button>
-                );
-              })}
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('list')}
+                    aria-label={copy.collection.listViewLabel}
+                    aria-pressed={viewMode === 'list'}
+                    className="icon-btn"
+                    style={{
+                      background:
+                        viewMode === 'list' ? 'var(--ailora-surface-subtle)' : 'transparent',
+                    }}
+                  >
+                    <List size={16} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
             </div>
 
             {/* Apps Section */}

@@ -212,6 +212,23 @@ export function AppearanceSection({
 
       <section className="settings-card settings-row-inline">
         <div className="settings-row-copy">
+          <div className="settings-row-title">{copy.settings.appearance.receiptEntryTitle}</div>
+          <div className="settings-row-desc">{copy.settings.appearance.receiptEntryDesc}</div>
+        </div>
+        <div className="settings-row-actions">
+          <Switch
+            checked={uiPrefs.show_receipt_entry}
+            onCheckedChange={(next) => {
+              void run('receipt', () => onPatchUiPrefs({ show_receipt_entry: next }));
+            }}
+            ariaLabel={copy.settings.appearance.receiptEntryTitle}
+            disabled={pending === 'receipt'}
+          />
+        </div>
+      </section>
+
+      <section className="settings-card settings-row-inline">
+        <div className="settings-row-copy">
           <div className="settings-row-title">{copy.liveAvatarTitle}</div>
           <div className="settings-row-desc">{copy.settings.appearance.liveAvatarDesc}</div>
         </div>

@@ -503,9 +503,13 @@ export async function presentMainAcceptance(
       ? '- Delivery cards/attachments are attached automatically below your reply; do not enumerate raw filenames or links.'
       : '- No deliverable cards or attachments are shown below your reply; do not claim that files, cards, or links are attached.',
     input.handoff.presentation_context.is_interactive_app
-      ? input.handoff.presentation_context.has_deliverables
-        ? '- This is an interactive app; say it is ready and can be opened.'
-        : '- This is an interactive app; do not claim a preview card is shown.'
+      ? input.runtimeSafeSummaryKey === 'env_unavailable'
+        ? input.handoff.presentation_context.has_deliverables
+          ? '- This is an interactive app whose automatic check could not finish; say it is saved and can be opened for a first look, clearly note the automatic check did not complete, and never claim it was verified.'
+          : '- This is an interactive app; do not claim a preview card is shown.'
+        : input.handoff.presentation_context.has_deliverables
+          ? '- This is an interactive app; say it is ready and can be opened.'
+          : '- This is an interactive app; do not claim a preview card is shown.'
       : '',
     input.runtimeSafeSummaryKey === 'verifier_unavailable' ||
     input.runtimeSafeSummaryKey === 'env_unavailable'

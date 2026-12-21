@@ -3077,11 +3077,15 @@ export class EvaluatorSession {
     ];
     const browserOk = result.ok && browserFailureFlags.length === 0;
     // Failed assertion step details are already returned once in `step_results`; the browser
-    // engine mirrors them into `findings` for its own callers, so drop those exact duplicates
-    // from the evaluator tool result to keep the uncached prompt tail compact on failure/retry
-    // turns. Keep non-step findings (overflow, missing interactivity, etc.).
+    // engine mirrors them into `findings` for its own callers, so drop only the exact diagnostic
+    // strings of failed steps from the evaluator tool result to keep the uncached prompt tail
+    // compact on failure/retry turns. Never pattern-match `step N: ` alone: an ordinary finding
+    // that happens to start with that prefix must be preserved.
+    const failedStepDiagnostics = new Set(
+      allStepResults.filter((item) => !item.ok).map((item) => `step ${item.step}: ${item.detail}`),
+    );
     const genericFindings = result.findings.filter(
-      (finding) => !/^step \d+: /.test(String(finding)),
+      (finding) => !failedStepDiagnostics.has(String(finding)),
     );
     const browserSource = `browser://${this.snapshot.snapshotId}/${callId}`;
     const wrapBrowserText = (suffix: string, text: string, maxChars?: number): string =>
@@ -3146,8 +3150,11 @@ export class EvaluatorSession {
               : {}),
           }
         : {}),
-      ...(result.page_excerpt
-        ? { page_excerpt: wrapBrowserText('page_excerpt', result.page_excerpt, 160) }
+      // Clean successes already have the complete frozen preview in the evaluator context; do not
+      // resend a page excerpt as a fresh uncached tool-result tail on every successful browser
+      // turn. Failures keep a short bounded excerpt for diagnosis.
+      ...(!browserOk && result.page_excerpt
+        ? { page_excerpt: wrapBrowserText('page_excerpt', result.page_excerpt, 80) }
         : {}),
       ...(result.layout
         ? {
@@ -3515,13 +3522,16 @@ export class EvaluatorSession {
     });
     if (!validation.ok) {
       this.verdictRejections += 1;
+      // Rejection results become the uncached tail of the next correction turn; keep them
+      // actionable but tightly bounded so repeated invalid submissions cannot blow the 97%
+      // warm-cache budget.
       return {
         ok: false,
         accepted: false,
         error_code: validation.errorCode,
-        message: validation.message,
-        invalid_refs: validation.invalidRefs,
-        guidance: validation.guidance,
+        message: validation.message.slice(0, 180),
+        invalid_refs: validation.invalidRefs.slice(0, 8),
+        guidance: validation.guidance.slice(0, 180),
       };
     }
     this.submittedVerdictSummary = validation.verdict;

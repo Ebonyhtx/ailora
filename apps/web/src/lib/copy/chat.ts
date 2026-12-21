@@ -20,6 +20,8 @@ export interface ChatCopy {
   readonly openApp: string;
   readonly boardSummaryFallback: string;
   readonly boardBadgeApp: string;
+  readonly pendingCheckBadge: string;
+  readonly pendingCheckHint: string;
   readonly bundlePreviewLoading: string;
   readonly bundlePreviewUnavailable: string;
   readonly bundleFallbackNotice: string;
@@ -352,6 +354,8 @@ export const CHAT_ZH: ChatCopy = {
   openApp: '打开应用',
   boardSummaryFallback: '可交互应用，点击打开使用。',
   boardBadgeApp: '应用',
+  pendingCheckBadge: '未完成自动检查',
+  pendingCheckHint: '可以先打开看看，自动核验尚未跑完。',
   bundlePreviewLoading: '正在准备应用预览…',
   bundlePreviewUnavailable: '应用预览暂时无法加载。',
   bundleFallbackNotice: '兼容预览：此模式下应用存储仅在本次预览有效，刷新后会清空。',
@@ -696,6 +700,8 @@ export const CHAT_EN: ChatCopy = {
   openApp: 'Open app',
   boardSummaryFallback: 'Interactive app · click to open and use.',
   boardBadgeApp: 'App',
+  pendingCheckBadge: 'Automatic check pending',
+  pendingCheckHint: 'You can open it for a first look; automatic verification did not finish.',
   bundlePreviewLoading: 'Preparing app preview…',
   bundlePreviewUnavailable: 'App preview is unavailable right now.',
   bundleFallbackNotice:

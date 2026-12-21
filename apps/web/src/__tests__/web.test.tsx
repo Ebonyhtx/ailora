@@ -68,6 +68,7 @@ function makeDefaultApiFixtures() {
         heartbeat_enabled: true,
         heartbeat_checks_per_day: 3,
         auto_approve_personality_edits: true,
+        show_receipt_entry: false,
       },
     },
     character: {
@@ -846,7 +847,12 @@ describe('Ailora v9.0 Web App', () => {
       },
       { timeout: 5000 },
     );
-    expect(within(settingsDlg).getAllByRole('switch').length).toBe(1);
+    expect(within(settingsDlg).getAllByRole('switch').length).toBe(2);
+    expect(
+      (
+        within(settingsDlg).getByRole('switch', { name: '显示回复出处入口' }) as HTMLElement
+      ).getAttribute('aria-checked'),
+    ).toBe('false');
     fireEvent.click(within(settingsDlg).getByRole('button', { name: /宽大/ }));
     expect(document.documentElement.dataset.fontScale).toBe('large');
     fireEvent.click(within(settingsDlg).getByRole('button', { name: /舒展/ }));
@@ -1266,6 +1272,7 @@ describe('Ailora v9.0 Web App', () => {
     });
     const routineSetupBodies: Array<Record<string, unknown>> = [];
     const settingsPatchBodies: Array<Record<string, unknown>> = [];
+    let failReceiptPatch = true;
     vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
     vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
 
@@ -1328,6 +1335,12 @@ describe('Ailora v9.0 Web App', () => {
         if (method === 'PATCH') {
           const patch = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
           settingsPatchBodies.push(patch);
+          if (patch.show_receipt_entry !== undefined && failReceiptPatch) {
+            return jsonResponse(
+              { error: { code: 'ERR_TEST_PATCH_FAIL', message: 'save failed' } },
+              500,
+            );
+          }
           fixtures.settings.ui_prefs = { ...fixtures.settings.ui_prefs, ...patch } as never;
           return jsonResponse({ ok: true, ui_prefs: fixtures.settings.ui_prefs });
         }
@@ -1528,6 +1541,27 @@ describe('Ailora v9.0 Web App', () => {
       expect(settingsPatchBodies.some((p) => p.font_scale === 'xlarge')).toBe(true);
     });
     expect(document.documentElement.dataset.fontScale).toBe('xlarge');
+
+    // Receipt entry defaults off; failed saves roll back and a later save restores it.
+    expect(screen.queryAllByRole('button', { name: '出处' })).toHaveLength(0);
+    const receiptSwitch = within(dlg).getByRole('switch', { name: '显示回复出处入口' });
+    expect(receiptSwitch.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(receiptSwitch);
+    await waitFor(() => {
+      expect(settingsPatchBodies.some((p) => p.show_receipt_entry === true)).toBe(true);
+    });
+    await waitFor(() => {
+      expect(receiptSwitch.getAttribute('aria-checked')).toBe('false');
+    });
+    expect(screen.queryAllByRole('button', { name: '出处' })).toHaveLength(0);
+    failReceiptPatch = false;
+    fireEvent.click(receiptSwitch);
+    await waitFor(() => {
+      expect(receiptSwitch.getAttribute('aria-checked')).toBe('true');
+    });
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: '出处' }).length).toBeGreaterThanOrEqual(1);
+    });
     // Selected tab icon uses accent seal tone, never a black fill block.
     const activeTab = within(dlg).getByRole('tab', { selected: true });
     expect(activeTab.className).not.toContain('accent-ink');
@@ -4564,6 +4598,77 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     expect(card.textContent).toContain('可交互应用，点击卡片即可打开使用。');
     fireEvent.click(card);
     expect(onOpenBoard).toHaveBeenCalledWith('brd_planner');
+  });
+
+  it('labels env_unavailable board previews and delivery groups with an honest pending-check badge', async () => {
+    vi.spyOn(ailoraApi, 'getLibraryRawText').mockResolvedValue(
+      '<html><body><main>Pending App</main></body></html>',
+    );
+    const copy = getCopy('zh-CN');
+    const message = {
+      id: 'msg_pending_delivery',
+      thread_id: 'thread_main',
+      role: 'ailora' as const,
+      content_json: JSON.stringify({
+        text: '应用已经存好，自动检查还没跑完。',
+        blocks: [
+          {
+            type: 'board_preview',
+            board_id: 'brd_pending',
+            slug: 'pending',
+            title: '素笺三篇',
+            library_item_id: 'lib_pending_app',
+            summary: '先打开看看。',
+            acceptance_status: 'env_unavailable',
+          },
+          {
+            type: 'delivery_group',
+            group_id: 'dg_pending',
+            run_id: 'run_pending',
+            acceptance_status: 'env_unavailable',
+            items: deliveryItems(1),
+          },
+        ],
+      }),
+      client_mutation_id: null,
+      run_id: 'run_pending',
+      unread: 0,
+      created_at: '2026-12-14T08:00:00.000Z',
+    };
+    const rendered = render(
+      <ChatStream
+        threadId="thread_main"
+        messages={[message]}
+        streamingText={null}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        chapterDate="十二月十四日"
+        onResolveChoice={() => undefined}
+        onApproveSlip={() => undefined}
+        onSelectThemeFromSlip={() => undefined}
+      />,
+    );
+    const card = rendered.container.querySelector('.board-preview-card') as HTMLElement;
+    expect(card.getAttribute('aria-label')).toContain('未完成自动检查');
+    expect(card.querySelector('.board-preview-pending')?.textContent).toContain('未完成自动检查');
+    expect(card.querySelector('.board-preview-pending')?.textContent).toContain('可以先打开看看');
+    const group = rendered.container.querySelector('.delivery-group') as HTMLElement;
+    expect(group.getAttribute('data-acceptance-status')).toBe('env_unavailable');
+    expect(group.querySelector('.delivery-group-pending')?.textContent).toContain('未完成自动检查');
+  });
+
+  it('injects the board bridge bootstrap before user head scripts', () => {
+    const html = buildSandboxedBoardDocument(
+      'brd_bridge_order',
+      'Bridge order',
+      '<!doctype html><html><head><script>window.started = true;</script></head><body><main>ok</main></body></html>',
+      'cotton-paper',
+    );
+    const bridgeIndex = html.indexOf('window.__AILORA_BOARD_STATE__');
+    const userScriptIndex = html.indexOf('window.started = true;');
+    expect(bridgeIndex).toBeGreaterThanOrEqual(0);
+    expect(userScriptIndex).toBeGreaterThan(bridgeIndex);
   });
 
   it('renders the plan checklist with expandable evidence and worker groups, falling back for old runs', () => {

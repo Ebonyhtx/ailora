@@ -2004,6 +2004,47 @@ async function main() {
             .locator('.bubble-row')
             .filter({ hasText: receiptFixture.text });
           await receiptRow.hover();
+          if ((await receiptRow.getByRole('button', { name: /出处|Receipt/ }).count()) !== 0) {
+            throw new Error('Receipt entry should be hidden by default');
+          }
+          // Enable the default-off Receipt entry switch under Settings → Appearance.
+          await receiptPage.getByRole('button', { name: /设置|Settings/ }).click();
+          const settingsDlg = receiptPage.locator('dialog.ailora-dialog-settings[open]');
+          await settingsDlg.waitFor({ state: 'visible', timeout: 5_000 });
+          await settingsDlg.getByRole('tab', { name: /外观|Appearance/ }).click();
+          const receiptSwitch = settingsDlg.getByRole('switch', {
+            name: /显示回复出处入口|Show reply source entry/,
+          });
+          await receiptSwitch.waitFor({ state: 'visible', timeout: 5_000 });
+          if ((await receiptSwitch.getAttribute('aria-checked')) !== 'false') {
+            throw new Error('Receipt entry switch should default off');
+          }
+          const receiptPrefPatch = receiptPage.waitForResponse(
+            (response) =>
+              response.url().endsWith('/api/settings') &&
+              response.request().method() === 'PATCH' &&
+              response.ok(),
+            { timeout: 5_000 },
+          );
+          await receiptSwitch.click();
+          await receiptPrefPatch;
+          await receiptPage.waitForFunction(
+            () => {
+              const sw = Array.from(
+                document.querySelectorAll('dialog.ailora-dialog-settings[open] [role="switch"]'),
+              ).find((el) =>
+                /显示回复出处入口|Show reply source entry/.test(
+                  el.getAttribute('aria-label') ?? '',
+                ),
+              );
+              return sw?.getAttribute('aria-checked') === 'true';
+            },
+            undefined,
+            { timeout: 3_000 },
+          );
+          await settingsDlg.getByRole('button', { name: /收合|Close/ }).click();
+          await settingsDlg.waitFor({ state: 'hidden', timeout: 4_000 });
+          await receiptRow.hover();
           const receiptTrigger = receiptRow.getByRole('button', { name: /出处|Receipt/ }).first();
           await receiptTrigger.click();
           const receiptDialog = receiptPage.locator('dialog.ailora-dialog-receipt[open]');
@@ -2017,6 +2058,33 @@ async function main() {
           const receiptText = await receiptDialog.innerText();
           if (receiptText.includes('server note') || receiptText.includes('[1]')) {
             throw new Error('Receipt drawer leaked server note or inline citation markers');
+          }
+          if (!receiptText.includes('偏好') || !receiptText.includes('已完成')) {
+            throw new Error('Receipt drawer did not localize topic/status labels');
+          }
+          if (
+            receiptText.includes('run_fx') ||
+            receiptText.includes('msg_fx_user') ||
+            receiptText.includes('apr_fx_1')
+          ) {
+            throw new Error('Receipt drawer exposed raw engineering identifiers by default');
+          }
+          const receiptDetails = receiptDialog.locator('details.receipt-details');
+          const receiptDetailState = await receiptDetails.evaluateAll((nodes) => ({
+            count: nodes.length,
+            openCount: nodes.filter((node) => node.open).length,
+            raw: nodes.map((node) => node.textContent ?? '').join(' '),
+          }));
+          if (
+            receiptDetailState.count !== 2 ||
+            receiptDetailState.openCount !== 0 ||
+            !receiptDetailState.raw.includes('run_fx') ||
+            !receiptDetailState.raw.includes('msg_fx_user') ||
+            !receiptDetailState.raw.includes('apr_fx_1')
+          ) {
+            throw new Error(
+              `Receipt details disclosure invalid: ${JSON.stringify(receiptDetailState)}`,
+            );
           }
           const privacyFontSize = await receiptDialog
             .locator('.receipt-privacy-note')

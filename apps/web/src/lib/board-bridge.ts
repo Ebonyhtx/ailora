@@ -341,6 +341,9 @@ export function buildSandboxedBoardDocument(
         min-height: 44px;
       }
     </style>
+    <!-- Bridge must exist before any user <head> script runs so window.ailoraBoard,
+         window.ailoraStorage and the localStorage shim are available during startup. -->
+    <script>${bridgeBootstrap}</script>
     ${userHeadFragments}
     <style>
       /* Prevent horizontal two-tone cutoff when user/AI CSS puts height: 100% + radial-gradient on html/body */
@@ -354,7 +357,6 @@ export function buildSandboxedBoardDocument(
         background-attachment: fixed;
       }
     </style>
-    <script>${bridgeBootstrap}</script>
   </head>
   <body${userBodyAttrStyle ? ` style="${userBodyAttrStyle.replace(/"/g, '&quot;')}"` : ''}>${resolvedBody}</body>
 </html>`;

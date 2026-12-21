@@ -100,6 +100,7 @@ const RestoredUiPrefsSchema = z
     heartbeat_enabled: z.boolean().default(true),
     heartbeat_checks_per_day: z.number().int().min(1).max(4).default(3),
     auto_approve_personality_edits: z.boolean().default(true),
+    show_receipt_entry: z.boolean().default(false),
   })
   .strict();
 

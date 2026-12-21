@@ -41,6 +41,7 @@ function makePrefs(overrides: Partial<UiPrefs> = {}): UiPrefs {
     heartbeat_enabled: true,
     heartbeat_checks_per_day: 3,
     auto_approve_personality_edits: true,
+    show_receipt_entry: false,
     ...overrides,
   };
 }
@@ -162,11 +163,24 @@ describe('Phase 1 web UI (ADR-0070)', () => {
       expect(view.container.textContent).toContain('用户偏好清墨主题');
     });
     expect(view.container.textContent).toContain('我喜欢清墨主题，晚上看着舒服');
-    expect(view.container.textContent).toContain('https://example.com/theme-note');
-    expect(view.container.textContent).toContain('run_1');
+    expect(view.container.textContent).toContain('偏好');
+    expect(view.container.textContent).toContain('已完成');
+    expect(view.container.textContent).toContain('example.com/theme-note');
     expect(view.container.textContent).toContain('配色报告.pdf');
-    expect(view.container.textContent).toContain('apr_1');
+    expect(view.container.textContent).toContain(copy.receiptSourceConversation);
     expect(view.container.textContent).toContain(copy.receiptPrivacyNote);
+    const sourceLink = view.container.querySelector('a') as HTMLAnchorElement;
+    expect(sourceLink.textContent).toContain('example.com/theme-note');
+    expect(sourceLink.getAttribute('title')).toBe('https://example.com/theme-note');
+    const details = Array.from(view.container.querySelectorAll('details.receipt-details'));
+    expect(details.length).toBe(2);
+    expect(details.every((item) => !item.hasAttribute('open'))).toBe(true);
+    expect(details.some((item) => item.textContent?.includes('run_1'))).toBe(true);
+    expect(details.some((item) => item.textContent?.includes('apr_1'))).toBe(true);
+    expect(details.some((item) => item.textContent?.includes('msg_0'))).toBe(true);
+    expect(details.every((item) => item.querySelector('summary')?.textContent?.trim().length)).toBe(
+      true,
+    );
     expect(view.container.textContent).not.toMatch(/\[\d+\]/);
     const privacyNote = view.container.querySelector('.receipt-privacy-note') as HTMLElement;
     const fontSize = window.getComputedStyle(privacyNote).fontSize;

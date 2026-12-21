@@ -24,6 +24,7 @@ import {
   Quotes,
   ArrowBendUpLeft as Reply,
   SpeakerHigh as Volume2,
+  WarningCircle as AlertCircle,
   X,
 } from '@phosphor-icons/react';
 import { Tooltip } from './ui/Tooltip.js';
@@ -499,6 +500,7 @@ function BoardPreviewCard({
   }, [block.board_id, block.library_item_id, isBundle]);
 
   const summary = block.summary?.trim() || copy.chat.boardSummaryFallback;
+  const pendingCheck = block.acceptance_status === 'env_unavailable';
   const previewSrcDoc = previewHtml
     ? buildSandboxedBoardDocument(
         block.board_id,
@@ -515,7 +517,7 @@ function BoardPreviewCard({
       className="deliverable-doc-card board-preview-card"
       role="button"
       tabIndex={0}
-      aria-label={`${copy.chat.openApp} ${block.title}`}
+      aria-label={`${copy.chat.openApp} ${block.title}${pendingCheck ? ` · ${copy.chat.pendingCheckBadge}` : ''}`}
       onClick={() => onOpenBoard?.(block.board_id)}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
@@ -555,6 +557,13 @@ function BoardPreviewCard({
         <span className="board-preview-title">{block.title}</span>
         <span className="board-preview-summary">{summary}</span>
       </span>
+      {pendingCheck ? (
+        <span className="board-preview-pending">
+          <AlertCircle size={14} aria-hidden="true" />
+          <span>{copy.chat.pendingCheckBadge}</span>
+          <span className="board-preview-pending-hint">{copy.chat.pendingCheckHint}</span>
+        </span>
+      ) : null}
       <span className="board-preview-foot">
         <span className="board-preview-badge">
           <LayoutGrid size={16} aria-hidden="true" />
@@ -1351,7 +1360,14 @@ export function ChatStream({
             className="delivery-group"
             data-group-id={block.group_id}
             data-total={allItems.length}
+            data-acceptance-status={block.acceptance_status}
           >
+            {block.acceptance_status === 'env_unavailable' ? (
+              <div className="delivery-group-pending" role="note">
+                <AlertCircle size={14} aria-hidden="true" />
+                <span>{copy.chat.pendingCheckBadge}</span>
+              </div>
+            ) : null}
             {previewGroups.map((group, groupIdx) => (
               <section
                 key={`${group.label || 'root'}-${groupIdx}`}

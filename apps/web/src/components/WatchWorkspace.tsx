@@ -41,7 +41,6 @@ import { isFinishedOneShot } from '../lib/routine-status.js';
 import { TimeField } from './ui/TimeField.js';
 import { ConfirmDialog } from './ui/ConfirmDialog.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
-import { WorkspaceAskStrip } from './WorkspaceAskStrip.js';
 import type {
   ComposerContextRef,
   GoalDeleteImpact,
@@ -464,8 +463,6 @@ export function WatchWorkspace({
   };
 
   const workspaceHeadRev = workspaceData?.head_rev ?? null;
-  const workspaceThreadId =
-    workspaceData?.workspace_thread_id ?? detailData?.goal.workspace_thread_id ?? null;
   const workspaceRevisions = workspaceData?.revisions ?? [];
   const selectedRevision =
     workspaceRevisions.find((revision) => revision.rev === selectedRev) ?? null;
@@ -571,20 +568,6 @@ export function WatchWorkspace({
     } finally {
       setConflictLoading(false);
     }
-  };
-
-  const ensureGoalWorkspaceThread = async (): Promise<string | null> => {
-    if (!detailData) return null;
-    if (workspaceThreadId) return workspaceThreadId;
-    const snapshot = await ailoraApi.ensureGoalWorkspace(detailData.goal.id);
-    setWorkspaceData(snapshot);
-    setSelectedRev((prev) => prev ?? snapshot.head_rev);
-    setDetailData((prev) =>
-      prev && prev.goal.id === detailData.goal.id
-        ? { ...prev, goal: { ...prev.goal, workspace_thread_id: snapshot.workspace_thread_id } }
-        : prev,
-    );
-    return snapshot.workspace_thread_id;
   };
 
   const visibleList = showCompleted ? historyGoals : activeGoals;
@@ -1167,7 +1150,7 @@ export function WatchWorkspace({
                   >
                     {lifecycleLabel(detailData.goal.status)}
                   </span>
-                  {workspaceHeadRev !== null ? (
+                  {workspaceHeadRev !== null && workspaceHeadRev > 0 ? (
                     <span
                       className="inline-flex items-center rounded-full px-2 py-0.5 font-medium tabular-nums"
                       style={{
@@ -1513,18 +1496,6 @@ export function WatchWorkspace({
                         </div>
                       ) : null}
                     </section>
-                  ) : null}
-
-                  {detailData.goal.status === 'active' ? (
-                    <WorkspaceAskStrip
-                      key={detailData.goal.id}
-                      copy={copy}
-                      locale={locale}
-                      title={copy.watch.askGoalTitle}
-                      hint={copy.watch.askGoalHint}
-                      threadId={workspaceThreadId}
-                      onEnsureThread={ensureGoalWorkspaceThread}
-                    />
                   ) : null}
 
                   {/* Subgoals */}

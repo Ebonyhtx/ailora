@@ -105,8 +105,6 @@ export interface WatchCopy {
   readonly diffChangeAdded: string;
   readonly diffChangeRemoved: string;
   readonly diffChangeModified: string;
-  readonly askGoalTitle: string;
-  readonly askGoalHint: string;
 }
 
 export const WATCH_ZH: WatchCopy = {
@@ -221,8 +219,6 @@ export const WATCH_ZH: WatchCopy = {
   diffChangeAdded: '新增',
   diffChangeRemoved: '删除',
   diffChangeModified: '修改',
-  askGoalTitle: '围绕此关注追问',
-  askGoalHint: '在这项关注自己的工作区里继续问，不会打断主线对话。',
 };
 
 export const WATCH_EN: WatchCopy = {
@@ -338,7 +334,4 @@ export const WATCH_EN: WatchCopy = {
   diffChangeAdded: 'Added',
   diffChangeRemoved: 'Removed',
   diffChangeModified: 'Modified',
-  askGoalTitle: 'Ask about this Watch item',
-  askGoalHint:
-    "Continue in this Watch item's own workspace without interrupting the main conversation.",
 };

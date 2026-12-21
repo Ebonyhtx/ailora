@@ -2544,6 +2544,7 @@ export class RunWorker {
         this.postRunReplyToThread(deliveryThreadId, run.id, finalSummary, nowIso, {
           includeDeliverables: pipelineResult.includeDeliverables,
           messageRunId: rootWorkerRun ? run.id : null,
+          acceptanceStatus: pipelineResult.acceptanceStatus,
         });
       }
       if (isChildRun && latestRun.parent_run_id) {
@@ -2779,10 +2780,17 @@ export class RunWorker {
     options: {
       readonly includeDeliverables?: boolean | undefined;
       readonly messageRunId?: string | null | undefined;
+      readonly acceptanceStatus?: string | undefined;
     } = {},
   ): void {
     const includeDeliverables = options.includeDeliverables !== false;
     const messageRunId = options.messageRunId === undefined ? runId : options.messageRunId;
+    // Only mark blocks when automatic verification could not run; the card stays visible but
+    // carries an honest pending-check badge instead of pretending `verified_pass`.
+    const pendingCheck =
+      options.acceptanceStatus === 'env_unavailable'
+        ? { acceptance_status: 'env_unavailable' as const }
+        : {};
     const { boardRows, deliveryRows } = this.loadRunDeliveryLedger(runId, includeDeliverables);
     const runIntentRows = this.db
       .prepare(
@@ -2822,6 +2830,7 @@ export class RunWorker {
         ...(b.entry_library_item_id ? { library_item_id: b.entry_library_item_id } : {}),
         ...(summary ? { summary } : {}),
         ...(presentationSurface ? { presentation_surface: presentationSurface } : {}),
+        ...pendingCheck,
       };
     });
     const deliveryGroup =
@@ -2830,6 +2839,7 @@ export class RunWorker {
             type: 'delivery_group' as const,
             group_id: `dg_${runId}`,
             run_id: runId,
+            ...pendingCheck,
             items: deliveryRows.map((li) => ({
               library_item_id: li.id,
               title: li.title,

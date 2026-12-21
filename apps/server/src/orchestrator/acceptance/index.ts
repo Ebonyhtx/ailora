@@ -193,6 +193,12 @@ async function runWorkerAcceptancePipeline(
   let acceptedRoute: 'none' | 'surface_only' | 'independent_eval' = 'none';
   let repairAbortedResult: RunAcceptancePipelineResult | null = null;
 
+  // Honest pending-check deliverables: even when automatic verification cannot run
+  // (`env_unavailable`), artifacts and app boards that already exist stay visible to the user
+  // with their honest state; the feature never fabricates `verified_pass`.
+  const hasPendingDeliverables = (): boolean =>
+    artifacts.length > 0 || runTreeHasBoardDeliverables(db, run.id);
+
   const refreshLatestBrief = (): void => {
     const latest = store.getRunById(run.id);
     if (!latest) return;
@@ -419,7 +425,7 @@ async function runWorkerAcceptancePipeline(
           action: 'report_env_unavailable',
           safeKey: 'env_unavailable',
           status: 'blocked_needs_user',
-          include: false,
+          include: hasPendingDeliverables(),
           acceptance: 'env_unavailable',
           unresolved: [params.note ?? '任务预算已用完，无法继续验收。'],
         });
@@ -541,7 +547,7 @@ async function runWorkerAcceptancePipeline(
             action: 'report_env_unavailable',
             safeKey: 'env_unavailable',
             status: 'blocked_needs_user',
-            include: false,
+            include: hasPendingDeliverables(),
             acceptance: 'env_unavailable',
             unresolved: [res.errorMessage ?? '验证环境不可用。'].slice(0, 2),
           });
@@ -552,7 +558,7 @@ async function runWorkerAcceptancePipeline(
             action: 'report_env_unavailable',
             safeKey: 'env_unavailable',
             status: 'blocked_needs_user',
-            include: false,
+            include: hasPendingDeliverables(),
             acceptance: 'env_unavailable',
             unresolved: [res.errorMessage ?? '基础设施暂时不可用。'].slice(0, 2),
           });
@@ -586,7 +592,7 @@ async function runWorkerAcceptancePipeline(
         action = 'report_env_unavailable';
         safeSummaryKey = 'env_unavailable';
         status = 'blocked_needs_user';
-        includeDeliverables = false;
+        includeDeliverables = hasPendingDeliverables();
         acceptanceStatus = 'env_unavailable';
         handoffStatusOverride = 'failed';
         unresolved = [inspection.note.slice(0, 200)];
@@ -838,7 +844,7 @@ async function runWorkerAcceptancePipeline(
             action: 'report_env_unavailable',
             safeKey: 'env_unavailable',
             status: 'blocked_needs_user',
-            include: false,
+            include: hasPendingDeliverables(),
             acceptance: 'env_unavailable',
             unresolved: verification.reasons.slice(0, 8),
           });
@@ -850,7 +856,7 @@ async function runWorkerAcceptancePipeline(
             action: 'report_env_unavailable',
             safeKey: 'env_unavailable',
             status: 'blocked_needs_user',
-            include: false,
+            include: hasPendingDeliverables(),
             acceptance: 'env_unavailable',
             unresolved: verification.reasons.slice(0, 8),
           });
@@ -910,7 +916,7 @@ async function runWorkerAcceptancePipeline(
             action: 'report_env_unavailable',
             safeKey: 'env_unavailable',
             status: 'blocked_needs_user',
-            include: false,
+            include: hasPendingDeliverables(),
             acceptance: 'env_unavailable',
             unresolved: verification.reasons.slice(0, 8),
           });
@@ -1175,7 +1181,11 @@ async function runWorkerAcceptancePipeline(
             includeTree: false,
             adapterKind: input.adapterKind,
           });
-    const interactiveFailed = isInteractiveAppRun(db, run.id, failedArtifacts);
+    const hasBoardDeliverables = runTreeHasBoardDeliverables(db, run.id);
+    const pendingDeliverableIncluded =
+      includeDeliverables && (failedArtifacts.length > 0 || hasBoardDeliverables);
+    const interactiveFailed =
+      isInteractiveAppRun(db, run.id, failedArtifacts) || hasBoardDeliverables;
     const effectiveFailureClass = failureClass ?? 'worker_failed';
     const failedHandoff = buildStructuredHandoff({
       db,
@@ -1210,7 +1220,7 @@ async function runWorkerAcceptancePipeline(
       presentationContext: {
         title: runtimeSafeTitle(run),
         deliverableTitles: failedArtifacts.map((a) => a.title),
-        hasDeliverables: includeDeliverables && failedArtifacts.length > 0,
+        hasDeliverables: pendingDeliverableIncluded,
         isInteractiveApp: interactiveFailed,
         userSafeNotes: [],
       },
@@ -1232,9 +1242,9 @@ async function runWorkerAcceptancePipeline(
       verification,
       action,
       safeSummaryKey,
-      includeDeliverables,
+      includeDeliverables: pendingDeliverableIncluded,
       fallbackTitle: runtimeSafeTitle(run),
-      hasDeliverables: includeDeliverables && failedArtifacts.length > 0,
+      hasDeliverables: pendingDeliverableIncluded,
       isInteractiveApp: interactiveFailed,
       isRoutine: input.isRoutine,
       isReminder: false,
@@ -1351,7 +1361,12 @@ async function runWorkerAcceptancePipeline(
     includeTree: false,
     adapterKind: input.adapterKind,
   });
-  const interactiveFailed = isInteractiveAppRun(db, run.id, failedArtifacts);
+  const earlyHasBoardDeliverables = runTreeHasBoardDeliverables(db, run.id);
+  const earlyPendingDeliverableIncluded =
+    acceptanceStatus === 'env_unavailable' &&
+    (failedArtifacts.length > 0 || earlyHasBoardDeliverables);
+  const interactiveFailed =
+    isInteractiveAppRun(db, run.id, failedArtifacts) || earlyHasBoardDeliverables;
   const failedHandoff = buildStructuredHandoff({
     db,
     run,
@@ -1378,7 +1393,7 @@ async function runWorkerAcceptancePipeline(
     presentationContext: {
       title: runtimeSafeTitle(run),
       deliverableTitles: failedArtifacts.map((a) => a.title),
-      hasDeliverables: false,
+      hasDeliverables: earlyPendingDeliverableIncluded,
       isInteractiveApp: interactiveFailed,
       userSafeNotes: [],
     },
@@ -1399,9 +1414,9 @@ async function runWorkerAcceptancePipeline(
     verification: null,
     action,
     safeSummaryKey,
-    includeDeliverables: false,
+    includeDeliverables: earlyPendingDeliverableIncluded,
     fallbackTitle: runtimeSafeTitle(run),
-    hasDeliverables: false,
+    hasDeliverables: earlyPendingDeliverableIncluded,
     isInteractiveApp: interactiveFailed,
     isRoutine: input.isRoutine,
     isReminder: false,
@@ -1426,7 +1441,7 @@ async function runWorkerAcceptancePipeline(
     safeSummaryKey: failedPresented.safeSummaryKey,
     presentationText: failedPresented.presentationText,
     deliverToChat: rootWorker && failedPresented.deliverToChat,
-    includeDeliverables: false,
+    includeDeliverables: earlyPendingDeliverableIncluded,
     repaired,
     roundsDelta,
     ...(failedPresented.errorState ? { errorState: failedPresented.errorState } : {}),

@@ -634,6 +634,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
           max_proactive_per_day: 6,
           heartbeat_enabled: false,
           heartbeat_checks_per_day: 2,
+          show_receipt_entry: true,
         }),
       });
       expect(prefPatch.status).toBe(200);
@@ -646,6 +647,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
           max_proactive_per_day: number;
           heartbeat_enabled: boolean;
           heartbeat_checks_per_day: number;
+          show_receipt_entry: boolean;
         };
         runtime: { sandbox_ready: boolean };
       };
@@ -654,6 +656,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(prefState.ui_prefs.max_proactive_per_day).toBe(6);
       expect(prefState.ui_prefs.heartbeat_enabled).toBe(false);
       expect(prefState.ui_prefs.heartbeat_checks_per_day).toBe(2);
+      expect(prefState.ui_prefs.show_receipt_entry).toBe(true);
       expect(prefState.runtime.sandbox_ready).toBe(false);
 
       const legacyPolicyPatch = await ctx.app.request('/api/approval-policy', {

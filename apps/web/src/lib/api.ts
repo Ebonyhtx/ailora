@@ -17,7 +17,6 @@ import type {
   RunnerPairingCodePayload,
   BackupRestoreResult,
   BackupScope,
-  BoardEnsureWorkspaceResult,
   BoardRecord,
   BrowserSessionEventRecord,
   BrowserSessionRecord,
@@ -342,13 +341,6 @@ export const ailoraApi = {
     return requestJson(`/api/goals/${encodeURIComponent(id)}/workspace`);
   },
 
-  ensureGoalWorkspace(id: string): Promise<GoalWorkspaceSnapshot> {
-    return requestJson(`/api/goals/${encodeURIComponent(id)}/workspace/ensure`, {
-      method: 'POST',
-      body: '{}',
-    });
-  },
-
   rollbackGoalWorkspace(
     id: string,
     rev: number,
@@ -642,13 +634,6 @@ export const ailoraApi = {
     });
   },
 
-  ensureBoardWorkspace(id: string): Promise<BoardEnsureWorkspaceResult> {
-    return requestJson(`/api/boards/${encodeURIComponent(id)}/workspace/ensure`, {
-      method: 'POST',
-      body: '{}',
-    });
-  },
-
   triggerBoardAction(boardId: string, actionId: string): Promise<TriggerBoardActionResult> {
     return requestJson(
       `/api/boards/${encodeURIComponent(boardId)}/actions/${encodeURIComponent(actionId)}`,
@@ -886,6 +871,7 @@ export const ailoraApi = {
     heartbeat_enabled?: boolean | undefined;
     heartbeat_checks_per_day?: number | undefined;
     auto_approve_personality_edits?: boolean | undefined;
+    show_receipt_entry?: boolean | undefined;
   }): Promise<{ ok: boolean; ui_prefs?: UiPrefs }> {
     return requestJson('/api/settings', {
       method: 'PATCH',

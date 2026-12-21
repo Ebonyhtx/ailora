@@ -502,7 +502,9 @@ async function scenario(name, fn) {
             .get(run.id).structured_json,
         );
         assert.equal(handoff.status, 'blocked_needs_user');
-        assert.equal(handoff.presentation_context.has_deliverables, false);
+        // Published artifacts stay visible as honest pending-check deliverables when the
+        // evaluator environment is unavailable; this never upgrades acceptance to verified_pass.
+        assert.equal(handoff.presentation_context.has_deliverables, true);
         assert.deepEqual(nonMainUserContent(harness.db), { messages: 0, cards: 0 });
         assert.ok(progressEvents.some((e) => e.state === 'checking' && e.reason === 'evaluator'));
         assert.deepEqual(progressEvents[progressEvents.length - 1], {
