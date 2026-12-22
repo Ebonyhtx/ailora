@@ -33,6 +33,7 @@ import { FlipCard } from './reactbits/FlipCard.js';
 import { RefineFrame, type RefineFrameStatus } from './reactbits/RefineFrame.js';
 import { SwipeToast } from './reactbits/SwipeToast.js';
 import { useViewportPreviewGate } from '../lib/viewport-preview-queue.js';
+import { useAiloraMotion } from '../lib/motion-runtime.js';
 import { InteractiveHoverButton } from './magicui/interactive-hover-button.js';
 import { Tooltip } from './ui/Tooltip.js';
 import { DeskSkeleton } from './ui/DeskSkeleton.js';
@@ -181,18 +182,48 @@ export interface CollectionWorkspaceProps {
   readonly goalRunIds?: readonly string[] | undefined;
 }
 
+const MAX_PREVIEW_CACHE_ENTRIES = 64;
 const collectionHtmlPreviewCache = new Map<string, Promise<string>>();
+
+const EDITORIAL_COVERS = [
+  '/assets/editorial/cover-ink-mountain.webp',
+  '/assets/editorial/cover-moon-branch.webp',
+  '/assets/editorial/cover-tea-book.webp',
+  '/assets/editorial/cover-window.webp',
+] as const;
+
+function pickEditorialCover(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return EDITORIAL_COVERS[hash % EDITORIAL_COVERS.length]!;
+}
+
+function invalidateCollectionPreviewCache(libraryItemId: string): void {
+  collectionHtmlPreviewCache.delete(libraryItemId);
+}
 
 function loadCollectionPreviewHtml(libraryItemId: string): Promise<string> {
   const existing = collectionHtmlPreviewCache.get(libraryItemId);
-  if (existing) return existing;
+  if (existing) {
+    collectionHtmlPreviewCache.delete(libraryItemId);
+    collectionHtmlPreviewCache.set(libraryItemId, existing);
+    return existing;
+  }
   const next = ailoraApi
     .getLibraryRawText(libraryItemId)
     .then((raw) => raw ?? '')
     .catch(() => {
-      collectionHtmlPreviewCache.delete(libraryItemId);
+      if (collectionHtmlPreviewCache.get(libraryItemId) === next) {
+        collectionHtmlPreviewCache.delete(libraryItemId);
+      }
       return '';
     });
+  if (collectionHtmlPreviewCache.size >= MAX_PREVIEW_CACHE_ENTRIES) {
+    const oldestKey = collectionHtmlPreviewCache.keys().next().value;
+    if (oldestKey !== undefined) collectionHtmlPreviewCache.delete(oldestKey);
+  }
   collectionHtmlPreviewCache.set(libraryItemId, next);
   return next;
 }
@@ -233,7 +264,7 @@ function CollectionBoardLiveCover({
     return () => {
       active = false;
     };
-  }, [allowed, entryId, initialHtml, isBundle]);
+  }, [allowed, board.updated_at, entryId, initialHtml, isBundle]);
 
   const html = initialHtml.trim() ? initialHtml : fetchedHtml;
   const srcDoc = useMemo(() => {
@@ -269,8 +300,30 @@ function CollectionBoardLiveCover({
             className="collection-app-cover-live-frame"
           />
         ) : allowed ? (
-          <span className="collection-app-cover" data-tone={boardAccentTone}>
-            <span className="collection-app-cover-sheet">
+          <span
+            className="collection-app-cover relative overflow-hidden"
+            data-tone={boardAccentTone}
+          >
+            <img
+              src={pickEditorialCover(board.id)}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-0 h-full w-full ailora-ink-art ailora-cover-bleed"
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-[1]"
+              style={{
+                background:
+                  'linear-gradient(to top, color-mix(in srgb, var(--ailora-surface-paper) 88%, transparent) 0%, color-mix(in srgb, var(--ailora-surface-paper) 22%, transparent) 44%, transparent 100%)',
+              }}
+            />
+            <span
+              className="collection-app-cover-sheet relative z-[2]"
+              style={{ background: 'transparent' }}
+            >
               <span className="collection-app-cover-rule" />
               {boardPreview.heading && boardPreview.heading !== board.title ? (
                 <span className="collection-app-cover-heading">{boardPreview.heading}</span>
@@ -283,6 +336,7 @@ function CollectionBoardLiveCover({
               <span
                 className="collection-app-cover-fallback"
                 data-has-excerpt={boardPreview.body ? 'true' : 'false'}
+                style={{ background: 'transparent', zIndex: 2 }}
               >
                 <span className="collection-app-cover-wordmark" data-wordmark={board.title} />
               </span>
@@ -363,7 +417,7 @@ function CollectionItemLiveCover({
     return () => {
       active = false;
     };
-  }, [allowed, isTextLike, item.id]);
+  }, [allowed, cardDisplayTitle, isTextLike, item.bytes, item.created_at, item.id, kind]);
 
   const htmlSrcDoc = useMemo(() => {
     if (!allowed || kind !== 'html' || !textContent.trim()) return '';
@@ -451,8 +505,24 @@ function CollectionItemLiveCover({
             </p>
           </div>
         ) : allowed ? (
-          <div className="collection-doc-preview-sheet justify-between">
-            <div className="flex items-center justify-between gap-2">
+          <div className="collection-doc-preview-sheet relative overflow-hidden justify-between">
+            <img
+              src={pickEditorialCover(item.id)}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-0 h-full w-full ailora-ink-art ailora-cover-bleed"
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-[1]"
+              style={{
+                background:
+                  'linear-gradient(to top, color-mix(in srgb, var(--ailora-surface-paper) 90%, transparent) 0%, color-mix(in srgb, var(--ailora-surface-paper) 36%, transparent) 50%, transparent 100%)',
+              }}
+            />
+            <div className="relative z-[2] flex items-center justify-between gap-2">
               <span className="rounded-md px-2 py-0.5 text-[10.5px] font-medium bg-[var(--ailora-surface-subtle)] text-[color:var(--ailora-text-secondary)]">
                 {formatBadge}
               </span>
@@ -462,13 +532,13 @@ function CollectionItemLiveCover({
                 </span>
               ) : null}
             </div>
-            <div className="space-y-1.5 my-auto">
+            <div className="relative z-[1] space-y-1.5 my-auto">
               <div className="h-0.5 w-7 rounded-full bg-[color:var(--ailora-border-strong)]" />
               <div className="ailora-serif text-[17px] font-semibold leading-snug text-[color:var(--ailora-text-primary)] line-clamp-3">
                 {cardDisplayTitle}
               </div>
             </div>
-            <div className="text-[11px] tabular-nums text-[color:var(--ailora-text-muted)]">
+            <div className="relative z-[1] text-[11px] tabular-nums text-[color:var(--ailora-text-muted)]">
               {dateLabel || formatBadge}
             </div>
           </div>
@@ -518,6 +588,7 @@ export function CollectionWorkspace({
   const [filter, setFilter] = useState<CategoryFilter>('all');
   const [sourceFilter, setSourceFilter] = useState<CollectionSourceFilter>('all');
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
+  const [ambientVideoError, setAmbientVideoError] = useState(false);
   const [manageMenuOpen, setManageMenuOpen] = useState(false);
   const [flippedBoardIds, setFlippedBoardIds] = useState<Record<string, boolean>>({});
   const [flippedItemIds, setFlippedItemIds] = useState<Record<string, boolean>>({});
@@ -528,6 +599,8 @@ export function CollectionWorkspace({
   const [busyBoardActionId, setBusyBoardActionId] = useState<string | null>(null);
   const pendingActionAckRef = useRef<((ok: boolean) => void) | null>(null);
   const [boardActionNotice, setBoardActionNotice] = useState<string | null>(null);
+  const { reduced } = useAiloraMotion();
+  const isDarkTheme = resolvedTheme === 'midnight-study' || resolvedTheme === 'ink-slate';
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [viewingFilesTree, setViewingFilesTree] = useState(false);
   const [viewingTrash, setViewingTrash] = useState(false);
@@ -620,9 +693,10 @@ export function CollectionWorkspace({
   const surfaceRef = useRef<HTMLElement | null>(null);
   const { trackRef, barRef } = useScrollProgress(surfaceRef);
 
-  const activeBoard = selectedBoardId
-    ? (boards.find((b) => b.id === selectedBoardId) ?? null)
-    : null;
+  const activeBoard =
+    (selectedBoardId ? boards.find((b) => b.id === selectedBoardId) : null) ??
+    (selectedItemId ? boards.find((b) => b.entry_library_item_id === selectedItemId) : null) ??
+    null;
   const activeBoardCfg = useMemo(
     () => (activeBoard ? parseBoardConfig(activeBoard.config_json) : null),
     [activeBoard],
@@ -661,12 +735,14 @@ export function CollectionWorkspace({
       resolvedTheme,
       initialBoardStateRef.current.state,
       activeBoardActions,
+      { viewportHeightPx: typeof window !== 'undefined' ? window.innerHeight : 820 },
     );
   }, [activeBoard?.id, activeBoard?.title, activeBoardHtml, resolvedTheme, activeBoardActions]);
 
-  const activeItem = selectedItemId
-    ? (libraryItems.find((i) => i.id === selectedItemId) ?? null)
-    : null;
+  const activeItem =
+    selectedItemId && !activeBoard
+      ? (libraryItems.find((i) => i.id === selectedItemId) ?? null)
+      : null;
   const activeItemKind: LibraryItemKind | null = activeItem
     ? classifyLibraryItem(activeItem)
     : null;
@@ -679,6 +755,8 @@ export function CollectionWorkspace({
       rawText || '<p style="opacity:0.6">…</p>',
       resolvedTheme,
       {},
+      [],
+      { viewportHeightPx: typeof window !== 'undefined' ? window.innerHeight : 820 },
     );
   }, [activeItem?.id, activeItem?.title, activeItemKind, rawText, resolvedTheme]);
 
@@ -732,18 +810,20 @@ export function CollectionWorkspace({
     [activeBoard, copy, resolvePendingActionAck],
   );
 
+  const activeBoardId = activeBoard?.id ?? null;
+
   useEffect(() => {
-    if (selectedBoardId) {
+    if (activeBoardId) {
       resolvePendingActionAck(false);
       setViewingFilesTree(false);
       setViewingTrash(false);
-      setSelectedItemId(null);
+      if (selectedBoardId) setSelectedItemId(null);
       setRenamingDetail(false);
       setPendingBoardActionId(null);
       setBusyBoardActionId(null);
       setBoardActionNotice(null);
     }
-  }, [selectedBoardId, resolvePendingActionAck]);
+  }, [activeBoardId, selectedBoardId, resolvePendingActionAck]);
 
   useEffect(() => {
     if (activeItem) {
@@ -795,14 +875,14 @@ export function CollectionWorkspace({
   }, [sourceFilter]);
 
   useEffect(() => {
-    if (selectedBoardId || activeItem || viewingFilesTree) {
+    if (activeBoardId || activeItem || viewingFilesTree) {
       setSelectMode(false);
       setSelectedBoardIds([]);
       setSelectedItemIds([]);
       setConfirmBulkDelete(false);
       setBulkError(null);
     }
-  }, [selectedBoardId, activeItem?.id, viewingFilesTree]);
+  }, [activeBoardId, activeItem?.id, viewingFilesTree]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -996,6 +1076,7 @@ export function CollectionWorkspace({
     setSavingDoc(true);
     try {
       await onUpdateLibraryItem(activeItem.id, { content_text: rawText });
+      invalidateCollectionPreviewCache(activeItem.id);
       setSavedRawText(rawText);
       setEditingDoc(false);
       setSavedDocNotice(true);
@@ -1083,11 +1164,13 @@ export function CollectionWorkspace({
 
   useEffect(() => {
     if (!sourceMenuOpen) return;
-    const trigger =
-      sourceMenuRef.current?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
-    const activeItem = sourceMenuRef.current?.querySelector<HTMLButtonElement>(
-      '[role="menuitemradio"][aria-checked="true"]',
+    const trigger = sourceMenuRef.current?.querySelector<HTMLButtonElement>(
+      '[aria-haspopup="dialog"]',
     );
+    const activeItem =
+      sourceMenuRef.current?.querySelector<HTMLButtonElement>(
+        '[role="menuitemradio"][aria-checked="true"]',
+      ) ?? sourceMenuRef.current?.querySelectorAll<HTMLButtonElement>('button')[1];
     activeItem?.focus();
     const onPointerDown = (event: PointerEvent) => {
       if (
@@ -1287,9 +1370,12 @@ export function CollectionWorkspace({
     setActionError(null);
     try {
       if (target.kind === 'board') {
+        const entryId = boards.find((b) => b.id === target.id)?.entry_library_item_id;
+        if (entryId) invalidateCollectionPreviewCache(entryId);
         await onDeleteBoard(target.id);
       } else {
         setSelectedItemId(null);
+        invalidateCollectionPreviewCache(target.id);
         await onDeleteLibraryItem(target.id);
       }
     } catch {
@@ -1612,6 +1698,8 @@ export function CollectionWorkspace({
                     </Button>
                     {sourceMenuOpen ? (
                       <div
+                        role="dialog"
+                        aria-label={copy.collection.sourceFilterLabel}
                         className="source-filter-menu min-w-[232px] p-2 space-y-2"
                         style={{ right: 0 }}
                       >
@@ -3153,14 +3241,45 @@ export function CollectionWorkspace({
             <div className="space-y-4">
               {filteredBoards.length === 0 && filteredItems.length === 0 ? (
                 <div
-                  className="py-16 text-center text-xs ailora-serif rounded-3xl"
-                  style={{
-                    color: 'var(--ailora-text-muted)',
-                    background: 'var(--ailora-surface-paper)',
-                    border: '1px dashed var(--ailora-border-subtle)',
-                  }}
+                  className="ailora-ambient-empty text-center text-xs ailora-serif"
+                  style={{ color: 'var(--ailora-text-muted)' }}
                 >
-                  {copy.collection.emptyCollectionHint}
+                  <div className="ailora-ambient-banner" aria-hidden="true">
+                    {reduced || ambientVideoError ? (
+                      <img
+                        src={
+                          isDarkTheme
+                            ? '/assets/editorial/ambient-moon-branch-poster.webp'
+                            : '/assets/editorial/ambient-ink-mountain-poster.webp'
+                        }
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        className="ailora-ambient-media"
+                      />
+                    ) : (
+                      <video
+                        src={
+                          isDarkTheme
+                            ? '/assets/editorial/ailora-ambient-moon-branch.mp4'
+                            : '/assets/editorial/ailora-ambient-ink-mountain.mp4'
+                        }
+                        poster={
+                          isDarkTheme
+                            ? '/assets/editorial/ambient-moon-branch-poster.webp'
+                            : '/assets/editorial/ambient-ink-mountain-poster.webp'
+                        }
+                        muted
+                        loop
+                        autoPlay
+                        playsInline
+                        preload="metadata"
+                        onError={() => setAmbientVideoError(true)}
+                        className="ailora-ambient-media"
+                      />
+                    )}
+                  </div>
+                  <div className="pt-1 px-4">{copy.collection.emptyCollectionHint}</div>
                 </div>
               ) : (
                 <BentoGrid
@@ -3366,7 +3485,7 @@ export function CollectionWorkspace({
                               aria-label={copy.collectionSelectedPrefix}
                               aria-pressed={selected}
                               onClick={() => toggleBoardSelected(board.id)}
-                              className="collection-select-toggle w-5 h-5 rounded-md flex items-center justify-center cursor-pointer"
+                              className="collection-select-toggle relative w-5 h-5 rounded-md flex items-center justify-center cursor-pointer after:content-[''] after:absolute after:-inset-3"
                               style={{
                                 background: selected
                                   ? 'color-mix(in srgb, var(--ailora-text-primary) 14%, var(--ailora-surface-paper))'
@@ -3453,7 +3572,7 @@ export function CollectionWorkspace({
                           </div>
                         </div>
                         <div className="flex flex-nowrap items-center justify-between gap-1.5 pt-2 border-t border-[color:var(--ailora-border-subtle)] min-w-0">
-                          <div className="flex items-center gap-0.5 shrink-0">
+                          <div className="flex items-center gap-1 shrink-0">
                             <Tooltip label={isPinned ? copy.moveToCollection : copy.pinToRibbon}>
                               <button
                                 type="button"
@@ -3464,7 +3583,7 @@ export function CollectionWorkspace({
                                     archived_to_home_at: isPinned ? new Date().toISOString() : null,
                                   }).catch(() => setActionError(copy.collectionActionFailed))
                                 }
-                                className="icon-btn"
+                                className="collection-card-back-btn icon-btn"
                                 style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
                               >
                                 {isPinned ? (
@@ -3483,7 +3602,7 @@ export function CollectionWorkspace({
                                   setRenamingBoardId(board.id);
                                   setRenameBoardTitle(board.title);
                                 }}
-                                className="icon-btn"
+                                className="collection-card-back-btn icon-btn"
                                 style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
                               >
                                 <Pencil size={14} weight="regular" aria-hidden="true" />
@@ -3495,7 +3614,7 @@ export function CollectionWorkspace({
                                 disabled={bIdx === 0}
                                 aria-label={copy.collection.moveEarlier}
                                 onClick={() => void handleMoveBoard(board.id, -1)}
-                                className="icon-btn disabled:opacity-35"
+                                className="collection-card-back-btn icon-btn disabled:opacity-35"
                                 style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
                               >
                                 <ArrowUp size={14} weight="regular" aria-hidden="true" />
@@ -3507,7 +3626,7 @@ export function CollectionWorkspace({
                                 disabled={bIdx === filteredBoards.length - 1}
                                 aria-label={copy.collection.moveLater}
                                 onClick={() => void handleMoveBoard(board.id, 1)}
-                                className="icon-btn disabled:opacity-35"
+                                className="collection-card-back-btn icon-btn disabled:opacity-35"
                                 style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
                               >
                                 <ArrowDown size={14} weight="regular" aria-hidden="true" />
@@ -3520,7 +3639,7 @@ export function CollectionWorkspace({
                                 onClick={() =>
                                   setDeleteTarget({ kind: 'board', id: board.id, mode: 'trash' })
                                 }
-                                className="icon-btn"
+                                className="collection-card-back-btn icon-btn"
                                 style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
                               >
                                 <AnimatedTrash size={15} weight="regular" />
@@ -3549,8 +3668,6 @@ export function CollectionWorkspace({
                         {viewMode === 'grid' ? (
                           <FlipCard
                             flipped={isFlipped}
-                            tilt={!selectMode && !isRenaming}
-                            tiltMax={5}
                             radius={20}
                             front={cardFront}
                             back={cardBack}
@@ -3765,7 +3882,7 @@ export function CollectionWorkspace({
                               aria-label={copy.collectionSelectedPrefix}
                               aria-pressed={selected}
                               onClick={() => toggleItemSelected(item.id)}
-                              className="collection-select-toggle w-5 h-5 rounded-md flex items-center justify-center cursor-pointer"
+                              className="collection-select-toggle relative w-5 h-5 rounded-md flex items-center justify-center cursor-pointer after:content-[''] after:absolute after:-inset-3"
                               style={{
                                 background: selected
                                   ? 'color-mix(in srgb, var(--ailora-text-primary) 14%, var(--ailora-surface-paper))'
@@ -3853,7 +3970,7 @@ export function CollectionWorkspace({
                           </div>
                         </div>
                         <div className="flex flex-nowrap items-center justify-between gap-1.5 pt-2 border-t border-[color:var(--ailora-border-subtle)] min-w-0">
-                          <div className="flex items-center gap-0.5 shrink-0">
+                          <div className="flex items-center gap-1 shrink-0">
                             {kind === 'html' && onPromoteLibraryToBoard ? (
                               <Tooltip label={copy.pinToRibbon}>
                                 <button
@@ -3864,7 +3981,7 @@ export function CollectionWorkspace({
                                       setActionError(copy.collectionActionFailed),
                                     )
                                   }
-                                  className="icon-btn"
+                                  className="collection-card-back-btn icon-btn"
                                   style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
                                 >
                                   <Pin size={14} aria-hidden="true" />
@@ -3884,7 +4001,7 @@ export function CollectionWorkspace({
                                     ...(itemExcerpt ? { content: itemExcerpt } : {}),
                                   })
                                 }
-                                className="icon-btn"
+                                className="collection-card-back-btn icon-btn"
                                 style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
                               >
                                 <CornerUpRight size={14} aria-hidden="true" />
@@ -3895,7 +4012,7 @@ export function CollectionWorkspace({
                                 href={rawItemUrl}
                                 download={item.title}
                                 aria-label={copy.collection.downloadLabel}
-                                className="icon-btn"
+                                className="collection-card-back-btn icon-btn"
                                 style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
                               >
                                 <Download size={14} weight="regular" aria-hidden="true" />
@@ -3908,7 +4025,7 @@ export function CollectionWorkspace({
                                 onClick={() =>
                                   setDeleteTarget({ kind: 'item', id: item.id, mode: 'trash' })
                                 }
-                                className="icon-btn"
+                                className="collection-card-back-btn icon-btn"
                                 style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
                               >
                                 <AnimatedTrash size={15} weight="regular" />
@@ -3937,8 +4054,6 @@ export function CollectionWorkspace({
                         {viewMode === 'grid' ? (
                           <FlipCard
                             flipped={isItemFlipped}
-                            tilt={!selectMode}
-                            tiltMax={5}
                             radius={20}
                             front={itemCardFront}
                             back={itemCardBack}

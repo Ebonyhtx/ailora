@@ -10,6 +10,11 @@ import {
   type RouteDecision,
 } from '@ailora/protocol';
 import { CheckpointStore } from '../../approval/index.js';
+import {
+  AUTO_APPROVE_LOCAL_CHECKPOINT_KINDS,
+  isLocalAutoCheckpointEnabled,
+  runHasExternalCommitment,
+} from '../../config/system-meta.js';
 import type { RunRow } from '../checkpointer.js';
 import {
   runtimeSafeTitle,
@@ -20,9 +25,11 @@ import {
 } from './artifacts.js';
 
 export interface HumanDeliveryGateResult {
-  readonly kind: 'none' | 'satisfied' | 'suspend';
+  readonly kind: 'none' | 'satisfied' | 'auto_approved' | 'suspend';
   readonly checkpointId?: string | undefined;
+  readonly approvedCheckpointIds?: readonly string[] | undefined;
   readonly request?: HumanCheckpointRequest | undefined;
+  readonly autoApprovedKeys?: readonly string[] | undefined;
 }
 
 function evidenceKindForArtifact(kind: string): CheckpointEvidenceRef['kind'] {
@@ -154,10 +161,13 @@ export function resolveHumanDeliveryGate(params: {
     (criterion) => String(criterion).trim().length > 0,
   );
   const externalCommitment =
+    params.routeDecision.route === 'external_commitment' ||
     params.routeDecision.matched_rule_id === 'R-EVAL-EXT-01' ||
+    params.routeDecision.matched_rule_id === 'R-EXT-01' ||
     params.routeDecision.human_checkpoint_reasons.includes('external_commitment') ||
     params.brief.external_commitment === true ||
-    params.routeDecision.reason_codes.includes('external_commitment');
+    params.routeDecision.reason_codes.includes('external_commitment') ||
+    runHasExternalCommitment(params.db, params.run.id);
   const humanRequired =
     params.routeDecision.human_checkpoint_required ||
     declaredRequired.length > 0 ||
@@ -175,11 +185,27 @@ export function resolveHumanDeliveryGate(params: {
     params.workspaceSubdir,
   );
 
+  const autoModeEnabled = !externalCommitment && isLocalAutoCheckpointEnabled(params.db);
+  const autoApprovedKeys: string[] = [];
+  const approvedCheckpointIds: string[] = [];
+  const recordApproved = (id: string): void => {
+    if (!approvedCheckpointIds.includes(id)) approvedCheckpointIds.push(id);
+  };
   let lastApprovedDeclaredId: string | undefined;
+
   for (const cp of declaredRequired) {
     const latest = latestByKey(cp.id);
     if (latest?.status === 'approved') {
       lastApprovedDeclaredId = latest.id;
+      recordApproved(latest.id);
+      continue;
+    }
+    // Auto mode only skips a checkpoint that has no prior human decision (or whose prior
+    // card was explicitly cancelled). Pending, changes_requested, and rejected decisions
+    // must never be overridden by enabling the preference later.
+    const canAutoSkip = autoModeEnabled && (!latest || latest.status === 'cancelled');
+    if (canAutoSkip && AUTO_APPROVE_LOCAL_CHECKPOINT_KINDS.has(cp.kind)) {
+      autoApprovedKeys.push(cp.id);
       continue;
     }
     const title = safeText(cp.title, 120, '确认');
@@ -214,10 +240,21 @@ export function resolveHumanDeliveryGate(params: {
     params.routeDecision.reason_codes.includes('human_judgment') ||
     briefHasHumanOnlyKind ||
     briefHasDeclaredHumanCriteria;
+  const approvedFields =
+    approvedCheckpointIds.length > 0
+      ? {
+          ...(lastApprovedDeclaredId ? { checkpointId: lastApprovedDeclaredId } : {}),
+          approvedCheckpointIds,
+        }
+      : {};
   if (!requiresDeliveryApproval) {
+    if (autoApprovedKeys.length > 0) {
+      return { kind: 'auto_approved', autoApprovedKeys, ...approvedFields };
+    }
     return {
       kind: 'satisfied',
       ...(lastApprovedDeclaredId ? { checkpointId: lastApprovedDeclaredId } : {}),
+      ...(approvedCheckpointIds.length > 0 ? { approvedCheckpointIds } : {}),
     };
   }
 
@@ -233,7 +270,13 @@ export function resolveHumanDeliveryGate(params: {
   const deliveryKey = `delivery:${fingerprint}`;
   const latestDelivery = latestByKey(deliveryKey);
   if (latestDelivery?.status === 'approved') {
-    return { kind: 'satisfied', checkpointId: latestDelivery.id };
+    recordApproved(latestDelivery.id);
+    return {
+      kind: 'satisfied',
+      checkpointId: latestDelivery.id,
+      ...(approvedCheckpointIds.length > 0 ? { approvedCheckpointIds } : {}),
+      ...(autoApprovedKeys.length > 0 ? { autoApprovedKeys } : {}),
+    };
   }
   const humanCriteriaText = (params.brief.human_judgment_criteria ?? [])
     .map((criterion) => String(criterion).trim())
@@ -247,7 +290,28 @@ export function resolveHumanDeliveryGate(params: {
     )
     .at(-1);
   if (approvedDeclaredDelivery && humanCriteriaText.length === 0) {
-    return { kind: 'satisfied', checkpointId: approvedDeclaredDelivery.id };
+    recordApproved(approvedDeclaredDelivery.id);
+    return {
+      kind: 'satisfied',
+      checkpointId: approvedDeclaredDelivery.id,
+      ...(approvedCheckpointIds.length > 0 ? { approvedCheckpointIds } : {}),
+      ...(autoApprovedKeys.length > 0 ? { autoApprovedKeys } : {}),
+    };
+  }
+  const canAutoApproveDelivery =
+    autoModeEnabled && (!latestDelivery || latestDelivery.status === 'cancelled');
+  if (canAutoApproveDelivery) {
+    autoApprovedKeys.push(deliveryKey);
+    return {
+      kind: 'auto_approved',
+      autoApprovedKeys,
+      ...(approvedCheckpointIds.length > 0
+        ? {
+            checkpointId: approvedCheckpointIds[approvedCheckpointIds.length - 1],
+            approvedCheckpointIds,
+          }
+        : {}),
+    };
   }
 
   let prompt = '请确认是否按当前版本交付；如需调整，请写修改意见。';

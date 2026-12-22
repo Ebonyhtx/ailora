@@ -489,6 +489,7 @@ export function CompanionPanel({
           <div className="h-full w-full overflow-hidden rounded-[29px] md:rounded-[29px]">
             <CompanionVisual
               presence={presence}
+              progress={progress}
               liveVideoEnabled={liveVideoEnabled}
               presetId={presetId}
               avatarConfig={avatarConfig}
@@ -979,10 +980,20 @@ export function CompanionPanel({
             displayedReminders.length === 0 &&
             threadAlerts.length === 0 ? (
               <div
-                className="py-10 text-center text-xs"
+                className="py-10 flex flex-col items-center gap-2 text-center text-xs"
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
-                {copy.common.companionRequestsEmpty}
+                <img
+                  src="/assets/companion/chibi-tea.webp"
+                  alt=""
+                  width={96}
+                  height={96}
+                  loading="lazy"
+                  decoding="async"
+                  aria-hidden="true"
+                  className="ailora-ink-cutout"
+                />
+                <span>{copy.common.companionRequestsEmpty}</span>
               </div>
             ) : requests.length > 0 ? (
               <ul className="space-y-1.5 list-none p-0 m-0">
@@ -1169,8 +1180,21 @@ export function CompanionPanel({
               {copy.browserDialogTitle}
             </div>
             {sortedBrowserSessions.length === 0 ? (
-              <div className="text-xs px-1" style={{ color: 'var(--ailora-text-muted)' }}>
-                {copy.browserEmpty}
+              <div
+                className="py-6 flex flex-col items-center gap-2 text-center text-xs"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                <img
+                  src="/assets/companion/chibi-sleep.webp"
+                  alt=""
+                  width={92}
+                  height={92}
+                  loading="lazy"
+                  decoding="async"
+                  aria-hidden="true"
+                  className="ailora-ink-cutout"
+                />
+                <span>{copy.browserEmpty}</span>
               </div>
             ) : (
               <ul className="space-y-1.5 list-none p-0 m-0">

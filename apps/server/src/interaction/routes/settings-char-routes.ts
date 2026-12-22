@@ -42,6 +42,7 @@ const SettingsPatchSchema = z
     heartbeat_enabled: z.boolean().optional(),
     heartbeat_checks_per_day: z.number().int().min(1).max(4).optional(),
     auto_approve_personality_edits: z.boolean().optional(),
+    auto_approve_local_checkpoints: z.boolean().optional(),
     show_receipt_entry: z.boolean().optional(),
   })
   .strict();
@@ -66,6 +67,7 @@ const UiPrefsSchema = z
     heartbeat_enabled: z.boolean().default(true),
     heartbeat_checks_per_day: z.number().int().min(1).max(4).default(3),
     auto_approve_personality_edits: z.boolean().default(true),
+    auto_approve_local_checkpoints: z.boolean().default(false),
     show_receipt_entry: z.boolean().default(false),
   })
   .strict();
@@ -174,6 +176,9 @@ export function registerSettingsCharRoutes(app: Hono<HonoEnv>, deps: Interaction
       ...(body.auto_approve_personality_edits !== undefined
         ? { auto_approve_personality_edits: body.auto_approve_personality_edits }
         : {}),
+      ...(body.auto_approve_local_checkpoints !== undefined
+        ? { auto_approve_local_checkpoints: body.auto_approve_local_checkpoints }
+        : {}),
       ...(body.show_receipt_entry !== undefined
         ? { show_receipt_entry: body.show_receipt_entry }
         : {}),
@@ -214,6 +219,7 @@ export function registerSettingsCharRoutes(app: Hono<HonoEnv>, deps: Interaction
         body.heartbeat_enabled !== undefined ||
         body.heartbeat_checks_per_day !== undefined ||
         body.auto_approve_personality_edits !== undefined ||
+        body.auto_approve_local_checkpoints !== undefined ||
         body.show_receipt_entry !== undefined
       ) {
         deps.db

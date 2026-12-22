@@ -14,10 +14,6 @@ export interface FlipCardProps {
   readonly defaultFlipped?: boolean | undefined;
   readonly onFlipChange?: ((flipped: boolean) => void) | undefined;
   readonly axis?: FlipCardAxis | undefined;
-  readonly tilt?: boolean | undefined;
-  readonly tiltMax?: number | undefined;
-  readonly glare?: boolean | undefined;
-  readonly glareOpacity?: number | undefined;
   readonly perspective?: number | undefined;
   readonly stiffness?: number | undefined;
   readonly damping?: number | undefined;
@@ -33,7 +29,6 @@ export function FlipCard({
   defaultFlipped = false,
   onFlipChange,
   axis = 'y',
-  glareOpacity = 0.16,
   perspective = 1100,
   stiffness = 190,
   damping = 22,
@@ -64,7 +59,6 @@ export function FlipCard({
       style={
         {
           '--fc-radius': `${radius}px`,
-          '--fc-glare': glareOpacity,
           ...style,
         } as CSSProperties
       }

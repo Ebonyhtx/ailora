@@ -55,14 +55,20 @@ export function CollectionTrashGrid({
     hiddenBoardId || hiddenItemId ? visibleBoards.length + visibleItems.length : trashCount;
   return visibleCount === 0 ? (
     <div
-      className="py-14 text-center text-xs ailora-serif rounded-3xl"
-      style={{
-        color: 'var(--ailora-text-muted)',
-        background: 'var(--ailora-surface-paper)',
-        border: '1px dashed var(--ailora-border-subtle)',
-      }}
+      className="py-12 px-4 flex flex-col items-center justify-center gap-3 text-center text-xs ailora-serif"
+      style={{ color: 'var(--ailora-text-muted)' }}
     >
-      {copy.collectionTrashEmpty}
+      <img
+        src="/assets/editorial/empty-trash.webp"
+        alt=""
+        width={216}
+        height={216}
+        loading="lazy"
+        decoding="async"
+        aria-hidden="true"
+        className="ailora-ink-cutout w-[196px] sm:w-[216px] h-auto"
+      />
+      <span>{copy.collectionTrashEmpty}</span>
     </div>
   ) : (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
@@ -95,7 +101,7 @@ export function CollectionTrashGrid({
                     e.stopPropagation();
                     onToggleBoardSelected(tb.id);
                   }}
-                  className="collection-select-toggle mt-0.5 w-5 h-5 rounded-md shrink-0 flex items-center justify-center cursor-pointer"
+                  className="collection-select-toggle relative mt-0.5 w-5 h-5 rounded-md shrink-0 flex items-center justify-center cursor-pointer after:content-[''] after:absolute after:-inset-3"
                   style={{
                     background: selected
                       ? 'var(--ailora-accent-seal)'
@@ -194,7 +200,7 @@ export function CollectionTrashGrid({
                     e.stopPropagation();
                     onToggleItemSelected(ti.id);
                   }}
-                  className="collection-select-toggle mt-0.5 w-5 h-5 rounded-md shrink-0 flex items-center justify-center cursor-pointer"
+                  className="collection-select-toggle relative mt-0.5 w-5 h-5 rounded-md shrink-0 flex items-center justify-center cursor-pointer after:content-[''] after:absolute after:-inset-3"
                   style={{
                     background: selected
                       ? 'var(--ailora-accent-seal)'

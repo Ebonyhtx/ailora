@@ -11,7 +11,7 @@ export interface SwipeToastProps {
   readonly title: ReactNode;
   readonly description?: ReactNode;
   readonly actionLabel?: string | undefined;
-  readonly closeLabel?: string | undefined;
+  readonly closeLabel: string;
   readonly onAction?: (() => void) | undefined;
   readonly onClose: () => void;
   readonly duration?: number | undefined;
@@ -23,7 +23,7 @@ export function SwipeToast({
   title,
   description,
   actionLabel,
-  closeLabel = '',
+  closeLabel,
   onAction,
   onClose,
   duration = 4500,

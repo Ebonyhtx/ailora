@@ -367,8 +367,18 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
               )}
             </div>
           ) : (
-            <div className="h-full flex items-center justify-center text-xs ailora-serif text-[color:var(--ailora-text-muted)]">
-              {copy.collection.selectFileToPreview}
+            <div className="h-full flex flex-col items-center justify-center gap-3 py-8 text-xs ailora-serif text-[color:var(--ailora-text-muted)]">
+              <img
+                src="/assets/editorial/empty-device.webp"
+                alt=""
+                width={208}
+                height={208}
+                loading="lazy"
+                decoding="async"
+                aria-hidden="true"
+                className="ailora-ink-cutout w-[184px] sm:w-[208px] h-auto"
+              />
+              <span>{copy.collection.selectFileToPreview}</span>
             </div>
           )}
         </div>

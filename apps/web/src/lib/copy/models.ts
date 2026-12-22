@@ -234,6 +234,16 @@ export interface ModelsCopy {
   readonly heartbeatOffTitle: string;
   readonly heartbeatOffBody: string;
   readonly heartbeatOffConfirm: string;
+  readonly autoCheckCardEyebrow: string;
+  readonly autoCheckCardTitle: string;
+  readonly autoCheckRowTitle: string;
+  readonly autoCheckRowDesc: string;
+  readonly autoCheckOnTitle: string;
+  readonly autoCheckOnBody: string;
+  readonly autoCheckOnConfirm: string;
+  readonly autoCheckOffTitle: string;
+  readonly autoCheckOffBody: string;
+  readonly autoCheckOffConfirm: string;
 
   // Usage section
   readonly usageTitle: string;
@@ -512,6 +522,18 @@ export const MODELS_ZH: ModelsCopy = {
   heartbeatOffTitle: '关闭「主动联系」？',
   heartbeatOffBody: '关闭后，不再定时巡视或回望；审批和等你确认的卡片仍会照常提醒。',
   heartbeatOffConfirm: '确认关闭',
+  autoCheckCardEyebrow: '确认',
+  autoCheckCardTitle: '本地确认节奏',
+  autoCheckRowTitle: '自动放行本地确认',
+  autoCheckRowDesc:
+    '没有外部影响的本地审阅和交付确认直接通过；付款、删除、对外发送、外部承诺、选择题与权限授权仍会停下来问你。',
+  autoCheckOnTitle: '开启「自动放行本地确认」？',
+  autoCheckOnBody:
+    '开启后，没有外部影响的计划、观感与本地交付确认会直接继续，不再逐张弹出卡片。付款、删除、对外发送、外部承诺、需要你挑方向的问题和额外授权仍会停下来等你确认，基础核验也会照常执行。',
+  autoCheckOnConfirm: '确认开启',
+  autoCheckOffTitle: '关闭「自动放行本地确认」？',
+  autoCheckOffBody: '关闭后，涉及主观观感或本地交付确认的任务会重新递卡片等你点头。',
+  autoCheckOffConfirm: '确认关闭',
 
   // Usage section
   usageTitle: '用量概览',
@@ -801,6 +823,19 @@ export const MODELS_EN: ModelsCopy = {
   heartbeatOffBody:
     'Scheduled check-ins and quiet reflections stop. Approvals and confirmation cards still appear as usual.',
   heartbeatOffConfirm: 'Turn off',
+  autoCheckCardEyebrow: 'Confirmations',
+  autoCheckCardTitle: 'Local confirmation rhythm',
+  autoCheckRowTitle: 'Auto-approve local checks',
+  autoCheckRowDesc:
+    'Let local reviews and delivery confirmations with no external side effects proceed automatically. Payments, deletions, outbound sends, external commitments, choices, and permissions still pause for you.',
+  autoCheckOnTitle: 'Turn on auto-approve local checks?',
+  autoCheckOnBody:
+    'Plans, aesthetic checks, and local delivery confirmations without external side effects will proceed without pausing for cards. Payments, deletions, outbound sends, external commitments, direction choices, and permission requests still pause for your explicit decision, and baseline checks still run.',
+  autoCheckOnConfirm: 'Turn on',
+  autoCheckOffTitle: 'Turn off auto-approve local checks?',
+  autoCheckOffBody:
+    'Tasks that ask for subjective review or local delivery confirmation will pause with a card again.',
+  autoCheckOffConfirm: 'Turn off',
 
   // Usage section
   usageTitle: 'Usage Overview',

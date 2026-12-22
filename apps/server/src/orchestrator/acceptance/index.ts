@@ -9,7 +9,7 @@ import {
   type VerificationDecision,
   type VerificationVerdict,
 } from '@ailora/protocol';
-import { parseAcceptanceCriteriaJson } from '../../db/index.js';
+import { appendAuditLog, parseAcceptanceCriteriaJson } from '../../db/index.js';
 import { projectModelText } from '../../llm/index.js';
 import type { WorkerRunResult } from '../../worker/index.js';
 import {
@@ -995,20 +995,76 @@ async function runWorkerAcceptancePipeline(
           { verification, verificationRefs },
         );
       }
-      if (humanGate.kind === 'satisfied' && humanGate.checkpointId) {
-        if (!humanCheckpointRefs.includes(humanGate.checkpointId)) {
-          humanCheckpointRefs.push(humanGate.checkpointId);
-        }
-        allEvidence = [
-          ...allEvidence.filter((entry) => entry.kind !== 'human'),
-          {
-            check_id: 'human.checkpoint',
-            kind: 'human',
-            status: 'passed',
-            summary_ref: 'human_checkpoint_approved',
-            evidence_ref: humanGate.checkpointId,
+      const appendAutoPassAudit = (
+        autoKeys: readonly string[],
+        approvedIds: readonly string[],
+      ): void => {
+        appendAuditLog(db, {
+          actor: 'policy:ui_prefs_v1',
+          plane: 'orchestrator',
+          action: 'checkpoint.auto_passed',
+          targetRef: run.id,
+          metadata: {
+            checkpoint_keys: autoKeys,
+            approved_checkpoint_ids: approvedIds,
+            route: routeDecision.route,
+            reason: 'auto_approve_local_checkpoints',
           },
-        ];
+        });
+      };
+      if (humanGate.kind === 'auto_approved') {
+        const approvedIds =
+          humanGate.approvedCheckpointIds ??
+          (humanGate.checkpointId ? [humanGate.checkpointId] : []);
+        for (const id of approvedIds) {
+          if (!humanCheckpointRefs.includes(id)) humanCheckpointRefs.push(id);
+        }
+        appendAutoPassAudit(humanGate.autoApprovedKeys ?? [], approvedIds);
+        if (approvedIds.length > 0) {
+          const primaryApprovedId = humanGate.checkpointId ?? approvedIds[approvedIds.length - 1]!;
+          allEvidence = [
+            ...allEvidence.filter((entry) => entry.kind !== 'human'),
+            {
+              check_id: 'human.checkpoint',
+              kind: 'human',
+              status: 'passed',
+              summary_ref: 'human_checkpoint_approved',
+              evidence_ref: primaryApprovedId,
+            },
+          ];
+        } else {
+          allEvidence = [
+            ...allEvidence.filter((entry) => entry.kind !== 'human'),
+            {
+              check_id: 'human.checkpoint',
+              kind: 'human',
+              status: 'not_applicable',
+              summary_ref: 'auto_approved_by_user_pref',
+            },
+          ];
+        }
+      } else if (humanGate.kind === 'satisfied') {
+        const approvedIds =
+          humanGate.approvedCheckpointIds ??
+          (humanGate.checkpointId ? [humanGate.checkpointId] : []);
+        for (const id of approvedIds) {
+          if (!humanCheckpointRefs.includes(id)) humanCheckpointRefs.push(id);
+        }
+        const autoKeys = humanGate.autoApprovedKeys ?? [];
+        if (autoKeys.length > 0) appendAutoPassAudit(autoKeys, approvedIds);
+        const primaryApprovedId = humanGate.checkpointId ?? approvedIds[approvedIds.length - 1];
+        if (primaryApprovedId) {
+          allEvidence = [
+            ...allEvidence.filter((entry) => entry.kind !== 'human'),
+            {
+              check_id: 'human.checkpoint',
+              kind: 'human',
+              status: 'passed',
+              summary_ref: 'human_checkpoint_approved',
+              evidence_ref: primaryApprovedId,
+            },
+          ];
+        }
       }
       allEvidence = evidenceFromInspection(inspection.acceptance_evidence, allEvidence);
       const hasBoardDeliverables = runTreeHasBoardDeliverables(db, run.id);

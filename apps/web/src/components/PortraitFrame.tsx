@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { PresenceState } from '@ailora/protocol';
+import type { PresenceState, ProgressState } from '@ailora/protocol';
+import { COMPANION_SKIN_PREVIEW_SRC, useCompanionSkin } from '../lib/companion-skin.js';
 import { useAiloraMotion } from '../lib/motion-runtime.js';
 import type { CharacterAvatarConfig, PresetAvatarId } from '../lib/types.js';
 
@@ -13,7 +14,7 @@ const VALID_VIDEO_STATES = new Set<PresenceState>([
   'done',
 ]);
 
-type WorkPhase = 'normal' | 'working_enter' | 'working_loop' | 'working_exit';
+type WorkPhase = 'normal' | 'working_enter' | 'working_loop' | 'working_exit' | 'greeting';
 
 interface VideoSlot {
   readonly src: string | null;
@@ -38,7 +39,9 @@ function resolveCustomAvatarUrl(relPath: string | undefined): string | null {
 
 export interface CompanionVisualProps {
   readonly presence: PresenceState;
+  readonly progress?: ProgressState | undefined;
   readonly liveVideoEnabled: boolean;
+  readonly playGreetingOnce?: boolean | undefined;
   readonly presetId?: PresetAvatarId | undefined;
   readonly avatarConfig?: CharacterAvatarConfig | undefined;
   readonly sizePx: number;
@@ -47,18 +50,22 @@ export interface CompanionVisualProps {
 }
 
 /**
- * Shared 7-state living companion portrait media renderer.
- * Uses a permanently mounted dual-buffer video stack with GPU opacity crossfading
- * and a 3-stage `working` choreography (`enter -> loop -> exit -> idle`).
+ * Shared living companion portrait media renderer.
+ * Uses a permanently mounted dual-buffer video stack with GPU opacity crossfading,
+ * a 3-stage `working` choreography, `checking` / `needs_attention` / one-shot `greeting` loops,
+ * and optional static monochrome ink portrait skins.
  */
 export function CompanionVisual({
   presence,
+  progress = 'idle',
   liveVideoEnabled,
+  playGreetingOnce = false,
   avatarConfig,
   sizePx,
   alt = 'Ailora',
   className = '',
 }: CompanionVisualProps) {
+  const skin = useCompanionSkin();
   const videoRefs = useRef<[HTMLVideoElement | null, HTMLVideoElement | null]>([null, null]);
   const motionPreference = useAiloraMotion();
   // Track only the OS preference here; app-level motion intensity is applied via motionPreference.
@@ -75,18 +82,31 @@ export function CompanionVisual({
 
   const safeState = VALID_VIDEO_STATES.has(presence) ? presence : 'idle';
   const isDefaultCompanion = avatarConfig?.kind !== 'custom_file';
+  const usesStaticInkSkin = isDefaultCompanion && skin !== 'classic';
 
-  const [phase, setPhase] = useState<WorkPhase>(() =>
-    isDefaultCompanion && safeState === 'working' ? 'working_enter' : 'normal',
-  );
+  const [phase, setPhase] = useState<WorkPhase>(() => {
+    if (!isDefaultCompanion || skin !== 'classic') return 'normal';
+    if (safeState === 'working') return 'working_enter';
+    if (
+      playGreetingOnce &&
+      liveVideoEnabled &&
+      !reduced &&
+      safeState === 'idle' &&
+      progress === 'idle'
+    ) {
+      return 'greeting';
+    }
+    return 'normal';
+  });
   const [exitTarget, setExitTarget] = useState<PresenceState>('idle');
   const [failedLoopClip, setFailedLoopClip] = useState(false);
+  const [failedExtraClips, setFailedExtraClips] = useState<ReadonlySet<string>>(() => new Set());
 
   const phaseRef = useRef<WorkPhase>(phase);
   phaseRef.current = phase;
 
   useEffect(() => {
-    if (!isDefaultCompanion) {
+    if (!isDefaultCompanion || usesStaticInkSkin) {
       setPhase('normal');
       return;
     }
@@ -99,9 +119,12 @@ export function CompanionVisual({
       if (prev === 'working_enter' || prev === 'working_loop' || prev === 'working_exit') {
         return 'working_exit';
       }
+      if (prev === 'greeting' && safeState === 'idle' && progress === 'idle') {
+        return 'greeting';
+      }
       return 'normal';
     });
-  }, [isDefaultCompanion, safeState]);
+  }, [isDefaultCompanion, progress, safeState, usesStaticInkSkin]);
 
   const customStateMedia =
     avatarConfig?.kind === 'custom_file'
@@ -120,6 +143,13 @@ export function CompanionVisual({
         src: customVideoUrl,
         poster: customPosterUrl ?? `/assets/companion/ailora-${safeState}-poster.jpg`,
         loop: true,
+      };
+    }
+    if (usesStaticInkSkin) {
+      return {
+        src: null,
+        poster: COMPANION_SKIN_PREVIEW_SRC[skin],
+        loop: false,
       };
     }
     if (phase === 'working_enter') {
@@ -145,6 +175,27 @@ export function CompanionVisual({
         loop: false,
       };
     }
+    if (phase === 'greeting' && liveVideoEnabled && !reduced && !failedExtraClips.has('greeting')) {
+      return {
+        src: '/assets/companion/ailora-greeting.mp4',
+        poster: '/assets/companion/ailora-idle-poster.jpg',
+        loop: false,
+      };
+    }
+    if (progress === 'checking' && !failedExtraClips.has('checking')) {
+      return {
+        src: '/assets/companion/ailora-checking.mp4',
+        poster: '/assets/companion/ailora-thinking-poster.jpg',
+        loop: true,
+      };
+    }
+    if (progress === 'needs_attention' && !failedExtraClips.has('attention')) {
+      return {
+        src: '/assets/companion/ailora-attention.mp4',
+        poster: '/assets/companion/ailora-wait-poster.jpg',
+        loop: true,
+      };
+    }
     return {
       src: `/assets/companion/ailora-${safeState}.mp4`,
       poster: `/assets/companion/ailora-${safeState}-poster.jpg`,
@@ -154,10 +205,16 @@ export function CompanionVisual({
     customPosterUrl,
     customVideoUrl,
     exitTarget,
+    failedExtraClips,
     failedLoopClip,
     isDefaultCompanion,
+    liveVideoEnabled,
     phase,
+    progress,
+    reduced,
     safeState,
+    skin,
+    usesStaticInkSkin,
   ]);
 
   const playVideo = Boolean(desiredClip.src) && liveVideoEnabled && !reduced && !pageHidden;
@@ -290,7 +347,7 @@ export function CompanionVisual({
     if (slotIdx !== activeSlotRef.current) return;
     if (phaseRef.current === 'working_enter') {
       setPhase('working_loop');
-    } else if (phaseRef.current === 'working_exit') {
+    } else if (phaseRef.current === 'working_exit' || phaseRef.current === 'greeting') {
       setPhase('normal');
     }
   }, []);
@@ -303,6 +360,7 @@ export function CompanionVisual({
         width={sizePx}
         height={sizePx}
         decoding="async"
+        data-default-companion={isDefaultCompanion ? 'true' : 'false'}
         className={`companion-portrait-media h-full w-full ${className}`}
       />
     );
@@ -359,8 +417,16 @@ export function CompanionVisual({
                 setFailedLoopClip(true);
               } else if (slot.src.includes('ailora-working-exit.mp4')) {
                 setPhase('normal');
+              } else if (slot.src.includes('ailora-greeting.mp4')) {
+                setFailedExtraClips((prev) => new Set(prev).add('greeting'));
+                setPhase('normal');
+              } else if (slot.src.includes('ailora-checking.mp4')) {
+                setFailedExtraClips((prev) => new Set(prev).add('checking'));
+              } else if (slot.src.includes('ailora-attention.mp4')) {
+                setFailedExtraClips((prev) => new Set(prev).add('attention'));
               }
             }}
+            data-default-companion={isDefaultCompanion ? 'true' : 'false'}
             className={`portrait-layer companion-portrait-media ${className}`}
           />
         );

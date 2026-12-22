@@ -903,6 +903,7 @@ export const ailoraApi = {
     heartbeat_enabled?: boolean | undefined;
     heartbeat_checks_per_day?: number | undefined;
     auto_approve_personality_edits?: boolean | undefined;
+    auto_approve_local_checkpoints?: boolean | undefined;
     show_receipt_entry?: boolean | undefined;
   }): Promise<{ ok: boolean; ui_prefs?: UiPrefs }> {
     return requestJson('/api/settings', {

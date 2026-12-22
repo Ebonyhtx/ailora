@@ -25,6 +25,19 @@ function main() {
     cpSync(src, join(OUT_DIR, 'assets', dir), { recursive: true });
   }
 
+  for (const file of [
+    'ailora-desk-chat.png',
+    'ailora-desk-collection.png',
+    'ailora-desk-dark.png',
+    'ailora-desk-settings.png',
+    'ailora-desk-mobile.png',
+  ]) {
+    const src = join(ROOT, 'docs', 'assets', file);
+    if (existsSync(src)) {
+      cpSync(src, join(OUT_DIR, 'assets', file));
+    }
+  }
+
   writeFileSync(join(OUT_DIR, '.nojekyll'), '');
   console.log('[stage-website] OK: staged clean website bundle into _site/.');
 }

@@ -38,6 +38,7 @@ function makePrefs(): UiPrefs {
     heartbeat_enabled: true,
     heartbeat_checks_per_day: 3,
     auto_approve_personality_edits: true,
+    auto_approve_local_checkpoints: false,
     show_receipt_entry: false,
   };
 }

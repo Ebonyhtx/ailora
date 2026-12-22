@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -8,6 +10,7 @@ import {
 } from '../components/motion/SoundRibbon.js';
 import { CompanionVisual } from '../components/PortraitFrame.js';
 import { SwipeToast } from '../components/reactbits/SwipeToast.js';
+import { setCompanionSkin, useCompanionSkin } from '../lib/companion-skin.js';
 import { installGlobalButtonRipple } from '../lib/global-ripple.js';
 import { AiloraMotionProvider } from '../lib/motion-runtime.js';
 
@@ -15,6 +18,7 @@ afterEach(() => {
   cleanup();
   document.documentElement.removeAttribute('data-motion');
   window.localStorage.removeItem('ailora_motion_intensity');
+  window.localStorage.removeItem('ailora_companion_skin');
 });
 
 describe('Batch 2/4 Wispr vertical waveform & motion intensity preference', () => {
@@ -138,7 +142,13 @@ describe('Batch 2/4 Wispr vertical waveform & motion intensity preference', () =
     try {
       const view = render(
         <AiloraMotionProvider intensity="off">
-          <SwipeToast open={true} title="Undo" duration={1000} onClose={firstClose} />
+          <SwipeToast
+            open={true}
+            title="Undo"
+            closeLabel="Close"
+            duration={1000}
+            onClose={firstClose}
+          />
         </AiloraMotionProvider>,
       );
       act(() => {
@@ -146,7 +156,13 @@ describe('Batch 2/4 Wispr vertical waveform & motion intensity preference', () =
       });
       view.rerender(
         <AiloraMotionProvider intensity="off">
-          <SwipeToast open={true} title="Undo" duration={1000} onClose={secondClose} />
+          <SwipeToast
+            open={true}
+            title="Undo"
+            closeLabel="Close"
+            duration={1000}
+            onClose={secondClose}
+          />
         </AiloraMotionProvider>,
       );
       act(() => {
@@ -157,5 +173,110 @@ describe('Batch 2/4 Wispr vertical waveform & motion intensity preference', () =
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('syncs companion skin across tabs via storage events and tags default companion media', () => {
+    function SkinProbe() {
+      return <span data-testid="skin">{useCompanionSkin()}</span>;
+    }
+    const { getByTestId, rerender, container } = render(
+      <AiloraMotionProvider intensity="off">
+        <SkinProbe />
+        <CompanionVisual presence="idle" liveVideoEnabled={false} playGreetingOnce sizePx={132} />
+      </AiloraMotionProvider>,
+    );
+    expect(getByTestId('skin').textContent).toBe('classic');
+    expect(
+      container.querySelector('.companion-portrait-media')?.getAttribute('data-default-companion'),
+    ).toBe('true');
+
+    act(() => {
+      window.localStorage.setItem('ailora_companion_skin', 'glasses');
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: 'ailora_companion_skin', newValue: 'glasses' }),
+      );
+    });
+    expect(getByTestId('skin').textContent).toBe('glasses');
+
+    act(() => {
+      setCompanionSkin('classic');
+    });
+    rerender(
+      <AiloraMotionProvider intensity="full">
+        <SkinProbe />
+        <CompanionVisual
+          presence="idle"
+          liveVideoEnabled
+          playGreetingOnce
+          avatarConfig={{
+            kind: 'custom_file',
+            file_path: 'assets/companion/alt-bun.webp',
+            video_companion_enabled: false,
+          }}
+          sizePx={132}
+        />
+      </AiloraMotionProvider>,
+    );
+    expect(
+      container.querySelector('.companion-portrait-media')?.getAttribute('data-default-companion'),
+    ).toBe('false');
+  });
+
+  it('does not trigger deferred greeting clip when live video enables later', () => {
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockImplementation(() => Promise.resolve());
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+    try {
+      const view = render(
+        <AiloraMotionProvider intensity="full">
+          <CompanionVisual presence="idle" liveVideoEnabled={false} playGreetingOnce sizePx={132} />
+        </AiloraMotionProvider>,
+      );
+      view.rerender(
+        <AiloraMotionProvider intensity="full">
+          <CompanionVisual presence="idle" liveVideoEnabled playGreetingOnce sizePx={132} />
+        </AiloraMotionProvider>,
+      );
+      const srcs = [...view.container.querySelectorAll('video')].map((v) => v.getAttribute('src'));
+      expect(srcs.some((s) => s?.includes('ailora-greeting.mp4'))).toBe(false);
+    } finally {
+      play.mockRestore();
+      pause.mockRestore();
+    }
+  });
+
+  it('keeps dark-mode bubble overrides off solo cards, bleed covers unframed, and card-back hit areas non-overlapping', () => {
+    const css = readFileSync(resolve(__dirname, '../styles/desk-system.css'), 'utf8');
+    expect(css).toContain(":not([data-solo-card='true'])");
+    expect(css).toContain('.ailora-ink-art:not(.ailora-cover-bleed)');
+    expect(css).toContain('.ailora-ink-art.ailora-cover-bleed');
+    expect(css).toContain('var(--ailora-surface-user-bubble)');
+    const backBtnRule = css.match(/\.collection-card-back-btn::after\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(backBtnRule).toContain('inset: -2px;');
+    expect(backBtnRule).not.toContain('inset: -7px;');
+    expect(css).toContain('brightness(1.08) contrast(1.16)');
+    expect(css).toContain('.ailora-ink-cutout');
+    expect(css).toContain('.chat-day-divider');
+    expect(css).toContain('.ailora-ambient-media');
+  });
+
+  it('gives AgentRelay beams generous horizontal breathing room and compact cards', () => {
+    const relaySrc = readFileSync(
+      resolve(__dirname, '../components/reactbits/AgentRelay.tsx'),
+      'utf8',
+    );
+    expect(relaySrc).toContain('gap-9');
+    expect(relaySrc).toContain('anchorMode="edge"');
+    expect(relaySrc).not.toContain('gap-3.5');
+    const activeRunsSrc = readFileSync(
+      resolve(__dirname, '../components/ActiveRunsBoard.tsx'),
+      'utf8',
+    );
+    expect(activeRunsSrc).toContain('/assets/companion/chibi-thinking.webp');
+    expect(activeRunsSrc).toContain('/assets/companion/chibi-tea.webp');
+    expect(activeRunsSrc).toContain('ailora-ink-cutout');
+    const chatSrc = readFileSync(resolve(__dirname, '../components/ChatStream.tsx'), 'utf8');
+    expect(chatSrc).toContain('data-testid="chat-day-divider"');
   });
 });

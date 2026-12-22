@@ -2606,11 +2606,13 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       const defaultSettings = (await defaultRes.json()) as {
         ui_prefs: {
           auto_approve_personality_edits: boolean;
+          auto_approve_local_checkpoints: boolean;
           show_receipt_entry: boolean;
           motion_intensity: string;
         };
       };
       expect(defaultSettings.ui_prefs.auto_approve_personality_edits).toBe(true);
+      expect(defaultSettings.ui_prefs.auto_approve_local_checkpoints).toBe(false);
       expect(defaultSettings.ui_prefs.show_receipt_entry).toBe(false);
       expect(defaultSettings.ui_prefs.motion_intensity).toBe('full');
       const pausedBefore = ctx.db

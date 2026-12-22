@@ -635,6 +635,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
           max_proactive_per_day: 6,
           heartbeat_enabled: false,
           heartbeat_checks_per_day: 2,
+          auto_approve_local_checkpoints: true,
           show_receipt_entry: true,
         }),
       });
@@ -649,6 +650,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
           max_proactive_per_day: number;
           heartbeat_enabled: boolean;
           heartbeat_checks_per_day: number;
+          auto_approve_local_checkpoints: boolean;
           show_receipt_entry: boolean;
         };
         runtime: { sandbox_ready: boolean };
@@ -659,6 +661,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(prefState.ui_prefs.max_proactive_per_day).toBe(6);
       expect(prefState.ui_prefs.heartbeat_enabled).toBe(false);
       expect(prefState.ui_prefs.heartbeat_checks_per_day).toBe(2);
+      expect(prefState.ui_prefs.auto_approve_local_checkpoints).toBe(true);
       expect(prefState.ui_prefs.show_receipt_entry).toBe(true);
       expect(prefState.runtime.sandbox_ready).toBe(false);
 
@@ -2240,13 +2243,13 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       ctx.cleanup();
     }
   });
-  it('persists motion intensity through settings backup export and restore with a legacy default', async () => {
+  it('persists motion intensity and local auto-checkpoints through settings backup export and restore with legacy defaults', async () => {
     const ctx = setupLiveHarness();
     try {
       const setRes = await ctx.app.request('/api/settings', {
         method: 'PATCH',
         headers: ctx.headers,
-        body: JSON.stringify({ motion_intensity: 'off' }),
+        body: JSON.stringify({ motion_intensity: 'off', auto_approve_local_checkpoints: true }),
       });
       expect(setRes.status).toBe(200);
       const exportRes = await ctx.app.request('/api/backup/export', {
@@ -2260,7 +2263,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       await ctx.app.request('/api/settings', {
         method: 'PATCH',
         headers: ctx.headers,
-        body: JSON.stringify({ motion_intensity: 'full' }),
+        body: JSON.stringify({ motion_intensity: 'full', auto_approve_local_checkpoints: false }),
       });
       const restoreRes = await ctx.app.request('/api/backup/restore', {
         method: 'POST',
@@ -2274,8 +2277,11 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(restoreRes.status).toBe(200);
       const restoredSettings = (await (
         await ctx.app.request('/api/settings', { headers: ctx.headers })
-      ).json()) as { ui_prefs: { motion_intensity: string } };
+      ).json()) as {
+        ui_prefs: { motion_intensity: string; auto_approve_local_checkpoints: boolean };
+      };
       expect(restoredSettings.ui_prefs.motion_intensity).toBe('off');
+      expect(restoredSettings.ui_prefs.auto_approve_local_checkpoints).toBe(true);
 
       const legacyRestore = await ctx.app.request('/api/backup/restore', {
         method: 'POST',
@@ -2289,9 +2295,16 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(legacyRestore.status).toBe(200);
       const legacySettings = (await (
         await ctx.app.request('/api/settings', { headers: ctx.headers })
-      ).json()) as { ui_prefs: { font_scale: string; motion_intensity: string } };
+      ).json()) as {
+        ui_prefs: {
+          font_scale: string;
+          motion_intensity: string;
+          auto_approve_local_checkpoints: boolean;
+        };
+      };
       expect(legacySettings.ui_prefs.font_scale).toBe('large');
       expect(legacySettings.ui_prefs.motion_intensity).toBe('full');
+      expect(legacySettings.ui_prefs.auto_approve_local_checkpoints).toBe(false);
     } finally {
       ctx.cleanup();
     }

@@ -23,7 +23,8 @@ type PendingToggle =
   | { readonly kind: 'familiar'; readonly nextValue: boolean }
   | { readonly kind: 'memoryPause'; readonly nextValue: boolean }
   | { readonly kind: 'proactiveReminders'; readonly nextValue: boolean }
-  | { readonly kind: 'heartbeat'; readonly nextValue: boolean };
+  | { readonly kind: 'heartbeat'; readonly nextValue: boolean }
+  | { readonly kind: 'autoLocalCheckpoints'; readonly nextValue: boolean };
 
 export function MemoryRhythmSection({
   copy,
@@ -106,17 +107,31 @@ export function MemoryRhythmSection({
         confirmLabel: copy.models.proactiveOffConfirm,
       };
     }
+    if (pendingToggle.kind === 'heartbeat') {
+      if (pendingToggle.nextValue) {
+        return {
+          title: copy.models.heartbeatOnTitle,
+          body: copy.models.heartbeatOnBody,
+          confirmLabel: copy.models.heartbeatOnConfirm,
+        };
+      }
+      return {
+        title: copy.models.heartbeatOffTitle,
+        body: copy.models.heartbeatOffBody,
+        confirmLabel: copy.models.heartbeatOffConfirm,
+      };
+    }
     if (pendingToggle.nextValue) {
       return {
-        title: copy.models.heartbeatOnTitle,
-        body: copy.models.heartbeatOnBody,
-        confirmLabel: copy.models.heartbeatOnConfirm,
+        title: copy.models.autoCheckOnTitle,
+        body: copy.models.autoCheckOnBody,
+        confirmLabel: copy.models.autoCheckOnConfirm,
       };
     }
     return {
-      title: copy.models.heartbeatOffTitle,
-      body: copy.models.heartbeatOffBody,
-      confirmLabel: copy.models.heartbeatOffConfirm,
+      title: copy.models.autoCheckOffTitle,
+      body: copy.models.autoCheckOffBody,
+      confirmLabel: copy.models.autoCheckOffConfirm,
     };
   })();
 
@@ -131,7 +146,9 @@ export function MemoryRhythmSection({
           ? onToggleMemoryPaused(toggle.nextValue)
           : toggle.kind === 'proactiveReminders'
             ? onPatchUiPrefs({ proactive_reminders_enabled: toggle.nextValue })
-            : onPatchUiPrefs({ heartbeat_enabled: toggle.nextValue });
+            : toggle.kind === 'heartbeat'
+              ? onPatchUiPrefs({ heartbeat_enabled: toggle.nextValue })
+              : onPatchUiPrefs({ auto_approve_local_checkpoints: toggle.nextValue });
     void Promise.resolve(task).catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
   };
 
@@ -204,6 +221,31 @@ export function MemoryRhythmSection({
               checked={uiPrefs.heartbeat_enabled}
               onCheckedChange={(next) => setPendingToggle({ kind: 'heartbeat', nextValue: next })}
               ariaLabel={copy.heartbeatTitle}
+            />
+          </div>
+        </div>
+      </section>
+
+      <section className="settings-card">
+        <div className="settings-card-head">
+          <div>
+            <div className="settings-eyebrow">{copy.models.autoCheckCardEyebrow}</div>
+            <h4 className="settings-card-title">{copy.models.autoCheckCardTitle}</h4>
+          </div>
+        </div>
+
+        <div className="settings-row-list">
+          <div className="settings-row">
+            <div className="settings-row-copy">
+              <div className="settings-row-title">{copy.models.autoCheckRowTitle}</div>
+              <div className="settings-row-desc">{copy.models.autoCheckRowDesc}</div>
+            </div>
+            <Switch
+              checked={uiPrefs.auto_approve_local_checkpoints}
+              onCheckedChange={(next) =>
+                setPendingToggle({ kind: 'autoLocalCheckpoints', nextValue: next })
+              }
+              ariaLabel={copy.models.autoCheckRowTitle}
             />
           </div>
         </div>

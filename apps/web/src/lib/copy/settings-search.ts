@@ -93,8 +93,8 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   {
     tab: 'memory',
     labels: {
-      'zh-CN': '慢慢熟悉、记忆暂停与主动联系',
-      'en-US': 'Familiarity, memory pause & proactive contact',
+      'zh-CN': '慢慢熟悉、记忆暂停、主动联系与自动放行本地确认',
+      'en-US': 'Familiarity, memory pause, proactive contact & local auto-checkpoints',
     },
     keywords: [
       '记忆',
@@ -112,6 +112,15 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
       '安静',
       '回望',
       '主动联系',
+      '自动放行',
+      '自动确认',
+      '本地确认',
+      '确认节奏',
+      '自动放行本地确认',
+      'auto approve',
+      'auto-approve',
+      'checkpoint',
+      'local checkpoints',
       'memory',
       'reminder',
       'proactive',

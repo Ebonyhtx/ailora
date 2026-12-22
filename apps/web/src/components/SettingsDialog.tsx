@@ -1,5 +1,4 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { AnimatedMagnifyingGlass as MagnifyingGlass } from './motion/icons/index.js';
 
 import type { ThemePreference } from '@ailora/design-tokens';
 import type { CopyBundle } from '../lib/i18n.js';
@@ -36,7 +35,7 @@ import type {
 import { AppearanceSection } from './settings/AppearanceSection.js';
 import { MemoryRhythmSection } from './settings/MemoryRhythmSection.js';
 import { SettingsShell } from './settings/SettingsShell.js';
-import { Empty, EmptyMedia } from './ui/Empty.js';
+import { Empty } from './ui/Empty.js';
 import { SurfaceFallback } from './ui/SurfaceFallback.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 
@@ -392,9 +391,16 @@ export function SettingsDialog({
     >
       {noSearchMatches ? (
         <Empty role="status" className="settings-empty settings-no-match">
-          <EmptyMedia>
-            <MagnifyingGlass size={20} aria-hidden="true" />
-          </EmptyMedia>
+          <img
+            src="/assets/companion/chibi-thinking.webp"
+            alt=""
+            width={92}
+            height={92}
+            loading="lazy"
+            decoding="async"
+            aria-hidden="true"
+            className="ailora-ink-cutout"
+          />
           <span>{copy.settingsNoMatchTitle}</span>
         </Empty>
       ) : null}

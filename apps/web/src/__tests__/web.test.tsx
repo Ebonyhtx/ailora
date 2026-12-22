@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   act,
@@ -69,6 +70,7 @@ function makeDefaultApiFixtures() {
         heartbeat_enabled: true,
         heartbeat_checks_per_day: 3,
         auto_approve_personality_edits: true,
+        auto_approve_local_checkpoints: false,
         show_receipt_entry: false,
       },
     },
@@ -1130,6 +1132,8 @@ describe('Ailora v9.0 Web App', () => {
 
   it('maps settings search terms for heartbeat, model pricing, authorizations, and backup accurately', () => {
     expect(filterSettingsTabs('心跳', 'zh-CN').matchedTabs.has('memory')).toBe(true);
+    expect(filterSettingsTabs('自动放行', 'zh-CN').matchedTabs.has('memory')).toBe(true);
+    expect(filterSettingsTabs('auto approve', 'en-US').matchedTabs.has('memory')).toBe(true);
     expect(filterSettingsTabs('巡检', 'zh-CN').matchedTabs.has('memory')).toBe(true);
     expect(filterSettingsTabs('计费', 'zh-CN').matchedTabs.has('models')).toBe(true);
     expect(filterSettingsTabs('能力', 'zh-CN').matchedTabs.has('security')).toBe(true);
@@ -1481,6 +1485,7 @@ describe('Ailora v9.0 Web App', () => {
     const settingsPatchBodies: Array<Record<string, unknown>> = [];
     let failReceiptPatch = true;
     let failMotionPatch = true;
+    let failAutoCheckPatch = true;
     vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
     vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
 
@@ -1550,6 +1555,12 @@ describe('Ailora v9.0 Web App', () => {
             );
           }
           if (patch.motion_intensity !== undefined && failMotionPatch) {
+            return jsonResponse(
+              { error: { code: 'ERR_TEST_PATCH_FAIL', message: 'save failed' } },
+              500,
+            );
+          }
+          if (patch.auto_approve_local_checkpoints !== undefined && failAutoCheckPatch) {
             return jsonResponse(
               { error: { code: 'ERR_TEST_PATCH_FAIL', message: 'save failed' } },
               500,
@@ -1884,6 +1895,25 @@ describe('Ailora v9.0 Web App', () => {
     expect(
       settingsPatchBodies.some((p) => 'quiet_hours_start' in p || 'max_proactive_per_day' in p),
     ).toBe(false);
+
+    // Auto-approve local checks: second confirmation, failed save rollback, and success persist.
+    const autoCheckSwitch = within(dlg).getByRole('switch', { name: '自动放行本地确认' });
+    expect(autoCheckSwitch.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(autoCheckSwitch);
+    expect(settingsPatchBodies.some((p) => p.auto_approve_local_checkpoints === true)).toBe(false);
+    fireEvent.click(await screen.findByRole('button', { name: '确认开启' }));
+    await waitFor(() => {
+      expect(settingsPatchBodies.some((p) => p.auto_approve_local_checkpoints === true)).toBe(true);
+    });
+    await waitFor(() => {
+      expect(autoCheckSwitch.getAttribute('aria-checked')).toBe('false');
+    });
+    failAutoCheckPatch = false;
+    fireEvent.click(autoCheckSwitch);
+    fireEvent.click(await screen.findByRole('button', { name: '确认开启' }));
+    await waitFor(() => {
+      expect(autoCheckSwitch.getAttribute('aria-checked')).toBe('true');
+    });
 
     // Security & isolated Safe Storage list + sub-view (never shows cred://custom model key)
     fireEvent.click(within(dlg).getByRole('tab', { name: '权限与凭据' }));
@@ -3074,6 +3104,83 @@ describe('Ailora v9.0 Web App', () => {
     );
     expect(builtFragment).toContain('padding: 18px');
     expect(builtFragment).toContain('report_height');
+  });
+
+  it('rewrites vh/svh/lvh/dvh units safely via HTML/CSS scanners without corrupting scripts or selectors', () => {
+    const busyDoc = [
+      '<!doctype html><html><head><style>',
+      '/* comment 100vh untouched */',
+      '.h-100vh { color: red; }',
+      '.p20vh { --my-100vh: 400px; }',
+      '.hero { padding: 20vh 0 14vh; min-height: 100SVH; margin-top: +10vh; line-height: .5lvh; width: 1e2vh; }',
+      '.grid { inset: -6vh 0 -6vh; background: url(sprite-2vh.svg); }',
+      '.bar { height: calc(100dvh - 40px); content: "20vh"; }',
+      '[data-h=100vh] { padding-top: 5.5vh; }',
+      '@media (min-height: 70vh) { .m { min-height: 40vh; } }',
+      '@supports (height: 100dvh) { .s { height: 20vh; } }',
+      '@container (min-height: 70vh) { .c { padding-top: 10vh; } }',
+      '#10vh { color: blue; }',
+      '</style ></head>',
+      '<body data-style="padding: 99vh" style="font-family: \'A\'; padding-bottom: 12vh">',
+      '<!-- <script> --><style>.real{height:30vh}</style>',
+      '<p>Use style="height: 100vh" in CSS</p>',
+      '<div data-a="style=\'b"></div>',
+      '<div data-style="height: 88vh"></div>',
+      '<div style=height:100vh></div>',
+      '<div style="content: &quot;20vh&quot;; padding: 8vh"></div>',
+      '<div style=\'font-family: "Foo 20vh"; height: 10vh\'></div>',
+      '<textarea><style>.t{height:100vh}</style></textarea>',
+      '<script>const label = "100vh"; const s = "<style>.x{height:100vh}</style>";</script >',
+      '<main>内容</main></body></html>',
+    ].join('\n');
+
+    const full = buildSandboxedBoardDocument('brd_busy', '忙', busyDoc, 'cotton-paper', {}, [], {
+      viewportHeightPx: 900,
+    });
+    expect(full).toContain('--ailora-vh:9.00px;');
+    expect(full).toContain(
+      'padding: calc(20*var(--ailora-vh,8.20px)) 0 calc(14*var(--ailora-vh,8.20px))',
+    );
+    expect(full).toContain('min-height: calc(100*var(--ailora-vh,8.20px))');
+    expect(full).toContain('margin-top: calc(10*var(--ailora-vh,8.20px))');
+    expect(full).toContain('line-height: calc(.5*var(--ailora-vh,8.20px))');
+    expect(full).toContain('width: 1e2vh;');
+    expect(full).toContain(
+      'inset: calc(-6*var(--ailora-vh,8.20px)) 0 calc(-6*var(--ailora-vh,8.20px))',
+    );
+    expect(full).toContain('url(sprite-2vh.svg)');
+    expect(full).toContain('[data-h=100vh] { padding-top: calc(5.5*var(--ailora-vh,8.20px)); }');
+    expect(full).toContain(
+      '@media (min-height: 70vh) { .m { min-height: calc(40*var(--ailora-vh,8.20px)); } }',
+    );
+    expect(full).toContain(
+      '@supports (height: 100dvh) { .s { height: calc(20*var(--ailora-vh,8.20px)); } }',
+    );
+    expect(full).toContain(
+      '@container (min-height: 70vh) { .c { padding-top: calc(10*var(--ailora-vh,8.20px)); } }',
+    );
+    expect(full).toContain('#10vh { color: blue; }');
+    expect(full).toContain('.h-100vh { color: red; }');
+    expect(full).toContain('.p20vh { --my-100vh: 400px; }');
+    expect(full).toContain('/* comment 100vh untouched */');
+    expect(full).toContain('content: "20vh"');
+    expect(full).toContain('padding-bottom: calc(12*var(--ailora-vh,8.20px))');
+    expect(full).not.toContain('padding: 99vh');
+    expect(full).toContain('.real{height:calc(30*var(--ailora-vh,8.20px))}');
+    expect(full).toContain('<p>Use style="height: 100vh" in CSS</p>');
+    expect(full).toContain('data-style="height: 88vh"');
+    expect(full).toContain('style=height:calc(100*var(--ailora-vh,8.20px))');
+    expect(full).toContain('content: &quot;20vh&quot;; padding: calc(8*var(--ailora-vh,8.20px))');
+    expect(full).toContain('font-family: "Foo 20vh"; height: calc(10*var(--ailora-vh,8.20px))');
+    expect(full).toContain('<textarea><style>.t{height:100vh}</style></textarea>');
+    expect(full).toContain('const label = "100vh";');
+    expect(full).toContain('"<style>.x{height:100vh}</style>"');
+
+    const preview = buildSandboxedBoardDocument('brd_busy', '忙', busyDoc, 'cotton-paper', {}, [], {
+      preview: true,
+    });
+    expect(preview).toContain('padding: 20vh 0 14vh;');
+    expect(preview).not.toContain('--ailora-vh:');
   });
 
   it('folds Bookmark Ribbon cleanly, opens Commitment detail modal with live actions, and renders redesigned Watch rows', async () => {
@@ -5603,6 +5710,37 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
         libraryItemIds: ['lib_bulk_1'],
       });
     });
+    cleanup();
+
+    const onSelectItemSpy = vi.fn();
+    const onSelectBoardSpy = vi.fn();
+    function FallbackHarness() {
+      const [selItem, setSelItem] = useState<string | null>('lib_entry_fb');
+      const [selBoard, setSelBoard] = useState<string | null>(null);
+      return (
+        <CollectionWorkspace
+          {...commonProps}
+          boards={[{ ...board, entry_library_item_id: 'lib_entry_fb' }]}
+          libraryItems={[item]}
+          selectedBoardId={selBoard}
+          selectedItemId={selItem}
+          onSelectBoard={(id) => {
+            onSelectBoardSpy(id);
+            setSelBoard(id);
+          }}
+          onSelectItem={(id) => {
+            onSelectItemSpy(id);
+            setSelItem(id);
+          }}
+        />
+      );
+    }
+    const fb = render(<FallbackHarness />);
+    expect(within(fb.container).getByRole('heading', { name: '案头便笺' })).toBeTruthy();
+    expect(onSelectItemSpy).not.toHaveBeenCalledWith(null);
+    fireEvent.click(within(fb.container).getByRole('button', { name: '返回' }));
+    expect(onSelectBoardSpy).toHaveBeenCalledWith(null);
+    expect(onSelectItemSpy).toHaveBeenCalledWith(null);
     cleanup();
 
     const trashRender = render(

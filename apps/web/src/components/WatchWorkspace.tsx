@@ -691,9 +691,24 @@ export function WatchWorkspace({
             {loading && goals.length === 0 ? (
               <DeskSkeleton variant="watch" rows={3} label={copy.surfaceLoadingLabel} />
             ) : visibleList.length === 0 ? (
-              <p className="text-sm px-1 py-4 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
-                {showCompleted ? copy.watch.emptyCompleted : copy.watchEmptyHint}
-              </p>
+              <div
+                className="py-10 flex flex-col items-center justify-center gap-3 text-center text-sm"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                <img
+                  src="/assets/editorial/empty-watch.webp"
+                  alt=""
+                  width={232}
+                  height={232}
+                  loading="lazy"
+                  decoding="async"
+                  aria-hidden="true"
+                  className="ailora-ink-cutout w-[204px] sm:w-[232px] h-auto"
+                />
+                <p className="m-0">
+                  {showCompleted ? copy.watch.emptyCompleted : copy.watchEmptyHint}
+                </p>
+              </div>
             ) : (
               goalGroups.map((group) => (
                 <section key={group.key} className="space-y-2">

@@ -8,6 +8,33 @@
     ? window.matchMedia('(prefers-reduced-motion: reduce)')
     : null;
 
+  var SHOTS = {
+    chat: {
+      src: 'assets/ailora-desk-chat.png',
+      altZh: 'Ailora 案头对话界面',
+      altEn: 'Ailora desk conversation interface',
+      capKey: 'capChat',
+    },
+    collection: {
+      src: 'assets/ailora-desk-collection.png',
+      altZh: 'Ailora 私人收藏与小应用',
+      altEn: 'Ailora collection and personal mini-apps',
+      capKey: 'capCollection',
+    },
+    dark: {
+      src: 'assets/ailora-desk-dark.png',
+      altZh: 'Ailora 深夜墨夜主题',
+      altEn: 'Ailora Midnight Study dark theme',
+      capKey: 'capDark',
+    },
+    settings: {
+      src: 'assets/ailora-desk-settings.png',
+      altZh: 'Ailora 外观、动效与画风设置',
+      altEn: 'Ailora appearance, motion, and portrait style settings',
+      capKey: 'capSettings',
+    },
+  };
+
   var I18N = {
     zh: {
       pageTitle: 'Ailora — 收住注意力，静静替你把事办妥',
@@ -16,82 +43,77 @@
       themeToLight: '素笺',
       themeLabelToDark: '切换到深夜墨夜外观',
       themeLabelToLight: '切换到素笺暖纸外观',
-      navPhilosophy: '理念',
+      navDesk: '案头',
       navPresence: '神态',
-      navArch: '架构',
+      navPhilosophy: '分寸',
       navRepo: 'GitHub',
       heroTitleHtml:
-        '收住注意力，静静替你把事办妥。<em>陪在书桌一侧，把安静留给你，把琐碎留在台面之下。</em>',
+        '收住注意力，静静替你把事办妥。<em>陪在书桌一侧，把安静留给你，把繁琐留在台面之下。</em>',
       heroSub:
-        '多数工具把人拉进提示气泡、状态栏与工程日志的喧闹里；Ailora 希望成为一位有分寸的数字伙伴——安静消化后台长任务、定时巡检与记忆整理，只把清晰的结果与真正需要你拍板的决定轻声递到面前。',
-      ctaGithub: '在 GitHub 上关注源码',
-      ctaDocs: '阅读架构与安全规格',
-      presenceKicker: '01 · 素墨伴侣',
+        '多数 AI 工具把人困在按钮、角标和运行日志里；Ailora 像一位懂分寸的伙伴——在幕后安静处理琐事、巡检与长任务，只把清爽的结果和真正需要你点头的决定轻声递到面前。',
+      ctaGithub: '前往 GitHub 了解并开始',
+      ctaDocs: '翻阅文档',
+      deskKicker: '01 · 一方案头',
+      deskTitle: '打开就能静下心来做事',
+      deskLead: '没有喧闹的仪表盘。对话、私人收藏、四套纸墨外观与手机端体验保持同一份克制。',
+      tabChat: '案头对话',
+      tabCollection: '私人收藏',
+      tabDark: '深夜墨夜',
+      tabSettings: '外观与画风',
+      galleryTablistAria: '界面预览',
+      heroFrameAlt: 'Ailora 素笺案头主界面',
+      skinAltBun: '挽髻簪花',
+      skinAltGlasses: '圆框书镜',
+      skinAltLong: '披发红花',
+      skinAltWinter: '素围流苏',
+      skinAltTea: '煮茶静候',
+      skinAltSmile: '轻声致意',
+      capChat: '像写信一样清爽的衬线对话，没有头像刷屏与时间戳干扰。',
+      capCollection: '行程单、读书札记与日常小应用静静排开，翻转即可查看详情与操作。',
+      capDark: '深夜打开也不刺眼，四套纸墨配色随光影柔和过渡。',
+      capSettings: '三档动效强度、五款素墨形象画风，还能随时重温开场墨韵动画。',
+      presenceKicker: '02 · 素墨伴侣',
       presenceTitle: '平时安生在侧，要紧处轻声示态',
       presenceLead:
-        '无需翻看密密麻麻的任务日志：应用徽章与案头形象同源，静态极省资源；需要感知状态时，克制的微动一目了然。',
-      editorialNote:
-        '“删掉一段对话，不会抹掉真正被记住的事；繁杂条目的归纳、核对与归档，都在台面之下安静完成。”',
-      moodHeading: '四种日常伴态',
+        '不用翻看冗长的运行提示——倾听、思索、核对、轻声提醒，全写在她安静的微动里。随时可切换静像，或把动效彻底关掉。',
+      moodHeading: '日常神态',
       pauseMotion: '暂停微动',
       playMotion: '播放微动',
       moodIdleTitle: '安生在侧',
-      moodIdleSub: 'Idle · 静态低耗',
+      moodIdleSub: '静候对话',
       moodListenTitle: '侧耳倾听',
-      moodListenSub: 'Listening · 等待交代',
+      moodListenSub: '正在聆听',
       moodWorkTitle: '静默理纸',
-      moodWorkSub: 'Working · 后台执行',
-      moodQuietTitle: '静默小憩',
-      moodQuietSub: 'Quiet · 勿扰守护',
-      moodFoot:
-        '默认尊重系统减少动态设置（prefers-reduced-motion），也可随时点击上方按钮定格为静态版画。',
-      philKicker: '02 · 产品承诺',
-      philTitle: '人文温度与工程红线，并肩立住',
-      philLead: '接口与界面仍在持续打磨中，但以下四条写进仓库宪章的约束不会动摇。',
-      p1Title: '只占用你必要的注意力',
+      moodWorkSub: '后台忙碌',
+      moodCheckTitle: '仔细核对',
+      moodCheckSub: '交付前自查',
+      skinsTitle: '四幅版画静像，与一盏茶的小歇',
+      skinsSub: '偏好更安静的桌面？随时换上挽髻、圆镜、披发或素围版画，空态页也有素墨小贴士作伴。',
+      moodFoot: '自动尊重系统的「减少动态效果」偏好，也可随时点击右上角按钮定格画面。',
+      philKicker: '03 · 分寸与信赖',
+      philTitle: '温和在面，原则在底',
+      philLead: 'Ailora 希望值得长期托付——所以把最要紧的四条分寸直接做进了产品里。',
+      p1Title: '只打扰真正要紧的事',
       p1Body:
-        '定时巡检、邮箱归档、资料对账与跨步任务全部沉在后台有序推进；没有变化时保持安静，需要决定时给出一目了然的摘要。',
-      p2Title: '敏感边界，永远等你亲口确认',
+        '巡检、整理与长任务在安静处推进。没变化时不刷存在感，需要你拿主意时才递出一张清晰的纸条。',
+      p2Title: '敏感动作，永远等你点头',
       p2Body:
-        '所有涉及资金支付、对外发信与不可逆删除的操作均走独立带外授权门禁，离线或超时严格 fail-closed，绝不擅自越权。',
-      p3Title: '记忆与数据完全归你所有',
+        '花钱、对外发信和彻底删除必须经过你的亲口确认；超时或离线时默认停下来等你，绝不自作主张。',
+      p3Title: '记忆归你，随时可翻改',
       p3Body:
-        '单机友好的本地 SQLite 事务真源搭配明文四份 Markdown 身份与记忆手稿，附带可追溯的原始依据，随时可整体打包带走。',
-      p4Title: '凭证保险库与零网沙箱隔离',
+        '删掉一段对话，不会抹掉真正记住的事；所有关于你的笔记都能直接阅读、修改、溯源和打包带走。',
+      p4Title: '随聊长出的私人小应用',
       p4Body:
-        '密钥只存于宿主端加密保险库，模型与子代理始终只接触脱敏代号；不信任代码严格运行在无网络挂载的只读沙箱容器内。',
-      archKicker: '03 · 内核边界',
-      archTitle: '两层 Agent 角色 + 11 个受边界约束的 server elements',
-      archLead:
-        '由边界检查和 TypeScript 引用共同守住结构清晰度，保证单台个人主机或轻量 VPS 也能稳妥长期运转。',
-      pl1Tag: 'ROLE · MAIN',
-      pl1Title: '主 Agent 与对话交互',
-      pl1Body:
-        '唯一面向用户的呈现出口；简单问答即时回应，复杂任务通过 delegate_worker 交给耐久 Run，不阻塞当下对话。',
-      pl2Tag: 'ROLE · WORKER / VERIFIER',
-      pl2Title: '执行与只读复核',
-      pl2Body:
-        'Worker 在隔离工作区执行并交付，复杂或对外任务由只读 verifier 复核；确定性检查门先跑，失败不能被 verifier 覆盖。',
-      pl3Tag: 'ELEMENTS · CAPABILITIES / WATCH',
-      pl3Title: '沙箱能力与只读观察',
-      pl3Body:
-        '外部内容按不可信数据包裹，计算经 sandbox-broker 隔离，浏览器懒启动；WATCH 只读投影验收与足迹。',
-      pl4Tag: 'BACKGROUND · STEWARD / APPROVAL / VAULT / DB',
-      pl4Title: '后台维护与横切安全',
-      pl4Body:
-        'STEWARD 静默整理记忆、心跳与清理；审批、密钥、模型与数据库独立成层，不直接以第二人格打扰你。',
-      enforcersTitle: '横切双闸门：Approval Gate & Encrypted Vault',
-      enforcersBody:
-        '权限授予四元组验证 + Argon2id / AES-256-GCM 宿主端凭证注入，任何绕过策略的行为都会被静态门禁拦截。',
-      stageKicker: 'v0.2.0 · 当前进度',
-      stageTitle: '可运行的本地优先内核与网页案头已就绪',
+        '行程单、阅读札记、日常清单，都能从聊天里长成独立沙盒小页面，误删也有 30 天回收站温柔兜底。',
+      stageKicker: 'v0.2.0 · 开源自托管',
+      stageTitle: '几分钟就能把她请上自己的书桌',
       stageBody:
-        '两层角色运行时、11 个 server elements、SQLite 事务真源、安全审批门禁与四套纸墨主题已落地；代码以 Apache-2.0 开放，欢迎 Star 或关注后续 v1.1 里程碑。',
-      stageCta: '查看 GitHub 仓库与文档',
+        '网页桌面端已可用，代码以 Apache-2.0 协议开放；数据与模型密钥始终留在你自己的设备上。',
+      stageCta: '查看 GitHub 与快速开始',
       footerText: 'Ailora · ailora.cloud · Apache-2.0 开源协议',
-      footerLicense: '开源协议',
-      footerSecurity: '安全说明',
       footerRepo: '源码仓库',
+      footerSecurity: '安全说明',
+      footerLicense: '开源协议',
     },
     en: {
       pageTitle: 'Ailora — Hold Your Focus, Handle the Rest Quietly',
@@ -100,87 +122,87 @@
       themeToLight: 'Paper',
       themeLabelToDark: 'Switch to midnight dark palette',
       themeLabelToLight: 'Switch to cotton-paper light palette',
-      navPhilosophy: 'Principles',
+      navDesk: 'Desk',
       navPresence: 'Presence',
-      navArch: 'Architecture',
+      navPhilosophy: 'Principles',
       navRepo: 'GitHub',
       heroTitleHtml:
-        'Hold your focus. Handle the rest quietly.<em>A personal agent at your desk—keeping background complexity below the surface so calm stays yours.</em>',
+        'Hold your focus. Handle the rest quietly.<em>A calm friend beside your desk — keeping background noise out of sight.</em>',
       heroSub:
-        'Most AI tools trap people inside badge sprawl, noisy status bars, and raw logs. Ailora works like a thoughtful partner beside your desk: handling routine checks, filing, and long-running work unseen while bringing only what truly needs your decision.',
-      ctaGithub: 'Follow on GitHub',
-      ctaDocs: 'Architecture & Specs',
-      presenceKicker: '01 · LIVING MARK',
+        'Most AI tools trap you inside buttons, badges, and walls of logs. Ailora handles checks, filing, and longer work unseen, bringing back only clear results and the rare decision that needs your say-so.',
+      ctaGithub: 'Explore on GitHub',
+      ctaDocs: 'Browse Docs',
+      deskKicker: '01 · THE DESK',
+      deskTitle: 'Open it and breathe',
+      deskLead:
+        'No loud dashboards. Chat, Collection, four paper-and-ink palettes, and mobile share one quiet rhythm.',
+      tabChat: 'Dialogue',
+      tabCollection: 'Collection',
+      tabDark: 'Midnight',
+      tabSettings: 'Appearance',
+      galleryTablistAria: 'Interface preview',
+      heroFrameAlt: 'Ailora desk interface',
+      skinAltBun: 'Hair bun ink portrait',
+      skinAltGlasses: 'Glasses ink portrait',
+      skinAltLong: 'Long hair ink portrait',
+      skinAltWinter: 'Scarf ink portrait',
+      skinAltTea: 'Tea break ink sticker',
+      skinAltSmile: 'Greeting ink sticker',
+      capChat: 'Serif correspondence free of avatar clutter and noisy timestamps.',
+      capCollection:
+        'Itineraries, notes, and personal mini-apps arranged calmly; flip any card for actions.',
+      capDark: 'Gentle on late-night eyes, shifting cleanly across four paper-and-ink palettes.',
+      capSettings: 'Three motion levels, five ink portrait styles, and on-demand opening replay.',
+      presenceKicker: '02 · SUMI-INK COMPANION',
       presenceTitle: 'Still at rest, poised when active',
       presenceLead:
-        'One unified sumi-ink character represents both the app emblem and companion presence—feather-light static art at rest, subtle ambient motion when active.',
-      editorialNote:
-        '“Erasing a chat thread never quietly wipes away what truly matters; background reconciliation stays unseen while keeping your memory legible and yours.”',
-      moodHeading: 'Four Everyday States',
+        'No need to babysit a log pane — listening, thinking, checking, and quiet rest show softly in her expression. Switch to static prints or turn motion off anytime.',
+      moodHeading: 'Everyday States',
       pauseMotion: 'Pause motion',
       playMotion: 'Play motion',
       moodIdleTitle: 'At Ease',
-      moodIdleSub: 'Idle · Lightweight rest',
+      moodIdleSub: 'Ready to talk',
       moodListenTitle: 'Listening',
-      moodListenSub: 'Listening · Ready for prompt',
+      moodListenSub: 'Taking it in',
       moodWorkTitle: 'Quiet Work',
-      moodWorkSub: 'Working · Background run',
-      moodQuietTitle: 'Resting',
-      moodQuietSub: 'Quiet · Do-not-disturb',
+      moodWorkSub: 'Working softly',
+      moodCheckTitle: 'Checking',
+      moodCheckSub: 'Reviewing before handoff',
+      skinsTitle: 'Four woodblock portraits & a quiet cup of tea',
+      skinsSub:
+        'Prefer a still desk? Pick bun, glasses, long hair, or scarf prints anytime, with gentle ink spots on empty views.',
       moodFoot:
-        'Respects reduced-motion preferences automatically, with explicit play/pause control to freeze every frame to crisp static art.',
-      philKicker: '02 · COMMITMENTS',
-      philTitle: 'Warmth on the surface, firm boundaries underneath',
+        'Honors system reduced-motion automatically, with a single toggle above to pause every loop.',
+      philKicker: '03 · TRUST & BOUNDARIES',
+      philTitle: 'Warm on the surface, firm underneath',
       philLead:
-        'While interface details continue evolving toward v1.0, these four constitutional guarantees remain locked in code and CI.',
-      p1Title: 'Respect Your Attention First',
+        'Ailora is built to be lived with for years — with four everyday promises baked in.',
+      p1Title: 'Only asks when it counts',
       p1Body:
-        'Scheduled checks, filing, and multi-step runs advance silently behind SQLite checkpoints—staying quiet unless something genuinely calls for you.',
-      p2Title: 'Fail-Closed Out-of-Band Consent',
+        'Checks, filing, and longer runs move quietly in the background, staying silent unless you genuinely need to weigh in.',
+      p2Title: 'You always have the final word',
       p2Body:
-        'Payments, outbound messages, and irreversible deletions strictly pause for explicit confirmation—never auto-approved when offline or timed out.',
-      p3Title: 'Memory Owned Entirely by You',
+        'Spending money, sending messages, and permanent deletions always wait for your explicit confirmation.',
+      p3Title: 'Memory that stays yours',
       p3Body:
-        'Single-database SQLite truth paired with four plain Markdown identity and memory manuscripts and verifiable source provenance—ready to inspect, correct, or export.',
-      p4Title: 'Isolated Vault & Zero-Net Sandbox',
+        'Erasing a chat never wipes what matters; every note about you can be read, edited, traced, and exported.',
+      p4Title: 'Apps born from conversation',
       p4Body:
-        'Models only see opaque surrogate handles; host credentials inject at the trusted boundary while untrusted compute runs inside network-disabled sandboxes.',
-      archKicker: '03 · KERNEL DESIGN',
-      archTitle: 'Two-Layer Agent Roles + 11 Boundary-Checked Server Elements',
-      archLead:
-        'Boundary checks and TypeScript project references keep the kernel legible so one personal host or modest VPS runs reliably for years.',
-      pl1Tag: 'ROLE · MAIN',
-      pl1Title: 'Main Agent & Conversation',
-      pl1Body:
-        'The sole user-facing presentation exit—answering simple requests immediately and handing durable work to a Run through delegate_worker without blocking dialogue.',
-      pl2Tag: 'ROLE · WORKER / VERIFIER',
-      pl2Title: 'Execution & Read-Only Review',
-      pl2Body:
-        'Workers execute and deliver in isolated workspaces; complex or external tasks are reviewed by a read-only verifier after deterministic checks, which a verifier cannot override.',
-      pl3Tag: 'ELEMENTS · CAPABILITIES / WATCH',
-      pl3Title: 'Sandboxed Capabilities & Observation',
-      pl3Body:
-        'External content is wrapped as untrusted data, compute runs inside sandbox-broker, the browser starts lazily, and WATCH projects acceptance and footprints read-only.',
-      pl4Tag: 'BACKGROUND · STEWARD / APPROVAL / VAULT / DB',
-      pl4Title: 'Background Maintenance & Cross-Cutting Safety',
-      pl4Body:
-        'STEWARD quietly tidies memory, heartbeat, and cleanup; approval, vault, model gateway, and database stay separate elements, never a second intrusive persona.',
-      enforcersTitle: 'Cross-Cutting Enforcers: Approval Gate & Encrypted Vault',
-      enforcersBody:
-        'Scoped authorization tuples paired with Argon2id / AES-256-GCM host-only secret egress.',
-      stageKicker: 'v0.2.0 · CURRENT STAGE',
-      stageTitle: 'Working local-first kernel and web desk are available',
+        'Turn itineraries, reading shelves, or checklists into isolated mini-apps, protected by a 30-day recycle bin.',
+      stageKicker: 'v0.2.0 · OPEN & SELF-HOSTED',
+      stageTitle: 'Bring her to your own desk in minutes',
       stageBody:
-        'Two-layer roles, 11 import-bounded server elements, SQLite truth, approval gates, and four paper-and-ink themes are open under Apache-2.0; mobile and desktop clients are planned for v1.1.',
-      stageCta: 'Explore Repository & Specs',
+        'The web desk runs today under Apache-2.0; your conversations, files, and keys stay on your own hardware.',
+      stageCta: 'Get Started on GitHub',
       footerText: 'Ailora · ailora.cloud · Apache-2.0 Open Source',
-      footerLicense: 'License',
-      footerSecurity: 'Security',
       footerRepo: 'GitHub',
+      footerSecurity: 'Security',
+      footerLicense: 'License',
     },
   };
 
   var lang = 'zh';
+  var activeShot = 'chat';
   var motionPaused = Boolean(reducedMotionQuery && reducedMotionQuery.matches);
 
   function getStoredScheme() {
@@ -215,6 +237,7 @@
     var update = function () {
       metaColorScheme.content = schemeValue || 'light dark';
       syncThemeButton();
+      syncVideosPlayback();
     };
     var reduced = reducedMotionQuery && reducedMotionQuery.matches;
     if (!reduced && typeof document.startViewTransition === 'function') {
@@ -231,64 +254,51 @@
       btn.addEventListener('click', function () {
         var next = getRenderedScheme() === 'dark' ? 'light' : 'dark';
         var sys = getSystemScheme();
-        if (next === sys) {
-          try {
-            localStorage.removeItem(STORAGE_KEY);
-          } catch {
-            /* storage unavailable */
-          }
-          applySchemeMeta('light dark');
-        } else {
-          try {
-            localStorage.setItem(STORAGE_KEY, next);
-          } catch {
-            /* storage unavailable */
-          }
-          applySchemeMeta(next);
+        try {
+          if (next === sys) localStorage.removeItem(STORAGE_KEY);
+          else localStorage.setItem(STORAGE_KEY, next);
+        } catch {
+          /* storage unavailable */
         }
+        applySchemeMeta(next === sys ? 'light dark' : next);
       });
     }
     if (darkMedia && darkMedia.addEventListener) {
       darkMedia.addEventListener('change', function () {
         syncThemeButton();
+        syncVideosPlayback();
       });
     }
-    window.addEventListener('storage', function (ev) {
-      if (ev.key === STORAGE_KEY && metaColorScheme) {
-        metaColorScheme.content =
-          ev.newValue === 'light' || ev.newValue === 'dark' ? ev.newValue : 'light dark';
-        syncThemeButton();
-      }
-    });
   }
 
   function syncMotionButton() {
     var btn = document.getElementById('btnMotion');
     if (!btn) return;
-    var dict = I18N[lang];
-    btn.textContent = motionPaused ? dict.playMotion : dict.pauseMotion;
+    btn.textContent = motionPaused ? I18N[lang].playMotion : I18N[lang].pauseMotion;
+  }
+
+  function isVideoVisible(video) {
+    return window.getComputedStyle(video).display !== 'none';
   }
 
   function syncVideosPlayback() {
-    var videos = document.querySelectorAll('.mood-media video');
+    var videos = document.querySelectorAll('.mood-media video, .ambient-video');
     for (var i = 0; i < videos.length; i += 1) {
       var video = videos[i];
-      if (motionPaused || document.hidden) {
+      var visible = isVideoVisible(video);
+      if (!visible || motionPaused || document.hidden) {
         video.pause();
-      } else if (video.dataset.hydrated === '1') {
-        video.play().catch(function () {
-          /* autoplay may be blocked by policy */
-        });
+      } else if (video.dataset.hydrated === '1' || video.classList.contains('ambient-video')) {
+        hydrateLazyVideo(video);
+        video.play().catch(function () {});
       }
     }
     syncMotionButton();
   }
 
   function hydrateLazyVideo(video) {
-    if (video.dataset.hydrated === '1') return;
-    if (video.dataset.poster && !video.poster) {
-      video.poster = video.dataset.poster;
-    }
+    if (video.dataset.hydrated === '1' || !isVideoVisible(video)) return;
+    if (video.dataset.poster && !video.poster) video.poster = video.dataset.poster;
     var sources = video.querySelectorAll('source[data-src]');
     for (var i = 0; i < sources.length; i += 1) {
       sources[i].src = sources[i].dataset.src;
@@ -297,29 +307,21 @@
     video.preload = 'metadata';
     video.load();
     video.dataset.hydrated = '1';
-    if (!motionPaused && !document.hidden) {
-      video.play().catch(function () {
-        /* autoplay may be blocked by policy */
-      });
-    }
+    if (!motionPaused && !document.hidden) video.play().catch(function () {});
   }
 
-  function initMoodVideos() {
-    var videos = document.querySelectorAll('.mood-media video');
+  function initVideos() {
+    var videos = document.querySelectorAll('.mood-media video, .ambient-video');
     var btnMotion = document.getElementById('btnMotion');
-
     if (btnMotion) {
       btnMotion.addEventListener('click', function () {
         motionPaused = !motionPaused;
         if (!motionPaused) {
-          for (var i = 0; i < videos.length; i += 1) {
-            hydrateLazyVideo(videos[i]);
-          }
+          for (var i = 0; i < videos.length; i += 1) hydrateLazyVideo(videos[i]);
         }
         syncVideosPlayback();
       });
     }
-
     if ('IntersectionObserver' in window) {
       var io = new IntersectionObserver(
         function (entries, observer) {
@@ -331,16 +333,10 @@
         },
         { rootMargin: '180px 0px' },
       );
-
-      for (var j = 0; j < videos.length; j += 1) {
-        io.observe(videos[j]);
-      }
+      for (var j = 0; j < videos.length; j += 1) io.observe(videos[j]);
     } else {
-      for (var k = 0; k < videos.length; k += 1) {
-        hydrateLazyVideo(videos[k]);
-      }
+      for (var k = 0; k < videos.length; k += 1) hydrateLazyVideo(videos[k]);
     }
-
     document.addEventListener('visibilitychange', syncVideosPlayback);
     if (reducedMotionQuery && reducedMotionQuery.addEventListener) {
       reducedMotionQuery.addEventListener('change', function (ev) {
@@ -351,27 +347,78 @@
     syncMotionButton();
   }
 
+  function selectShot(key) {
+    var meta = SHOTS[key] || SHOTS.chat;
+    activeShot = key;
+    var img = document.getElementById('galleryImage');
+    var cap = document.getElementById('galleryCaption');
+    if (img) {
+      img.src = meta.src;
+      img.alt = lang === 'zh' ? meta.altZh : meta.altEn;
+    }
+    if (cap) cap.textContent = I18N[lang][meta.capKey];
+    var tabs = document.querySelectorAll('.gallery-tab');
+    for (var i = 0; i < tabs.length; i += 1) {
+      var isActive = tabs[i].dataset.shot === key;
+      tabs[i].setAttribute('aria-selected', isActive ? 'true' : 'false');
+      tabs[i].setAttribute('tabindex', isActive ? '0' : '-1');
+      if (isActive) {
+        var panel = document.getElementById('galleryPanel');
+        if (panel && tabs[i].id) panel.setAttribute('aria-labelledby', tabs[i].id);
+      }
+    }
+  }
+
+  function initGallery() {
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('.gallery-tab'));
+    for (var i = 0; i < tabs.length; i += 1) {
+      tabs[i].addEventListener('click', function () {
+        selectShot(this.dataset.shot || 'chat');
+      });
+      tabs[i].addEventListener('keydown', function (ev) {
+        var idx = tabs.indexOf(this);
+        var nextIdx = -1;
+        if (ev.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+        else if (ev.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (ev.key === 'Home') nextIdx = 0;
+        else if (ev.key === 'End') nextIdx = tabs.length - 1;
+        if (nextIdx >= 0) {
+          ev.preventDefault();
+          tabs[nextIdx].focus();
+          selectShot(tabs[nextIdx].dataset.shot || 'chat');
+        }
+      });
+    }
+  }
+
   function applyLanguage(nextLang) {
     lang = nextLang;
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
     var dict = I18N[lang];
     document.title = dict.pageTitle;
-
     var btnLang = document.getElementById('btnLang');
     if (btnLang) btnLang.textContent = dict.langBtn;
-
     var textNodes = document.querySelectorAll('[data-i18n]');
     for (var i = 0; i < textNodes.length; i += 1) {
       var key = textNodes[i].getAttribute('data-i18n');
       if (dict[key]) textNodes[i].textContent = dict[key];
     }
-
     var htmlNodes = document.querySelectorAll('[data-i18n-html]');
     for (var j = 0; j < htmlNodes.length; j += 1) {
       var hkey = htmlNodes[j].getAttribute('data-i18n-html');
       if (dict[hkey]) htmlNodes[j].innerHTML = dict[hkey];
     }
-
+    var altNodes = document.querySelectorAll('[data-i18n-alt]');
+    for (var a = 0; a < altNodes.length; a += 1) {
+      var akey = altNodes[a].getAttribute('data-i18n-alt');
+      if (dict[akey]) altNodes[a].setAttribute('alt', dict[akey]);
+    }
+    var ariaNodes = document.querySelectorAll('[data-i18n-aria]');
+    for (var r = 0; r < ariaNodes.length; r += 1) {
+      var rkey = ariaNodes[r].getAttribute('data-i18n-aria');
+      if (dict[rkey]) ariaNodes[r].setAttribute('aria-label', dict[rkey]);
+    }
+    selectShot(activeShot);
     syncThemeButton();
     syncMotionButton();
   }
@@ -386,6 +433,7 @@
   }
 
   initThemeToggle();
-  initMoodVideos();
+  initVideos();
+  initGallery();
   initLanguageToggle();
 })();

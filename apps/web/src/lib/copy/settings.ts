@@ -43,6 +43,21 @@ export interface SettingsCopy {
     readonly liveAvatarDesc: string;
     readonly restoreDefaultPortraitToast: string;
     readonly defaultPortraitBtn: string;
+    readonly companionSkinTitle: string;
+    readonly companionSkinDesc: string;
+    readonly companionSkinAria: string;
+    readonly companionSkins: Readonly<{
+      readonly classic: string;
+      readonly bun: string;
+      readonly glasses: string;
+      readonly long: string;
+      readonly winter: string;
+    }>;
+    readonly replaySplashTitle: string;
+    readonly replaySplashDesc: string;
+    readonly replaySplashBtn: string;
+    readonly replaySplashAgain: string;
+    readonly replaySplashClose: string;
   };
 
   readonly security: {
@@ -410,6 +425,21 @@ export const SETTINGS_ZH: SettingsCopy = {
     liveAvatarDesc: '肖像随对话神态轻轻回应，不抢话也不打扰。',
     restoreDefaultPortraitToast: '已恢复默认肖像。',
     defaultPortraitBtn: '恢复默认',
+    companionSkinTitle: '形象画风',
+    companionSkinDesc: '经典款保留全套微动视频；其余四幅为素墨版画静像，即时保存在当前设备。',
+    companionSkinAria: '选择伴侣形象画风',
+    companionSkins: {
+      classic: '花簪动态',
+      bun: '挽髻簪花',
+      glasses: '圆框书镜',
+      long: '披发红花',
+      winter: '素围流苏',
+    },
+    replaySplashTitle: '开场墨韵动画',
+    replaySplashDesc: '无需重置设备，随时重温从素墨小像化作 Ailora 字标的开场。',
+    replaySplashBtn: '重看开场',
+    replaySplashAgain: '再看一遍',
+    replaySplashClose: '收起',
   },
   security: {
     destinationLabelKey: 'destination_label_zh',
@@ -815,6 +845,22 @@ export const SETTINGS_EN: SettingsCopy = {
     liveAvatarDesc: 'Her portrait answers conversation with a soft, fading expression.',
     restoreDefaultPortraitToast: 'Default portrait restored.',
     defaultPortraitBtn: 'Default',
+    companionSkinTitle: 'Portrait style',
+    companionSkinDesc:
+      'Classic keeps every animated loop; the four ink woodblocks switch instantly on this device.',
+    companionSkinAria: 'Choose companion portrait style',
+    companionSkins: {
+      classic: 'Animated',
+      bun: 'Bun',
+      glasses: 'Glasses',
+      long: 'Long hair',
+      winter: 'Scarf',
+    },
+    replaySplashTitle: 'Opening ink reveal',
+    replaySplashDesc: 'Replay the portrait-to-wordmark opening anytime without resetting.',
+    replaySplashBtn: 'Replay',
+    replaySplashAgain: 'Play again',
+    replaySplashClose: 'Close',
   },
   security: {
     destinationLabelKey: 'destination_label_en',

@@ -846,6 +846,12 @@ describe('ADR-0049 active runs board', () => {
     );
     const board = document.querySelector('[data-section="active"]') as HTMLElement;
     expect(board).toBeTruthy();
+    const mixedHubImg = board.querySelector(
+      '[data-slot="agent-relay"] img',
+    ) as HTMLImageElement | null;
+    expect(mixedHubImg?.getAttribute('src')).toContain('/assets/companion/chibi-thinking.webp');
+    expect(mixedHubImg?.getAttribute('alt')).toBe('');
+    expect(mixedHubImg?.getAttribute('aria-hidden')).toBe('true');
     expect(within(board).getAllByRole('button').length).toBe(4);
     const waitingBtn = within(board).getByText('等待确认').closest('button') as HTMLButtonElement;
     expect(waitingBtn.dataset['status']).toBe('awaiting_approval');
@@ -871,6 +877,23 @@ describe('ADR-0049 active runs board', () => {
       />,
     );
     expect(empty.container.querySelector('[data-section="active"]')).toBeNull();
+
+    cleanup();
+    const allWaiting = render(
+      <ActiveRunsBoard
+        runs={[runRecord({ id: 'run_wait_only', status: 'awaiting_user', title: '等你确认' })]}
+        requests={[]}
+        copy={getCopy('zh-CN')}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        onInspectRun={onInspectRun}
+        nowMs={NOW}
+      />,
+    );
+    const waitingHubImg = allWaiting.container.querySelector(
+      '[data-slot="agent-relay"] img',
+    ) as HTMLImageElement | null;
+    expect(waitingHubImg?.getAttribute('src')).toContain('/assets/companion/chibi-tea.webp');
   });
 
   it('places the board between commitments and footprint history and badges waiting history runs', async () => {

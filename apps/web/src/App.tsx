@@ -311,6 +311,7 @@ export function App() {
     heartbeat_enabled: true,
     heartbeat_checks_per_day: 3,
     auto_approve_personality_edits: true,
+    auto_approve_local_checkpoints: false,
     show_receipt_entry: false,
   }));
   const uiPrefsRef = useRef(uiPrefs);
@@ -593,6 +594,48 @@ export function App() {
       showTransientNote(formatLocalizedError(err, locale));
     }
   }, [capsuleItems, digestItems, locale, showTransientNote]);
+
+  const openLibrarySeqRef = useRef(0);
+  const workspaceViewRef = useRef(workspaceView);
+  workspaceViewRef.current = workspaceView;
+  const selectedLibraryItemIdRef = useRef(selectedLibraryItemId);
+  selectedLibraryItemIdRef.current = selectedLibraryItemId;
+
+  const openLibraryItemOrBoard = useCallback(
+    (libraryItemId: string) => {
+      const seq = ++openLibrarySeqRef.current;
+      const matchedBoard = boards.find((b) => b.entry_library_item_id === libraryItemId);
+      if (matchedBoard) {
+        setSelectedLibraryItemId(null);
+        setActiveBoardId(matchedBoard.id);
+        runCalmViewTransition(() => setWorkspaceView('collection'));
+        return;
+      }
+      setActiveBoardId(null);
+      setSelectedLibraryItemId(libraryItemId);
+      runCalmViewTransition(() => setWorkspaceView('collection'));
+      void Promise.all([
+        ailoraApi.listBoards().catch(() => null),
+        ailoraApi.listLibrary().catch(() => null),
+      ]).then(([boardRes, libRes]) => {
+        if (seq !== openLibrarySeqRef.current) return;
+        if (boardRes) setBoards(boardRes.items);
+        if (libRes) setLibraryItems(libRes.items);
+        if (
+          workspaceViewRef.current !== 'collection' ||
+          selectedLibraryItemIdRef.current !== libraryItemId
+        ) {
+          return;
+        }
+        const freshBoard = boardRes?.items.find((b) => b.entry_library_item_id === libraryItemId);
+        if (freshBoard) {
+          setSelectedLibraryItemId(null);
+          setActiveBoardId(freshBoard.id);
+        }
+      });
+    },
+    [boards],
+  );
 
   const handleInspectRun = useCallback(
     (runId: string) => {
@@ -2939,9 +2982,7 @@ export function App() {
                   onSelectThemeFromSlip={handleSelectThemeFromSlip}
                   onDecideProposalSlip={handleDecideProposalSlip}
                   onOpenAttachment={(libraryItemId) => {
-                    setActiveBoardId(null);
-                    setSelectedLibraryItemId(libraryItemId);
-                    runCalmViewTransition(() => setWorkspaceView('collection'));
+                    openLibraryItemOrBoard(libraryItemId);
                   }}
                   onOpenBoard={(boardId) => {
                     setSelectedLibraryItemId(null);
@@ -3423,9 +3464,7 @@ export function App() {
               onRunSearch={(q) => ailoraApi.search(q)}
               onSelectThread={handleSelectThread}
               onSelectLibraryItem={(itemId) => {
-                setActiveBoardId(null);
-                setSelectedLibraryItemId(itemId);
-                runCalmViewTransition(() => setWorkspaceView('collection'));
+                openLibraryItemOrBoard(itemId);
               }}
               onSelectBoard={(boardId) => {
                 setSelectedLibraryItemId(null);
@@ -3817,9 +3856,7 @@ export function App() {
               }}
               onOpenLibraryItem={(libraryItemId) => {
                 closeInspectRun();
-                setActiveBoardId(null);
-                setSelectedLibraryItemId(libraryItemId);
-                runCalmViewTransition(() => setWorkspaceView('collection'));
+                openLibraryItemOrBoard(libraryItemId);
               }}
               onOpenBoard={(boardId) => {
                 closeInspectRun();
@@ -3907,9 +3944,7 @@ export function App() {
               }}
               onOpenAttachment={(libraryItemId) => {
                 setInspectRequestDetail(null);
-                setActiveBoardId(null);
-                setSelectedLibraryItemId(libraryItemId);
-                runCalmViewTransition(() => setWorkspaceView('collection'));
+                openLibraryItemOrBoard(libraryItemId);
               }}
             />
           </SurfaceBoundary>

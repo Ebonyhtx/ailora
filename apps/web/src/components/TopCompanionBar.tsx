@@ -233,7 +233,9 @@ export function TopCompanionBar({
             <span className="top-companion-media-wrap">
               <CompanionVisual
                 presence={presence}
+                progress={progress}
                 liveVideoEnabled={liveVideoEnabled}
+                playGreetingOnce={true}
                 presetId={presetId}
                 avatarConfig={avatarConfig}
                 sizePx={132}
@@ -295,6 +297,7 @@ export function TopCompanionBar({
                 >
                   <CompanionVisual
                     presence={presence}
+                    progress={progress}
                     liveVideoEnabled={liveVideoEnabled}
                     presetId={presetId}
                     avatarConfig={avatarConfig}

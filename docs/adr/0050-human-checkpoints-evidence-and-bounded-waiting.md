@@ -4,7 +4,8 @@
 - **Date**: 2026-12-17
 - **Domains**: Protocol / Orchestrator / Worker / Approval / Interaction / Web UI / DB / Testing
 - **Amends**: ADR-0026 (slip shell payload extension), ADR-0040 (runtime checkpoint card remains main's sole presentation exit), ADR-0041 (lifecycle/progress/handoff evidence)
-- **Related**: ADR-0042, ADR-0047, ADR-0048, ADR-0049
+- **Amended by**: ADR-0074 (opt-in local auto-pass exception for non-side-effect checkpoints; see §9)
+- **Related**: ADR-0042, ADR-0047, ADR-0048, ADR-0049, ADR-0074
 
 ## Context
 
@@ -149,7 +150,7 @@ external-send red lines never weakened.
      becomes a quiet "已过期" card with reissue/dismiss offered. The same ordering helper
      is shared with the active-run board.
 
-9. **Long-pending visibility (D2)**: checkpoints never expire or auto-approve. The
+9. **Long-pending visibility (D2)**: checkpoints never expire or auto-approve. Amended by ADR-0074: when the user opts into `ui_prefs_v1.auto_approve_local_checkpoints` (default off), only local non-external-commitment `plan`/`aesthetic`/`delivery` checkpoints without a prior non-cancelled human decision may auto-pass with honest `audit_logs`; pure auto passes record `not_applicable` evidence while mixed manual + auto runs preserve real approved checkpoint refs and `passed` evidence. `spend`, `direction`, `custom`, external commitments, `approval/` actions, and choices still never auto-pass. The
    waiting card, request ledger and in-progress board show waiting duration; after 24
    hours they show a quiet "已等待 N 天" hint (non-modal, never auto-closes), pending rows
    survive restarts, and any future gentle reminder must use the existing main/Attention

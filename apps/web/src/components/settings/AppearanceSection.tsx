@@ -1,6 +1,17 @@
-import { useState, type CSSProperties } from 'react';
-import { AnimatedCheck as Check, AnimatedRotateCcw as RotateCcw } from '../motion/icons/index.js';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import {
+  AnimatedCheck as Check,
+  AnimatedPlay as Play,
+  AnimatedRotateCcw as RotateCcw,
+} from '../motion/icons/index.js';
 import type { ThemePreference } from '@ailora/design-tokens';
+
+import {
+  COMPANION_SKIN_IDS,
+  COMPANION_SKIN_PREVIEW_SRC,
+  setCompanionSkin,
+  useCompanionSkin,
+} from '../../lib/companion-skin.js';
 
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
@@ -97,7 +108,54 @@ export function AppearanceSection({
   onNotify,
 }: AppearanceSectionProps) {
   const [pending, setPending] = useState<string | null>(null);
+  const [splashOpen, setSplashOpen] = useState(false);
+  const [splashVideoError, setSplashVideoError] = useState(false);
+  const splashDialogRef = useRef<HTMLDialogElement | null>(null);
+  const splashVideoRef = useRef<HTMLVideoElement | null>(null);
+  const activeSkin = useCompanionSkin();
   const { reduced } = useAiloraMotion();
+
+  const wordmarkPoster = useMemo(() => {
+    const resolvedThemeAttr =
+      typeof document !== 'undefined' ? document.documentElement.dataset['theme'] : undefined;
+    return resolvedThemeAttr === 'celadon-mist'
+      ? '/assets/brand/ailora-wordmark-celadon.webp'
+      : resolvedThemeAttr === 'midnight-study'
+        ? '/assets/brand/ailora-wordmark-midnight.webp'
+        : resolvedThemeAttr === 'ink-slate'
+          ? '/assets/brand/ailora-wordmark-slate.webp'
+          : '/assets/brand/ailora-wordmark-cotton.webp';
+    // Re-evaluate after themePref or modal state changes.
+  }, [themePref, splashOpen]);
+
+  useEffect(() => {
+    if (!splashOpen || reduced || splashVideoError) return;
+    const vid = splashVideoRef.current;
+    if (!vid) return;
+    try {
+      vid.currentTime = 0;
+    } catch {
+      // Ignore seek failures before metadata readiness
+    }
+    void vid.play().catch(() => undefined);
+  }, [splashOpen, reduced, splashVideoError]);
+
+  const openSplashReplay = () => {
+    setSplashVideoError(false);
+    setSplashOpen(true);
+    const dlg = splashDialogRef.current;
+    if (dlg && !dlg.open) {
+      dlg.showModal();
+    }
+  };
+
+  const closeSplashReplay = () => {
+    splashVideoRef.current?.pause();
+    if (splashDialogRef.current?.open) {
+      splashDialogRef.current.close();
+    }
+    setSplashOpen(false);
+  };
 
   const run = async (key: string, task: () => Promise<void>) => {
     if (pending) return;
@@ -333,6 +391,145 @@ export function AppearanceSection({
           />
         </div>
       </section>
+
+      <section className="settings-card space-y-3">
+        <div className="settings-row-copy">
+          <div className="settings-row-title">{copy.settings.appearance.companionSkinTitle}</div>
+          <div className="settings-row-desc">{copy.settings.appearance.companionSkinDesc}</div>
+        </div>
+        <div
+          className="ailora-skin-grid"
+          role="group"
+          aria-label={copy.settings.appearance.companionSkinAria}
+        >
+          {COMPANION_SKIN_IDS.map((skinId) => {
+            const active = activeSkin === skinId;
+            return (
+              <button
+                key={skinId}
+                type="button"
+                aria-pressed={active}
+                data-active={active ? 'true' : 'false'}
+                disabled={isCustomAvatar}
+                aria-disabled={isCustomAvatar || undefined}
+                onClick={() => setCompanionSkin(skinId)}
+                className="ailora-skin-btn disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <span className="ailora-skin-thumb" aria-hidden="true">
+                  <img
+                    src={COMPANION_SKIN_PREVIEW_SRC[skinId]}
+                    alt=""
+                    width={52}
+                    height={52}
+                    loading="lazy"
+                    decoding="async"
+                    className="ailora-ink-art"
+                  />
+                </span>
+                <span className="ailora-skin-label">
+                  {copy.settings.appearance.companionSkins[skinId]}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="settings-card settings-row-inline">
+        <div className="flex items-center gap-3 min-w-0">
+          <img
+            src="/assets/companion/chibi-smile.webp"
+            alt=""
+            width={44}
+            height={44}
+            loading="lazy"
+            decoding="async"
+            aria-hidden="true"
+            className="ailora-ink-cutout shrink-0"
+          />
+          <div className="settings-row-copy">
+            <div className="settings-row-title">{copy.settings.appearance.replaySplashTitle}</div>
+            <div className="settings-row-desc">{copy.settings.appearance.replaySplashDesc}</div>
+          </div>
+        </div>
+        <div className="settings-row-actions">
+          <button
+            type="button"
+            onClick={openSplashReplay}
+            className="settings-btn settings-btn-quiet"
+          >
+            <Play size={16} aria-hidden="true" />
+            <span>{copy.settings.appearance.replaySplashBtn}</span>
+          </button>
+        </div>
+      </section>
+
+      <dialog
+        ref={splashDialogRef}
+        className="ailora-dialog ailora-splash-dialog"
+        aria-label={copy.settings.appearance.replaySplashTitle}
+        onCancel={(e) => {
+          e.preventDefault();
+          closeSplashReplay();
+        }}
+        onClick={(e) => {
+          if (e.target === splashDialogRef.current) closeSplashReplay();
+        }}
+      >
+        <div className="p-4 space-y-3 bg-[var(--ailora-surface-paper)]">
+          <div className="overflow-hidden rounded-2xl border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-elevated)] aspect-video">
+            {splashOpen ? (
+              reduced || splashVideoError ? (
+                <img
+                  src={wordmarkPoster}
+                  alt={copy.settings.appearance.replaySplashTitle}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <video
+                  ref={splashVideoRef}
+                  src="/assets/companion/ailora-splash-morph-wide.mp4"
+                  poster={wordmarkPoster}
+                  autoPlay
+                  muted
+                  playsInline
+                  controls
+                  onError={() => setSplashVideoError(true)}
+                  className="h-full w-full object-cover"
+                />
+              )
+            ) : null}
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            {!reduced && !splashVideoError ? (
+              <button
+                type="button"
+                className="settings-btn settings-btn-quiet"
+                onClick={() => {
+                  const vid = splashVideoRef.current;
+                  if (!vid) return;
+                  try {
+                    vid.currentTime = 0;
+                  } catch {
+                    // Ignore seek errors
+                  }
+                  void vid.play().catch(() => undefined);
+                }}
+              >
+                <RotateCcw size={16} aria-hidden="true" />
+                <span>{copy.settings.appearance.replaySplashAgain}</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="settings-btn settings-btn-primary"
+              onClick={closeSplashReplay}
+            >
+              {copy.settings.appearance.replaySplashClose}
+            </button>
+          </div>
+        </div>
+      </dialog>
     </div>
   );
 }

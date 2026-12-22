@@ -51,3 +51,90 @@ export function updateSystemMeta(
 ): void {
   writeSystemMeta(db, key, updater(readSystemMeta(db, key)), nowIso);
 }
+
+/**
+ * Checkpoint kinds that have zero external side effects when the owning run is not an
+ * external commitment and carries no spend/payment payload. `spend`, `direction`
+ * (genuine branching choice), and `custom` always require explicit human confirmation.
+ */
+export const AUTO_APPROVE_LOCAL_CHECKPOINT_KINDS = new Set<string>([
+  'plan',
+  'aesthetic',
+  'delivery',
+]);
+
+/**
+ * Opt-in user preference (`ui_prefs_v1.auto_approve_local_checkpoints`, default `false`).
+ * Fails closed to `false` when unset or unparseable.
+ */
+export function isLocalAutoCheckpointEnabled(db: DatabaseSync): boolean {
+  try {
+    const raw = readSystemMeta(db, SYSTEM_META_KEYS.uiPrefs);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return parsed['auto_approve_local_checkpoints'] === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Defense-in-depth external-commitment check shared by the human gate and the worker
+ * checkpoint tool. Returns `true` (fail closed) when the run is missing, carries a legacy
+ * or current external route/rule marker, or has non-canonical/corrupt persisted policy JSON.
+ */
+export function runHasExternalCommitment(db: DatabaseSync, runId: string): boolean {
+  let row:
+    | {
+        verification_route?: string | null;
+        route_rule_id?: string | null;
+        route_human_checkpoint_reasons_json?: string | null;
+        route_reason_codes_json?: string | null;
+        verification_brief_json?: string | null;
+      }
+    | undefined;
+  try {
+    row = db
+      .prepare(
+        'SELECT verification_route, route_rule_id, route_human_checkpoint_reasons_json, route_reason_codes_json, verification_brief_json FROM runs WHERE id = ?',
+      )
+      .get(runId) as typeof row;
+  } catch {
+    return true;
+  }
+  if (!row) return true;
+  if (
+    row.verification_route === 'external_commitment' ||
+    row.route_rule_id === 'R-EVAL-EXT-01' ||
+    row.route_rule_id === 'R-EXT-01'
+  ) {
+    return true;
+  }
+
+  for (const raw of [row.route_human_checkpoint_reasons_json, row.route_reason_codes_json]) {
+    if (raw === null || raw === undefined) continue;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed) || parsed.some((entry) => typeof entry !== 'string')) {
+        return true;
+      }
+      if (parsed.includes('external_commitment')) return true;
+    } catch {
+      return true;
+    }
+  }
+
+  const briefRaw = row.verification_brief_json;
+  if (briefRaw !== null && briefRaw !== undefined) {
+    try {
+      const parsed = JSON.parse(briefRaw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return true;
+      const external = (parsed as Record<string, unknown>)['external_commitment'];
+      if (external === true) return true;
+      if (external !== undefined && external !== false) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}

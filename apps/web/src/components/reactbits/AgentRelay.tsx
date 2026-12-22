@@ -39,7 +39,7 @@ export function AgentRelay({ hubLabel, hubIcon, items, className }: AgentRelayPr
     <div
       ref={containerRef}
       data-slot="agent-relay"
-      className={cn('relative flex items-center gap-3.5 py-1.5', className)}
+      className={cn('relative flex items-center gap-9 py-2', className)}
     >
       {/* Connector beams behind hub & node cards */}
       {items.map((item, idx) => {
@@ -47,16 +47,20 @@ export function AgentRelay({ hubLabel, hubIcon, items, className }: AgentRelayPr
         if (!ref) return null;
         const from =
           item.status === 'stuck'
-            ? '#e11d48'
+            ? '#b84a39'
             : item.status === 'waiting'
-              ? '#f59e0b'
-              : (item.accentFrom ?? '#38bdf8');
+              ? '#b9823c'
+              : item.status === 'running'
+                ? '#8d8072'
+                : (item.accentFrom ?? '#a89d90');
         const to =
           item.status === 'stuck'
-            ? '#fb7185'
+            ? '#d65a47'
             : item.status === 'waiting'
-              ? '#fb923c'
-              : (item.accentTo ?? '#9c40ff');
+              ? '#d49a4c'
+              : item.status === 'running'
+                ? '#b84a39'
+                : (item.accentTo ?? '#8d8072');
         return (
           <AnimatedBeam
             key={`beam-${item.id}`}
@@ -64,12 +68,12 @@ export function AgentRelay({ hubLabel, hubIcon, items, className }: AgentRelayPr
             containerRef={containerRef}
             fromRef={hubRef}
             toRef={ref}
-            curvature={(idx - (items.length - 1) / 2) * 20}
-            duration={item.status === 'running' ? 2.2 : 3.8}
-            delay={idx * 0.35}
-            pathColor="color-mix(in srgb, var(--ailora-text-primary) 28%, transparent)"
-            pathWidth={2}
-            pathOpacity={item.status === 'running' ? 0.65 : 0.4}
+            anchorMode="edge"
+            duration={item.status === 'running' ? 2.6 : 4.2}
+            delay={idx * 0.4}
+            pathColor="color-mix(in srgb, var(--ailora-text-primary) 22%, transparent)"
+            pathWidth={1.5}
+            pathOpacity={item.status === 'running' ? 0.65 : 0.45}
             gradientStartColor={from}
             gradientStopColor={to}
           />
@@ -77,10 +81,10 @@ export function AgentRelay({ hubLabel, hubIcon, items, className }: AgentRelayPr
       })}
 
       {/* Center Hub (Ailora) */}
-      <div className="relative z-10 flex shrink-0 flex-col items-center gap-0.5">
+      <div className="relative z-20 flex shrink-0 flex-col items-center gap-0.5">
         <div
           ref={hubRef}
-          className="grid size-8 place-items-center rounded-xl border border-[color:var(--ailora-border-strong)] bg-[var(--ailora-surface-elevated)] text-[color:var(--ailora-text-primary)] shadow-[var(--ailora-shadow-soft)]"
+          className="grid size-10 place-items-center overflow-hidden rounded-xl border border-[color:var(--ailora-border-strong)] bg-[var(--ailora-surface-elevated)] text-[color:var(--ailora-text-primary)] shadow-[var(--ailora-shadow-soft)]"
           aria-hidden="true"
         >
           {hubIcon ?? <Sparkles size={14} strokeWidth={1.8} />}
@@ -101,22 +105,24 @@ export function AgentRelay({ hubLabel, hubIcon, items, className }: AgentRelayPr
             data-run-id={item.dataRunId}
             data-status={item.dataStatus}
             data-progress={item.dataProgress}
-            className="active-run-card group w-full text-left flex items-center gap-2 rounded-xl border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-elevated)] px-2.5 py-1.5 text-[11.5px] text-[color:var(--ailora-text-primary)] cursor-pointer transition-[border-color,transform,box-shadow] duration-150 hover:border-[color:var(--ailora-border-strong)] hover:shadow-[var(--ailora-shadow-soft)]"
+            className="active-run-card group w-full text-left flex items-center rounded-xl border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-elevated)] text-[11px] text-[color:var(--ailora-text-primary)] cursor-pointer transition-[border-color,transform,box-shadow] duration-150 hover:border-[color:var(--ailora-border-strong)] hover:shadow-[var(--ailora-shadow-soft)]"
+            style={{ padding: '7px 10px', gap: 8 }}
           >
             <span
-              className="inline-flex shrink-0 size-4 items-center justify-center overflow-visible"
+              className="inline-flex shrink-0 items-center justify-center"
+              style={{ width: 16, height: 16 }}
               data-kind={item.status ?? 'queued'}
               aria-hidden="true"
             >
               {item.icon}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="flex items-center gap-1.5 min-w-0">
+              <span className="flex items-center gap-1 min-w-0">
                 <span className="block truncate font-medium leading-tight">{item.title}</span>
                 {item.badge}
               </span>
               {item.subtitle ? (
-                <span className="block truncate text-[10.5px] leading-snug text-[color:var(--ailora-text-muted)]">
+                <span className="block truncate text-[10px] leading-snug text-[color:var(--ailora-text-muted)]">
                   {item.subtitle}
                 </span>
               ) : null}

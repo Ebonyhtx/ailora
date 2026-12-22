@@ -664,11 +664,12 @@
     position: absolute;
     top: 0;
     left: 0;
-    width: 240%;
-    height: 240%;
+    width: 200%;
+    height: 200%;
+    max-width: none !important;
+    max-height: none !important;
     border: 0;
-    transform: scale(0.416667);
-    transform-origin: 0 0;
+    zoom: 0.5;
     pointer-events: none;
     background: var(--ailora-surface-paper);
   }
@@ -903,6 +904,171 @@
     }
   }
 
+  /* ---------------------------------------------------------------- Native ink media, skin picker, splash replay & ambient plate */
+  .ailora-ink-cutout {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    border-radius: 0;
+    object-fit: contain;
+  }
+  :root[data-theme='midnight-study'] .ailora-ink-cutout,
+  :root[data-theme='ink-slate'] .ailora-ink-cutout {
+    filter: invert(0.92) hue-rotate(180deg) brightness(0.96);
+    opacity: 0.88;
+  }
+  .ailora-ink-art {
+    mix-blend-mode: multiply;
+    border-radius: 0;
+    object-fit: contain;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    filter: brightness(1.08) contrast(1.16);
+    -webkit-mask-image: radial-gradient(ellipse 92% 92% at 50% 50%, #000 72%, transparent 100%);
+    mask-image: radial-gradient(ellipse 92% 92% at 50% 50%, #000 72%, transparent 100%);
+  }
+  :root[data-theme='midnight-study'] .ailora-ink-art:not(.ailora-cover-bleed),
+  :root[data-theme='ink-slate'] .ailora-ink-art:not(.ailora-cover-bleed) {
+    mix-blend-mode: screen;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    filter: brightness(1.08) contrast(1.16) invert(1) hue-rotate(180deg);
+    opacity: 0.86;
+  }
+  .ailora-cover-bleed {
+    border-radius: 0;
+    object-fit: cover;
+    opacity: 0.9;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  .chat-day-divider {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    margin: 18px 0 22px;
+    color: var(--ailora-text-muted);
+    font-size: 12px;
+    letter-spacing: 0.03em;
+    font-variant-numeric: tabular-nums;
+  }
+  .chat-day-divider::before,
+  .chat-day-divider::after {
+    content: '';
+    flex: 0 1 48px;
+    height: 1px;
+    background: var(--ailora-border-subtle);
+  }
+  :root[data-theme='midnight-study'] .ailora-ink-art.ailora-cover-bleed,
+  :root[data-theme='ink-slate'] .ailora-ink-art.ailora-cover-bleed {
+    mix-blend-mode: normal;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    border-radius: 0;
+    filter: invert(0.88) hue-rotate(180deg) brightness(0.92);
+    opacity: 0.34;
+  }
+  .ailora-skin-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 8px;
+  }
+  @media (max-width: 640px) {
+    .ailora-skin-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  .ailora-skin-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 8px 6px;
+    border-radius: 14px;
+    border: 1px solid var(--ailora-border-subtle);
+    background: var(--ailora-surface-paper);
+    color: var(--ailora-text-secondary);
+    cursor: pointer;
+    transition: transform 140ms ease-out;
+  }
+  .ailora-skin-btn:active {
+    transform: scale(0.97);
+  }
+  .ailora-skin-btn[data-active='true'] {
+    border-color: var(--ailora-accent-seal);
+    background: var(--ailora-surface-elevated);
+    color: var(--ailora-text-primary);
+    box-shadow: 0 0 0 1px var(--ailora-accent-seal);
+  }
+  .ailora-skin-thumb {
+    display: grid;
+    place-items: center;
+    width: 52px;
+    height: 52px;
+    overflow: hidden;
+    border-radius: 12px;
+    background: var(--ailora-surface-subtle);
+  }
+  .ailora-skin-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .ailora-skin-label {
+    font-size: 12px;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+  .ailora-ambient-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 36px 20px 28px;
+    background: transparent;
+    border: 0;
+  }
+  .ailora-ambient-banner {
+    width: 100%;
+    max-width: 560px;
+    aspect-ratio: 16 / 9;
+    height: auto;
+    background: transparent;
+  }
+  .ailora-ambient-media {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    mix-blend-mode: multiply;
+    filter: brightness(1.08) contrast(1.16);
+    -webkit-mask-image: radial-gradient(ellipse 94% 92% at 50% 50%, #000 76%, transparent 100%);
+    mask-image: radial-gradient(ellipse 94% 92% at 50% 50%, #000 76%, transparent 100%);
+  }
+  :root[data-theme='midnight-study'] .ailora-ambient-media,
+  :root[data-theme='ink-slate'] .ailora-ambient-media {
+    mix-blend-mode: screen;
+    filter: brightness(1.08) contrast(1.16) invert(1) hue-rotate(180deg);
+    opacity: 0.86;
+  }
+  dialog.ailora-splash-dialog {
+    max-width: min(760px, calc(100vw - 32px));
+    width: 100%;
+    padding: 0;
+    border-radius: 22px;
+    border: 1px solid var(--ailora-border-subtle);
+    overflow: hidden;
+  }
+  .collection-card-back-btn::after {
+    content: '';
+    position: absolute;
+    inset: -2px;
+  }
+
   /* ---------------------------------------------------------------- Minimalist floating search dialog */
   dialog.ailora-dialog-search-float {
     background: transparent !important;
@@ -918,5 +1084,77 @@
   dialog.ailora-dialog-search-float::backdrop {
     background: rgba(16, 15, 13, 0.34);
     backdrop-filter: blur(8px);
+  }
+
+  /* ---------------------------------------------------------------- Dark-mode companion & bubble polish */
+  :root[data-theme='midnight-study'] .top-companion-trigger {
+    background: #1a1714;
+    border-color: rgba(235, 220, 200, 0.14);
+    box-shadow:
+      0 10px 28px -12px rgba(0, 0, 0, 0.65),
+      inset 0 1px 0 rgba(255, 245, 230, 0.06);
+  }
+  :root[data-theme='ink-slate'] .top-companion-trigger {
+    background: var(--ailora-surface-paper);
+    border-color: rgba(235, 241, 249, 0.14);
+    box-shadow:
+      0 10px 28px -12px rgba(0, 0, 0, 0.62),
+      inset 0 1px 0 rgba(235, 241, 249, 0.06);
+  }
+  :root[data-theme='midnight-study'] .top-companion-media-wrap {
+    background: #181512;
+    box-shadow:
+      inset 0 0 0 1px rgba(235, 220, 200, 0.12),
+      inset 0 0 18px rgba(10, 8, 6, 0.35);
+  }
+  :root[data-theme='ink-slate'] .top-companion-media-wrap {
+    background: var(--ailora-surface-subtle);
+    box-shadow:
+      inset 0 0 0 1px rgba(235, 241, 249, 0.12),
+      inset 0 0 18px rgba(8, 12, 20, 0.4);
+  }
+  :root[data-theme='midnight-study'] .top-companion-media-wrap::after {
+    background: radial-gradient(circle at 50% 45%, transparent 48%, rgba(16, 13, 10, 0.4) 100%);
+    box-shadow: inset 0 0 0 1px rgba(235, 220, 200, 0.1);
+  }
+  :root[data-theme='ink-slate'] .top-companion-media-wrap::after {
+    background: radial-gradient(circle at 50% 45%, transparent 48%, rgba(10, 15, 24, 0.42) 100%);
+    box-shadow: inset 0 0 0 1px rgba(235, 241, 249, 0.1);
+  }
+  :root[data-theme='midnight-study']
+    .top-companion-media-wrap
+    .companion-portrait-media[data-default-companion='true'] {
+    filter: brightness(0.62) sepia(0.24) contrast(1.1) saturate(0.86);
+  }
+  :root[data-theme='ink-slate']
+    .top-companion-media-wrap
+    .companion-portrait-media[data-default-companion='true'] {
+    filter: brightness(0.66) contrast(1.08) saturate(0.84);
+  }
+  :root[data-theme='midnight-study']
+    .bubble-row[data-role='user']:not([data-solo-card='true'])
+    .bubble-paper {
+    background: #463c32;
+    border: 1px solid rgba(255, 245, 230, 0.22);
+    color: #f9f4eb;
+  }
+  :root[data-theme='ink-slate']
+    .bubble-row[data-role='user']:not([data-solo-card='true'])
+    .bubble-paper {
+    background: var(--ailora-surface-user-bubble);
+    border: 1px solid rgba(235, 241, 249, 0.2);
+    color: var(--ailora-user-bubble-ink);
+  }
+  :root[data-theme='midnight-study']
+    .bubble-row[data-role='ailora']:not([data-solo-card='true'])
+    .bubble-paper {
+    background: #1a1714;
+    border-color: rgba(255, 245, 230, 0.08);
+  }
+  :root[data-theme='ink-slate']
+    .bubble-row[data-role='ailora']:not([data-solo-card='true'])
+    .bubble-paper {
+    background: var(--ailora-surface-paper);
+    border-color: rgba(235, 241, 249, 0.1);
   }
 }

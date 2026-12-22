@@ -1,9 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  AnimatedClock as Clock,
-  AnimatedBadgeAlert as AlertCircle,
-  AnimatedSparkle as Sparkle,
-} from './motion/icons/index.js';
+import { AnimatedClock as Clock, AnimatedBadgeAlert as AlertCircle } from './motion/icons/index.js';
 
 import type { CopyBundle } from '../lib/i18n.js';
 import { formatCountdown, formatLongPendingHint } from '../lib/request-queue.js';
@@ -142,6 +138,8 @@ export function ActiveRunsBoard({
     };
   });
 
+  const allWaiting = entries.every((entry) => entry.priority === 0);
+
   return (
     <section className="active-runs-board space-y-2" data-section="active">
       <div className="text-xs font-medium px-1" style={{ color: 'var(--ailora-text-muted)' }}>
@@ -149,7 +147,21 @@ export function ActiveRunsBoard({
       </div>
       <AgentRelay
         hubLabel="Ailora"
-        hubIcon={<Sparkle size={18} weight="regular" />}
+        hubIcon={
+          <img
+            src={
+              allWaiting
+                ? '/assets/companion/chibi-tea.webp'
+                : '/assets/companion/chibi-thinking.webp'
+            }
+            alt=""
+            width={34}
+            height={34}
+            decoding="async"
+            aria-hidden="true"
+            className="ailora-ink-cutout size-[34px] object-contain"
+          />
+        }
         items={relayItems}
       />
     </section>

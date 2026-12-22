@@ -1,19 +1,17 @@
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/ailora-icon-dark-256.png" />
-    <img src="docs/assets/brand/ailora-icon-256.png" alt="Ailora" width="108" height="108" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/ailora-wordmark-midnight.webp" />
+    <img src="docs/assets/brand/ailora-wordmark-cotton.webp" alt="Ailora" width="420" />
   </picture>
 
-  <h1>Ailora</h1>
   <p><strong>收住注意力，静静替你把事办妥。</strong></p>
-  <p>陪在案头一侧，而不只是冰冷工具 —— 一款克制、有人情味、可自托管的个人 AI 伴侣。</p>
+  <p>陪在书桌一侧的数字伙伴 —— 安静、有分寸、数据完全归你所有。</p>
 
   <p>
     <strong>简体中文</strong> ·
     <a href="README.en.md">English</a> ·
-    <a href="docs/ailora-landing.html">产品展示页</a> ·
-    <a href="docs/prototype/ailora-ui-v4-preview.html">四端交互原型</a> ·
-    <a href="docs/README.md">架构与文档</a> ·
+    <a href="https://ailora.cloud/">官网展示</a> ·
+    <a href="docs/README.md">文档入口</a> ·
     <a href="CHANGELOG.md">更新日志</a>
   </p>
 
@@ -21,107 +19,120 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-496b5b.svg?style=flat" alt="License" /></a>
     <a href="https://github.com/Ebonyhtx/ailora/actions/workflows/ci.yml"><img src="https://github.com/Ebonyhtx/ailora/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="SECURITY.md"><img src="https://img.shields.io/badge/Security-Policy-c45a3b.svg?style=flat" alt="Security Policy" /></a>
-    <img src="https://img.shields.io/badge/Stage-v0.2.0%20%C2%B7%20Working%20Kernel-776e64.svg?style=flat" alt="Stage" />
+    <img src="https://img.shields.io/badge/Stage-v0.2.0-776e64.svg?style=flat" alt="Stage" />
   </p>
 </div>
 
 ---
 
-大多数 AI 软件把人困在按钮海、状态灯和工程日志里；**Ailora** 想做成桌边一位懂分寸的伙伴——所有琐碎的巡检、归档与后台长任务都在台面之下静默推进，主画面只留给你写信般的对话、一格安静的小像，以及仅在真正需要你拍板时才递出的那一张纸条。
+多数 AI 工具让人淹没在按钮、角标和运行日志里。**Ailora** 想做成桌边一位懂分寸的伙伴——日常琐事、定时巡检和长任务都在台面之下安静完成，留给你的只有像写信一样清爽的对话、一格安静呼吸的小像，以及仅在需要你拍板时才递出的那张纸条。
 
-<div align="center">
-  <img src="docs/assets/ailora-showcase.png" alt="Ailora 素笺案头主界面：纯衬线对话、顶部伴侣小像与即决即隐的确认纸条" width="94%" />
-</div>
-
----
-
-## 素墨伴侣 · 平时安生，要紧处见动静
-
-应用图标、昼夜模式徽章与桌面主画面共用同一位素墨版画伴侣（亮色暖纸与深夜墨夜双版同源）：平时静态极省电、仅隔数秒柔和眨眼；倾听、思索、理纸或小憩时各有克制微动，不用翻看日志栏就能读懂她此刻的状态。
-
-<div align="center">
-  <img src="docs/assets/companion/ailora-states-showcase.gif" alt="Ailora 伴侣动态状态展示：安生在侧 Idle、侧耳倾听 Listening、静默理纸 Working、静默小憩 Quiet" width="94%" />
-</div>
+<p align="center">
+  <img src="docs/assets/ailora-desk-chat.png" alt="Ailora 素笺案头主界面：清爽的衬线对话、顶部素墨小像与简约输入栏" width="94%" />
+</p>
 
 ---
 
-## 为什么是 Ailora
+## 一眼看懂她的日常
 
 <table>
   <tr>
-    <td width="220" align="center">
-      <img src="docs/assets/editorial/ailora-desk-reading-tile.png" alt="Ailora 案头静读插画" width="196" height="196" />
+    <td width="50%" align="center">
+      <img src="docs/assets/ailora-desk-collection.png" alt="私人收藏与随聊长出的小应用" width="100%" />
+      <br /><sub><strong>私人收藏与小应用</strong> · 随手把行程、书单与札记变成专属页面，翻转查看详情</sub>
     </td>
-    <td>
-      <ul>
-        <li><strong>纯衬线写信感</strong>：对话流没有头像刷屏与逐条时间戳；桌面只在气泡本体轻声悬浮出复制与回复图标（延迟淡入、无边框无底色，点按有轻声反馈），右键保留浏览器原生菜单；单选、多选与授权纸条选妥或过期后自动隐去，只在请示册留下可点开细读的记录。</li>
-        <li><strong>删掉对话 ≠ 抹掉记忆</strong>：记忆梳理与去重由后台管家静默收口，手边只留四份可随时翻改的手稿（<code>IDENTITY.md</code> · <code>SOUL.md</code> · <code>USER.md</code> · <code>MEMORY.md</code>），并可按原句溯源。</li>
-        <li><strong>随聊生长的私人「应用」</strong>：行程表、阅读清单或个人看板都能直接从对话里长成沙箱隔离的应用，收进「收藏」随时展开；删掉的文件与应用在 30 天回收站里随时找回。</li>
-        <li><strong>浏览也守分寸</strong>：受管 Chromium 会话、按标签页授权的 Chrome/Edge 扩展桥与窄屏手机「浏览」共用一套浏览器内核；验证码与登录页会停下来交还你接管，429 直接硬停，下载只进入隔离区。</li>
-        <li><strong>先过闸门再动手</strong>：花钱、对外发信与不可逆操作必须经过独立带外确认，凭证始终与模型和沙箱隔离；支付还需商家/金额范围预批准与执行时的新鲜单次确认。设置页只保留真实生效的选项，行为变更先说明再确认。</li>
-      </ul>
+    <td width="50%" align="center">
+      <img src="docs/assets/ailora-desk-dark.png" alt="深夜墨夜主题对话界面" width="100%" />
+      <br /><sub><strong>四套纸墨外观</strong> · 棉纸、青瓷、夜读与墨岩，昼夜切换顺眼不刺眼</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/ailora-desk-settings.png" alt="外观、动效强度、五款素墨形象画风与重看开场动画" width="100%" />
+      <br /><sub><strong>随心切换画风与动效</strong> · 饱满 / 柔和 / 关闭三档动效，随时重温开场墨韵动画</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/ailora-desk-mobile.png" alt="手机端 390px 自适应对话体验" width="56%" />
+      <br /><sub><strong>手机端同样清爽</strong> · 留白克制，单手顺畅触达</sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## 安装与启动（自托管）
+## 素墨伴侣 · 平时安静，要紧处轻声回应
 
-默认推荐用 Docker 一起启动 `ailora-core` 与 `sandbox-broker`（沙箱是默认基础设施，不是设置开关；core 永不接触 Docker socket，只有 broker 触发 `--network=none`/只读/非 root 的隔离任务）。
+从应用徽章到案头小像，共用同一位素墨画风的伙伴。平时静静眨眼，倾听、思索、核对或小憩时各有柔和微动；不爱看动画，也可以随时切换到四幅版画静像，或者把动效调到「关闭」。
 
-**前置**：Docker Desktop（Windows/macOS）或 Docker Engine + Compose v2（Linux），建议 2 vCPU / 2 GB RAM；Docker 不可用时可退回无沙箱的本地模式（见下）。
+<p align="center">
+  <img src="docs/assets/companion/ailora-states-showcase.gif" alt="Ailora 伴侣动态状态展示" width="90%" />
+</p>
 
-**一键启动**：
-
-- Linux / macOS：`./deploy/bootstrap.sh`
-- Windows PowerShell：`.\deploy\bootstrap.ps1`
-
-脚本会检查 Docker/Compose v2；在缺失时把随机生成的 `AILORA_MASTER_KEY` / `AILORA_BROKER_SECRET` 写入 gitignored `.env`（不打印密钥）；创建数据目录（含 `workspace/custom-skills`、`workspace/plugins`、`workspace/plugin-data`、`cache/packages`）；预拉或本地构建沙箱镜像 `ghcr.io/ebonyhtx/ailora-sandbox:latest`；启动 `ailora-core` + `sandbox-broker`（及 Caddy）；并等待 core `/healthz` 与 broker `/v1/health` 通过，失败时给出可读提示。
-
-**手动 Compose**：
-
-```bash
-cp .env.example .env
-# 编辑 .env：将 AILORA_DATA_HOST_DIR 设为绝对宿主路径，并替换两个 secret
-docker pull ghcr.io/ebonyhtx/ailora-sandbox:latest
-# 拉取失败时可本地构建：docker build -t ghcr.io/ebonyhtx/ailora-sandbox:latest -f deploy/docker/Dockerfile.sandbox .
-docker compose --env-file .env -f deploy/compose.yaml up -d
-docker compose --env-file .env -f deploy/compose.yaml ps
-```
-
-镜像引用统一为 `ghcr.io/ebonyhtx/ailora-core`、`ghcr.io/ebonyhtx/ailora-sandbox-broker`、`ghcr.io/ebonyhtx/ailora-sandbox`，可用 `AILORA_IMAGE_TAG` / `AILORA_SANDBOX_IMAGE` 固定版本。启动后打开 `http://localhost`（或你的 `AILORA_DOMAIN`）配对第一台设备；完整运维步骤见 [`docs/14-operations-and-runbooks.md`](docs/14-operations-and-runbooks.md)。
-
-**沙盒诊断与无 Docker 模式**：core 启动时异步探测 broker 与 Docker/镜像状态；`GET /healthz` 仅公开轻量字段（`ok`、`brain`、`journal_mode`、`active_runs`、`sandbox_ready`、`disk_state`、`litestream_configured`），详细磁盘/SQLite/Litestream 指标位于认证的 `GET /api/system/health`；`GET /api/settings` 返回的 `runtime` 字段（`configured`、`sandbox_ready`、`broker_status`、`docker_ready`、`sandbox_image_present`、`degraded_reasons`、`package_profile`、`last_checked_at`）反映真实探活结果，不暴露密钥。Docker/broker/镜像不可用时，对话、文件与网页能力仍可用，但 worker 会隐藏 `shell`/`shell_job_*`/`package_install`/`run_tests`/`run_build`（直接调用保持 fail-closed）。`pnpm dev` 是不依赖 Docker 的本地模式，同样隐藏这些沙箱工具。月度还原演练运行 `node scripts/restore-drill.mjs --litestream-config deploy/litestream.yml`（或 `--db <snapshot>` / `--self-test`）。
-
-**包安装网络默认关闭**：`AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=false`。只有部署方显式改为 `true` 并提供 `AILORA_SANDBOX_PACKAGE_REGISTRY`（受控镜像源 URL）时才启用；每次 `package_install` 仍需 `worker_package_install` 审批/授权。包缓存 `AILORA_SANDBOX_PACKAGE_CACHE_DIR`（默认 `/var/lib/ailora/cache/packages`）独立于普通 `cache/` 清理。
+<p align="center">
+  <img src="docs/assets/companion/alt-bun.webp" alt="挽髻簪花" width="110" />
+  &nbsp;&nbsp;
+  <img src="docs/assets/companion/alt-glasses.webp" alt="圆框书镜" width="110" />
+  &nbsp;&nbsp;
+  <img src="docs/assets/companion/alt-long.webp" alt="披发红花" width="110" />
+  &nbsp;&nbsp;
+  <img src="docs/assets/companion/alt-winter.webp" alt="素围流苏" width="110" />
+</p>
 
 ---
 
-## 运行、验证与架构入口
+## 为什么会喜欢 Ailora
 
-当前仓库已进入 **v0.2.0 · Working Kernel**：`apps/server` 两层角色 + 11 个 server elements 的持久化运行时、`apps/web` 对话桌面与 30 天回收站均已可运行，`apps/mobile` / `apps/desktop` 为 v1.1 规划。
+- **像写信一样聊天** —— 没有重复刷屏的头像和时间戳；鼠标轻轻停在气泡上，才浮出复制与回复。提问与确认卡片一题一页，处理完就安静收起。
+- **删掉对话，不会抹掉真正记住的事** —— 记忆整理在幕后悄悄进行，你随时可以在侧栏翻看或修改关于你自己的笔记，并溯源到原话。
+- **随聊长出来的私人小应用** —— 行程表、读书单、晨间茶单，一句描述就能生成专属小页面，收进「收藏」里随时打开或翻转管理，误删也有 30 天回收站兜底。
+- **关键决定永远归你** —— 涉及花钱、对外发信和彻底删除的操作，一定要等你亲口确认；账号密码锁在你的本机保险箱里，不会交到模型手里。
+- **不挑模型，也不绑架数据** —— 自由接入你顺手的模型服务或本地模型，全部对话、收藏与记忆都安静地留在你自己的设备上。
+
+---
+
+## 几分钟跑起来（自托管）
+
+最省心的方式是用 Docker 一键启动（建议准备 2 vCPU / 2 GB 内存）：
+
+- **Linux / macOS**：`./deploy/bootstrap.sh`
+- **Windows PowerShell**：`.\deploy\bootstrap.ps1`
+
+脚本会自动准备好随机密钥与数据目录、启动服务，并在就绪后提示你打开 `http://localhost` 配对第一台设备。
+
+<details>
+<summary><strong>展开查看手动启动、本地开发与验证命令</strong></summary>
 
 ```bash
-pnpm install
-pnpm build          # 构建全部 workspace
-pnpm typecheck      # TypeScript 严格检查
-pnpm lint           # ESLint + Prettier
-pnpm test           # Vitest（server 55 suites / 496 tests + web 12 suites / 113 tests + protocol 35 + design-tokens 6 + model-option-map 10 + broker 18）
-pnpm eval           # evals/run-evals.mjs 18 项离线运行时契约门禁
-pnpm run verify     # 公开仓脱敏、分层边界与地基规格
-pnpm e2e:smoke      # Playwright 实机验收 S01–S13（含 390×844 移动端；live-only 场景诚实标 skipped）
-pnpm e2e:phase2     # ADR-0040/0041/0042 确定性运行时四不变量门禁（需先 pnpm build）
-pnpm e2e:agent      # 真实模型连续验收 A01–A17（密钥仅放 gitignored .env.e2e-agent）
+# 手动 Compose
+cp .env.example .env
+# 编辑 .env：填写数据目录与随机密钥
+docker pull ghcr.io/ebonyhtx/ailora-sandbox:latest
+docker compose --env-file .env -f deploy/compose.yaml up -d
 ```
 
-设计入口：
+更多运维、无 Docker 本地模式与安全隔离说明见 [`docs/14-operations-and-runbooks.md`](docs/14-operations-and-runbooks.md)。
 
-- **产品展示页**：[`docs/ailora-landing.html`](docs/ailora-landing.html)（含亮暗纸墨徽标切换与四端简介）
-- **历史交互原型**：[`docs/prototype/ailora-ui-v4-preview.html`](docs/prototype/ailora-ui-v4-preview.html)（早期四端/四主题预览；文案以 [`docs/06-ui-ux-spec.md`](docs/06-ui-ux-spec.md) 为准）
-- **工程宪法与设计系统**：[`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/README.md`](docs/README.md)（架构文档 `01`–`19`、迁移 `0001`–`0038`、Schema 与 ADR `0001`–`0070`）
+```bash
+# 开发与验证
+pnpm install
+pnpm build          # 构建全部包
+pnpm typecheck      # 严格类型检查
+pnpm lint           # 代码风格与格式检查
+pnpm test           # 全量单元与集成测试
+pnpm verify         # 公开仓策略、边界、文案与 UI 原语门禁
+pnpm eval           # 18 项离线契约评估
+pnpm e2e:smoke      # 实机浏览器烟雾验证（桌面 + 移动端）
+pnpm e2e:phase2     # 运行时核心不变量门禁
+pnpm audit:ui --strict  # 对比度、热区、动效与遮罩审计
+```
 
-## 参与贡献与许可
+> 深入设计文档：[`docs/README.md`](docs/README.md) · 设计规范：[`DESIGN.md`](DESIGN.md) · 工程宪章：[`AGENTS.md`](AGENTS.md)
 
-- 协作指南见 [`CONTRIBUTING.md`](CONTRIBUTING.md)，安全漏洞请按 [`SECURITY.md`](SECURITY.md) 私下报告，社区沟通须遵守 [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)。
-- 第一方规范、文档与脚本以 **[Apache License 2.0](LICENSE)** 发布（无需 CLA）；详见 [`LICENSING.md`](LICENSING.md)、[`NOTICE.md`](NOTICE.md) 与 [`TRADEMARKS.md`](TRADEMARKS.md)。
+</details>
+
+---
+
+## 参与与许可
+
+- 欢迎阅读 [`CONTRIBUTING.md`](CONTRIBUTING.md) 与 [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)；如发现安全问题请通过 [`SECURITY.md`](SECURITY.md) 私下告知。
+- 本仓库原创规范、文档与脚本以 **[Apache License 2.0](LICENSE)** 开源（无需 CLA）；详见 [`NOTICE.md`](NOTICE.md) 与 [`TRADEMARKS.md`](TRADEMARKS.md)。

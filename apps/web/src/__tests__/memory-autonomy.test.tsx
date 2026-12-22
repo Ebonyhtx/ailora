@@ -18,6 +18,7 @@ function makePrefs(overrides: Partial<UiPrefs> = {}): UiPrefs {
     heartbeat_enabled: true,
     heartbeat_checks_per_day: 3,
     auto_approve_personality_edits: true,
+    auto_approve_local_checkpoints: false,
     show_receipt_entry: false,
     ...overrides,
   };
@@ -134,6 +135,42 @@ describe('memory autonomy settings and proposal slips', () => {
     expect(screen.getByText(/不再定时巡视或回望/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '确认关闭' }));
     expect(onPatchUiPrefs).toHaveBeenCalledWith({ heartbeat_enabled: false });
+  });
+
+  it('requires a second confirmation for auto-approve local checks in both directions', () => {
+    const onPatchUiPrefs = vi.fn();
+    const copy = getSettingsCopy('zh-CN');
+    const renderSection = (prefs: UiPrefs) => (
+      <MemoryRhythmSection
+        copy={copy}
+        locale="zh-CN"
+        memoryPaused={false}
+        onToggleMemoryPaused={vi.fn()}
+        uiPrefs={prefs}
+        onPatchUiPrefs={onPatchUiPrefs}
+        onNotify={vi.fn()}
+      />
+    );
+    const { rerender } = render(renderSection(makePrefs()));
+
+    const autoCheck = screen.getByRole('switch', { name: '自动放行本地确认' });
+    expect(autoCheck.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(autoCheck);
+    expect(onPatchUiPrefs).not.toHaveBeenCalled();
+    expect(screen.getByText(/没有外部影响的计划、观感与本地交付确认会直接继续/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onPatchUiPrefs).not.toHaveBeenCalled();
+
+    fireEvent.click(autoCheck);
+    fireEvent.click(screen.getByRole('button', { name: '确认开启' }));
+    expect(onPatchUiPrefs).toHaveBeenCalledWith({ auto_approve_local_checkpoints: true });
+    onPatchUiPrefs.mockClear();
+
+    rerender(renderSection(makePrefs({ auto_approve_local_checkpoints: true })));
+    fireEvent.click(screen.getByRole('switch', { name: '自动放行本地确认' }));
+    expect(onPatchUiPrefs).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '确认关闭' }));
+    expect(onPatchUiPrefs).toHaveBeenCalledWith({ auto_approve_local_checkpoints: false });
   });
 
   it('renders an inline proposal slip and reports approve/reject from the card', () => {

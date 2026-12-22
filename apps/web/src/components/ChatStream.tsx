@@ -1241,18 +1241,41 @@ export function ChatStream({
     setDismissedIds((prev) => new Set([...prev, msgId]));
   };
 
-  const formattedChapter = useMemo(() => {
-    try {
-      return new Intl.DateTimeFormat(locale, {
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
-        timeZone: timezone || undefined,
-      }).format(new Date(chapterDate));
-    } catch {
-      return chapterDate.slice(0, 10);
-    }
-  }, [chapterDate, locale, timezone]);
+  const getDayKey = useCallback(
+    (iso: string): string => {
+      try {
+        return new Intl.DateTimeFormat('en-CA', {
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          timeZone: timezone || undefined,
+        }).format(new Date(iso));
+      } catch {
+        return iso.slice(0, 10);
+      }
+    },
+    [timezone],
+  );
+
+  const formatDayLabel = useCallback(
+    (iso: string): string => {
+      try {
+        return new Intl.DateTimeFormat(locale, {
+          year: 'numeric',
+          month: 'long',
+          day: 'numeric',
+          timeZone: timezone || undefined,
+        }).format(new Date(iso));
+      } catch {
+        return iso.slice(0, 10);
+      }
+    },
+    [locale, timezone],
+  );
+
+  const openingIso = visibleItems[0]?.created_at ?? chapterDate;
+  const openingDayKey = useMemo(() => getDayKey(openingIso), [getDayKey, openingIso]);
+  const formattedChapter = useMemo(() => formatDayLabel(openingIso), [formatDayLabel, openingIso]);
 
   const usePlainFallback =
     !shouldVirtualize || (virtualItems.length === 0 && visibleItems.length > 0);
@@ -2085,6 +2108,21 @@ export function ChatStream({
 
   const renderRow = (msg: MessageRecord, index: number, absoluteTop?: number) => {
     const parsed = parseContentJson(msg.content_json);
+    const prevMsg = index > 0 ? visibleItems[index - 1] : undefined;
+    const prevDayKey = prevMsg ? getDayKey(prevMsg.created_at) : openingDayKey;
+    const currentDayKey = getDayKey(msg.created_at);
+    const dayDividerLabel = currentDayKey !== prevDayKey ? formatDayLabel(msg.created_at) : null;
+    const dayDivider = dayDividerLabel ? (
+      <div
+        className="chat-day-divider"
+        data-testid="chat-day-divider"
+        data-day={currentDayKey}
+        role="separator"
+        aria-label={dayDividerLabel}
+      >
+        <span className="ailora-serif">{dayDividerLabel}</span>
+      </div>
+    ) : null;
     const wrapperStyle: React.CSSProperties =
       absoluteTop === undefined
         ? {}
@@ -2110,6 +2148,7 @@ export function ChatStream({
           ref={absoluteTop === undefined ? undefined : rowVirtualizer.measureElement}
           style={wrapperStyle}
         >
+          {dayDivider}
           {node}
         </div>
       );
@@ -3001,6 +3040,7 @@ export function ChatStream({
         ref={absoluteTop === undefined ? undefined : rowVirtualizer.measureElement}
         style={wrapperStyle}
       >
+        {dayDivider}
         <div
           className="bubble-row"
           data-role={msg.role === 'user' ? 'user' : 'ailora'}
@@ -3261,6 +3301,20 @@ export function ChatStream({
             </span>
             <span className="ailora-serif">{formattedChapter}</span>
           </div>
+
+          {visibleItems.length === 0 && streamingText === null ? (
+            <div className="my-auto flex flex-col items-center justify-center py-10 px-6">
+              <img
+                src="/assets/editorial/empty-chat.webp"
+                alt=""
+                width={256}
+                height={256}
+                decoding="async"
+                aria-hidden="true"
+                className="ailora-ink-cutout w-[224px] sm:w-[252px] h-auto"
+              />
+            </div>
+          ) : null}
 
           {usePlainFallback ? (
             <div className="chat-flow-list">

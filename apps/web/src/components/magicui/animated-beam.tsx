@@ -23,6 +23,7 @@ export interface AnimatedBeamProps {
   readonly startYOffset?: number | undefined;
   readonly endXOffset?: number | undefined;
   readonly endYOffset?: number | undefined;
+  readonly anchorMode?: 'center' | 'edge' | undefined;
 }
 
 export function AnimatedBeam({
@@ -43,6 +44,7 @@ export function AnimatedBeam({
   startYOffset = 0,
   endXOffset = 0,
   endYOffset = 0,
+  anchorMode = 'center',
 }: AnimatedBeamProps) {
   const id = useId();
   const { reduced } = useAiloraMotion();
@@ -62,22 +64,42 @@ export function AnimatedBeam({
       if (containerRect.width === 0 || containerRect.height === 0) return;
 
       setSvgDimensions({ width: containerRect.width, height: containerRect.height });
-      const startX = rectA.left - containerRect.left + rectA.width / 2 + startXOffset;
+      const startX =
+        anchorMode === 'edge'
+          ? rectA.right - containerRect.left + startXOffset
+          : rectA.left - containerRect.left + rectA.width / 2 + startXOffset;
       const startY = rectA.top - containerRect.top + rectA.height / 2 + startYOffset;
-      const endX = rectB.left - containerRect.left + rectB.width / 2 + endXOffset;
+      const endX =
+        anchorMode === 'edge'
+          ? rectB.left - containerRect.left + endXOffset
+          : rectB.left - containerRect.left + rectB.width / 2 + endXOffset;
       const endY = rectB.top - containerRect.top + rectB.height / 2 + endYOffset;
 
       setCoords({ startX, startY, endX, endY });
       const midX = (startX + endX) / 2;
-      const controlY = (startY + endY) / 2 - curvature;
-      setPathD(`M ${startX},${startY} Q ${midX},${controlY} ${endX},${endY}`);
+      if (anchorMode === 'edge') {
+        setPathD(`M ${startX},${startY} C ${midX},${startY} ${midX},${endY} ${endX},${endY}`);
+      } else {
+        const controlY = (startY + endY) / 2 - curvature;
+        setPathD(`M ${startX},${startY} Q ${midX},${controlY} ${endX},${endY}`);
+      }
     };
 
     const observer = new ResizeObserver(updatePath);
     if (containerRef.current) observer.observe(containerRef.current);
     updatePath();
     return () => observer.disconnect();
-  }, [containerRef, fromRef, toRef, curvature, startXOffset, startYOffset, endXOffset, endYOffset]);
+  }, [
+    anchorMode,
+    containerRef,
+    fromRef,
+    toRef,
+    curvature,
+    startXOffset,
+    startYOffset,
+    endXOffset,
+    endYOffset,
+  ]);
 
   if (!pathD || svgDimensions.width === 0) return null;
 

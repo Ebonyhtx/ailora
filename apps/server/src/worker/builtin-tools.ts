@@ -30,7 +30,13 @@ import {
   sandboxShellCommand,
 } from '../config/workspace-fs.js';
 import {
+  AUTO_APPROVE_LOCAL_CHECKPOINT_KINDS,
+  isLocalAutoCheckpointEnabled,
+  runHasExternalCommitment,
+} from '../config/system-meta.js';
+import {
   ActionAuthorizer,
+  CheckpointStore,
   authorizeGoalReversibleWrite,
   commitGoalReversibleWrite,
   isWebFetchAllowed,
@@ -4049,6 +4055,63 @@ export function createBuiltinWorkerTools(
         });
         if (!normalized.ok) {
           return { ok: false, error: normalized.error };
+        }
+        const checkpointKey = normalized.request.checkpoint_key ?? null;
+        const priorRows = new CheckpointStore(ctx.db).listRowsByRun(spec.runId);
+        const latestPrior = (
+          checkpointKey
+            ? priorRows.filter((row) => row.checkpoint_key === checkpointKey)
+            : priorRows.filter(
+                (row) => row.checkpoint_key === null && row.kind === normalized.request.kind,
+              )
+        ).at(-1);
+        const canAutoPassLocal =
+          isLocalAutoCheckpointEnabled(ctx.db) &&
+          !normalized.request.spend &&
+          AUTO_APPROVE_LOCAL_CHECKPOINT_KINDS.has(normalized.request.kind) &&
+          !runHasExternalCommitment(ctx.db, spec.runId) &&
+          (!latestPrior || latestPrior.status === 'cancelled');
+        if (canAutoPassLocal) {
+          const requestFingerprint = sha256Hex(JSON.stringify(normalized.request));
+          const latestAutoAudit = ctx.db
+            .prepare(
+              `SELECT timestamp FROM audit_logs
+               WHERE action = 'checkpoint.auto_passed' AND target_ref = ?
+                 AND json_extract(metadata_json, '$.kind') = ?
+                 AND json_extract(metadata_json, '$.checkpoint_key') IS ?
+                 AND json_extract(metadata_json, '$.request_fingerprint') = ?
+               ORDER BY timestamp DESC, rowid DESC
+               LIMIT 1`,
+            )
+            .get(spec.runId, normalized.request.kind, checkpointKey, requestFingerprint) as
+            { timestamp: string } | undefined;
+          const alreadyAudited =
+            latestAutoAudit !== undefined &&
+            (latestPrior === undefined ||
+              (latestPrior.status === 'cancelled' &&
+                latestAutoAudit.timestamp >= latestPrior.updated_at));
+          if (!alreadyAudited) {
+            withImmediateTx(ctx.db, () => {
+              appendAuditLog(ctx.db, {
+                actor: 'policy:ui_prefs_v1',
+                plane: 'capabilities',
+                action: 'checkpoint.auto_passed',
+                targetRef: spec.runId,
+                metadata: {
+                  kind: normalized.request.kind,
+                  checkpoint_key: checkpointKey,
+                  request_fingerprint: requestFingerprint,
+                  reason: 'auto_approve_local_checkpoints',
+                },
+              });
+            });
+          }
+          return {
+            ok: true,
+            auto_approved: true,
+            status: 'auto_approved',
+            note: 'User enabled auto mode for non-side-effect local checkpoints; continue directly.',
+          };
         }
         ctx.deskBridge?.flushEvents();
         return suspendForCheckpoint({ request: normalized.request });

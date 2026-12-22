@@ -529,6 +529,7 @@
     display: flex;
     flex-direction: column;
     gap: 18px;
+    padding-bottom: 16px;
   }
   .settings-card {
     min-width: 0;
@@ -913,7 +914,7 @@
     padding: 2px;
   }
   .settings-row-inline .settings-row-actions .settings-btn {
-    min-height: 38px;
+    min-height: 44px;
     padding: 0 13px;
     font-size: var(--ailora-text-xs, 13px);
   }

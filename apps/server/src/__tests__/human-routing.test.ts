@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { VerificationBrief } from '@ailora/protocol';
 import { ApprovalGate, CheckpointStore } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
+import { SYSTEM_META_KEYS, writeSystemMeta } from '../config/system-meta.js';
 import { updateRunBrief } from '../orchestrator/brief-revisions.js';
 import { enqueueSteer } from '../orchestrator/signal-bus.js';
 import { decideHumanCheckpoint } from '../interaction/checkpoint-routes.js';
@@ -1409,6 +1410,336 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
       expect(h.checkpointStore.listRowsByRun(runId).some((row) => row.status === 'pending')).toBe(
         true,
       );
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('auto-approves local delivery gates with honest audit and not_applicable evidence when ADR-0074 auto mode is enabled', async () => {
+    let workerCalls = 0;
+    let verifierCalls = 0;
+    const h = setupRuntime((options) => {
+      const raw = JSON.stringify(options);
+      if (isEvaluatorPrompt(raw)) {
+        verifierCalls += 1;
+        return evaluatorPass(raw, `auto_local_${verifierCalls}`, ['内容准确']);
+      }
+      workerCalls += 1;
+      if (workerCalls % 2 === 1) {
+        return toolResponse(
+          'finish',
+          { summary: '文章写好了。', deliverable_paths: ['essay.md'] },
+          `tc_finish_${workerCalls}`,
+        );
+      }
+      return textResponse('文章已完成。');
+    });
+    try {
+      writeSystemMeta(
+        h.db,
+        SYSTEM_META_KEYS.uiPrefs,
+        JSON.stringify({ auto_approve_local_checkpoints: true }),
+      );
+      const runId = spawnRun(
+        h.runStore,
+        'human:text:auto-local-delivery',
+        {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+          human_judgment_criteria: ['文风克制'],
+        },
+        { title: '写一篇随笔', criteria: ['内容准确'] },
+      );
+      writeWorkspaceFile(h, runId, 'essay.md', '# 随笔\n\n内容准确，条理清楚。\n');
+      const presentations: Array<{ action: string; includeDeliverables: boolean }> = [];
+      const worker = makeWorker(h, presentations);
+      await worker.drainQueuedRuns(1);
+
+      expect(workerCalls).toBeGreaterThanOrEqual(1);
+      expect(verifierCalls).toBeGreaterThanOrEqual(1);
+      const done = h.runStore.requireRun(runId);
+      expect(done.status).toBe('completed');
+      expect(done.acceptance_status).toBe('verified_pass');
+      expect(h.checkpointStore.listRowsByRun(runId)).toHaveLength(0);
+      expect(presentations.some((item) => item.action === 'deliver')).toBe(true);
+
+      const audits = h.db
+        .prepare(
+          "SELECT metadata_json FROM audit_logs WHERE action = 'checkpoint.auto_passed' AND target_ref = ?",
+        )
+        .all(runId) as Array<{ metadata_json: string }>;
+      expect(audits).toHaveLength(1);
+      const metadata = JSON.parse(audits[0]!.metadata_json) as {
+        checkpoint_keys?: string[];
+        approved_checkpoint_ids?: string[];
+      };
+      expect(metadata.checkpoint_keys?.some((key) => key.startsWith('delivery:'))).toBe(true);
+      expect(metadata.approved_checkpoint_ids).toEqual([]);
+
+      const handoffRow = h.db
+        .prepare(
+          'SELECT structured_json FROM subagent_handoffs WHERE run_id = ? ORDER BY created_at DESC LIMIT 1',
+        )
+        .get(runId) as { structured_json: string };
+      const handoff = JSON.parse(handoffRow.structured_json) as Record<string, unknown>;
+      expect(handoff['status']).toBe('completed');
+      expect(handoff['checkpoint_refs']).toBeUndefined();
+      const acceptanceEvidence = handoff['acceptance_evidence'] as Array<Record<string, unknown>>;
+      expect(
+        acceptanceEvidence.some(
+          (entry) =>
+            entry['kind'] === 'human' &&
+            entry['check_id'] === 'human.checkpoint' &&
+            entry['status'] === 'not_applicable' &&
+            entry['summary_ref'] === 'auto_approved_by_user_pref',
+        ),
+      ).toBe(true);
+      expect(
+        acceptanceEvidence.some(
+          (entry) =>
+            entry['kind'] === 'human' &&
+            entry['check_id'] === 'human.checkpoint' &&
+            entry['status'] === 'passed',
+        ),
+      ).toBe(false);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('keeps manual approval refs and passed human evidence when other local gates auto-pass', async () => {
+    let workerCalls = 0;
+    let verifierCalls = 0;
+    const h = setupRuntime((options) => {
+      const raw = JSON.stringify(options);
+      if (isEvaluatorPrompt(raw)) {
+        verifierCalls += 1;
+        return evaluatorPass(raw, `auto_mixed_${verifierCalls}`, ['内容准确']);
+      }
+      workerCalls += 1;
+      if (workerCalls % 2 === 1) {
+        return toolResponse(
+          'finish',
+          { summary: '文章写好了。', deliverable_paths: ['essay.md'] },
+          `tc_finish_${workerCalls}`,
+        );
+      }
+      return textResponse('文章已完成。');
+    });
+    try {
+      writeSystemMeta(
+        h.db,
+        SYSTEM_META_KEYS.uiPrefs,
+        JSON.stringify({ auto_approve_local_checkpoints: true }),
+      );
+      const runId = spawnRun(
+        h.runStore,
+        'human:text:mixed-manual-auto',
+        {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+          human_judgment_criteria: ['文风克制'],
+          human_checkpoints: [
+            { id: 'pick_direction', kind: 'direction', title: '确认方向', required: true },
+            { id: 'look_check', kind: 'aesthetic', title: '确认观感', required: true },
+          ],
+        },
+        { title: '写一篇随笔', criteria: ['内容准确'] },
+      );
+      writeWorkspaceFile(h, runId, 'essay.md', '# 随笔\n\n内容准确，条理清楚。\n');
+      const presentations: Array<{ action: string; includeDeliverables: boolean }> = [];
+      const worker = makeWorker(h, presentations);
+      await worker.drainQueuedRuns(1);
+
+      expect(h.runStore.requireRun(runId).status).toBe('awaiting_user');
+      const initialRows = h.checkpointStore.listRowsByRun(runId);
+      expect(initialRows).toHaveLength(1);
+      expect(initialRows[0]?.checkpoint_key).toBe('pick_direction');
+      expect(initialRows[0]?.status).toBe('pending');
+      const approvedId = initialRows[0]!.id;
+      const workerCallsAfterFirst = workerCalls;
+      const verifierCallsAfterFirst = verifierCalls;
+
+      decideHumanCheckpoint(checkpointDeps(h), {
+        checkpointId: approvedId,
+        decision: { decision: 'approved' },
+        actorDeviceId: 'dev_test',
+      });
+      await worker.drainQueuedRuns(1);
+
+      expect(workerCalls).toBe(workerCallsAfterFirst);
+      expect(verifierCalls).toBe(verifierCallsAfterFirst);
+      const done = h.runStore.requireRun(runId);
+      expect(done.status).toBe('completed');
+      expect(done.acceptance_status).toBe('verified_pass');
+      expect(presentations.some((item) => item.action === 'deliver')).toBe(true);
+      const finalRows = h.checkpointStore.listRowsByRun(runId);
+      expect(finalRows).toHaveLength(1);
+      expect(finalRows[0]?.id).toBe(approvedId);
+      expect(finalRows[0]?.status).toBe('approved');
+
+      const handoffRow = h.db
+        .prepare(
+          'SELECT structured_json FROM subagent_handoffs WHERE run_id = ? ORDER BY created_at DESC LIMIT 1',
+        )
+        .get(runId) as { structured_json: string };
+      const handoff = JSON.parse(handoffRow.structured_json) as Record<string, unknown>;
+      expect(handoff['status']).toBe('completed');
+      expect(handoff['checkpoint_refs']).toEqual([approvedId]);
+      const acceptanceEvidence = handoff['acceptance_evidence'] as Array<Record<string, unknown>>;
+      expect(
+        acceptanceEvidence.some(
+          (entry) =>
+            entry['kind'] === 'human' &&
+            entry['check_id'] === 'human.checkpoint' &&
+            entry['status'] === 'passed' &&
+            entry['evidence_ref'] === approvedId,
+        ),
+      ).toBe(true);
+      expect(
+        acceptanceEvidence.some(
+          (entry) =>
+            entry['kind'] === 'human' &&
+            entry['check_id'] === 'human.checkpoint' &&
+            entry['status'] === 'not_applicable',
+        ),
+      ).toBe(false);
+
+      const audits = h.db
+        .prepare(
+          "SELECT metadata_json FROM audit_logs WHERE action = 'checkpoint.auto_passed' AND target_ref = ?",
+        )
+        .all(runId) as Array<{ metadata_json: string }>;
+      expect(audits).toHaveLength(1);
+      const metadata = JSON.parse(audits[0]!.metadata_json) as {
+        checkpoint_keys?: string[];
+        approved_checkpoint_ids?: string[];
+      };
+      expect(metadata.checkpoint_keys).toEqual(
+        expect.arrayContaining(['look_check', expect.stringMatching(/^delivery:/)]),
+      );
+      expect(metadata.approved_checkpoint_ids).toEqual([approvedId]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('keeps audit evidence when a declared local checkpoint auto-passes and delivery was already manually approved', async () => {
+    let workerCalls = 0;
+    let verifierCalls = 0;
+    const h = setupRuntime((options) => {
+      const raw = JSON.stringify(options);
+      if (isEvaluatorPrompt(raw)) {
+        verifierCalls += 1;
+        return evaluatorPass(raw, `auto_satisfied_${verifierCalls}`, ['内容准确']);
+      }
+      workerCalls += 1;
+      if (workerCalls % 2 === 1) {
+        return toolResponse(
+          'finish',
+          { summary: '文章写好了。', deliverable_paths: ['essay.md'] },
+          `tc_finish_${workerCalls}`,
+        );
+      }
+      return textResponse('文章已完成。');
+    });
+    try {
+      const baseBrief: VerificationBrief = {
+        deliverable_count: 1,
+        artifact_kind: 'markdown_document',
+        artifact_kinds: ['markdown_document'],
+        human_judgment_criteria: ['文风克制'],
+      };
+      const runId = spawnRun(h.runStore, 'human:text:satisfied-auto-audit', baseBrief, {
+        title: '写一篇随笔',
+        criteria: ['内容准确'],
+      });
+      writeWorkspaceFile(h, runId, 'essay.md', '# 随笔\n\n内容准确，条理清楚。\n');
+      const presentations: Array<{ action: string; includeDeliverables: boolean }> = [];
+      const worker = makeWorker(h, presentations);
+      await worker.drainQueuedRuns(1);
+
+      expect(h.runStore.requireRun(runId).status).toBe('awaiting_user');
+      const initialRows = h.checkpointStore.listRowsByRun(runId);
+      expect(initialRows).toHaveLength(1);
+      const deliveryRow = initialRows[0]!;
+      expect(deliveryRow.checkpoint_key).toMatch(/^delivery:/);
+      expect(deliveryRow.status).toBe('pending');
+
+      updateRunBrief({
+        db: h.db,
+        runId,
+        createdBy: 'user',
+        instruction: '补上观感确认',
+        verificationBrief: {
+          ...baseBrief,
+          human_checkpoints: [
+            { id: 'look_check', kind: 'aesthetic', title: '确认观感', required: true },
+          ],
+        },
+      });
+      writeSystemMeta(
+        h.db,
+        SYSTEM_META_KEYS.uiPrefs,
+        JSON.stringify({ auto_approve_local_checkpoints: true }),
+      );
+      decideHumanCheckpoint(checkpointDeps(h), {
+        checkpointId: deliveryRow.id,
+        decision: { decision: 'approved' },
+        actorDeviceId: 'dev_test',
+      });
+      await worker.drainQueuedRuns(1);
+
+      const done = h.runStore.requireRun(runId);
+      expect(done.status).toBe('completed');
+      expect(done.acceptance_status).toBe('verified_pass');
+      expect(presentations.some((item) => item.action === 'deliver')).toBe(true);
+      const finalRows = h.checkpointStore.listRowsByRun(runId);
+      expect(finalRows).toHaveLength(1);
+      expect(finalRows[0]?.id).toBe(deliveryRow.id);
+      expect(finalRows[0]?.status).toBe('approved');
+
+      const handoffRow = h.db
+        .prepare(
+          'SELECT structured_json FROM subagent_handoffs WHERE run_id = ? ORDER BY created_at DESC LIMIT 1',
+        )
+        .get(runId) as { structured_json: string };
+      const handoff = JSON.parse(handoffRow.structured_json) as Record<string, unknown>;
+      expect(handoff['status']).toBe('completed');
+      expect(handoff['checkpoint_refs']).toEqual([deliveryRow.id]);
+      const acceptanceEvidence = handoff['acceptance_evidence'] as Array<Record<string, unknown>>;
+      expect(
+        acceptanceEvidence.some(
+          (entry) =>
+            entry['kind'] === 'human' &&
+            entry['check_id'] === 'human.checkpoint' &&
+            entry['status'] === 'passed' &&
+            entry['evidence_ref'] === deliveryRow.id,
+        ),
+      ).toBe(true);
+      expect(
+        acceptanceEvidence.some(
+          (entry) =>
+            entry['kind'] === 'human' &&
+            entry['check_id'] === 'human.checkpoint' &&
+            entry['status'] === 'not_applicable',
+        ),
+      ).toBe(false);
+
+      const audits = h.db
+        .prepare(
+          "SELECT metadata_json FROM audit_logs WHERE action = 'checkpoint.auto_passed' AND target_ref = ?",
+        )
+        .all(runId) as Array<{ metadata_json: string }>;
+      expect(audits).toHaveLength(1);
+      const metadata = JSON.parse(audits[0]!.metadata_json) as {
+        checkpoint_keys?: string[];
+        approved_checkpoint_ids?: string[];
+      };
+      expect(metadata.checkpoint_keys).toEqual(['look_check']);
+      expect(metadata.approved_checkpoint_ids).toEqual([deliveryRow.id]);
     } finally {
       h.cleanup();
     }

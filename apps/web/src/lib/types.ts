@@ -1430,6 +1430,7 @@ export interface UiPrefs {
   readonly heartbeat_enabled: boolean;
   readonly heartbeat_checks_per_day: number;
   readonly auto_approve_personality_edits: boolean;
+  readonly auto_approve_local_checkpoints: boolean;
   readonly show_receipt_entry: boolean;
 }
 
