@@ -1,10 +1,15 @@
 import { useState, type CSSProperties } from 'react';
+import { AnimatedCheck as Check, AnimatedRotateCcw as RotateCcw } from '../motion/icons/index.js';
 import type { ThemePreference } from '@ailora/design-tokens';
-import { Check, ArrowCounterClockwise as RotateCcw } from '@phosphor-icons/react';
+
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
 import { THEME_OPTIONS, type ThemeOptionMeta, type ThemePreviewPalette } from '../../lib/theme.js';
 import { Switch } from '../ui/Switch.js';
+import { MagicCard } from '../magicui/magic-card.js';
+import { AnimatedBackground } from '../motion-primitives/animated-background.js';
+import { runAnimatedThemeTransition } from '../magicui/animated-theme-toggler.js';
+import { useAiloraMotion } from '../../lib/motion-runtime.js';
 import type { FontScale, LocaleCode, MotionIntensity, UiPrefs } from '../../lib/types.js';
 
 export interface AppearanceSectionProps {
@@ -92,6 +97,7 @@ export function AppearanceSection({
   onNotify,
 }: AppearanceSectionProps) {
   const [pending, setPending] = useState<string | null>(null);
+  const { reduced } = useAiloraMotion();
 
   const run = async (key: string, task: () => Promise<void>) => {
     if (pending) return;
@@ -118,22 +124,30 @@ export function AppearanceSection({
           {THEME_OPTIONS.map((opt) => {
             const active = themePref === opt.id;
             return (
-              <button
+              <MagicCard
                 key={opt.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => onSelectTheme(opt.id)}
-                className="settings-theme-card"
-                data-active={active}
+                className="rounded-[14px] h-full"
+                gradientSize={160}
+                gradientOpacity={0.08}
               >
-                <ThemePreview option={opt} />
-                <span className="settings-theme-label">
-                  {copy.common.themeLabels[opt.id] ?? opt.id}
-                </span>
-                {active ? (
-                  <Check size={16} className="settings-theme-check" aria-hidden="true" />
-                ) : null}
-              </button>
+                <button
+                  type="button"
+                  aria-pressed={active}
+                  onClick={(e) =>
+                    runAnimatedThemeTransition(e, () => onSelectTheme(opt.id), reduced)
+                  }
+                  className="settings-theme-card h-full w-full"
+                  data-active={active}
+                >
+                  <ThemePreview option={opt} />
+                  <span className="settings-theme-label">
+                    {copy.common.themeLabels[opt.id] ?? opt.id}
+                  </span>
+                  {active ? (
+                    <Check size={16} className="settings-theme-check" aria-hidden="true" />
+                  ) : null}
+                </button>
+              </MagicCard>
             );
           })}
         </div>
@@ -145,25 +159,32 @@ export function AppearanceSection({
             <div className="settings-eyebrow">{copy.settings.appearance.eyebrowInterface}</div>
             <h4 className="settings-card-title">{copy.settings.appearance.languageTitle}</h4>
             <div className="settings-segmented" role="group" aria-label={copy.languageTitle}>
-              {(['zh-CN', 'en-US'] as const).map((loc) => {
-                const active = locale === loc;
-                return (
-                  <button
-                    key={loc}
-                    type="button"
-                    aria-pressed={active}
-                    disabled={pending === 'locale'}
-                    onClick={() => {
-                      if (active) return;
-                      void run('locale', () => onSelectLocale(loc));
-                    }}
-                    className="settings-seg"
-                    data-active={active}
-                  >
-                    {copy.settings.appearance.localeLabels[loc]}
-                  </button>
-                );
-              })}
+              <AnimatedBackground
+                value={locale}
+                layoutIdPrefix="locale-seg"
+                className="rounded-[7px] bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
+              >
+                {(['zh-CN', 'en-US'] as const).map((loc) => {
+                  const active = locale === loc;
+                  return (
+                    <button
+                      key={loc}
+                      data-id={loc}
+                      type="button"
+                      aria-pressed={active}
+                      disabled={pending === 'locale'}
+                      onClick={() => {
+                        if (active) return;
+                        void run('locale', () => onSelectLocale(loc));
+                      }}
+                      className="settings-seg"
+                      data-active={active}
+                    >
+                      {copy.settings.appearance.localeLabels[loc]}
+                    </button>
+                  );
+                })}
+              </AnimatedBackground>
             </div>
           </div>
 
@@ -175,33 +196,40 @@ export function AppearanceSection({
               role="group"
               aria-label={copy.settings.appearance.fontSizeAria}
             >
-              {(
-                [
-                  'small',
-                  'compact',
-                  'comfortable',
-                  'large',
-                  'xlarge',
-                ] as const satisfies ReadonlyArray<FontScale>
-              ).map((fontScale) => {
-                const active = uiPrefs.font_scale === fontScale;
-                return (
-                  <button
-                    key={fontScale}
-                    type="button"
-                    aria-pressed={active}
-                    disabled={pending === 'font'}
-                    onClick={() => {
-                      if (active) return;
-                      void run('font', () => onPatchUiPrefs({ font_scale: fontScale }));
-                    }}
-                    className="settings-seg"
-                    data-active={active}
-                  >
-                    {copy.settings.appearance.fontScales[fontScale]}
-                  </button>
-                );
-              })}
+              <AnimatedBackground
+                value={uiPrefs.font_scale}
+                layoutIdPrefix="font-seg"
+                className="rounded-[7px] bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
+              >
+                {(
+                  [
+                    'small',
+                    'compact',
+                    'comfortable',
+                    'large',
+                    'xlarge',
+                  ] as const satisfies ReadonlyArray<FontScale>
+                ).map((fontScale) => {
+                  const active = uiPrefs.font_scale === fontScale;
+                  return (
+                    <button
+                      key={fontScale}
+                      data-id={fontScale}
+                      type="button"
+                      aria-pressed={active}
+                      disabled={pending === 'font'}
+                      onClick={() => {
+                        if (active) return;
+                        void run('font', () => onPatchUiPrefs({ font_scale: fontScale }));
+                      }}
+                      className="settings-seg"
+                      data-active={active}
+                    >
+                      {copy.settings.appearance.fontScales[fontScale]}
+                    </button>
+                  );
+                })}
+              </AnimatedBackground>
             </div>
             <div className="settings-font-sample" aria-hidden="true">
               {copy.settings.appearance.fontSample}
@@ -227,6 +255,7 @@ export function AppearanceSection({
                 return (
                   <button
                     key={level}
+                    data-id={level}
                     type="button"
                     aria-pressed={active}
                     disabled={pending === 'motion'}
@@ -234,10 +263,19 @@ export function AppearanceSection({
                       if (active) return;
                       void run('motion', () => onPatchUiPrefs({ motion_intensity: level }));
                     }}
-                    className="settings-seg"
+                    className="relative settings-seg"
                     data-active={active}
                   >
-                    {copy.settings.appearance.motionLevels[level]}
+                    {active ? (
+                      <span
+                        data-mp-pill="true"
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 rounded-[7px] bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
+                      />
+                    ) : null}
+                    <span className="relative z-[1] inline-flex items-center justify-center gap-1.5">
+                      {copy.settings.appearance.motionLevels[level]}
+                    </span>
                   </button>
                 );
               },

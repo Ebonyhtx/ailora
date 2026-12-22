@@ -1,33 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, RefObject } from 'react';
 import type { PresenceState, ProgressState } from '@ailora/protocol';
-import {
-  AlignLeft,
-  Clock,
-  FileText,
-  FilmStrip as Film,
-  FolderOpen,
-  SquaresFour as LayoutGrid,
-  LinkSimple as Link2,
-  CornersOut as Maximize2,
-  Stop,
-  CornersIn as Minimize2,
-  Target,
-} from '@phosphor-icons/react';
+import { Film, Square as Stop, Target } from 'lucide-react';
 import { Tooltip } from './ui/Tooltip.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
-import { SoundRibbon, resolveRibbonState } from './motion/SoundRibbon.js';
+import { SoundRibbon } from './motion/SoundRibbon.js';
+import { BorderBeam } from './magicui/border-beam.js';
 import {
   AnimatedArrowUp,
   AnimatedMicrophone,
   AnimatedPlus,
   AnimatedX,
+  AnimatedAlignLeft as AlignLeft,
+  AnimatedClock as Clock,
+  AnimatedFileText as FileText,
+  AnimatedFolderOpen as FolderOpen,
+  AnimatedLayoutGrid as LayoutGrid,
+  AnimatedLink as Link2,
+  AnimatedMaximize2 as Maximize2,
+  AnimatedMinimize as Minimize2,
 } from './motion/icons/index.js';
 import { useMagnetic } from '../lib/use-magnetic.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import type {
+  BoardRecord,
   ComposerContextRef,
   ComposerContextRefKind,
+  LibraryItemRecord,
   LocaleCode,
   MessageAttachmentRef,
   MessageQuote,
@@ -51,6 +50,7 @@ export interface ComposerDockProps {
     | null
     | undefined;
   readonly recording: boolean;
+  readonly streaming?: boolean | undefined;
   readonly presence?: PresenceState | undefined;
   readonly progress?: ProgressState | undefined;
   readonly onChangeText: (next: string) => void;
@@ -58,31 +58,35 @@ export interface ComposerDockProps {
   readonly onRemoveRef: (id: string) => void;
   readonly onUpdateSnippetRef: (id: string, content: string) => void;
   readonly onAddSnippetRef: (pastedText: string) => void;
+  readonly onAddContextRef?: ((ref: ComposerContextRef) => void) | undefined;
+  readonly mentionBoards?: readonly BoardRecord[] | undefined;
+  readonly mentionItems?: readonly LibraryItemRecord[] | undefined;
   readonly onClearReplyQuote: () => void;
   readonly onStageFiles: (files: FileList | readonly File[]) => void;
   readonly onRemoveAttachment: (libraryItemId: string) => void;
   readonly onToggleVoice: () => void;
   readonly onSend: () => void;
+  readonly onStop?: (() => void) | undefined;
   readonly onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => void;
 }
 
 function renderRefIcon(kind: ComposerContextRefKind) {
   switch (kind) {
     case 'board':
-      return <LayoutGrid size={16} weight="duotone" aria-hidden="true" />;
+      return <LayoutGrid size={16} weight="regular" aria-hidden="true" />;
     case 'goal':
-      return <Target size={16} weight="duotone" aria-hidden="true" />;
+      return <Target size={16} aria-hidden="true" />;
     case 'commitment':
-      return <Clock size={16} weight="duotone" aria-hidden="true" />;
+      return <Clock size={16} weight="regular" aria-hidden="true" />;
     case 'file':
-      return <FolderOpen size={16} weight="duotone" aria-hidden="true" />;
+      return <FolderOpen size={16} weight="regular" aria-hidden="true" />;
     case 'link':
-      return <Link2 size={16} weight="duotone" aria-hidden="true" />;
+      return <Link2 size={16} weight="regular" aria-hidden="true" />;
     case 'snippet':
-      return <AlignLeft size={16} weight="duotone" aria-hidden="true" />;
+      return <AlignLeft size={16} weight="regular" aria-hidden="true" />;
     case 'library':
     default:
-      return <FileText size={16} weight="duotone" aria-hidden="true" />;
+      return <FileText size={16} weight="regular" aria-hidden="true" />;
   }
 }
 
@@ -104,20 +108,27 @@ export function ComposerDock({
   transientAction,
   recording,
   presence,
-  progress,
   onChangeText,
   onTypingChange,
   onRemoveRef,
   onUpdateSnippetRef,
   onAddSnippetRef,
+  onAddContextRef,
+  mentionBoards = [],
+  mentionItems = [],
   onClearReplyQuote,
+  streaming = false,
   onStageFiles,
   onRemoveAttachment,
   onToggleVoice,
   onSend,
+  onStop,
   onKeyDown,
 }: ComposerDockProps) {
   const [expanded, setExpanded] = useState(false);
+  const [composerFocused, setComposerFocused] = useState(false);
+  const [paletteIndex, setPaletteIndex] = useState(0);
+  const [paletteDismissedFor, setPaletteDismissedFor] = useState<string | null>(null);
   const [editingRefId, setEditingRefId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
   const [imagePreview, setImagePreview] = useState<{ url: string; title: string } | null>(null);
@@ -136,8 +147,132 @@ export function ComposerDock({
   const lineBreaks = useMemo(() => (value.match(/\n/g) ?? []).length, [value]);
   const showExpandToggle = expanded || value.length >= 90 || lineBreaks >= 2;
   const canSend = Boolean(value.trim() || stagedAttachments.length > 0 || stagedRefs.length > 0);
-  const ribbonState = resolveRibbonState({ recording, presence, progress });
   const sendMagnet = useMagnetic<HTMLButtonElement>();
+
+  const slashMatch = /^\/([^\s]*)$/.exec(value);
+  const mentionMatch = !slashMatch ? /(?:^|\s)@([^\s@]*)$/.exec(value) : null;
+  const paletteQuery = slashMatch
+    ? (slashMatch[1] ?? '')
+    : mentionMatch
+      ? (mentionMatch[1] ?? '')
+      : '';
+  const paletteKey = slashMatch
+    ? `slash:${paletteQuery}`
+    : mentionMatch
+      ? `mention:${paletteQuery}`
+      : null;
+
+  const slashCommands = useMemo(
+    () =>
+      [
+        {
+          id: 'cmd-app',
+          token: '/app',
+          title: copy.chat.slashAppTitle,
+          desc: copy.chat.slashAppDesc,
+          insert: copy.chat.slashAppInsert,
+        },
+        {
+          id: 'cmd-sum',
+          token: '/sum',
+          title: copy.chat.slashSumTitle,
+          desc: copy.chat.slashSumDesc,
+          insert: copy.chat.slashSumInsert,
+        },
+        {
+          id: 'cmd-remind',
+          token: '/remind',
+          title: copy.chat.slashRemindTitle,
+          desc: copy.chat.slashRemindDesc,
+          insert: copy.chat.slashRemindInsert,
+        },
+        {
+          id: 'cmd-find',
+          token: '/find',
+          title: copy.chat.slashFindTitle,
+          desc: copy.chat.slashFindDesc,
+          insert: copy.chat.slashFindInsert,
+        },
+      ].filter(
+        (cmd) =>
+          !paletteQuery ||
+          cmd.token.toLowerCase().includes(paletteQuery.toLowerCase()) ||
+          cmd.title.toLowerCase().includes(paletteQuery.toLowerCase()),
+      ),
+    [copy.chat, paletteQuery],
+  );
+
+  const mentionCandidates = useMemo(() => {
+    const q = paletteQuery.trim().toLowerCase();
+    const out: Array<{
+      readonly id: string;
+      readonly kind: ComposerContextRefKind;
+      readonly title: string;
+      readonly subtitle: string;
+      readonly ref: ComposerContextRef;
+    }> = [];
+    for (const b of mentionBoards) {
+      if (q && !b.title.toLowerCase().includes(q)) continue;
+      out.push({
+        id: `board:${b.id}`,
+        kind: 'board',
+        title: b.title,
+        subtitle: copy.collection.appBadge,
+        ref: { id: `board:${b.id}`, kind: 'board', title: b.title, board_id: b.id },
+      });
+    }
+    for (const item of mentionItems) {
+      if (q && !item.title.toLowerCase().includes(q)) continue;
+      out.push({
+        id: `lib:${item.id}`,
+        kind: 'library',
+        title: item.title,
+        subtitle: copy.collection.filterDocs,
+        ref: { id: `lib:${item.id}`, kind: 'library', title: item.title, library_item_id: item.id },
+      });
+    }
+    return out.slice(0, 6);
+  }, [
+    copy.collection.appBadge,
+    copy.collection.filterDocs,
+    mentionBoards,
+    mentionItems,
+    paletteQuery,
+  ]);
+
+  const showSlashPalette =
+    Boolean(slashMatch) && paletteDismissedFor !== paletteKey && slashCommands.length > 0;
+  const showMentionPalette =
+    Boolean(mentionMatch) &&
+    Boolean(onAddContextRef) &&
+    paletteDismissedFor !== paletteKey &&
+    mentionCandidates.length > 0;
+  const paletteVisible = showSlashPalette || showMentionPalette;
+  const paletteLen = showSlashPalette
+    ? slashCommands.length
+    : showMentionPalette
+      ? mentionCandidates.length
+      : 0;
+
+  useEffect(() => {
+    setPaletteIndex(0);
+  }, [paletteKey]);
+
+  const applySlashCommand = (insertText: string) => {
+    onChangeText(insertText);
+    onTypingChange(true);
+    setPaletteDismissedFor(null);
+    window.requestAnimationFrame(() => composerRef.current?.focus());
+  };
+
+  const applyMentionCandidate = (ref: ComposerContextRef) => {
+    if (!onAddContextRef) return;
+    onAddContextRef(ref);
+    const cleaned = value.replace(/(?:^|\s)@[^\s@]*$/, (m) => (m.startsWith(' ') ? ' ' : ''));
+    onChangeText(cleaned);
+    setPaletteDismissedFor(null);
+    window.requestAnimationFrame(() => composerRef.current?.focus());
+  };
 
   useEffect(() => {
     const el = composerRef.current;
@@ -186,6 +321,34 @@ export function ComposerDock({
   };
 
   const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (paletteVisible && paletteLen > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setPaletteIndex((prev) => (prev + 1) % paletteLen);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setPaletteIndex((prev) => (prev - 1 + paletteLen) % paletteLen);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPaletteDismissedFor(paletteKey);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        if (showSlashPalette) {
+          const picked = slashCommands[Math.min(paletteIndex, slashCommands.length - 1)];
+          if (picked) applySlashCommand(picked.insert);
+        } else if (showMentionPalette) {
+          const picked = mentionCandidates[Math.min(paletteIndex, mentionCandidates.length - 1)];
+          if (picked) applyMentionCandidate(picked.ref);
+        }
+        return;
+      }
+    }
     if (
       e.key === 'Backspace' &&
       value.length === 0 &&
@@ -239,276 +402,401 @@ export function ComposerDock({
         </div>
       ) : null}
 
-      <div className="composer-pill">
-        {replyQuote ? (
-          <div className="composer-quote">
-            <span className="composer-quote-label">
-              {replyQuote.role === 'user' ? copy.composerReplyToMe : copy.composerReplyToAilora}
-            </span>
-            <span className="composer-quote-text">{replyQuote.excerpt}</span>
-            <button
-              type="button"
-              aria-label={copy.composerClearReply}
-              onClick={onClearReplyQuote}
-              className="composer-quote-close"
-            >
-              <AnimatedX size={16} weight="duotone" />
-            </button>
-          </div>
-        ) : null}
-
-        {stagedRefs.length > 0 || stagedAttachments.length > 0 ? (
-          <div className="composer-tokens">
-            {stagedRefs.map((ref) => (
-              <div
-                key={ref.id}
-                data-ref-kind={ref.kind}
-                data-editing={editingRefId === ref.id ? 'true' : undefined}
-                className="composer-token"
-              >
+      {paletteVisible ? (
+        <div
+          role="listbox"
+          aria-label={showSlashPalette ? copy.chat.slashPaletteAria : copy.chat.mentionPaletteAria}
+          className="mb-2 mx-auto w-full max-w-[660px] rounded-2xl p-1.5"
+          style={{
+            background: 'var(--ailora-surface-elevated)',
+            border: '1px solid var(--ailora-border-strong)',
+            boxShadow: 'var(--ailora-shadow-lifted)',
+          }}
+        >
+          {showSlashPalette
+            ? slashCommands.map((cmd, idx) => (
                 <button
+                  key={cmd.id}
                   type="button"
-                  className="composer-token-main"
-                  onClick={() => handleTokenClick(ref)}
-                  aria-label={ref.kind === 'snippet' ? copy.composerTokenEdit : ref.title}
+                  role="option"
+                  aria-selected={idx === paletteIndex}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applySlashCommand(cmd.insert);
+                  }}
+                  onMouseEnter={() => setPaletteIndex(idx)}
+                  className="flex w-full items-center justify-between gap-3 rounded-xl border-0 px-3 py-2 text-left text-xs cursor-pointer transition-colors"
+                  style={{
+                    background:
+                      idx === paletteIndex
+                        ? 'color-mix(in srgb, var(--ailora-accent-seal) 10%, var(--ailora-surface-paper))'
+                        : 'transparent',
+                    color: 'var(--ailora-text-primary)',
+                  }}
                 >
-                  {ref.kind === 'snippet' ? (
-                    <span className="composer-token-quote" aria-hidden="true">
-                      “
-                    </span>
-                  ) : (
+                  <span className="flex items-center gap-2 min-w-0">
                     <span
-                      className="composer-token-icon"
-                      style={{ color: 'var(--ailora-accent-seal)' }}
+                      className="ailora-mono rounded-md px-1.5 py-0.5 text-[10.5px] font-medium shrink-0"
+                      style={{
+                        background: 'var(--ailora-surface-subtle)',
+                        color: 'var(--ailora-accent-seal)',
+                      }}
                     >
-                      {renderRefIcon(ref.kind)}
+                      {cmd.token}
                     </span>
-                  )}
-                  <span className="composer-token-text">
-                    {ref.kind === 'snippet' ? snippetPreview(ref) : ref.title}
+                    <span className="font-medium truncate">{cmd.title}</span>
+                  </span>
+                  <span
+                    className="truncate text-[11px]"
+                    style={{ color: 'var(--ailora-text-muted)' }}
+                  >
+                    {cmd.desc}
                   </span>
                 </button>
+              ))
+            : mentionCandidates.map((cand, idx) => (
                 <button
+                  key={cand.id}
                   type="button"
-                  aria-label={`${copy.composerRemoveRef} ${ref.title}`}
-                  onClick={() => {
-                    if (editingRefId === ref.id) setEditingRefId(null);
-                    onRemoveRef(ref.id);
+                  role="option"
+                  aria-selected={idx === paletteIndex}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applyMentionCandidate(cand.ref);
                   }}
-                  className="composer-token-remove"
+                  onMouseEnter={() => setPaletteIndex(idx)}
+                  className="flex w-full items-center justify-between gap-3 rounded-xl border-0 px-3 py-2 text-left text-xs cursor-pointer transition-colors"
+                  style={{
+                    background:
+                      idx === paletteIndex
+                        ? 'color-mix(in srgb, var(--ailora-accent-seal) 10%, var(--ailora-surface-paper))'
+                        : 'transparent',
+                    color: 'var(--ailora-text-primary)',
+                  }}
                 >
-                  <AnimatedX size={16} weight="duotone" />
-                </button>
-              </div>
-            ))}
-
-            {stagedAttachments.map((att) => {
-              const isImg = att.mime_type.startsWith('image/');
-              const isVid = att.mime_type.startsWith('video/');
-              return (
-                <div key={att.library_item_id} className="composer-token">
-                  {isImg ? (
-                    <button
-                      type="button"
-                      className="composer-token-thumb"
-                      aria-label={copy.common.viewAttachmentTemplate.replace('{title}', att.title)}
-                      onClick={() =>
-                        setImagePreview({
-                          url: `/api/library/${encodeURIComponent(att.library_item_id)}/raw`,
-                          title: att.title,
-                        })
-                      }
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="inline-flex shrink-0"
+                      style={{ color: 'var(--ailora-accent-seal)' }}
                     >
-                      <img
-                        src={`/api/library/${encodeURIComponent(att.library_item_id)}/raw`}
-                        alt={att.title}
-                        width={26}
-                        height={26}
-                        loading="lazy"
-                        decoding="async"
-                      />
-                    </button>
-                  ) : (
-                    <span className="composer-token-icon">
-                      {isVid ? (
-                        <Film size={16} aria-hidden="true" />
-                      ) : (
-                        <FileText size={16} weight="duotone" aria-hidden="true" />
-                      )}
+                      {renderRefIcon(cand.kind)}
                     </span>
-                  )}
-                  <span className="composer-token-text">{att.title}</span>
-                  <button
-                    type="button"
-                    aria-label={`${copy.composerRemoveAttachment} ${att.title}`}
-                    onClick={() => onRemoveAttachment(att.library_item_id)}
-                    className="composer-token-remove"
+                    <span className="font-medium truncate">{cand.title}</span>
+                  </span>
+                  <span
+                    className="shrink-0 text-[11px]"
+                    style={{ color: 'var(--ailora-text-muted)' }}
                   >
-                    <AnimatedX size={16} weight="duotone" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
+                    {cand.subtitle}
+                  </span>
+                </button>
+              ))}
+        </div>
+      ) : null}
 
-        {editingRefId ? (
-          <div className="composer-token-editor">
-            <textarea
-              value={editingText}
-              onChange={(e) => setEditingText(e.target.value)}
-              rows={3}
-              className="composer-token-editor-field"
-              aria-label={copy.composerTokenEdit}
-            />
-            <div className="composer-token-editor-actions">
+      <div className="composer-pill-beam-host">
+        {composerFocused || streaming ? (
+          <BorderBeam duration={4.4} colorFrom="#ffaa40" colorTo="#9c40ff" />
+        ) : null}
+        <div
+          className="composer-pill"
+          onFocusCapture={() => setComposerFocused(true)}
+          onBlurCapture={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setComposerFocused(false);
+            }
+          }}
+        >
+          {replyQuote ? (
+            <div className="composer-quote">
+              <span className="composer-quote-label">
+                {replyQuote.role === 'user' ? copy.composerReplyToMe : copy.composerReplyToAilora}
+              </span>
+              <span className="composer-quote-text">{replyQuote.excerpt}</span>
               <button
                 type="button"
-                className="composer-token-editor-done"
-                onClick={() => {
-                  if (editingText.trim()) {
-                    onUpdateSnippetRef(editingRefId, editingText);
-                  } else {
-                    onRemoveRef(editingRefId);
-                  }
-                  setEditingRefId(null);
-                }}
+                aria-label={copy.composerClearReply}
+                onClick={onClearReplyQuote}
+                className="composer-quote-close"
               >
-                {copy.composerTokenDone}
-              </button>
-              <button
-                type="button"
-                className="composer-token-editor-cancel"
-                onClick={() => setEditingRefId(null)}
-              >
-                {copy.composerTokenCancel}
+                <AnimatedX size={16} weight="regular" />
               </button>
             </div>
-          </div>
-        ) : null}
+          ) : null}
 
-        <div className="flex w-full items-end gap-1">
-          <input
-            ref={uploadInputRef}
-            type="file"
-            multiple
-            aria-label={copy.composerAttachChat}
-            className="hidden"
-            onChange={(e) => {
-              const files = e.target.files;
-              if (files && files.length > 0) void onStageFiles(files);
-              e.target.value = '';
-            }}
-          />
-          <Tooltip label={copy.composerAttachChat}>
-            <button
-              type="button"
-              className="icon-btn shrink-0"
+          {stagedRefs.length > 0 || stagedAttachments.length > 0 ? (
+            <div className="composer-tokens">
+              {stagedRefs.map((ref) => (
+                <div
+                  key={ref.id}
+                  data-ref-kind={ref.kind}
+                  data-editing={editingRefId === ref.id ? 'true' : undefined}
+                  className="composer-token"
+                >
+                  <button
+                    type="button"
+                    className="composer-token-main"
+                    onClick={() => handleTokenClick(ref)}
+                    aria-label={ref.kind === 'snippet' ? copy.composerTokenEdit : ref.title}
+                  >
+                    {ref.kind === 'snippet' ? (
+                      <span className="composer-token-quote" aria-hidden="true">
+                        “
+                      </span>
+                    ) : (
+                      <span
+                        className="composer-token-icon"
+                        style={{ color: 'var(--ailora-accent-seal)' }}
+                      >
+                        {renderRefIcon(ref.kind)}
+                      </span>
+                    )}
+                    <span className="composer-token-text">
+                      {ref.kind === 'snippet' ? snippetPreview(ref) : ref.title}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`${copy.composerRemoveRef} ${ref.title}`}
+                    onClick={() => {
+                      if (editingRefId === ref.id) setEditingRefId(null);
+                      onRemoveRef(ref.id);
+                    }}
+                    className="composer-token-remove"
+                  >
+                    <AnimatedX size={16} weight="regular" />
+                  </button>
+                </div>
+              ))}
 
+              {stagedAttachments.map((att) => {
+                const isImg = att.mime_type.startsWith('image/');
+                const isVid = att.mime_type.startsWith('video/');
+                return (
+                  <div key={att.library_item_id} className="composer-token">
+                    {isImg ? (
+                      <button
+                        type="button"
+                        className="composer-token-thumb"
+                        aria-label={copy.common.viewAttachmentTemplate.replace(
+                          '{title}',
+                          att.title,
+                        )}
+                        onClick={() =>
+                          setImagePreview({
+                            url: `/api/library/${encodeURIComponent(att.library_item_id)}/raw`,
+                            title: att.title,
+                          })
+                        }
+                      >
+                        <img
+                          src={`/api/library/${encodeURIComponent(att.library_item_id)}/raw`}
+                          alt={att.title}
+                          width={26}
+                          height={26}
+                          loading="lazy"
+                          decoding="async"
+                        />
+                      </button>
+                    ) : (
+                      <span className="composer-token-icon">
+                        {isVid ? (
+                          <Film size={16} aria-hidden="true" />
+                        ) : (
+                          <FileText size={16} weight="regular" aria-hidden="true" />
+                        )}
+                      </span>
+                    )}
+                    <span className="composer-token-text">{att.title}</span>
+                    <button
+                      type="button"
+                      aria-label={`${copy.composerRemoveAttachment} ${att.title}`}
+                      onClick={() => onRemoveAttachment(att.library_item_id)}
+                      className="composer-token-remove"
+                    >
+                      <AnimatedX size={16} weight="regular" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {editingRefId ? (
+            <div className="composer-token-editor">
+              <textarea
+                value={editingText}
+                onChange={(e) => setEditingText(e.target.value)}
+                rows={3}
+                className="composer-token-editor-field"
+                aria-label={copy.composerTokenEdit}
+              />
+              <div className="composer-token-editor-actions">
+                <button
+                  type="button"
+                  className="composer-token-editor-done"
+                  onClick={() => {
+                    if (editingText.trim()) {
+                      onUpdateSnippetRef(editingRefId, editingText);
+                    } else {
+                      onRemoveRef(editingRefId);
+                    }
+                    setEditingRefId(null);
+                  }}
+                >
+                  {copy.composerTokenDone}
+                </button>
+                <button
+                  type="button"
+                  className="composer-token-editor-cancel"
+                  onClick={() => setEditingRefId(null)}
+                >
+                  {copy.composerTokenCancel}
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="flex w-full items-end gap-1">
+            <input
+              ref={uploadInputRef}
+              type="file"
+              multiple
               aria-label={copy.composerAttachChat}
-              onClick={() => uploadInputRef.current?.click()}
-            >
-              <AnimatedPlus size={20} weight="duotone" />
-            </button>
-          </Tooltip>
-
-          <textarea
-            id="ailoraComposer"
-            ref={composerRef}
-            rows={1}
-            aria-label={copy.composerInputLabel}
-            value={value}
-            data-expanded={expanded ? 'true' : 'false'}
-            onChange={(e) => {
-              const nextVal = e.target.value;
-              onChangeText(nextVal);
-              onTypingChange(nextVal.trim().length > 0);
-            }}
-            onPaste={(e) => {
-              const files = e.clipboardData?.files;
-              if (files && files.length > 0) {
-                e.preventDefault();
-                void onStageFiles(files);
-                return;
-              }
-              const pasted = e.clipboardData?.getData('text/plain') ?? '';
-              if (pasted && isLongPasteText(pasted)) {
-                e.preventDefault();
-                onAddSnippetRef(pasted);
-              }
-            }}
-            onKeyDown={handleComposerKeyDown}
-            placeholder={copy.composerPlaceholder}
-            className="composer-textarea"
-          />
-
-          {showExpandToggle ? (
-            <Tooltip label={expanded ? copy.composerCollapse : copy.composerExpand}>
+              className="hidden"
+              onChange={(e) => {
+                const files = e.target.files;
+                if (files && files.length > 0) void onStageFiles(files);
+                e.target.value = '';
+              }}
+            />
+            <Tooltip label={copy.composerAttachChat}>
               <button
                 type="button"
                 className="icon-btn shrink-0"
 
-                aria-label={expanded ? copy.composerCollapse : copy.composerExpand}
-                aria-pressed={expanded}
-                onClick={() => setExpanded((v) => !v)}
+                aria-label={copy.composerAttachChat}
+                onClick={() => uploadInputRef.current?.click()}
               >
-                {expanded ? (
-                  <Minimize2 size={16} weight="duotone" aria-hidden="true" />
+                <AnimatedPlus size={22} weight="regular" />
+              </button>
+            </Tooltip>
+
+            <textarea
+              id="ailoraComposer"
+              ref={composerRef}
+              rows={1}
+              aria-label={copy.composerInputLabel}
+              value={value}
+              data-expanded={expanded ? 'true' : 'false'}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                onChangeText(nextVal);
+                onTypingChange(nextVal.trim().length > 0);
+              }}
+              onPaste={(e) => {
+                const files = e.clipboardData?.files;
+                if (files && files.length > 0) {
+                  e.preventDefault();
+                  void onStageFiles(files);
+                  return;
+                }
+                const pasted = e.clipboardData?.getData('text/plain') ?? '';
+                if (pasted && isLongPasteText(pasted)) {
+                  e.preventDefault();
+                  onAddSnippetRef(pasted);
+                }
+              }}
+              onKeyDown={handleComposerKeyDown}
+              placeholder={copy.composerPlaceholder}
+              className="composer-textarea"
+            />
+
+            {showExpandToggle ? (
+              <Tooltip label={expanded ? copy.composerCollapse : copy.composerExpand}>
+                <button
+                  type="button"
+                  className="icon-btn shrink-0"
+
+                  aria-label={expanded ? copy.composerCollapse : copy.composerExpand}
+                  aria-pressed={expanded}
+                  onClick={() => setExpanded((v) => !v)}
+                >
+                  {expanded ? (
+                    <Minimize2 size={16} weight="regular" aria-hidden="true" />
+                  ) : (
+                    <Maximize2 size={16} weight="regular" aria-hidden="true" />
+                  )}
+                </button>
+              </Tooltip>
+            ) : null}
+
+            <Tooltip label={copy.composerVoice}>
+              <button
+                type="button"
+                className={`icon-btn shrink-0 ${recording ? 'is-active' : ''}`}
+                data-recording={recording ? 'true' : 'false'}
+                aria-label={copy.composerVoice}
+                aria-pressed={recording}
+                onClick={onToggleVoice}
+              >
+                {recording ? (
+                  <Stop
+                    size={16}
+                    aria-hidden="true"
+                    style={{ color: 'var(--ailora-accent-seal)' }}
+                  />
                 ) : (
-                  <Maximize2 size={16} weight="duotone" aria-hidden="true" />
+                  <AnimatedMicrophone
+                    size={22}
+                    weight="regular"
+                    recording={presence === 'listening'}
+                  />
                 )}
               </button>
             </Tooltip>
-          ) : null}
 
-          <Tooltip label={copy.composerVoice}>
-            <button
-              type="button"
-              className={`icon-btn shrink-0 ${recording ? 'is-active' : ''}`}
-              data-recording={recording ? 'true' : 'false'}
-              aria-label={copy.composerVoice}
-              aria-pressed={recording}
-              onClick={onToggleVoice}
-            >
-              {recording ? (
-                <Stop
-                  size={16}
-                  weight="fill"
-                  aria-hidden="true"
-                  style={{ color: 'var(--ailora-accent-seal)' }}
-                />
-              ) : (
-                <AnimatedMicrophone
-                  size={20}
-                  weight="duotone"
-                  recording={presence === 'listening'}
-                />
-              )}
-            </button>
-          </Tooltip>
-
-          <Tooltip label={copy.composerSend}>
-            <button
-              type="button"
-              className="icon-btn icon-btn-seal composer-send-btn shrink-0"
-              aria-label={copy.composerSend}
-              disabled={!canSend}
-              onClick={onSend}
-              onPointerMove={sendMagnet.onPointerMove}
-              onPointerLeave={sendMagnet.onPointerLeave}
-            >
-              <span className="composer-send-magnet">
-                <AnimatedArrowUp size={20} weight="fill" />
-              </span>
-            </button>
-          </Tooltip>
-        </div>
-        <div
-          className="composer-ribbon-slot"
-          data-active={ribbonState !== 'idle' ? 'true' : 'false'}
-          aria-hidden="true"
-        >
-          <SoundRibbon state={ribbonState} variant="dock" />
+            {streaming && onStop ? (
+              <Tooltip label={copy.composerStop}>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-seal composer-send-btn shrink-0"
+                  aria-label={copy.composerStop}
+                  data-streaming-stop="true"
+                  onClick={onStop}
+                  onPointerMove={sendMagnet.onPointerMove}
+                  onPointerLeave={sendMagnet.onPointerLeave}
+                >
+                  <span className="composer-send-magnet">
+                    <Stop size={15} fill="currentColor" aria-hidden="true" />
+                  </span>
+                </button>
+              </Tooltip>
+            ) : (
+              <Tooltip label={copy.composerSend}>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-seal composer-send-btn shrink-0"
+                  aria-label={copy.composerSend}
+                  disabled={!canSend}
+                  onClick={onSend}
+                  onPointerMove={sendMagnet.onPointerMove}
+                  onPointerLeave={sendMagnet.onPointerLeave}
+                >
+                  <span className="composer-send-magnet">
+                    <AnimatedArrowUp size={22} weight="regular" />
+                  </span>
+                </button>
+              </Tooltip>
+            )}
+          </div>
+          <div
+            className="composer-ribbon-slot"
+            data-active={recording ? 'true' : 'false'}
+            aria-hidden="true"
+          >
+            <SoundRibbon state={recording ? 'listening' : 'idle'} variant="dock" />
+          </div>
         </div>
       </div>
 
@@ -538,7 +826,7 @@ export function ComposerDock({
                 setRefPreview(null);
               }}
             >
-              <AnimatedX size={16} weight="duotone" />
+              <AnimatedX size={16} weight="regular" />
             </button>
           </div>
           {imagePreview ? (

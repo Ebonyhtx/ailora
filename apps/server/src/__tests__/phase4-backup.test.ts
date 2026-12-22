@@ -1084,7 +1084,7 @@ describe('ADR-0072 backup/restore/Day-0 workspace protections', () => {
       board['config_json'] = JSON.stringify({
         html: '<p>bak</p>',
         custom_field: { keep: true },
-        app_icon: { glyph: 'rocket', tone: 'neon', finish: 'paper' },
+        app_icon: { glyph: 'invalid_glyph', tone: 'neon', finish: 'paper' },
       });
     });
     const target2 = targetDb();

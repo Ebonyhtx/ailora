@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Archive,
-  Check,
-  Copy,
-  DeviceMobile,
+  Smartphone as DeviceMobile,
   Globe,
   Laptop,
   Monitor,
-  CircleNotch as Loader2,
+  LoaderCircle as Loader2,
   QrCode,
-} from '@phosphor-icons/react';
+} from 'lucide-react';
+import {
+  AnimatedArchive as Archive,
+  AnimatedCheck as Check,
+  AnimatedCopy as Copy,
+} from '../motion/icons/index.js';
 import { Checkbox } from '../ui/Checkbox.js';
+import { HoldButton } from '../reactbits/HoldButton.js';
+import { CodeSlots } from '../reactbits/CodeSlots.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
 import { formatSettingsCopy } from '../../lib/copy/settings.js';
@@ -576,9 +580,18 @@ export function DeviceDataSection({
                   ) : null}
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <code className="text-sm break-all select-all">
-                    {latestRunnerPairing.pairing_code}
-                  </code>
+                  {/^\d{6}$/.test(latestRunnerPairing.pairing_code.trim()) ? (
+                    <CodeSlots
+                      length={6}
+                      value={latestRunnerPairing.pairing_code.trim()}
+                      readOnly
+                      ariaLabel={copy.settings.devices.runnerPairingCodeLabel}
+                    />
+                  ) : (
+                    <code className="text-sm break-all select-all">
+                      {latestRunnerPairing.pairing_code}
+                    </code>
+                  )}
                   <button
                     type="button"
                     onClick={() => copyText('runner_code', latestRunnerPairing.pairing_code)}
@@ -766,11 +779,7 @@ export function DeviceDataSection({
             type="button"
             disabled={exporting}
             onClick={() => void triggerExport()}
-            className="ailora-hit inline-flex items-center gap-1.5 rounded-xl px-4 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
-            style={{
-              background: 'var(--ailora-action-bg)',
-              color: 'var(--ailora-action-ink)',
-            }}
+            className="ailora-btn ailora-btn-pine disabled:opacity-50"
           >
             {exporting ? (
               <Loader2
@@ -865,11 +874,7 @@ export function DeviceDataSection({
                     setRestoring(false);
                   }
                 }}
-                className="rounded-xl px-3 py-1.5 text-xs font-medium border-0 cursor-pointer"
-                style={{
-                  background: 'var(--ailora-action-bg)',
-                  color: 'var(--ailora-action-ink)',
-                }}
+                className="ailora-btn ailora-btn-pine"
               >
                 {copy.settings.devices.restoreConfirmBtn}
               </button>
@@ -991,35 +996,36 @@ export function DeviceDataSection({
                   placeholder={copy.settings.devices.resetConfirmPlaceholder}
                   className="ailora-field flex-1 px-3 py-2 text-xs"
                 />
-                <button
-                  type="button"
+                <HoldButton
+                  size="sm"
+                  radius={12}
+                  holdTime={1400}
                   disabled={resetting || resetConfirm.trim().toUpperCase() !== 'RESET'}
-                  onClick={async () => {
+                  doneLabel={copy.settings.devices.resettingBtn}
+                  onHold={() => {
+                    if (resetting || resetConfirm.trim().toUpperCase() !== 'RESET') return;
                     setResetting(true);
-                    try {
-                      await onSystemReset({
-                        confirm: 'RESET',
-                        keep_models: resetKeepModels,
-                        keep_vault: resetKeepVault,
+                    void onSystemReset({
+                      confirm: 'RESET',
+                      keep_models: resetKeepModels,
+                      keep_vault: resetKeepVault,
+                    })
+                      .then(() => {
+                        setResetOpen(false);
+                        setResetConfirm('');
+                      })
+                      .catch((err) => {
+                        onNotify(formatLocalizedError(err, locale), 'error');
+                      })
+                      .finally(() => {
+                        setResetting(false);
                       });
-                      setResetOpen(false);
-                      setResetConfirm('');
-                    } catch (err) {
-                      onNotify(formatLocalizedError(err, locale), 'error');
-                    } finally {
-                      setResetting(false);
-                    }
-                  }}
-                  className="ailora-hit rounded-xl px-4 text-xs font-medium border-0 cursor-pointer disabled:opacity-45"
-                  style={{
-                    background: 'var(--ailora-accent-danger)',
-                    color: '#ffffff',
                   }}
                 >
                   {resetting
                     ? copy.settings.devices.resettingBtn
                     : copy.settings.devices.resetConfirmBtn}
-                </button>
+                </HoldButton>
               </div>
             </div>
           ) : null}

@@ -24,8 +24,8 @@ describe('@ailora/design-tokens palette & themes', () => {
 
   it('produces complete CSS custom properties without DOM dependency', () => {
     const lightVars = toCssVariables('cotton-paper');
-    expect(lightVars['--ailora-bg']).toBe('#f8f6f1');
-    expect(lightVars['--ailora-coral']).toBe('#b6422e');
+    expect(lightVars['--ailora-bg']).toBe('#faf6ee');
+    expect(lightVars['--ailora-coral']).toBe('#b83e2a');
     expect(lightVars['--ailora-grain-opacity']).toBe(
       String(DESIGN_TOKENS.texture.paperGrainOpacityLight),
     );
@@ -33,8 +33,8 @@ describe('@ailora/design-tokens palette & themes', () => {
     expect(lightVars['--ailora-font-serif']).toContain('"Noto Serif SC Variable"');
     expect(lightVars['--ailora-font-sans']).toContain('Noto Sans SC Variable');
     expect(lightVars['--ailora-surface-elevated']).toBe('#ffffff');
-    expect(lightVars['--ailora-text-secondary']).toBe('#504b44');
-    expect(lightVars['--ailora-accent-seal']).toBe('#b63e2a');
+    expect(lightVars['--ailora-text-secondary']).toBe('#4d453d');
+    expect(lightVars['--ailora-accent-seal']).toBe('#b83e2a');
     expect(lightVars['--ailora-motion-micro']).toBe('100ms');
     expect(lightVars['--ailora-motion-wing']).toBe('480ms');
     expect(lightVars['--ailora-z-panel']).toBe('40');
@@ -49,7 +49,7 @@ describe('@ailora/design-tokens palette & themes', () => {
     expect(lightVars['--ailora-sheen']).toBe('rgba(255, 255, 255, 0.22)');
 
     const darkVars = toCssVariables('ink-slate');
-    expect(darkVars['--ailora-bg']).toBe('#101418');
+    expect(darkVars['--ailora-bg']).toBe('#0f1520');
     expect(darkVars['--ailora-grain-opacity']).toBe(
       String(DESIGN_TOKENS.texture.paperGrainOpacityDark),
     );

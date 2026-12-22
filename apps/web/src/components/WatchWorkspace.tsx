@@ -1,35 +1,41 @@
-import { useEffect, useRef, useState } from 'react';
-import {
-  Archive as ArchiveIcon,
-  BookOpen,
-  Briefcase,
-  CalendarDot as CalendarClock,
-  Check,
-  CheckCircle as CheckCircle2,
-  CaretDown as ChevronDown,
-  CaretRight as ChevronRight,
-  Clock,
-  DownloadSimple as Download,
-  FileText,
-  WarningCircle as AlertCircle,
-  Heartbeat as HeartPulse,
-  ListPlus,
-  CornersOut as Maximize2,
-  ChatCircle as MessageCircle,
-  DotsThree as MoreHorizontal,
-  SidebarSimple as PanelRight,
-  PencilSimple as Pencil,
-  Plus,
-  ArrowCounterClockwise as RotateCcw,
-  Sparkle as Sparkles,
-  Users,
-  Wallet,
-  X,
-} from '@phosphor-icons/react';
+import { useEffect, useRef, useState, type ComponentType } from 'react';
+import { Briefcase, ListPlus, Ellipsis as MoreHorizontal, PanelRight } from 'lucide-react';
+import { Button } from './ui/button.js';
+import { InteractiveHoverButton } from './magicui/interactive-hover-button.js';
+import { FuseButton } from './reactbits/FuseButton.js';
+import { SpringCheck } from './reactbits/SpringCheck.js';
+import { Separator } from './ui/separator.js';
+import { TextureCardStyled } from './cult-ui/texture-card.js';
+import { AnimatedBackground } from './motion-primitives/animated-background.js';
 import { Tooltip } from './ui/Tooltip.js';
 import { Spinner } from './ui/Spinner.js';
 import { DeskSkeleton } from './ui/DeskSkeleton.js';
-import { AnimatedCheck, AnimatedTrash, AnimatedX } from './motion/icons/index.js';
+import {
+  AnimatedArchive as ArchiveIcon,
+  AnimatedCalendarDays as CalendarClock,
+  AnimatedChatCircle as MessageCircle,
+  AnimatedCheck,
+  AnimatedCheck as Check,
+  AnimatedChevronDown as ChevronDown,
+  AnimatedChevronRight as ChevronRight,
+  AnimatedClock as Clock,
+  AnimatedDownload as Download,
+  AnimatedMaximize2 as Maximize2,
+  AnimatedPencil as Pencil,
+  AnimatedPlus as Plus,
+  AnimatedRotateCcw as RotateCcw,
+  AnimatedSparkle as Sparkles,
+  AnimatedTrash,
+  AnimatedX,
+  AnimatedX as X,
+  AnimatedBookText as BookOpen,
+  AnimatedCircleCheck as CheckCircle2,
+  AnimatedFileText as FileText,
+  AnimatedBadgeAlert as AlertCircle,
+  AnimatedHeartPulse as HeartPulse,
+  AnimatedUsers as Users,
+  AnimatedWallet as Wallet,
+} from './motion/icons/index.js';
 import { ailoraApi } from '../lib/api.js';
 import {
   formatCommitmentCadence,
@@ -110,7 +116,16 @@ export interface WatchWorkspaceProps {
   readonly onLibraryChanged?: (() => void | Promise<void>) | undefined;
 }
 
-const WATCH_CATEGORY_ICONS: Readonly<Record<string, typeof Sparkles>> = {
+const WATCH_CATEGORY_ICONS: Readonly<
+  Record<
+    string,
+    ComponentType<{
+      readonly size?: number;
+      readonly className?: string | undefined;
+      readonly 'aria-hidden'?: boolean | 'true' | 'false' | undefined;
+    }>
+  >
+> = {
   health: HeartPulse,
   reading: BookOpen,
   work: Briefcase,
@@ -690,7 +705,7 @@ export function WatchWorkspace({
                         height: 6,
                         background:
                           group.key === 'active'
-                            ? 'var(--ailora-accent-sage)'
+                            ? 'color-mix(in srgb, var(--ailora-text-primary) 55%, transparent)'
                             : 'var(--ailora-text-muted)',
                       }}
                       aria-hidden="true"
@@ -784,9 +799,9 @@ export function WatchWorkspace({
                                 }}
                               >
                                 {isArchived ? (
-                                  <ArchiveIcon size={14} weight="bold" aria-hidden="true" />
+                                  <ArchiveIcon size={14} weight="regular" aria-hidden="true" />
                                 ) : isClosed ? (
-                                  <Check size={16} weight="bold" aria-hidden="true" />
+                                  <Check size={16} weight="regular" aria-hidden="true" />
                                 ) : null}
                               </button>
 
@@ -1023,7 +1038,7 @@ export function WatchWorkspace({
                                       className="w-full flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs text-left border-0 bg-transparent cursor-pointer hover:bg-black/5"
                                       style={{ color: 'var(--ailora-accent-danger)' }}
                                     >
-                                      <AnimatedTrash size={16} weight="duotone" />
+                                      <AnimatedTrash size={16} weight="regular" />
                                       <span>{copy.branchDelete}</span>
                                     </button>
                                   </div>
@@ -1097,56 +1112,51 @@ export function WatchWorkspace({
                 {copy.watchStarterHeading}
               </h2>
 
-              <div
-                className="rounded-2xl overflow-hidden divide-y"
-                style={{
-                  background: 'var(--ailora-surface-paper)',
-                  border: '1px solid var(--ailora-border-subtle)',
-                  borderColor: 'var(--ailora-border-subtle)',
-                }}
-              >
-                {copy.watchCategories.map((cat) => {
+              <TextureCardStyled>
+                {copy.watchCategories.map((cat, idx) => {
                   const Icon = WATCH_CATEGORY_ICONS[cat.id] ?? Sparkles;
                   const hintText = copy.watch.categoryHints[cat.id] ?? '';
                   return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      aria-label={cat.label}
-                      onClick={() => onSelectStarterCategory(cat.id, cat.label)}
-                      className="w-full flex items-center gap-3 px-4 py-3 text-left border-0 bg-transparent cursor-pointer hover:bg-black/[0.025]"
-                      style={{
-                        color: 'var(--ailora-text-primary)',
-                        borderColor: 'var(--ailora-border-subtle)',
-                      }}
-                    >
-                      <Icon
-                        size={18}
-                        aria-hidden="true"
-                        style={{ color: 'var(--ailora-text-secondary)', flexShrink: 0 }}
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-[14px] font-medium leading-snug">
-                          {cat.label}
-                        </span>
-                        {hintText ? (
-                          <span
-                            className="block text-xs mt-0.5 truncate"
-                            style={{ color: 'var(--ailora-text-muted)' }}
-                          >
-                            {hintText}
+                    <div key={cat.id}>
+                      {idx > 0 ? <Separator /> : null}
+                      <button
+                        type="button"
+                        aria-label={cat.label}
+                        onClick={() => onSelectStarterCategory(cat.id, cat.label)}
+                        className="w-full flex items-center gap-3 px-4 py-3 text-left border-0 bg-transparent cursor-pointer transition-colors hover:bg-secondary/60"
+                        style={{
+                          minHeight: 54,
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        <Icon
+                          size={18}
+                          aria-hidden="true"
+                          style={{ color: 'var(--ailora-text-secondary)', flexShrink: 0 }}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-[14px] font-medium leading-snug">
+                            {cat.label}
                           </span>
-                        ) : null}
-                      </span>
-                      <ChevronRight
-                        size={16}
-                        aria-hidden="true"
-                        style={{ color: 'var(--ailora-text-muted)', flexShrink: 0 }}
-                      />
-                    </button>
+                          {hintText ? (
+                            <span
+                              className="block text-xs mt-0.5 truncate"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {hintText}
+                            </span>
+                          ) : null}
+                        </span>
+                        <ChevronRight
+                          size={16}
+                          aria-hidden="true"
+                          style={{ color: 'var(--ailora-text-muted)', flexShrink: 0 }}
+                        />
+                      </button>
+                    </div>
                   );
                 })}
-              </div>
+              </TextureCardStyled>
             </div>
           ) : null}
         </div>
@@ -1233,8 +1243,8 @@ export function WatchWorkspace({
                   </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
+                  <InteractiveHoverButton
+                    icon={<MessageCircle size={14} aria-hidden="true" />}
                     onClick={() => {
                       const g = detailData.goal;
                       closeDetail();
@@ -1246,23 +1256,16 @@ export function WatchWorkspace({
                         ...(g.notes_md ? { content: g.notes_md.slice(0, 4000) } : {}),
                       });
                     }}
-                    className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer"
-                    style={{
-                      background: 'var(--ailora-surface-elevated)',
-                      borderColor: 'var(--ailora-border-subtle)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
                   >
-                    <MessageCircle size={16} aria-hidden="true" />
-                    <span>{copy.citeToChat}</span>
-                  </button>
+                    {copy.citeToChat}
+                  </InteractiveHoverButton>
                   <button
                     type="button"
                     onClick={closeDetail}
                     aria-label={copy.closeLabel}
                     className="icon-btn"
                   >
-                    <AnimatedX size={18} weight="duotone" />
+                    <AnimatedX size={18} weight="regular" />
                   </button>
                 </div>
               </header>
@@ -1304,46 +1307,36 @@ export function WatchWorkspace({
                 <div
                   role="tablist"
                   aria-label={copy.watch.goalTabsAria}
-                  className="-mt-2 inline-flex rounded-full p-0.5"
-                  style={{
-                    background: 'var(--ailora-surface-subtle)',
-                    border: '1px solid var(--ailora-border-subtle)',
-                  }}
+                  className="settings-segmented inline-flex w-fit -mt-1"
                 >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={detailTab === 'overview'}
-                    onClick={() => setDetailTab('overview')}
-                    className="inline-flex min-h-[44px] items-center justify-center rounded-full px-3 py-2 text-xs border-0 cursor-pointer"
-                    style={{
-                      background:
-                        detailTab === 'overview' ? 'var(--ailora-surface-elevated)' : 'transparent',
-                      color:
-                        detailTab === 'overview'
-                          ? 'var(--ailora-text-primary)'
-                          : 'var(--ailora-text-secondary)',
-                    }}
+                  <AnimatedBackground
+                    value={detailTab}
+                    layoutIdPrefix="watch-detail-tabs"
+                    className="rounded-[7px] bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
                   >
-                    {copy.watch.overviewTab}
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={detailTab === 'files'}
-                    onClick={() => setDetailTab('files')}
-                    className="inline-flex min-h-[44px] items-center justify-center rounded-full px-3 py-2 text-xs border-0 cursor-pointer"
-                    style={{
-                      background:
-                        detailTab === 'files' ? 'var(--ailora-surface-elevated)' : 'transparent',
-                      color:
-                        detailTab === 'files'
-                          ? 'var(--ailora-text-primary)'
-                          : 'var(--ailora-text-secondary)',
-                    }}
-                  >
-                    {copy.watch.filesTab}
-                  </button>
+                    <button
+                      data-id="overview"
+                      type="button"
+                      role="tab"
+                      aria-selected={detailTab === 'overview'}
+                      onClick={() => setDetailTab('overview')}
+                      className="settings-seg min-h-[44px] px-4 whitespace-nowrap"
+                      data-active={detailTab === 'overview' ? 'true' : 'false'}
+                    >
+                      {copy.watch.overviewTab}
+                    </button>
+                    <button
+                      data-id="files"
+                      type="button"
+                      role="tab"
+                      aria-selected={detailTab === 'files'}
+                      onClick={() => setDetailTab('files')}
+                      className="settings-seg min-h-[44px] px-4 whitespace-nowrap"
+                      data-active={detailTab === 'files' ? 'true' : 'false'}
+                    >
+                      {copy.watch.filesTab}
+                    </button>
+                  </AnimatedBackground>
                 </div>
                 {detailTab === 'overview' ? (
                   <>
@@ -1561,32 +1554,24 @@ export function WatchWorkspace({
                         <ul className="watch-detail-list">
                           {detailData.subgoals.map((sub) => (
                             <li key={sub.id} className="watch-detail-row text-xs">
-                              <button
-                                type="button"
-                                onClick={() =>
+                              <SpringCheck
+                                checked={sub.status === 'done'}
+                                label={<span className="text-xs">{sub.title}</span>}
+                                ariaLabel={sub.title}
+                                boxSize={18}
+                                onChange={(checked) =>
                                   void onPatchGoal(sub.id, {
-                                    status: sub.status === 'done' ? 'active' : 'done',
+                                    status: checked ? 'done' : 'active',
                                   })
                                 }
-                                className="inline-flex items-center gap-2 border-0 bg-transparent p-0 text-left cursor-pointer"
-                                style={{
-                                  color:
-                                    sub.status === 'done'
-                                      ? 'var(--ailora-text-muted)'
-                                      : 'var(--ailora-text-primary)',
-                                  textDecoration: sub.status === 'done' ? 'line-through' : 'none',
-                                }}
-                              >
-                                <CheckCircle2 size={16} aria-hidden="true" />
-                                <span>{sub.title}</span>
-                              </button>
+                              />
                               <button
                                 type="button"
                                 aria-label={copy.branchDelete}
                                 onClick={() => beginDeleteGoal(sub.id)}
                                 className="icon-btn"
                               >
-                                <AnimatedTrash size={16} weight="duotone" />
+                                <AnimatedTrash size={16} weight="regular" />
                               </button>
                             </li>
                           ))}
@@ -2240,31 +2225,22 @@ export function WatchWorkspace({
               >
                 {detailData.goal.status === 'active' ? (
                   <>
-                    <button
+                    <FuseButton
+                      label={copy.watch.archiveGoal}
+                      doneLabel={copy.watch.statusArchived}
+                      icon={<ArchiveIcon size={14} aria-hidden="true" />}
+                      undoWindow={3500}
+                      commitOn="fuseEnd"
+                      onCommit={() => void onPatchGoal(detailData.goal.id, { status: 'archived' })}
+                    />
+                    <Button
                       type="button"
-                      onClick={() => void onPatchGoal(detailData.goal.id, { status: 'archived' })}
-                      className="inline-flex items-center gap-1.5 rounded-full px-3 min-h-[44px] text-xs font-medium border cursor-pointer"
-                      style={{
-                        background: 'var(--ailora-surface-paper)',
-                        borderColor: 'var(--ailora-border-subtle)',
-                        color: 'var(--ailora-text-secondary)',
-                      }}
-                    >
-                      <ArchiveIcon size={16} aria-hidden="true" />
-                      <span>{copy.watch.archiveGoal}</span>
-                    </button>
-                    <button
-                      type="button"
+                      variant="default"
                       onClick={() => void onPatchGoal(detailData.goal.id, { status: 'done' })}
-                      className="inline-flex items-center gap-1.5 rounded-full px-4 min-h-[44px] text-xs font-medium border-0 cursor-pointer"
-                      style={{
-                        background: 'var(--ailora-accent-ink)',
-                        color: 'var(--ailora-user-bubble-ink)',
-                      }}
                     >
                       <Check size={16} aria-hidden="true" />
                       <span>{copy.watch.markDone}</span>
-                    </button>
+                    </Button>
                   </>
                 ) : (
                   <button
@@ -2302,7 +2278,7 @@ export function WatchWorkspace({
                   aria-label={copy.closeLabel}
                   className="icon-btn shrink-0"
                 >
-                  <AnimatedX size={18} weight="duotone" />
+                  <AnimatedX size={18} weight="regular" />
                 </button>
               </header>
               <div className="px-5 py-8">

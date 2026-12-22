@@ -164,9 +164,8 @@ describe('English (en-US) rendering (ADR-0068)', () => {
         onSelectThread={vi.fn()}
       />,
     );
-    expect(screen.getByPlaceholderText(copy.searchPlaceholder)).toBeTruthy();
+    expect(screen.getByText(copy.searchPlaceholder)).toBeTruthy();
     expect(screen.getByRole('button', { name: copy.navSearch })).toBeTruthy();
-    expect(screen.getByText(copy.searchEmptyHint)).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/翻找|在记忆、旧信与收藏里翻找/);
   });
 

@@ -165,29 +165,15 @@ describe('Phase 1 web UI (ADR-0070)', () => {
     });
     expect(view.container.textContent).toContain('我喜欢清墨主题，晚上看着舒服');
     expect(view.container.textContent).toContain('偏好');
+    expect(view.container.textContent).toContain('1 / 2');
+    const sourceLink = view.container.querySelector('a') as HTMLAnchorElement;
+    expect(sourceLink.getAttribute('href')).toBe('https://example.com/theme-note');
+    fireEvent.click(screen.getByRole('button', { name: '下一条出处' }));
+    expect(view.container.textContent).toContain('2 / 2');
     expect(view.container.textContent).toContain('已完成');
     expect(view.container.textContent).toContain('example.com/theme-note');
     expect(view.container.textContent).toContain('配色报告.pdf');
-    expect(view.container.textContent).toContain(copy.receiptSourceConversation);
-    expect(view.container.textContent).toContain(copy.receiptPrivacyNote);
-    const sourceLink = view.container.querySelector('a') as HTMLAnchorElement;
-    expect(sourceLink.textContent).toContain('example.com/theme-note');
-    expect(sourceLink.getAttribute('title')).toBe('https://example.com/theme-note');
-    const details = Array.from(view.container.querySelectorAll('details.receipt-details'));
-    expect(details.length).toBe(2);
-    expect(details.every((item) => !item.hasAttribute('open'))).toBe(true);
-    expect(details.some((item) => item.textContent?.includes('run_1'))).toBe(true);
-    expect(details.some((item) => item.textContent?.includes('apr_1'))).toBe(true);
-    expect(details.some((item) => item.textContent?.includes('msg_0'))).toBe(true);
-    expect(details.every((item) => item.querySelector('summary')?.textContent?.trim().length)).toBe(
-      true,
-    );
     expect(view.container.textContent).not.toMatch(/\[\d+\]/);
-    const privacyNote = view.container.querySelector('.receipt-privacy-note') as HTMLElement;
-    const fontSize = window.getComputedStyle(privacyNote).fontSize;
-    const pxValues = [...fontSize.matchAll(/(\d+(?:\.\d+)?)px/g)].map((match) => Number(match[1]));
-    expect(pxValues.length).toBeGreaterThan(0);
-    expect(Math.max(...pxValues)).toBeGreaterThanOrEqual(12.5);
     fireEvent.click(screen.getByRole('button', { name: copy.closeLabel }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -224,17 +210,19 @@ describe('Phase 1 web UI (ADR-0070)', () => {
       />,
     );
     await waitFor(() => {
-      expect(view.container.textContent).toContain('identity_docs/MEMORY.md');
+      expect(view.container.textContent).toContain('1 / 7');
     });
-    const anchors = Array.from(view.container.querySelectorAll('a'));
-    expect(anchors.map((anchor) => anchor.getAttribute('href'))).toEqual([
-      'https://example.com/theme-note',
-      'http://example.org/source',
-    ]);
-    expect(view.container.querySelector('a[href^="javascript"]')).toBeNull();
-    expect(view.container.querySelector('a[href^="data:"]')).toBeNull();
-    expect(view.container.textContent).toContain('javascript:alert(1)');
-    expect(view.container.textContent).toContain('library://lib_1');
+    const collectedHrefs: string[] = [];
+    for (let i = 0; i < 7; i += 1) {
+      for (const anchor of Array.from(view.container.querySelectorAll('a'))) {
+        const href = anchor.getAttribute('href');
+        if (href) collectedHrefs.push(href);
+      }
+      expect(view.container.querySelector('a[href^="javascript"]')).toBeNull();
+      expect(view.container.querySelector('a[href^="data:"]')).toBeNull();
+      if (i < 6) fireEvent.click(screen.getByRole('button', { name: '下一条出处' }));
+    }
+    expect(collectedHrefs).toEqual(['https://example.com/theme-note', 'http://example.org/source']);
   });
 
   it('renders the receipt drawer in English without Chinese server note leakage', async () => {
@@ -279,7 +267,6 @@ describe('Phase 1 web UI (ADR-0070)', () => {
       expect(view.container.textContent).toContain('Prefers the ink-slate theme');
     });
     expect(view.container.textContent).toContain('Reply receipt');
-    expect(view.container.textContent).toContain(copy.receiptPrivacyNote);
     expect(view.container.textContent).not.toContain('中文备注不应泄漏');
     expect(view.container.textContent).not.toMatch(/[\u3400-\u9fff]/);
   });

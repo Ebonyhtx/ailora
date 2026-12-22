@@ -1,16 +1,23 @@
 import { useEffect, useState } from 'react';
+import { CornerUpRight, Image, LoaderCircle as Loader2 } from 'lucide-react';
 import {
-  ArrowLeft,
-  Check,
-  CaretRight as ChevronRight,
-  CircleNotch as Loader2,
-  Copy,
-  FileCode as FileCode2,
-  FileText,
-  Folder,
-  Image,
-  Quotes as Quote,
-} from '@phosphor-icons/react';
+  AnimatedCheck as Check,
+  AnimatedCopy as Copy,
+  AnimatedFileCog as FileCode2,
+  AnimatedFileText as FileText,
+} from './motion/icons/index.js';
+import { Button } from './ui/button.js';
+import { CodeBlock } from './ui/code-block.js';
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from './ui/breadcrumb.js';
+import { File as TreeFile, Folder as TreeFolder, Tree } from './magicui/file-tree.js';
+import { InteractiveHoverButton } from './magicui/interactive-hover-button.js';
 import { ailoraApi } from '../lib/api.js';
 import { formatLocalizedError } from '../lib/errors.js';
 import type { CopyBundle } from '../lib/i18n.js';
@@ -34,7 +41,8 @@ export interface DeviceFileTreeProps {
 export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: DeviceFileTreeProps) {
   const [cwd, setCwd] = useState('/');
   const [rootLabel, setRootLabel] = useState('workspace');
-  const [entries, setEntries] = useState<FsEntryRecord[]>([]);
+  const [entriesByDir, setEntriesByDir] = useState<Record<string, FsEntryRecord[]>>({});
+  const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({ '/': true });
   const [preview, setPreview] = useState<FsFilePreview | null>(null);
   const [rawCodeMode, setRawCodeMode] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -48,7 +56,8 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
       const res = await ailoraApi.listFsTree(dirPath);
       setRootLabel(res.root_label);
       setCwd(res.path);
-      setEntries(res.entries);
+      setEntriesByDir((prev) => ({ ...prev, [res.path]: res.entries }));
+      setExpandedDirs((prev) => ({ ...prev, [res.path]: true }));
     } catch (err) {
       setLoadError(formatLocalizedError(err, locale));
     } finally {
@@ -80,14 +89,15 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
         if (cancelled) return;
         setRootLabel(res.root_label);
         setCwd(res.path);
-        setEntries(res.entries);
+        setEntriesByDir((prev) => ({ ...prev, [res.path]: res.entries }));
+        setExpandedDirs((prev) => ({ ...prev, [res.path]: true }));
         const fileRes = await ailoraApi.readFsPreview(targetPath);
         if (cancelled) return;
         setPreview(fileRes);
         setRawCodeMode(false);
         setCopied(false);
       } catch {
-        // Missing/deleted target: stay on the parent directory listing if loaded.
+        // Missing/deleted target: stay on parent directory listing if loaded.
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -98,12 +108,21 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
     };
   }, [focusTarget?.nonce]);
 
-  const openEntry = async (entry: FsEntryRecord) => {
-    if (entry.kind === 'dir') {
-      setPreview(null);
-      await loadDir(entry.path);
+  const toggleFolder = async (dirPath: string) => {
+    const currentlyOpen = Boolean(expandedDirs[dirPath]);
+    if (currentlyOpen) {
+      setExpandedDirs((prev) => ({ ...prev, [dirPath]: false }));
       return;
     }
+    if (!entriesByDir[dirPath]) {
+      await loadDir(dirPath);
+    } else {
+      setCwd(dirPath);
+      setExpandedDirs((prev) => ({ ...prev, [dirPath]: true }));
+    }
+  };
+
+  const openFile = async (entry: FsEntryRecord) => {
     try {
       setLoadError(null);
       const fileRes = await ailoraApi.readFsPreview(entry.path);
@@ -122,93 +141,121 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     } catch {
-      // Ignore clipboard denials in sandboxed origins
+      // Ignore clipboard denials
     }
+  };
+
+  const renderDirNodes = (dirPath: string) => {
+    const items = entriesByDir[dirPath] ?? [];
+    if (items.length === 0) {
+      return <div className="px-2.5 py-1.5 text-xs text-[color:var(--ailora-text-muted)]">·</div>;
+    }
+    return items.map((ent) => {
+      if (ent.kind === 'dir') {
+        const open = Boolean(expandedDirs[ent.path]);
+        return (
+          <TreeFolder
+            key={ent.path}
+            value={ent.path}
+            element={ent.name}
+            isExpanded={open}
+            onToggle={() => void toggleFolder(ent.path)}
+          >
+            {open && entriesByDir[ent.path] ? renderDirNodes(ent.path) : null}
+          </TreeFolder>
+        );
+      }
+      const fileIcon = ent.mime_type.startsWith('image/') ? (
+        <Image
+          size={15}
+          className="shrink-0 text-[color:var(--ailora-text-secondary)]"
+          aria-hidden="true"
+        />
+      ) : /\.(?:ts|tsx|js|jsx|json|css|html|py)$/i.test(ent.name) ? (
+        <FileCode2
+          size={15}
+          className="shrink-0 text-[color:var(--ailora-text-secondary)]"
+          aria-hidden="true"
+        />
+      ) : (
+        <FileText
+          size={15}
+          className="shrink-0 text-[color:var(--ailora-text-secondary)]"
+          aria-hidden="true"
+        />
+      );
+      return (
+        <TreeFile
+          key={ent.path}
+          value={ent.path}
+          fileIcon={fileIcon}
+          onClick={() => void openFile(ent)}
+          meta={
+            <span className="shrink-0 ailora-mono text-[11px] text-[color:var(--ailora-text-muted)] tabular-nums">
+              {formatBytesHuman(ent.size)}
+            </span>
+          }
+        >
+          {ent.name}
+        </TreeFile>
+      );
+    });
   };
 
   const parts = cwd === '/' ? [] : cwd.replace(/^\/+/, '').split('/');
   const isMarkdownPreview = preview?.kind === 'text' && /\.(?:md|markdown)$/i.test(preview.name);
+  const currentEntries = entriesByDir['/'] ?? entriesByDir[cwd] ?? [];
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div
-          className="flex items-center gap-1 text-xs ailora-mono min-w-0 flex-wrap rounded-full px-3 py-1.5"
-          style={{
-            background: 'var(--ailora-surface-paper)',
-            border: '1px solid var(--ailora-border-subtle)',
-          }}
-        >
-          {parts.length > 0 ? (
-            <button
-              type="button"
-              onClick={() =>
-                void loadDir(parts.length <= 1 ? '/' : `/${parts.slice(0, -1).join('/')}`)
-              }
-              className="icon-btn"
-              aria-label={copy.collection.parentFolderLabel}
-            >
-              <ArrowLeft size={16} aria-hidden="true" />
-            </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={() => void loadDir('/')}
-            className="rounded-lg px-2 py-0.5 border-0 bg-transparent cursor-pointer ailora-mono text-xs"
-            style={{ color: 'var(--ailora-text-primary)' }}
-          >
-            /{rootLabel}
-          </button>
-          {parts.map((seg, idx) => {
-            const target = `/${parts.slice(0, idx + 1).join('/')}`;
-            return (
-              <span key={target} className="inline-flex items-center gap-1">
-                <ChevronRight
-                  size={16}
-                  aria-hidden="true"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                />
-                <button
-                  type="button"
-                  onClick={() => void loadDir(target)}
-                  className="rounded-lg px-1.5 py-0.5 border-0 bg-transparent cursor-pointer ailora-mono text-xs"
-                  style={{ color: 'var(--ailora-text-secondary)' }}
-                >
-                  {seg}
-                </button>
-              </span>
-            );
-          })}
+        <div className="rounded-full border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-paper)] px-3 py-1">
+          <Breadcrumb>
+            <BreadcrumbList className="ailora-mono text-xs">
+              <BreadcrumbItem>
+                {parts.length === 0 ? (
+                  <BreadcrumbPage>/{rootLabel}</BreadcrumbPage>
+                ) : (
+                  <BreadcrumbLink onClick={() => void loadDir('/')}>/{rootLabel}</BreadcrumbLink>
+                )}
+              </BreadcrumbItem>
+              {parts.map((seg, idx) => {
+                const target = `/${parts.slice(0, idx + 1).join('/')}`;
+                const isLast = idx === parts.length - 1;
+                return (
+                  <span key={target} className="inline-flex items-center gap-1">
+                    <BreadcrumbSeparator />
+                    <BreadcrumbItem>
+                      {isLast ? (
+                        <BreadcrumbPage>{seg}</BreadcrumbPage>
+                      ) : (
+                        <BreadcrumbLink onClick={() => void loadDir(target)}>{seg}</BreadcrumbLink>
+                      )}
+                    </BreadcrumbItem>
+                  </span>
+                );
+              })}
+            </BreadcrumbList>
+          </Breadcrumb>
         </div>
       </div>
 
       {loadError ? (
         <div
           role="alert"
-          className="rounded-xl px-3 py-2 text-xs"
-          style={{
-            background: 'var(--ailora-surface-paper)',
-            border: '1px solid var(--ailora-border-subtle)',
-            color: 'var(--ailora-accent-seal)',
-          }}
+          className="rounded-xl px-3 py-2 text-xs border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-paper)] text-[color:var(--ailora-accent-danger)]"
         >
           {loadError}
         </div>
       ) : null}
+
       <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
         <div
           aria-busy={loading}
-          className="md:col-span-5 rounded-[20px] p-2.5 space-y-1 min-h-[42dvh] md:min-h-[58dvh] max-h-[68dvh] overflow-y-auto ailora-scroll"
-          style={{
-            background: 'var(--ailora-surface-paper)',
-            border: '1px solid var(--ailora-border-subtle)',
-          }}
+          className="md:col-span-5 rounded-[20px] p-2.5 min-h-[42dvh] md:min-h-[58dvh] max-h-[68dvh] overflow-y-auto ailora-scroll border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-paper)]"
         >
-          {loading ? (
-            <div
-              className="p-4 text-xs inline-flex items-center gap-2"
-              style={{ color: 'var(--ailora-text-muted)' }}
-            >
+          {loading && currentEntries.length === 0 ? (
+            <div className="p-4 text-xs inline-flex items-center gap-2 text-[color:var(--ailora-text-muted)]">
               <Loader2
                 size={16}
                 className="animate-spin motion-reduce:animate-none"
@@ -216,116 +263,48 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
               />
               <span>{copy.fileTreeLoading}</span>
             </div>
-          ) : entries.length === 0 ? (
-            <div className="p-4 text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-              ·
-            </div>
           ) : (
-            entries.map((ent) => (
-              <button
-                key={ent.path}
-                type="button"
-                onClick={() => void openEntry(ent)}
-                className="w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs border-0 cursor-pointer "
-                style={{
-                  background:
-                    preview?.path === ent.path ? 'var(--ailora-surface-subtle)' : 'transparent',
-                  color: 'var(--ailora-text-primary)',
-                }}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  {ent.kind === 'dir' ? (
-                    <Folder
-                      size={16}
-                      aria-hidden="true"
-                      style={{ color: 'var(--ailora-accent-seal)' }}
-                    />
-                  ) : ent.mime_type.startsWith('image/') ? (
-                    <Image
-                      size={16}
-                      aria-hidden="true"
-                      style={{ color: 'var(--ailora-accent-indigo)' }}
-                    />
-                  ) : /\.(?:ts|tsx|js|jsx|json|css|html|py)$/i.test(ent.name) ? (
-                    <FileCode2
-                      size={16}
-                      aria-hidden="true"
-                      style={{ color: 'var(--ailora-accent-sage)' }}
-                    />
-                  ) : (
-                    <FileText
-                      size={16}
-                      aria-hidden="true"
-                      style={{ color: 'var(--ailora-text-secondary)' }}
-                    />
-                  )}
-                  <span className="truncate ailora-mono">{ent.name}</span>
-                </span>
-                {ent.kind === 'file' ? (
-                  <span
-                    className="shrink-0 ailora-mono text-xs"
-                    style={{ color: 'var(--ailora-text-muted)' }}
-                  >
-                    {formatBytesHuman(ent.size)}
-                  </span>
-                ) : null}
-              </button>
-            ))
+            <Tree selectedId={preview?.path}>{renderDirNodes(entriesByDir['/'] ? '/' : cwd)}</Tree>
           )}
         </div>
 
-        <div
-          className="md:col-span-7 rounded-[20px] p-5 min-h-[42dvh] md:min-h-[58dvh] max-h-[68dvh] overflow-y-auto ailora-scroll"
-          style={{
-            background: 'var(--ailora-surface-paper)',
-            border: '1px solid var(--ailora-border-subtle)',
-          }}
-        >
+        <div className="md:col-span-7 rounded-[20px] p-5 min-h-[42dvh] md:min-h-[58dvh] max-h-[68dvh] overflow-y-auto ailora-scroll border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-paper)]">
           {preview ? (
             <div className="space-y-4">
-              <div
-                className="flex flex-wrap items-center justify-between gap-2 pb-3"
-                style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
-              >
-                <span className="ailora-mono text-xs truncate">{preview.path}</span>
-                <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[color:var(--ailora-border-subtle)]">
+                <span className="ailora-mono text-xs truncate text-[color:var(--ailora-text-secondary)]">
+                  {preview.path}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
                   {isMarkdownPreview ? (
-                    <button
+                    <Button
                       type="button"
+                      variant="outline"
+                      size="sm"
                       onClick={() => setRawCodeMode((r) => !r)}
-                      className="rounded-full px-3 py-1 text-xs border-0 cursor-pointer"
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        color: 'var(--ailora-text-secondary)',
-                      }}
+                      className="h-[34px] min-h-[34px] rounded-full px-3 text-xs"
                     >
                       {rawCodeMode ? copy.collection.readerTab : copy.collection.sourceTab}
-                    </button>
+                    </Button>
                   ) : null}
                   {preview.kind === 'text' && preview.content ? (
-                    <button
+                    <Button
                       type="button"
+                      variant="outline"
+                      size="sm"
                       onClick={() => void handleCopyText()}
-                      className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs border-0 cursor-pointer"
-                      style={{
-                        background: 'var(--ailora-surface-elevated)',
-                        color: 'var(--ailora-text-primary)',
-                      }}
+                      className="h-[34px] min-h-[34px] rounded-full px-3 text-xs"
                     >
                       {copied ? (
-                        <Check
-                          size={16}
-                          aria-hidden="true"
-                          style={{ color: 'var(--ailora-accent-sage)' }}
-                        />
+                        <Check size={14} aria-hidden="true" />
                       ) : (
-                        <Copy size={16} aria-hidden="true" className="ailora-sig sig-copy" />
+                        <Copy size={14} aria-hidden="true" />
                       )}
                       <span>{copied ? copy.collection.copied : copy.collection.copyBtn}</span>
-                    </button>
+                    </Button>
                   ) : null}
-                  <button
-                    type="button"
+                  <InteractiveHoverButton
+                    icon={<CornerUpRight size={14} aria-hidden="true" />}
                     onClick={() =>
                       onCiteFile({
                         id: `file:${preview.path}`,
@@ -338,15 +317,9 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
                           : {}),
                       })
                     }
-                    className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs border-0 cursor-pointer"
-                    style={{
-                      background: 'var(--ailora-surface-subtle)',
-                      color: 'var(--ailora-text-primary)',
-                    }}
                   >
-                    <Quote size={16} aria-hidden="true" />
-                    <span>{copy.citeToChat}</span>
-                  </button>
+                    {copy.citeToChat}
+                  </InteractiveHoverButton>
                 </div>
               </div>
 
@@ -380,18 +353,21 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
                   {renderLiteraryMarkdown(preview.content ?? '')}
                 </div>
               ) : preview.kind === 'text' ? (
-                <pre className="ailora-md-pre whitespace-pre-wrap">{preview.content ?? ''}</pre>
+                <CodeBlock
+                  code={preview.content ?? ' '}
+                  language={preview.name.split('.').pop()?.toUpperCase() || 'TXT'}
+                  lineCountLabel={`${(preview.content ?? '').split('\n').length} ${copy.collection.linesUnit}`}
+                  copyLabel={copy.collection.copyCodeAria}
+                  copiedLabel={copy.collection.copiedCodeAria}
+                />
               ) : (
-                <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+                <div className="text-xs text-[color:var(--ailora-text-muted)]">
                   {formatBytesHuman(preview.size)}
                 </div>
               )}
             </div>
           ) : (
-            <div
-              className="h-full flex items-center justify-center text-xs ailora-serif"
-              style={{ color: 'var(--ailora-text-muted)' }}
-            >
+            <div className="h-full flex items-center justify-center text-xs ailora-serif text-[color:var(--ailora-text-muted)]">
               {copy.collection.selectFileToPreview}
             </div>
           )}

@@ -1,14 +1,14 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { BUNDLED_CATALOG, lookupModelPrice } from '@ailora/model-option-map';
+import { LoaderCircle as Loader2 } from 'lucide-react';
 import {
-  Check,
-  CaretDown as ChevronDown,
-  CaretRight as ChevronRight,
-  CircleNotch as Loader2,
-  Plus,
-  X,
-} from '@phosphor-icons/react';
-import { AnimatedLock } from '../motion/icons/index.js';
+  AnimatedLock,
+  AnimatedCheck as Check,
+  AnimatedChevronDown as ChevronDown,
+  AnimatedChevronRight as ChevronRight,
+  AnimatedPlus as Plus,
+  AnimatedX as X,
+} from '../motion/icons/index.js';
 import { NumberField } from '../ui/NumberField.js';
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { Switch } from '../ui/Switch.js';
@@ -614,7 +614,7 @@ export function ModelEditModal({
                       <span>{copy.models.textModality}</span>
                       <AnimatedLock
                         size={16}
-                        weight="duotone"
+                        weight="regular"
                         aria-hidden="true"
                         className="model-lock-chip"
                       />
@@ -981,11 +981,7 @@ export function ModelEditModal({
                   enabled: model?.enabled ?? true,
                 });
               }}
-              className="ailora-hit rounded-xl px-4 text-xs font-medium border-0 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-              style={{
-                background: 'var(--ailora-action-bg)',
-                color: 'var(--ailora-action-ink)',
-              }}
+              className="ailora-btn ailora-btn-pine disabled:opacity-50 whitespace-nowrap"
             >
               {copy.saveAction}
             </button>

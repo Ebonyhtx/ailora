@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, CircleNotch as Loader2 } from '@phosphor-icons/react';
-import { AnimatedLock } from '../motion/icons/index.js';
+import { LoaderCircle as Loader2 } from 'lucide-react';
+import { AnimatedLock, AnimatedCheck as Check } from '../motion/icons/index.js';
 import { ailoraApi } from '../../lib/api.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import { getSettingsCopy } from '../../lib/copy/settings-bundle.js';
@@ -340,7 +340,7 @@ export function DecisionPortSection({ locale, onNotify }: DecisionPortSectionPro
               <div className="inline-flex items-center gap-2">
                 <AnimatedLock
                   size={16}
-                  weight="duotone"
+                  weight="regular"
                   className="settings-lock-icon"
                   aria-hidden="true"
                 />

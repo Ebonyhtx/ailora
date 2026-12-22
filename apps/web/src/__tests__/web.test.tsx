@@ -764,7 +764,7 @@ describe('Ailora v9.0 Web App', () => {
     expect(topCaption.textContent).toBe('清和');
     expect(wsConnectSeqs.length).toBeGreaterThanOrEqual(1);
     expect(wsConnectSeqs[0]).toBe(1);
-    fireEvent.click(screen.getByRole('button', { name: '按年份归类' }));
+    fireEvent.click(screen.getByRole('radio', { name: '按年份归类' }));
     await waitFor(() => {
       expect(topCaption.textContent).toBe('清和');
       expect(resolvedCardCalls.some((c) => c.url.includes('msg_slip_choice/resolve'))).toBe(true);
@@ -1011,7 +1011,8 @@ describe('Ailora v9.0 Web App', () => {
     await waitFor(() => {
       expect(screen.getByText('茶单小看板')).toBeTruthy();
     });
-    fireEvent.click(screen.getByRole('button', { name: '设备文件' }));
+    fireEvent.click(screen.getByRole('button', { name: '管理收藏' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '设备文件' }));
     await waitFor(() => {
       expect(screen.getByText('notes')).toBeTruthy();
       expect(document.body.textContent).not.toContain('vault');
@@ -1093,8 +1094,8 @@ describe('Ailora v9.0 Web App', () => {
       expect(el).toBeTruthy();
       return el as HTMLDialogElement;
     });
-    expect(within(searchDlg).getByText(/Ctrl\+K/)).toBeTruthy();
-    fireEvent.change(within(searchDlg).getByPlaceholderText('在记忆、旧信与收藏里翻找…'), {
+    expect(within(searchDlg).getByText('在记忆、旧信与收藏里翻找…')).toBeTruthy();
+    fireEvent.change(within(searchDlg).getByRole('textbox', { name: '翻找' }), {
       target: { value: '星河' },
     });
     fireEvent.click(within(searchDlg).getByRole('button', { name: '翻找' }));
@@ -1777,20 +1778,22 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.click(motionButton('柔和'));
     await waitFor(() => {
       expect(document.documentElement.dataset.motion).toBe('soft');
+      expect((motionButton('关闭') as HTMLButtonElement).disabled).toBe(false);
     });
     expect(motionButton('柔和').getAttribute('aria-pressed')).toBe('true');
     expect(window.localStorage.getItem('ailora_motion_intensity')).toBe('soft');
     fireEvent.click(motionButton('关闭'));
     await waitFor(() => {
       expect(document.documentElement.dataset.motion).toBe('off');
+      expect(motionButton('关闭').getAttribute('aria-pressed')).toBe('true');
+      expect((motionButton('饱满') as HTMLButtonElement).disabled).toBe(false);
     });
-    expect(motionButton('关闭').getAttribute('aria-pressed')).toBe('true');
     expect(settingsPatchBodies.some((p) => p.motion_intensity === 'off')).toBe(true);
     fireEvent.click(motionButton('饱满'));
     await waitFor(() => {
       expect(document.documentElement.dataset.motion).toBe('full');
+      expect(motionButton('饱满').getAttribute('aria-pressed')).toBe('true');
     });
-    expect(motionButton('饱满').getAttribute('aria-pressed')).toBe('true');
     try {
       window.localStorage.removeItem('ailora_motion_intensity');
     } catch {
@@ -1914,7 +1917,7 @@ describe('Ailora v9.0 Web App', () => {
       () => {
         expect(within(dlg).getByText('50%')).toBeTruthy();
         expect(within(dlg).getByText('主对话')).toBeTruthy();
-        expect(dlg.querySelector('svg[role="img"]')).toBeTruthy();
+        expect(dlg.querySelector('.usage-recharts-wrap[role="img"]')).toBeTruthy();
         expect(within(dlg).getByText('未收录价格')).toBeTruthy();
         expect(within(dlg).getByText(/1 次调用未收录价格/)).toBeTruthy();
       },
@@ -2341,14 +2344,15 @@ describe('Ailora v9.0 Web App', () => {
     expect(document.querySelector('.content-block-lightbox')).toBeTruthy();
     fireEvent.click(document.querySelector('.content-block-lightbox-close')!);
 
-    // 3. Multi-question card submits structured answers
-    fireEvent.click(screen.getByRole('button', { name: '日程排期' }));
-    const noteInput = screen.getByPlaceholderText('写在这里…');
-    fireEvent.change(noteInput, { target: { value: '加上茶会安排' } });
+    // 3. Multi-question card submits structured answers (one question per card)
+    fireEvent.click(screen.getByRole('radio', { name: '日程排期' }));
     const formSlip = document.querySelector('[data-slip-kind="form"]') as HTMLElement;
     expect(formSlip.classList.contains('slip-card')).toBe(true);
     expect(formSlip.querySelector('.slip-card-header')).toBeTruthy();
     expect(formSlip.querySelector('.slip-card-footer')).toBeTruthy();
+    fireEvent.click(within(formSlip).getByRole('button', { name: '下一题' }));
+    const noteInput = await waitFor(() => screen.getByPlaceholderText('写在这里…'));
+    fireEvent.change(noteInput, { target: { value: '加上茶会安排' } });
     fireEvent.click(within(formSlip).getByRole('button', { name: '寄出' }));
     await waitFor(() => {
       expect(resolvedCardBodies.length).toBeGreaterThanOrEqual(1);
@@ -2501,7 +2505,7 @@ describe('Ailora v9.0 Web App', () => {
     );
 
     // 1. Click standalone HTML item -> live sandboxed iframe (never markdown bullets of <style>)
-    fireEvent.click(screen.getByText('手机规格对比页'));
+    fireEvent.click(screen.getByRole('button', { name: '手机规格对比页' }));
     const htmlIframe = await waitFor(() => {
       const el = document.querySelector('iframe[sandbox="allow-scripts"]');
       expect(el).toBeTruthy();
@@ -2538,7 +2542,7 @@ describe('Ailora v9.0 Web App', () => {
 
     // 2. Back -> click Markdown item -> renders table -> Edit -> Save
     fireEvent.click(screen.getByRole('button', { name: '返回' }));
-    fireEvent.click(screen.getByText('阅读手记.md'));
+    fireEvent.click(screen.getByRole('button', { name: '阅读手记.md' }));
     await waitFor(() => {
       expect(document.querySelector('table.ailora-md-table')).toBeTruthy();
       expect(screen.getByText('诗选')).toBeTruthy();
@@ -3260,6 +3264,7 @@ describe('Ailora v9.0 Web App', () => {
 
     const commitDlg = await waitFor(() => {
       const d = document.querySelector('dialog.ailora-dialog-commitment') as HTMLElement;
+      expect(d.hasAttribute('open')).toBe(true);
       expect(within(d).getByText('每天早上七点早安')).toBeTruthy();
       return d;
     });
@@ -3745,11 +3750,20 @@ describe('Ailora v9.0 Web App', () => {
       target: { value: '晨间推送' },
     });
     fireEvent.click(within(detailDialog).getByRole('button', { name: '提醒时间' }));
-    const routineHourList = await waitFor(() =>
-      within(document.body).getByRole('listbox', { name: '时' }),
+    const routineHourWheel = await waitFor(() =>
+      within(document.body).getByRole('spinbutton', { name: '时' }),
     );
-    fireEvent.click(within(routineHourList).getByRole('option', { name: '08' }));
-    fireEvent.click(within(document.body).getByRole('option', { name: '30' }));
+    let curH = Number(routineHourWheel.getAttribute('aria-valuenow') ?? '0');
+    while (curH !== 8) {
+      fireEvent.keyDown(routineHourWheel, { key: 'ArrowUp' });
+      curH = (curH + 23) % 24;
+    }
+    const routineMinWheel = within(document.body).getByRole('spinbutton', { name: '分' });
+    let curM = Number(routineMinWheel.getAttribute('aria-valuenow') ?? '0');
+    while (curM !== 30) {
+      fireEvent.keyDown(routineMinWheel, { key: curM < 30 ? 'ArrowDown' : 'ArrowUp' });
+      curM = curM < 30 ? (curM + 1) % 60 : (curM + 59) % 60;
+    }
     fireEvent.click(within(detailDialog).getByRole('button', { name: '添加定时约定' }));
     await waitFor(() => {
       expect(onCreateRoutine).toHaveBeenCalledWith({
@@ -4334,7 +4348,8 @@ describe('Ailora v9.0 Web App', () => {
         onRestoreBoard={onRestoreBoard}
       />,
     );
-    fireEvent.click(within(colRender.container).getByRole('button', { name: /回收站/ }));
+    fireEvent.click(within(colRender.container).getByRole('button', { name: '管理收藏' }));
+    fireEvent.click(within(colRender.container).getByRole('menuitem', { name: /回收站/ }));
     expect(within(colRender.container).getByText('旧日画板')).toBeTruthy();
     fireEvent.click(within(colRender.container).getByRole('button', { name: '放回收藏' }));
     expect(onRestoreBoard).toHaveBeenCalledWith('brd_trash_1');
@@ -4908,9 +4923,10 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     expect(iframe.getAttribute('srcdoc')).toContain(`content="${MICRO_CARD_CSP}"`);
     expect(getRawSpy).toHaveBeenCalledWith('lib_app_1');
     const card = rendered.container.querySelector('.board-preview-card') as HTMLElement;
-    expect(card.textContent).toContain('应用');
-    expect(card.textContent).not.toContain('画板');
-    expect(card.textContent).toContain('可交互应用，点击卡片即可打开使用。');
+    const cardShell = rendered.container.querySelector('.board-preview-3d-shell') as HTMLElement;
+    expect(cardShell.textContent).toContain('应用');
+    expect(cardShell.textContent).not.toContain('画板');
+    expect(card.getAttribute('aria-label')).toContain('打开应用');
     fireEvent.click(card);
     expect(onOpenBoard).toHaveBeenCalledWith('brd_planner');
   });
@@ -4965,9 +4981,11 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
       />,
     );
     const card = rendered.container.querySelector('.board-preview-card') as HTMLElement;
+    const cardShell = rendered.container.querySelector('.board-preview-3d-shell') as HTMLElement;
     expect(card.getAttribute('aria-label')).toContain('未完成自动检查');
-    expect(card.querySelector('.board-preview-pending')?.textContent).toContain('未完成自动检查');
-    expect(card.querySelector('.board-preview-pending')?.textContent).toContain('可以先打开看看');
+    expect(cardShell.querySelector('.board-preview-pending')?.textContent).toContain(
+      '未完成自动检查',
+    );
     const group = rendered.container.querySelector('.delivery-group') as HTMLElement;
     expect(group.getAttribute('data-acceptance-status')).toBe('env_unavailable');
     expect(group.querySelector('.delivery-group-pending')?.textContent).toContain('未完成自动检查');
@@ -5305,6 +5323,7 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     );
     const qDialog = qRender.container.querySelector('dialog') as HTMLDialogElement;
     expect(within(qDialog).getAllByText('今晚想用哪盏灯？').length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(within(qDialog).getByRole('button', { name: copy.chat.seeOtherOptions }));
     const options = qDialog.querySelectorAll('li[data-selected]');
     expect(options).toHaveLength(2);
     expect(options[0]?.getAttribute('data-selected')).toBe('true');
@@ -5568,9 +5587,10 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     const landing = render(
       <CollectionWorkspace {...commonProps} boards={[board]} libraryItems={[item]} />,
     );
-    fireEvent.click(within(landing.container).getByRole('button', { name: '选择' }));
-    fireEvent.click(within(landing.container).getByText('案头便笺'));
-    fireEvent.click(within(landing.container).getByText('整理稿.md'));
+    fireEvent.click(within(landing.container).getByRole('button', { name: '管理收藏' }));
+    fireEvent.click(within(landing.container).getByRole('menuitem', { name: '选择' }));
+    fireEvent.click(within(landing.container).getByRole('button', { name: '案头便笺' }));
+    fireEvent.click(within(landing.container).getByRole('button', { name: '整理稿.md' }));
     expect(within(landing.container).getByText('已选 2')).toBeTruthy();
     const trashBtn = landing.container.querySelector(
       '[data-bulk-action="trash"]',
@@ -5609,7 +5629,8 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
         }}
       />,
     );
-    fireEvent.click(within(trashRender.container).getByRole('button', { name: /回收站/ }));
+    fireEvent.click(within(trashRender.container).getByRole('button', { name: '管理收藏' }));
+    fireEvent.click(within(trashRender.container).getByRole('menuitem', { name: /回收站/ }));
     fireEvent.click(within(trashRender.container).getByRole('button', { name: '选择' }));
     fireEvent.click(within(trashRender.container).getByText('案头便笺'));
     fireEvent.click(within(trashRender.container).getByText('整理稿.md'));
@@ -5663,8 +5684,9 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
         onBulkTrash={failingTrash}
       />,
     );
-    fireEvent.click(within(failRender.container).getByRole('button', { name: '选择' }));
-    fireEvent.click(within(failRender.container).getByText('案头便笺'));
+    fireEvent.click(within(failRender.container).getByRole('button', { name: '管理收藏' }));
+    fireEvent.click(within(failRender.container).getByRole('menuitem', { name: '选择' }));
+    fireEvent.click(within(failRender.container).getByRole('button', { name: '案头便笺' }));
     fireEvent.click(
       failRender.container.querySelector('[data-bulk-action="trash"]') as HTMLButtonElement,
     );

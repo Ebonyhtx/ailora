@@ -1,24 +1,28 @@
 import { useEffect, useRef, useState } from 'react';
+import { LoaderCircle as Loader2 } from 'lucide-react';
 import {
-  WarningCircle as AlertCircle,
-  CalendarDot as CalendarClock,
-  CaretDown as ChevronDown,
-  CaretRight as ChevronRight,
-  Clock,
-  CircleNotch as Loader2,
-  Play,
-  ShieldCheck,
-  Sparkle as Sparkles,
-  Trash as Trash2,
-  X,
-} from '@phosphor-icons/react';
+  AnimatedCalendarDays,
+  AnimatedChevronDown,
+  AnimatedChevronRight,
+  AnimatedClock,
+  AnimatedPlay,
+  AnimatedShieldCheck,
+  AnimatedSparkle,
+  AnimatedTrash,
+  AnimatedX,
+  AnimatedBadgeAlert as AlertCircle,
+} from './motion/icons/index.js';
 import {
   formatCommitmentCadence,
   formatCommitmentNextRun,
   formatDeskDate,
   type CopyBundle,
 } from '../lib/i18n.js';
+import { Badge } from './ui/badge.js';
+import { Button } from './ui/button.js';
+import { Separator } from './ui/separator.js';
 import { Switch } from './ui/Switch.js';
+import { TextureCardStyled } from './cult-ui/texture-card.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import type { LocaleCode, RoutineDetailPayload } from '../lib/types.js';
 
@@ -140,26 +144,18 @@ export function CommitmentDetailDialog({
       {...dialogProps}
     >
       {routine ? (
-        <div className="flex flex-col min-h-0" style={{ maxHeight: 'min(640px, 86dvh)' }}>
+        <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
           {/* Header */}
           <div className="flex items-start justify-between gap-3 px-6 pt-5 pb-3 shrink-0">
             <div className="min-w-0 space-y-2">
               <div className="flex items-center gap-2 flex-wrap">
-                <span
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium"
-                  style={{
-                    background: isEnabled
-                      ? 'var(--ailora-accent-ink)'
-                      : 'var(--ailora-surface-subtle)',
-                    color: isEnabled ? 'var(--ailora-user-bubble-ink)' : 'var(--ailora-text-muted)',
-                  }}
-                >
+                <Badge variant={isEnabled ? 'default' : 'secondary'}>
                   {closedByGoal
                     ? copy.goalRoutineClosedBadge
                     : isEnabled
                       ? copy.footprint.routineActive
                       : copy.footprint.routinePaused}
-                </span>
+                </Badge>
                 <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                   {config?.kind === 'agent'
                     ? copy.footprint.routineKindAgent
@@ -176,9 +172,9 @@ export function CommitmentDetailDialog({
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
                 {isOneShot ? (
-                  <Clock size={16} aria-hidden="true" />
+                  <AnimatedClock size={16} weight="regular" />
                 ) : (
-                  <CalendarClock size={16} aria-hidden="true" />
+                  <AnimatedCalendarDays size={16} weight="regular" />
                 )}
                 <span>
                   {copy.watch.nextRunPrefix(nextRunLabel)} · {cadenceLabel}
@@ -192,7 +188,7 @@ export function CommitmentDetailDialog({
               aria-label={copy.closeLabel}
               className="icon-btn shrink-0"
             >
-              <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
+              <AnimatedX size={18} weight="regular" />
             </button>
           </div>
 
@@ -274,16 +270,10 @@ export function CommitmentDetailDialog({
               </p>
             ) : null}
 
-            {/* Controls Card (Enabled + Permission) */}
-            <div
-              className="rounded-2xl divide-y"
-              style={{
-                background: 'var(--ailora-surface-elevated)',
-                borderColor: 'var(--ailora-border-subtle)',
-              }}
-            >
-              <div className="flex items-center justify-between gap-3 px-4 py-3">
-                <span className="text-sm font-medium">{copy.footprint.routineEnabledLabel}</span>
+            {/* Controls Card (Cult UI TextureCard + shadcn Separator + Switch) */}
+            <TextureCardStyled>
+              <div className="settings-dialog-row">
+                <span>{copy.footprint.routineEnabledLabel}</span>
                 <Switch
                   checked={isEnabled}
                   onCheckedChange={(next) => {
@@ -294,17 +284,15 @@ export function CommitmentDetailDialog({
                   disabled={busy === 'toggle' || closedByGoal}
                 />
               </div>
-
-              <div
-                className="flex items-center justify-between gap-3 px-4 py-3"
-                style={{ borderTop: '1px solid var(--ailora-border-subtle)' }}
-              >
-                <span className="inline-flex items-center gap-1.5 text-sm font-medium">
-                  <ShieldCheck
-                    size={16}
-                    aria-hidden="true"
+              <Separator />
+              <div className="settings-dialog-row">
+                <span className="inline-flex items-center gap-2">
+                  <span
+                    className="inline-flex shrink-0"
                     style={{ color: 'var(--ailora-text-muted)' }}
-                  />
+                  >
+                    <AnimatedShieldCheck size={16} weight="regular" />
+                  </span>
                   {copy.footprint.permissionsLabel}
                 </span>
                 <button
@@ -317,9 +305,9 @@ export function CommitmentDetailDialog({
                   }}
                   className="inline-flex items-center gap-1 text-xs rounded-full px-3 py-1.5 border cursor-pointer"
                   style={{
-                    background: 'var(--ailora-surface-paper)',
-                    borderColor: 'var(--ailora-border-subtle)',
-                    color: 'var(--ailora-text-secondary)',
+                    background: 'var(--ailora-surface-subtle)',
+                    borderColor: 'var(--ailora-border-strong)',
+                    color: 'var(--ailora-text-primary)',
                   }}
                 >
                   <span>
@@ -327,10 +315,10 @@ export function CommitmentDetailDialog({
                       ? copy.footprint.permissionAuto
                       : copy.footprint.permissionAsk}
                   </span>
-                  <ChevronRight size={16} aria-hidden="true" />
+                  <AnimatedChevronRight size={16} weight="regular" />
                 </button>
               </div>
-            </div>
+            </TextureCardStyled>
 
             {closedByGoal ? (
               <p
@@ -351,9 +339,9 @@ export function CommitmentDetailDialog({
               >
                 <span>{copy.footprint.runHistoryHeading}</span>
                 {historyOpen ? (
-                  <ChevronDown size={16} aria-hidden="true" />
+                  <AnimatedChevronDown size={16} weight="regular" />
                 ) : (
-                  <ChevronRight size={16} aria-hidden="true" />
+                  <AnimatedChevronRight size={16} weight="regular" />
                 )}
               </button>
 
@@ -429,10 +417,12 @@ export function CommitmentDetailDialog({
             </div>
           </div>
 
-          {/* Footer Action Stack */}
-          <div className="px-6 pt-3 pb-5 space-y-2 shrink-0">
-            <button
+          {/* Footer Action Stack (shadcn/ui Button) */}
+          <div className="border-t border-border/70 px-6 pt-3.5 pb-5 space-y-2 shrink-0">
+            <Button
               type="button"
+              variant="default"
+              size="lg"
               onClick={() => {
                 onClose();
                 // Seed the composer with the current shape of the commitment so the user
@@ -450,30 +440,23 @@ export function CommitmentDetailDialog({
                 );
                 onEditInChat(seed);
               }}
-              className="w-full min-h-[44px] rounded-full text-sm font-medium inline-flex items-center justify-center gap-2 border-0 cursor-pointer"
-              style={{
-                background: 'var(--ailora-accent-ink)',
-                color: 'var(--ailora-user-bubble-ink)',
-              }}
+              className="w-full"
             >
-              <Sparkles size={16} aria-hidden="true" className="ailora-sig sig-sparkle" />
+              <AnimatedSparkle size={16} weight="regular" />
               <span>{copy.footprint.editInChatBtn}</span>
-            </button>
+            </Button>
 
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="lg"
               disabled={busy === 'run' || closedByGoal}
               onClick={() => {
                 if (closedByGoal) return;
                 setBusy('run');
                 void onTriggerNow(routine.id).finally(() => setBusy(null));
               }}
-              className="w-full min-h-[44px] rounded-full text-sm font-medium inline-flex items-center justify-center gap-2 border cursor-pointer"
-              style={{
-                background: 'var(--ailora-surface-elevated)',
-                borderColor: 'var(--ailora-border-subtle)',
-                color: 'var(--ailora-text-primary)',
-              }}
+              className="w-full"
             >
               {busy === 'run' ? (
                 <Loader2
@@ -482,10 +465,10 @@ export function CommitmentDetailDialog({
                   aria-hidden="true"
                 />
               ) : (
-                <Play size={16} aria-hidden="true" />
+                <AnimatedPlay size={16} weight="regular" />
               )}
               <span>{copy.footprint.runNowBtn}</span>
-            </button>
+            </Button>
 
             {confirmDelete ? (
               <div className="flex items-center justify-center gap-2 pt-1">
@@ -524,14 +507,14 @@ export function CommitmentDetailDialog({
                 className="w-full min-h-[38px] rounded-full text-xs font-medium inline-flex items-center justify-center gap-1.5 border-0 bg-transparent cursor-pointer"
                 style={{ color: 'var(--ailora-accent-danger)' }}
               >
-                <Trash2 size={16} aria-hidden="true" className="ailora-sig sig-trash" />
+                <AnimatedTrash size={16} weight="regular" />
                 <span>{copy.footprint.deleteBtn}</span>
               </button>
             )}
           </div>
         </div>
       ) : (
-        <div className="flex flex-col min-h-0" style={{ maxHeight: 'min(640px, 86dvh)' }}>
+        <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
           <div className="flex items-center justify-end px-6 pt-5 pb-3 shrink-0">
             <button
               type="button"
@@ -539,7 +522,7 @@ export function CommitmentDetailDialog({
               aria-label={copy.closeLabel}
               className="icon-btn shrink-0"
             >
-              <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
+              <AnimatedX size={18} weight="regular" />
             </button>
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 ailora-panel-scroll">

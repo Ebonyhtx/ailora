@@ -1,34 +1,14 @@
-import type { ComponentPropsWithoutRef, HTMLAttributes } from 'react';
+// Adapted from shadcn/ui base-nova (`empty.tsx`), preserving Ailora's `.ailora-empty*` contract.
+import type * as React from 'react';
+import { cva, type VariantProps } from 'class-variance-authority';
+import { cn } from '@/lib/utils.js';
 
-function classes(base: string, className?: string): string {
-  return className ? `${base} ${className}` : base;
-}
-
-export function Empty({ className, ...props }: ComponentPropsWithoutRef<'div'>) {
-  return <div data-slot="empty" className={classes('ailora-empty', className)} {...props} />;
-}
-
-export function EmptyHeader({ className, ...props }: ComponentPropsWithoutRef<'div'>) {
+function Empty({ className, ...props }: React.ComponentProps<'div'>) {
   return (
     <div
-      data-slot="empty-header"
-      className={classes('ailora-empty-header', className)}
-      {...props}
-    />
-  );
-}
-
-export interface EmptyMediaProps extends HTMLAttributes<HTMLDivElement> {
-  readonly variant?: 'default' | 'icon';
-}
-
-export function EmptyMedia({ className, variant = 'default', ...props }: EmptyMediaProps) {
-  return (
-    <div
-      data-slot="empty-icon"
-      data-variant={variant}
-      className={classes(
-        variant === 'icon' ? 'ailora-empty-media ailora-empty-media-icon' : 'ailora-empty-media',
+      data-slot="empty"
+      className={cn(
+        'ailora-empty flex w-full min-w-0 flex-1 flex-col items-center justify-center gap-3 rounded-[16px] border border-dashed border-border bg-[var(--ailora-surface-paper)]/60 p-6 text-center text-balance',
         className,
       )}
       {...props}
@@ -36,28 +16,80 @@ export function EmptyMedia({ className, variant = 'default', ...props }: EmptyMe
   );
 }
 
-export function EmptyTitle({ className, ...props }: ComponentPropsWithoutRef<'div'>) {
+function EmptyHeader({ className, ...props }: React.ComponentProps<'div'>) {
   return (
-    <div data-slot="empty-title" className={classes('ailora-empty-title', className)} {...props} />
+    <div
+      data-slot="empty-header"
+      className={cn('ailora-empty-header flex max-w-sm flex-col items-center gap-1.5', className)}
+      {...props}
+    />
   );
 }
 
-export function EmptyDescription({ className, ...props }: ComponentPropsWithoutRef<'p'>) {
+const emptyMediaVariants = cva(
+  'ailora-empty-media mb-1 flex shrink-0 items-center justify-center [&_svg]:pointer-events-none [&_svg]:shrink-0',
+  {
+    variants: {
+      variant: {
+        default: 'bg-transparent text-muted-foreground',
+        icon: 'ailora-empty-media-icon flex size-10 shrink-0 items-center justify-center rounded-[12px] border border-border bg-secondary/70 text-foreground [&_svg:not([class*="size-"])]:size-4',
+      },
+    },
+    defaultVariants: {
+      variant: 'default',
+    },
+  },
+);
+
+function EmptyMedia({
+  className,
+  variant = 'default',
+  ...props
+}: React.ComponentProps<'div'> & VariantProps<typeof emptyMediaVariants>) {
+  return (
+    <div
+      data-slot="empty-icon"
+      data-variant={variant}
+      className={cn(emptyMediaVariants({ variant, className }))}
+      {...props}
+    />
+  );
+}
+
+function EmptyTitle({ className, ...props }: React.ComponentProps<'div'>) {
+  return (
+    <div
+      data-slot="empty-title"
+      className={cn(
+        'ailora-empty-title text-[14px] font-medium tracking-[-0.01em] text-foreground',
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+function EmptyDescription({ className, ...props }: React.ComponentProps<'p'>) {
   return (
     <p
       data-slot="empty-description"
-      className={classes('ailora-empty-description', className)}
+      className={cn(
+        'ailora-empty-description text-[13px] leading-relaxed text-muted-foreground',
+        className,
+      )}
       {...props}
     />
   );
 }
 
-export function EmptyContent({ className, ...props }: ComponentPropsWithoutRef<'div'>) {
+function EmptyContent({ className, ...props }: React.ComponentProps<'div'>) {
   return (
     <div
       data-slot="empty-content"
-      className={classes('ailora-empty-content', className)}
+      className={cn('ailora-empty-content flex flex-col items-center gap-2', className)}
       {...props}
     />
   );
 }
+
+export { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription, EmptyContent };

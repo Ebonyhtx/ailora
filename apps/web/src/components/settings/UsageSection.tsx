@@ -1,12 +1,25 @@
 import { useMemo, useState } from 'react';
-import { ChartBar } from '@phosphor-icons/react';
-import { LazyMotion, domAnimation, m, useReducedMotion, type MotionStyle } from 'motion/react';
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip as RechartsTooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { LazyMotion, domLayout, m, useReducedMotion } from 'motion/react';
+import { AnimatedChartLine as ChartBar } from '../motion/icons/index.js';
 import { MOTION_SECONDS } from '../../lib/motion.js';
 import { useAiloraMotion } from '../../lib/motion-runtime.js';
 import { getSettingsCopy } from '../../lib/copy/settings-bundle.js';
 import { Empty, EmptyMedia } from '../ui/Empty.js';
 import { DeskSkeleton } from '../ui/DeskSkeleton.js';
 import { SlidingNumber } from '../motion/SlidingNumber.js';
+import { NumberTicker } from '../magicui/number-ticker.js';
+import { AnimatedBackground } from '../motion-primitives/animated-background.js';
 import type { LocaleCode, UsageBreakdownPayload, UsageRange } from '../../lib/types.js';
 
 export interface UsageSectionProps {
@@ -17,15 +30,13 @@ export interface UsageSectionProps {
   readonly onChangeUsageRange?: ((range: UsageRange) => Promise<void>) | undefined;
 }
 
-const CHART_WIDTH = 640;
-const CHART_HEIGHT = 208;
-const PLOT_LEFT = 50;
-const PLOT_RIGHT = 12;
-const PLOT_TOP = 16;
-const PLOT_BOTTOM = 28;
+type UsageMetricMode = 'tokens' | 'cost' | 'calls';
 
-function formatCompactTokens(value: number, locale: LocaleCode): string {
+function formatCompactTokens(value: number, locale: LocaleCode, tenThousandSuffix = ''): string {
   if (!Number.isFinite(value) || value <= 0) return '0';
+  if (tenThousandSuffix && value >= 1000 && value < 10_000) {
+    return `${(value / 10_000).toFixed(1)}${tenThousandSuffix}`;
+  }
   try {
     return new Intl.NumberFormat(locale, {
       notation: 'compact',
@@ -81,6 +92,15 @@ function formatDayLabel(dateStr: string, locale: LocaleCode): string {
   }
 }
 
+// Calm monochrome-slate & warm-taupe chart palette (zero pine green, crisp in light & dark).
+const SERIES_COLORS = {
+  input: '#486575',
+  output: '#8b7355',
+  cache: '#78848f',
+  cost: '#486575',
+  calls: '#8b7355',
+} as const;
+
 export function UsageSection({
   locale,
   usageBreakdown,
@@ -91,10 +111,8 @@ export function UsageSection({
   const copy = getSettingsCopy(locale);
   const appMotion = useAiloraMotion();
   const reduceMotion = useReducedMotion() || appMotion.reduced;
-  const [showInputSeries, setShowInputSeries] = useState(true);
-  const [showOutputSeries, setShowOutputSeries] = useState(true);
-  const [showCacheSeries, setShowCacheSeries] = useState(true);
-  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+  const [metricMode, setMetricMode] = useState<UsageMetricMode>('tokens');
+  const [showCacheSeries, setShowCacheSeries] = useState(false);
 
   const totals = usageBreakdown?.totals;
   const daily = usageBreakdown?.daily ?? [];
@@ -106,6 +124,14 @@ export function UsageSection({
   const totalTokens = pricedTokens + unpricedTokens;
   const hasAnyUsage = (totals?.calls ?? 0) > 0;
   const fullyUnpriced = hasAnyUsage && pricedTokens === 0 && unpricedCalls > 0;
+
+  const metricLabels: Record<UsageMetricMode, string> = {
+    tokens: copy.models.usageModeTokens,
+    cost: copy.models.usageModeCost,
+    calls: copy.models.usageModeCalls,
+  };
+  const compactTok = (v: number) =>
+    formatCompactTokens(v, locale, copy.models.usageTenThousandSuffix);
 
   const models = useMemo(
     () =>
@@ -162,61 +188,77 @@ export function UsageSection({
     [usageBreakdown?.by_model],
   );
 
-  const visibleDaily = daily.map((day) => {
-    const input = showInputSeries ? day.input_tokens : 0;
-    const output = showOutputSeries ? day.output_tokens : 0;
-    const cache = showCacheSeries ? day.cache_read_tokens : 0;
-    return {
-      ...day,
-      visibleInput: input,
-      visibleOutput: output,
-      visibleCache: cache,
-      visibleTotal: input + output + cache,
-    };
-  });
-  const maxDailyTokens = Math.max(1, ...visibleDaily.map((day) => day.visibleTotal));
+  const chartData = useMemo(
+    () =>
+      daily.map((d) => ({
+        date: d.date,
+        label: formatDayLabel(d.date, locale),
+        input: d.input_tokens,
+        output: d.output_tokens,
+        cache: d.cache_read_tokens,
+        cost: Number(d.cost_usd.toFixed(6)),
+        calls: d.calls,
+      })),
+    [daily, locale],
+  );
+
   const maxLayerTokens = Math.max(
     1,
     ...layers.map((layer) => layer.input_tokens + layer.output_tokens),
   );
 
-  const plotWidth = CHART_WIDTH - PLOT_LEFT - PLOT_RIGHT;
-  const plotHeight = CHART_HEIGHT - PLOT_TOP - PLOT_BOTTOM;
-  const slotWidth = daily.length > 0 ? plotWidth / daily.length : plotWidth;
-  const barWidth = Math.max(6, Math.min(28, slotWidth * 0.56));
-  const labelStride = Math.max(1, Math.ceil(daily.length / 6));
-  const chartKey = `${usageRange}:${daily[0]?.date ?? ''}:${daily.at(-1)?.date ?? ''}:${daily.length}`;
-  const hoveredDay =
-    hoveredIndex !== null && hoveredIndex >= 0 && hoveredIndex < visibleDaily.length
-      ? visibleDaily[hoveredIndex]
-      : null;
-
-  const seriesMeta = [
-    {
-      key: 'input',
-      label: copy.models.usageSeriesInput,
-      active: showInputSeries,
-      toggle: () => setShowInputSeries((value) => !value),
-      color: 'var(--ailora-chart-input)',
-    },
-    {
-      key: 'output',
-      label: copy.models.usageSeriesOutput,
-      active: showOutputSeries,
-      toggle: () => setShowOutputSeries((value) => !value),
-      color: 'var(--ailora-chart-output)',
-    },
-    {
-      key: 'cache',
-      label: copy.models.usageSeriesCache,
-      active: showCacheSeries,
-      toggle: () => setShowCacheSeries((value) => !value),
-      color: 'var(--ailora-chart-cache)',
-    },
-  ] as const;
+  const renderTooltip = ({
+    active,
+    payload,
+  }: {
+    active?: boolean;
+    payload?: ReadonlyArray<{ payload?: (typeof chartData)[number] }>;
+  }) => {
+    const row = payload?.[0]?.payload;
+    if (!active || !row) return null;
+    return (
+      <div className="usage-recharts-tooltip" role="status">
+        <div className="usage-recharts-tooltip-date">{row.label}</div>
+        <div className="usage-recharts-tooltip-row">
+          <span>
+            <span
+              className="usage-recharts-tooltip-dot"
+              style={{ background: SERIES_COLORS.input }}
+            />
+            {copy.models.priceMetricInput}
+          </span>
+          <span>{formatCompactTokens(row.input, locale, '')}</span>
+        </div>
+        <div className="usage-recharts-tooltip-row">
+          <span>
+            <span
+              className="usage-recharts-tooltip-dot"
+              style={{ background: SERIES_COLORS.output }}
+            />
+            {copy.models.priceMetricOutput}
+          </span>
+          <span>{formatCompactTokens(row.output, locale, '')}</span>
+        </div>
+        <div className="usage-recharts-tooltip-row">
+          <span>
+            <span
+              className="usage-recharts-tooltip-dot"
+              style={{ background: SERIES_COLORS.cache }}
+            />
+            {copy.models.usageTooltipCache}
+          </span>
+          <span>{formatCompactTokens(row.cache, locale, '')}</span>
+        </div>
+        <div className="usage-recharts-tooltip-row usage-recharts-tooltip-cost">
+          <span>{copy.models.usageTooltipEstimate}</span>
+          <span>{formatCostUsd(row.cost, locale)}</span>
+        </div>
+      </div>
+    );
+  };
 
   return (
-    <LazyMotion features={domAnimation}>
+    <LazyMotion features={domLayout}>
       <div className="settings-pane usage-pane">
         <div className="usage-head">
           <div className="usage-head-copy">
@@ -233,28 +275,35 @@ export function UsageSection({
               role="group"
               aria-label={copy.models.usageRangeAria}
             >
-              {(
-                [
-                  { id: 'today', label: copy.models.usageRangeToday },
-                  { id: '7d', label: copy.models.usageRange7d },
-                  { id: '30d', label: copy.models.usageRange30d },
-                  { id: 'all', label: copy.models.usageRangeAll },
-                ] as const
-              ).map((range) => {
-                const active = usageRange === range.id;
-                return (
-                  <button
-                    key={range.id}
-                    type="button"
-                    aria-pressed={active}
-                    data-active={active}
-                    onClick={() => void onChangeUsageRange(range.id)}
-                    className="settings-seg"
-                  >
-                    {range.label}
-                  </button>
-                );
-              })}
+              <AnimatedBackground
+                value={usageRange}
+                layoutIdPrefix="usage-range-seg"
+                className="rounded-[7px] bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
+              >
+                {(
+                  [
+                    { id: 'today', label: copy.models.usageRangeToday },
+                    { id: '7d', label: copy.models.usageRange7d },
+                    { id: '30d', label: copy.models.usageRange30d },
+                    { id: 'all', label: copy.models.usageRangeAll },
+                  ] as const
+                ).map((range) => {
+                  const active = usageRange === range.id;
+                  return (
+                    <button
+                      key={range.id}
+                      data-id={range.id}
+                      type="button"
+                      aria-pressed={active}
+                      data-active={active}
+                      onClick={() => void onChangeUsageRange(range.id)}
+                      className="settings-seg"
+                    >
+                      {range.label}
+                    </button>
+                  );
+                })}
+              </AnimatedBackground>
             </div>
           ) : null}
         </div>
@@ -267,10 +316,7 @@ export function UsageSection({
               <article className="usage-metric">
                 <div className="usage-metric-label">{copy.models.usageMetricTurns}</div>
                 <div className="usage-metric-value">
-                  <SlidingNumber
-                    value={totals?.calls ?? 0}
-                    format={(value) => new Intl.NumberFormat(locale).format(value)}
-                  />
+                  <NumberTicker value={totals?.calls ?? 0} />
                 </div>
               </article>
               <article className="usage-metric">
@@ -278,15 +324,13 @@ export function UsageSection({
                 <div className="usage-metric-value">
                   <SlidingNumber
                     value={(totals?.input_tokens ?? 0) + (totals?.output_tokens ?? 0)}
-                    format={(value) => formatCompactTokens(value, locale)}
+                    format={(value) => compactTok(value)}
                   />
                 </div>
               </article>
               <article className="usage-metric">
                 <div className="usage-metric-label">{copy.models.usageMetricCache}</div>
-                <div
-                  className={`usage-metric-value${(totals?.calls ?? 0) > 0 ? ' usage-metric-value-sage' : ''}`}
-                >
+                <div className="usage-metric-value">
                   <SlidingNumber
                     value={Math.round((totals?.cache_hit_rate ?? 0) * 100)}
                     format={(value) => `${value}%`}
@@ -318,34 +362,64 @@ export function UsageSection({
                 <div className="usage-series-wrap">
                   <span className="usage-panel-title">{copy.models.usageDailyTrend}</span>
                   <div
-                    className="usage-legend"
+                    className="settings-segmented"
                     role="group"
                     aria-label={copy.models.usageSeriesAria}
                   >
-                    {seriesMeta.map((series) => (
-                      <button
-                        key={series.key}
-                        type="button"
-                        aria-pressed={series.active}
-                        data-active={series.active}
-                        onClick={series.toggle}
-                        className="usage-legend-btn"
-                      >
-                        <span
-                          className="usage-legend-dot"
-                          style={{ background: series.color }}
-                          aria-hidden="true"
-                        />
-                        <span>{series.label}</span>
-                      </button>
-                    ))}
+                    <AnimatedBackground
+                      value={metricMode}
+                      layoutIdPrefix="usage-metric-seg"
+                      className="rounded-[7px] bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
+                    >
+                      {(['tokens', 'cost', 'calls'] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          data-id={mode}
+                          type="button"
+                          aria-pressed={metricMode === mode}
+                          data-active={metricMode === mode}
+                          onClick={() => setMetricMode(mode)}
+                          className="settings-seg"
+                        >
+                          {metricLabels[mode]}
+                        </button>
+                      ))}
+                    </AnimatedBackground>
                   </div>
                 </div>
-                {daily.length > 0 ? (
-                  <span className="usage-panel-range">
-                    {formatDayLabel(daily[0]?.date ?? '', locale)} –{' '}
-                    {formatDayLabel(daily.at(-1)?.date ?? '', locale)}
-                  </span>
+                {metricMode === 'tokens' && daily.length > 0 ? (
+                  <div className="usage-legend">
+                    <span className="usage-legend-btn" data-active="true">
+                      <span
+                        className="usage-legend-dot"
+                        style={{ background: SERIES_COLORS.input }}
+                        aria-hidden="true"
+                      />
+                      <span>{copy.models.usageSeriesInput}</span>
+                    </span>
+                    <span className="usage-legend-btn" data-active="true">
+                      <span
+                        className="usage-legend-dot"
+                        style={{ background: SERIES_COLORS.output }}
+                        aria-hidden="true"
+                      />
+                      <span>{copy.models.usageSeriesOutput}</span>
+                    </span>
+                    <button
+                      type="button"
+                      aria-pressed={showCacheSeries}
+                      data-active={showCacheSeries}
+                      onClick={() => setShowCacheSeries((v) => !v)}
+                      className="usage-legend-btn"
+                    >
+                      <span
+                        className="usage-legend-dot"
+                        style={{ background: SERIES_COLORS.cache }}
+                        aria-hidden="true"
+                      />
+                      <span>{copy.models.usageSeriesCache}</span>
+                    </button>
+                  </div>
                 ) : null}
               </div>
 
@@ -357,200 +431,125 @@ export function UsageSection({
                   <span>{copy.usageEmptyTitle}</span>
                 </Empty>
               ) : (
-                <div className="usage-chart-wrap" key={chartKey}>
-                  <svg
-                    role="img"
-                    aria-label={copy.models.usageChartAria}
-                    viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
-                    className="usage-chart"
-                  >
-                    {[0, 0.5, 1].map((ratio) => {
-                      const y = PLOT_TOP + plotHeight * (1 - ratio);
-                      return (
-                        <g key={ratio}>
-                          <line
-                            x1={PLOT_LEFT}
-                            y1={y}
-                            x2={CHART_WIDTH - PLOT_RIGHT}
-                            y2={y}
-                            stroke="var(--ailora-border-subtle)"
-                            strokeWidth={ratio === 0 ? 1 : 0.75}
-                            strokeDasharray={ratio === 0 ? undefined : '2 4'}
+                <div
+                  className="usage-recharts-wrap"
+                  role="img"
+                  aria-label={copy.models.usageChartAria}
+                >
+                  <ResponsiveContainer width="100%" height="100%">
+                    {metricMode === 'tokens' ? (
+                      <AreaChart
+                        data={chartData}
+                        margin={{ top: 10, right: 12, left: 4, bottom: 2 }}
+                      >
+                        <defs>
+                          <linearGradient id="ailoraGradInput" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor={SERIES_COLORS.input} stopOpacity={0.22} />
+                            <stop offset="95%" stopColor={SERIES_COLORS.input} stopOpacity={0.01} />
+                          </linearGradient>
+                          <linearGradient id="ailoraGradOutput" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor={SERIES_COLORS.output} stopOpacity={0.22} />
+                            <stop
+                              offset="95%"
+                              stopColor={SERIES_COLORS.output}
+                              stopOpacity={0.01}
+                            />
+                          </linearGradient>
+                          <linearGradient id="ailoraGradCache" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor={SERIES_COLORS.cache} stopOpacity={0.18} />
+                            <stop offset="95%" stopColor={SERIES_COLORS.cache} stopOpacity={0.01} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid
+                          vertical={false}
+                          stroke="var(--ailora-border-subtle)"
+                          strokeDasharray="3 4"
+                        />
+                        <XAxis
+                          dataKey="label"
+                          tickLine={false}
+                          axisLine={false}
+                          padding={{ left: 10, right: 10 }}
+                          tick={{ fill: 'var(--ailora-text-muted)', fontSize: 12 }}
+                        />
+                        <YAxis
+                          width={52}
+                          tickLine={false}
+                          axisLine={false}
+                          tickFormatter={(v: number) => compactTok(v)}
+                          tick={{ fill: 'var(--ailora-text-muted)', fontSize: 12 }}
+                        />
+                        <RechartsTooltip
+                          content={renderTooltip}
+                          cursor={{ stroke: 'var(--ailora-border-strong)' }}
+                        />
+                        {showCacheSeries ? (
+                          <Area
+                            type="monotone"
+                            dataKey="cache"
+                            stroke={SERIES_COLORS.cache}
+                            strokeWidth={1.75}
+                            fill="url(#ailoraGradCache)"
+                            isAnimationActive={false}
                           />
-                          <text
-                            x={PLOT_LEFT - 8}
-                            y={y + 3.5}
-                            textAnchor="end"
-                            className="usage-chart-axis-label"
-                          >
-                            {formatCompactTokens(Math.round(maxDailyTokens * ratio), locale)}
-                          </text>
-                        </g>
-                      );
-                    })}
-
-                    {visibleDaily.map((day, index) => {
-                      const x = PLOT_LEFT + index * slotWidth + (slotWidth - barWidth) / 2;
-                      const inputHeight =
-                        day.visibleInput > 0
-                          ? Math.max(2, (day.visibleInput / maxDailyTokens) * plotHeight)
-                          : 0;
-                      const outputHeight =
-                        day.visibleOutput > 0
-                          ? Math.max(2, (day.visibleOutput / maxDailyTokens) * plotHeight)
-                          : 0;
-                      const cacheHeight =
-                        day.visibleCache > 0
-                          ? Math.max(2, (day.visibleCache / maxDailyTokens) * plotHeight)
-                          : 0;
-                      const baseY = PLOT_TOP + plotHeight;
-                      const inputY = baseY - inputHeight;
-                      const outputY = inputY - outputHeight;
-                      const cacheY = outputY - cacheHeight;
-                      const showLabel =
-                        index % labelStride === 0 || index === visibleDaily.length - 1;
-                      const isHovered = hoveredIndex === index;
-                      return (
-                        <g
-                          key={day.date}
-                          tabIndex={0}
-                          className="usage-chart-bar-group"
-                          onMouseEnter={() => setHoveredIndex(index)}
-                          onMouseLeave={() => setHoveredIndex(null)}
-                          onFocus={() => setHoveredIndex(index)}
-                          onBlur={() => setHoveredIndex(null)}
-                          aria-label={`${day.date}: ${formatCompactTokens(day.input_tokens + day.output_tokens, locale)}${copy.models.usageBarAriaUnit}${formatCostUsd(day.cost_usd, locale)}`}
-                        >
-                          <rect
-                            x={x - 2}
-                            y={PLOT_TOP}
-                            width={barWidth + 4}
-                            height={plotHeight}
-                            rx={6}
-                            fill="var(--ailora-surface-subtle)"
-                            opacity={isHovered ? 0.55 : 0}
-                            className="usage-chart-hover-band"
-                          />
-                          {inputHeight > 0 ? (
-                            <m.rect
-                              x={x}
-                              y={inputY}
-                              width={barWidth}
-                              height={inputHeight}
-                              rx={3}
-                              fill="var(--ailora-chart-input)"
-                              className="usage-bar-segment"
-                              style={{ transformBox: 'fill-box', transformOrigin: 'bottom' }}
-                              initial={reduceMotion ? false : { scaleY: 0, opacity: 0.35 }}
-                              animate={{ scaleY: 1, opacity: 1 }}
-                              transition={
-                                reduceMotion
-                                  ? { duration: 0 }
-                                  : {
-                                      duration: MOTION_SECONDS.gentle,
-                                      ease: [0.16, 1, 0.3, 1],
-                                      delay: index * 0.016,
-                                    }
-                              }
-                            />
-                          ) : null}
-                          {outputHeight > 0 ? (
-                            <m.rect
-                              x={x}
-                              y={outputY}
-                              width={barWidth}
-                              height={outputHeight}
-                              rx={3}
-                              fill="var(--ailora-chart-output)"
-                              className="usage-bar-segment"
-                              initial={reduceMotion ? false : { scaleY: 0, opacity: 0.35 }}
-                              animate={{ scaleY: 1, opacity: 1 }}
-                              transition={
-                                reduceMotion
-                                  ? { duration: 0 }
-                                  : {
-                                      duration: MOTION_SECONDS.gentle,
-                                      ease: [0.16, 1, 0.3, 1],
-                                      delay: index * 0.016 + 0.02,
-                                    }
-                              }
-                            />
-                          ) : null}
-                          {cacheHeight > 0 ? (
-                            <m.rect
-                              x={x}
-                              y={cacheY}
-                              width={barWidth}
-                              height={cacheHeight}
-                              rx={3}
-                              fill="var(--ailora-chart-cache)"
-                              className="usage-bar-segment"
-                              initial={reduceMotion ? false : { scaleY: 0, opacity: 0.35 }}
-                              animate={{ scaleY: 1, opacity: 1 }}
-                              transition={
-                                reduceMotion
-                                  ? { duration: 0 }
-                                  : {
-                                      duration: MOTION_SECONDS.gentle,
-                                      ease: [0.16, 1, 0.3, 1],
-                                      delay: index * 0.016 + 0.04,
-                                    }
-                              }
-                            />
-                          ) : null}
-                          {showLabel ? (
-                            <text
-                              x={x + barWidth / 2}
-                              y={CHART_HEIGHT - 8}
-                              textAnchor="middle"
-                              className="usage-chart-axis-label"
-                            >
-                              {formatDayLabel(day.date, locale)}
-                            </text>
-                          ) : null}
-                        </g>
-                      );
-                    })}
-                  </svg>
-
-                  {hoveredDay ? (
-                    <m.div
-                      className="usage-chart-tooltip"
-                      initial={reduceMotion ? false : { opacity: 0, y: 4 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={
-                        reduceMotion
-                          ? { duration: 0 }
-                          : { duration: MOTION_SECONDS.fast, ease: [0.16, 1, 0.3, 1] }
-                      }
-                      style={
-                        {
-                          left: `${(((PLOT_LEFT + (hoveredIndex ?? 0) * slotWidth + slotWidth / 2) / CHART_WIDTH) * 100).toFixed(2)}%`,
-                        } as MotionStyle
-                      }
-                      role="status"
-                    >
-                      <div className="usage-tooltip-date">
-                        {formatDayLabel(hoveredDay.date, locale)}
-                      </div>
-                      <div className="usage-tooltip-row">
-                        <span>{copy.models.priceMetricInput}</span>
-                        <span>{formatCompactTokens(hoveredDay.input_tokens, locale)}</span>
-                      </div>
-                      <div className="usage-tooltip-row">
-                        <span>{copy.models.priceMetricOutput}</span>
-                        <span>{formatCompactTokens(hoveredDay.output_tokens, locale)}</span>
-                      </div>
-                      <div className="usage-tooltip-row">
-                        <span>{copy.models.usageTooltipCache}</span>
-                        <span>{formatCompactTokens(hoveredDay.cache_read_tokens, locale)}</span>
-                      </div>
-                      <div className="usage-tooltip-row usage-tooltip-cost">
-                        <span>{copy.models.usageTooltipEstimate}</span>
-                        <span>{formatCostUsd(hoveredDay.cost_usd, locale)}</span>
-                      </div>
-                    </m.div>
-                  ) : null}
+                        ) : null}
+                        <Area
+                          type="monotone"
+                          dataKey="input"
+                          stroke={SERIES_COLORS.input}
+                          strokeWidth={2}
+                          fill="url(#ailoraGradInput)"
+                          isAnimationActive={false}
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="output"
+                          stroke={SERIES_COLORS.output}
+                          strokeWidth={2}
+                          fill="url(#ailoraGradOutput)"
+                          isAnimationActive={false}
+                        />
+                      </AreaChart>
+                    ) : (
+                      <BarChart
+                        data={chartData}
+                        margin={{ top: 10, right: 12, left: 4, bottom: 2 }}
+                      >
+                        <CartesianGrid
+                          vertical={false}
+                          stroke="var(--ailora-border-subtle)"
+                          strokeDasharray="3 4"
+                        />
+                        <XAxis
+                          dataKey="label"
+                          tickLine={false}
+                          axisLine={false}
+                          padding={{ left: 10, right: 10 }}
+                          tick={{ fill: 'var(--ailora-text-muted)', fontSize: 12 }}
+                        />
+                        <YAxis
+                          width={52}
+                          tickLine={false}
+                          axisLine={false}
+                          tickFormatter={(v: number) =>
+                            metricMode === 'cost' ? formatCostUsd(v, locale) : String(v)
+                          }
+                          tick={{ fill: 'var(--ailora-text-muted)', fontSize: 12 }}
+                        />
+                        <RechartsTooltip
+                          content={renderTooltip}
+                          cursor={{ fill: 'var(--ailora-surface-subtle)', opacity: 0.6 }}
+                        />
+                        <Bar
+                          dataKey={metricMode === 'cost' ? 'cost' : 'calls'}
+                          fill={metricMode === 'cost' ? SERIES_COLORS.cost : SERIES_COLORS.calls}
+                          radius={[6, 6, 0, 0]}
+                          maxBarSize={32}
+                          isAnimationActive={false}
+                        />
+                      </BarChart>
+                    )}
+                  </ResponsiveContainer>
                 </div>
               )}
             </section>
@@ -573,7 +572,7 @@ export function UsageSection({
                         <div className="usage-layer-head">
                           <span>{label}</span>
                           <span className="usage-layer-meta tabular-nums">
-                            {`${item.calls}${copy.models.usageCallsSuffix} · ${formatCompactTokens(tok, locale)} · ${formatCostUsd(item.cost_usd, locale)}`}
+                            {`${item.calls}${copy.models.usageCallsSuffix} · ${compactTok(tok)} · ${formatCostUsd(item.cost_usd, locale)}`}
                           </span>
                         </div>
                         <div className="usage-layer-track">
@@ -607,8 +606,7 @@ export function UsageSection({
                           {model.model}
                         </span>
                         <span className="usage-model-meta tabular-nums">
-                          {model.calls} ·{' '}
-                          {formatCompactTokens(model.inputTokens + model.outputTokens, locale)}
+                          {model.calls} · {compactTok(model.inputTokens + model.outputTokens)}
                           {unpriced ? (
                             <span className="usage-model-unpriced">
                               {copy.models.usagePriceNotListed}

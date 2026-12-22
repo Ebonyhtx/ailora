@@ -6,6 +6,9 @@ import type { ModelMessage } from 'ai';
 import {
   AiloraError,
   AILORA_WORKING_CHARTER,
+  APP_ICON_FINISHES,
+  APP_ICON_GLYPHS,
+  APP_ICON_TONES,
   AppIconSpecSchema,
   SANDBOX_DEPENDENT_WORKER_TOOLS,
   clipUntrustedText,
@@ -1316,7 +1319,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
           '- Before finishing, smoke-test every HTML file with `browser({ action: "smoke_test_html", html_path })` and fix any errors. If the tool reports `browser_unavailable: true` with offline static verification passed, treat it as passed and do not retry or probe shell/npm/jsdom. Avoid `data:` URLs (CSS `url(data:...)`, image src, or icon links) — they violate the app CSP; use inline SVG/CSS or omit icons.',
           '- Once `smoke_test_html` passes (including offline static fallback) for a file and it contains all requested content and interactions, call `finish` in the very next step. Do NOT re-read or re-grep the HTML, do NOT run browser and grep in parallel to double-check it, do NOT re-run the passing smoke test, and do NOT polish further unless a smoke check failed or the file changed after the passing check. Write the HTML once with all requested text, let `smoke_test_html` verify it, then finish.',
           '- Publish every app via ONE `finish({ summary, publish_boards: [{ deliverable_key, html_path, title, summary, app_mode: "interactive", app_icon: { glyph, tone, finish } }] })` call. For multi-file app bundles use `bundle_dir` instead of `html_path`; finish verifies bundles statically and in the managed browser (ESM/WASM/Worker). For multiple apps, supply a distinct deliverable_key and path per app; never merge multiple apps into one HTML file. Partial publish failures fail the finish call and must be fixed before retrying.',
-          '- Give each app a distinctive `app_icon` matching its purpose: `glyph` from book, scroll, pen, feather, spark, calc, chart, calendar, clock, check, compass, map, globe, sun, moon, cloud, coffee, tea, leaf, flower, mountain, music, headphones, camera, film, palette, wallet, coin, flame, heart, code, terminal, layers, trophy, bag, bell, shield, key, home, lamp, mail, note, puzzle, cube, flag, gift, boat, star; `tone` from vermilion, celadon, ochre, cobalt, plum, slate, forest, espresso; `finish` from gloss, matte, paper (optional `asset_id` only for an existing local library PNG/WebP item). Avoid the generic grid when a semantic glyph fits. When updating an existing app, keep its existing app_icon unless it is missing.',
+          `- Give each app a distinctive \`app_icon\` matching its purpose: \`glyph\` from ${APP_ICON_GLYPHS.join(', ')}; \`tone\` from ${APP_ICON_TONES.join(', ')}; \`finish\` from ${APP_ICON_FINISHES.join(', ')} (optional \`asset_id\` only for an existing local library PNG/WebP item). Avoid generic fallbacks when a specific semantic glyph fits. When updating an existing app, keep its existing app_icon unless it is missing.`,
           ...(existingAppIconMeta
             ? [
                 `Existing app_icon metadata: ${existingAppIconMeta}. Unless the user explicitly asked to change the icon, omit app_icon from publish_boards or reuse this exact object so the user's manual choice is preserved.`,

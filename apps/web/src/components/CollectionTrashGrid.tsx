@@ -1,5 +1,5 @@
-import { Check, ArrowCounterClockwise as RotateCcw } from '@phosphor-icons/react';
 import type { CopyBundle } from '../lib/i18n.js';
+import { AnimatedCheck as Check, AnimatedRotateCcw as RotateCcw } from './motion/icons/index.js';
 import type { TrashListPayload } from '../lib/types.js';
 import { formatDisplayTitle } from './collection-helpers.js';
 
@@ -7,6 +7,8 @@ export interface CollectionTrashGridProps {
   readonly copy: CopyBundle;
   readonly trash: TrashListPayload | null | undefined;
   readonly trashCount: number;
+  readonly hiddenBoardId?: string | null | undefined;
+  readonly hiddenItemId?: string | null | undefined;
   readonly selectMode: boolean;
   readonly selectedBoardIds: readonly string[];
   readonly selectedItemIds: readonly string[];
@@ -30,6 +32,8 @@ export function CollectionTrashGrid({
   copy,
   trash,
   trashCount,
+  hiddenBoardId = null,
+  hiddenItemId = null,
   selectMode,
   selectedBoardIds,
   selectedItemIds,
@@ -45,7 +49,11 @@ export function CollectionTrashGrid({
   canPermanentDeleteLibraryItem,
   onRequestPermanentDelete,
 }: CollectionTrashGridProps) {
-  return trashCount === 0 ? (
+  const visibleBoards = (trash?.boards ?? []).filter((tb) => tb.id !== hiddenBoardId);
+  const visibleItems = (trash?.library_items ?? []).filter((ti) => ti.id !== hiddenItemId);
+  const visibleCount =
+    hiddenBoardId || hiddenItemId ? visibleBoards.length + visibleItems.length : trashCount;
+  return visibleCount === 0 ? (
     <div
       className="py-14 text-center text-xs ailora-serif rounded-3xl"
       style={{
@@ -58,7 +66,7 @@ export function CollectionTrashGrid({
     </div>
   ) : (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
-      {(trash?.boards ?? []).map((tb) => {
+      {visibleBoards.map((tb) => {
         const daysText = copy.collection.trashDaysRemaining(tb.days_remaining);
         const busy = trashBusyId === tb.id;
         const selected = selectedBoardIds.includes(tb.id);
@@ -157,7 +165,7 @@ export function CollectionTrashGrid({
         );
       })}
 
-      {(trash?.library_items ?? []).map((ti) => {
+      {visibleItems.map((ti) => {
         const daysText = copy.collection.trashDaysRemaining(ti.days_remaining);
         const busy = trashBusyId === ti.id;
         const selected = selectedItemIds.includes(ti.id);

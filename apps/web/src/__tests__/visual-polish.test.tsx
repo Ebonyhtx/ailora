@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { cleanup, render, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatStream } from '../components/ChatStream.js';
 import { CollectionWorkspace } from '../components/CollectionWorkspace.js';
@@ -26,8 +26,8 @@ afterEach(() => {
 describe('Batch 2.1 visual polish contracts', () => {
   it('keeps the chat scroll fade entirely above --chat-scroll-top and mobile ribbon clear of the corner', () => {
     const css = readWebFile('src/styles/desk-shell.css').replace(/\s+/g, ' ');
-    // Base/mobile masks reach full ink under the top chrome (44/36px above --chat-scroll-top).
-    expect(css).toContain('var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 44px)');
+    // Base/mobile masks reach full ink under the top chrome (54/36px above --chat-scroll-top).
+    expect(css).toContain('var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 54px)');
     expect(css).toContain('var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 36px)');
     expect(css).not.toContain('var(--ailora-mask-ink) calc(var(--chat-scroll-top) +');
     // Open desktop ribbon raises the shared top variable so content clears the ribbon; the mask
@@ -39,14 +39,14 @@ describe('Batch 2.1 visual polish contracts', () => {
     ];
     expect(ribbonOpenRules.length).toBeGreaterThanOrEqual(2);
     const desktopRibbonRule = ribbonOpenRules.find((match) =>
-      match[1]?.includes('--chat-scroll-top: 240px;'),
+      match[1]?.includes('--chat-scroll-top: 256px;'),
     );
     expect(desktopRibbonRule?.[1]).toContain('transparent calc(var(--chat-scroll-top) - 12px)');
     expect(desktopRibbonRule?.[1]).toContain('var(--ailora-mask-ink) var(--chat-scroll-top)');
     // Scrolled content behind the open ribbon must be fully masked while the ribbon stays usable.
     expect(desktopRibbonRule?.[1]).toContain('mask-image: linear-gradient');
     const mobileRibbonRule = ribbonOpenRules.find(
-      (match) => !match[1]?.includes('--chat-scroll-top: 240px;'),
+      (match) => !match[1]?.includes('--chat-scroll-top: 256px;'),
     );
     expect(mobileRibbonRule?.[1]).toContain('transparent calc(var(--chat-scroll-top) - 4px)');
 
@@ -182,7 +182,7 @@ describe('Batch 2.1 visual polish contracts', () => {
     ).toBe('CSV');
   });
 
-  it('renders dense Collection cards, readable source filter and workspace shell overlays', () => {
+  it('renders dense Collection cards, readable source filter and workspace shell overlays', async () => {
     const now = '2026-12-21T08:00:00.000Z';
     const board: BoardRecord = {
       id: 'brd_cover',
@@ -237,16 +237,24 @@ describe('Batch 2.1 visual polish contracts', () => {
     expect(shell.querySelector(':scope > .workspace-top-scrim')).toBeTruthy();
     expect(shell.querySelector('.workspace-surface')).toBeTruthy();
 
-    const cover = view.container.querySelector('.collection-app-cover') as HTMLElement;
-    expect(cover).toBeTruthy();
-    expect(cover.getAttribute('data-tone')).toBe('seal');
-    expect(cover.textContent).toContain('把一日的山色收进一页纸里。');
-    // The cover must not repeat the title shown right below the preview.
-    expect(cover.textContent).not.toContain('长卷 · 山居四时');
+    const liveFrame = await waitFor(
+      () => {
+        const el = view.container.querySelector(
+          'iframe.collection-app-cover-live-frame',
+        ) as HTMLIFrameElement | null;
+        expect(el).toBeTruthy();
+        return el!;
+      },
+      { timeout: 1000 },
+    );
+    expect(liveFrame.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(liveFrame.getAttribute('srcdoc')).toContain('把一日的山色收进一页纸里。');
+    const sourceTrigger = within(view.container).getByRole('button', { name: /按来源筛选/ });
+    expect(sourceTrigger.textContent).toContain('全部');
+    fireEvent.click(sourceTrigger);
+    fireEvent.click(within(view.container).getByRole('button', { name: '列表视图' }));
     expect(within(view.container).getByText('置顶')).toBeTruthy();
     expect(view.container.querySelector('.collection-pin-badge svg')).toBeTruthy();
-    const sourceTrigger = within(view.container).getByRole('button', { name: /按来源筛选/ });
-    expect(sourceTrigger.textContent).toContain('来源');
     expect(view.container.querySelector('.collection-item-meta')?.textContent).toContain('MD');
     expect(view.container.querySelector('.collection-item-meta')?.textContent).toContain('2.0 KB');
     expect(view.container.querySelector('.collection-item-meta')?.textContent).toContain(

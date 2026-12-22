@@ -51,6 +51,12 @@ export interface CommonCopy {
   readonly companionRequestsEmpty: string;
   readonly companionRequestWaitingTemplate: string;
   readonly companionPanelAriaLabel: string;
+  readonly companionThreadAlertsTitle: string;
+  readonly searchPlaceholderAlt1: string;
+  readonly searchPlaceholderAlt2: string;
+  readonly prevSourceLabel: string;
+  readonly nextSourceLabel: string;
+  readonly closeAriaLabel: string;
   readonly viewAttachmentTemplate: string;
   readonly searchNoClaims: string;
   readonly searchNoMessages: string;
@@ -198,6 +204,12 @@ export const COMMON_ZH: CommonCopy = {
   companionRequestsEmpty: '案头清净，没有待你过目的请示',
   companionRequestWaitingTemplate: '已等 {elapsed}',
   companionPanelAriaLabel: 'Companion Panel',
+  companionThreadAlertsTitle: '其他对话新消息',
+  searchPlaceholderAlt1: '搜索「素笺三篇」或最近写的代码…',
+  searchPlaceholderAlt2: '找找之前的约定、关注或笔记…',
+  prevSourceLabel: '上一条出处',
+  nextSourceLabel: '下一条出处',
+  closeAriaLabel: '关闭',
   viewAttachmentTemplate: '查看 {title}',
   searchNoClaims: '没有找到相关的记忆片段',
   searchNoMessages: '没有翻到匹配的对话',
@@ -363,6 +375,12 @@ export const COMMON_EN: CommonCopy = {
   companionRequestsEmpty: 'All quiet — nothing awaits your word.',
   companionRequestWaitingTemplate: 'waiting {elapsed}',
   companionPanelAriaLabel: 'Companion Panel',
+  companionThreadAlertsTitle: 'Unread in other threads',
+  searchPlaceholderAlt1: 'Search “Sujian” or recent code…',
+  searchPlaceholderAlt2: 'Find past commitments, goals, or notes…',
+  prevSourceLabel: 'Previous source',
+  nextSourceLabel: 'Next source',
+  closeAriaLabel: 'Close',
   viewAttachmentTemplate: 'View {title}',
   searchNoClaims: 'No matching memories yet.',
   searchNoMessages: 'No matching messages found.',

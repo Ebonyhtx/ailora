@@ -1,5 +1,9 @@
 import { Tabs as BaseTabs } from '@base-ui/react/tabs';
-import { DownloadSimple as Download, FileText } from '@phosphor-icons/react';
+import {
+  AnimatedDownload as Download,
+  AnimatedFileText as FileText,
+} from './motion/icons/index.js';
+
 import type { CopyBundle } from '../lib/i18n.js';
 import type { LibraryItemRecord, OfficePreviewPayload } from '../lib/types.js';
 

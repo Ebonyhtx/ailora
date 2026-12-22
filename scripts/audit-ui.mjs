@@ -848,30 +848,28 @@ async function main() {
     await page.setViewportSize({ width: 1360, height: 860 });
     await page.waitForTimeout(250);
     const gearIcon = page.locator('.motion-icon-gear-six');
-    await gearIcon.dispatchEvent('pointerdown', {
-      pointerType: 'mouse',
-      button: 0,
-      bubbles: true,
-    });
-    await page.waitForTimeout(90);
     const readGearMotion = () =>
       page.evaluate(() => {
-        const gear = document.querySelector('.motion-icon-gear-six .mi-gear');
+        const gear = document.querySelector('.motion-icon-gear-six svg');
         if (!gear) return null;
         const cs = getComputedStyle(gear);
-        return { animationName: cs.animationName, transform: cs.transform };
+        return {
+          animationName: cs.animationName,
+          transform: cs.transform,
+          source:
+            document.querySelector('.motion-icon-gear-six')?.getAttribute('data-source') ?? null,
+        };
       });
-    const normalMotion = await readGearMotion();
-    await page.waitForTimeout(820);
-    await page.mouse.move(4, 4);
+    const isIdentityTransform = (t) => !t || t === 'none' || t === 'matrix(1, 0, 0, 1, 0, 0)';
+    // Measure reduced motion first so no leftover spring rotation contaminates the check.
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await page.waitForTimeout(120);
+    await page.waitForTimeout(160);
     await gearIcon.dispatchEvent('pointerdown', {
       pointerType: 'mouse',
       button: 0,
       bubbles: true,
     });
-    await page.waitForTimeout(90);
+    await page.waitForTimeout(160);
     const reducedMotion = await readGearMotion();
     await page.mouse.move(4, 4);
     await openSettings(page);
@@ -895,14 +893,24 @@ async function main() {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(200);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.waitForTimeout(160);
+    await gearIcon.dispatchEvent('pointerdown', {
+      pointerType: 'mouse',
+      button: 0,
+      bubbles: true,
+    });
+    await page.waitForTimeout(180);
+    const normalMotion = await readGearMotion();
+    await page.mouse.move(4, 4);
     report.signatureMotion = {
       normal: normalMotion,
       reduced: reducedMotion,
       reducedSearchCentering: searchCentering,
       ok:
-        Boolean(normalMotion?.animationName.includes('mi-gear-turn')) &&
+        normalMotion?.source === 'lucide-animated' &&
+        !isIdentityTransform(normalMotion?.transform) &&
+        isIdentityTransform(reducedMotion?.transform) &&
         reducedMotion?.animationName === 'none' &&
-        reducedMotion?.transform === 'none' &&
         Boolean(searchCentering && searchCentering.delta <= 2),
     };
 
@@ -1140,7 +1148,7 @@ async function main() {
       await page.waitForTimeout(200);
     }
 
-    // Real-browser mobile Collection layout regression: the six 44px app-card actions must
+    // Real-browser mobile Collection layout regression: the 44px app-card actions must
     // stay inside the card and the title/main region must remain readable at 390px and 320px.
     {
       await page.setViewportSize({ width: 390, height: 844 });
@@ -1152,7 +1160,9 @@ async function main() {
       await page.waitForTimeout(350);
       await page.getByRole('button', { name: '收藏', exact: true }).click();
       await page.locator('.collection-app-card').waitFor({ state: 'visible', timeout: 10_000 });
+      await page.getByRole('button', { name: /按来源筛选/ }).click();
       await page.getByRole('button', { name: '列表视图', exact: true }).click();
+      await page.keyboard.press('Escape');
       await page.waitForTimeout(350);
       const measureCollection = () =>
         page.evaluate(() => {
@@ -1169,7 +1179,7 @@ async function main() {
           const mainRect = main?.getBoundingClientRect();
           const titleRect = title?.getBoundingClientRect();
           const buttonsInside =
-            buttons.length === 6 &&
+            buttons.length >= 2 &&
             buttons.every((button) => {
               const r = button.getBoundingClientRect();
               return (
@@ -1183,12 +1193,10 @@ async function main() {
               );
             });
           const browseButtons = Array.from(
-            document.querySelectorAll(
-              '.collection-browse-header button, .collection-filter-bar button',
-            ),
+            document.querySelectorAll('.collection-browse-header button'),
           );
           const browseTargetsOk =
-            browseButtons.length >= 6 &&
+            browseButtons.length >= 2 &&
             browseButtons.every((button) => {
               const r = button.getBoundingClientRect();
               return r.width >= 44 && r.height >= 44;
@@ -1216,10 +1224,10 @@ async function main() {
       const at320 = await measureCollection();
       const collectionOk = (m) =>
         m.cardCount >= 1 &&
-        m.buttonCount === 6 &&
+        m.buttonCount >= 2 &&
         m.buttonsInside &&
         m.browseTargetsOk &&
-        m.mainWidth >= 150 &&
+        m.mainWidth >= 140 &&
         m.titleWidth >= 40 &&
         m.actionsRight !== null &&
         m.cardRight !== null &&

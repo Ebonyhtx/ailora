@@ -1,15 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import { Bold, Heading1, Heading2, Heading3, Italic, ListOrdered } from 'lucide-react';
 import {
-  TextB as Bold,
-  Check,
-  TextHOne as Heading1,
-  TextHTwo as Heading2,
-  TextHThree as Heading3,
-  TextItalic as Italic,
-  List,
-  ListNumbers as ListOrdered,
-  X,
-} from '@phosphor-icons/react';
+  AnimatedCheck as Check,
+  AnimatedAlignLeft as List,
+  AnimatedX as X,
+} from './motion/icons/index.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';

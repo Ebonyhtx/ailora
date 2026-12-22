@@ -247,6 +247,10 @@ export interface ModelsCopy {
   readonly usageMetricTokens: string;
   readonly usageMetricCache: string;
   readonly usageMetricCost: string;
+  readonly usageModeTokens: string;
+  readonly usageModeCost: string;
+  readonly usageModeCalls: string;
+  readonly usageTenThousandSuffix: string;
   readonly usageUnpricedCallsSingular: string;
   readonly usageUnpricedCallsPlural: string;
   readonly usageDailyTrend: string;
@@ -521,6 +525,10 @@ export const MODELS_ZH: ModelsCopy = {
   usageMetricTokens: '累计读写量',
   usageMetricCache: '缓存命中率',
   usageMetricCost: '估算费用',
+  usageModeTokens: '用量',
+  usageModeCost: '费用',
+  usageModeCalls: '次数',
+  usageTenThousandSuffix: '万',
   usageUnpricedCallsSingular: ' 次调用未收录价格',
   usageUnpricedCallsPlural: ' 次调用未收录价格',
   usageDailyTrend: '每日用量走势',
@@ -806,6 +814,10 @@ export const MODELS_EN: ModelsCopy = {
   usageMetricTokens: 'Total Tokens',
   usageMetricCache: 'Cache Reuse',
   usageMetricCost: 'Estimated Cost',
+  usageModeTokens: 'Tokens',
+  usageModeCost: 'Cost',
+  usageModeCalls: 'Calls',
+  usageTenThousandSuffix: '',
   usageUnpricedCallsSingular: ' call not in price list',
   usageUnpricedCallsPlural: ' calls not in price list',
   usageDailyTrend: 'Daily Trend',

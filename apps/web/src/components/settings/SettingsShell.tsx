@@ -1,13 +1,24 @@
-import type { ReactNode } from 'react';
+import type { ReactNode, ComponentType } from 'react';
 import { m } from 'motion/react';
 import { Tabs as BaseTabs } from '@base-ui/react/tabs';
-import { ChartBar, Cpu, Laptop, Palette, Plug, ShieldCheck, Sparkle } from '@phosphor-icons/react';
 import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
 import type { LocaleCode } from '../../lib/types.js';
 import { useAiloraMotion } from '../../lib/motion-runtime.js';
 import { ScrollArea } from '../ui/ScrollArea.js';
+import { BlurFade } from '../magicui/blur-fade.js';
 import { filterSettingsTabs, type SettingsTabId } from './search-index.js';
-import { AnimatedMagnifyingGlass, AnimatedX } from '../motion/icons/index.js';
+import {
+  AnimatedBlocks,
+  AnimatedChartLine,
+  AnimatedCpu,
+  AnimatedMagnifyingGlass,
+  AnimatedMonitorCheck,
+  AnimatedPalette,
+  AnimatedShieldCheck,
+  AnimatedSparkle,
+  AnimatedX,
+  type MotionIconProps,
+} from '../motion/icons/index.js';
 
 export interface SettingsShellProps {
   readonly open: boolean;
@@ -48,42 +59,42 @@ export function SettingsShell({
     readonly id: SettingsTabId;
     readonly label: string;
     readonly caption: string;
-    readonly icon: typeof Palette;
+    readonly icon: ComponentType<MotionIconProps>;
   }> = [
     {
       id: 'appearance',
       ...copy.settings.shell.tabs.appearance,
-      icon: Palette,
+      icon: AnimatedPalette,
     },
     {
       id: 'models',
       ...copy.settings.shell.tabs.models,
-      icon: Cpu,
+      icon: AnimatedCpu,
     },
     {
       id: 'memory',
       ...copy.settings.shell.tabs.memory,
-      icon: Sparkle,
+      icon: AnimatedSparkle,
     },
     {
       id: 'security',
       ...copy.settings.shell.tabs.security,
-      icon: ShieldCheck,
+      icon: AnimatedShieldCheck,
     },
     {
       id: 'usage',
       ...copy.settings.shell.tabs.usage,
-      icon: ChartBar,
+      icon: AnimatedChartLine,
     },
     {
       id: 'plugins',
       ...copy.settings.shell.tabs.plugins,
-      icon: Plug,
+      icon: AnimatedBlocks,
     },
     {
       id: 'devices',
       ...copy.settings.shell.tabs.devices,
-      icon: Laptop,
+      icon: AnimatedMonitorCheck,
     },
   ];
 
@@ -123,7 +134,7 @@ export function SettingsShell({
           </div>
 
           <label className="settings-search">
-            <AnimatedMagnifyingGlass size={16} weight="duotone" className="settings-search-icon" />
+            <AnimatedMagnifyingGlass size={18} weight="regular" className="settings-search-icon" />
             <input
               type="search"
               value={searchQuery}
@@ -174,8 +185,13 @@ export function SettingsShell({
                             transition={motion.spring}
                           />
                         ) : null}
-                        <span className="settings-tab-icon" aria-hidden="true">
-                          <t.icon size={19} weight={active ? 'fill' : 'duotone'} />
+                        <span
+                          className="settings-tab-icon"
+                          data-tab={t.id}
+                          data-active={active ? 'true' : 'false'}
+                          aria-hidden="true"
+                        >
+                          <t.icon size={20} weight={active ? 'fill' : 'regular'} />
                         </span>
                         <span className="settings-tab-copy">
                           <span className="settings-tab-label">{t.label}</span>
@@ -200,7 +216,7 @@ export function SettingsShell({
               aria-label={copy.closeLabel}
               className="settings-close-btn"
             >
-              <AnimatedX size={20} weight="duotone" />
+              <AnimatedX size={20} weight="regular" />
             </button>
           </header>
 
@@ -221,7 +237,9 @@ export function SettingsShell({
             contentClassName="settings-body-content"
             aria-label={paneTitle || copy.settings.shell.contentAriaLabel}
           >
-            {children}
+            <BlurFade key={activeTab} duration={0.2} offset={5} blur="2px">
+              {children}
+            </BlurFade>
           </ScrollArea>
         </div>
       </div>

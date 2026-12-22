@@ -1,15 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
-import {
-  Archive,
-  ArrowUUpLeft as ArchiveRestore,
-  CaretUp as ChevronUp,
-  PencilSimple as Pencil,
-  PushPin as Pin,
-  PushPinSlash as PinOff,
-} from '@phosphor-icons/react';
+import { Pin, PinOff } from 'lucide-react';
 import { Tooltip } from './ui/Tooltip.js';
+import { Button } from './ui/button.js';
 import { ConfirmDialog } from './ui/ConfirmDialog.js';
+import { CoolMode } from './magicui/cool-mode.js';
 import type { PresenceState, ProgressState } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
 import type {
@@ -22,15 +17,20 @@ import type {
 import { CompanionVisual } from './PortraitFrame.js';
 import { SoundRibbon, resolveRibbonState } from './motion/SoundRibbon.js';
 import { TextMorph } from './motion/TextMorph.js';
+import { AnimatedShinyText } from './magicui/animated-shiny-text.js';
 import {
   AnimatedBookmark,
   AnimatedChatCircle,
   AnimatedCheck,
+  AnimatedChevronUp,
   AnimatedCompass,
   AnimatedGearSix,
   AnimatedMagnifyingGlass,
   AnimatedPlus,
   AnimatedTrash,
+  AnimatedArchive as Archive,
+  AnimatedUndo as ArchiveRestore,
+  AnimatedPencil as Pencil,
 } from './motion/icons/index.js';
 import { AppSquircleIcon, resolveAppIconSpec } from './AppSquircleIcon.js';
 import { MOTION_EASE_TUPLES } from '../lib/motion.js';
@@ -236,14 +236,20 @@ export function TopCompanionBar({
                 liveVideoEnabled={liveVideoEnabled}
                 presetId={presetId}
                 avatarConfig={avatarConfig}
-                sizePx={116}
+                sizePx={132}
                 alt={displayName}
               />
             </span>
           </button>
           <div className="top-companion-caption" data-live={isLiveState ? 'true' : 'false'}>
             <span className="top-companion-caption-tick" aria-hidden="true" />
-            <TextMorph text={captionText} className="top-companion-caption-text" />
+            {isLiveState ? (
+              <AnimatedShinyText className="top-companion-caption-text">
+                {captionText}
+              </AnimatedShinyText>
+            ) : (
+              <TextMorph text={captionText} className="top-companion-caption-text" />
+            )}
             <AnimatePresence initial={false}>
               {ribbonState !== 'idle' ? (
                 <m.span
@@ -318,8 +324,8 @@ export function TopCompanionBar({
                   />
                 ) : null}
                 <AnimatedChatCircle
-                  size={20}
-                  weight={workspaceView === 'dialogue' ? 'fill' : 'duotone'}
+                  size={22}
+                  weight={workspaceView === 'dialogue' ? 'fill' : 'regular'}
                   active={workspaceView === 'dialogue'}
                 />
               </button>
@@ -346,8 +352,8 @@ export function TopCompanionBar({
                   />
                 ) : null}
                 <AnimatedCompass
-                  size={20}
-                  weight={workspaceView === 'watch' ? 'fill' : 'duotone'}
+                  size={22}
+                  weight={workspaceView === 'watch' ? 'fill' : 'regular'}
                   active={workspaceView === 'watch'}
                 />
               </button>
@@ -374,8 +380,8 @@ export function TopCompanionBar({
                   />
                 ) : null}
                 <AnimatedBookmark
-                  size={20}
-                  weight={workspaceView === 'collection' && !activeBoardId ? 'fill' : 'duotone'}
+                  size={22}
+                  weight={workspaceView === 'collection' && !activeBoardId ? 'fill' : 'regular'}
                   active={workspaceView === 'collection' && !activeBoardId}
                 />
               </button>
@@ -401,8 +407,8 @@ export function TopCompanionBar({
                   >
                     {workspaceView === 'collection' && activeBoardId === board.id ? (
                       <m.span
-                        layoutId="ribbon-nav-indicator"
-                        className="ribbon-nav-indicator"
+                        layoutId="ribbon-app-active-dot"
+                        className="ribbon-app-active-dot"
                         aria-hidden="true"
                         transition={motion.spring}
                       />
@@ -416,18 +422,19 @@ export function TopCompanionBar({
             <span className="ribbon-divider" aria-hidden="true" />
 
             <Tooltip label={copy.ribbonAddApp}>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label={copy.ribbonAddApp}
-
-                onClick={() => {
-                  setBranchMenuOpen(false);
-                  onWhisperCreateApp();
-                }}
-              >
-                <AnimatedPlus size={20} weight="duotone" />
-              </button>
+              <CoolMode count={20}>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={copy.ribbonAddApp}
+                  onClick={() => {
+                    setBranchMenuOpen(false);
+                    onWhisperCreateApp();
+                  }}
+                >
+                  <AnimatedPlus size={22} weight="regular" />
+                </button>
+              </CoolMode>
             </Tooltip>
 
             {workspaceView === 'dialogue' && !companionPanelOpen ? (
@@ -444,7 +451,7 @@ export function TopCompanionBar({
                       onFoldRibbon();
                     }}
                   >
-                    <ChevronUp size={16} weight="duotone" aria-hidden="true" />
+                    <AnimatedChevronUp size={18} weight="regular" />
                   </button>
                 </Tooltip>
               </>
@@ -502,10 +509,7 @@ export function TopCompanionBar({
                   >
                     <span className="ailora-serif font-medium">{copy.branchMain}</span>
                     {activeThreadId === mainThread.id ? (
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ background: 'var(--ailora-accent-seal)' }}
-                      />
+                      <AnimatedCheck size={15} weight="regular" />
                     ) : null}
                   </button>
                 ) : null}
@@ -609,7 +613,7 @@ export function TopCompanionBar({
                                 ) : null}
                                 <span className="truncate">{br.title}</span>
                               </button>
-                              <div className="flex items-center gap-0.5 shrink-0 opacity-45 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                              <div className="branch-row-actions flex items-center gap-0.5 shrink-0">
                                 <Tooltip
                                   label={br.pinned === 1 ? copy.branchUnpin : copy.branchPin}
                                 >
@@ -621,9 +625,9 @@ export function TopCompanionBar({
                                     className="icon-btn"
                                   >
                                     {br.pinned === 1 ? (
-                                      <PinOff size={16} weight="duotone" aria-hidden="true" />
+                                      <PinOff size={16} aria-hidden="true" />
                                     ) : (
-                                      <Pin size={16} weight="duotone" aria-hidden="true" />
+                                      <Pin size={16} aria-hidden="true" />
                                     )}
                                   </button>
                                 </Tooltip>
@@ -638,7 +642,7 @@ export function TopCompanionBar({
                                     }}
                                     className="icon-btn"
                                   >
-                                    <Pencil size={16} weight="duotone" aria-hidden="true" />
+                                    <Pencil size={16} weight="regular" aria-hidden="true" />
                                   </button>
                                 </Tooltip>
                                 <Tooltip label={copy.branchArchive}>
@@ -649,7 +653,7 @@ export function TopCompanionBar({
                                     onClick={() => void onToggleArchiveBranch(br.id, true)}
                                     className="icon-btn"
                                   >
-                                    <Archive size={16} weight="duotone" aria-hidden="true" />
+                                    <Archive size={16} weight="regular" aria-hidden="true" />
                                   </button>
                                 </Tooltip>
                                 <Tooltip label={copy.branchDelete}>
@@ -660,7 +664,7 @@ export function TopCompanionBar({
                                     onClick={() => setConfirmDeleteId(br.id)}
                                     className="icon-btn"
                                   >
-                                    <AnimatedTrash size={16} weight="duotone" />
+                                    <AnimatedTrash size={16} weight="regular" />
                                   </button>
                                 </Tooltip>
                               </div>
@@ -672,16 +676,18 @@ export function TopCompanionBar({
                   </ul>
                 ) : null}
 
-                {/* 1-Click Create New Branch (zero manual naming friction; auto-titles on first message) */}
-                <button
+                {/* 1-Click Create New Branch (Magic UI RippleButton) */}
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="sm"
                   disabled={creatingBranch}
                   onClick={() => void handleCreateBranch()}
-                  className="ailora-btn ailora-btn-pine ailora-btn-sm w-full"
+                  className="w-full rounded-[11px] h-[36px] min-h-[36px]"
                 >
-                  <AnimatedPlus size={16} weight="duotone" />
+                  <AnimatedPlus size={15} weight="regular" />
                   <span>{copy.branchCreateBtn}</span>
-                </button>
+                </Button>
 
                 {/* Archived branches collapsible disclosure */}
                 {archivedBranches.length > 0 ? (
@@ -719,7 +725,7 @@ export function TopCompanionBar({
                                   onClick={() => void onToggleArchiveBranch(ab.id, false)}
                                   className="icon-btn"
                                 >
-                                  <ArchiveRestore size={16} weight="duotone" aria-hidden="true" />
+                                  <ArchiveRestore size={16} weight="regular" aria-hidden="true" />
                                 </button>
                               </Tooltip>
                               <Tooltip label={copy.branchDelete}>
@@ -730,7 +736,7 @@ export function TopCompanionBar({
                                   onClick={() => setArchivedDeleteId(ab.id)}
                                   className="icon-btn"
                                 >
-                                  <AnimatedTrash size={16} weight="duotone" />
+                                  <AnimatedTrash size={16} weight="regular" />
                                 </button>
                               </Tooltip>
                             </div>
@@ -756,7 +762,7 @@ export function TopCompanionBar({
 
             onClick={onOpenSearch}
           >
-            <AnimatedMagnifyingGlass size={20} weight="duotone" />
+            <AnimatedMagnifyingGlass size={22} weight="regular" />
           </button>
         </Tooltip>
         <Tooltip label={copy.navSettings}>
@@ -767,7 +773,7 @@ export function TopCompanionBar({
 
             onClick={onOpenSettings}
           >
-            <AnimatedGearSix size={20} weight="duotone" />
+            <AnimatedGearSix size={22} weight="regular" />
           </button>
         </Tooltip>
       </div>

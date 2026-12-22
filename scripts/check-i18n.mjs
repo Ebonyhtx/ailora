@@ -248,6 +248,18 @@ function isTechnicalText(text) {
   if (/^[0-9.]+px\s+[0-9.]+px\s+var\(/i.test(s)) return true;
   if (/^center\s+center$/i.test(s)) return true;
   if (/\(prefers-(?:color-scheme|reduced-motion)/i.test(s)) return true;
+  if (/^\((?:pointer|hover|any-pointer|any-hover):\s*[a-z-]+\)$/i.test(s)) return true;
+  if (
+    /^(?:rotate[XYZ]?|translate[XYZ]?|scale3d|circle|rect|cubic-bezier)\(/i.test(s) ||
+    /^stroke-dashoffset(?:\s|$|:)/i.test(s) ||
+    /^(?:px|deg|%)\s*(?:\)|,|\s+at\b|\s+circle\s+at\b)/i.test(s) ||
+    /color-mix\(in\s+srgb/i.test(s) ||
+    /^%,\s*transparent\)/i.test(s)
+  ) {
+    return true;
+  }
+  if (/^(?:\.[a-z0-9_-]+|button)\s*,\s*(?:\.[a-z0-9_-]+|\[role=")/i.test(s)) return true;
+  if (/^[a-zA-Z_$][\w$]*\s+must be used within\s+a[n]?\s+[A-Z][\w]*$/.test(s)) return true;
   if (/^[;{\s]*--[a-z0-9-]+\s*:\s*/i.test(s)) return true;
   if (/^[}{]?[a-z0-9#.,:[\]\s>+~-]*\{[a-z-]+\s*:/i.test(s)) return true;
   if (/[a-z-]+\s*:\s*[^;{}\n]+;/.test(s) && /[{};]/.test(s)) return true;

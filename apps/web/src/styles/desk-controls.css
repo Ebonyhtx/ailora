@@ -484,8 +484,8 @@
     transform: scale(0.99);
   }
   .ailora-select-trigger[data-popup-open] {
-    border-color: var(--ailora-accent-indigo);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ailora-accent-indigo) 14%, transparent);
+    border-color: color-mix(in srgb, var(--ailora-text-primary) 40%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ailora-text-primary) 8%, transparent);
   }
   .ailora-select-trigger[data-disabled] {
     opacity: 0.55;
@@ -594,14 +594,15 @@
     inset: -13px;
   }
   .ailora-checkbox:hover {
-    border-color: var(--ailora-accent-indigo);
+    border-color: color-mix(in srgb, var(--ailora-text-primary) 48%, transparent);
   }
   .ailora-checkbox:active {
     transform: scale(0.9);
   }
   .ailora-checkbox[data-checked] {
-    background: var(--ailora-accent-indigo);
-    border-color: var(--ailora-accent-indigo);
+    background: color-mix(in srgb, var(--ailora-text-primary) 10%, var(--ailora-surface-paper));
+    border-color: var(--ailora-text-primary);
+    color: var(--ailora-text-primary);
   }
   .ailora-checkbox[data-disabled] {
     opacity: 0.5;
@@ -709,15 +710,15 @@
     transform: scale(0.98);
   }
   .ailora-time-trigger[data-popup-open] {
-    border-color: var(--ailora-accent-indigo);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ailora-accent-indigo) 14%, transparent);
+    border-color: color-mix(in srgb, var(--ailora-text-primary) 40%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--ailora-text-primary) 8%, transparent);
   }
   .ailora-time-trigger:disabled {
     opacity: 0.55;
     cursor: default;
   }
   .ailora-time-icon {
-    color: var(--ailora-accent-seal);
+    color: var(--ailora-text-secondary);
     flex-shrink: 0;
   }
   .ailora-time-value {

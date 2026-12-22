@@ -1,12 +1,11 @@
 import { useState } from 'react';
+import { FileText as FilePdf, Film } from 'lucide-react';
 import {
-  FilePdf,
-  FileText,
-  FilmStrip as Film,
-  LinkSimple,
-  SpeakerHigh,
-  WarningCircle as AlertCircle,
-} from '@phosphor-icons/react';
+  AnimatedFileText as FileText,
+  AnimatedLink as LinkSimple,
+  AnimatedVolume as SpeakerHigh,
+  AnimatedBadgeAlert as AlertCircle,
+} from './motion/icons/index.js';
 import type {
   CheckpointEvidenceRef,
   CheckpointPaymentApproval,

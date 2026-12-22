@@ -1,13 +1,13 @@
 import {
   BookOpen,
   Calculator,
-  CalendarBlank as CalendarDays,
+  CalendarDays,
   CheckSquare,
-  SquaresFour as LayoutGrid,
-  PresentationChart as Presentation,
-  DeviceMobile as Smartphone,
-  Sparkle as Sparkles,
-} from '@phosphor-icons/react';
+  LayoutGrid,
+  Presentation,
+  Smartphone,
+  Sparkles,
+} from 'lucide-react';
 import { AppDeclaredActionsSchema, type AppDeclaredAction } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
 import type { BoardConfig, LibraryItemRecord } from '../lib/types.js';

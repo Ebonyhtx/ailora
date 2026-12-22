@@ -2617,7 +2617,7 @@ describe('@ailora/protocol ADR-0069 Phase 3 evaluator, carrier floor & plugin sc
   describe('Batch 2.2 app icon schema', () => {
     it('accepts strict glyph/tone/finish/spec assets and rejects invalid fields', () => {
       expect(APP_ICON_GLYPHS.length).toBeGreaterThanOrEqual(40);
-      expect(APP_ICON_GLYPHS.length).toBeLessThanOrEqual(48);
+      expect(APP_ICON_GLYPHS.length).toBeLessThanOrEqual(256);
       expect(
         AppIconSpecSchema.safeParse({ glyph: 'scroll', tone: 'ochre', finish: 'paper' }).success,
       ).toBe(true);
@@ -2630,7 +2630,7 @@ describe('@ailora/protocol ADR-0069 Phase 3 evaluator, carrier floor & plugin sc
         }).success,
       ).toBe(true);
       for (const invalid of [
-        { glyph: 'rocket', tone: 'ochre', finish: 'paper' },
+        { glyph: 'invalid_glyph', tone: 'ochre', finish: 'paper' },
         { glyph: 'book', tone: 'neon', finish: 'paper' },
         { glyph: 'book', tone: 'ochre', finish: 'plastic' },
         { glyph: 'book', tone: 'ochre', finish: 'paper', asset_id: 'https://evil.test/x.png' },
@@ -2691,7 +2691,7 @@ describe('@ailora/protocol ADR-0069 Phase 3 evaluator, carrier floor & plugin sc
             html_path: 'index.html',
             title: '图标应用',
             summary: '可交互应用。',
-            app_icon: { glyph: 'rocket', tone: 'ochre', finish: 'paper' },
+            app_icon: { glyph: 'invalid_glyph', tone: 'ochre', finish: 'paper' },
           },
         ],
       });

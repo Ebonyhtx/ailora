@@ -1577,7 +1577,7 @@ describe('ADR-0072 fifth-review hardening', () => {
         title: '图标应用',
         summary: '非法图标',
         html: '<p>bad</p>',
-        appIcon: { glyph: 'rocket', tone: 'celadon', finish: 'paper' } as never,
+        appIcon: { glyph: 'invalid_glyph', tone: 'celadon', finish: 'paper' } as never,
       }),
     ).toThrow();
   });

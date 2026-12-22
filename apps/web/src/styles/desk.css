@@ -13,6 +13,7 @@
 @import './desk-checkpoints.css';
 @import './desk-material.css';
 @import './desk-batch22.css';
+@import './desk-system.css';
 
 @theme inline {
   --font-sans: var(--ailora-font-sans);
@@ -46,6 +47,26 @@
   --color-danger: var(--ailora-accent-danger);
   --color-line: var(--ailora-border-subtle);
   --color-line-strong: var(--ailora-border-strong);
+
+  /* shadcn/ui semantic variable bridge mapped directly to Ailora's 4 themes */
+  --color-background: var(--ailora-surface-canvas);
+  --color-foreground: var(--ailora-text-primary);
+  --color-card: var(--ailora-surface-elevated);
+  --color-card-foreground: var(--ailora-text-primary);
+  --color-popover: var(--ailora-surface-elevated);
+  --color-popover-foreground: var(--ailora-text-primary);
+  --color-primary: var(--ailora-text-primary);
+  --color-primary-foreground: var(--ailora-surface-paper);
+  --color-secondary: var(--ailora-surface-subtle);
+  --color-secondary-foreground: var(--ailora-text-primary);
+  --color-muted: var(--ailora-surface-subtle);
+  --color-muted-foreground: var(--ailora-text-secondary);
+  --color-accent-surface: var(--ailora-surface-subtle);
+  --color-accent-foreground: var(--ailora-text-primary);
+  --color-destructive: var(--ailora-accent-danger);
+  --color-border: var(--ailora-border-subtle);
+  --color-input: var(--ailora-border-subtle);
+  --color-ring: color-mix(in srgb, var(--ailora-text-primary) 26%, transparent);
 
   --ease-calm: var(--ailora-easing-calm);
   --ease-spring: var(--ailora-easing-spring-fallback);

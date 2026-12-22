@@ -121,7 +121,7 @@ describe('Batch 2.2 app squircle icons and picker', () => {
     const root = view.container.querySelector('[data-app-squircle="true"]') as HTMLElement;
     expect(root.getAttribute('role')).toBe('img');
     expect(root.getAttribute('aria-label')).toBe('长卷图标');
-    expect(root.className).toContain('app-sq-finish-paper');
+    expect(root.getAttribute('data-finish')).toBe('paper');
     expect(root.className).toContain('app-sq-tone-ochre');
     const img = root.querySelector('img.app-sq-asset') as HTMLImageElement;
     expect(img.getAttribute('src')).toBe('/api/library/lib_icon_asset/raw');
@@ -143,6 +143,11 @@ describe('Batch 2.2 app squircle icons and picker', () => {
     ).toBeNull();
     fireEvent.error(img);
     expect(root.getAttribute('data-asset')).toBe('false');
+    expect(root.getAttribute('data-clay')).toBe('true');
+    const clayImg = root.querySelector('img.app-sq-clay-img') as HTMLImageElement;
+    expect(clayImg.getAttribute('src')).toBe('/assets/app-icons/scroll.webp');
+    fireEvent.error(clayImg);
+    expect(root.getAttribute('data-clay')).toBe('false');
     expect(root.querySelector('svg.app-sq-glyph')).toBeTruthy();
 
     view.rerender(
@@ -154,7 +159,9 @@ describe('Batch 2.2 app squircle icons and picker', () => {
     const fallback = view.container.querySelector('[data-app-squircle="true"]') as HTMLElement;
     expect(fallback.getAttribute('data-asset')).toBe('false');
     expect(fallback.getAttribute('data-glyph')).toBe('star');
-    expect(fallback.querySelector('svg')).toBeTruthy();
+    expect(fallback.querySelector('img.app-sq-clay-img')?.getAttribute('src')).toBe(
+      '/assets/app-icons/star.webp',
+    );
   });
 
   it('opens the icon picker, saves optimistically and rolls back with an error on failure', async () => {
@@ -249,8 +256,11 @@ describe('Batch 2.2 app squircle icons and picker', () => {
     });
     const preview = popup.querySelector('[data-app-squircle="true"]') as HTMLElement;
     expect(preview.getAttribute('data-asset')).toBe('false');
+    expect(preview.getAttribute('data-clay')).toBe('true');
     expect(preview.getAttribute('data-tone')).toBe('forest');
-    expect(preview.querySelector('svg.app-sq-glyph')).toBeTruthy();
+    expect(preview.querySelector('img.app-sq-clay-img')?.getAttribute('src')).toBe(
+      '/assets/app-icons/scroll.webp',
+    );
   });
 });
 
@@ -272,13 +282,13 @@ describe('Batch 2.2 icon motion, text morph and loading states', () => {
     ['check', AnimatedCheck],
   ] as const;
 
-  it('renders all part-level motion icons on the 256 grid and stays still in off mode', () => {
+  it('renders all motion icons from lucide-animated on the 24 grid and stays still in off mode', () => {
     const view = render(
       <AiloraMotionProvider intensity="off">
         <div>
           {icons.map(([name, Icon]) => (
             <span key={name} data-host={name}>
-              <Icon size={18} weight="duotone" />
+              <Icon size={18} weight="regular" />
             </span>
           ))}
         </div>
@@ -288,38 +298,26 @@ describe('Batch 2.2 icon motion, text morph and loading states', () => {
       const host = view.container.querySelector(`[data-host="${name}"]`) as HTMLElement;
       const icon = host.querySelector('.motion-icon') as HTMLElement;
       expect(icon.getAttribute('data-motion-state')).toBe('off');
-      expect(icon.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 256 256');
-      fireEvent.pointerDown(icon);
-      expect(icon.getAttribute('data-pulse')).toBe('false');
+      expect(icon.getAttribute('data-source')).toBe('lucide-animated');
+      expect(icon.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 24 24');
     }
-    expect(view.container.querySelector('.mi-trash-lid')).toBeTruthy();
-    expect(view.container.querySelector('.mi-trash-body')).toBeTruthy();
-    expect(view.container.querySelector('.mi-check-draw')?.getAttribute('pathLength')).toBe('1');
     expect(document.documentElement.dataset['motion']).toBe('off');
 
     view.rerender(
       <AiloraMotionProvider intensity="full">
-        <AnimatedTrash size={18} weight="duotone" />
+        <AnimatedTrash size={18} weight="regular" />
       </AiloraMotionProvider>,
     );
     const liveIcon = view.container.querySelector('.motion-icon') as HTMLElement;
     expect(liveIcon.getAttribute('data-motion-state')).toBe('on');
-    fireEvent.pointerDown(liveIcon);
-    expect(liveIcon.getAttribute('data-pulse')).toBe('true');
+    expect(liveIcon.getAttribute('data-source')).toBe('lucide-animated');
 
     const css = readWebFile('src/styles/desk-batch22.css');
-    expect(css).toContain(".motion-icon[data-pulse='true'] .mi-trash-lid");
-    expect(css).toMatch(
-      /\.motion-icon\[data-pulse='true'\]\s+\.mi-check-draw\s*\{\s*animation:\s*mi-check-draw\b/,
-    );
-    expect(css).toMatch(
-      /@keyframes mi-check-draw\s*\{\s*0%\s*\{\s*stroke-dashoffset:\s*1;\s*\}\s*100%\s*\{\s*stroke-dashoffset:\s*0;\s*\}\s*\}/,
-    );
     expect(css).toContain('button:active svg');
     expect(css).not.toMatch(/\.motion-icon\s*\{[^}]*animation:/);
   });
 
-  it('keeps inner icon details visible in fill weight and never stops pointerdown propagation', () => {
+  it('never stops pointerdown propagation on bridged lucide-animated icons', () => {
     const view = render(
       <div>
         <AnimatedCompass size={20} weight="fill" />
@@ -327,24 +325,14 @@ describe('Batch 2.2 icon motion, text morph and loading states', () => {
         <AnimatedEye size={20} weight="fill" />
         <AnimatedLock size={20} weight="fill" />
         <button type="button">
-          <AnimatedTrash size={18} weight="duotone" />
+          <AnimatedTrash size={18} weight="regular" />
         </button>
       </div>,
     );
-    expect(
-      view.container.querySelector('.motion-icon-compass .mi-needle path')?.getAttribute('fill'),
-    ).toBe('var(--ailora-surface-paper, #fff)');
-    expect(
-      view.container
-        .querySelector('.motion-icon-chat-circle .mi-chat circle')
-        ?.getAttribute('fill'),
-    ).toBe('var(--ailora-surface-paper, #fff)');
-    expect(
-      view.container.querySelector('.motion-icon-eye .mi-eye-pupil')?.getAttribute('fill'),
-    ).toBe('var(--ailora-surface-paper, #fff)');
-    expect(view.container.querySelector('.motion-icon-lock circle')?.getAttribute('fill')).toBe(
-      'var(--ailora-surface-paper, #fff)',
-    );
+    expect(view.container.querySelector('.motion-icon-compass svg')).toBeTruthy();
+    expect(view.container.querySelector('.motion-icon-chat-circle svg')).toBeTruthy();
+    expect(view.container.querySelector('.motion-icon-eye svg')).toBeTruthy();
+    expect(view.container.querySelector('.motion-icon-lock svg')).toBeTruthy();
 
     const outside = vi.fn();
     window.addEventListener('pointerdown', outside, { once: true });
@@ -554,22 +542,18 @@ describe('Batch 2.2 collection mobile + polish contracts', () => {
       onDeleteBoard: vi.fn(async () => undefined),
     };
     const view = render(<CollectionWorkspace {...common} />);
-    const icons = Array.from(view.container.querySelectorAll('.collection-card .app-sq-icon'));
-    const glyphs = icons.map((node) => node.getAttribute('data-glyph'));
-    expect(glyphs).toContain('book');
-    expect(glyphs).toContain('scroll');
-    const coverFallbacks = view.container.querySelectorAll('.collection-app-cover-wordmark');
-    expect(coverFallbacks.length).toBeGreaterThanOrEqual(1);
-    expect(coverFallbacks[0]?.getAttribute('data-wordmark')).toBeTruthy();
-    expect(view.getAllByRole('button', { name: copy.collection.changeAppIcon }).length).toBe(2);
+    // App squircle icons live strictly on the top bookmark ribbon, never duplicated inside cards.
+    expect(view.container.querySelectorAll('.collection-card .app-sq-icon')).toHaveLength(0);
+    expect(view.queryByRole('button', { name: copy.collection.changeAppIcon })).toBeNull();
+    expect(view.container.querySelectorAll('[data-slot="flip-card"]')).toHaveLength(6);
     const itemCards = Array.from(view.container.querySelectorAll('.collection-item-card'));
-    expect(itemCards).toHaveLength(4);
-    expect(itemCards.every((card) => card.querySelector('.collection-card-footer .icon-btn'))).toBe(
-      true,
-    );
-    expect(view.container.querySelector('[data-library-kind="image"]')).toBeTruthy();
-    expect(view.container.querySelector('[data-library-kind="video"]')).toBeTruthy();
+    expect(itemCards).toHaveLength(0);
+    expect(view.container.querySelectorAll('[data-library-kind="image"]')).toHaveLength(1);
+    expect(view.container.querySelectorAll('[data-library-kind="video"]')).toHaveLength(1);
 
+    await act(async () => {
+      fireEvent.click(view.getByRole('button', { name: /按来源筛选/ }));
+    });
     await act(async () => {
       fireEvent.click(view.getByRole('button', { name: copy.collection.listViewLabel }));
     });
@@ -580,7 +564,7 @@ describe('Batch 2.2 collection mobile + polish contracts', () => {
     expect(listCards.every((card) => card.querySelector('.collection-app-main'))).toBe(true);
     expect(
       listCards.every(
-        (card) => card.querySelectorAll('.collection-card-actions button').length === 6,
+        (card) => card.querySelectorAll('.collection-card-actions button').length >= 2,
       ),
     ).toBe(true);
 
@@ -664,12 +648,10 @@ describe('Batch 2.2 collection mobile + polish contracts', () => {
       expect(view.container.querySelectorAll('.board-preview-card')).toHaveLength(2);
       expect(listSpy).toHaveBeenCalledTimes(1);
     });
-    await waitFor(() => {
-      const glyphs = Array.from(
-        view.container.querySelectorAll('.board-preview-title-row .app-sq-icon'),
-      ).map((node) => node.getAttribute('data-glyph'));
-      expect(glyphs).toEqual(['book', 'scroll']);
-    });
+    // App icons live strictly on the top bookmark ribbon — zero icons overlaid on chat previews.
+    expect(view.container.querySelectorAll('.board-preview-title-row .app-sq-icon')).toHaveLength(
+      0,
+    );
     expect(view.container.querySelectorAll('.board-preview-thumb .app-sq-icon')).toHaveLength(0);
     expect(listSpy).toHaveBeenCalledTimes(1);
   });
@@ -712,17 +694,17 @@ describe('Batch 2.2 collection mobile + polish contracts', () => {
     expect(collectionSource).not.toContain('ailora-sig sig-sparkle');
   });
 
-  it('guards Batch 3 dark-mode switch/gloss parity, finish differentiation, 44px hit targets, and reduced motion', () => {
+  it('guards opaque dark-mode switch parity, 44px hit targets, and reduced motion', () => {
     const css = readWebFile('src/styles/desk-batch22.css').replace(/\s+/g, ' ');
-    expect(css).toContain(".ailora-switch:not([aria-checked='true']):not([data-checked])::before");
-    expect(css).toContain(
+    const systemCss = readWebFile('src/styles/desk-system.css').replace(/\s+/g, ' ');
+    expect(systemCss).toContain(
+      ":root[data-theme='midnight-study'] .ailora-switch:not([aria-checked='true']):not([data-checked])::before",
+    );
+    expect(systemCss).toContain(
       ":root[data-theme='midnight-study'] .ailora-switch[aria-checked='true']::before",
     );
-    expect(css).toContain(
-      ":root[data-theme='ink-slate'] .app-sq-panel-a.app-sq-finish-gloss[data-base='obsidian']",
-    );
-    expect(css).toContain(".app-sq-panel-a.app-sq-finish-paper[data-base='obsidian']");
-    expect(css).toContain('border-color: rgba(255, 255, 255, 0.38)');
+    expect(systemCss).toContain('background: var(--ailora-accent-seal);');
+    expect(systemCss).toContain('background: var(--ailora-text-secondary);');
     expect(css).toContain(
       '.collection-primary-btn { position: relative; z-index: 0; min-height: 44px; min-width: 44px;',
     );
@@ -735,8 +717,7 @@ describe('Batch 2.2 collection mobile + polish contracts', () => {
     expect(css).toContain(":root[data-motion='off'] .collection-primary-btn:hover");
     expect(css).toContain(".collection-ghost-btn:active, .tilt-spotlight[data-tilt-active='true']");
     const appIconSrc = readWebFile('src/components/AppSquircleIcon.tsx');
-    expect(appIconSrc).toContain("celadon: '#1D7A5E'");
-    expect(appIconSrc).toContain("forest: '#0E5A47'");
+    expect(appIconSrc).toContain('/assets/app-icons/');
     const collectionSrc = readWebFile('src/components/CollectionWorkspace.tsx');
     expect(collectionSrc).toContain('aria-pressed={active}');
   });

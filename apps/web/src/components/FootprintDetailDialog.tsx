@@ -1,20 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { LoaderCircle as Loader2, Minus, Square } from 'lucide-react';
 import {
-  WarningCircle as AlertCircle,
-  Check,
-  CaretDown as ChevronDown,
-  CaretRight as ChevronRight,
-  Prohibit as CircleSlash,
-  FileText,
-  SquaresFour as LayoutGrid,
-  CircleNotch as Loader2,
-  Minus,
-  Square,
-  X,
-} from '@phosphor-icons/react';
+  AnimatedBadgeAlert as AlertCircle,
+  AnimatedCheck as Check,
+  AnimatedChevronDown as ChevronDown,
+  AnimatedChevronRight as ChevronRight,
+  AnimatedFileText as FileText,
+  AnimatedLayoutGrid as LayoutGrid,
+  AnimatedX as X,
+} from './motion/icons/index.js';
 import { formatDeskDate, type CopyBundle } from '../lib/i18n.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { ailoraApi } from '../lib/api.js';
+import { Badge } from './ui/badge.js';
+import { StatusMark } from './reactbits/StatusMark.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import { CheckpointDetailSection, type CheckpointDecision } from './CheckpointCard.js';
 import { formatLongPendingHint } from '../lib/request-queue.js';
@@ -61,18 +60,33 @@ function cleanEvidenceName(name: string): string {
   return name.replace(/[（(]需请示[）)]/g, '').trim();
 }
 
-function PlanStepIcon({ status }: { readonly status: PlanStepVisualStatus }) {
+function PlanStepIcon({
+  status,
+  staticRunning = false,
+}: {
+  readonly status: PlanStepVisualStatus;
+  readonly staticRunning?: boolean;
+}) {
   if (status === 'running') {
+    if (staticRunning) {
+      return (
+        <span
+          className="inline-block size-2 rounded-full shrink-0"
+          style={{ background: 'var(--ailora-text-primary)', opacity: 0.68 }}
+          aria-hidden="true"
+        />
+      );
+    }
     return (
       <span
         className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
         style={{
           background: 'var(--ailora-surface-paper)',
           border: '1px solid var(--ailora-border-strong)',
-          color: 'var(--ailora-accent-indigo)',
+          color: 'var(--ailora-text-primary)',
         }}
       >
-        <Loader2 size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+        <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
       </span>
     );
   }
@@ -87,49 +101,15 @@ function PlanStepIcon({ status }: { readonly status: PlanStepVisualStatus }) {
     );
   }
   if (status === 'blocked') {
-    return (
-      <span
-        className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
-        style={{ background: 'rgba(176, 116, 40, 0.15)', color: 'var(--ailora-accent-amber)' }}
-      >
-        <AlertCircle size={16} aria-hidden="true" />
-      </span>
-    );
+    return <StatusMark status="failed" size={20} />;
   }
   if (status === 'skipped') {
-    return (
-      <span
-        className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
-        style={{ background: 'var(--ailora-surface-subtle)', color: 'var(--ailora-text-muted)' }}
-      >
-        <CircleSlash size={16} aria-hidden="true" />
-      </span>
-    );
+    return <StatusMark status="cancelled" size={20} />;
   }
   if (status === 'pending') {
-    return (
-      <span
-        className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
-        style={{ background: 'var(--ailora-surface-paper)' }}
-      >
-        <span
-          className="h-2 w-2 rounded-full"
-          style={{ background: 'var(--ailora-border-strong)' }}
-        />
-      </span>
-    );
+    return <StatusMark status="pending" size={20} />;
   }
-  return (
-    <span
-      className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
-      style={{
-        background: 'var(--ailora-text-primary)',
-        color: 'var(--ailora-surface-paper)',
-      }}
-    >
-      <Check size={16} weight="bold" aria-hidden="true" />
-    </span>
-  );
+  return <StatusMark status="done" size={20} />;
 }
 
 function StepTimelineIcon({
@@ -140,77 +120,16 @@ function StepTimelineIcon({
   readonly capability: string;
 }) {
   if (status === 'running') {
-    return (
-      <span
-        className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
-        style={{
-          background: 'var(--ailora-surface-paper)',
-          border: '1px solid var(--ailora-border-strong)',
-          color: 'var(--ailora-accent-indigo)',
-        }}
-      >
-        <Loader2 size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-      </span>
-    );
+    return <StatusMark status="running" size={20} />;
   }
   if (status === 'failed' || status === 'interrupted') {
-    return (
-      <span
-        className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
-        style={{ background: 'rgba(179, 69, 59, 0.14)', color: 'var(--ailora-accent-danger)' }}
-      >
-        <AlertCircle size={16} aria-hidden="true" />
-      </span>
-    );
+    return <StatusMark status="failed" size={20} />;
   }
   if (status === 'pending') {
-    return (
-      <span
-        className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
-        style={{ background: 'var(--ailora-surface-paper)' }}
-      >
-        <span
-          className="h-2 w-2 rounded-full"
-          style={{ background: 'var(--ailora-border-strong)' }}
-        />
-      </span>
-    );
+    return <StatusMark status="pending" size={20} />;
   }
-  if (capability === 'worker.start') {
-    return (
-      <span
-        className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
-        style={{ background: 'var(--ailora-surface-paper)' }}
-      >
-        <span className="h-2 w-2 rounded-full" style={{ background: 'var(--ailora-text-muted)' }} />
-      </span>
-    );
-  }
-  if (capability === 'worker.complete') {
-    return (
-      <span
-        className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
-        style={{
-          background: 'var(--ailora-text-primary)',
-          color: 'var(--ailora-surface-paper)',
-        }}
-      >
-        <Check size={16} weight="bold" aria-hidden="true" />
-      </span>
-    );
-  }
-  return (
-    <span
-      className="inline-flex h-5 w-5 items-center justify-center rounded-full shrink-0"
-      style={{
-        background: 'var(--ailora-surface-paper)',
-        border: '1px solid var(--ailora-border-strong)',
-        color: 'var(--ailora-text-secondary)',
-      }}
-    >
-      <Check size={16} weight="bold" aria-hidden="true" />
-    </span>
-  );
+  void capability;
+  return <StatusMark status="done" size={20} />;
 }
 
 function EvidenceRow({
@@ -264,7 +183,7 @@ function EvidenceRow({
           ) : ok ? (
             <Check
               size={16}
-              weight="bold"
+              weight="regular"
               style={{ color: 'var(--ailora-accent-sage)' }}
               aria-hidden="true"
             />
@@ -757,7 +676,7 @@ export function FootprintDetailDialog({
             ) : ok ? (
               <Check
                 size={16}
-                weight="bold"
+                weight="regular"
                 style={{ color: 'var(--ailora-accent-sage)' }}
                 aria-hidden="true"
               />
@@ -795,45 +714,39 @@ export function FootprintDetailDialog({
           >
             <div className="min-w-0 space-y-1.5">
               <div className="flex items-center gap-2 flex-wrap">
-                <span
-                  className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
-                  style={{ background: statusBadge.bg, color: statusBadge.fg }}
+                <Badge
+                  variant={
+                    run.status === 'failed' || run.status === 'interrupted'
+                      ? 'destructive'
+                      : run.status === 'awaiting_approval' || run.status === 'awaiting_user'
+                        ? 'warning'
+                        : 'default'
+                  }
                 >
                   {isActive ? (
-                    <Loader2
-                      size={16}
-                      className="animate-spin motion-reduce:animate-none"
+                    <span
+                      className="inline-block size-1.5 rounded-full bg-current opacity-70"
                       aria-hidden="true"
                     />
                   ) : null}
                   {statusBadge.label}
-                </span>
+                </Badge>
                 {hasPlan && footprint ? (
-                  <span
-                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs"
-                    style={{
-                      background: 'var(--ailora-surface-subtle)',
-                      color: 'var(--ailora-text-secondary)',
-                    }}
-                  >
+                  <Badge variant="secondary">
                     {copy.footprint.planProgress(footprint.plan.done, footprint.plan.total)}
-                  </span>
+                  </Badge>
                 ) : null}
                 {briefVersion > 1 || briefPending ? (
-                  <span
-                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs"
+                  <Badge
+                    variant="outline"
                     data-testid="footprint-brief-version"
                     data-brief-pending={briefPending ? 'true' : 'false'}
-                    style={{
-                      background: 'var(--ailora-surface-subtle)',
-                      color: 'var(--ailora-text-secondary)',
-                    }}
                   >
                     {copy.footprint.briefVersion(briefVersion)}
                     {briefPending
                       ? copy.footprint.briefPendingSuffix
                       : copy.footprint.briefConfirmedSuffix}
-                  </span>
+                  </Badge>
                 ) : null}
                 <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                   {formatDeskDate(run.updated_at, locale, timezone)}
@@ -890,9 +803,9 @@ export function FootprintDetailDialog({
                         >
                           <span className="truncate">{group.label}</span>
                           {group.active ? (
-                            <Loader2
-                              size={16}
-                              className="animate-spin motion-reduce:animate-none shrink-0"
+                            <span
+                              className="inline-block size-1.5 rounded-full shrink-0"
+                              style={{ background: 'var(--ailora-text-muted)' }}
                               aria-hidden="true"
                             />
                           ) : null}
@@ -1015,9 +928,9 @@ export function FootprintDetailDialog({
                         >
                           <span>{child.label}</span>
                           {child.run.status === 'running' || child.run.status === 'queued' ? (
-                            <Loader2
-                              size={16}
-                              className="animate-spin motion-reduce:animate-none"
+                            <span
+                              className="inline-block size-1.5 rounded-full shrink-0"
+                              style={{ background: 'var(--ailora-text-muted)' }}
                               aria-hidden="true"
                             />
                           ) : null}
@@ -1247,7 +1160,7 @@ export function FootprintDetailDialog({
                       color: 'var(--ailora-text-secondary)',
                     }}
                   >
-                    <PlanStepIcon status={selectedPlanStep.status} />
+                    <PlanStepIcon status={selectedPlanStep.status} staticRunning />
                     {copy.footprint.planStatus[selectedPlanStep.status]}
                   </span>
                   {selectedPlanStep.acceptance_criterion ? (

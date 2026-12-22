@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BUNDLED_CATALOG, lookupModelPrice } from '@ailora/model-option-map';
+import { LoaderCircle as Loader2 } from 'lucide-react';
 import {
-  Check,
-  CircleNotch as Loader2,
-  PencilSimple as Pencil,
-  Plus,
-  Sparkle as Sparkles,
-  Trash as Trash2,
-} from '@phosphor-icons/react';
-import { AnimatedLock } from '../motion/icons/index.js';
+  AnimatedLock,
+  AnimatedCheck as Check,
+  AnimatedPencil as Pencil,
+  AnimatedPlus as Plus,
+  AnimatedSparkle as Sparkles,
+  AnimatedTrash as Trash2,
+} from '../motion/icons/index.js';
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { Select } from '../ui/Select.js';
 import { Switch } from '../ui/Switch.js';
@@ -627,11 +627,7 @@ export function ModelsSection({
         <button
           type="button"
           onClick={() => setPickerOpen(true)}
-          className="ailora-hit inline-flex items-center justify-center gap-1.5 self-start rounded-xl px-3.5 text-xs font-medium border-0 cursor-pointer shrink-0 sm:self-auto"
-          style={{
-            background: 'var(--ailora-action-bg)',
-            color: 'var(--ailora-action-ink)',
-          }}
+          className="ailora-btn ailora-btn-pine shrink-0 self-start sm:self-auto"
         >
           <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
           <span>{copy.models.addProvider}</span>
@@ -671,11 +667,7 @@ export function ModelsSection({
             <button
               type="button"
               onClick={() => setPickerOpen(true)}
-              className="ailora-hit inline-flex items-center gap-1.5 rounded-xl px-4 text-xs font-medium border-0 cursor-pointer"
-              style={{
-                background: 'var(--ailora-action-bg)',
-                color: 'var(--ailora-action-ink)',
-              }}
+              className="ailora-btn ailora-btn-pine"
             >
               <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />
               <span>{copy.models.choosePreset}</span>
@@ -919,7 +911,7 @@ export function ModelsSection({
                       <div className="flex items-center gap-2 min-w-0">
                         <AnimatedLock
                           size={16}
-                          weight="duotone"
+                          weight="regular"
                           aria-hidden="true"
                           className="settings-key-sealed-lock"
                         />

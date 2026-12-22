@@ -1,15 +1,10 @@
 import { useEffect, useState } from 'react';
-import {
-  ArrowSquareOut as ExternalLink,
-  CircleNotch as Loader2,
-  Quotes,
-  WarningCircle as AlertCircle,
-  X,
-} from '@phosphor-icons/react';
+import { LoaderCircle as Loader2 } from 'lucide-react';
+import { AnimatedBadgeAlert as AlertCircle, AnimatedX as X } from './motion/icons/index.js';
 import { ailoraApi } from '../lib/api.js';
 import { formatDeskDate, type CopyBundle } from '../lib/i18n.js';
 import type { LocaleCode, MessageReceipt } from '../lib/types.js';
-import { SoftScrollArea } from './SoftScroll.js';
+import { SourceStack, type SourceCitationItem } from './reactbits/SourceStack.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 
 export interface ReceiptDrawerProps {
@@ -137,7 +132,37 @@ export function ReceiptDrawer({
     };
   }, [copy.receiptLoadError, messageId, open]);
 
-  const hasRun = Boolean(receipt?.provenance.run_id);
+  const stackItems: SourceCitationItem[] = [];
+  if (receipt) {
+    for (const claim of receipt.cited_claims) {
+      const safeHref = claim.source_uri ? safeExternalSourceHref(claim.source_uri) : null;
+      stackItems.push({
+        id: claim.claim_id,
+        publisher: `${claimTopicLabel(claim.topic, copy)} · ${claimStatusLabel(claim.status, copy)} v${claim.version}`,
+        title: claim.text,
+        ...(claim.source_quote ? { excerpt: claim.source_quote } : {}),
+        ...(safeHref ? { href: safeHref } : {}),
+      });
+    }
+    if (receipt.provenance.run_id) {
+      const sourceText =
+        receipt.provenance.sources.length === 0
+          ? copy.receiptNone
+          : receipt.provenance.sources.map(compactSourceLabel).join(' · ');
+      const attachText =
+        receipt.provenance.attachments.length === 0
+          ? copy.receiptNone
+          : receipt.provenance.attachments
+              .map((entry, idx) => attachmentTitle(entry, idx))
+              .join(' · ');
+      stackItems.push({
+        id: `run:${receipt.provenance.run_id}`,
+        publisher: copy.receiptProvenanceHeading,
+        title: `${runStatusLabel(receipt.provenance.run_status, copy)} · ${copy.receiptStepsLabel} ${receipt.provenance.steps_total}`,
+        excerpt: `${copy.receiptSourcesLabel}: ${sourceText} · ${copy.receiptAttachmentsLabel}: ${attachText}`,
+      });
+    }
+  }
 
   return (
     <dialog
@@ -148,22 +173,17 @@ export function ReceiptDrawer({
       onClick={onClickBackdrop}
       {...dialogProps}
     >
-      <div className="flex h-full min-h-0 flex-col">
-        <div className="receipt-drawer-head">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="receipt-drawer-mark" aria-hidden="true">
-              <Quotes size={16} />
-            </span>
-            <div className="min-w-0">
-              <h3 className="ailora-serif m-0 truncate text-base font-semibold">
-                {copy.receiptTitle}
-              </h3>
-              {receipt ? (
-                <div className="mt-0.5 text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                  {formatDeskDate(receipt.created_at, locale, timezone)}
-                </div>
-              ) : null}
+      <div className="p-3.5 space-y-3 bg-[var(--ailora-surface-paper)]">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="ailora-serif text-[14.5px] font-semibold truncate text-[color:var(--ailora-text-primary)]">
+              {copy.receiptTitle}
             </div>
+            {receipt ? (
+              <div className="text-xs text-[color:var(--ailora-text-muted)] tabular-nums">
+                {formatDeskDate(receipt.created_at, locale, timezone)}
+              </div>
+            ) : null}
           </div>
           <button
             type="button"
@@ -171,232 +191,109 @@ export function ReceiptDrawer({
             aria-label={copy.closeLabel}
             className="icon-btn shrink-0"
           >
-            <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
+            <X size={16} aria-hidden="true" />
           </button>
         </div>
 
-        <SoftScrollArea className="receipt-drawer-body">
-          <div className="receipt-drawer-scroll">
-            {loading ? (
-              <div
-                role="status"
-                aria-busy="true"
-                className="flex flex-col items-center gap-2 py-12 text-xs"
-                style={{ color: 'var(--ailora-text-muted)' }}
-              >
-                <Loader2
-                  size={16}
-                  className="animate-spin motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-                <span>{copy.receiptLoading}</span>
-              </div>
-            ) : error ? (
-              <div
-                role="alert"
-                className="flex flex-col items-center gap-2 py-12 text-center text-xs"
-                style={{ color: 'var(--ailora-text-muted)' }}
-              >
-                <AlertCircle
-                  size={18}
-                  style={{ color: 'var(--ailora-accent-amber)' }}
-                  aria-hidden="true"
-                />
-                <span>{error}</span>
-              </div>
-            ) : receipt ? (
-              <div className="space-y-4">
-                {receipt.text.trim() ? (
-                  <blockquote className="receipt-reply-quote ailora-serif">
-                    {receipt.text.trim().slice(0, 280)}
-                    {receipt.text.trim().length > 280 ? '…' : ''}
-                  </blockquote>
-                ) : null}
-
-                <section className="space-y-2">
-                  <h4 className="receipt-section-heading">{copy.receiptClaimsHeading}</h4>
-                  {receipt.cited_claims.length === 0 ? (
-                    <p className="receipt-empty-note m-0">{copy.receiptClaimsEmpty}</p>
-                  ) : (
-                    <ul className="m-0 list-none space-y-2 p-0">
-                      {receipt.cited_claims.map((claim) => (
-                        <li key={claim.claim_id} className="receipt-claim-card">
-                          <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
-                            <span
-                              className="rounded-full px-2 py-0.5"
-                              style={{
-                                background: 'var(--ailora-surface-subtle)',
-                                color: 'var(--ailora-text-secondary)',
-                              }}
-                            >
-                              {claimTopicLabel(claim.topic, copy)}
-                            </span>
-                            <span style={{ color: 'var(--ailora-text-muted)' }}>
-                              {claimStatusLabel(claim.status, copy)} · v{claim.version}
-                            </span>
-                          </div>
-                          <div
-                            className="ailora-serif text-sm leading-relaxed"
-                            style={{ color: 'var(--ailora-text-primary)' }}
-                          >
-                            {claim.text}
-                          </div>
-                          <div className="receipt-claim-source">
-                            <div className="text-xs font-medium">{copy.receiptOriginalQuote}</div>
-                            <div className="text-xs leading-relaxed">{claim.source_quote}</div>
-                          </div>
-                          <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
-                            {claim.source_message_id ? (
-                              <span style={{ color: 'var(--ailora-text-muted)' }}>
-                                {copy.receiptSourceConversation}
-                              </span>
-                            ) : null}
-                            {claim.source_uri
-                              ? (() => {
-                                  const safeHref = safeExternalSourceHref(claim.source_uri);
-                                  if (!safeHref) {
-                                    return (
-                                      <span
-                                        className="max-w-[220px] truncate"
-                                        style={{ color: 'var(--ailora-text-muted)' }}
-                                      >
-                                        {claim.source_uri}
-                                      </span>
-                                    );
-                                  }
-                                  return (
-                                    <a
-                                      href={safeHref}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      title={claim.source_uri}
-                                      className="inline-flex items-center gap-1"
-                                      style={{ color: 'var(--ailora-accent-seal)' }}
-                                    >
-                                      <span className="max-w-[220px] truncate">
-                                        {copy.receiptSourceLink}:{' '}
-                                        {compactSourceLabel(claim.source_uri)}
-                                      </span>
-                                      <ExternalLink size={16} aria-hidden="true" />
-                                    </a>
-                                  );
-                                })()
-                              : null}
-                          </div>
-                          {claim.source_message_id ? (
-                            <details className="receipt-details">
-                              <summary>{copy.receiptDetailsSummary}</summary>
-                              <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
-                                <dt style={{ color: 'var(--ailora-text-muted)' }}>
-                                  {copy.receiptSourceMessage}
-                                </dt>
-                                <dd
-                                  className="ailora-mono m-0 break-all"
-                                  style={{ color: 'var(--ailora-text-secondary)' }}
-                                >
-                                  {claim.source_message_id}
-                                </dd>
-                              </dl>
-                            </details>
-                          ) : null}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </section>
-
-                <section className="receipt-provenance-card">
-                  <h4 className="receipt-section-heading m-0">{copy.receiptProvenanceHeading}</h4>
-                  {!hasRun ? (
-                    <p className="receipt-empty-note m-0">{copy.receiptNoRun}</p>
-                  ) : (
-                    <>
-                      <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
-                        <dt style={{ color: 'var(--ailora-text-muted)' }}>
-                          {copy.receiptRunStatus}
-                        </dt>
-                        <dd className="m-0" style={{ color: 'var(--ailora-text-secondary)' }}>
-                          {runStatusLabel(receipt.provenance.run_status, copy)}
-                        </dd>
-                        <dt style={{ color: 'var(--ailora-text-muted)' }}>
-                          {copy.receiptStepsLabel}
-                        </dt>
-                        <dd className="m-0" style={{ color: 'var(--ailora-text-secondary)' }}>
-                          {receipt.provenance.steps_total}
-                        </dd>
-                        <dt style={{ color: 'var(--ailora-text-muted)' }}>
-                          {copy.receiptSourcesLabel}
-                        </dt>
-                        <dd
-                          className="m-0 break-words"
-                          style={{ color: 'var(--ailora-text-secondary)' }}
-                        >
-                          {receipt.provenance.sources.length === 0
-                            ? copy.receiptNone
-                            : receipt.provenance.sources.map(compactSourceLabel).join(' · ')}
-                        </dd>
-                        <dt style={{ color: 'var(--ailora-text-muted)' }}>
-                          {copy.receiptAttachmentsLabel}
-                        </dt>
-                        <dd
-                          className="m-0 break-words"
-                          style={{ color: 'var(--ailora-text-secondary)' }}
-                        >
-                          {receipt.provenance.attachments.length === 0
-                            ? copy.receiptNone
-                            : receipt.provenance.attachments
-                                .map((entry, index) => attachmentTitle(entry, index))
-                                .join(' · ')}
-                        </dd>
-                      </dl>
-                      <details className="receipt-details">
-                        <summary>{copy.receiptDetailsSummary}</summary>
-                        <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
-                          <dt style={{ color: 'var(--ailora-text-muted)' }}>
-                            {copy.receiptRunLabel}
-                          </dt>
-                          <dd
-                            className="ailora-mono m-0 break-all"
-                            style={{ color: 'var(--ailora-text-primary)' }}
-                          >
-                            {receipt.provenance.run_id}
-                          </dd>
-                          <dt style={{ color: 'var(--ailora-text-muted)' }}>
-                            {copy.receiptRawStatusLabel}
-                          </dt>
-                          <dd
-                            className="ailora-mono m-0"
-                            style={{ color: 'var(--ailora-text-secondary)' }}
-                          >
-                            {receipt.provenance.run_status ?? copy.receiptNone}
-                          </dd>
-                          <dt style={{ color: 'var(--ailora-text-muted)' }}>
-                            {copy.receiptApprovalsLabel}
-                          </dt>
-                          <dd
-                            className="ailora-mono m-0 break-all"
-                            style={{ color: 'var(--ailora-text-secondary)' }}
-                          >
-                            {receipt.provenance.approval_ids.length === 0
-                              ? copy.receiptNone
-                              : receipt.provenance.approval_ids.join(' · ')}
-                          </dd>
-                        </dl>
-                      </details>
-                    </>
-                  )}
-                </section>
-
-                <p
-                  className="receipt-privacy-note m-0"
-                  style={{ fontSize: 'var(--ailora-text-xs, 12.5px)' }}
-                >
-                  {copy.receiptPrivacyNote}
-                </p>
-              </div>
-            ) : null}
+        {loading ? (
+          <div
+            role="status"
+            aria-busy="true"
+            className="flex items-center justify-center gap-2 py-8 text-xs text-[color:var(--ailora-text-muted)]"
+          >
+            <Loader2
+              size={15}
+              className="animate-spin motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+            <span>{copy.receiptLoading}</span>
           </div>
-        </SoftScrollArea>
+        ) : error ? (
+          <div
+            role="alert"
+            className="flex items-center justify-center gap-2 py-8 text-xs text-[color:var(--ailora-text-muted)]"
+          >
+            <AlertCircle
+              size={16}
+              style={{ color: 'var(--ailora-accent-amber)' }}
+              aria-hidden="true"
+            />
+            <span>{error}</span>
+          </div>
+        ) : receipt ? (
+          <div className="space-y-2.5">
+            {stackItems.length > 0 ? (
+              <SourceStack
+                defaultOpen={true}
+                label={copy.receiptTitle}
+                prevLabel={copy.common.prevSourceLabel}
+                nextLabel={copy.common.nextSourceLabel}
+                sources={stackItems}
+                className="max-w-full"
+              />
+            ) : (
+              <p className="m-0 py-4 text-center text-xs text-[color:var(--ailora-text-muted)]">
+                {copy.receiptClaimsEmpty}
+              </p>
+            )}
+            <details className="receipt-details">
+              <summary>{copy.receiptDetailsSummary}</summary>
+              <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
+                {receipt.cited_claims
+                  .filter((claim) => Boolean(claim.source_message_id))
+                  .map((claim) => (
+                    <div key={claim.claim_id} className="contents">
+                      <dt style={{ color: 'var(--ailora-text-muted)' }}>
+                        {copy.receiptSourceMessage}
+                      </dt>
+                      <dd
+                        className="ailora-mono m-0 break-all"
+                        style={{ color: 'var(--ailora-text-secondary)' }}
+                      >
+                        {claim.source_message_id}
+                      </dd>
+                    </div>
+                  ))}
+                {receipt.provenance.run_id ? (
+                  <>
+                    <dt style={{ color: 'var(--ailora-text-muted)' }}>{copy.receiptRunLabel}</dt>
+                    <dd
+                      className="ailora-mono m-0 break-all"
+                      style={{ color: 'var(--ailora-text-primary)' }}
+                    >
+                      {receipt.provenance.run_id}
+                    </dd>
+                    <dt style={{ color: 'var(--ailora-text-muted)' }}>
+                      {copy.receiptRawStatusLabel}
+                    </dt>
+                    <dd
+                      className="ailora-mono m-0"
+                      style={{ color: 'var(--ailora-text-secondary)' }}
+                    >
+                      {receipt.provenance.run_status ?? copy.receiptNone}
+                    </dd>
+                    <dt style={{ color: 'var(--ailora-text-muted)' }}>
+                      {copy.receiptApprovalsLabel}
+                    </dt>
+                    <dd
+                      className="ailora-mono m-0 break-all"
+                      style={{ color: 'var(--ailora-text-secondary)' }}
+                    >
+                      {receipt.provenance.approval_ids.length === 0
+                        ? copy.receiptNone
+                        : receipt.provenance.approval_ids.join(' · ')}
+                    </dd>
+                  </>
+                ) : null}
+              </dl>
+            </details>
+            <p className="receipt-privacy-note m-0 text-xs">{copy.receiptPrivacyNote}</p>
+          </div>
+        ) : (
+          <p className="m-0 py-6 text-center text-xs text-[color:var(--ailora-text-muted)]">
+            {copy.receiptClaimsEmpty}
+          </p>
+        )}
       </div>
     </dialog>
   );

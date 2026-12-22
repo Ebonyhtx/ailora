@@ -280,13 +280,15 @@
     opacity: 0.92;
   }
   .ailora-btn-pine {
-    background: var(--ailora-action-bg);
-    border-color: var(--ailora-action-bg);
-    color: var(--ailora-action-ink);
+    background: color-mix(in srgb, var(--ailora-text-primary) 7%, var(--ailora-surface-paper));
+    border-color: color-mix(in srgb, var(--ailora-text-primary) 24%, transparent);
+    color: var(--ailora-text-primary);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
   }
   .ailora-btn-pine:hover:not(:disabled):not([aria-disabled='true']) {
-    background: var(--ailora-action-hover);
-    color: var(--ailora-action-ink);
+    background: color-mix(in srgb, var(--ailora-text-primary) 11%, var(--ailora-surface-paper));
+    border-color: color-mix(in srgb, var(--ailora-text-primary) 36%, transparent);
+    color: var(--ailora-text-primary);
   }
   .ailora-btn-paper {
     background: var(--ailora-surface-paper);
@@ -805,7 +807,7 @@
   }
 
   .chat-scroll {
-    --chat-scroll-top: 204px;
+    --chat-scroll-top: 214px;
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
@@ -813,22 +815,22 @@
     overflow-anchor: none;
     padding: var(--chat-scroll-top) 6px 48px;
     scrollbar-width: none;
-    /* Fade ends at y=160px (44px above --chat-scroll-top), below the top companion chrome,
+    /* Fade ends at y=160px (54px above --chat-scroll-top), below the top companion chrome,
        so any first visible bubble at rest stays 100% ink on desktop and mobile. */
     -webkit-mask-image: linear-gradient(
       to bottom,
       transparent 0px,
-      transparent calc(var(--chat-scroll-top) - 84px),
-      rgba(0, 0, 0, 0.58) calc(var(--chat-scroll-top) - 64px),
-      var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 44px),
+      transparent calc(var(--chat-scroll-top) - 94px),
+      rgba(0, 0, 0, 0.58) calc(var(--chat-scroll-top) - 74px),
+      var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 54px),
       var(--ailora-mask-ink) 100%
     );
     mask-image: linear-gradient(
       to bottom,
       transparent 0px,
-      transparent calc(var(--chat-scroll-top) - 84px),
-      rgba(0, 0, 0, 0.58) calc(var(--chat-scroll-top) - 64px),
-      var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 44px),
+      transparent calc(var(--chat-scroll-top) - 94px),
+      rgba(0, 0, 0, 0.58) calc(var(--chat-scroll-top) - 74px),
+      var(--ailora-mask-ink) calc(var(--chat-scroll-top) - 54px),
       var(--ailora-mask-ink) 100%
     );
   }
@@ -901,9 +903,9 @@
   }
   @media (min-width: 641px) {
     .desk-dialogue-pane[data-ribbon-open='true'][data-compact-top='false'] .chat-scroll {
-      /* Clear the open desktop ribbon (~223px bottom): content begins below it and the mask
-         fully hides scrolled content behind it so no readable text overlaps the ribbon. */
-      --chat-scroll-top: 240px;
+      /* Clear the open desktop ribbon below the 132px portrait (~232px bottom): content begins
+         below it and the mask fully hides scrolled content behind it. */
+      --chat-scroll-top: 256px;
       -webkit-mask-image: linear-gradient(
         to bottom,
         transparent 0px,
@@ -924,7 +926,8 @@
   }
   @media (max-width: 640px) {
     .desk-dialogue-pane[data-ribbon-open='true'][data-compact-top='false'] .chat-scroll {
-      /* Mobile open ribbon bottoms out below the fade stop; hide content behind it too. */
+      /* Mobile open ribbon below the 96px portrait bottoms out near ~194px; clear and hide behind it. */
+      --chat-scroll-top: 208px;
       -webkit-mask-image: linear-gradient(
         to bottom,
         transparent 0px,
@@ -2270,10 +2273,15 @@
     position: relative;
     display: block;
     width: 100%;
-    height: 148px;
+    height: 272px;
     overflow: hidden;
-    background: var(--ailora-surface-elevated);
+    background: var(--ailora-surface-paper);
     border-bottom: 1px solid var(--ailora-border-subtle);
+  }
+  @media (max-width: 639px) {
+    .board-preview-thumb {
+      height: 216px;
+    }
   }
   .board-preview-frame {
     position: absolute;

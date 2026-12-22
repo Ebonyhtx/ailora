@@ -1,5 +1,5 @@
 import { Checkbox as BaseCheckbox } from '@base-ui/react/checkbox';
-import { Check } from '@phosphor-icons/react';
+import { AnimatedCheck as Check } from '../motion/icons/index.js';
 
 export interface CheckboxProps {
   readonly checked: boolean;
@@ -19,7 +19,7 @@ export function Checkbox({ checked, onChange, ariaLabel, disabled, className }: 
       className={`ailora-checkbox ${className ?? ''}`.trim()}
     >
       <BaseCheckbox.Indicator className="ailora-checkbox-indicator">
-        <Check size={16} weight="bold" aria-hidden="true" />
+        <Check size={16} weight="regular" aria-hidden="true" />
       </BaseCheckbox.Indicator>
     </BaseCheckbox.Root>
   );

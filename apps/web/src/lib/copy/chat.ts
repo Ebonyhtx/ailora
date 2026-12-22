@@ -282,6 +282,24 @@ export interface ChatCopy {
   readonly saveEnterDesk: string;
   readonly skipForNow: string;
   readonly modelPresetLabels: Readonly<Record<string, string>>;
+  readonly quizPrevious: string;
+  readonly quizSkip: string;
+  readonly quizNext: string;
+  readonly gatheringThoughts: string;
+  readonly slashPaletteAria: string;
+  readonly mentionPaletteAria: string;
+  readonly slashAppTitle: string;
+  readonly slashAppDesc: string;
+  readonly slashAppInsert: string;
+  readonly slashSumTitle: string;
+  readonly slashSumDesc: string;
+  readonly slashSumInsert: string;
+  readonly slashRemindTitle: string;
+  readonly slashRemindDesc: string;
+  readonly slashRemindInsert: string;
+  readonly slashFindTitle: string;
+  readonly slashFindDesc: string;
+  readonly slashFindInsert: string;
 }
 
 export function formatChatCopy(
@@ -657,6 +675,24 @@ export const CHAT_ZH: ChatCopy = {
     ollama: 'Ollama 本地',
     custom: '自定义提供商',
   },
+  quizPrevious: '上一题',
+  quizSkip: '跳过',
+  quizNext: '下一题',
+  gatheringThoughts: '理一理头绪…',
+  slashPaletteAria: '快捷指令',
+  mentionPaletteAria: '引用内容',
+  slashAppTitle: '新建一个应用',
+  slashAppDesc: '做一个单页交互小工具',
+  slashAppInsert: '帮我做一个单页交互应用：',
+  slashSumTitle: '总结刚才的对话',
+  slashSumDesc: '整理要点与接下来的待办',
+  slashSumInsert: '帮我总结刚才对话的重点和待办。',
+  slashRemindTitle: '定一个提醒',
+  slashRemindDesc: '按时间提醒你做事',
+  slashRemindInsert: '帮我定一个提醒：',
+  slashFindTitle: '翻找收藏文档',
+  slashFindDesc: '快速检索笔记或代码',
+  slashFindInsert: '帮我找一下收藏里关于 ',
 };
 
 export const CHAT_EN: ChatCopy = {
@@ -1008,4 +1044,22 @@ export const CHAT_EN: ChatCopy = {
     ollama: 'Ollama Local',
     custom: 'Custom provider',
   },
+  quizPrevious: 'Previous',
+  quizSkip: 'Skip',
+  quizNext: 'Next',
+  gatheringThoughts: 'Gathering thoughts…',
+  slashPaletteAria: 'Quick commands',
+  mentionPaletteAria: 'Mention context',
+  slashAppTitle: 'New app',
+  slashAppDesc: 'Build a single-page interactive app',
+  slashAppInsert: 'Build a single-page interactive app: ',
+  slashSumTitle: 'Summarize',
+  slashSumDesc: 'Distill key points and next steps',
+  slashSumInsert: 'Summarize the key points and next steps.',
+  slashRemindTitle: 'Set reminder',
+  slashRemindDesc: 'Schedule a gentle reminder',
+  slashRemindInsert: 'Remind me to: ',
+  slashFindTitle: 'Search collection',
+  slashFindDesc: 'Find saved notes, apps, or code',
+  slashFindInsert: 'Search my collection for ',
 };

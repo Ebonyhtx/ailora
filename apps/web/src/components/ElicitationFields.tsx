@@ -3,6 +3,7 @@ import { getCopy } from '../lib/i18n.js';
 import { formatChatCopy } from '../lib/copy/chat.js';
 import { Select } from './ui/Select.js';
 import { Switch } from './ui/Switch.js';
+import { QuestionnaireChoice, QuestionnaireChoices } from './ui/questionnaire.js';
 
 export type ElicitationValues = Record<string, unknown>;
 
@@ -242,23 +243,23 @@ export function ElicitationFields({
                   {required ? ' *' : ''}
                 </span>
                 <span className="slip-detail-value">
-                  <span style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  <QuestionnaireChoices className="gap-1.5">
                     {choices.map((choice) => {
                       const active = selected.includes(choice.value);
                       return (
-                        <button
+                        <QuestionnaireChoice
                           key={choice.value}
-                          type="button"
-                          className={`settings-btn settings-btn-small ${active ? 'settings-btn-primary' : ''}`}
-                          aria-pressed={active}
+                          type="checkbox"
+                          value={choice.value}
+                          checked={active}
                           disabled={disabled}
-                          onClick={() => toggle(choice.value)}
+                          onCheckedChange={() => toggle(choice.value)}
                         >
                           {choice.label}
-                        </button>
+                        </QuestionnaireChoice>
                       );
                     })}
-                  </span>
+                  </QuestionnaireChoices>
                 </span>
               </div>
             );

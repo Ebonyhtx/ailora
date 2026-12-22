@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { AnimatedPalette as Palette, AnimatedX as X } from './motion/icons/index.js';
 import { Popover as BasePopover } from '@base-ui/react/popover';
 import {
   APP_ICON_FINISHES,
@@ -6,7 +7,7 @@ import {
   APP_ICON_TONES,
   type AppIconSpec,
 } from '@ailora/protocol';
-import { Palette, X } from '@phosphor-icons/react';
+
 import type { CollectionCopy } from '../lib/copy/collection.js';
 import { APP_ICON_COMPONENTS, AppSquircleIcon } from './AppSquircleIcon.js';
 
@@ -85,7 +86,7 @@ export function AppIconPicker({
         aria-haspopup="dialog"
         title={copy.changeAppIcon}
       >
-        <Palette size={16} weight="duotone" aria-hidden="true" />
+        <Palette size={16} weight="regular" aria-hidden="true" />
         {showLabel ? <span>{copy.changeAppIcon}</span> : null}
       </BasePopover.Trigger>
       <BasePopover.Portal>
@@ -107,7 +108,7 @@ export function AppIconPicker({
                 className="icon-btn app-icon-picker-close"
                 aria-label={copy.iconPickerClose}
               >
-                <X size={16} weight="duotone" aria-hidden="true" />
+                <X size={16} weight="regular" aria-hidden="true" />
               </BasePopover.Close>
             </div>
 
@@ -151,7 +152,7 @@ export function AppIconPicker({
                     >
                       <GlyphIcon
                         size={20}
-                        weight={active ? 'fill' : 'duotone'}
+                        weight={active ? 'fill' : 'regular'}
                         aria-hidden="true"
                       />
                     </button>

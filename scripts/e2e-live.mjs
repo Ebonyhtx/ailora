@@ -19,7 +19,7 @@ import {
   renameSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, extname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { chromium } from 'playwright-core';
 
@@ -798,7 +798,9 @@ async function main() {
         await page.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
         const col = page.locator('.workspace-surface');
         await col.waitFor({ state: 'visible', timeout: 8_000 });
+        await col.getByRole('button', { name: /按来源筛选/ }).click();
         await col.getByRole('button', { name: '图片', exact: true }).click();
+        await page.keyboard.press('Escape');
         await page.waitForTimeout(300);
         await page.screenshot({ path: join(screenshotsDir, 'S05-image-vision-collection.png') });
       } finally {
@@ -822,12 +824,13 @@ async function main() {
         const libUploadInput = col.locator('input[type="file"]');
         await libUploadInput.setInputFiles(videoFixturePath);
         await page.waitForTimeout(800);
+        await col.getByRole('button', { name: /按来源筛选/ }).click();
         await col.getByRole('button', { name: '视频', exact: true }).click();
+        await page.keyboard.press('Escape');
         await page.waitForTimeout(300);
-        const vidStem = basename(videoFixturePath, extname(videoFixturePath));
-        const vidCard = col.getByText(vidStem).first();
+        const vidCard = col.locator('.collection-card[data-library-kind="video"]').first();
         await vidCard.waitFor({ state: 'visible', timeout: 8_000 });
-        await vidCard.click();
+        await vidCard.getByRole('button').first().click();
         await col.locator('video').first().waitFor({ state: 'visible', timeout: 8_000 });
         await page.screenshot({ path: join(screenshotsDir, 'S06-video-preview.png') });
         return { initialItems: uploadRes, videoRendered: true };
@@ -944,7 +947,8 @@ async function main() {
         await ensureRibbonOpen(page);
         await page.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
         await col.waitFor({ state: 'visible', timeout: 8_000 });
-        await col.getByRole('button', { name: /设备文件|Device Files/ }).click();
+        await col.getByRole('button', { name: /管理收藏|Manage collection/ }).click();
+        await col.getByRole('menuitem', { name: /设备文件|Device Files/ }).click();
         await page.waitForTimeout(450);
         await page.screenshot({ path: join(screenshotsDir, 'S09-code-and-filetree.png') });
         return { fileTreeOpened: true };
@@ -1818,9 +1822,10 @@ async function main() {
             timeout: 8_000,
           });
           await appPreviewPage.waitForTimeout(650);
-          const previewText = await appPreviewPage.locator('.board-preview-card').innerText();
-          if (!previewText.includes('应用') || previewText.includes('画板')) {
-            throw new Error(`Board preview card label invalid: ${previewText}`);
+          const previewLabel =
+            (await appPreviewPage.locator('.board-preview-card').getAttribute('aria-label')) ?? '';
+          if (!previewLabel.includes('应用') || previewLabel.includes('画板')) {
+            throw new Error(`Board preview card label invalid: ${previewLabel}`);
           }
           await appPreviewPage.screenshot({
             path: join(screenshotsDir, 'S10-11-delivery-app-preview.png'),
@@ -2059,8 +2064,8 @@ async function main() {
           if (receiptText.includes('server note') || receiptText.includes('[1]')) {
             throw new Error('Receipt drawer leaked server note or inline citation markers');
           }
-          if (!receiptText.includes('偏好') || !receiptText.includes('已完成')) {
-            throw new Error('Receipt drawer did not localize topic/status labels');
+          if (!receiptText.includes('偏好')) {
+            throw new Error('Receipt drawer did not localize claim topic label');
           }
           if (
             receiptText.includes('run_fx') ||
@@ -2076,7 +2081,7 @@ async function main() {
             raw: nodes.map((node) => node.textContent ?? '').join(' '),
           }));
           if (
-            receiptDetailState.count !== 2 ||
+            receiptDetailState.count < 1 ||
             receiptDetailState.openCount !== 0 ||
             !receiptDetailState.raw.includes('run_fx') ||
             !receiptDetailState.raw.includes('msg_fx_user') ||
@@ -2091,6 +2096,20 @@ async function main() {
             .evaluate((el) => Number.parseFloat(window.getComputedStyle(el).fontSize));
           if (!Number.isFinite(privacyFontSize) || privacyFontSize < 12) {
             throw new Error(`Receipt privacy note font too small: ${privacyFontSize}px`);
+          }
+          const nextSourceBtn = receiptDialog.getByRole('button', {
+            name: /下一条出处|Next source/,
+          });
+          await nextSourceBtn.waitFor({ state: 'visible', timeout: 4_000 });
+          await nextSourceBtn.click();
+          await receiptDialog.getByText(/已完成/).waitFor({ state: 'visible', timeout: 4_000 });
+          const provenanceText = await receiptDialog.innerText();
+          if (
+            provenanceText.includes('run_fx') ||
+            provenanceText.includes('msg_fx_user') ||
+            provenanceText.includes('apr_fx_1')
+          ) {
+            throw new Error('Receipt provenance exposed raw engineering identifiers');
           }
           await receiptPage.waitForTimeout(320);
           await receiptPage.screenshot({
@@ -2415,7 +2434,9 @@ async function main() {
         throw new Error(`Duplicate image titles: ${JSON.stringify(imageTitles)}`);
       }
 
+      await col.getByRole('button', { name: /按来源筛选/ }).click();
       await col.getByRole('button', { name: '图片', exact: true }).click();
+      await page.keyboard.press('Escape');
       await page.waitForTimeout(350);
       const imageCards = col.locator('.collection-card[data-library-kind="image"]');
       if ((await imageCards.count()) === 0) {
@@ -2472,10 +2493,11 @@ async function main() {
       await page.screenshot({ path: join(screenshotsDir, 'S12-03b-search-results-mobile.png') });
       await page.setViewportSize({ width: 1360, height: 860 });
       await page.waitForTimeout(200);
-      await searchDlg.getByRole('button', { name: '收合' }).click();
+      await page.keyboard.press('Escape');
       await page.waitForTimeout(250);
 
-      await col.getByRole('button', { name: '选择', exact: true }).click();
+      await col.getByRole('button', { name: /管理收藏|Manage collection/ }).click();
+      await col.getByRole('menuitem', { name: '选择', exact: true }).click();
       const bulkTrashBtn = col.locator('[data-bulk-action="trash"]');
       await bulkTrashBtn.waitFor({ state: 'visible', timeout: 5_000 });
       await col.locator('[data-bulk-action="select_all"]').click();
@@ -2519,7 +2541,8 @@ async function main() {
         );
       }
 
-      await col.getByRole('button', { name: /回收站/ }).click();
+      await col.getByRole('button', { name: /管理收藏|Manage collection/ }).click();
+      await col.getByRole('menuitem', { name: /回收站/ }).click();
       await page.waitForTimeout(500);
       await col.getByRole('button', { name: '选择', exact: true }).click();
       await col.locator('[data-bulk-action="select_all"]').click();

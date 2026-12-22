@@ -64,7 +64,9 @@ export function buildSandboxedBoardDocument(
   themeId: ThemeId,
   initialState: Record<string, unknown> = {},
   declaredActions: readonly AppDeclaredAction[] = [],
+  options?: { readonly preview?: boolean },
 ): string {
+  const isPreview = Boolean(options?.preview);
   const colors = getThemeColors(themeId);
   const polarity = getThemePolarity(themeId);
   const safeBoardId = /^[a-z0-9_-]{2,48}$/.test(boardId) ? boardId : 'custom_board';
@@ -631,6 +633,19 @@ export function buildSandboxedBoardDocument(
         min-height: 100%;
         height: auto !important;
         background-attachment: fixed;
+      }${
+        isPreview
+          ? `
+      html, body {
+        overflow: hidden !important;
+        scrollbar-width: none !important;
+      }
+      html::-webkit-scrollbar, body::-webkit-scrollbar {
+        display: none !important;
+        width: 0 !important;
+        height: 0 !important;
+      }`
+          : ''
       }
     </style>
   </head>

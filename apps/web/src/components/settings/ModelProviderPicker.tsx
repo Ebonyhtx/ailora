@@ -1,5 +1,10 @@
 import { useId } from 'react';
-import { MagnifyingGlass as Search, Plus, X } from '@phosphor-icons/react';
+import {
+  AnimatedMagnifyingGlass as Search,
+  AnimatedPlus as Plus,
+  AnimatedX as X,
+} from '../motion/icons/index.js';
+
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { useAiloraDialog } from '../ui/useAiloraDialog.js';
 import { getSettingsCopy } from '../../lib/copy/settings-bundle.js';
@@ -110,10 +115,11 @@ export function ModelProviderPicker({
           >
             <div className="flex items-center gap-3 min-w-0">
               <span
-                className="w-8 h-8 rounded-xl inline-flex items-center justify-center shrink-0"
+                className="w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0"
                 style={{
-                  background: 'var(--ailora-action-bg)',
-                  color: 'var(--ailora-action-ink)',
+                  background: 'var(--ailora-surface-subtle)',
+                  border: '1px solid var(--ailora-border-subtle)',
+                  color: 'var(--ailora-text-primary)',
                 }}
               >
                 <Plus size={16} aria-hidden="true" className="ailora-sig sig-plus" />

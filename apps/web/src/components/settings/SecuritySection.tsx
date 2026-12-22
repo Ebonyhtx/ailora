@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import { isReversibleWriteGrantUseCase, normalizeOrigin } from '@ailora/protocol';
+import { Globe } from 'lucide-react';
 import {
-  ArrowLeft,
-  CaretRight as ChevronRight,
-  EyeSlash as EyeOff,
-  Globe,
-  Plus,
-  Trash as Trash2,
-} from '@phosphor-icons/react';
-import { AnimatedEye } from '../motion/icons/index.js';
+  AnimatedEye,
+  AnimatedArrowLeft as ArrowLeft,
+  AnimatedChevronRight as ChevronRight,
+  AnimatedEyeOff as EyeOff,
+  AnimatedPlus as Plus,
+  AnimatedTrash as Trash2,
+} from '../motion/icons/index.js';
 import { Switch } from '../ui/Switch.js';
 import { ConfirmDialog } from '../ui/ConfirmDialog.js';
 import { formatLocalizedError } from '../../lib/errors.js';
@@ -549,9 +549,9 @@ export function SecuritySection({
                     className="settings-secret-toggle"
                   >
                     {showSecret ? (
-                      <EyeOff size={16} weight="duotone" aria-hidden="true" />
+                      <EyeOff size={16} weight="regular" aria-hidden="true" />
                     ) : (
-                      <AnimatedEye size={16} weight="duotone" />
+                      <AnimatedEye size={16} weight="regular" />
                     )}
                   </button>
                 </div>

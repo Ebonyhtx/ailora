@@ -1,53 +1,67 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from './ui/ConfirmDialog.js';
 import {
-  ArrowDown,
-  ArrowLeft,
-  ArrowUp,
-  TextB as Bold,
-  CaretDown,
-  Check,
+  Bold,
   Code as Code2,
-  Columns as Columns2,
-  DownloadSimple as Download,
-  FileCode as FileCode2,
-  FileXls as FileSpreadsheet,
-  FileText,
-  FilmStrip as Film,
-  FunnelSimple,
-  TreeStructure as FolderTree,
-  TextHOne as Heading1,
-  TextHTwo as Heading2,
+  Columns2,
+  CornerUpRight,
+  Ellipsis,
+  FileSpreadsheet,
+  Film,
+  Filter as FunnelSimple,
+  Heading1,
+  Heading2,
   Image as ImageIcon,
-  TextItalic as Italic,
-  SquaresFour as LayoutGrid,
-  List,
-  CornersOut as Maximize2,
-  MusicNotes as Music,
-  SidebarSimple as PanelRight,
-  Pause,
-  PencilSimple as Pencil,
-  PushPin as Pin,
-  PushPinSlash as PinOff,
-  Play,
-  PresentationChart as Presentation,
-  Quotes as Quote,
-  ArrowCounterClockwise as RotateCcw,
+  Italic,
+  Music,
+  PanelRight,
+  Pin,
+  PinOff,
+  Presentation,
+  Quote,
+  RotateCw,
   Square,
-  UploadSimple as Upload,
-  MagnifyingGlassPlus as ZoomIn,
-  MagnifyingGlassMinus as ZoomOut,
-} from '@phosphor-icons/react';
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { Button } from './ui/button.js';
+import { StatefulButton } from './aceternity/stateful-button.js';
+import { CodeBlock } from './ui/code-block.js';
+import { BentoGrid } from './aceternity/bento-grid.js';
+import { BlurFade } from './magicui/blur-fade.js';
+import { FlipCard } from './reactbits/FlipCard.js';
+import { RefineFrame, type RefineFrameStatus } from './reactbits/RefineFrame.js';
+import { SwipeToast } from './reactbits/SwipeToast.js';
+import { useViewportPreviewGate } from '../lib/viewport-preview-queue.js';
+import { InteractiveHoverButton } from './magicui/interactive-hover-button.js';
 import { Tooltip } from './ui/Tooltip.js';
-import { AppIconPicker } from './AppIconPicker.js';
-import { AppSquircleIcon, resolveAppIconSpec } from './AppSquircleIcon.js';
 import { DeskSkeleton } from './ui/DeskSkeleton.js';
-import { TiltCard } from './motion/TiltCard.js';
 import {
+  AnimatedAlignLeft,
   AnimatedCheck,
   AnimatedEye,
+  AnimatedFileCog,
+  AnimatedFileText,
+  AnimatedFolderOpen,
+  AnimatedLayoutGrid,
   AnimatedSparkle,
   AnimatedTrash,
+  AnimatedUpload,
+  AnimatedArrowDown as ArrowDown,
+  AnimatedArrowLeft as ArrowLeft,
+  AnimatedArrowUp as ArrowUp,
+  AnimatedChevronDown as CaretDown,
+  AnimatedCheck as Check,
+  AnimatedDownload as Download,
+  AnimatedFileCog as FileCode2,
+  AnimatedFileText as FileText,
+  AnimatedLayoutGrid as LayoutGrid,
+  AnimatedAlignLeft as List,
+  AnimatedMaximize2 as Maximize2,
+  AnimatedPause as Pause,
+  AnimatedPencil as Pencil,
+  AnimatedPlay as Play,
+  AnimatedRotateCcw as RotateCcw,
 } from './motion/icons/index.js';
 import type { ThemeId } from '@ailora/design-tokens';
 import {
@@ -167,6 +181,303 @@ export interface CollectionWorkspaceProps {
   readonly goalRunIds?: readonly string[] | undefined;
 }
 
+const collectionHtmlPreviewCache = new Map<string, Promise<string>>();
+
+function loadCollectionPreviewHtml(libraryItemId: string): Promise<string> {
+  const existing = collectionHtmlPreviewCache.get(libraryItemId);
+  if (existing) return existing;
+  const next = ailoraApi
+    .getLibraryRawText(libraryItemId)
+    .then((raw) => raw ?? '')
+    .catch(() => {
+      collectionHtmlPreviewCache.delete(libraryItemId);
+      return '';
+    });
+  collectionHtmlPreviewCache.set(libraryItemId, next);
+  return next;
+}
+
+function CollectionBoardLiveCover({
+  board,
+  isBundle,
+  initialHtml,
+  boardAccentTone,
+  boardPreview,
+  resolvedTheme,
+  copy,
+  priorityIndex,
+}: {
+  readonly board: BoardRecord;
+  readonly isBundle: boolean;
+  readonly initialHtml: string;
+  readonly boardAccentTone: string;
+  readonly boardPreview: { readonly heading?: string | null; readonly body?: string | null };
+  readonly resolvedTheme: ThemeId;
+  readonly copy: CopyBundle;
+  readonly priorityIndex: number;
+  readonly locale?: LocaleCode;
+}) {
+  const { ref, allowed } = useViewportPreviewGate(priorityIndex);
+  const [fetchedHtml, setFetchedHtml] = useState<string>('');
+  const [fetchDone, setFetchDone] = useState(false);
+  const entryId = board.entry_library_item_id ?? null;
+
+  useEffect(() => {
+    if (!allowed || isBundle || initialHtml.trim() || !entryId) return;
+    let active = true;
+    void loadCollectionPreviewHtml(entryId).then((raw) => {
+      if (!active) return;
+      if (raw.trim()) setFetchedHtml(raw);
+      setFetchDone(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [allowed, entryId, initialHtml, isBundle]);
+
+  const html = initialHtml.trim() ? initialHtml : fetchedHtml;
+  const srcDoc = useMemo(() => {
+    if (!allowed || !html.trim()) return '';
+    return buildSandboxedBoardDocument(board.id, board.title, html, resolvedTheme, {}, [], {
+      preview: true,
+    });
+  }, [allowed, board.id, board.title, html, resolvedTheme]);
+
+  const needsFetch = !isBundle && !initialHtml.trim() && Boolean(entryId) && !fetchDone;
+  const status: RefineFrameStatus = !allowed ? 'queued' : needsFetch ? 'loading' : 'ready';
+
+  return (
+    <div ref={ref} className="collection-app-cover-live" aria-hidden="true">
+      <RefineFrame status={status} label={copy.collection.loadingPreview}>
+        {allowed && isBundle && entryId ? (
+          <BundlePreviewFrame
+            libraryItemId={entryId}
+            title={board.title}
+            copy={copy}
+            frameClassName="collection-app-cover-live-frame"
+            tabIndex={-1}
+            showNotice={false}
+          />
+        ) : allowed && srcDoc ? (
+          <iframe
+            title=""
+            srcDoc={srcDoc}
+            sandbox={MICRO_CARD_SANDBOX}
+            tabIndex={-1}
+            loading="lazy"
+            scrolling="no"
+            className="collection-app-cover-live-frame"
+          />
+        ) : allowed ? (
+          <span className="collection-app-cover" data-tone={boardAccentTone}>
+            <span className="collection-app-cover-sheet">
+              <span className="collection-app-cover-rule" />
+              {boardPreview.heading && boardPreview.heading !== board.title ? (
+                <span className="collection-app-cover-heading">{boardPreview.heading}</span>
+              ) : null}
+              {boardPreview.body ? (
+                <span className="collection-app-cover-excerpt">{boardPreview.body}</span>
+              ) : null}
+            </span>
+            {!boardPreview.heading || boardPreview.heading === board.title ? (
+              <span
+                className="collection-app-cover-fallback"
+                data-has-excerpt={boardPreview.body ? 'true' : 'false'}
+              >
+                <span className="collection-app-cover-wordmark" data-wordmark={board.title} />
+              </span>
+            ) : null}
+          </span>
+        ) : null}
+      </RefineFrame>
+    </div>
+  );
+}
+
+function CollectionItemLiveCover({
+  item,
+  kind,
+  cardDisplayTitle,
+  formatBadge,
+  bytesLabel,
+  dateLabel,
+  resolvedTheme,
+  loadingLabel,
+  priorityIndex,
+  onSnippetLoaded,
+}: {
+  readonly item: LibraryItemRecord;
+  readonly kind: ReturnType<typeof classifyLibraryItem>;
+  readonly cardDisplayTitle: string;
+  readonly formatBadge: string;
+  readonly bytesLabel: string;
+  readonly dateLabel: string;
+  readonly resolvedTheme: ThemeId;
+  readonly locale?: LocaleCode;
+  readonly loadingLabel: string;
+  readonly priorityIndex: number;
+  readonly onSnippetLoaded?: (snippet: string) => void;
+}) {
+  const { ref, allowed } = useViewportPreviewGate(priorityIndex);
+  const [textContent, setTextContent] = useState<string>('');
+  const [mediaReady, setMediaReady] = useState(false);
+  const [mediaError, setMediaError] = useState(false);
+  const [textDone, setTextDone] = useState(false);
+  const onSnippetLoadedRef = useRef(onSnippetLoaded);
+  onSnippetLoadedRef.current = onSnippetLoaded;
+  const isTextLike =
+    kind === 'markdown' || kind === 'document' || kind === 'code' || kind === 'html';
+  const rawUrl = `/api/library/${encodeURIComponent(item.id)}/raw`;
+
+  useEffect(() => {
+    if (!allowed || !isTextLike) return;
+    let active = true;
+    void loadCollectionPreviewHtml(item.id).then((raw) => {
+      if (!active) return;
+      const trimmed = raw.trim();
+      if (trimmed) {
+        const lines = trimmed.split(/\r?\n/);
+        const firstHeading = (lines[0] ?? '').replace(/^#+\s*/, '').trim();
+        const titleNorm = cardDisplayTitle.replace(/\.(?:md|markdown|txt)$/i, '').trim();
+        const strippedBody =
+          (kind === 'markdown' || kind === 'document') &&
+          lines[0]?.trim().startsWith('#') &&
+          firstHeading &&
+          (firstHeading === cardDisplayTitle.trim() || firstHeading === titleNorm)
+            ? lines.slice(1).join('\n').trim()
+            : trimmed;
+        setTextContent((strippedBody || trimmed).slice(0, 1200));
+        const cb = onSnippetLoadedRef.current;
+        if (cb) {
+          const clean = (strippedBody || trimmed)
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/^#+\s*/gm, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 140);
+          if (clean) cb(clean);
+        }
+      }
+      setTextDone(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [allowed, isTextLike, item.id]);
+
+  const htmlSrcDoc = useMemo(() => {
+    if (!allowed || kind !== 'html' || !textContent.trim()) return '';
+    return buildSandboxedBoardDocument(item.id, item.title, textContent, resolvedTheme, {}, [], {
+      preview: true,
+    });
+  }, [allowed, item.id, item.title, kind, resolvedTheme, textContent]);
+
+  const isLoading =
+    allowed &&
+    ((isTextLike && !textDone) ||
+      ((kind === 'image' || kind === 'video') && !mediaReady && !mediaError));
+  const status: RefineFrameStatus = !allowed ? 'queued' : isLoading ? 'loading' : 'ready';
+
+  return (
+    <div ref={ref} className="collection-app-cover-live" aria-hidden="true">
+      <RefineFrame status={status} label={loadingLabel}>
+        {allowed && kind === 'image' && !mediaError ? (
+          <img
+            src={rawUrl}
+            alt={item.title}
+            loading="lazy"
+            decoding="async"
+            onLoad={() => setMediaReady(true)}
+            onError={() => setMediaError(true)}
+            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+          />
+        ) : allowed && kind === 'video' && !mediaError ? (
+          <div className="relative h-full w-full bg-[var(--ailora-surface-subtle)] flex items-center justify-center">
+            <video
+              src={rawUrl}
+              preload="metadata"
+              muted
+              playsInline
+              onLoadedData={() => setMediaReady(true)}
+              onError={() => setMediaError(true)}
+              className="h-full w-full object-cover"
+            />
+            <span
+              className="absolute inline-flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md shadow-[0_4px_14px_rgba(0,0,0,0.22)]"
+              style={{ background: 'rgba(38, 34, 29, 0.56)', color: '#faf7f0' }}
+            >
+              <Play size={16} aria-hidden="true" />
+            </span>
+          </div>
+        ) : allowed && kind === 'html' && htmlSrcDoc ? (
+          <iframe
+            title=""
+            srcDoc={htmlSrcDoc}
+            sandbox={MICRO_CARD_SANDBOX}
+            tabIndex={-1}
+            loading="lazy"
+            scrolling="no"
+            className="collection-app-cover-live-frame"
+          />
+        ) : allowed && kind === 'code' && textContent ? (
+          <div className="collection-doc-preview-sheet collection-code-preview-sheet">
+            <div className="flex items-center justify-between gap-2 text-[10.5px] font-medium text-[color:var(--ailora-text-muted)]">
+              <span className="truncate ailora-mono">{cardDisplayTitle}</span>
+              <span className="shrink-0 rounded-md px-1.5 py-0.5 bg-[var(--ailora-surface-paper)] text-[10px]">
+                {formatBadge}
+              </span>
+            </div>
+            <pre className="m-0 overflow-hidden whitespace-pre-wrap break-words ailora-mono text-[10.5px] leading-[1.55] text-[color:var(--ailora-text-secondary)]">
+              {textContent.split(/\r?\n/).slice(0, 14).join('\n')}
+            </pre>
+          </div>
+        ) : allowed && (kind === 'markdown' || kind === 'document') && textContent ? (
+          <div className="collection-doc-preview-sheet">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-medium tracking-wider uppercase text-[color:var(--ailora-text-muted)]">
+                {formatBadge}
+              </span>
+              {bytesLabel ? (
+                <span className="text-[10px] tabular-nums text-[color:var(--ailora-text-muted)]">
+                  {bytesLabel}
+                </span>
+              ) : null}
+            </div>
+            <div className="ailora-serif text-[15px] font-semibold leading-snug text-[color:var(--ailora-text-primary)] line-clamp-2">
+              {cardDisplayTitle}
+            </div>
+            <p className="m-0 ailora-serif text-[11.5px] leading-[1.7] text-[color:var(--ailora-text-secondary)] whitespace-pre-line">
+              {textContent.replace(/^#+\s*/gm, '').slice(0, 320)}
+            </p>
+          </div>
+        ) : allowed ? (
+          <div className="collection-doc-preview-sheet justify-between">
+            <div className="flex items-center justify-between gap-2">
+              <span className="rounded-md px-2 py-0.5 text-[10.5px] font-medium bg-[var(--ailora-surface-subtle)] text-[color:var(--ailora-text-secondary)]">
+                {formatBadge}
+              </span>
+              {bytesLabel ? (
+                <span className="text-[10.5px] tabular-nums text-[color:var(--ailora-text-muted)]">
+                  {bytesLabel}
+                </span>
+              ) : null}
+            </div>
+            <div className="space-y-1.5 my-auto">
+              <div className="h-0.5 w-7 rounded-full bg-[color:var(--ailora-border-strong)]" />
+              <div className="ailora-serif text-[17px] font-semibold leading-snug text-[color:var(--ailora-text-primary)] line-clamp-3">
+                {cardDisplayTitle}
+              </div>
+            </div>
+            <div className="text-[11px] tabular-nums text-[color:var(--ailora-text-muted)]">
+              {dateLabel || formatBadge}
+            </div>
+          </div>
+        ) : null}
+      </RefineFrame>
+    </div>
+  );
+}
+
 export function CollectionWorkspace({
   copy,
   locale,
@@ -207,7 +518,12 @@ export function CollectionWorkspace({
   const [filter, setFilter] = useState<CategoryFilter>('all');
   const [sourceFilter, setSourceFilter] = useState<CollectionSourceFilter>('all');
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
+  const [manageMenuOpen, setManageMenuOpen] = useState(false);
+  const [flippedBoardIds, setFlippedBoardIds] = useState<Record<string, boolean>>({});
+  const [flippedItemIds, setFlippedItemIds] = useState<Record<string, boolean>>({});
+  const [itemSnippets, setItemSnippets] = useState<Record<string, string>>({});
   const sourceMenuRef = useRef<HTMLDivElement | null>(null);
+  const manageMenuRef = useRef<HTMLDivElement | null>(null);
   const [pendingBoardActionId, setPendingBoardActionId] = useState<string | null>(null);
   const [busyBoardActionId, setBusyBoardActionId] = useState<string | null>(null);
   const pendingActionAckRef = useRef<((ok: boolean) => void) | null>(null);
@@ -229,6 +545,19 @@ export function CollectionWorkspace({
   } | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [pendingPermanentDelete, setPendingPermanentDelete] = useState<{
+    readonly kind: 'board' | 'item';
+    readonly id: string;
+    readonly title: string;
+    readonly nonce: number;
+  } | null>(null);
+  const pendingPermanentRef = useRef<{
+    readonly kind: 'board' | 'item';
+    readonly id: string;
+    readonly nonce: number;
+    readonly execute: () => Promise<void>;
+  } | null>(null);
+  const permanentDeleteNonceRef = useRef(0);
   const [filesFocusTarget, setFilesFocusTarget] = useState<{
     readonly path?: string | undefined;
     readonly nonce: number;
@@ -783,6 +1112,28 @@ export function CollectionWorkspace({
     };
   }, [sourceMenuOpen]);
 
+  useEffect(() => {
+    if (!manageMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        manageMenuRef.current &&
+        event.target instanceof Node &&
+        !manageMenuRef.current.contains(event.target)
+      ) {
+        setManageMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setManageMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [manageMenuOpen]);
+
   const sourcedItems = useMemo(
     () =>
       sourceFilter === 'all'
@@ -911,6 +1262,27 @@ export function CollectionWorkspace({
     }
   };
 
+  const flushPendingPermanentDelete = useCallback((expectedNonce?: number) => {
+    const pending = pendingPermanentRef.current;
+    if (!pending) return;
+    if (expectedNonce !== undefined && pending.nonce !== expectedNonce) return;
+    pendingPermanentRef.current = null;
+    setPendingPermanentDelete(null);
+    void pending.execute();
+  }, []);
+
+  useEffect(() => {
+    if (!viewingTrash && pendingPermanentRef.current) {
+      flushPendingPermanentDelete();
+    }
+  }, [flushPendingPermanentDelete, viewingTrash]);
+
+  useEffect(() => {
+    return () => {
+      flushPendingPermanentDelete();
+    };
+  }, [flushPendingPermanentDelete]);
+
   const runSoftDelete = async (target: { kind: 'board' | 'item'; id: string }) => {
     setActionError(null);
     try {
@@ -979,8 +1351,6 @@ export function CollectionWorkspace({
       : viewingTrash
         ? copy.collectionTrashHint
         : null;
-
-  const activeBoardIconSpec = activeBoard ? resolveAppIconSpec(activeBoard) : null;
 
   useEffect(() => {
     if (!editingDoc || !splitPreview) return;
@@ -1090,16 +1460,16 @@ export function CollectionWorkspace({
               {actionError}
             </div>
           ) : null}
-          {/* Single Unified Studio Header */}
+          {/* Minimal Immersive Header: pure cards on landing; full entity bar on detail/trash/files */}
           <header
             className={
               hasEntityDetailHeader
                 ? 'collection-detail-header flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5'
-                : 'collection-browse-header flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3'
+                : 'collection-browse-header flex items-center justify-end gap-2'
             }
           >
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-              {isViewingDetail ? (
+            {isViewingDetail ? (
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -1117,76 +1487,69 @@ export function CollectionWorkspace({
                 >
                   <ArrowLeft size={18} aria-hidden="true" />
                 </button>
-              ) : null}
 
-              <div className="min-w-0 flex-1">
-                {renamingDetail && (activeBoard || activeItem) ? (
-                  <form
-                    onSubmit={(e) => void handleSaveDetailTitle(e)}
-                    className="flex items-center gap-1.5"
-                  >
-                    <input
-                      type="text"
-                      value={detailTitleDraft}
-                      aria-label={copy.fieldTitleLabel}
-                      onChange={(e) => setDetailTitleDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape') setRenamingDetail(false);
-                      }}
-                      autoFocus
-                      className="ailora-field ailora-serif text-lg font-medium px-3 py-1 w-full max-w-[360px]"
-                    />
-                    <button type="submit" aria-label={copy.docSaveBtn} className="icon-btn">
-                      <AnimatedCheck size={16} weight="fill" />
-                    </button>
-                  </form>
-                ) : activeBoard || activeItem ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDetailTitleDraft(activeBoard?.title ?? activeItem?.title ?? '');
-                      setRenamingDetail(true);
-                    }}
-                    title={activeBoard?.title ?? activeItem?.title}
-                    className="group/title inline-flex items-center gap-2 border-0 bg-transparent p-0 text-left cursor-pointer max-w-full"
-                    style={{ color: 'var(--ailora-text-primary)' }}
-                  >
-                    {activeBoard && activeBoardIconSpec ? (
-                      <AppSquircleIcon
-                        spec={activeBoardIconSpec}
-                        size={34}
-                        className="collection-detail-app-icon"
+                <div className="min-w-0 flex-1">
+                  {renamingDetail && (activeBoard || activeItem) ? (
+                    <form
+                      onSubmit={(e) => void handleSaveDetailTitle(e)}
+                      className="flex items-center gap-1.5"
+                    >
+                      <input
+                        type="text"
+                        value={detailTitleDraft}
+                        aria-label={copy.fieldTitleLabel}
+                        onChange={(e) => setDetailTitleDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') setRenamingDetail(false);
+                        }}
+                        autoFocus
+                        className="ailora-field ailora-serif text-lg font-medium px-3 py-1 w-full max-w-[360px]"
                       />
-                    ) : null}
-                    <h1 className="ailora-serif text-xl font-medium m-0 truncate">
+                      <button type="submit" aria-label={copy.docSaveBtn} className="icon-btn">
+                        <AnimatedCheck size={16} weight="fill" />
+                      </button>
+                    </form>
+                  ) : activeBoard || activeItem ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailTitleDraft(activeBoard?.title ?? activeItem?.title ?? '');
+                        setRenamingDetail(true);
+                      }}
+                      title={activeBoard?.title ?? activeItem?.title}
+                      className="group/title inline-flex items-center gap-2 border-0 bg-transparent p-0 text-left cursor-pointer max-w-full"
+                      style={{ color: 'var(--ailora-text-primary)' }}
+                    >
+                      <h1 className="ailora-serif text-xl font-medium m-0 truncate">
+                        {activeHeaderTitle}
+                      </h1>
+                      <Pencil
+                        size={16}
+                        weight="regular"
+                        aria-hidden="true"
+                        className="shrink-0 opacity-0 group-hover/title:opacity-65 transition-opacity"
+                        style={{ color: 'var(--ailora-text-muted)' }}
+                      />
+                    </button>
+                  ) : (
+                    <h1 className="ailora-serif collection-browse-title font-semibold m-0 truncate">
                       {activeHeaderTitle}
                     </h1>
-                    <Pencil
-                      size={16}
-                      weight="duotone"
-                      aria-hidden="true"
-                      className="shrink-0 opacity-0 group-hover/title:opacity-65 transition-opacity"
+                  )}
+
+                  {activeHeaderSubtitle ? (
+                    <div
+                      className="text-xs truncate mt-0.5"
                       style={{ color: 'var(--ailora-text-muted)' }}
-                    />
-                  </button>
-                ) : (
-                  <h1 className="ailora-serif collection-browse-title font-semibold m-0 truncate">
-                    {activeHeaderTitle}
-                  </h1>
-                )}
-
-                {activeHeaderSubtitle ? (
-                  <div
-                    className="text-xs truncate mt-0.5"
-                    style={{ color: 'var(--ailora-text-muted)' }}
-                  >
-                    {activeHeaderSubtitle}
-                  </div>
-                ) : null}
+                    >
+                      {activeHeaderSubtitle}
+                    </div>
+                  ) : null}
+                </div>
               </div>
-            </div>
+            ) : null}
 
-            <div className="flex flex-wrap items-center gap-1 sm:gap-1.5 sm:justify-end sm:shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5 justify-end shrink-0">
               {!isViewingDetail ? (
                 <>
                   <input
@@ -1203,80 +1566,274 @@ export function CollectionWorkspace({
                       e.currentTarget.value = '';
                     }}
                   />
-                  <button
-                    type="button"
-                    onClick={() => uploadInputRef.current?.click()}
-                    className="collection-primary-btn rounded-full px-2.5 sm:px-4 py-1.5 text-xs font-medium inline-flex items-center gap-1 sm:gap-1.5 cursor-pointer border-0 shrink-0 whitespace-nowrap"
-                  >
-                    <Upload size={16} weight="regular" aria-hidden="true" />
-                    <span>{copy.collectionUpload}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectBoard(null);
-                      setSelectedItemId(null);
-                      setViewingTrash(false);
-                      setFilesFocusTarget((prev) => ({ nonce: (prev?.nonce ?? 0) + 1 }));
-                      setViewingFilesTree(true);
-                    }}
-                    className="collection-ghost-btn rounded-full px-2 sm:px-3 py-1.5 text-xs inline-flex items-center gap-1 sm:gap-1.5 cursor-pointer border-0 shrink-0 whitespace-nowrap"
-                  >
-                    <FolderTree size={16} aria-hidden="true" />
-                    <span>{copy.collectionDeviceFiles}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectBoard(null);
-                      setSelectedItemId(null);
-                      setViewingFilesTree(false);
-                      setConfirmEmptyTrash(false);
-                      setViewingTrash(true);
-                      setActionError(null);
-                      if (onLoadTrash) {
-                        void onLoadTrash().catch(() => setActionError(copy.collectionActionFailed));
-                      }
-                    }}
-                    className="collection-ghost-btn rounded-full px-2 sm:px-3 py-1.5 text-xs inline-flex items-center gap-1 sm:gap-1.5 cursor-pointer border-0 shrink-0 whitespace-nowrap"
-                  >
-                    <AnimatedTrash size={16} weight="duotone" />
-                    <span>{copy.collectionTrashBtn}</span>
-                    {trashCount > 0 ? (
-                      <span
-                        className="rounded-full px-1.5 py-0.5 text-xs tabular-nums"
-                        style={{
-                          background: 'var(--ailora-surface-subtle)',
-                          color: 'var(--ailora-text-secondary)',
-                        }}
-                      >
-                        {trashCount}
-                      </span>
-                    ) : null}
-                  </button>
-                  {filteredBoards.length > 0 || filteredItems.length > 0 ? (
-                    <button
+                  {selectMode ? (
+                    <Button
                       type="button"
-                      aria-pressed={selectMode}
-                      onClick={() => {
-                        if (selectMode) {
-                          exitSelectMode();
-                        } else {
-                          setSelectMode(true);
-                        }
-                      }}
-                      className={`rounded-full px-2 sm:px-3 py-1.5 text-xs inline-flex items-center gap-1 sm:gap-1.5 cursor-pointer border-0 shrink-0 whitespace-nowrap ${selectMode ? 'collection-primary-btn font-medium' : 'collection-ghost-btn'}`}
+                      size="sm"
+                      variant="default"
+                      aria-pressed={true}
+                      onClick={exitSelectMode}
+                      className="h-[44px] min-h-[44px] rounded-full px-3.5 text-xs font-medium shrink-0 whitespace-nowrap"
                     >
-                      {selectMode ? (
-                        <Check size={16} weight="fill" aria-hidden="true" />
-                      ) : (
-                        <Square size={16} aria-hidden="true" />
-                      )}
-                      <span>
-                        {selectMode ? copy.collectionSelectDoneBtn : copy.collectionSelectBtn}
-                      </span>
-                    </button>
+                      <Check size={14} weight="regular" aria-hidden="true" />
+                      <span>{copy.collectionSelectDoneBtn}</span>
+                    </Button>
                   ) : null}
+                  <div ref={sourceMenuRef} className="relative">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-label={copy.collection.sourceFilterTriggerAria(activeSourceLabel)}
+                      aria-haspopup="dialog"
+                      aria-expanded={sourceMenuOpen}
+                      data-active={filter !== 'all' || sourceFilter !== 'all' ? 'true' : undefined}
+                      onClick={() => {
+                        setManageMenuOpen(false);
+                        setSourceMenuOpen((open) => !open);
+                      }}
+                      className="h-[44px] min-h-[44px] rounded-full px-3.5 text-xs shrink-0 whitespace-nowrap"
+                    >
+                      <FunnelSimple size={14} aria-hidden="true" />
+                      <span>
+                        {filter === 'all'
+                          ? copy.collection.filterAll
+                          : filter === 'apps'
+                            ? copy.collection.filterApps
+                            : filter === 'docs'
+                              ? copy.collection.filterDocs
+                              : filter === 'images'
+                                ? copy.collection.filterImages
+                                : filter === 'videos'
+                                  ? copy.collection.filterVideos
+                                  : copy.collection.filterFiles}
+                      </span>
+                      <CaretDown size={12} aria-hidden="true" />
+                    </Button>
+                    {sourceMenuOpen ? (
+                      <div
+                        className="source-filter-menu min-w-[232px] p-2 space-y-2"
+                        style={{ right: 0 }}
+                      >
+                        <div className="flex flex-wrap gap-1">
+                          {(
+                            [
+                              ['all', copy.collection.filterAll, counts.all],
+                              ['apps', copy.collection.filterApps, counts.apps],
+                              ['docs', copy.collection.filterDocs, counts.docs],
+                              ['images', copy.collection.filterImages, counts.images],
+                              ['videos', copy.collection.filterVideos, counts.videos],
+                              ['files', copy.collection.filterFiles, counts.files],
+                            ] as const
+                          ).map(([key, label, cnt]) => {
+                            const active = filter === key;
+                            return (
+                              <button
+                                key={key}
+                                type="button"
+                                aria-label={label}
+                                aria-pressed={active}
+                                onClick={() => setFilter(key)}
+                                className="collection-filter-pill shrink-0 rounded-full px-2.5 py-1 text-xs font-medium cursor-pointer inline-flex items-center gap-1 border-0"
+                                data-active={active ? 'true' : 'false'}
+                              >
+                                <span>{label}</span>
+                                {cnt > 0 && key !== 'all' ? (
+                                  <span
+                                    aria-hidden="true"
+                                    className="text-[11px] opacity-65 tabular-nums"
+                                  >
+                                    {cnt}
+                                  </span>
+                                ) : null}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {sourceChoicesAvailable ? (
+                          <div
+                            role="menu"
+                            aria-label={copy.collection.sourceFilterLabel}
+                            className="pt-1.5 border-t border-[color:var(--ailora-border-subtle)] space-y-0.5"
+                          >
+                            <div className="px-2 py-0.5 text-[11px] text-[color:var(--ailora-text-muted)]">
+                              {copy.collection.sourceFilterLabel}
+                            </div>
+                            {sourceOptions.map((option) => {
+                              const active = sourceFilter === option.key;
+                              return (
+                                <button
+                                  key={option.key}
+                                  type="button"
+                                  role="menuitemradio"
+                                  aria-checked={active}
+                                  aria-label={copy.collection.sourceFilterOptionAria(option.label)}
+                                  onClick={() => {
+                                    setSourceFilter(option.key);
+                                    setSourceMenuOpen(false);
+                                  }}
+                                  className="source-filter-item"
+                                  data-active={active ? 'true' : undefined}
+                                >
+                                  <span>{option.label}</span>
+                                  {active ? <Check size={14} aria-hidden="true" /> : null}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : null}
+                        <div className="pt-1.5 border-t border-[color:var(--ailora-border-subtle)] flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setViewMode('grid')}
+                            aria-label={copy.collection.gridViewLabel}
+                            aria-pressed={viewMode === 'grid'}
+                            className="icon-btn"
+                            style={{
+                              background:
+                                viewMode === 'grid'
+                                  ? 'var(--ailora-surface-subtle)'
+                                  : 'transparent',
+                            }}
+                          >
+                            <AnimatedLayoutGrid
+                              size={16}
+                              weight={viewMode === 'grid' ? 'fill' : 'regular'}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setViewMode('list')}
+                            aria-label={copy.collection.listViewLabel}
+                            aria-pressed={viewMode === 'list'}
+                            className="icon-btn"
+                            style={{
+                              background:
+                                viewMode === 'list'
+                                  ? 'var(--ailora-surface-subtle)'
+                                  : 'transparent',
+                            }}
+                          >
+                            <AnimatedAlignLeft
+                              size={16}
+                              weight={viewMode === 'list' ? 'fill' : 'regular'}
+                            />
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                  <div ref={manageMenuRef} className="relative">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-label={copy.collection.manageCollectionAria}
+                      aria-haspopup="menu"
+                      aria-expanded={manageMenuOpen}
+                      onClick={() => {
+                        setSourceMenuOpen(false);
+                        setManageMenuOpen((open) => !open);
+                      }}
+                      className="h-[44px] min-h-[44px] w-[44px] rounded-full p-0 shrink-0"
+                    >
+                      <Ellipsis size={16} aria-hidden="true" />
+                    </Button>
+                    {manageMenuOpen ? (
+                      <div
+                        role="menu"
+                        className="source-filter-menu min-w-[168px] p-1.5 space-y-0.5"
+                        style={{ right: 0 }}
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setManageMenuOpen(false);
+                            uploadInputRef.current?.click();
+                          }}
+                          className="source-filter-item"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <AnimatedUpload size={15} weight="regular" />
+                            <span>{copy.collectionUpload}</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setManageMenuOpen(false);
+                            onSelectBoard(null);
+                            setSelectedItemId(null);
+                            setViewingTrash(false);
+                            setFilesFocusTarget((prev) => ({ nonce: (prev?.nonce ?? 0) + 1 }));
+                            setViewingFilesTree(true);
+                          }}
+                          className="source-filter-item"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <AnimatedFolderOpen size={15} weight="regular" />
+                            <span>{copy.collectionDeviceFiles}</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setManageMenuOpen(false);
+                            onSelectBoard(null);
+                            setSelectedItemId(null);
+                            setViewingFilesTree(false);
+                            setConfirmEmptyTrash(false);
+                            setViewingTrash(true);
+                            setActionError(null);
+                            if (onLoadTrash) {
+                              void onLoadTrash().catch(() =>
+                                setActionError(copy.collectionActionFailed),
+                              );
+                            }
+                          }}
+                          className="source-filter-item"
+                        >
+                          <span className="inline-flex items-center gap-2">
+                            <AnimatedTrash size={15} weight="regular" />
+                            <span>{copy.collectionTrashBtn}</span>
+                          </span>
+                          {trashCount > 0 ? (
+                            <span className="text-[11px] tabular-nums opacity-70">
+                              {trashCount}
+                            </span>
+                          ) : null}
+                        </button>
+                        {filteredBoards.length > 0 || filteredItems.length > 0 ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setManageMenuOpen(false);
+                              if (selectMode) exitSelectMode();
+                              else setSelectMode(true);
+                            }}
+                            className="source-filter-item"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              {selectMode ? (
+                                <Check size={15} weight="regular" aria-hidden="true" />
+                              ) : (
+                                <Square size={15} aria-hidden="true" />
+                              )}
+                              <span>
+                                {selectMode
+                                  ? copy.collectionSelectDoneBtn
+                                  : copy.collectionSelectBtn}
+                              </span>
+                            </span>
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
                 </>
               ) : viewingTrash ? (
                 <>
@@ -1303,9 +1860,9 @@ export function CollectionWorkspace({
                       }}
                     >
                       {selectMode ? (
-                        <Check size={16} weight="fill" aria-hidden="true" />
+                        <Check size={18} weight="regular" aria-hidden="true" />
                       ) : (
-                        <Square size={16} aria-hidden="true" />
+                        <Square size={18} aria-hidden="true" />
                       )}
                       <span>
                         {selectMode ? copy.collectionSelectDoneBtn : copy.collectionSelectBtn}
@@ -1357,7 +1914,7 @@ export function CollectionWorkspace({
                           color: 'var(--ailora-accent-danger)',
                         }}
                       >
-                        <AnimatedTrash size={16} weight="duotone" />
+                        <AnimatedTrash size={18} weight="regular" />
                         <span>{copy.collectionEmptyTrashBtn}</span>
                       </button>
                     )
@@ -1366,27 +1923,19 @@ export function CollectionWorkspace({
               ) : activeBoard && activeBoardCfg ? (
                 <>
                   {onEditAppInChat ? (
-                    <button
+                    <Button
                       type="button"
+                      variant="default"
+                      size="sm"
                       onClick={() => onEditAppInChat(activeBoard.title)}
-                      className="collection-primary-btn rounded-full px-4 min-h-[44px] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer border-0"
+                      className="h-[34px] min-h-[34px] rounded-full px-3.5 text-[12.5px]"
                     >
-                      <AnimatedSparkle size={16} weight="duotone" />
+                      <AnimatedSparkle size={15} weight="regular" />
                       <span>{copy.editAppBtn}</span>
-                    </button>
+                    </Button>
                   ) : null}
-                  {activeBoardIconSpec ? (
-                    <AppIconPicker
-                      boardId={activeBoard.id}
-                      spec={activeBoardIconSpec}
-                      copy={copy.collection}
-                      errorLabel={copy.collectionActionFailed}
-                      showLabel
-                      onSave={(boardId, spec) => onPatchBoard(boardId, { app_icon: spec })}
-                    />
-                  ) : null}
-                  <button
-                    type="button"
+                  <InteractiveHoverButton
+                    icon={<CornerUpRight size={14} aria-hidden="true" />}
                     onClick={() =>
                       onCiteToChat({
                         id: `board:${activeBoard.id}`,
@@ -1399,11 +1948,9 @@ export function CollectionWorkspace({
                           : {}),
                       })
                     }
-                    className="collection-ghost-btn rounded-full px-3 min-h-[44px] text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
                   >
-                    <Quote size={16} weight="duotone" aria-hidden="true" />
-                    <span>{copy.citeToChat}</span>
-                  </button>
+                    {copy.citeToChat}
+                  </InteractiveHoverButton>
                   <button
                     type="button"
                     onClick={() =>
@@ -1416,9 +1963,9 @@ export function CollectionWorkspace({
                     className="collection-ghost-btn rounded-full px-3 min-h-[44px] text-xs inline-flex items-center gap-1.5 cursor-pointer border-0"
                   >
                     {activeBoard.pinned_to_rail === 1 ? (
-                      <PinOff size={16} weight="duotone" aria-hidden="true" />
+                      <PinOff size={16} aria-hidden="true" />
                     ) : (
-                      <Pin size={16} weight="duotone" aria-hidden="true" />
+                      <Pin size={16} aria-hidden="true" />
                     )}
                     <span>
                       {activeBoard.pinned_to_rail === 1 ? copy.moveToCollection : copy.pinToRibbon}
@@ -1434,7 +1981,7 @@ export function CollectionWorkspace({
                       }
                       className="icon-btn"
                     >
-                      <AnimatedTrash size={16} weight="duotone" />
+                      <AnimatedTrash size={18} weight="regular" />
                     </button>
                   </Tooltip>
                 </>
@@ -1468,7 +2015,7 @@ export function CollectionWorkspace({
                                   : 'var(--ailora-text-secondary)',
                             }}
                           >
-                            <AnimatedEye size={16} weight="duotone" />
+                            <AnimatedEye size={16} weight="regular" />
                             <span>{copy.collection.previewTab}</span>
                           </button>
                           <button
@@ -1529,14 +2076,17 @@ export function CollectionWorkspace({
                             >
                               {copy.cancelAction}
                             </button>
-                            <button
+                            <StatefulButton
                               type="button"
-                              disabled={savingDoc}
+                              size="sm"
+                              state={savingDoc ? 'loading' : savedDocNotice ? 'success' : 'idle'}
+                              loadingLabel={copy.docSaving}
+                              successLabel={copy.docSaved}
                               onClick={() => void handleSaveDoc()}
-                              className="ailora-btn ailora-btn-pine ailora-btn-sm rounded-full"
+                              className="rounded-full"
                             >
-                              {savingDoc ? copy.docSaving : copy.docSaveBtn}
-                            </button>
+                              {copy.docSaveBtn}
+                            </StatefulButton>
                           </>
                         ) : (
                           <button
@@ -1599,18 +2149,15 @@ export function CollectionWorkspace({
                           </button>
                         </div>
                       ) : !editingDoc ? (
-                        <button
+                        <Button
                           type="button"
+                          variant="outline"
+                          size="sm"
                           onClick={() => setEditingDoc(true)}
-                          className="rounded-full px-3 py-1.5 text-xs cursor-pointer"
-                          style={{
-                            background: 'var(--ailora-surface-elevated)',
-                            border: '1px solid var(--ailora-border-subtle)',
-                            color: 'var(--ailora-text-primary)',
-                          }}
+                          className="h-[34px] min-h-[34px] rounded-full px-3.5 text-[12.5px]"
                         >
                           {copy.collection.editContentBtn}
-                        </button>
+                        </Button>
                       ) : null}
 
                       {editingDoc && activeItemKind === 'markdown' ? (
@@ -1663,31 +2210,22 @@ export function CollectionWorkspace({
                         </span>
                       ) : null}
 
-                      <button
+                      <Button
                         type="button"
+                        variant="outline"
+                        size="sm"
                         onClick={() => void handleCopyDocText()}
-                        className="rounded-full px-3 py-1.5 text-xs inline-flex items-center gap-1 cursor-pointer"
-                        style={{
-                          background: 'var(--ailora-surface-elevated)',
-                          border: '1px solid var(--ailora-border-subtle)',
-                          color: 'var(--ailora-text-primary)',
-                        }}
+                        className="h-[34px] min-h-[34px] rounded-full px-3.5 text-[12.5px]"
                       >
-                        {copiedDoc ? (
-                          <Check
-                            size={16}
-                            aria-hidden="true"
-                            style={{ color: 'var(--ailora-accent-sage)' }}
-                          />
-                        ) : null}
+                        {copiedDoc ? <Check size={14} aria-hidden="true" /> : null}
                         <span>{copiedDoc ? copy.collection.copied : copy.collection.copyBtn}</span>
-                      </button>
+                      </Button>
                     </>
                   ) : null}
 
-                  <div className="collection-detail-trailing-actions inline-flex items-center gap-1">
-                    <button
-                      type="button"
+                  <div className="collection-detail-trailing-actions inline-flex items-center gap-1.5">
+                    <InteractiveHoverButton
+                      icon={<CornerUpRight size={14} aria-hidden="true" />}
                       onClick={() =>
                         onCiteToChat({
                           id: `lib:${activeItem.id}`,
@@ -1697,15 +2235,9 @@ export function CollectionWorkspace({
                           ...(rawText ? { content: rawText.slice(0, 8000) } : {}),
                         })
                       }
-                      className="rounded-full px-3 min-h-[44px] text-xs inline-flex items-center gap-1.5 border-0 cursor-pointer"
-                      style={{
-                        background: 'var(--ailora-surface-subtle)',
-                        color: 'var(--ailora-text-primary)',
-                      }}
                     >
-                      <Quote size={16} weight="duotone" aria-hidden="true" />
-                      <span>{copy.citeToChat}</span>
-                    </button>
+                      {copy.citeToChat}
+                    </InteractiveHoverButton>
 
                     <div className="collection-detail-icon-actions flex items-center gap-0.5 shrink-0">
                       {activeItem.presentation_surface === 'app_bundle' ? null : (
@@ -1716,7 +2248,7 @@ export function CollectionWorkspace({
                             aria-label={copy.collection.downloadLabel}
                             className="icon-btn"
                           >
-                            <Download size={16} weight="duotone" aria-hidden="true" />
+                            <Download size={16} weight="regular" aria-hidden="true" />
                           </a>
                         </Tooltip>
                       )}
@@ -1731,7 +2263,7 @@ export function CollectionWorkspace({
                           }
                           className="icon-btn"
                         >
-                          <AnimatedTrash size={16} weight="duotone" />
+                          <AnimatedTrash size={18} weight="regular" />
                         </button>
                       </Tooltip>
                     </div>
@@ -1872,7 +2404,7 @@ export function CollectionWorkspace({
                       color: 'var(--ailora-text-primary)',
                     }}
                   >
-                    <AnimatedTrash size={16} weight="duotone" />
+                    <AnimatedTrash size={18} weight="regular" />
                     <span>{copy.collectionBulkTrashBtn}</span>
                   </button>
                 )}
@@ -1899,6 +2431,12 @@ export function CollectionWorkspace({
               copy={copy}
               trash={trash}
               trashCount={trashCount}
+              hiddenBoardId={
+                pendingPermanentDelete?.kind === 'board' ? pendingPermanentDelete.id : null
+              }
+              hiddenItemId={
+                pendingPermanentDelete?.kind === 'item' ? pendingPermanentDelete.id : null
+              }
               selectMode={selectMode}
               selectedBoardIds={selectedBoardIds}
               selectedItemIds={selectedItemIds}
@@ -1959,7 +2497,7 @@ export function CollectionWorkspace({
                           }}
                           title={needsConfirm ? copy.collection.appActionsHint : undefined}
                         >
-                          <AnimatedSparkle size={14} weight="duotone" />
+                          <AnimatedSparkle size={16} weight="regular" />
                           <span>{action.label}</span>
                         </button>
                       );
@@ -2101,11 +2639,17 @@ export function CollectionWorkspace({
                   />
                 </div>
               ) : (
-                <div className="collection-doc-sheet rounded-[22px] p-5 overflow-x-auto">
-                  <pre className="ailora-md-pre m-0 border-0 bg-transparent p-0">
-                    <code>{rawText || ' '}</code>
-                  </pre>
-                </div>
+                <CodeBlock
+                  code={rawText || ' '}
+                  language={
+                    activeItem.title.split('.').pop()?.toUpperCase() ||
+                    activeItem.mime_type.split('/').pop()?.toUpperCase() ||
+                    'TXT'
+                  }
+                  lineCountLabel={`${(rawText || '').split('\n').length} ${copy.collection.linesUnit}`}
+                  copyLabel={copy.collection.copyCodeAria}
+                  copiedLabel={copy.collection.copiedCodeAria}
+                />
               )
             ) : activeItemKind === 'image' ? (
               /* Museum Gallery Image Stage + Zoom + Region Box Selection */
@@ -2420,21 +2964,21 @@ export function CollectionWorkspace({
               />
             ) : activeItemKind === 'code' ? (
               /* Structured Code / JSON Viewer & Inline Editor */
-              <div className="collection-doc-sheet rounded-[22px] overflow-hidden">
-                <div
-                  className="flex items-center justify-between px-4 py-2 text-xs ailora-mono"
-                  style={{
-                    background: 'var(--ailora-surface-subtle)',
-                    borderBottom: '1px solid var(--ailora-border-subtle)',
-                    color: 'var(--ailora-text-secondary)',
-                  }}
-                >
-                  <span>{resolveCodeBadge(activeItem.title, activeItem.mime_type)}</span>
-                  <span className="tabular-nums">
-                    {docLineCount} {copy.collection.linesSuffix}
-                  </span>
-                </div>
-                {editingDoc ? (
+              editingDoc ? (
+                <div className="collection-doc-sheet rounded-[22px] overflow-hidden">
+                  <div
+                    className="flex items-center justify-between px-4 py-2 text-xs ailora-mono"
+                    style={{
+                      background: 'var(--ailora-surface-subtle)',
+                      borderBottom: '1px solid var(--ailora-border-subtle)',
+                      color: 'var(--ailora-text-secondary)',
+                    }}
+                  >
+                    <span>{resolveCodeBadge(activeItem.title, activeItem.mime_type)}</span>
+                    <span className="tabular-nums">
+                      {docLineCount} {copy.collection.linesSuffix}
+                    </span>
+                  </div>
                   <textarea
                     ref={docTextareaRef}
                     aria-label={copy.fieldEditorLabel}
@@ -2453,14 +2997,22 @@ export function CollectionWorkspace({
                       color: 'var(--ailora-text-primary)',
                     }}
                   />
-                ) : (
-                  <div ref={codeReaderRef} className="collection-code-reader p-5 overflow-x-auto">
-                    <pre className="ailora-md-pre m-0 border-0 bg-transparent p-0">
-                      <code>{rawText || ' '}</code>
-                    </pre>
-                  </div>
-                )}
-              </div>
+                </div>
+              ) : (
+                <div ref={codeReaderRef} className="w-full min-w-0">
+                  <CodeBlock
+                    code={rawText || ' '}
+                    language={
+                      activeItem.title.split('.').pop()?.toUpperCase() ||
+                      activeItem.mime_type.split('/').pop()?.toUpperCase() ||
+                      'TXT'
+                    }
+                    lineCountLabel={`${(rawText || '').split('\n').length} ${copy.collection.linesUnit}`}
+                    copyLabel={copy.collection.copyCodeAria}
+                    copiedLabel={copy.collection.copiedCodeAria}
+                  />
+                </div>
+              )
             ) : activeItemKind === 'markdown' ? (
               /* Editorial Markdown Manuscript Reader + Quiet Formatting Editor */
               editingDoc ? (
@@ -2508,7 +3060,7 @@ export function CollectionWorkspace({
                       onClick={() => applyDocFormat('> ', '', true)}
                       className="icon-btn"
                     >
-                      <Quote size={16} weight="duotone" aria-hidden="true" />
+                      <Quote size={16} aria-hidden="true" />
                     </button>
                     <button
                       type="button"
@@ -2597,505 +3149,11 @@ export function CollectionWorkspace({
               />
             ) : null
           ) : (
-            /* Collection Gallery Landing: Filter Bar with Counts + Apps + Deliverables */
-            <div className="space-y-5">
-              <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <div className="collection-filter-bar flex items-center gap-1.5 overflow-x-auto pb-0.5 flex-1 min-w-0">
-                  {(
-                    [
-                      ['all', copy.collection.filterAll, counts.all],
-                      ['apps', copy.collection.filterApps, counts.apps],
-                      ['docs', copy.collection.filterDocs, counts.docs],
-                      ['images', copy.collection.filterImages, counts.images],
-                      ['videos', copy.collection.filterVideos, counts.videos],
-                      ['files', copy.collection.filterFiles, counts.files],
-                    ] as const
-                  ).map(([key, label, cnt]) => {
-                    const active = filter === key;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        aria-label={label}
-                        aria-pressed={active}
-                        onClick={() => setFilter(key)}
-                        className="collection-filter-pill shrink-0 rounded-full px-2.5 py-1 sm:px-3.5 sm:py-1.5 text-xs font-medium cursor-pointer inline-flex items-center gap-1 sm:gap-1.5 border-0"
-                        data-active={active ? 'true' : 'false'}
-                      >
-                        <span>{label}</span>
-                        {cnt > 0 && key !== 'all' ? (
-                          <span aria-hidden="true" className="text-xs opacity-65 tabular-nums">
-                            {cnt}
-                          </span>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex items-center justify-end gap-1.5 shrink-0">
-                  {sourceChoicesAvailable ? (
-                    <div ref={sourceMenuRef} className="relative">
-                      <button
-                        type="button"
-                        aria-label={copy.collection.sourceFilterTriggerAria(activeSourceLabel)}
-                        aria-haspopup="menu"
-                        aria-expanded={sourceMenuOpen}
-                        data-active={sourceFilter !== 'all' ? 'true' : undefined}
-                        onClick={() => setSourceMenuOpen((open) => !open)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                            event.preventDefault();
-                            setSourceMenuOpen(true);
-                          }
-                        }}
-                        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-full px-2.5 text-[11px] font-medium cursor-pointer"
-                        style={{
-                          background:
-                            sourceFilter !== 'all'
-                              ? 'var(--ailora-surface-subtle)'
-                              : 'var(--ailora-surface-paper)',
-                          color:
-                            sourceFilter !== 'all'
-                              ? 'var(--ailora-text-primary)'
-                              : 'var(--ailora-text-secondary)',
-                          border:
-                            sourceFilter !== 'all'
-                              ? '1.5px solid var(--ailora-accent-indigo)'
-                              : '1px solid var(--ailora-border-subtle)',
-                        }}
-                      >
-                        <FunnelSimple size={16} weight="duotone" aria-hidden="true" />
-                        <span>
-                          {sourceFilter !== 'all'
-                            ? activeSourceLabel
-                            : copy.collection.sourceFilterLabel}
-                        </span>
-                        <CaretDown size={12} aria-hidden="true" />
-                      </button>
-                      {sourceMenuOpen ? (
-                        <div
-                          role="menu"
-                          aria-label={copy.collection.sourceFilterLabel}
-                          className="source-filter-menu"
-                          onKeyDown={(event) => {
-                            const items = Array.from(
-                              event.currentTarget.querySelectorAll<HTMLButtonElement>(
-                                '[role="menuitemradio"]',
-                              ),
-                            );
-                            if (items.length === 0) return;
-                            const current = items.findIndex(
-                              (item) => item === document.activeElement,
-                            );
-                            let next = current;
-                            if (event.key === 'ArrowDown') {
-                              next = current < 0 ? 0 : (current + 1) % items.length;
-                            } else if (event.key === 'ArrowUp') {
-                              next =
-                                current < 0
-                                  ? items.length - 1
-                                  : (current - 1 + items.length) % items.length;
-                            } else if (event.key === 'Home') {
-                              next = 0;
-                            } else if (event.key === 'End') {
-                              next = items.length - 1;
-                            } else if (event.key === 'Tab') {
-                              setSourceMenuOpen(false);
-                              return;
-                            } else {
-                              return;
-                            }
-                            event.preventDefault();
-                            items[next]?.focus();
-                          }}
-                        >
-                          {sourceOptions.map((option) => {
-                            const active = sourceFilter === option.key;
-                            return (
-                              <button
-                                key={option.key}
-                                type="button"
-                                role="menuitemradio"
-                                aria-checked={active}
-                                aria-label={copy.collection.sourceFilterOptionAria(option.label)}
-                                onClick={() => {
-                                  setSourceFilter(option.key);
-                                  setSourceMenuOpen(false);
-                                  sourceMenuRef.current
-                                    ?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')
-                                    ?.focus();
-                                }}
-                                className="source-filter-item"
-                                data-active={active ? 'true' : undefined}
-                              >
-                                <span>{option.label}</span>
-                                {active ? <Check size={14} aria-hidden="true" /> : null}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : null}
-
-                  <div
-                    className="flex items-center gap-0.5 shrink-0 rounded-full p-0.5"
-                    style={{
-                      background: 'var(--ailora-surface-paper)',
-                      border: '1px solid var(--ailora-border-subtle)',
-                    }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('grid')}
-                      aria-label={copy.collection.gridViewLabel}
-                      aria-pressed={viewMode === 'grid'}
-                      className="icon-btn"
-                      style={{
-                        background:
-                          viewMode === 'grid' ? 'var(--ailora-surface-subtle)' : 'transparent',
-                      }}
-                    >
-                      <LayoutGrid
-                        size={16}
-                        weight={viewMode === 'grid' ? 'fill' : 'duotone'}
-                        aria-hidden="true"
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('list')}
-                      aria-label={copy.collection.listViewLabel}
-                      aria-pressed={viewMode === 'list'}
-                      className="icon-btn"
-                      style={{
-                        background:
-                          viewMode === 'list' ? 'var(--ailora-surface-subtle)' : 'transparent',
-                      }}
-                    >
-                      <List
-                        size={16}
-                        weight={viewMode === 'list' ? 'fill' : 'duotone'}
-                        aria-hidden="true"
-                      />
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Apps Section */}
-              {filteredBoards.length > 0 ? (
-                <section className="space-y-2.5">
-                  <div
-                    className={
-                      viewMode === 'grid'
-                        ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start'
-                        : 'space-y-2'
-                    }
-                  >
-                    {filteredBoards.map((board, bIdx) => {
-                      const cfg = parseBoardConfig(board.config_json);
-                      const isPinned = board.pinned_to_rail === 1 && !board.archived_to_home_at;
-                      const isRenaming = renamingBoardId === board.id;
-                      const boardIconSpec = resolveAppIconSpec(board);
-                      const selected = selectedBoardIds.includes(board.id);
-                      const boardPreview = extractBoardCardPreview(cfg);
-                      const boardAccentTone = resolveBoardAccentTone(board.title);
-                      const boardDate = formatCollectionDate(board.updated_at, locale, timezone);
-                      const boardModeLabel =
-                        cfg.app_mode === 'static'
-                          ? copy.collection.staticPage
-                          : copy.collection.interactiveApp;
-
-                      return (
-                        <TiltCard
-                          key={board.id}
-                          className={
-                            viewMode === 'grid'
-                              ? 'collection-card collection-card-grid collection-app-card group'
-                              : 'collection-card collection-card-list collection-app-card group'
-                          }
-                          onClick={() => {
-                            if (selectMode) toggleBoardSelected(board.id);
-                          }}
-                          style={{
-                            background: 'var(--ailora-surface-paper)',
-                            border: selected
-                              ? '1px solid var(--ailora-accent-seal)'
-                              : '1px solid var(--ailora-border-subtle)',
-                            cursor: selectMode ? 'pointer' : undefined,
-                          }}
-                        >
-                          {isRenaming ? (
-                            <form
-                              onSubmit={(e) => {
-                                e.preventDefault();
-                                const next = renameBoardTitle.trim();
-                                setRenamingBoardId(null);
-                                if (next) {
-                                  void onPatchBoard(board.id, { title: next }).catch(() =>
-                                    setActionError(copy.collectionActionFailed),
-                                  );
-                                }
-                              }}
-                              className="flex gap-1.5 flex-1 min-w-0"
-                            >
-                              <input
-                                type="text"
-                                value={renameBoardTitle}
-                                aria-label={copy.fieldTitleLabel}
-                                onChange={(e) => setRenameBoardTitle(e.target.value)}
-                                autoFocus
-                                className="ailora-field flex-1 min-w-0 px-2.5 py-1 text-xs"
-                              />
-                              <button
-                                type="submit"
-                                className="icon-btn"
-                                aria-label={copy.saveAction}
-                              >
-                                <Check size={16} weight="fill" aria-hidden="true" />
-                              </button>
-                            </form>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                if (selectMode) {
-                                  e.stopPropagation();
-                                  toggleBoardSelected(board.id);
-                                } else {
-                                  runCalmViewTransition(() => onSelectBoard(board.id));
-                                }
-                              }}
-                              className={
-                                viewMode === 'grid'
-                                  ? 'collection-app-main collection-board-main text-left border-0 bg-transparent p-0 cursor-pointer min-w-0 w-full'
-                                  : 'collection-app-main text-left border-0 bg-transparent p-0 cursor-pointer flex items-center gap-3 min-w-0 flex-1'
-                              }
-                              style={{ color: 'var(--ailora-text-primary)' }}
-                            >
-                              {viewMode === 'grid' ? (
-                                <span
-                                  className="collection-app-cover"
-                                  data-tone={boardAccentTone}
-                                  aria-hidden="true"
-                                >
-                                  <span className="collection-app-cover-sheet">
-                                    <span className="collection-app-cover-rule" />
-                                    {boardPreview.heading &&
-                                    boardPreview.heading !== board.title ? (
-                                      <span className="collection-app-cover-heading">
-                                        {boardPreview.heading}
-                                      </span>
-                                    ) : null}
-                                    {boardPreview.body ? (
-                                      <span className="collection-app-cover-excerpt">
-                                        {boardPreview.body}
-                                      </span>
-                                    ) : null}
-                                  </span>
-                                  {!boardPreview.heading || boardPreview.heading === board.title ? (
-                                    <span
-                                      className="collection-app-cover-fallback"
-                                      data-has-excerpt={boardPreview.body ? 'true' : 'false'}
-                                    >
-                                      <span
-                                        className="collection-app-cover-wordmark"
-                                        data-wordmark={board.title}
-                                      />
-                                    </span>
-                                  ) : null}
-                                </span>
-                              ) : null}
-                              <span
-                                className={
-                                  viewMode === 'grid'
-                                    ? 'flex items-center gap-2.5 min-w-0'
-                                    : 'flex items-center gap-3 min-w-0 flex-1'
-                                }
-                              >
-                                <AppSquircleIcon
-                                  spec={boardIconSpec}
-                                  size={viewMode === 'grid' ? 56 : 36}
-                                />
-                                <span className="min-w-0 flex-1">
-                                  <span className="flex items-center gap-1.5 min-w-0">
-                                    <span className="ailora-serif text-[15px] font-medium truncate">
-                                      {board.title}
-                                    </span>
-                                    {isPinned ? (
-                                      <span
-                                        className="collection-pin-badge"
-                                        title={copy.collection.pinnedToRibbonTitle}
-                                        aria-label={copy.collection.pinnedToRibbonTitle}
-                                      >
-                                        <Pin size={11} weight="fill" aria-hidden="true" />
-                                        <span>{copy.collection.pinnedBadge}</span>
-                                      </span>
-                                    ) : null}
-                                  </span>
-                                  <span
-                                    className="collection-card-meta text-xs mt-0.5 block truncate tabular-nums"
-                                    style={{ color: 'var(--ailora-text-muted)' }}
-                                  >
-                                    {viewMode === 'grid'
-                                      ? [boardModeLabel, boardDate].filter(Boolean).join(' · ')
-                                      : boardModeLabel}
-                                  </span>
-                                </span>
-                              </span>
-                            </button>
-                          )}
-
-                          {selectMode ? (
-                            <div
-                              className="flex items-center justify-between gap-2 pt-0.5 shrink-0"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <span
-                                className="text-xs"
-                                style={{
-                                  color: selected
-                                    ? 'var(--ailora-accent-seal)'
-                                    : 'var(--ailora-text-muted)',
-                                }}
-                              >
-                                {selected
-                                  ? copy.collection.selectedStateLabel
-                                  : copy.collection.tapToSelectLabel}
-                              </span>
-                              <button
-                                type="button"
-                                aria-label={copy.collectionSelectedPrefix}
-                                aria-pressed={selected}
-                                onClick={() => toggleBoardSelected(board.id)}
-                                className="collection-select-toggle w-5 h-5 rounded-md flex items-center justify-center cursor-pointer"
-                                style={{
-                                  background: selected
-                                    ? 'var(--ailora-accent-seal)'
-                                    : 'var(--ailora-surface-elevated)',
-                                  border: selected
-                                    ? '1px solid var(--ailora-accent-seal)'
-                                    : '1px solid var(--ailora-border-strong)',
-                                  color: 'var(--ailora-accent-seal-ink)',
-                                }}
-                              >
-                                {selected ? (
-                                  <Check size={16} weight="fill" aria-hidden="true" />
-                                ) : null}
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="collection-card-actions flex items-center pt-0.5 shrink-0 gap-0.5">
-                              <div className="flex items-center gap-0.5">
-                                <AppIconPicker
-                                  boardId={board.id}
-                                  spec={boardIconSpec}
-                                  copy={copy.collection}
-                                  errorLabel={copy.collectionActionFailed}
-                                  onSave={(boardId, spec) =>
-                                    onPatchBoard(boardId, { app_icon: spec })
-                                  }
-                                />
-                                <Tooltip
-                                  label={isPinned ? copy.moveToCollection : copy.pinToRibbon}
-                                >
-                                  <button
-                                    type="button"
-                                    aria-label={isPinned ? copy.moveToCollection : copy.pinToRibbon}
-
-                                    onClick={() =>
-                                      void onPatchBoard(board.id, {
-                                        pinned_to_rail: !isPinned,
-                                        archived_to_home_at: isPinned
-                                          ? new Date().toISOString()
-                                          : null,
-                                      }).catch(() => setActionError(copy.collectionActionFailed))
-                                    }
-                                    className="icon-btn"
-                                  >
-                                    {isPinned ? (
-                                      <PinOff size={16} weight="duotone" aria-hidden="true" />
-                                    ) : (
-                                      <Pin size={16} weight="duotone" aria-hidden="true" />
-                                    )}
-                                  </button>
-                                </Tooltip>
-                                <Tooltip label={copy.branchRename}>
-                                  <button
-                                    type="button"
-                                    aria-label={copy.branchRename}
-
-                                    onClick={() => {
-                                      setRenamingBoardId(board.id);
-                                      setRenameBoardTitle(board.title);
-                                    }}
-                                    className="icon-btn"
-                                  >
-                                    <Pencil size={16} weight="duotone" aria-hidden="true" />
-                                  </button>
-                                </Tooltip>
-                                <Tooltip label={copy.collection.moveEarlier}>
-                                  <button
-                                    type="button"
-                                    disabled={bIdx === 0}
-                                    aria-label={copy.collection.moveEarlier}
-
-                                    onClick={() => void handleMoveBoard(board.id, -1)}
-                                    className="icon-btn disabled:opacity-35"
-                                  >
-                                    <ArrowUp
-                                      size={16}
-                                      weight="duotone"
-                                      aria-hidden="true"
-                                      className="ailora-sig sig-lift"
-                                    />
-                                  </button>
-                                </Tooltip>
-                                <Tooltip label={copy.collection.moveLater}>
-                                  <button
-                                    type="button"
-                                    disabled={bIdx === filteredBoards.length - 1}
-                                    aria-label={copy.collection.moveLater}
-
-                                    onClick={() => void handleMoveBoard(board.id, 1)}
-                                    className="icon-btn disabled:opacity-35"
-                                  >
-                                    <ArrowDown size={16} weight="duotone" aria-hidden="true" />
-                                  </button>
-                                </Tooltip>
-                                <Tooltip label={copy.branchDelete}>
-                                  <button
-                                    type="button"
-                                    aria-label={copy.branchDelete}
-
-                                    onClick={() =>
-                                      setDeleteTarget({
-                                        kind: 'board',
-                                        id: board.id,
-                                        mode: 'trash',
-                                      })
-                                    }
-                                    className="icon-btn"
-                                  >
-                                    <AnimatedTrash size={16} weight="duotone" />
-                                  </button>
-                                </Tooltip>
-                              </div>
-                            </div>
-                          )}
-                        </TiltCard>
-                      );
-                    })}
-                  </div>
-                </section>
-              ) : null}
-
-              {/* Deliverables & Media Files */}
-              {filteredItems.length === 0 && filteredBoards.length === 0 ? (
+            /* Immersive Gallery Landing: pure cards inside Aceternity BentoGrid + BlurFade + FlipCard */
+            <div className="space-y-4">
+              {filteredBoards.length === 0 && filteredItems.length === 0 ? (
                 <div
-                  className="py-14 text-center text-xs ailora-serif rounded-3xl"
+                  className="py-16 text-center text-xs ailora-serif rounded-3xl"
                   style={{
                     color: 'var(--ailora-text-muted)',
                     background: 'var(--ailora-surface-paper)',
@@ -3104,15 +3162,407 @@ export function CollectionWorkspace({
                 >
                   {copy.collection.emptyCollectionHint}
                 </div>
-              ) : filteredItems.length > 0 ? (
-                <div
+              ) : (
+                <BentoGrid
                   className={
-                    viewMode === 'grid'
-                      ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3'
-                      : 'space-y-2'
+                    viewMode === 'list'
+                      ? 'flex flex-col gap-2'
+                      : 'grid-cols-1 md:grid-cols-2 lg:grid-cols-2 xl:grid-cols-3 gap-5'
                   }
                 >
-                  {filteredItems.map((item) => {
+                  {filteredBoards.map((board, bIdx) => {
+                    const cfg = parseBoardConfig(board.config_json);
+                    const isPinned = board.pinned_to_rail === 1 && !board.archived_to_home_at;
+                    const isRenaming = renamingBoardId === board.id;
+                    const selected = selectedBoardIds.includes(board.id);
+                    const boardPreview = extractBoardCardPreview(cfg);
+                    const boardAccentTone = resolveBoardAccentTone(board.title);
+                    const boardDate = formatCollectionDate(board.updated_at, locale, timezone);
+                    const boardModeLabel =
+                      cfg.app_mode === 'static'
+                        ? copy.collection.staticPage
+                        : copy.collection.interactiveApp;
+                    const isFlipped = Boolean(flippedBoardIds[board.id]);
+                    const entryItem = board.entry_library_item_id
+                      ? (libraryItems.find((i) => i.id === board.entry_library_item_id) ?? null)
+                      : null;
+                    const isBundleBoard =
+                      cfg.presentation_surface === 'app_bundle' ||
+                      entryItem?.presentation_surface === 'app_bundle';
+
+                    const cardFront = (
+                      <div
+                        className={
+                          viewMode === 'grid'
+                            ? 'collection-card collection-card-grid collection-app-card collection-app-card-bleed group relative h-full min-h-[196px]'
+                            : 'collection-card collection-card-list collection-app-card group'
+                        }
+                        onClick={() => {
+                          if (selectMode) toggleBoardSelected(board.id);
+                        }}
+                        style={{
+                          background: 'var(--ailora-surface-paper)',
+                          border: selected
+                            ? '1px solid transparent'
+                            : '1px solid var(--ailora-border-subtle)',
+                          ...(selected
+                            ? { boxShadow: 'inset 0 0 0 1.5px var(--ailora-text-primary)' }
+                            : {}),
+                          cursor: selectMode ? 'pointer' : undefined,
+                        }}
+                      >
+                        {isRenaming ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const next = renameBoardTitle.trim();
+                              setRenamingBoardId(null);
+                              if (next) {
+                                void onPatchBoard(board.id, { title: next }).catch(() =>
+                                  setActionError(copy.collectionActionFailed),
+                                );
+                              }
+                            }}
+                            className="flex gap-1.5 flex-1 min-w-0 p-3.5"
+                          >
+                            <input
+                              type="text"
+                              value={renameBoardTitle}
+                              aria-label={copy.fieldTitleLabel}
+                              onChange={(e) => setRenameBoardTitle(e.target.value)}
+                              autoFocus
+                              className="ailora-field flex-1 min-w-0 px-2.5 py-1 text-xs"
+                            />
+                            <button type="submit" className="icon-btn" aria-label={copy.saveAction}>
+                              <Check size={16} weight="fill" aria-hidden="true" />
+                            </button>
+                          </form>
+                        ) : viewMode === 'grid' ? (
+                          <button
+                            type="button"
+                            aria-label={board.title}
+                            onClick={(e) => {
+                              if (selectMode) {
+                                e.stopPropagation();
+                                toggleBoardSelected(board.id);
+                              } else {
+                                runCalmViewTransition(() => onSelectBoard(board.id));
+                              }
+                            }}
+                            className="collection-app-main collection-board-main block text-left border-0 bg-transparent p-0 cursor-pointer min-w-0 w-full h-full flex-1"
+                            style={{ color: 'var(--ailora-text-primary)' }}
+                          >
+                            <CollectionBoardLiveCover
+                              board={board}
+                              isBundle={isBundleBoard}
+                              initialHtml={cfg.html ?? ''}
+                              boardAccentTone={boardAccentTone}
+                              boardPreview={boardPreview}
+                              resolvedTheme={resolvedTheme}
+                              copy={copy}
+                              priorityIndex={bIdx}
+                              locale={locale}
+                            />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              if (selectMode) {
+                                e.stopPropagation();
+                                toggleBoardSelected(board.id);
+                              } else {
+                                runCalmViewTransition(() => onSelectBoard(board.id));
+                              }
+                            }}
+                            className="collection-app-main text-left border-0 bg-transparent p-0 cursor-pointer flex items-center gap-3 min-w-0 flex-1"
+                            style={{ color: 'var(--ailora-text-primary)' }}
+                          >
+                            <span className="min-w-0 flex-1">
+                              <span className="flex items-center gap-1.5 min-w-0">
+                                <span className="ailora-serif text-[15px] font-medium truncate">
+                                  {board.title}
+                                </span>
+                                {isPinned ? (
+                                  <span
+                                    className="collection-pin-badge"
+                                    title={copy.collection.pinnedToRibbonTitle}
+                                    aria-label={copy.collection.pinnedToRibbonTitle}
+                                  >
+                                    <Pin size={11} aria-hidden="true" />
+                                    <span>{copy.collection.pinnedBadge}</span>
+                                  </span>
+                                ) : null}
+                              </span>
+                              <span
+                                className="collection-card-meta text-xs mt-0.5 block truncate tabular-nums"
+                                style={{ color: 'var(--ailora-text-muted)' }}
+                              >
+                                {[boardModeLabel, boardDate].filter(Boolean).join(' · ')}
+                              </span>
+                            </span>
+                          </button>
+                        )}
+
+                        {selected && viewMode === 'grid' ? (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 rounded-[20px]"
+                            style={{
+                              zIndex: 15,
+                              boxShadow: 'inset 0 0 0 1.5px var(--ailora-text-primary)',
+                            }}
+                          />
+                        ) : null}
+
+                        {viewMode === 'grid' && !selectMode && !isRenaming ? (
+                          <button
+                            type="button"
+                            aria-label={copy.collection.flipForDetails}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setFlippedBoardIds((prev) => ({ ...prev, [board.id]: true }));
+                            }}
+                            className="collection-flip-btn icon-btn opacity-0 group-hover:opacity-95 focus-visible:opacity-100 transition-opacity"
+                            style={{
+                              position: 'absolute',
+                              top: 10,
+                              right: 10,
+                              zIndex: 20,
+                              width: 30,
+                              height: 30,
+                              minWidth: 30,
+                              minHeight: 30,
+                              background:
+                                'color-mix(in srgb, var(--ailora-surface-elevated) 92%, transparent)',
+                              border: '1px solid var(--ailora-border-subtle)',
+                              boxShadow: 'var(--ailora-shadow-soft)',
+                              backdropFilter: 'blur(8px)',
+                            }}
+                          >
+                            <RotateCw size={14} aria-hidden="true" />
+                          </button>
+                        ) : null}
+
+                        {selectMode ? (
+                          <div
+                            className={
+                              viewMode === 'grid'
+                                ? 'collection-app-select-chip'
+                                : 'flex items-center justify-between gap-2 pt-0.5 shrink-0'
+                            }
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <span
+                              className="text-xs"
+                              style={{ color: 'var(--ailora-text-secondary)' }}
+                            >
+                              {selected
+                                ? copy.collection.selectedStateLabel
+                                : copy.collection.tapToSelectLabel}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={copy.collectionSelectedPrefix}
+                              aria-pressed={selected}
+                              onClick={() => toggleBoardSelected(board.id)}
+                              className="collection-select-toggle w-5 h-5 rounded-md flex items-center justify-center cursor-pointer"
+                              style={{
+                                background: selected
+                                  ? 'color-mix(in srgb, var(--ailora-text-primary) 14%, var(--ailora-surface-paper))'
+                                  : 'var(--ailora-surface-elevated)',
+                                border: selected
+                                  ? '1px solid var(--ailora-text-primary)'
+                                  : '1px solid var(--ailora-border-strong)',
+                                color: 'var(--ailora-text-primary)',
+                              }}
+                            >
+                              {selected ? (
+                                <Check size={14} weight="fill" aria-hidden="true" />
+                              ) : null}
+                            </button>
+                          </div>
+                        ) : viewMode === 'list' ? (
+                          <div className="collection-card-actions flex items-center pt-0.5 shrink-0 gap-0.5">
+                            <Tooltip label={isPinned ? copy.moveToCollection : copy.pinToRibbon}>
+                              <button
+                                type="button"
+                                aria-label={isPinned ? copy.moveToCollection : copy.pinToRibbon}
+                                onClick={() =>
+                                  void onPatchBoard(board.id, {
+                                    pinned_to_rail: !isPinned,
+                                    archived_to_home_at: isPinned ? new Date().toISOString() : null,
+                                  }).catch(() => setActionError(copy.collectionActionFailed))
+                                }
+                                className="icon-btn"
+                              >
+                                {isPinned ? (
+                                  <PinOff size={16} aria-hidden="true" />
+                                ) : (
+                                  <Pin size={16} aria-hidden="true" />
+                                )}
+                              </button>
+                            </Tooltip>
+                            <Tooltip label={copy.branchDelete}>
+                              <button
+                                type="button"
+                                aria-label={copy.branchDelete}
+                                onClick={() =>
+                                  setDeleteTarget({ kind: 'board', id: board.id, mode: 'trash' })
+                                }
+                                className="icon-btn"
+                              >
+                                <AnimatedTrash size={18} weight="regular" />
+                              </button>
+                            </Tooltip>
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+
+                    const cardBack = (
+                      <div
+                        className="flex h-full min-h-[252px] flex-col justify-between rounded-[20px] p-4"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          border: '1px solid var(--ailora-border-strong)',
+                        }}
+                      >
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex items-center justify-between gap-2 min-w-0">
+                            <div className="ailora-serif text-[15px] font-medium truncate">
+                              {board.title}
+                            </div>
+                            <button
+                              type="button"
+                              aria-label={copy.collection.flipBack}
+                              onClick={() =>
+                                setFlippedBoardIds((prev) => ({ ...prev, [board.id]: false }))
+                              }
+                              className="icon-btn shrink-0"
+                              style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
+                            >
+                              <RotateCw size={14} aria-hidden="true" />
+                            </button>
+                          </div>
+                          <p className="m-0 text-xs leading-relaxed line-clamp-2 text-[color:var(--ailora-text-secondary)]">
+                            {boardPreview.body || boardModeLabel}
+                          </p>
+                          <div className="text-[11px] tabular-nums text-[color:var(--ailora-text-muted)]">
+                            {[boardModeLabel, boardDate].filter(Boolean).join(' · ')}
+                          </div>
+                        </div>
+                        <div className="flex flex-nowrap items-center justify-between gap-1.5 pt-2 border-t border-[color:var(--ailora-border-subtle)] min-w-0">
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <Tooltip label={isPinned ? copy.moveToCollection : copy.pinToRibbon}>
+                              <button
+                                type="button"
+                                aria-label={isPinned ? copy.moveToCollection : copy.pinToRibbon}
+                                onClick={() =>
+                                  void onPatchBoard(board.id, {
+                                    pinned_to_rail: !isPinned,
+                                    archived_to_home_at: isPinned ? new Date().toISOString() : null,
+                                  }).catch(() => setActionError(copy.collectionActionFailed))
+                                }
+                                className="icon-btn"
+                                style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
+                              >
+                                {isPinned ? (
+                                  <PinOff size={14} aria-hidden="true" />
+                                ) : (
+                                  <Pin size={14} aria-hidden="true" />
+                                )}
+                              </button>
+                            </Tooltip>
+                            <Tooltip label={copy.branchRename}>
+                              <button
+                                type="button"
+                                aria-label={copy.branchRename}
+                                onClick={() => {
+                                  setFlippedBoardIds((prev) => ({ ...prev, [board.id]: false }));
+                                  setRenamingBoardId(board.id);
+                                  setRenameBoardTitle(board.title);
+                                }}
+                                className="icon-btn"
+                                style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
+                              >
+                                <Pencil size={14} weight="regular" aria-hidden="true" />
+                              </button>
+                            </Tooltip>
+                            <Tooltip label={copy.collection.moveEarlier}>
+                              <button
+                                type="button"
+                                disabled={bIdx === 0}
+                                aria-label={copy.collection.moveEarlier}
+                                onClick={() => void handleMoveBoard(board.id, -1)}
+                                className="icon-btn disabled:opacity-35"
+                                style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
+                              >
+                                <ArrowUp size={14} weight="regular" aria-hidden="true" />
+                              </button>
+                            </Tooltip>
+                            <Tooltip label={copy.collection.moveLater}>
+                              <button
+                                type="button"
+                                disabled={bIdx === filteredBoards.length - 1}
+                                aria-label={copy.collection.moveLater}
+                                onClick={() => void handleMoveBoard(board.id, 1)}
+                                className="icon-btn disabled:opacity-35"
+                                style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
+                              >
+                                <ArrowDown size={14} weight="regular" aria-hidden="true" />
+                              </button>
+                            </Tooltip>
+                            <Tooltip label={copy.branchDelete}>
+                              <button
+                                type="button"
+                                aria-label={copy.branchDelete}
+                                onClick={() =>
+                                  setDeleteTarget({ kind: 'board', id: board.id, mode: 'trash' })
+                                }
+                                className="icon-btn"
+                                style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
+                              >
+                                <AnimatedTrash size={15} weight="regular" />
+                              </button>
+                            </Tooltip>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => runCalmViewTransition(() => onSelectBoard(board.id))}
+                            className="h-[30px] min-h-[30px] rounded-full px-3 text-xs shrink-0 whitespace-nowrap"
+                          >
+                            {copy.collection.openBtn}
+                          </Button>
+                        </div>
+                      </div>
+                    );
+
+                    return (
+                      <BlurFade
+                        key={board.id}
+                        delay={Math.min(bIdx * 0.04, 0.24)}
+                        className={viewMode === 'grid' ? 'h-[252px] w-full' : 'w-full'}
+                      >
+                        {viewMode === 'grid' ? (
+                          <FlipCard
+                            flipped={isFlipped}
+                            tilt={!selectMode && !isRenaming}
+                            tiltMax={5}
+                            radius={20}
+                            front={cardFront}
+                            back={cardBack}
+                          />
+                        ) : (
+                          cardFront
+                        )}
+                      </BlurFade>
+                    );
+                  })}
+
+                  {filteredItems.map((item, iIdx) => {
                     const kind = classifyLibraryItem(item);
                     const fromChat = Boolean(item.tags_json?.includes('chat_attachment'));
                     const cardDisplayTitle = formatDisplayTitle(item.title, copy, item.mime_type);
@@ -3137,13 +3587,19 @@ export function CollectionWorkspace({
                     const formatBadge = resolveItemFormatBadge(item);
                     const bytesLabel = formatLibraryBytes(item.bytes);
                     const dateLabel = formatCollectionDate(item.created_at, locale, timezone);
-                    return (
+                    const isItemFlipped = Boolean(flippedItemIds[item.id]);
+                    const itemExcerpt = itemSnippets[item.id] ?? '';
+                    const itemMetaText = [formatBadge, bytesLabel, dateLabel]
+                      .filter(Boolean)
+                      .join(' · ');
+                    const rawItemUrl = `/api/library/${encodeURIComponent(item.id)}/raw`;
+
+                    const itemCardFront = (
                       <div
-                        key={item.id}
                         data-library-kind={kind}
                         className={
                           viewMode === 'grid'
-                            ? 'collection-card collection-card-grid collection-item-card group'
+                            ? 'collection-card collection-card-grid collection-app-card collection-app-card-bleed group relative h-full min-h-[252px]'
                             : 'collection-card collection-card-list group'
                         }
                         onClick={() => {
@@ -3152,123 +3608,153 @@ export function CollectionWorkspace({
                         style={{
                           background: 'var(--ailora-surface-paper)',
                           border: selected
-                            ? '1px solid var(--ailora-accent-seal)'
+                            ? '1px solid transparent'
                             : '1px solid var(--ailora-border-subtle)',
+                          ...(selected
+                            ? { boxShadow: 'inset 0 0 0 1.5px var(--ailora-text-primary)' }
+                            : {}),
                           cursor: selectMode ? 'pointer' : undefined,
                         }}
                       >
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            if (selectMode) {
-                              e.stopPropagation();
-                              toggleItemSelected(item.id);
-                            } else {
-                              runCalmViewTransition(() => setSelectedItemId(item.id));
-                            }
-                          }}
-                          title={item.title}
-                          className={
-                            viewMode === 'grid'
-                              ? 'collection-item-main text-left border-0 bg-transparent p-0 cursor-pointer min-w-0 w-full'
-                              : 'text-left border-0 bg-transparent p-0 cursor-pointer flex items-center gap-3 min-w-0 flex-1'
-                          }
-                          style={{ color: 'var(--ailora-text-primary)' }}
-                        >
-                          {kind === 'image' ? (
-                            <div className="overflow-hidden rounded-xl">
-                              <img
-                                src={`/api/library/${encodeURIComponent(item.id)}/raw`}
-                                alt={item.title}
-                                width={viewMode === 'grid' ? 400 : 44}
-                                height={viewMode === 'grid' ? 144 : 44}
-                                loading="lazy"
-                                decoding="async"
-                                className={
-                                  viewMode === 'grid'
-                                    ? 'w-full h-36 object-cover transition-transform duration-[var(--ailora-motion-base)] group-hover:scale-[1.03]'
-                                    : 'w-11 h-11 object-cover rounded-lg shrink-0'
-                                }
-                              />
-                            </div>
-                          ) : kind === 'video' && viewMode === 'grid' ? (
-                            <div
-                              className="relative overflow-hidden rounded-xl h-36 flex items-center justify-center"
-                              style={{ background: 'var(--ailora-surface-subtle)' }}
-                            >
-                              <video
-                                src={`/api/library/${encodeURIComponent(item.id)}/raw`}
-                                preload="metadata"
-                                muted
-                                playsInline
-                                className="w-full h-full object-cover"
-                              />
-                              <span
-                                className="absolute inline-flex items-center justify-center w-9 h-9 rounded-full backdrop-blur-md shadow-[0_3px_12px_rgba(0,0,0,0.22)]"
-                                style={{
-                                  background: 'rgba(38, 34, 29, 0.56)',
-                                  color: '#faf7f0',
-                                }}
-                              >
-                                <Play size={16} aria-hidden="true" />
+                        {viewMode === 'grid' ? (
+                          <button
+                            type="button"
+                            aria-label={cardDisplayTitle}
+                            onClick={(e) => {
+                              if (selectMode) {
+                                e.stopPropagation();
+                                toggleItemSelected(item.id);
+                              } else {
+                                runCalmViewTransition(() => setSelectedItemId(item.id));
+                              }
+                            }}
+                            title={item.title}
+                            className="collection-item-main block text-left border-0 bg-transparent p-0 cursor-pointer min-w-0 w-full h-full flex-1"
+                            style={{ color: 'var(--ailora-text-primary)' }}
+                          >
+                            <CollectionItemLiveCover
+                              item={item}
+                              kind={kind}
+                              cardDisplayTitle={cardDisplayTitle}
+                              formatBadge={formatBadge}
+                              bytesLabel={bytesLabel}
+                              dateLabel={dateLabel}
+                              resolvedTheme={resolvedTheme}
+                              locale={locale}
+                              loadingLabel={copy.collection.loadingPreview}
+                              priorityIndex={filteredBoards.length + iIdx}
+                              onSnippetLoaded={(snippet) => {
+                                setItemSnippets((prev) =>
+                                  prev[item.id] === snippet
+                                    ? prev
+                                    : { ...prev, [item.id]: snippet },
+                                );
+                              }}
+                            />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              if (selectMode) {
+                                e.stopPropagation();
+                                toggleItemSelected(item.id);
+                              } else {
+                                runCalmViewTransition(() => setSelectedItemId(item.id));
+                              }
+                            }}
+                            title={item.title}
+                            className="text-left border-0 bg-transparent p-0 cursor-pointer flex items-center gap-3 min-w-0 flex-1"
+                            style={{ color: 'var(--ailora-text-primary)' }}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="collection-type-icon" data-kind={kind}>
+                                {kind === 'code' ? (
+                                  <AnimatedFileCog size={20} weight="regular" />
+                                ) : kind === 'document' || kind === 'markdown' ? (
+                                  <AnimatedFileText size={20} weight="regular" />
+                                ) : (
+                                  <ItemIcon size={20} weight="regular" aria-hidden="true" />
+                                )}
                               </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="ailora-serif text-sm font-medium truncate">
+                                  {cardDisplayTitle}
+                                </div>
+                                <div
+                                  className="collection-item-meta mt-1 flex items-center gap-1.5 text-[11px] tabular-nums"
+                                  style={{ color: 'var(--ailora-text-muted)' }}
+                                >
+                                  <span className="collection-format-badge">{formatBadge}</span>
+                                  {fromChat ? (
+                                    <span className="collection-item-tag">
+                                      {copy.collection.fromChat}
+                                    </span>
+                                  ) : kind === 'html' ? (
+                                    <span className="collection-item-tag collection-item-tag-app">
+                                      {copy.collection.webAppBadge}
+                                    </span>
+                                  ) : null}
+                                  {bytesLabel ? <span>{bytesLabel}</span> : null}
+                                  {dateLabel ? <span>{dateLabel}</span> : null}
+                                </div>
+                              </div>
                             </div>
-                          ) : null}
+                          </button>
+                        )}
 
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            {kind !== 'image' ? (
-                              <span
-                                className="collection-type-icon w-8 h-8 rounded-lg shrink-0 flex items-center justify-center"
-                                style={{
-                                  background: 'var(--ailora-surface-subtle)',
-                                  color:
-                                    kind === 'html'
-                                      ? 'var(--ailora-accent-seal)'
-                                      : kind === 'code'
-                                        ? 'var(--ailora-accent-indigo)'
-                                        : 'var(--ailora-text-secondary)',
-                                }}
-                              >
-                                <ItemIcon size={16} aria-hidden="true" />
-                              </span>
-                            ) : null}
-                            <div className="min-w-0 flex-1">
-                              <div className="ailora-serif text-sm font-medium truncate">
-                                {cardDisplayTitle}
-                              </div>
-                              <div
-                                className="collection-item-meta mt-1 flex items-center gap-1.5 text-[11px] tabular-nums"
-                                style={{ color: 'var(--ailora-text-muted)' }}
-                              >
-                                <span className="collection-format-badge">{formatBadge}</span>
-                                {fromChat ? (
-                                  <span className="collection-item-tag">
-                                    {copy.collection.fromChat}
-                                  </span>
-                                ) : kind === 'html' ? (
-                                  <span className="collection-item-tag collection-item-tag-app">
-                                    {copy.collection.webAppBadge}
-                                  </span>
-                                ) : null}
-                                {bytesLabel ? <span>{bytesLabel}</span> : null}
-                                {dateLabel ? <span>{dateLabel}</span> : null}
-                              </div>
-                            </div>
-                          </div>
-                        </button>
+                        {selected && viewMode === 'grid' ? (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 rounded-[20px]"
+                            style={{
+                              zIndex: 15,
+                              boxShadow: 'inset 0 0 0 1.5px var(--ailora-text-primary)',
+                            }}
+                          />
+                        ) : null}
+
+                        {viewMode === 'grid' && !selectMode ? (
+                          <button
+                            type="button"
+                            aria-label={copy.collection.flipForDetails}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setFlippedItemIds((prev) => ({ ...prev, [item.id]: true }));
+                            }}
+                            className="collection-flip-btn icon-btn opacity-0 group-hover:opacity-95 focus-visible:opacity-100 transition-opacity"
+                            style={{
+                              position: 'absolute',
+                              top: 10,
+                              right: 10,
+                              zIndex: 20,
+                              width: 30,
+                              height: 30,
+                              minWidth: 30,
+                              minHeight: 30,
+                              background:
+                                'color-mix(in srgb, var(--ailora-surface-elevated) 92%, transparent)',
+                              border: '1px solid var(--ailora-border-subtle)',
+                              boxShadow: 'var(--ailora-shadow-soft)',
+                              backdropFilter: 'blur(8px)',
+                            }}
+                          >
+                            <RotateCw size={14} aria-hidden="true" />
+                          </button>
+                        ) : null}
 
                         {selectMode ? (
                           <div
-                            className="flex items-center justify-between gap-2 shrink-0"
+                            className={
+                              viewMode === 'grid'
+                                ? 'collection-app-select-chip'
+                                : 'flex items-center justify-between gap-2 shrink-0'
+                            }
                             onClick={(e) => e.stopPropagation()}
                           >
                             <span
                               className="text-xs"
-                              style={{
-                                color: selected
-                                  ? 'var(--ailora-accent-seal)'
-                                  : 'var(--ailora-text-muted)',
-                              }}
+                              style={{ color: 'var(--ailora-text-secondary)' }}
                             >
                               {selected
                                 ? copy.collection.selectedStateLabel
@@ -3282,20 +3768,20 @@ export function CollectionWorkspace({
                               className="collection-select-toggle w-5 h-5 rounded-md flex items-center justify-center cursor-pointer"
                               style={{
                                 background: selected
-                                  ? 'var(--ailora-accent-seal)'
+                                  ? 'color-mix(in srgb, var(--ailora-text-primary) 14%, var(--ailora-surface-paper))'
                                   : 'var(--ailora-surface-elevated)',
                                 border: selected
-                                  ? '1px solid var(--ailora-accent-seal)'
+                                  ? '1px solid var(--ailora-text-primary)'
                                   : '1px solid var(--ailora-border-strong)',
-                                color: 'var(--ailora-accent-seal-ink)',
+                                color: 'var(--ailora-text-primary)',
                               }}
                             >
                               {selected ? (
-                                <Check size={16} weight="fill" aria-hidden="true" />
+                                <Check size={14} weight="fill" aria-hidden="true" />
                               ) : null}
                             </button>
                           </div>
-                        ) : (
+                        ) : viewMode === 'list' ? (
                           <div className="collection-card-footer text-xs shrink-0">
                             <div className="collection-card-actions flex items-center gap-0.5">
                               {kind === 'html' && onPromoteLibraryToBoard ? (
@@ -3303,7 +3789,6 @@ export function CollectionWorkspace({
                                   <button
                                     type="button"
                                     aria-label={copy.pinToRibbon}
-
                                     onClick={() =>
                                       void onPromoteLibraryToBoard(item.id).catch(() =>
                                         setActionError(copy.collectionActionFailed),
@@ -3311,7 +3796,7 @@ export function CollectionWorkspace({
                                     }
                                     className="icon-btn"
                                   >
-                                    <Pin size={16} weight="duotone" aria-hidden="true" />
+                                    <Pin size={16} aria-hidden="true" />
                                   </button>
                                 </Tooltip>
                               ) : null}
@@ -3319,23 +3804,153 @@ export function CollectionWorkspace({
                                 <button
                                   type="button"
                                   aria-label={copy.branchDelete}
-
                                   onClick={() =>
                                     setDeleteTarget({ kind: 'item', id: item.id, mode: 'trash' })
                                   }
                                   className="icon-btn"
                                 >
-                                  <AnimatedTrash size={16} weight="duotone" />
+                                  <AnimatedTrash size={18} weight="regular" />
                                 </button>
                               </Tooltip>
                             </div>
                           </div>
-                        )}
+                        ) : null}
                       </div>
                     );
+
+                    const itemCardBack = (
+                      <div
+                        className="flex h-full min-h-[252px] flex-col justify-between rounded-[20px] p-4"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          border: '1px solid var(--ailora-border-strong)',
+                        }}
+                      >
+                        <div className="space-y-2 min-w-0">
+                          <div className="flex items-center justify-between gap-2 min-w-0">
+                            <div className="ailora-serif text-[15px] font-medium truncate">
+                              {cardDisplayTitle}
+                            </div>
+                            <button
+                              type="button"
+                              aria-label={copy.collection.flipBack}
+                              onClick={() =>
+                                setFlippedItemIds((prev) => ({ ...prev, [item.id]: false }))
+                              }
+                              className="icon-btn shrink-0"
+                              style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
+                            >
+                              <RotateCw size={14} aria-hidden="true" />
+                            </button>
+                          </div>
+                          {itemExcerpt || fromChat ? (
+                            <p className="m-0 text-xs leading-relaxed line-clamp-4 text-[color:var(--ailora-text-secondary)]">
+                              {itemExcerpt || copy.collection.fromChat}
+                            </p>
+                          ) : null}
+                          <div className="text-[11px] tabular-nums text-[color:var(--ailora-text-muted)]">
+                            {itemMetaText}
+                          </div>
+                        </div>
+                        <div className="flex flex-nowrap items-center justify-between gap-1.5 pt-2 border-t border-[color:var(--ailora-border-subtle)] min-w-0">
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            {kind === 'html' && onPromoteLibraryToBoard ? (
+                              <Tooltip label={copy.pinToRibbon}>
+                                <button
+                                  type="button"
+                                  aria-label={copy.pinToRibbon}
+                                  onClick={() =>
+                                    void onPromoteLibraryToBoard(item.id).catch(() =>
+                                      setActionError(copy.collectionActionFailed),
+                                    )
+                                  }
+                                  className="icon-btn"
+                                  style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
+                                >
+                                  <Pin size={14} aria-hidden="true" />
+                                </button>
+                              </Tooltip>
+                            ) : null}
+                            <Tooltip label={copy.collection.sendToChatBtn}>
+                              <button
+                                type="button"
+                                aria-label={copy.collection.sendToChatBtn}
+                                onClick={() =>
+                                  onCiteToChat({
+                                    id: `lib:${item.id}`,
+                                    kind: 'library',
+                                    title: cardDisplayTitle,
+                                    library_item_id: item.id,
+                                    ...(itemExcerpt ? { content: itemExcerpt } : {}),
+                                  })
+                                }
+                                className="icon-btn"
+                                style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
+                              >
+                                <CornerUpRight size={14} aria-hidden="true" />
+                              </button>
+                            </Tooltip>
+                            <Tooltip label={copy.collection.downloadLabel}>
+                              <a
+                                href={rawItemUrl}
+                                download={item.title}
+                                aria-label={copy.collection.downloadLabel}
+                                className="icon-btn"
+                                style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
+                              >
+                                <Download size={14} weight="regular" aria-hidden="true" />
+                              </a>
+                            </Tooltip>
+                            <Tooltip label={copy.branchDelete}>
+                              <button
+                                type="button"
+                                aria-label={copy.branchDelete}
+                                onClick={() =>
+                                  setDeleteTarget({ kind: 'item', id: item.id, mode: 'trash' })
+                                }
+                                className="icon-btn"
+                                style={{ width: 30, height: 30, minWidth: 30, minHeight: 30 }}
+                              >
+                                <AnimatedTrash size={15} weight="regular" />
+                              </button>
+                            </Tooltip>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => runCalmViewTransition(() => setSelectedItemId(item.id))}
+                            className="h-[30px] min-h-[30px] rounded-full px-3 text-xs shrink-0 whitespace-nowrap"
+                          >
+                            {copy.collection.openBtn}
+                          </Button>
+                        </div>
+                      </div>
+                    );
+
+                    return (
+                      <BlurFade
+                        key={item.id}
+                        delay={Math.min((filteredBoards.length + iIdx) * 0.03, 0.32)}
+                        className={viewMode === 'grid' ? 'h-[252px] w-full' : 'w-full'}
+                      >
+                        {viewMode === 'grid' ? (
+                          <FlipCard
+                            flipped={isItemFlipped}
+                            tilt={!selectMode}
+                            tiltMax={5}
+                            radius={20}
+                            front={itemCardFront}
+                            back={itemCardBack}
+                          />
+                        ) : (
+                          itemCardFront
+                        )}
+                      </BlurFade>
+                    );
                   })}
-                </div>
-              ) : null}
+                </BentoGrid>
+              )}
             </div>
           )}
         </div>
@@ -3360,7 +3975,23 @@ export function CollectionWorkspace({
               const permanentDelete =
                 target.kind === 'board' ? onPermanentDeleteBoard : onPermanentDeleteLibraryItem;
               if (!permanentDelete) return;
-              void runTrashAction(target.id, () => permanentDelete(target.id));
+              // Flush any prior pending permanent delete without resetting its countdown.
+              flushPendingPermanentDelete();
+              const label =
+                target.kind === 'board'
+                  ? (trash?.boards.find((b) => b.id === target.id)?.title ??
+                    copy.collection.appBadge)
+                  : (trash?.library_items.find((i) => i.id === target.id)?.title ??
+                    copy.collection.filterDocs);
+              const nonce = permanentDeleteNonceRef.current + 1;
+              permanentDeleteNonceRef.current = nonce;
+              pendingPermanentRef.current = {
+                kind: target.kind,
+                id: target.id,
+                nonce,
+                execute: () => runTrashAction(target.id, () => permanentDelete(target.id)),
+              };
+              setPendingPermanentDelete({ kind: target.kind, id: target.id, title: label, nonce });
               return;
             }
             void runSoftDelete(target);
@@ -3368,6 +3999,31 @@ export function CollectionWorkspace({
         />
       </section>
       <div className="workspace-top-scrim" aria-hidden="true" />
+      <SwipeToast
+        key={pendingPermanentDelete?.nonce ?? 'none'}
+        open={pendingPermanentDelete !== null}
+        duration={5000}
+        title={
+          pendingPermanentDelete
+            ? `${copy.collection.permanentDeletePrefix}${pendingPermanentDelete.title}`
+            : ''
+        }
+        actionLabel={pendingPermanentDelete ? copy.collection.undoBtn : undefined}
+        closeLabel={copy.common.closeAriaLabel}
+        onAction={() => {
+          const cur = pendingPermanentDelete;
+          if (!cur) return;
+          if (pendingPermanentRef.current?.nonce === cur.nonce) {
+            pendingPermanentRef.current = null;
+          }
+          setPendingPermanentDelete(null);
+        }}
+        onClose={() => {
+          const cur = pendingPermanentDelete;
+          if (!cur) return;
+          flushPendingPermanentDelete(cur.nonce);
+        }}
+      />
     </div>
   );
 }

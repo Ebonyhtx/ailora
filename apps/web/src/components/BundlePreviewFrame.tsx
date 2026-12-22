@@ -102,6 +102,7 @@ export function BundlePreviewFrame({
         className={frameClassName}
         style={frameStyle}
         data-preview-mode={isOpaqueFallback ? 'opaque_fallback' : 'per_bundle'}
+        {...(!showNotice ? { scrolling: 'no' } : {})}
         {...(tabIndex !== undefined ? { tabIndex } : {})}
       />
     </div>

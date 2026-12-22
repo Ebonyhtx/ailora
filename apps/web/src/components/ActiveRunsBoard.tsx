@@ -1,8 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Clock, WarningCircle as AlertCircle } from '@phosphor-icons/react';
+import {
+  AnimatedClock as Clock,
+  AnimatedBadgeAlert as AlertCircle,
+  AnimatedSparkle as Sparkle,
+} from './motion/icons/index.js';
+
 import type { CopyBundle } from '../lib/i18n.js';
-import { formatCountdown, formatLongPendingHint, formatWaitElapsed } from '../lib/request-queue.js';
+import { formatCountdown, formatLongPendingHint } from '../lib/request-queue.js';
 import { selectActiveRuns } from '../lib/active-runs.js';
+import { AgentRelay, type RelayNodeItem } from './reactbits/AgentRelay.js';
+import { StatusMark } from './reactbits/StatusMark.js';
 import type { LocaleCode, RequestEntry, RunRecord } from '../lib/types.js';
 
 export interface ActiveRunsBoardProps {
@@ -13,10 +20,6 @@ export interface ActiveRunsBoardProps {
   readonly timezone: string;
   readonly onInspectRun: (runId: string) => void;
   readonly nowMs?: number | undefined;
-}
-
-function statusLabel(status: RunRecord['status'], copy: CopyBundle): string {
-  return copy.common.runStatusLabels[status] ?? status;
 }
 
 function subtitleForRun(run: RunRecord, copy: CopyBundle): string {
@@ -50,145 +53,105 @@ export function ActiveRunsBoard({
   const currentNow = nowMs ?? clock;
   const entries = useMemo(() => selectActiveRuns(runs, requests), [requests, runs]);
   if (entries.length === 0) return null;
+
+  const relayItems: RelayNodeItem[] = entries.map((entry) => {
+    const { run, pendingRequests, expiredWaitingRequests } = entry;
+    const waiting = entry.priority === 0;
+    const stuck = entry.priority === 1;
+    const pending = pendingRequests[0] ?? null;
+    const pendingExpiresMs = pending?.expires_at ? Date.parse(pending.expires_at) : null;
+    const urgent =
+      pendingExpiresMs !== null &&
+      Number.isFinite(pendingExpiresMs) &&
+      pendingExpiresMs > currentNow &&
+      pendingExpiresMs - currentNow <= 2 * 60 * 1000;
+    const longPendingHint =
+      waiting && pending ? formatLongPendingHint(pending.created_at, currentNow, locale) : null;
+    const hasExpiredApproval =
+      waiting && pendingRequests.length === 0 && expiredWaitingRequests.length > 0;
+    const kind = waiting
+      ? 'waiting'
+      : stuck
+        ? 'stuck'
+        : run.status === 'running'
+          ? 'running'
+          : 'queued';
+
+    return {
+      id: run.id,
+      title: run.title,
+      subtitle: subtitleForRun(run, copy),
+      status: kind,
+      dataRunId: run.id,
+      dataStatus: run.status,
+      dataProgress: waiting ? 'awaiting_user' : run.status === 'running' ? 'working' : undefined,
+      onClick: () => onInspectRun(run.id),
+      icon: waiting ? (
+        <Clock size={15} />
+      ) : stuck ? (
+        <AlertCircle size={15} />
+      ) : (
+        <StatusMark status={run.status === 'running' ? 'running' : 'pending'} size={15} />
+      ),
+      badge: waiting ? (
+        <span className="active-run-badge" data-waiting="true">
+          {copy.common.activeWaitingForYou}
+        </span>
+      ) : run.brief_pending_ack ? (
+        <span
+          className="active-run-badge"
+          data-brief-pending="true"
+          data-testid="active-run-brief-pending"
+        >
+          {copy.common.activeChangePending}
+        </span>
+      ) : null,
+      meta:
+        urgent || longPendingHint || hasExpiredApproval || pendingRequests.length > 1 ? (
+          <>
+            {pendingRequests.length > 1 ? (
+              <span data-testid="active-run-waiting">
+                {copy.common.activeMoreItemsTemplate.replace(
+                  '{count}',
+                  String(pendingRequests.length),
+                )}
+              </span>
+            ) : null}
+            {urgent && pendingExpiresMs !== null ? (
+              <span className="cp-wait-hint" data-urgent="true">
+                {copy.common.activeExpiresInTemplate.replace(
+                  '{time}',
+                  formatCountdown(pendingExpiresMs - currentNow),
+                )}
+              </span>
+            ) : null}
+            {longPendingHint ? (
+              <span className="cp-wait-hint" data-testid="active-run-long-pending">
+                {longPendingHint}
+              </span>
+            ) : null}
+            {hasExpiredApproval ? (
+              <span>
+                {expiredWaitingRequests.some((r) => r.dismissed_at)
+                  ? copy.common.activeConfirmationIgnored
+                  : copy.common.activeConfirmationExpired}
+              </span>
+            ) : null}
+          </>
+        ) : undefined,
+    };
+  });
+
   return (
     <section className="active-runs-board space-y-2" data-section="active">
       <div className="text-xs font-medium px-1" style={{ color: 'var(--ailora-text-muted)' }}>
         {copy.common.activeBoardInProgress}
       </div>
-      <ul className="space-y-1.5 list-none p-0 m-0">
-        {entries.map((entry) => {
-          const { run, pendingRequests, expiredWaitingRequests } = entry;
-          const waiting = entry.priority === 0;
-          const stuck = entry.priority === 1;
-          const pending = pendingRequests[0] ?? null;
-          const pendingExpiresMs = pending?.expires_at ? Date.parse(pending.expires_at) : null;
-          const urgent =
-            pendingExpiresMs !== null &&
-            Number.isFinite(pendingExpiresMs) &&
-            pendingExpiresMs > currentNow &&
-            pendingExpiresMs - currentNow <= 2 * 60 * 1000;
-          const waitElapsed = pending
-            ? formatWaitElapsed(pending.created_at, currentNow, locale)
-            : null;
-          const longPendingHint =
-            waiting && pending
-              ? formatLongPendingHint(pending.created_at, currentNow, locale)
-              : null;
-          const hasExpiredApproval =
-            waiting && pendingRequests.length === 0 && expiredWaitingRequests.length > 0;
-          const elapsed = formatWaitElapsed(run.created_at, currentNow, locale);
-          return (
-            <li key={run.id}>
-              <button
-                type="button"
-                onClick={() => onInspectRun(run.id)}
-                className="active-run-card w-full text-left flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-xs border-0 cursor-pointer"
-                data-run-id={run.id}
-                data-status={run.status}
-                data-progress={
-                  waiting ? 'awaiting_user' : run.status === 'running' ? 'working' : undefined
-                }
-                style={{
-                  background: 'var(--ailora-surface-elevated)',
-                  color: 'var(--ailora-text-primary)',
-                }}
-              >
-                <span
-                  className="active-run-dot shrink-0 mt-1"
-                  data-kind={
-                    waiting
-                      ? 'waiting'
-                      : stuck
-                        ? 'stuck'
-                        : run.status === 'running'
-                          ? 'running'
-                          : 'queued'
-                  }
-                  aria-hidden="true"
-                >
-                  {waiting ? (
-                    <Clock size={16} />
-                  ) : stuck ? (
-                    <AlertCircle size={16} />
-                  ) : (
-                    <span className="active-run-pip" />
-                  )}
-                </span>
-                <span className="min-w-0 flex-1 space-y-0.5">
-                  <span className="flex items-center gap-1.5 min-w-0">
-                    <span className="block truncate font-medium">{run.title}</span>
-                    {waiting ? (
-                      <span className="active-run-badge" data-waiting="true">
-                        {copy.common.activeWaitingForYou}
-                      </span>
-                    ) : null}
-                    {run.brief_pending_ack ? (
-                      <span
-                        className="active-run-badge"
-                        data-brief-pending="true"
-                        data-testid="active-run-brief-pending"
-                      >
-                        {copy.common.activeChangePending}
-                      </span>
-                    ) : null}
-                  </span>
-                  <span
-                    className="block truncate text-xs"
-                    style={{ color: 'var(--ailora-text-muted)' }}
-                  >
-                    {subtitleForRun(run, copy)}
-                  </span>
-                  <span
-                    className="flex items-center gap-2 flex-wrap text-[11px]"
-                    style={{ color: 'var(--ailora-text-muted)' }}
-                  >
-                    <span>{statusLabel(run.status, copy)}</span>
-                    {elapsed ? (
-                      <span>{copy.common.activeStartedTemplate.replace('{elapsed}', elapsed)}</span>
-                    ) : null}
-                    {pending ? (
-                      <span data-testid="active-run-waiting">
-                        {waiting && waitElapsed
-                          ? copy.common.activeWaitingForYouElapsedTemplate.replace(
-                              '{elapsed}',
-                              waitElapsed,
-                            )
-                          : null}
-                        {pendingRequests.length > 1
-                          ? copy.common.activeMoreItemsTemplate.replace(
-                              '{count}',
-                              String(pendingRequests.length),
-                            )
-                          : ''}
-                      </span>
-                    ) : null}
-                    {urgent && pendingExpiresMs !== null ? (
-                      <span className="cp-wait-hint" data-urgent="true">
-                        {copy.common.activeExpiresInTemplate.replace(
-                          '{time}',
-                          formatCountdown(pendingExpiresMs - currentNow),
-                        )}
-                      </span>
-                    ) : null}
-                    {longPendingHint ? (
-                      <span className="cp-wait-hint" data-testid="active-run-long-pending">
-                        {longPendingHint}
-                      </span>
-                    ) : null}
-                    {hasExpiredApproval ? (
-                      <span>
-                        {expiredWaitingRequests.some((r) => r.dismissed_at)
-                          ? copy.common.activeConfirmationIgnored
-                          : copy.common.activeConfirmationExpired}
-                      </span>
-                    ) : null}
-                  </span>
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+      <AgentRelay
+        hubLabel="Ailora"
+        hubIcon={<Sparkle size={18} weight="regular" />}
+        items={relayItems}
+      />
     </section>
   );
 }

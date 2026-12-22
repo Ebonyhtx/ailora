@@ -41,21 +41,23 @@ describe('W2 accessibility primitives and safety', () => {
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: '夜间静谧开始时间' }));
-    const hourList = await waitFor(() => screen.getByRole('listbox', { name: '时' }));
-    expect(hourList.getAttribute('aria-activedescendant')).toMatch(/-hour-09$/);
-    fireEvent.keyDown(hourList, { key: 'ArrowDown' });
+    const hourWheel = await waitFor(() => screen.getByRole('spinbutton', { name: '时' }));
+    expect(hourWheel.getAttribute('aria-valuenow')).toBe('9');
+    fireEvent.keyDown(hourWheel, { key: 'ArrowDown' });
     expect(onChange).toHaveBeenCalledWith('10:30');
     await waitFor(() => {
-      expect(hourList.getAttribute('aria-activedescendant')).toMatch(/-hour-10$/);
+      expect(hourWheel.getAttribute('aria-valuenow')).toBe('10');
     });
-    const minuteList = screen.getByRole('listbox', { name: '分' });
-    fireEvent.keyDown(minuteList, { key: 'ArrowUp' });
+    const minuteWheel = screen.getByRole('spinbutton', { name: '分' });
+    fireEvent.keyDown(minuteWheel, { key: 'ArrowUp' });
     expect(onChange).toHaveBeenCalledWith('10:29');
-    fireEvent.keyDown(minuteList, { key: 'End' });
+    fireEvent.keyDown(minuteWheel, { key: 'End' });
     expect(onChange).toHaveBeenCalledWith('10:59');
-    fireEvent.keyDown(minuteList, { key: 'Enter' });
+    fireEvent.keyDown(minuteWheel, { key: 'Home' });
+    expect(onChange).toHaveBeenCalledWith('10:00');
+    fireEvent.keyDown(minuteWheel, { key: 'Escape' });
     await waitFor(() => {
-      expect(screen.queryByRole('listbox', { name: '时' })).toBeNull();
+      expect(screen.queryByRole('spinbutton', { name: '时' })).toBeNull();
     });
   });
 
@@ -123,6 +125,11 @@ describe('W2 accessibility primitives and safety', () => {
       />,
     );
 
+    fireEvent.click(within(view.container).getByRole('button', { name: /按来源筛选/ }));
+    fireEvent.click(
+      within(view.container).getByRole('button', { name: copy.collection.listViewLabel }),
+    );
+    fireEvent.click(within(view.container).getByRole('button', { name: /按来源筛选/ }));
     const deleteButtons = within(view.container).getAllByRole('button', { name: '删除' });
     expect(deleteButtons.length).toBeGreaterThanOrEqual(2);
     fireEvent.click(deleteButtons[0]!);
@@ -198,11 +205,18 @@ describe('W2 accessibility primitives and safety', () => {
       />,
     );
 
-    fireEvent.click(within(view.container).getByRole('button', { name: /回收站/ }));
+    fireEvent.click(within(view.container).getByRole('button', { name: '管理收藏' }));
+    fireEvent.click(within(view.container).getByRole('menuitem', { name: /回收站/ }));
     fireEvent.click(within(view.container).getByRole('button', { name: '彻底删掉' }));
     expect(onPermanentDeleteBoard).not.toHaveBeenCalled();
     expect(within(view.container).getByText('确认删除？')).toBeTruthy();
     fireEvent.click(within(view.container).getByRole('button', { name: '确认删除' }));
+    // Permanent deletion enters the SwipeToast undo grace window before invoking the API.
+    expect(onPermanentDeleteBoard).not.toHaveBeenCalled();
+    const toast = within(view.container).getByRole('status');
+    expect(toast.textContent).toContain('即将彻底删除：旧日画板');
+    expect(within(toast).getByRole('button', { name: '撤销' })).toBeTruthy();
+    fireEvent.click(within(toast).getByRole('button', { name: '关闭' }));
     await waitFor(() => {
       expect(onPermanentDeleteBoard).toHaveBeenCalledWith('brd_trash_confirm');
     });
@@ -413,7 +427,8 @@ describe('W2 accessibility primitives and safety', () => {
       />,
     );
 
-    fireEvent.click(within(view.container).getByRole('button', { name: /回收站/ }));
+    fireEvent.click(within(view.container).getByRole('button', { name: '管理收藏' }));
+    fireEvent.click(within(view.container).getByRole('menuitem', { name: /回收站/ }));
     fireEvent.click(within(view.container).getByRole('button', { name: '清空回收站' }));
     fireEvent.click(within(view.container).getByRole('button', { name: '确认清空' }));
     await waitFor(() => {

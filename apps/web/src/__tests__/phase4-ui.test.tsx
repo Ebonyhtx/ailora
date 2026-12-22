@@ -143,12 +143,12 @@ describe('ADR-0072 Phase 4 minimal workspace UI', () => {
       />,
     );
 
-    // The old second source pill row is gone; the compact dropdown sits beside view toggle.
+    // The old second source pill row is gone; filters and view toggle live in one compact menu.
     expect(screen.queryByRole('group', { name: '来源' })).toBeNull();
-    // Category filter buttons keep their own names and are not collided with source items.
-    expect(screen.getByRole('button', { name: '应用' })).toBeTruthy();
     const trigger = screen.getByRole('button', { name: '按来源筛选（当前：全部）' });
-    expect(trigger.className).toContain('min-h-[44px]');
+    fireEvent.click(trigger);
+    expect(screen.getByRole('button', { name: '应用' })).toBeTruthy();
+    fireEvent.click(trigger);
     const pickSource = (label: string) => {
       fireEvent.click(screen.getByRole('button', { name: /按来源筛选/ }));
       const menu = screen.getByRole('menu', { name: '来源' });
@@ -198,7 +198,9 @@ describe('ADR-0072 Phase 4 minimal workspace UI', () => {
         })}
       />,
     );
-    expect(screen.queryByRole('button', { name: /按来源筛选/ })).toBeNull();
+    const trigger = screen.getByRole('button', { name: /按来源筛选/ });
+    fireEvent.click(trigger);
+    expect(screen.queryAllByRole('menuitemradio')).toHaveLength(0);
     expect(screen.queryByRole('group', { name: '来源' })).toBeNull();
   });
 

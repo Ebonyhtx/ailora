@@ -1,4 +1,10 @@
-import { Compass, Hand, Play, Square, X } from '@phosphor-icons/react';
+import { Square } from 'lucide-react';
+import {
+  AnimatedCompass as Compass,
+  AnimatedHand as Hand,
+  AnimatedPlay as Play,
+  AnimatedX as X,
+} from './motion/icons/index.js';
 import type { CopyBundle } from '../lib/i18n.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import type { BrowserSessionRecord } from '../lib/types.js';

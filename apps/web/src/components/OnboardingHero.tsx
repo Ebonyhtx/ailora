@@ -1,13 +1,11 @@
 import { useEffect, useState } from 'react';
+import { LoaderCircle as Loader2, Smartphone as DeviceMobile, Monitor } from 'lucide-react';
 import {
-  CheckCircle,
-  CircleNotch as Loader2,
-  DeviceMobile,
-  Key,
-  LinkSimple,
-  Monitor,
-  ShieldCheck,
-} from '@phosphor-icons/react';
+  AnimatedCircleCheck as CheckCircle,
+  AnimatedKey as Key,
+  AnimatedLink as LinkSimple,
+  AnimatedShieldCheck as ShieldCheck,
+} from './motion/icons/index.js';
 import { getCopy } from '../lib/i18n.js';
 import type { LocaleCode, ProviderKind } from '../lib/types.js';
 import { Field, FieldLabel } from './ui/Field.js';
@@ -275,6 +273,25 @@ export function OnboardingHero({
         : 'sk-...';
   const maskedInviteId =
     inviteId.length <= 12 ? inviteId : `${inviteId.slice(0, 6)}…${inviteId.slice(-4)}`;
+  const activeTheme =
+    typeof document !== 'undefined'
+      ? (document.documentElement.dataset['theme'] ?? 'cotton-paper')
+      : 'cotton-paper';
+  const motionDisabled =
+    typeof document !== 'undefined' &&
+    (document.documentElement.dataset['motion'] === 'off' ||
+      (typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches));
+  const isDarkTheme = activeTheme === 'midnight-study' || activeTheme === 'ink-slate';
+  const staticWordmarkSrc =
+    activeTheme === 'celadon-mist'
+      ? '/assets/brand/ailora-wordmark-celadon.webp'
+      : activeTheme === 'midnight-study'
+        ? '/assets/brand/ailora-wordmark-midnight.webp'
+        : activeTheme === 'ink-slate'
+          ? '/assets/brand/ailora-wordmark-slate.webp'
+          : '/assets/brand/ailora-wordmark-cotton.webp';
 
   return (
     <main className="onboarding-page">
@@ -289,6 +306,37 @@ export function OnboardingHero({
 
         {step === 'hero' ? (
           <div className="onboarding-card">
+            <div
+              className="mb-4 overflow-hidden rounded-2xl"
+              style={{
+                aspectRatio: '16 / 9',
+                maxHeight: '168px',
+                width: '100%',
+                marginInline: 'auto',
+                background: isDarkTheme ? 'transparent' : '#faf7ef',
+              }}
+              aria-hidden="true"
+            >
+              {motionDisabled || isDarkTheme ? (
+                <img
+                  src={staticWordmarkSrc}
+                  alt=""
+                  decoding="async"
+                  className="h-full w-full object-contain"
+                />
+              ) : (
+                <video
+                  src="/assets/companion/ailora-splash-morph-wide.mp4"
+                  poster="/assets/brand/ailora-wordmark-cotton.webp"
+                  autoPlay
+                  muted
+                  playsInline
+                  preload="metadata"
+                  className="h-full w-full object-cover"
+                  style={{ mixBlendMode: 'multiply' }}
+                />
+              )}
+            </div>
             <div className="onboarding-hero-head">
               <div className="onboarding-portrait">
                 <img

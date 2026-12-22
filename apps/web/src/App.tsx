@@ -370,6 +370,12 @@ export function App() {
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [streamingByThread, setStreamingByThread] = useState<Record<string, string>>({});
   const [turnErrorByThread, setTurnErrorByThread] = useState<Record<string, TurnErrorState>>({});
+  const [threadAlertsById, setThreadAlertsById] = useState<
+    Record<
+      string,
+      { readonly threadId: string; readonly excerpt: string; readonly createdAt: string }
+    >
+  >({});
   const streamingText = streamingByThread[activeThreadId] ?? null;
   const turnError = turnErrorByThread[activeThreadId] ?? null;
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
@@ -490,6 +496,12 @@ export function App() {
 
   useEffect(() => {
     activeThreadIdRef.current = activeThreadId;
+    setThreadAlertsById((prev) => {
+      if (!(activeThreadId in prev)) return prev;
+      const next = { ...prev };
+      delete next[activeThreadId];
+      return next;
+    });
   }, [activeThreadId]);
 
   useEffect(() => {
@@ -1265,6 +1277,28 @@ export function App() {
             delete next[eventThreadId];
             return next;
           });
+          if (eventThreadId !== activeThreadIdRef.current) {
+            const evtTs = Date.parse(evt.created_at ?? '');
+            const isRecentLive = Number.isFinite(evtTs) && Date.now() - evtTs < 90_000;
+            if (isRecentLive) {
+              const excerpt = contentText.replace(/\s+/g, ' ').slice(0, 64);
+              setThreadAlertsById((prev) => {
+                const next = {
+                  ...prev,
+                  [eventThreadId]: {
+                    threadId: eventThreadId,
+                    excerpt,
+                    createdAt: evt.created_at,
+                  },
+                };
+                // Keep at most the 3 newest unread cross-thread alerts.
+                const entries = Object.values(next)
+                  .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+                  .slice(0, 3);
+                return Object.fromEntries(entries.map((entry) => [entry.threadId, entry]));
+              });
+            }
+          }
         }
         scheduleCoalescedRefresh('messages:active', () => {
           void loadMessagesForThread(activeThreadIdRef.current);
@@ -2354,7 +2388,8 @@ export function App() {
 
   const handleSelectTheme = useCallback((pref: ThemePreference) => {
     setThemePref(pref);
-    const resolved = applyClientTheme(pref, { animate: true });
+    // Do NOT trigger a nested startViewTransition here; AnimatedThemeToggler owns the single circular wipe.
+    const resolved = applyClientTheme(pref, { animate: false });
     setResolvedTheme(resolved);
     void ailoraApi.patchSettings({ theme_id: resolved }).catch(() => undefined);
   }, []);
@@ -2785,6 +2820,38 @@ export function App() {
           requests={requests}
           capsuleItems={capsuleItems}
           digestItems={digestItems}
+          threadAlerts={Object.values(threadAlertsById)
+            .filter((alert) => {
+              const match = threads.find((tr) => tr.id === alert.threadId);
+              return Boolean(match && (match.kind === 'main' || match.kind === 'branch'));
+            })
+            .map((alert) => {
+              const match = threads.find((tr) => tr.id === alert.threadId)!;
+              return {
+                ...alert,
+                threadTitle: match.title || (match.kind === 'main' ? copy.branchMain : ''),
+              };
+            })
+            .filter((alert) => alert.threadTitle.length > 0)}
+          onDismissThreadAlert={(targetThreadId) => {
+            setThreadAlertsById((prev) => {
+              if (!(targetThreadId in prev)) return prev;
+              const next = { ...prev };
+              delete next[targetThreadId];
+              return next;
+            });
+          }}
+          onOpenThreadAlert={(targetThreadId) => {
+            setThreadAlertsById((prev) => {
+              if (!(targetThreadId in prev)) return prev;
+              const next = { ...prev };
+              delete next[targetThreadId];
+              return next;
+            });
+            setWorkspaceView('dialogue');
+            setActiveThreadId(targetThreadId);
+            void loadMessagesForThread(targetThreadId);
+          }}
           identityDocs={identityDocs}
           receiptEntry={showReceiptEntry ? latestReceiptEntry : null}
           onOpenReceipt={
@@ -2946,12 +3013,21 @@ export function App() {
                     ]);
                   }}
                   replyQuote={replyQuote}
+                  mentionBoards={boards}
+                  mentionItems={libraryItems}
+                  onAddContextRef={(ctxRef) => {
+                    setStagedRefs((prev) =>
+                      prev.some((r) => r.id === ctxRef.id) ? prev : [...prev.slice(-7), ctxRef],
+                    );
+                  }}
                   onClearReplyQuote={() => setReplyQuote(null)}
                   onStageFiles={handleStageChatFiles}
                   onRemoveAttachment={(libId) =>
                     setStagedAttachments((prev) => prev.filter((x) => x.library_item_id !== libId))
                   }
                   onToggleVoice={handleToggleVoice}
+                  streaming={streamingText !== null}
+                  onStop={handleStopActiveStream}
                   onSend={() => void sendMessageText()}
                   onKeyDown={handleComposerKeyDown}
                 />

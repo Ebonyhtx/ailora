@@ -35,9 +35,9 @@ describe('theme-init bootstrap', () => {
 
     expect(document.documentElement.dataset.theme).toBe('midnight-study');
     expect(document.documentElement.dataset.themePref).toBe('midnight-study');
-    expect(document.documentElement.style.backgroundColor).toBe('rgb(19, 18, 17)');
+    expect(document.documentElement.style.backgroundColor).toBe('rgb(21, 19, 16)');
     expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
-      '#131211',
+      '#151310',
     );
     expect(document.querySelector('meta[name="color-scheme"]')?.getAttribute('content')).toBe(
       'dark',
@@ -56,7 +56,7 @@ describe('theme-init bootstrap', () => {
 
     expect(document.documentElement.dataset.theme).toBe('midnight-study');
     expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
-      '#131211',
+      '#151310',
     );
 
     resetHead();
@@ -65,7 +65,7 @@ describe('theme-init bootstrap', () => {
 
     expect(document.documentElement.dataset.theme).toBe('cotton-paper');
     expect(document.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
-      '#f8f6f1',
+      '#faf6ee',
     );
   });
 

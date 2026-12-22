@@ -1,14 +1,14 @@
+import { LoaderCircle as Loader2 } from 'lucide-react';
 import {
-  WarningCircle as AlertCircle,
-  Check,
-  CaretDown as ChevronDown,
-  CaretRight as ChevronRight,
-  Clock,
-  GitDiff as FileDiff,
-  CircleNotch as Loader2,
-  ShieldWarning as ShieldAlert,
-  X,
-} from '@phosphor-icons/react';
+  AnimatedBadgeAlert as AlertCircle,
+  AnimatedCheck as Check,
+  AnimatedChevronDown as ChevronDown,
+  AnimatedChevronRight as ChevronRight,
+  AnimatedClock as Clock,
+  AnimatedGitCompare as FileDiff,
+  AnimatedBadgeAlert as ShieldAlert,
+  AnimatedX as X,
+} from './motion/icons/index.js';
 import { useState } from 'react';
 import type { InteractionQuestion } from '@ailora/protocol';
 import type { CopyBundle } from '../lib/i18n.js';
@@ -18,6 +18,12 @@ import {
   pickLocalizedLabel,
   type ChatCopy,
 } from '../lib/copy/chat.js';
+import { Badge } from './ui/badge.js';
+import {
+  Disclosure,
+  DisclosureContent,
+  DisclosureTrigger,
+} from './motion-primitives/disclosure.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import type { LocaleCode, RequestDetailPayload, RequestEntry } from '../lib/types.js';
 import { SoftScrollArea } from './SoftScroll.js';
@@ -425,12 +431,9 @@ export function RequestDetailDialog({
         >
           <div className="min-w-0 space-y-1.5">
             {detail && tone ? (
-              <span
-                className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium"
-                style={{ background: tone.bg, color: tone.fg }}
-              >
+              <Badge variant={detail.status === 'pending' ? 'warning' : 'secondary'}>
                 {statusLabel(detail.status)}
-              </span>
+              </Badge>
             ) : null}
             <h2 className="ailora-serif text-lg font-medium m-0 break-words">
               {detail?.title ?? (loading ? copy.chat.openingRecordShort : '')}
@@ -727,7 +730,7 @@ export function RequestDetailDialog({
                         {answered ? (
                           <div className="request-answer">
                             <span className="request-answer-mark" aria-hidden="true">
-                              <Check size={16} weight="bold" aria-hidden="true" />
+                              <Check size={16} weight="regular" aria-hidden="true" />
                             </span>
                             <span className="min-w-0 flex-1">
                               <span className="request-answer-caption">
@@ -745,38 +748,48 @@ export function RequestDetailDialog({
                         )}
                         {isChoice && options.length > 0 ? (
                           answered ? (
-                            <details className="request-fold">
-                              <summary>
-                                {copy.chat.seeOtherOptions}
-                                <ChevronDown size={16} aria-hidden="true" />
-                              </summary>
-                              <ul className="request-option-list">
-                                {options.map((opt) => {
-                                  const chosen = chosenMatches(opt.label, opt.id);
-                                  return (
-                                    <li
-                                      key={opt.id}
-                                      data-selected={chosen ? 'true' : 'false'}
-                                      className="request-option"
-                                    >
-                                      <span className="request-option-dot" aria-hidden="true">
-                                        {chosen ? (
-                                          <Check size={16} weight="bold" aria-hidden="true" />
-                                        ) : null}
-                                      </span>
-                                      <span className="min-w-0 flex-1">
-                                        <span className={chosen ? 'font-medium' : ''}>
-                                          {opt.label}
+                            <Disclosure className="request-fold">
+                              <DisclosureTrigger className="flex w-full cursor-pointer items-center justify-between border-0 bg-transparent py-2 text-xs text-muted-foreground hover:text-foreground">
+                                {({ open: expanded }) => (
+                                  <>
+                                    <span>{copy.chat.seeOtherOptions}</span>
+                                    <ChevronDown
+                                      size={15}
+                                      aria-hidden="true"
+                                      className={`transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`}
+                                    />
+                                  </>
+                                )}
+                              </DisclosureTrigger>
+                              <DisclosureContent>
+                                <ul className="request-option-list pt-1">
+                                  {options.map((opt) => {
+                                    const chosen = chosenMatches(opt.label, opt.id);
+                                    return (
+                                      <li
+                                        key={opt.id}
+                                        data-selected={chosen ? 'true' : 'false'}
+                                        className="request-option"
+                                      >
+                                        <span className="request-option-dot" aria-hidden="true">
+                                          {chosen ? (
+                                            <Check size={12} weight="regular" aria-hidden="true" />
+                                          ) : null}
                                         </span>
-                                        {opt.meta ? (
-                                          <span className="request-option-meta">{opt.meta}</span>
-                                        ) : null}
-                                      </span>
-                                    </li>
-                                  );
-                                })}
-                              </ul>
-                            </details>
+                                        <span className="min-w-0 flex-1">
+                                          <span className={chosen ? 'font-medium' : ''}>
+                                            {opt.label}
+                                          </span>
+                                          {opt.meta ? (
+                                            <span className="request-option-meta">{opt.meta}</span>
+                                          ) : null}
+                                        </span>
+                                      </li>
+                                    );
+                                  })}
+                                </ul>
+                              </DisclosureContent>
+                            </Disclosure>
                           ) : (
                             <ul className="request-option-list">
                               {options.map((opt) => (

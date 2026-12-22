@@ -1,14 +1,15 @@
 import { useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
-  CaretRight as ChevronRight,
-  CheckCircle,
-  Plug,
-  Plus,
-  ShieldCheck,
-  Trash as Trash2,
-  WarningCircle,
-} from '@phosphor-icons/react';
+  AnimatedArrowLeft as ArrowLeft,
+  AnimatedChevronRight as ChevronRight,
+  AnimatedCircleCheck as CheckCircle,
+  AnimatedBlocks as Plug,
+  AnimatedPlus as Plus,
+  AnimatedShieldCheck as ShieldCheck,
+  AnimatedTrash as Trash2,
+  AnimatedBadgeAlert as WarningCircle,
+} from '../motion/icons/index.js';
+
 import { Select } from '../ui/Select.js';
 import { Switch } from '../ui/Switch.js';
 import { ConfirmDialog } from '../ui/ConfirmDialog.js';

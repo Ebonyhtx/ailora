@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { MagnifyingGlass } from '@phosphor-icons/react';
+import { AnimatedMagnifyingGlass as MagnifyingGlass } from './motion/icons/index.js';
+
 import type { ThemePreference } from '@ailora/design-tokens';
 import type { CopyBundle } from '../lib/i18n.js';
 import { getSettingsCopy } from '../lib/copy/settings-bundle.js';

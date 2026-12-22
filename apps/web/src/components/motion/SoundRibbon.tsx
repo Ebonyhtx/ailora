@@ -1,50 +1,99 @@
-import { m } from 'motion/react';
 import type { PresenceState, ProgressState } from '@ailora/protocol';
-import { MOTION_EASE_TUPLES } from '../../lib/motion.js';
 import { useAiloraMotion } from '../../lib/motion-runtime.js';
 
 export type SoundRibbonState =
   'idle' | 'listening' | 'thinking' | 'working' | 'checking' | 'wait' | 'done';
 
-type RibbonPaths = readonly [string, string, string];
+export interface SoundBarSpec {
+  readonly x: number;
+  readonly height: number;
+  readonly delayMs: number;
+}
 
-// Every state and stroke shares the exact same `M + 3×C` command arity (20 numeric tokens)
-// so Motion's complex-value mixer interpolates every transition instead of snapping/truncating.
-export const RIBBON_PATHS: Readonly<Record<SoundRibbonState, RibbonPaths>> = {
+/**
+ * Wispr Flow-inspired streaming waveform capsule:
+ *   - Unformed dotted audio pulses glide IN from the left edge into the rounded capsule
+ *   - 9 integer-snapped vertical equalizer bars breathe smoothly inside the capsule
+ *   - A clean continuous polished ribbon glides OUT to the right edge
+ * Zero fake gibberish text; 100% GPU `transform` + `opacity` choreography.
+ */
+export const SOUND_BAR_SPECS: Readonly<Record<SoundRibbonState, readonly SoundBarSpec[]>> = {
   idle: [
-    'M 2 10 C 24 10 40 10 46 10 C 62 10 78 10 90 10 C 106 10 118 10 130 10',
-    'M 2 10 C 26 9.7 42 10.3 46 10 C 64 9.7 80 10.3 90 10 C 108 9.7 120 10 130 10',
-    'M 2 10 C 28 10.3 44 9.7 46 10 C 66 10.3 82 9.7 90 10 C 110 10.3 122 10 130 10',
+    { x: 2, height: 3, delayMs: 0 },
+    { x: 10, height: 3, delayMs: 0 },
+    { x: 18, height: 3, delayMs: 0 },
+    { x: 26, height: 3, delayMs: 0 },
+    { x: 34, height: 3, delayMs: 0 },
+    { x: 42, height: 3, delayMs: 0 },
+    { x: 50, height: 3, delayMs: 0 },
+    { x: 58, height: 3, delayMs: 0 },
+    { x: 66, height: 3, delayMs: 0 },
   ],
   listening: [
-    'M 2 10 C 14 2 26 18 46 10 C 62 2 76 18 90 10 C 104 4 118 15 130 10',
-    'M 2 10 C 16 17 30 4 46 10 C 64 17 78 4 90 10 C 106 16 120 5 130 10',
-    'M 2 10 C 18 6 34 14 46 10 C 66 6 80 14 90 10 C 108 6 122 13 130 10',
+    { x: 2, height: 6, delayMs: 0 },
+    { x: 10, height: 11, delayMs: 90 },
+    { x: 18, height: 16, delayMs: 180 },
+    { x: 26, height: 12, delayMs: 60 },
+    { x: 34, height: 18, delayMs: 220 },
+    { x: 42, height: 13, delayMs: 130 },
+    { x: 50, height: 16, delayMs: 270 },
+    { x: 58, height: 10, delayMs: 150 },
+    { x: 66, height: 6, delayMs: 40 },
   ],
   thinking: [
-    'M 2 10 C 20 7 34 13 46 10 C 62 7 78 13 90 10 C 106 7 118 12 130 10',
-    'M 2 10 C 22 13 36 7 46 10 C 64 13 80 7 90 10 C 108 13 120 8 130 10',
-    'M 2 10 C 18 9 34 11 46 10 C 64 9 80 11 90 10 C 108 9 122 10.5 130 10',
+    { x: 2, height: 5, delayMs: 0 },
+    { x: 10, height: 8, delayMs: 120 },
+    { x: 18, height: 12, delayMs: 240 },
+    { x: 26, height: 15, delayMs: 360 },
+    { x: 34, height: 16, delayMs: 480 },
+    { x: 42, height: 14, delayMs: 600 },
+    { x: 50, height: 11, delayMs: 720 },
+    { x: 58, height: 8, delayMs: 840 },
+    { x: 66, height: 5, delayMs: 960 },
   ],
   working: [
-    'M 2 10 C 12 2 26 18 46 10 C 62 2 76 18 90 10 C 104 2 120 17 130 10',
-    'M 2 10 C 14 17 30 3 46 10 C 64 17 78 3 90 10 C 106 17 122 4 130 10',
-    'M 2 10 C 16 5 32 15 46 10 C 64 5 80 15 90 10 C 108 5 122 14 130 10',
+    { x: 2, height: 7, delayMs: 0 },
+    { x: 10, height: 14, delayMs: 140 },
+    { x: 18, height: 10, delayMs: 280 },
+    { x: 26, height: 17, delayMs: 70 },
+    { x: 34, height: 12, delayMs: 210 },
+    { x: 42, height: 17, delayMs: 350 },
+    { x: 50, height: 10, delayMs: 110 },
+    { x: 58, height: 14, delayMs: 250 },
+    { x: 66, height: 7, delayMs: 390 },
   ],
   checking: [
-    'M 2 10 C 16 5 30 15 46 10 C 66 5 80 15 90 10 C 106 6 120 14 130 10',
-    'M 2 10 C 18 15 32 5 46 10 C 68 15 82 5 90 10 C 108 14 122 6 130 10',
-    'M 2 10 C 20 8 34 12 46 10 C 70 8 84 12 90 10 C 110 9 122 11 130 10',
+    { x: 2, height: 5, delayMs: 0 },
+    { x: 10, height: 10, delayMs: 110 },
+    { x: 18, height: 14, delayMs: 220 },
+    { x: 26, height: 10, delayMs: 330 },
+    { x: 34, height: 15, delayMs: 440 },
+    { x: 42, height: 10, delayMs: 330 },
+    { x: 50, height: 14, delayMs: 220 },
+    { x: 58, height: 10, delayMs: 110 },
+    { x: 66, height: 5, delayMs: 0 },
   ],
   wait: [
-    'M 2 10 C 22 9 34 11 46 10 C 64 9 78 11 90 10 C 106 9 120 11 130 10',
-    'M 2 10 C 24 10.4 38 9.6 46 10 C 66 10.4 80 9.6 90 10 C 108 10.4 122 9.7 130 10',
-    'M 2 10 C 26 10.2 40 9.8 46 10 C 68 10.2 82 9.8 90 10 C 110 10.2 124 10 130 10',
+    { x: 2, height: 4, delayMs: 0 },
+    { x: 10, height: 6, delayMs: 180 },
+    { x: 18, height: 8, delayMs: 360 },
+    { x: 26, height: 10, delayMs: 540 },
+    { x: 34, height: 12, delayMs: 720 },
+    { x: 42, height: 10, delayMs: 540 },
+    { x: 50, height: 8, delayMs: 360 },
+    { x: 58, height: 6, delayMs: 180 },
+    { x: 66, height: 4, delayMs: 0 },
   ],
   done: [
-    'M 2 10 C 18 10 32 10 46 10 C 64 10 78 10 90 10 C 108 10 122 10 130 10',
-    'M 2 10 C 20 9.8 34 10.2 46 10 C 66 9.8 80 10.2 90 10 C 110 9.8 122 10 130 10',
-    'M 2 10 C 22 10.1 38 9.9 46 10 C 68 10.1 82 9.9 90 10 C 112 10.1 124 10 130 10',
+    { x: 2, height: 4, delayMs: 0 },
+    { x: 10, height: 4, delayMs: 0 },
+    { x: 18, height: 4, delayMs: 0 },
+    { x: 26, height: 4, delayMs: 0 },
+    { x: 34, height: 4, delayMs: 0 },
+    { x: 42, height: 4, delayMs: 0 },
+    { x: 50, height: 4, delayMs: 0 },
+    { x: 58, height: 4, delayMs: 0 },
+    { x: 66, height: 4, delayMs: 0 },
   ],
 };
 
@@ -87,80 +136,86 @@ export interface SoundRibbonProps {
   readonly className?: string | undefined;
 }
 
-/**
- * Flowing ribbon wave rendered as pure inline SVG (no raster, no noisy gradients).
- * Idle/done settle into a quiet hairline; active thinking/listening/working/checking paths
- * morph smoothly via Motion and a short dash travels along the primary stroke.
- */
 export function SoundRibbon({
   state = 'idle',
   variant = 'dock',
   className = '',
 }: SoundRibbonProps) {
-  const { reduced, soft, fast } = useAiloraMotion();
-  const paths = RIBBON_PATHS[state];
-  const morphTransition = reduced
-    ? { duration: 0 }
-    : { duration: soft ? 0.22 : 0.44, ease: MOTION_EASE_TUPLES.calm };
+  const { reduced, soft } = useAiloraMotion();
+  const allBars = SOUND_BAR_SPECS[state];
+  const bars = variant === 'caption' ? allBars.slice(1, 8) : allBars;
+  const viewBox = variant === 'caption' ? '8 0 56 20' : '0 0 72 20';
+  const showFlow = variant === 'dock' && state !== 'idle' && state !== 'done';
 
-  return (
+  const waveSvg = (
     <svg
-      className={`sound-ribbon sound-ribbon-${variant} ${className}`.trim()}
+      className={`sound-ribbon sound-ribbon-${variant} ${showFlow ? '' : className}`.trim()}
       data-state={state}
       data-variant={variant}
       data-reduced={reduced ? 'true' : 'false'}
       data-soft={soft ? 'true' : 'false'}
-      viewBox="0 0 132 20"
+      viewBox={viewBox}
       preserveAspectRatio="xMidYMid meet"
+      shapeRendering="geometricPrecision"
       aria-hidden="true"
       focusable="false"
     >
-      <m.path
-        className="sound-ribbon-line sound-ribbon-line-a"
-        d={paths[0]}
-        animate={{ d: paths[0] }}
-        transition={morphTransition}
-        fill="none"
-        stroke="var(--ailora-accent-seal)"
-        strokeWidth="1.35"
-        strokeLinecap="round"
-        vectorEffect="non-scaling-stroke"
-      />
-      <m.path
-        className="sound-ribbon-line sound-ribbon-line-b"
-        d={paths[1]}
-        animate={{ d: paths[1] }}
-        transition={{ ...morphTransition, delay: reduced ? 0 : fast * 0.12 }}
-        fill="none"
-        stroke="var(--ailora-accent-indigo)"
-        strokeWidth="1"
-        strokeLinecap="round"
-        vectorEffect="non-scaling-stroke"
-      />
-      <m.path
-        className="sound-ribbon-line sound-ribbon-line-c"
-        d={paths[2]}
-        animate={{ d: paths[2] }}
-        transition={{ ...morphTransition, delay: reduced ? 0 : fast * 0.2 }}
-        fill="none"
-        stroke="var(--ailora-accent-sage)"
-        strokeWidth="0.85"
-        strokeLinecap="round"
-        vectorEffect="non-scaling-stroke"
-      />
-      <m.path
-        className="sound-ribbon-stream"
-        d={paths[0]}
-        animate={{ d: paths[0] }}
-        transition={morphTransition}
-        fill="none"
-        stroke="var(--ailora-accent-seal)"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-        strokeDasharray="12 120"
-        pathLength="132"
-        vectorEffect="non-scaling-stroke"
-      />
+      {bars.map((bar, idx) => (
+        <rect
+          key={bar.x}
+          className={`sound-bar sound-bar-${idx}`}
+          x={bar.x}
+          y={(20 - bar.height) / 2}
+          width={3.6}
+          height={bar.height}
+          rx={1.8}
+          style={
+            reduced
+              ? undefined
+              : ({
+                  animationDelay: `${bar.delayMs}ms`,
+                } as React.CSSProperties)
+          }
+        />
+      ))}
     </svg>
+  );
+
+  if (variant !== 'dock') {
+    return waveSvg;
+  }
+
+  const streamBars = Array.from({ length: 24 }, (_, idx) => idx);
+  const active = state !== 'idle' && state !== 'done';
+
+  return (
+    <span
+      className={`wispr-stream-shell ${className}`.trim()}
+      data-state={state}
+      data-active={active ? 'true' : 'false'}
+      data-reduced={reduced ? 'true' : 'false'}
+      data-soft={soft ? 'true' : 'false'}
+      aria-hidden="true"
+    >
+      <span className="wispr-stream-crest" />
+      <span className="wispr-stream-viewport">
+        {streamBars.map((idx) => {
+          const amp = 0.42 + (Math.sin(idx * 1.45) + 1) * 0.29 + (Math.cos(idx * 2.3) + 1) * 0.14;
+          return (
+            <span
+              key={idx}
+              className="wispr-stream-bar"
+              style={
+                {
+                  '--wispr-i': idx,
+                  '--wispr-amp': amp.toFixed(2),
+                  animationDelay: `${-(idx * (soft ? 160 : 120))}ms`,
+                } as React.CSSProperties
+              }
+            />
+          );
+        })}
+      </span>
+    </span>
   );
 }

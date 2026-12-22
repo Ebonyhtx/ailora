@@ -314,7 +314,7 @@ describe('app_bundle integration in chat and collection', () => {
         onPromoteLibraryToBoard={vi.fn(async () => undefined)}
       />,
     );
-    fireEvent.click(screen.getByText('多文件应用'));
+    fireEvent.click(screen.getByRole('button', { name: '多文件应用' }));
     const iframe = await waitFor(() => {
       const el = document.querySelector('iframe[data-preview-mode="per_bundle"]');
       expect(el).toBeTruthy();

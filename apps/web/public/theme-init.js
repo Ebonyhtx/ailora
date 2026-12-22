@@ -8,10 +8,10 @@
       window.matchMedia('(prefers-color-scheme: dark)').matches;
     var resolved = pref === 'system' ? (darkMedia ? 'midnight-study' : 'cotton-paper') : pref;
     var surfaces = {
-      'cotton-paper': '#f8f6f1',
-      'celadon-mist': '#f2f6f4',
-      'midnight-study': '#131211',
-      'ink-slate': '#101418',
+      'cotton-paper': '#faf6ee',
+      'celadon-mist': '#f0f6f5',
+      'midnight-study': '#151310',
+      'ink-slate': '#0f1520',
     };
     var valid = Object.prototype.hasOwnProperty.call(surfaces, resolved)
       ? resolved

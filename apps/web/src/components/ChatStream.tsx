@@ -9,25 +9,43 @@ import {
   useState,
 } from 'react';
 import {
-  ArrowDown,
-  Check,
-  CaretLeft as ChevronLeft,
-  CaretRight as ChevronRight,
-  Copy,
-  DotsThree,
-  ArrowSquareOut as ExternalLink,
-  FileXls as FileSpreadsheet,
-  FileText,
-  FilmStrip as Film,
-  PresentationChart as Presentation,
-  Quotes,
-  ArrowBendUpLeft as Reply,
-  SpeakerHigh as Volume2,
-  WarningCircle as AlertCircle,
-  X,
-} from '@phosphor-icons/react';
+  Ellipsis as DotsThree,
+  FileSpreadsheet,
+  Film,
+  Presentation,
+  Quote as Quotes,
+} from 'lucide-react';
+import {
+  AnimatedArrowDown as ArrowDown,
+  AnimatedCheck as Check,
+  AnimatedChevronLeft as ChevronLeft,
+  AnimatedChevronRight as ChevronRight,
+  AnimatedCopy as Copy,
+  AnimatedExternalLink as ExternalLink,
+  AnimatedFileText as FileText,
+  AnimatedCornerUpLeft as Reply,
+  AnimatedVolume as Volume2,
+  AnimatedBadgeAlert as AlertCircle,
+  AnimatedX as X,
+} from './motion/icons/index.js';
 import { Tooltip } from './ui/Tooltip.js';
-import { AppSquircleIcon, deriveAppIconSpec, resolveAppIconSpec } from './AppSquircleIcon.js';
+import { AnimatePresence, m } from 'motion/react';
+import {
+  Questionnaire,
+  QuestionnaireActions,
+  QuestionnaireChoice,
+  QuestionnaireChoices,
+  QuestionnaireInput,
+  QuestionnaireItem,
+  QuestionnaireNext,
+  QuestionnairePrevious,
+  QuestionnaireProgress,
+  QuestionnaireSkip,
+  QuestionnaireSubmit,
+  QuestionnaireTitle,
+} from './ui/questionnaire.js';
+import { MorphingText } from './magicui/morphing-text.js';
+import { CardBody, CardContainer, CardItem } from './aceternity/3d-card.js';
 import { useTiltSpotlight } from '../lib/use-tilt-spotlight.js';
 import { useModalOverlay } from './ui/useAiloraDialog.js';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -499,24 +517,33 @@ function BoardPreviewCard({
   const isBundle = block.presentation_surface === 'app_bundle';
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
   const [resolvedLibId, setResolvedLibId] = useState<string | null>(block.library_item_id ?? null);
-  const [appIconSpec, setAppIconSpec] = useState(() =>
-    deriveAppIconSpec(block.title, block.board_id),
-  );
-  const previewTilt = useTiltSpotlight<HTMLDivElement>();
 
   useEffect(() => {
     let active = true;
     const loadPreview = async () => {
       let libId = block.library_item_id;
+      let inlineConfigHtml = '';
       try {
         const boards = await loadBoardsForPreview();
         const board = boards.items.find((item) => item.id === block.board_id);
         if (board) {
-          if (active) setAppIconSpec(resolveAppIconSpec(board));
           libId = libId ?? board.entry_library_item_id ?? undefined;
+          try {
+            const parsed = JSON.parse(board.config_json) as { html?: unknown };
+            if (typeof parsed.html === 'string' && parsed.html.trim()) {
+              inlineConfigHtml = parsed.html;
+            }
+          } catch {
+            // ignore invalid config_json
+          }
         }
       } catch {
         libId = libId ?? undefined;
+      }
+      if (!isBundle && inlineConfigHtml) {
+        if (active) setPreviewHtml(inlineConfigHtml);
+        if (libId && active) setResolvedLibId(libId);
+        return;
       }
       if (!libId) return;
       if (active) setResolvedLibId(libId);
@@ -530,7 +557,6 @@ function BoardPreviewCard({
     };
   }, [block.board_id, block.library_item_id, isBundle]);
 
-  const summary = block.summary?.trim() || copy.chat.boardSummaryFallback;
   const pendingCheck = block.acceptance_status === 'env_unavailable';
   const previewSrcDoc = previewHtml
     ? buildSandboxedBoardDocument(
@@ -540,77 +566,84 @@ function BoardPreviewCard({
         ((typeof document !== 'undefined' && document.documentElement.dataset['theme']) as
           ThemeId | undefined) ?? 'cotton-paper',
         {},
+        [],
+        { preview: true },
       )
     : '';
 
   return (
-    <div
-      ref={previewTilt.ref}
-      onPointerMove={previewTilt.onPointerMove}
-      onPointerLeave={previewTilt.onPointerLeave}
-      className="deliverable-doc-card board-preview-card tilt-spotlight"
-      role="button"
-      tabIndex={0}
-      aria-label={`${copy.chat.openApp} ${block.title}${pendingCheck ? ` · ${copy.chat.pendingCheckBadge}` : ''}`}
-      onClick={() => onOpenBoard?.(block.board_id)}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          onOpenBoard?.(block.board_id);
-        }
-      }}
-    >
-      <span className="board-preview-thumb" aria-hidden="true">
-        {isBundle && resolvedLibId ? (
-          <Suspense fallback={<span className="board-preview-placeholder" aria-hidden="true" />}>
-            <BundlePreviewFrame
-              libraryItemId={resolvedLibId}
-              title={block.title}
-              copy={copy}
-              frameClassName="board-preview-frame"
-              tabIndex={-1}
-              showNotice={false}
-            />
-          </Suspense>
-        ) : previewHtml ? (
-          <iframe
-            title=""
-            srcDoc={previewSrcDoc}
-            sandbox={MICRO_CARD_SANDBOX}
-            tabIndex={-1}
-            loading="lazy"
-            className="board-preview-frame"
-          />
-        ) : (
-          <span className="board-preview-placeholder" />
-        )}
-      </span>
-      <span className="board-preview-body">
-        <span className="board-preview-title-row">
-          <AppSquircleIcon spec={appIconSpec} size={48} />
-          <span className="board-preview-title">{block.title}</span>
-        </span>
-        <span className="board-preview-summary">{summary}</span>
-      </span>
-      {pendingCheck ? (
-        <span className="board-preview-pending">
-          <AlertCircle size={14} aria-hidden="true" />
-          <span>{copy.chat.pendingCheckBadge}</span>
-          <span className="board-preview-pending-hint">{copy.chat.pendingCheckHint}</span>
-        </span>
-      ) : null}
-      <span className="board-preview-foot">
-        <span className="board-preview-badge">
-          <span>{copy.chat.boardBadgeApp}</span>
-        </span>
-        <span className="board-preview-open">{copy.chat.openApp}</span>
-        <ExternalLink
-          size={16}
-          aria-hidden="true"
-          className="shrink-0 text-[var(--ailora-text-muted)]"
-        />
-      </span>
-    </div>
+    <CardContainer containerClassName="board-preview-3d-shell">
+      <CardBody className="relative">
+        <div
+          className="deliverable-doc-card board-preview-card"
+          role="button"
+          tabIndex={0}
+          aria-label={`${copy.chat.openApp} ${block.title}${pendingCheck ? ` · ${copy.chat.pendingCheckBadge}` : ''}`}
+          onClick={() => onOpenBoard?.(block.board_id)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              onOpenBoard?.(block.board_id);
+            }
+          }}
+        >
+          <span className="board-preview-thumb" aria-hidden="true">
+            {isBundle && resolvedLibId ? (
+              <Suspense
+                fallback={<span className="board-preview-placeholder" aria-hidden="true" />}
+              >
+                <BundlePreviewFrame
+                  libraryItemId={resolvedLibId}
+                  title={block.title}
+                  copy={copy}
+                  frameClassName="board-preview-frame"
+                  tabIndex={-1}
+                  showNotice={false}
+                />
+              </Suspense>
+            ) : previewHtml ? (
+              <iframe
+                title=""
+                srcDoc={previewSrcDoc}
+                sandbox={MICRO_CARD_SANDBOX}
+                tabIndex={-1}
+                loading="lazy"
+                scrolling="no"
+                className="board-preview-frame"
+              />
+            ) : (
+              <span className="board-preview-placeholder">
+                <span className="ailora-serif text-sm opacity-75">{block.title}</span>
+              </span>
+            )}
+          </span>
+        </div>
+        {pendingCheck ? (
+          <CardItem
+            translateZ={36}
+            className="pointer-events-none"
+            style={{ position: 'absolute', left: 10, top: 10, zIndex: 10 }}
+          >
+            <span
+              className="board-preview-pending"
+              style={{
+                margin: 0,
+                borderRadius: 999,
+                background: 'color-mix(in srgb, var(--ailora-surface-elevated) 92%, transparent)',
+                backdropFilter: 'blur(8px)',
+              }}
+            >
+              <AlertCircle size={13} aria-hidden="true" />
+              <span>{copy.chat.pendingCheckBadge}</span>
+            </span>
+          </CardItem>
+        ) : null}
+        <CardItem translateZ={48} className="board-preview-open-pill" aria-hidden="true">
+          <span>{copy.chat.openApp}</span>
+          <ExternalLink size={13} className="shrink-0" />
+        </CardItem>
+      </CardBody>
+    </CardContainer>
   );
 }
 
@@ -833,6 +866,8 @@ export function ChatStream({
   const [formAnswers, setFormAnswers] = useState<Record<string, Record<string, string | string[]>>>(
     {},
   );
+  const [questionSteps, setQuestionSteps] = useState<Record<string, number>>({});
+  const [questionDirections, setQuestionDirections] = useState<Record<string, 1 | -1>>({});
   const [otherOpen, setOtherOpen] = useState<Record<string, Record<string, boolean>>>({});
   const [otherDrafts, setOtherDrafts] = useState<Record<string, Record<string, string>>>({});
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -1575,39 +1610,43 @@ export function ChatStream({
       const otherVal = msgOtherDrafts[q.id] ?? '';
       return {
         body: (
-          <div className="space-y-3">
-            <div className="slip-option-list" role="group" aria-label={q.prompt}>
-              {(q.options ?? []).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className="slip-option-btn"
-                  onClick={() => {
-                    dismissSoon(msg.id);
-                    onResolveChoice(msg.id, opt.label, [opt.id], { [q.id]: opt.id });
-                  }}
+          <Questionnaire>
+            <QuestionnaireItem>
+              <QuestionnaireChoices role="group" aria-label={q.prompt}>
+                {(q.options ?? []).map((opt) => (
+                  <QuestionnaireChoice
+                    key={opt.id}
+                    type="radio"
+                    name={`q-${msg.id}-${q.id}`}
+                    value={opt.id}
+                    checked={false}
+                    onCheckedChange={() => {
+                      dismissSoon(msg.id);
+                      onResolveChoice(msg.id, opt.label, [opt.id], { [q.id]: opt.id });
+                    }}
+                  >
+                    {opt.label}
+                  </QuestionnaireChoice>
+                ))}
+                <QuestionnaireChoice
+                  type="radio"
+                  name={`q-${msg.id}-${q.id}`}
+                  value="__other__"
+                  checked={isOther}
+                  onCheckedChange={() =>
+                    setOtherOpen((prev) => ({
+                      ...prev,
+                      [msg.id]: { ...prev[msg.id], [q.id]: !isOther },
+                    }))
+                  }
                 >
-                  <span>{opt.label}</span>
-                </button>
-              ))}
-              <button
-                type="button"
-                aria-expanded={isOther}
-                className="slip-option-btn slip-option-other"
-                data-active={isOther ? 'true' : undefined}
-                onClick={() =>
-                  setOtherOpen((prev) => ({
-                    ...prev,
-                    [msg.id]: { ...prev[msg.id], [q.id]: !isOther },
-                  }))
-                }
-              >
-                {copy.chat.somethingElse}
-              </button>
-            </div>
+                  {copy.chat.somethingElse}
+                </QuestionnaireChoice>
+              </QuestionnaireChoices>
+            </QuestionnaireItem>
             {isOther ? (
-              <div className="slip-inline-input">
-                <input
+              <div className="flex items-center gap-2">
+                <QuestionnaireInput
                   type="text"
                   value={otherVal}
                   aria-label={copy.fieldCustomOptionLabel}
@@ -1618,12 +1657,9 @@ export function ChatStream({
                     }))
                   }
                   placeholder={copy.chat.customOptionPlaceholderShort}
-                  className="slip-text-input"
                 />
-                <button
-                  type="button"
+                <QuestionnaireSubmit
                   disabled={!otherVal.trim()}
-                  className="slip-btn slip-btn-primary"
                   onClick={() => {
                     const clean = otherVal.trim();
                     if (!clean) return;
@@ -1632,10 +1668,10 @@ export function ChatStream({
                   }}
                 >
                   {copy.composerSend}
-                </button>
+                </QuestionnaireSubmit>
               </div>
             ) : null}
-          </div>
+          </Questionnaire>
         ),
         footer: quickHint,
       };
@@ -1704,140 +1740,241 @@ export function ChatStream({
       onResolveChoice(msg.id, finalSummary, flatSelected, finalAnswers);
     };
 
+    const isQuestionAnswered = (q: (typeof questions)[number]): boolean => {
+      const ans = msgAnswers[q.id];
+      const otherTextVal = (msgOtherDrafts[q.id] ?? '').trim();
+      if (q.kind === 'multi_select') {
+        return (
+          (Array.isArray(ans) && ans.length > 0) ||
+          (Boolean(msgOtherOpen[q.id]) && Boolean(otherTextVal))
+        );
+      }
+      if (q.kind === 'text') {
+        return typeof ans === 'string' && ans.trim().length > 0;
+      }
+      return (
+        (typeof ans === 'string' && ans.trim().length > 0) ||
+        (Boolean(msgOtherOpen[q.id]) && Boolean(otherTextVal))
+      );
+    };
+    const isMultiStep = questions.length > 1;
+    const rawStep = questionSteps[msg.id] ?? 0;
+    const stepIndex = Math.max(0, Math.min(rawStep, Math.max(0, questions.length - 1)));
+    const stepDir = questionDirections[msg.id] ?? 1;
+    const currentQuestion = questions[stepIndex]!;
+    const isLastStep = stepIndex >= questions.length - 1;
+    const currentStepValid = !currentQuestion.required || isQuestionAnswered(currentQuestion);
+    const goToStep = (nextIdx: number) => {
+      const clamped = Math.max(0, Math.min(nextIdx, questions.length - 1));
+      setQuestionDirections((prev) => ({
+        ...prev,
+        [msg.id]: clamped >= stepIndex ? 1 : -1,
+      }));
+      setQuestionSteps((prev) => ({ ...prev, [msg.id]: clamped }));
+    };
+
+    const reducedMotion = prefersReducedMotion();
+    const visibleQuestions = isMultiStep
+      ? [{ q: currentQuestion, qIdx: stepIndex }]
+      : questions.map((q, qIdx) => ({ q, qIdx }));
+    const progressPct = questions.length > 0 ? ((stepIndex + 1) / questions.length) * 100 : 100;
+
     return {
       body: (
-        <div className="space-y-4">
-          {questions.map((q, qIdx) => {
-            const curVal = msgAnswers[q.id];
-            const isOther = Boolean(msgOtherOpen[q.id]);
-            const otherVal = msgOtherDrafts[q.id] ?? '';
-            const showPromptHeader = questions.length > 1 || q.prompt !== slip.prompt;
-            return (
-              <div key={q.id} className="space-y-2.5">
-                {showPromptHeader ? (
-                  <div className="slip-question-prompt">
-                    {questions.length > 1 ? `${qIdx + 1}. ` : ''}
-                    {q.prompt}
-                  </div>
-                ) : null}
+        <Questionnaire>
+          {isMultiStep ? (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <QuestionnaireProgress>
+                  {stepIndex + 1} / {questions.length}
+                </QuestionnaireProgress>
+                <div className="flex items-center gap-1" aria-hidden="true">
+                  {questions.map((pq, pIdx) => (
+                    <span
+                      key={pq.id}
+                      className="h-1.5 rounded-full transition-all duration-200"
+                      style={{
+                        width: pIdx === stepIndex ? 18 : 6,
+                        background:
+                          pIdx === stepIndex
+                            ? 'var(--ailora-text-primary)'
+                            : pIdx < stepIndex
+                              ? 'color-mix(in srgb, var(--ailora-text-primary) 42%, transparent)'
+                              : 'var(--ailora-border-strong)',
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+              <div
+                className="h-[2px] w-full overflow-hidden rounded-full"
+                style={{ background: 'var(--ailora-border-subtle)' }}
+                aria-hidden="true"
+              >
+                <div
+                  className="h-full rounded-full transition-all duration-250"
+                  style={{
+                    width: `${progressPct}%`,
+                    background: 'var(--ailora-text-primary)',
+                  }}
+                />
+              </div>
+            </div>
+          ) : null}
+          <AnimatePresence mode="wait" initial={false}>
+            <m.div
+              key={isMultiStep ? `${msg.id}-step-${currentQuestion.id}` : `${msg.id}-all`}
+              initial={reducedMotion ? false : { opacity: 0, x: isMultiStep ? stepDir * 24 : 0 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={
+                reducedMotion ? { opacity: 0 } : { opacity: 0, x: isMultiStep ? stepDir * -24 : 0 }
+              }
+              transition={{ duration: reducedMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
+              className="w-full min-w-0"
+            >
+              {visibleQuestions.map(({ q, qIdx }) => {
+                const curVal = msgAnswers[q.id];
+                const isOther = Boolean(msgOtherOpen[q.id]);
+                const otherVal = msgOtherDrafts[q.id] ?? '';
+                const showPromptHeader = isMultiStep || q.prompt !== slip.prompt;
+                return (
+                  <QuestionnaireItem key={q.id}>
+                    {showPromptHeader ? (
+                      <QuestionnaireTitle className="text-[14px]">
+                        {isMultiStep ? `${qIdx + 1}. ` : ''}
+                        {q.prompt}
+                      </QuestionnaireTitle>
+                    ) : null}
 
-                {q.kind === 'text' ? (
-                  <input
-                    type="text"
-                    value={typeof curVal === 'string' ? curVal : ''}
-                    aria-label={q.prompt || copy.fieldAnswerLabel}
-                    onChange={(e) =>
-                      setFormAnswers((prev) => ({
-                        ...prev,
-                        [msg.id]: { ...prev[msg.id], [q.id]: e.target.value },
-                      }))
-                    }
-                    placeholder={q.placeholder ?? copy.chat.answerPlaceholder}
-                    className="slip-text-input"
-                  />
-                ) : (
-                  <div className="space-y-2.5">
-                    <div className="slip-option-list">
-                      {(q.options ?? []).map((opt) => {
-                        const active =
-                          q.kind === 'multi_select'
-                            ? Array.isArray(curVal) && curVal.includes(opt.id)
-                            : curVal === opt.id && !isOther;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            aria-pressed={active}
-                            className="slip-option-btn"
-                            data-active={active ? 'true' : undefined}
-                            onClick={() => {
-                              if (q.kind === 'multi_select') {
-                                const prevArr = Array.isArray(curVal) ? curVal : [];
-                                const nextArr = prevArr.includes(opt.id)
-                                  ? prevArr.filter((x) => x !== opt.id)
-                                  : [...prevArr, opt.id];
-                                setFormAnswers((prev) => ({
-                                  ...prev,
-                                  [msg.id]: { ...prev[msg.id], [q.id]: nextArr },
-                                }));
-                              } else {
-                                setOtherOpen((prev) => ({
-                                  ...prev,
-                                  [msg.id]: { ...prev[msg.id], [q.id]: false },
-                                }));
-                                setFormAnswers((prev) => ({
-                                  ...prev,
-                                  [msg.id]: { ...prev[msg.id], [q.id]: opt.id },
-                                }));
-                              }
-                            }}
-                          >
-                            <span className="slip-option-label">
-                              {opt.preview_color ? (
-                                <span
-                                  className="slip-theme-dot"
-                                  style={{ background: opt.preview_color }}
-                                  aria-hidden="true"
-                                />
-                              ) : null}
-                              <span>{opt.label}</span>
-                            </span>
-                            <span className="slip-option-indicator" aria-hidden="true">
-                              {active ? '✓' : ''}
-                            </span>
-                          </button>
-                        );
-                      })}
-                      {q.kind !== 'theme' ? (
-                        <button
-                          type="button"
-                          aria-pressed={isOther}
-                          className="slip-option-btn slip-option-other"
-                          data-active={isOther ? 'true' : undefined}
-                          onClick={() =>
-                            setOtherOpen((prev) => ({
-                              ...prev,
-                              [msg.id]: { ...prev[msg.id], [q.id]: !isOther },
-                            }))
-                          }
-                        >
-                          {copy.chat.somethingElse}
-                        </button>
-                      ) : null}
-                    </div>
-                    {isOther ? (
-                      <input
+                    {q.kind === 'text' ? (
+                      <QuestionnaireInput
                         type="text"
-                        value={otherVal}
-                        aria-label={copy.fieldCustomOptionLabel}
+                        value={typeof curVal === 'string' ? curVal : ''}
+                        aria-label={q.prompt || copy.fieldAnswerLabel}
                         onChange={(e) =>
-                          setOtherDrafts((prev) => ({
+                          setFormAnswers((prev) => ({
                             ...prev,
                             [msg.id]: { ...prev[msg.id], [q.id]: e.target.value },
                           }))
                         }
-                        placeholder={copy.chat.customOptionPlaceholder}
-                        className="slip-text-input"
+                        placeholder={q.placeholder ?? copy.chat.answerPlaceholder}
                       />
-                    ) : null}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <QuestionnaireChoices>
+                          {(q.options ?? []).map((opt) => {
+                            const active =
+                              q.kind === 'multi_select'
+                                ? Array.isArray(curVal) && curVal.includes(opt.id)
+                                : curVal === opt.id && !isOther;
+                            return (
+                              <QuestionnaireChoice
+                                key={opt.id}
+                                type={q.kind === 'multi_select' ? 'checkbox' : 'radio'}
+                                name={`q-${msg.id}-${q.id}`}
+                                value={opt.id}
+                                checked={active}
+                                onCheckedChange={() => {
+                                  if (q.kind === 'multi_select') {
+                                    const prevArr = Array.isArray(curVal) ? curVal : [];
+                                    const nextArr = prevArr.includes(opt.id)
+                                      ? prevArr.filter((x) => x !== opt.id)
+                                      : [...prevArr, opt.id];
+                                    setFormAnswers((prev) => ({
+                                      ...prev,
+                                      [msg.id]: { ...prev[msg.id], [q.id]: nextArr },
+                                    }));
+                                  } else {
+                                    setOtherOpen((prev) => ({
+                                      ...prev,
+                                      [msg.id]: { ...prev[msg.id], [q.id]: false },
+                                    }));
+                                    setFormAnswers((prev) => ({
+                                      ...prev,
+                                      [msg.id]: { ...prev[msg.id], [q.id]: opt.id },
+                                    }));
+                                  }
+                                }}
+                              >
+                                <span className="inline-flex items-center gap-2">
+                                  {opt.preview_color ? (
+                                    <span
+                                      className="slip-theme-dot"
+                                      style={{ background: opt.preview_color }}
+                                      aria-hidden="true"
+                                    />
+                                  ) : null}
+                                  <span>{opt.label}</span>
+                                </span>
+                              </QuestionnaireChoice>
+                            );
+                          })}
+                          {q.kind !== 'theme' ? (
+                            <QuestionnaireChoice
+                              type={q.kind === 'multi_select' ? 'checkbox' : 'radio'}
+                              name={`q-${msg.id}-${q.id}`}
+                              value="__other__"
+                              checked={isOther}
+                              onCheckedChange={() =>
+                                setOtherOpen((prev) => ({
+                                  ...prev,
+                                  [msg.id]: { ...prev[msg.id], [q.id]: !isOther },
+                                }))
+                              }
+                            >
+                              {copy.chat.somethingElse}
+                            </QuestionnaireChoice>
+                          ) : null}
+                        </QuestionnaireChoices>
+                        {isOther ? (
+                          <QuestionnaireInput
+                            type="text"
+                            value={otherVal}
+                            aria-label={copy.fieldCustomOptionLabel}
+                            onChange={(e) =>
+                              setOtherDrafts((prev) => ({
+                                ...prev,
+                                [msg.id]: { ...prev[msg.id], [q.id]: e.target.value },
+                              }))
+                            }
+                            placeholder={copy.chat.customOptionPlaceholder}
+                          />
+                        ) : null}
+                      </div>
+                    )}
+                  </QuestionnaireItem>
+                );
+              })}
+            </m.div>
+          </AnimatePresence>
+        </Questionnaire>
       ),
-      footer: (
-        <div className="slip-card-footer-actions">
-          <button
-            type="button"
-            disabled={!allRequiredAnswered}
-            className="slip-btn slip-btn-primary"
-            onClick={handleSubmitForm}
-          >
+      footer: isMultiStep ? (
+        <QuestionnaireActions>
+          <QuestionnairePrevious disabled={stepIndex === 0} onClick={() => goToStep(stepIndex - 1)}>
+            {copy.chat.quizPrevious}
+          </QuestionnairePrevious>
+          {!currentQuestion.required && !isLastStep ? (
+            <QuestionnaireSkip onClick={() => goToStep(stepIndex + 1)}>
+              {copy.chat.quizSkip}
+            </QuestionnaireSkip>
+          ) : null}
+          {!isLastStep ? (
+            <QuestionnaireNext disabled={!currentStepValid} onClick={() => goToStep(stepIndex + 1)}>
+              {copy.chat.quizNext}
+            </QuestionnaireNext>
+          ) : (
+            <QuestionnaireSubmit disabled={!allRequiredAnswered} onClick={handleSubmitForm}>
+              {copy.composerSend}
+            </QuestionnaireSubmit>
+          )}
+        </QuestionnaireActions>
+      ) : (
+        <QuestionnaireActions>
+          <QuestionnaireSubmit disabled={!allRequiredAnswered} onClick={handleSubmitForm}>
             {copy.composerSend}
-          </button>
-        </div>
+          </QuestionnaireSubmit>
+        </QuestionnaireActions>
       ),
     };
   };
@@ -1982,8 +2119,14 @@ export function ChatStream({
         readonly body: React.ReactNode;
         readonly footer?: React.ReactNode | undefined;
         readonly headerAction?: React.ReactNode | undefined;
+        readonly isQuestionnaire?: boolean | undefined;
       }) => (
-        <div className="ephemeral-slip slip-card" data-slip-kind={slip.kind} style={highlightStyle}>
+        <div
+          className="ephemeral-slip slip-card"
+          data-slip-kind={slip.kind}
+          data-questionnaire={opts.isQuestionnaire ? 'true' : undefined}
+          style={highlightStyle}
+        >
           <div className="slip-card-header">
             <div className="slip-card-heading">
               <span className="slip-card-eyebrow">{opts.eyebrow}</span>
@@ -2810,6 +2953,7 @@ export function ChatStream({
         renderSlip({
           eyebrow,
           title: fallbackTitle,
+          isQuestionnaire: true,
           body: (
             <div className="space-y-3">
               {showSinglePromptBelowTitle && slip.prompt ? (
@@ -3079,7 +3223,7 @@ export function ChatStream({
                       });
                     }}
                   >
-                    <DotsThree size={16} weight="bold" aria-hidden="true" />
+                    <DotsThree size={16} aria-hidden="true" />
                   </button>
                 ) : null}
               </div>
@@ -3158,7 +3302,7 @@ export function ChatStream({
                     <span className="ailora-composing-dot" />
                   </span>
                   <span className="ailora-serif ailora-composing-label">
-                    {copy.composingStatus}
+                    <MorphingText texts={[copy.composingStatus, copy.chat.gatheringThoughts]} />
                   </span>
                 </div>
               )}

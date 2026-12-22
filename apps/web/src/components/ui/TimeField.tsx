@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { AnimatedChevronDown as CaretDown, AnimatedClock as Clock } from '../motion/icons/index.js';
 import { Popover as BasePopover } from '@base-ui/react/popover';
-import { CaretDown, Clock } from '@phosphor-icons/react';
+import { TimeWheel } from '../reactbits/TimeWheel.js';
 
 export interface TimeFieldProps {
   readonly value: string;
@@ -12,9 +13,6 @@ export interface TimeFieldProps {
   readonly disabled?: boolean | undefined;
   readonly className?: string | undefined;
 }
-
-const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
-const MINUTES = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
 
 function parseTime(raw: string): { hour: string; minute: string } {
   const match = /^(\d{2}):(\d{2})$/.exec(raw.trim());
@@ -41,8 +39,6 @@ export function TimeField({
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(() => parseTime(value));
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const hourColumnRef = useRef<HTMLDivElement>(null);
-  const minuteColumnRef = useRef<HTMLDivElement>(null);
   const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null);
   const baseId = useId();
 
@@ -53,20 +49,6 @@ export function TimeField({
   useEffect(() => {
     if (!open) setDraft(parseTime(value));
   }, [open, value]);
-
-  useEffect(() => {
-    if (!open) return;
-    const frame = window.requestAnimationFrame(() => {
-      hourColumnRef.current?.focus({ preventScroll: true });
-      hourColumnRef.current
-        ?.querySelector<HTMLElement>('[aria-selected="true"]')
-        ?.scrollIntoView({ block: 'center' });
-      minuteColumnRef.current
-        ?.querySelector<HTMLElement>('[aria-selected="true"]')
-        ?.scrollIntoView({ block: 'center' });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [open]);
 
   const commit = (next: { hour: string; minute: string }, close: boolean) => {
     setDraft(next);
@@ -86,37 +68,6 @@ export function TimeField({
     );
   };
 
-  const handleColumnKeyDown = (kind: 'hour' | 'minute', event: KeyboardEvent<HTMLDivElement>) => {
-    const list = kind === 'hour' ? HOURS : MINUTES;
-    const selected = kind === 'hour' ? draft.hour : draft.minute;
-    const index = Math.max(0, list.indexOf(selected));
-    let nextIndex: number | null = null;
-    if (event.key === 'ArrowDown') nextIndex = Math.min(list.length - 1, index + 1);
-    else if (event.key === 'ArrowUp') nextIndex = Math.max(0, index - 1);
-    else if (event.key === 'PageDown') nextIndex = Math.min(list.length - 1, index + 5);
-    else if (event.key === 'PageUp') nextIndex = Math.max(0, index - 5);
-    else if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = list.length - 1;
-
-    if (nextIndex !== null) {
-      event.preventDefault();
-      const nextValue = list[nextIndex];
-      if (!nextValue) return;
-      const nextDraft =
-        kind === 'hour' ? { ...draft, hour: nextValue } : { ...draft, minute: nextValue };
-      commit(nextDraft, false);
-      const nextId = `${baseId}-${kind}-${nextValue}`;
-      window.requestAnimationFrame(() => {
-        document.getElementById(nextId)?.scrollIntoView({ block: 'nearest' });
-      });
-      return;
-    }
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      setOpen(false);
-    }
-  };
-
   return (
     <BasePopover.Root open={open} onOpenChange={setOpen} modal={false}>
       <BasePopover.Trigger
@@ -127,7 +78,7 @@ export function TimeField({
       >
         <Clock size={16} aria-hidden="true" className="ailora-time-icon" />
         <span className="ailora-time-value">{value}</span>
-        <CaretDown size={16} weight="bold" aria-hidden="true" className="ailora-time-caret" />
+        <CaretDown size={16} weight="regular" aria-hidden="true" className="ailora-time-caret" />
       </BasePopover.Trigger>
       <BasePopover.Portal {...(portalContainer ? { container: portalContainer } : {})}>
         <BasePopover.Positioner
@@ -136,65 +87,22 @@ export function TimeField({
           collisionPadding={12}
           className="ailora-time-positioner"
         >
-          <BasePopover.Popup className="ailora-time-popup" aria-label={ariaLabel}>
+          <BasePopover.Popup id={baseId} className="ailora-time-popup" aria-label={ariaLabel}>
             <div className="ailora-time-popup-head">
               <span className="ailora-time-popup-label">{ariaLabel}</span>
               <span className="ailora-time-preview">
                 {draft.hour}:{draft.minute}
               </span>
             </div>
-            <div className="ailora-time-columns">
-              <div
-                ref={hourColumnRef}
-                className="ailora-time-column"
-                role="listbox"
-                aria-label={hourLabel}
-                aria-activedescendant={`${baseId}-hour-${draft.hour}`}
-                tabIndex={0}
-                onKeyDown={(event) => handleColumnKeyDown('hour', event)}
-              >
-                {HOURS.map((hour) => (
-                  <button
-                    key={hour}
-                    id={`${baseId}-hour-${hour}`}
-                    type="button"
-                    role="option"
-                    tabIndex={-1}
-                    aria-selected={draft.hour === hour}
-                    className="ailora-time-option"
-                    onClick={() => commit({ ...draft, hour }, false)}
-                  >
-                    {hour}
-                  </button>
-                ))}
-              </div>
-              <span className="ailora-time-colon" aria-hidden="true">
-                :
-              </span>
-              <div
-                ref={minuteColumnRef}
-                className="ailora-time-column"
-                role="listbox"
-                aria-label={minuteLabel}
-                aria-activedescendant={`${baseId}-minute-${draft.minute}`}
-                tabIndex={0}
-                onKeyDown={(event) => handleColumnKeyDown('minute', event)}
-              >
-                {MINUTES.map((minute) => (
-                  <button
-                    key={minute}
-                    id={`${baseId}-minute-${minute}`}
-                    type="button"
-                    role="option"
-                    tabIndex={-1}
-                    aria-selected={draft.minute === minute}
-                    className="ailora-time-option"
-                    onClick={() => commit({ ...draft, minute }, true)}
-                  >
-                    {minute}
-                  </button>
-                ))}
-              </div>
+            <div className="flex justify-center py-2">
+              <TimeWheel
+                value={`${draft.hour}:${draft.minute}`}
+                ariaLabel={ariaLabel}
+                hourLabel={hourLabel}
+                minuteLabel={minuteLabel}
+                disabled={disabled}
+                onChange={(next) => commit(parseTime(next), false)}
+              />
             </div>
             <div className="ailora-time-popup-foot">
               <button type="button" className="ailora-time-now" onClick={pickNow}>

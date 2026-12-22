@@ -1,20 +1,30 @@
-import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Tabs as BaseTabs } from '@base-ui/react/tabs';
 import {
-  Bell,
-  CalendarDot as CalendarClock,
-  CaretDown as ChevronDown,
-  CaretRight as ChevronRight,
-  Clock,
-  Compass,
-  Footprints,
-  CircleNotch as Loader2,
-  PencilSimple as Pencil,
-  Quotes,
-  Sparkle as Sparkles,
-  X,
-} from '@phosphor-icons/react';
+  Suspense,
+  lazy,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+} from 'react';
+import { Tabs as BaseTabs } from '@base-ui/react/tabs';
+import { LoaderCircle as Loader2, Quote as Quotes } from 'lucide-react';
+import {
+  AnimatedBell,
+  AnimatedCalendarDays,
+  AnimatedClock,
+  AnimatedCompass,
+  AnimatedFootprints,
+  AnimatedPencil,
+  AnimatedSparkle,
+  AnimatedX,
+  type MotionIconProps,
+  AnimatedChevronDown as ChevronDown,
+  AnimatedChevronRight as ChevronRight,
+} from './motion/icons/index.js';
 import { Tooltip } from './ui/Tooltip.js';
+import { ShredderButton } from './reactbits/Shredder.js';
 import type { PresenceState, ProgressState } from '@ailora/protocol';
 import { formatWaitElapsed, formatLongPendingHint } from '../lib/request-queue.js';
 import { buildReminderEntries } from '../lib/attention-reminders.js';
@@ -63,6 +73,16 @@ export interface CompanionPanelProps {
   readonly requests: readonly RequestEntry[];
   readonly capsuleItems?: readonly CapsuleItemRecord[] | undefined;
   readonly digestItems?: readonly CapsuleItemRecord[] | undefined;
+  readonly threadAlerts?:
+    | readonly {
+        readonly threadId: string;
+        readonly threadTitle: string;
+        readonly excerpt: string;
+        readonly createdAt: string;
+      }[]
+    | undefined;
+  readonly onOpenThreadAlert?: ((threadId: string) => void) | undefined;
+  readonly onDismissThreadAlert?: ((threadId: string) => void) | undefined;
   readonly identityDocs: readonly IdentityDocRecord[];
   readonly receiptEntry?:
     { readonly messageId: string; readonly excerpt?: string | undefined } | null | undefined;
@@ -138,6 +158,9 @@ export function CompanionPanel({
   requests,
   capsuleItems = [],
   digestItems = [],
+  threadAlerts = [],
+  onOpenThreadAlert,
+  onDismissThreadAlert,
   identityDocs,
   receiptEntry = null,
   onOpenReceipt,
@@ -397,14 +420,14 @@ export function CompanionPanel({
   const panelTabs: Array<{
     readonly key: CompanionTab;
     readonly label: string;
-    readonly Icon: typeof Footprints;
+    readonly Icon: ComponentType<MotionIconProps>;
   }> = [
-    { key: 'tracks', label: copy.companionTabTracks, Icon: Footprints },
-    { key: 'requests', label: copy.companionTabRequests, Icon: Bell },
-    { key: 'personality', label: copy.companionTabPersonality, Icon: Sparkles },
+    { key: 'tracks', label: copy.companionTabTracks, Icon: AnimatedFootprints },
+    { key: 'requests', label: copy.companionTabRequests, Icon: AnimatedBell },
+    { key: 'personality', label: copy.companionTabPersonality, Icon: AnimatedSparkle },
   ];
   if (showBrowserTab) {
-    panelTabs.push({ key: 'browser', label: copy.companionTabBrowser, Icon: Compass });
+    panelTabs.push({ key: 'browser', label: copy.companionTabBrowser, Icon: AnimatedCompass });
   }
 
   const orderedRoutines = useMemo(
@@ -459,7 +482,7 @@ export function CompanionPanel({
           aria-label={copy.closeLabel}
           className="icon-btn companion-panel-close"
         >
-          <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
+          <AnimatedX size={19} weight="regular" />
         </button>
 
         <div className="companion-portrait-lg">
@@ -481,7 +504,7 @@ export function CompanionPanel({
 
               className="companion-edit-pen"
             >
-              <Pencil size={16} aria-hidden="true" />
+              <AnimatedPencil size={18} weight="regular" />
             </button>
           </Tooltip>
         </div>
@@ -556,7 +579,8 @@ export function CompanionPanel({
                 id={`companion-tab-${tabKey}`}
                 aria-controls={`companion-panel-${tabKey}`}
                 aria-label={tooltip}
-                className="icon-btn w-full rounded-xl"
+                className="icon-btn companion-panel-tab w-full rounded-xl"
+                data-active={activeTab === tabKey ? 'true' : 'false'}
                 style={{
                   background: activeTab === tabKey ? 'var(--ailora-surface-subtle)' : 'transparent',
                   color:
@@ -565,7 +589,11 @@ export function CompanionPanel({
                       : 'var(--ailora-text-secondary)',
                 }}
               >
-                <Icon size={18} aria-hidden="true" />
+                <Icon
+                  size={21}
+                  weight={activeTab === tabKey ? 'fill' : 'regular'}
+                  active={activeTab === tabKey}
+                />
               </BaseTabs.Tab>
             </Tooltip>
           ))}
@@ -616,21 +644,17 @@ export function CompanionPanel({
                             opacity: isEnabled ? 1 : 0.62,
                           }}
                         >
-                          {isOneShot ? (
-                            <Clock
-                              size={16}
-                              aria-hidden="true"
-                              className="shrink-0 mt-0.5"
-                              style={{ color: 'var(--ailora-accent-indigo)' }}
-                            />
-                          ) : (
-                            <CalendarClock
-                              size={16}
-                              aria-hidden="true"
-                              className="shrink-0 mt-0.5"
-                              style={{ color: 'var(--ailora-accent-amber)' }}
-                            />
-                          )}
+                          <span
+                            className="companion-routine-badge"
+                            data-kind={isOneShot ? 'once' : 'recurring'}
+                            aria-hidden="true"
+                          >
+                            {isOneShot ? (
+                              <AnimatedClock size={18} weight="regular" />
+                            ) : (
+                              <AnimatedCalendarDays size={18} weight="regular" />
+                            )}
+                          </span>
                           <span className="min-w-0 flex-1 space-y-0.5">
                             <span className="block truncate font-medium text-[12.5px]">
                               {rt.title}
@@ -755,17 +779,17 @@ export function CompanionPanel({
                                   <div className="min-w-0 flex-1 space-y-0.5">
                                     <div className="flex items-center gap-1.5 min-w-0">
                                       {isWaiting ? (
-                                        <Clock
-                                          size={16}
-                                          className="shrink-0"
+                                        <span
+                                          className="shrink-0 inline-flex"
                                           style={{ color: 'var(--ailora-accent-amber)' }}
-                                          aria-hidden="true"
-                                        />
+                                        >
+                                          <AnimatedClock size={16} weight="regular" />
+                                        </span>
                                       ) : isRunning ? (
                                         <Loader2
                                           size={16}
                                           className="animate-spin motion-reduce:animate-none shrink-0"
-                                          style={{ color: 'var(--ailora-accent-indigo)' }}
+                                          style={{ color: 'var(--ailora-text-secondary)' }}
                                           aria-hidden="true"
                                         />
                                       ) : null}
@@ -815,6 +839,55 @@ export function CompanionPanel({
 
         {activeTab === 'requests' ? (
           <section className="space-y-3">
+            {threadAlerts.length > 0 ? (
+              <div className="space-y-1.5" data-testid="companion-thread-alerts">
+                <div
+                  className="text-xs font-medium px-1"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {copy.common.companionThreadAlertsTitle}
+                </div>
+                <ul className="space-y-1.5 list-none p-0 m-0">
+                  {threadAlerts.map((alert) => (
+                    <li
+                      key={alert.threadId}
+                      className="flex items-center gap-1 rounded-xl pl-3 pr-1 py-1"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                        color: 'var(--ailora-text-primary)',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onOpenThreadAlert?.(alert.threadId)}
+                        className="flex-1 min-w-0 flex flex-col gap-0.5 text-left text-xs border-0 bg-transparent p-0 py-1 cursor-pointer"
+                        style={{ color: 'inherit' }}
+                      >
+                        <span className="font-medium truncate">{alert.threadTitle}</span>
+                        {alert.excerpt ? (
+                          <span
+                            className="truncate text-[11.5px]"
+                            style={{ color: 'var(--ailora-text-secondary)' }}
+                          >
+                            {alert.excerpt}
+                          </span>
+                        ) : null}
+                      </button>
+                      {onDismissThreadAlert ? (
+                        <button
+                          type="button"
+                          aria-label={copy.closeLabel}
+                          onClick={() => onDismissThreadAlert(alert.threadId)}
+                          className="reminder-dismiss-icon-btn shrink-0"
+                        >
+                          <AnimatedX size={15} weight="regular" />
+                        </button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
             {displayedReminders.length > 0 ? (
               <div className="space-y-2.5" data-testid="companion-reminders">
                 <div className="flex items-center justify-between gap-2 px-1">
@@ -825,17 +898,18 @@ export function CompanionPanel({
                     {copy.common.companionReminders}
                   </div>
                   {onDismissAllReminders && visibleReminders.length > 0 ? (
-                    <button
-                      type="button"
+                    <ShredderButton
+                      label={copy.common.companionMarkAllRead}
                       disabled={dismissingAllReminders}
-                      onClick={dismissAllReminders}
+                      onShred={dismissAllReminders}
                       className="reminder-mark-all-btn"
-                    >
-                      {copy.common.companionMarkAllRead}
-                    </button>
+                    />
                   ) : null}
                 </div>
-                <ul ref={reminderListRef} className="space-y-1.5 list-none p-0 m-0">
+                <ul
+                  ref={reminderListRef}
+                  className="space-y-1.5 list-none p-0 m-0 flex flex-col gap-1.5"
+                >
                   {displayedReminders.map(({ item, leaving }) => {
                     const linkedRequest =
                       item.kind === 'run_alert' ? undefined : findRequestForAttention(item);
@@ -843,10 +917,10 @@ export function CompanionPanel({
                     return (
                       <li
                         key={item.id}
-                        className="reminder-row"
                         data-reminder-id={item.id}
                         data-reminder-kind={item.kind}
                         data-leaving={leaving ? 'true' : 'false'}
+                        className="reminder-row"
                       >
                         <div
                           className="reminder-surface flex items-center gap-2 rounded-xl pl-3 pr-1.5 py-1 text-xs"
@@ -882,18 +956,17 @@ export function CompanionPanel({
                             </span>
                           )}
                           {onDismissReminder ? (
-                            <button
-                              type="button"
+                            <ShredderButton
+                              label=""
                               disabled={dismissing}
                               aria-label={copy.common.companionReminderDismissAriaTemplate.replace(
                                 '{title}',
                                 item.title,
                               )}
-                              onClick={() => dismissReminder(item)}
-                              className="reminder-dismiss-icon-btn"
-                            >
-                              <X size={16} weight="light" aria-hidden="true" />
-                            </button>
+                              onShred={() => dismissReminder(item)}
+                              icon={<AnimatedX size={16} weight="regular" />}
+                              className="reminder-dismiss-icon-btn px-0 min-w-[36px] min-h-[36px] justify-center"
+                            />
                           ) : null}
                         </div>
                       </li>
@@ -902,7 +975,9 @@ export function CompanionPanel({
                 </ul>
               </div>
             ) : null}
-            {requests.length === 0 && displayedReminders.length === 0 ? (
+            {requests.length === 0 &&
+            displayedReminders.length === 0 &&
+            threadAlerts.length === 0 ? (
               <div
                 className="py-10 text-center text-xs"
                 style={{ color: 'var(--ailora-text-muted)' }}
@@ -941,10 +1016,8 @@ export function CompanionPanel({
                           color: 'var(--ailora-text-primary)',
                         }}
                       >
-                        <span className="flex items-start justify-between gap-2">
-                          <span className="min-w-0 flex-1 break-words font-medium">
-                            {req.title}
-                          </span>
+                        <span className="flex items-center justify-between gap-2">
+                          <span className="min-w-0 flex-1 truncate font-medium">{req.title}</span>
                           <span className="flex items-center gap-1.5 shrink-0">
                             <span
                               className="rounded-full px-2 py-0.5 text-xs font-medium"
@@ -964,7 +1037,7 @@ export function CompanionPanel({
                         </span>
                         <span className="flex items-start justify-between gap-2">
                           <span
-                            className="min-w-0 flex-1 break-words text-xs"
+                            className="min-w-0 flex-1 line-clamp-2 break-words text-xs leading-relaxed"
                             style={{ color: 'var(--ailora-text-muted)' }}
                           >
                             {req.subtitle ?? ''}
@@ -1112,11 +1185,12 @@ export function CompanionPanel({
                         opacity: session.state === 'closed' ? 0.62 : 1,
                       }}
                     >
-                      <Compass
-                        size={16}
-                        aria-hidden="true"
-                        style={{ color: 'var(--ailora-accent-seal)', marginTop: 2 }}
-                      />
+                      <span
+                        className="shrink-0 mt-0.5 inline-flex"
+                        style={{ color: 'var(--ailora-accent-indigo)' }}
+                      >
+                        <AnimatedCompass size={18} weight="regular" />
+                      </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium">
                           {session.title || session.site || session.url}

@@ -1075,7 +1075,7 @@ describe('ADR-0072 Phase 4 HTTP routes', () => {
       }
     ).config_json;
     for (const bad of [
-      { glyph: 'rocket', tone: 'celadon', finish: 'matte' },
+      { glyph: 'invalid_glyph', tone: 'celadon', finish: 'matte' },
       { glyph: 'book', tone: 'neon', finish: 'matte' },
       { glyph: 'book', tone: 'celadon', finish: 'glass' },
       { glyph: 'book', tone: 'celadon', finish: 'matte', asset_id: '/etc/passwd' },
