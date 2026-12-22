@@ -3,22 +3,17 @@
 
   var STORAGE_KEY = 'ailora-color-scheme';
   var metaColorScheme = document.querySelector('meta[name="color-scheme"]');
+  var metaDescription = document.querySelector('meta[name="description"]');
   var darkMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   var reducedMotionQuery = window.matchMedia
     ? window.matchMedia('(prefers-reduced-motion: reduce)')
     : null;
 
   var SHOTS = {
-    chat: {
-      src: 'assets/ailora-desk-chat.png',
-      altZh: 'Ailora 案头对话界面',
-      altEn: 'Ailora desk conversation interface',
-      capKey: 'capChat',
-    },
     collection: {
       src: 'assets/ailora-desk-collection.png',
-      altZh: 'Ailora 私人收藏与小应用',
-      altEn: 'Ailora collection and personal mini-apps',
+      altZh: 'Ailora 收藏与小应用界面',
+      altEn: 'Ailora Collection and personal mini-apps',
       capKey: 'capCollection',
     },
     dark: {
@@ -29,180 +24,211 @@
     },
     settings: {
       src: 'assets/ailora-desk-settings.png',
-      altZh: 'Ailora 外观、动效与画风设置',
-      altEn: 'Ailora appearance, motion, and portrait style settings',
+      altZh: 'Ailora 外观与动效设置',
+      altEn: 'Ailora appearance and motion settings',
       capKey: 'capSettings',
+    },
+    chat: {
+      src: 'assets/ailora-desk-chat.png',
+      altZh: 'Ailora 案头对话界面',
+      altEn: 'Ailora desk conversation interface',
+      capKey: 'capChat',
     },
   };
 
   var I18N = {
     zh: {
       pageTitle: 'Ailora — 收住注意力，静静替你把事办妥',
+      metaDesc:
+        'Ailora 是一款安静、有人情味、数据完全归你所有的自托管伙伴。把琐事留在台面之下，把清静留给你的书桌。',
       langBtn: 'EN',
+      langLabel: '切换语言',
       themeToDark: '墨夜',
       themeToLight: '素笺',
       themeLabelToDark: '切换到深夜墨夜外观',
       themeLabelToLight: '切换到素笺暖纸外观',
+      navAria: '主导航',
       navDesk: '案头',
-      navPresence: '神态',
-      navPhilosophy: '分寸',
+      navPresence: '伴侣',
+      navPrinciples: '分寸',
       navRepo: 'GitHub',
-      heroTitleHtml:
-        '收住注意力，静静替你把事办妥。<em>陪在书桌一侧，把安静留给你，把繁琐留在台面之下。</em>',
+      heroKicker: '素笺案头 · 开源自托管',
+      heroTitleA: '收住注意力，',
+      heroTitleB: '静静替你把事办妥。',
       heroSub:
-        '多数 AI 工具把人困在按钮、角标和运行日志里；Ailora 像一位懂分寸的伙伴——在幕后安静处理琐事、巡检与长任务，只把清爽的结果和真正需要你点头的决定轻声递到面前。',
-      ctaGithub: '前往 GitHub 了解并开始',
-      ctaDocs: '翻阅文档',
-      deskKicker: '01 · 一方案头',
-      deskTitle: '打开就能静下心来做事',
-      deskLead: '没有喧闹的仪表盘。对话、私人收藏、四套纸墨外观与手机端体验保持同一份克制。',
-      tabChat: '案头对话',
-      tabCollection: '私人收藏',
-      tabDark: '深夜墨夜',
-      tabSettings: '外观与画风',
-      galleryTablistAria: '界面预览',
+        '把琐事留在台面之下。Ailora 在幕后把该做的事安静办妥，只把清爽的结果，和真正需要你点头的那张纸条，轻轻递到你面前。',
+      ctaGithub: '把她请回书桌',
+      ctaDocs: '先翻阅文档',
+      heroNote: 'Apache-2.0 开源 · 数据与密钥留在自己的设备',
       heroFrameAlt: 'Ailora 素笺案头主界面',
+      heroCaption: '素笺 · 案头对话',
+      deskKicker: '〇一 · 案头',
+      deskTitle: '打开，就能静下心来做事',
+      deskLead: '没有喧闹的仪表盘。对话、收藏、四套纸墨外观与手机端，共用同一种克制的呼吸。',
+      galleryTablistAria: '界面预览',
+      tabCollection: '收藏与小应用',
+      tabDark: '深夜墨夜',
+      tabSettings: '外观与动效',
+      tabChat: '案头对话',
+      capCollection: '行程单、读书札记与日常小工具安静排开，打开就能接着做事。',
+      capDark: '深夜打开也不刺眼，四套纸墨配色随光影柔和过渡。',
+      capSettings: '三档动效强度、五款素墨形象画风，也能随时重温开场墨韵。',
+      capChat: '像写信一样清爽的衬线对话，没有头像刷屏与时间戳干扰。',
+      quietQuote: '一案清风，半日闲坐。把安静留给你，把繁琐留在台面之下。',
+      presenceKicker: '〇二 · 素墨伴侣',
+      presenceTitle: '平时安生在侧，要紧处轻声示态',
+      presenceLead:
+        '不必盯着进度条。倾听、低头做事与安静歇息，都藏在她细微的神态里；也可以随时换成静像，或把动效彻底关掉。',
+      presenceNote:
+        '从案头小像到页面留白，都是同一位素墨画风的伙伴。她不会催你，也不用红点和角标打断你；事情办完，就安静地回到桌角。',
+      moodHeading: '日常神态',
+      pauseMotion: '暂停微动',
+      playMotion: '播放微动',
+      readingAlt: 'Ailora 在案头读书，手边一盏温茶',
+      readingCaption: '案头读书，茶尚温。',
+      moodIdleTitle: '安生在侧',
+      moodIdleSub: '静候对话',
+      moodListenTitle: '侧耳倾听',
+      moodListenSub: '正在聆听',
+      moodWorkTitle: '静默理纸',
+      moodWorkSub: '手中之事',
+      moodQuietTitle: '静默小憩',
+      moodQuietSub: '事毕歇息',
+      skinsTitle: '四幅版画静像，与一盏茶的小歇',
+      skinsSub: '想要更安静的桌面？随时换上挽髻、圆镜、披发或素围版画，空页里还有素墨小贴士作伴。',
       skinAltBun: '挽髻簪花',
       skinAltGlasses: '圆框书镜',
       skinAltLong: '披发红花',
       skinAltWinter: '素围流苏',
       skinAltTea: '煮茶静候',
       skinAltSmile: '轻声致意',
-      capChat: '像写信一样清爽的衬线对话，没有头像刷屏与时间戳干扰。',
-      capCollection: '行程单、读书札记与日常小应用静静排开，翻转即可查看详情与操作。',
-      capDark: '深夜打开也不刺眼，四套纸墨配色随光影柔和过渡。',
-      capSettings: '三档动效强度、五款素墨形象画风，还能随时重温开场墨韵动画。',
-      presenceKicker: '02 · 素墨伴侣',
-      presenceTitle: '平时安生在侧，要紧处轻声示态',
-      presenceLead:
-        '不用翻看冗长的运行提示——倾听、思索、核对、轻声提醒，全写在她安静的微动里。随时可切换静像，或把动效彻底关掉。',
-      moodHeading: '日常神态',
-      pauseMotion: '暂停微动',
-      playMotion: '播放微动',
-      moodIdleTitle: '安生在侧',
-      moodIdleSub: '静候对话',
-      moodListenTitle: '侧耳倾听',
-      moodListenSub: '正在聆听',
-      moodWorkTitle: '静默理纸',
-      moodWorkSub: '后台忙碌',
-      moodCheckTitle: '仔细核对',
-      moodCheckSub: '交付前自查',
-      skinsTitle: '四幅版画静像，与一盏茶的小歇',
-      skinsSub: '偏好更安静的桌面？随时换上挽髻、圆镜、披发或素围版画，空态页也有素墨小贴士作伴。',
-      moodFoot: '自动尊重系统的「减少动态效果」偏好，也可随时点击右上角按钮定格画面。',
-      philKicker: '03 · 分寸与信赖',
+      moodFoot: '会尊重系统的「减少动态效果」偏好；右上角的按钮也能随时让画面定格。',
+      philKicker: '〇三 · 分寸',
       philTitle: '温和在面，原则在底',
-      philLead: 'Ailora 希望值得长期托付——所以把最要紧的四条分寸直接做进了产品里。',
-      p1Title: '只打扰真正要紧的事',
+      philLead: '值得长期托付，是因为有些界线从第一天起就不肯退让。',
+      p1Title: '只把要紧的事，递到你面前',
       p1Body:
-        '巡检、整理与长任务在安静处推进。没变化时不刷存在感，需要你拿主意时才递出一张清晰的纸条。',
-      p2Title: '敏感动作，永远等你点头',
-      p2Body:
-        '花钱、对外发信和彻底删除必须经过你的亲口确认；超时或离线时默认停下来等你，绝不自作主张。',
-      p3Title: '记忆归你，随时可翻改',
+        '整理、提醒与例行的小事都在幕后完成。没有变化时，它只是安静陪着；真需要你拿主意，才递来一张清清楚楚的纸条。',
+      p2Title: '重要的事，永远等你点头',
+      p2Body: '花钱、给外人发消息，或是彻底删掉什么，都会先停下来问你。你不点头，它就不动手。',
+      p3Title: '删掉对话，不会抹掉真正记住的事',
       p3Body:
-        '删掉一段对话，不会抹掉真正记住的事；所有关于你的笔记都能直接阅读、修改、溯源和打包带走。',
-      p4Title: '随聊长出的私人小应用',
-      p4Body:
-        '行程单、阅读札记、日常清单，都能从聊天里长成独立沙盒小页面，误删也有 30 天回收站温柔兜底。',
-      stageKicker: 'v0.2.0 · 开源自托管',
-      stageTitle: '几分钟就能把她请上自己的书桌',
-      stageBody:
-        '网页桌面端已可用，代码以 Apache-2.0 协议开放；数据与模型密钥始终留在你自己的设备上。',
-      stageCta: '查看 GitHub 与快速开始',
-      footerText: 'Ailora · ailora.cloud · Apache-2.0 开源协议',
+        '关于你的记忆会好好收着，也能随时翻看、修改、找到最初的来处，再连同整个行囊一起带走。',
+      p4Title: '日子用着用着，就长出顺手的小工具',
+      p4Body: '行程单、读书札记、常喝的茶单，聊着聊着就能变成安静的小页面，收在收藏里，随时打开。',
+      closingKicker: '开源自托管 · Apache-2.0',
+      closingTitle: '把她请上自己的书桌',
+      closingBody:
+        '一条命令，几张纸墨，余下的日子由你们慢慢相处。对话、记忆与密钥，始终留在你自己的设备里。',
+      stageCta: '从 GitHub 开始',
+      footerLine: '收住注意力，静静替你把事办妥。',
       footerRepo: '源码仓库',
       footerSecurity: '安全说明',
       footerLicense: '开源协议',
+      footerText: 'Ailora · ailora.cloud · Apache-2.0 开源协议',
     },
     en: {
-      pageTitle: 'Ailora — Hold Your Focus, Handle the Rest Quietly',
+      pageTitle: 'Ailora — Hold Your Focus. Handle the Rest Quietly.',
+      metaDesc:
+        'Ailora is a quiet, self-hosted companion that keeps your desk — and your data — graciously yours.',
       langBtn: '中文',
+      langLabel: 'Switch language',
       themeToDark: 'Dark',
       themeToLight: 'Paper',
       themeLabelToDark: 'Switch to midnight dark palette',
       themeLabelToLight: 'Switch to cotton-paper light palette',
+      navAria: 'Primary navigation',
       navDesk: 'Desk',
       navPresence: 'Presence',
-      navPhilosophy: 'Principles',
+      navPrinciples: 'Principles',
       navRepo: 'GitHub',
-      heroTitleHtml:
-        'Hold your focus. Handle the rest quietly.<em>A calm friend beside your desk — keeping background noise out of sight.</em>',
+      heroKicker: 'A cotton-paper desk · Open & self-hosted',
+      heroTitleA: 'Hold your focus.',
+      heroTitleB: 'Handle the rest quietly.',
       heroSub:
-        'Most AI tools trap you inside buttons, badges, and walls of logs. Ailora handles checks, filing, and longer work unseen, bringing back only clear results and the rare decision that needs your say-so.',
-      ctaGithub: 'Explore on GitHub',
-      ctaDocs: 'Browse Docs',
-      deskKicker: '01 · THE DESK',
+        'Keep the small things beneath the desk. Ailora works quietly behind the scenes and brings back only what is clear — plus the occasional slip of paper that truly needs your nod.',
+      ctaGithub: 'Bring her to your desk',
+      ctaDocs: 'Read the docs',
+      heroNote: 'Open source under Apache-2.0 · Your data and keys stay on your own device',
+      heroFrameAlt: 'Ailora cotton-paper desk conversation interface',
+      heroCaption: 'Cotton paper · Desk conversation',
+      deskKicker: '01 · The Desk',
       deskTitle: 'Open it and breathe',
       deskLead:
-        'No loud dashboards. Chat, Collection, four paper-and-ink palettes, and mobile share one quiet rhythm.',
-      tabChat: 'Dialogue',
-      tabCollection: 'Collection',
-      tabDark: 'Midnight',
-      tabSettings: 'Appearance',
+        'No loud dashboard. Conversation, Collection, four paper-and-ink palettes, and mobile all share one quiet rhythm.',
       galleryTablistAria: 'Interface preview',
-      heroFrameAlt: 'Ailora desk interface',
-      skinAltBun: 'Hair bun ink portrait',
-      skinAltGlasses: 'Glasses ink portrait',
-      skinAltLong: 'Long hair ink portrait',
-      skinAltWinter: 'Scarf ink portrait',
-      skinAltTea: 'Tea break ink sticker',
-      skinAltSmile: 'Greeting ink sticker',
-      capChat: 'Serif correspondence free of avatar clutter and noisy timestamps.',
+      tabCollection: 'Collection & apps',
+      tabDark: 'Midnight Study',
+      tabSettings: 'Appearance & motion',
+      tabChat: 'Conversation',
       capCollection:
-        'Itineraries, notes, and personal mini-apps arranged calmly; flip any card for actions.',
-      capDark: 'Gentle on late-night eyes, shifting cleanly across four paper-and-ink palettes.',
-      capSettings: 'Three motion levels, five ink portrait styles, and on-demand opening replay.',
-      presenceKicker: '02 · SUMI-INK COMPANION',
-      presenceTitle: 'Still at rest, poised when active',
+        'Itineraries, reading notes, and little tools sit neatly side by side, ready whenever you return.',
+      capDark: 'Gentle on late-night eyes, shifting softly across four paper-and-ink palettes.',
+      capSettings:
+        'Three motion levels, five ink portrait styles, and an opening scene to revisit.',
+      capChat: 'Serif correspondence as calm as a letter — no avatar clutter, no noisy timestamps.',
+      quietQuote:
+        'A clean desk, a slow afternoon. Keep the quiet for yourself; leave the clutter beneath the surface.',
+      presenceKicker: '02 · Sumi-ink Companion',
+      presenceTitle: 'Still at your side, soft when it matters',
       presenceLead:
-        'No need to babysit a log pane — listening, thinking, checking, and quiet rest show softly in her expression. Switch to static prints or turn motion off anytime.',
-      moodHeading: 'Everyday States',
+        'No progress pane to watch. Listening, working, and resting live quietly in her expression — switch to a still print or turn motion off anytime.',
+      presenceNote:
+        'The same sumi-ink companion lives in the corner portrait and in the white space of every page. She never hurries you with badges or red dots; when the work is done, she settles back at the edge of the desk.',
+      moodHeading: 'Everyday states',
       pauseMotion: 'Pause motion',
       playMotion: 'Play motion',
+      readingAlt: 'Ailora reading at her desk beside a cup of warm tea',
+      readingCaption: 'Reading at the desk, tea still warm.',
       moodIdleTitle: 'At Ease',
       moodIdleSub: 'Ready to talk',
       moodListenTitle: 'Listening',
       moodListenSub: 'Taking it in',
       moodWorkTitle: 'Quiet Work',
-      moodWorkSub: 'Working softly',
-      moodCheckTitle: 'Checking',
-      moodCheckSub: 'Reviewing before handoff',
-      skinsTitle: 'Four woodblock portraits & a quiet cup of tea',
+      moodWorkSub: 'Hands at the desk',
+      moodQuietTitle: 'A Small Pause',
+      moodQuietSub: 'Resting after work',
+      skinsTitle: 'Four woodblock portraits & a cup of tea',
       skinsSub:
-        'Prefer a still desk? Pick bun, glasses, long hair, or scarf prints anytime, with gentle ink spots on empty views.',
+        'Prefer a quieter desk? Change her portrait anytime — bun, round glasses, loose hair, or a winter scarf — with a small ink sticker for empty pages.',
+      skinAltBun: 'Hair bun ink portrait',
+      skinAltGlasses: 'Round glasses ink portrait',
+      skinAltLong: 'Long hair ink portrait',
+      skinAltWinter: 'Winter scarf ink portrait',
+      skinAltTea: 'Tea break ink sticker',
+      skinAltSmile: 'Gentle greeting ink sticker',
       moodFoot:
-        'Honors system reduced-motion automatically, with a single toggle above to pause every loop.',
-      philKicker: '03 · TRUST & BOUNDARIES',
+        'Honors your system’s reduced-motion preference, with one button above to hold every frame still.',
+      philKicker: '03 · Principles',
       philTitle: 'Warm on the surface, firm underneath',
-      philLead:
-        'Ailora is built to be lived with for years — with four everyday promises baked in.',
-      p1Title: 'Only asks when it counts',
+      philLead: 'Worth trusting for years because a few lines are drawn from the very first day.',
+      p1Title: 'Only what matters reaches you',
       p1Body:
-        'Checks, filing, and longer runs move quietly in the background, staying silent unless you genuinely need to weigh in.',
-      p2Title: 'You always have the final word',
+        'Filing, reminders, and routine work happen quietly behind the scenes. When nothing changes, she simply stays near; when your judgment is needed, you get one clear slip of paper.',
+      p2Title: 'Important things always wait for your nod',
       p2Body:
-        'Spending money, sending messages, and permanent deletions always wait for your explicit confirmation.',
-      p3Title: 'Memory that stays yours',
+        'Spending money, sending a message to someone else, or deleting something for good: she stops and asks first. No nod, no move.',
+      p3Title: 'Erasing a chat never erases what matters',
       p3Body:
-        'Erasing a chat never wipes what matters; every note about you can be read, edited, traced, and exported.',
-      p4Title: 'Apps born from conversation',
+        'The notes she keeps about you are yours to read, edit, trace back to your own words, and carry away whenever you like.',
+      p4Title: 'Little tools that grow out of conversation',
       p4Body:
-        'Turn itineraries, reading shelves, or checklists into isolated mini-apps, protected by a 30-day recycle bin.',
-      stageKicker: 'v0.2.0 · OPEN & SELF-HOSTED',
-      stageTitle: 'Bring her to your own desk in minutes',
-      stageBody:
-        'The web desk runs today under Apache-2.0; your conversations, files, and keys stay on your own hardware.',
-      stageCta: 'Get Started on GitHub',
-      footerText: 'Ailora · ailora.cloud · Apache-2.0 Open Source',
-      footerRepo: 'GitHub',
+        'An itinerary, a reading list, a tea log — a few words in chat can turn them into quiet little pages kept in your Collection, ready whenever you need them.',
+      closingKicker: 'Open source · Self-hosted · Apache-2.0',
+      closingTitle: 'Bring her to your own desk',
+      closingBody:
+        'One command, a few sheets of paper, and then the slow business of keeping each other company. Conversations, memory, and keys stay on your own device.',
+      stageCta: 'Start on GitHub',
+      footerLine: 'Hold your focus. Handle the rest quietly.',
+      footerRepo: 'Source',
       footerSecurity: 'Security',
       footerLicense: 'License',
+      footerText: 'Ailora · ailora.cloud · Apache-2.0',
     },
   };
 
   var lang = 'zh';
-  var activeShot = 'chat';
+  var activeShot = 'collection';
   var motionPaused = Boolean(reducedMotionQuery && reducedMotionQuery.matches);
 
   function getStoredScheme() {
@@ -232,10 +258,23 @@
     btn.setAttribute('aria-label', targetIsDark ? dict.themeLabelToDark : dict.themeLabelToLight);
   }
 
-  function applySchemeMeta(schemeValue) {
-    if (!metaColorScheme) return;
+  function applyScheme(nextScheme) {
+    var sys = getSystemScheme();
     var update = function () {
-      metaColorScheme.content = schemeValue || 'light dark';
+      try {
+        if (nextScheme === sys) {
+          localStorage.removeItem(STORAGE_KEY);
+          delete document.documentElement.dataset.theme;
+          if (metaColorScheme) metaColorScheme.content = 'light dark';
+        } else {
+          localStorage.setItem(STORAGE_KEY, nextScheme);
+          document.documentElement.dataset.theme = nextScheme;
+          if (metaColorScheme) metaColorScheme.content = nextScheme;
+        }
+      } catch {
+        document.documentElement.dataset.theme = nextScheme;
+        if (metaColorScheme) metaColorScheme.content = nextScheme;
+      }
       syncThemeButton();
       syncVideosPlayback();
     };
@@ -253,20 +292,16 @@
     if (btn) {
       btn.addEventListener('click', function () {
         var next = getRenderedScheme() === 'dark' ? 'light' : 'dark';
-        var sys = getSystemScheme();
-        try {
-          if (next === sys) localStorage.removeItem(STORAGE_KEY);
-          else localStorage.setItem(STORAGE_KEY, next);
-        } catch {
-          /* storage unavailable */
-        }
-        applySchemeMeta(next === sys ? 'light dark' : next);
+        applyScheme(next);
       });
     }
     if (darkMedia && darkMedia.addEventListener) {
       darkMedia.addEventListener('change', function () {
-        syncThemeButton();
-        syncVideosPlayback();
+        if (getStoredScheme() === null) {
+          if (metaColorScheme) metaColorScheme.content = 'light dark';
+          syncThemeButton();
+          syncVideosPlayback();
+        }
       });
     }
   }
@@ -279,21 +314,6 @@
 
   function isVideoVisible(video) {
     return window.getComputedStyle(video).display !== 'none';
-  }
-
-  function syncVideosPlayback() {
-    var videos = document.querySelectorAll('.mood-media video, .ambient-video');
-    for (var i = 0; i < videos.length; i += 1) {
-      var video = videos[i];
-      var visible = isVideoVisible(video);
-      if (!visible || motionPaused || document.hidden) {
-        video.pause();
-      } else if (video.dataset.hydrated === '1' || video.classList.contains('ambient-video')) {
-        hydrateLazyVideo(video);
-        video.play().catch(function () {});
-      }
-    }
-    syncMotionButton();
   }
 
   function hydrateLazyVideo(video) {
@@ -310,15 +330,27 @@
     if (!motionPaused && !document.hidden) video.play().catch(function () {});
   }
 
+  function syncVideosPlayback() {
+    var videos = document.querySelectorAll('.mood-media video, .ambient-video');
+    for (var i = 0; i < videos.length; i += 1) {
+      var video = videos[i];
+      var visible = isVideoVisible(video);
+      if (!visible || motionPaused || document.hidden) {
+        video.pause();
+        continue;
+      }
+      hydrateLazyVideo(video);
+      if (video.dataset.hydrated === '1') video.play().catch(function () {});
+    }
+    syncMotionButton();
+  }
+
   function initVideos() {
     var videos = document.querySelectorAll('.mood-media video, .ambient-video');
     var btnMotion = document.getElementById('btnMotion');
     if (btnMotion) {
       btnMotion.addEventListener('click', function () {
         motionPaused = !motionPaused;
-        if (!motionPaused) {
-          for (var i = 0; i < videos.length; i += 1) hydrateLazyVideo(videos[i]);
-        }
         syncVideosPlayback();
       });
     }
@@ -326,7 +358,7 @@
       var io = new IntersectionObserver(
         function (entries, observer) {
           for (var i = 0; i < entries.length; i += 1) {
-            if (!entries[i].isIntersecting) continue;
+            if (!entries[i].isIntersecting || motionPaused) continue;
             hydrateLazyVideo(entries[i].target);
             observer.unobserve(entries[i].target);
           }
@@ -348,7 +380,7 @@
   }
 
   function selectShot(key) {
-    var meta = SHOTS[key] || SHOTS.chat;
+    var meta = SHOTS[key] || SHOTS.collection;
     activeShot = key;
     var img = document.getElementById('galleryImage');
     var cap = document.getElementById('galleryCaption');
@@ -373,7 +405,7 @@
     var tabs = Array.prototype.slice.call(document.querySelectorAll('.gallery-tab'));
     for (var i = 0; i < tabs.length; i += 1) {
       tabs[i].addEventListener('click', function () {
-        selectShot(this.dataset.shot || 'chat');
+        selectShot(this.dataset.shot || 'collection');
       });
       tabs[i].addEventListener('keydown', function (ev) {
         var idx = tabs.indexOf(this);
@@ -385,28 +417,28 @@
         if (nextIdx >= 0) {
           ev.preventDefault();
           tabs[nextIdx].focus();
-          selectShot(tabs[nextIdx].dataset.shot || 'chat');
+          selectShot(tabs[nextIdx].dataset.shot || 'collection');
         }
       });
     }
+    selectShot(activeShot);
   }
 
   function applyLanguage(nextLang) {
     lang = nextLang;
-    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
     var dict = I18N[lang];
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
     document.title = dict.pageTitle;
+    if (metaDescription) metaDescription.content = dict.metaDesc;
     var btnLang = document.getElementById('btnLang');
-    if (btnLang) btnLang.textContent = dict.langBtn;
+    if (btnLang) {
+      btnLang.textContent = dict.langBtn;
+      btnLang.setAttribute('aria-label', dict.langLabel);
+    }
     var textNodes = document.querySelectorAll('[data-i18n]');
     for (var i = 0; i < textNodes.length; i += 1) {
       var key = textNodes[i].getAttribute('data-i18n');
       if (dict[key]) textNodes[i].textContent = dict[key];
-    }
-    var htmlNodes = document.querySelectorAll('[data-i18n-html]');
-    for (var j = 0; j < htmlNodes.length; j += 1) {
-      var hkey = htmlNodes[j].getAttribute('data-i18n-html');
-      if (dict[hkey]) htmlNodes[j].innerHTML = dict[hkey];
     }
     var altNodes = document.querySelectorAll('[data-i18n-alt]');
     for (var a = 0; a < altNodes.length; a += 1) {

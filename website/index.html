@@ -1,232 +1,588 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="color-scheme" content="light dark" />
-  <script>
-    try {
-      var m = document.querySelector('meta[name="color-scheme"]');
-      var saved = localStorage.getItem('ailora-color-scheme');
-      if (m && (saved === 'light' || saved === 'dark')) m.content = saved;
-    } catch (e) {}
-  </script>
-  <title>Ailora — 收住注意力，静静替你把事办妥</title>
-  <meta name="description" content="Ailora（ailora.cloud）是一款安静、有人情味、数据完全归你所有的个人 AI 伴侣。把繁杂留在台面之下，把清静留给你的书桌。" />
-  <link rel="canonical" href="https://ailora.cloud/" />
-  <meta property="og:type" content="website" />
-  <meta property="og:url" content="https://ailora.cloud/" />
-  <meta property="og:title" content="Ailora — 收住注意力，静静替你把事办妥" />
-  <meta property="og:description" content="开源、自托管、本地优先的个人 AI 伴侣。把繁杂留在台面之下，把清静留给你的书桌。" />
-  <meta property="og:image" content="https://ailora.cloud/assets/ailora-desk-chat.png" />
-  <meta name="twitter:card" content="summary_large_image" />
-  <link rel="icon" type="image/png" sizes="64x64" href="assets/brand/ailora-icon-64.png" />
-  <link rel="apple-touch-icon" sizes="256x256" href="assets/brand/ailora-icon-256.png" />
-  <link rel="stylesheet" href="styles.css" />
-  <script src="app.js" defer></script>
-</head>
-<body>
-  <header class="site-header">
-    <div class="nav-wrap">
-      <a class="brand-lockup" href="/">
-        <span class="brand-tile" aria-hidden="true">
-          <img class="mark-light" src="assets/brand/ailora-icon-256.png" alt="" width="256" height="256" />
-          <img class="mark-dark" src="assets/brand/ailora-icon-dark-256.png" alt="" width="256" height="256" />
-        </span>
-        <span>Ailora</span>
-      </a>
-      <nav class="nav-links" aria-label="Primary Navigation">
-        <a href="#desk" data-i18n="navDesk">案头</a>
-        <a href="#presence" data-i18n="navPresence">神态</a>
-        <a href="#promises" data-i18n="navPhilosophy">分寸</a>
-        <a href="https://github.com/Ebonyhtx/ailora" target="_blank" rel="noopener noreferrer" data-i18n="navRepo">GitHub</a>
-      </nav>
-      <div class="nav-controls">
-        <button class="control-btn" id="btnLang" type="button" aria-label="Switch language">EN</button>
-        <button class="control-btn" id="btnTheme" type="button" aria-label="切换到深夜墨夜外观">墨夜</button>
-      </div>
-    </div>
-  </header>
-
-  <main>
-    <section class="hero">
-      <div class="hero-wordmark">
-        <img class="mark-light" src="assets/brand/ailora-wordmark-cotton.webp" alt="Ailora" width="960" height="360" fetchpriority="high" />
-        <img class="mark-dark" src="assets/brand/ailora-wordmark-midnight.webp" alt="Ailora" width="960" height="360" fetchpriority="high" />
-      </div>
-      <h1 class="hero-title" data-i18n-html="heroTitleHtml">
-        收住注意力，静静替你把事办妥。
-        <em>陪在书桌一侧，把安静留给你，把繁琐留在台面之下。</em>
-      </h1>
-      <p class="hero-sub" data-i18n="heroSub">
-        多数 AI 工具把人困在按钮、角标和运行日志里；Ailora 像一位懂分寸的伙伴——在幕后安静处理琐事、巡检与长任务，只把清爽的结果和真正需要你点头的决定轻声递到面前。
-      </p>
-      <div class="hero-actions">
-        <a class="cta-btn solid" href="https://github.com/Ebonyhtx/ailora" target="_blank" rel="noopener noreferrer" data-i18n="ctaGithub">前往 GitHub 了解并开始</a>
-        <a class="cta-btn" href="https://github.com/Ebonyhtx/ailora/blob/main/docs/README.md" target="_blank" rel="noopener noreferrer" data-i18n="ctaDocs">翻阅文档</a>
-      </div>
-
-      <figure class="hero-frame">
-        <img src="assets/ailora-desk-chat.png" alt="Ailora 素笺案头主界面" data-i18n-alt="heroFrameAlt" width="1360" height="860" fetchpriority="high" />
-      </figure>
-    </section>
-
-    <section class="band" id="desk" aria-labelledby="heading-desk">
-      <div class="band-head">
-        <div>
-          <span class="band-kicker" data-i18n="deskKicker">01 · 一方案头</span>
-          <h2 class="band-title" id="heading-desk" data-i18n="deskTitle">打开就能静下心来做事</h2>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('ailora-color-scheme');
+          if (saved === 'light' || saved === 'dark') {
+            document.documentElement.dataset.theme = saved;
+            var meta = document.querySelector('meta[name="color-scheme"]');
+            if (meta) meta.content = saved;
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <title>Ailora — 收住注意力，静静替你把事办妥</title>
+    <meta
+      name="description"
+      content="Ailora 是一款安静、有人情味、数据完全归你所有的自托管伙伴。把琐事留在台面之下，把清静留给你的书桌。"
+    />
+    <link rel="canonical" href="https://ailora.cloud/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://ailora.cloud/" />
+    <meta property="og:title" content="Ailora — 收住注意力，静静替你把事办妥" />
+    <meta
+      property="og:description"
+      content="开源、自托管、把数据留在自己设备上的安静伙伴。把琐事留在台面之下，把清静留给你的书桌。"
+    />
+    <meta property="og:image" content="https://ailora.cloud/assets/ailora-desk-chat.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/png" sizes="64x64" href="assets/brand/ailora-icon-64.png" />
+    <link rel="apple-touch-icon" sizes="256x256" href="assets/brand/ailora-icon-256.png" />
+    <link rel="stylesheet" href="styles.css" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="nav-wrap">
+        <a class="brand-lockup" href="/" aria-label="Ailora">
+          <span class="brand-tile theme-art" aria-hidden="true">
+            <img
+              class="only-light"
+              src="assets/brand/ailora-icon-256.png"
+              alt=""
+              width="256"
+              height="256"
+            />
+            <img
+              class="only-dark"
+              src="assets/brand/ailora-icon-dark-256.png"
+              alt=""
+              width="256"
+              height="256"
+            />
+          </span>
+          <span class="brand-name">Ailora</span>
+        </a>
+        <nav class="nav-links" aria-label="主导航" data-i18n-aria="navAria">
+          <a href="#desk" data-i18n="navDesk">案头</a>
+          <a href="#presence" data-i18n="navPresence">伴侣</a>
+          <a href="#principles" data-i18n="navPrinciples">分寸</a>
+          <a
+            href="https://github.com/Ebonyhtx/ailora"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-i18n="navRepo"
+            >GitHub</a
+          >
+        </nav>
+        <div class="nav-controls">
+          <button class="control-btn" id="btnLang" type="button" aria-label="切换语言">EN</button>
+          <button
+            class="control-btn"
+            id="btnTheme"
+            type="button"
+            aria-label="切换到深夜墨夜外观"
+          >
+            墨夜
+          </button>
         </div>
-        <p class="band-lead" data-i18n="deskLead">
-          没有喧闹的仪表盘。对话、私人收藏、四套纸墨外观与手机端体验保持同一份克制。
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow">
+            <span class="seal-dot" aria-hidden="true"></span>
+            <span data-i18n="heroKicker">素笺案头 · 开源自托管</span>
+          </p>
+          <div class="wordmark-plate theme-art" role="img" aria-label="Ailora">
+            <img
+              class="only-light"
+              src="assets/brand/ailora-wordmark-cotton.webp"
+              alt=""
+              width="640"
+              height="640"
+              fetchpriority="high"
+            />
+            <img
+              class="only-dark"
+              src="assets/brand/ailora-wordmark-midnight.webp"
+              alt=""
+              width="640"
+              height="640"
+              fetchpriority="high"
+            />
+          </div>
+          <h1 class="hero-title">
+            <span data-i18n="heroTitleA">收住注意力，</span>
+            <em data-i18n="heroTitleB">静静替你把事办妥。</em>
+          </h1>
+          <p class="hero-sub" data-i18n="heroSub">
+            把琐事留在台面之下。Ailora 在幕后把该做的事安静办妥，只把清爽的结果，和真正需要你点头的那张纸条，轻轻递到你面前。
+          </p>
+          <div class="hero-actions">
+            <a
+              class="cta-btn solid"
+              href="https://github.com/Ebonyhtx/ailora"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-i18n="ctaGithub"
+              >把她请回书桌</a
+            >
+            <a
+              class="cta-btn"
+              href="https://github.com/Ebonyhtx/ailora/blob/main/docs/README.md"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-i18n="ctaDocs"
+              >先翻阅文档</a
+            >
+          </div>
+          <p class="hero-note" data-i18n="heroNote">
+            Apache-2.0 开源 · 数据与密钥留在自己的设备
+          </p>
+        </div>
+        <figure class="hero-figure">
+          <div class="hero-frame">
+            <img
+              src="assets/ailora-desk-chat.png"
+              alt="Ailora 素笺案头主界面"
+              data-i18n-alt="heroFrameAlt"
+              width="1360"
+              height="860"
+              fetchpriority="high"
+            />
+          </div>
+          <figcaption>
+            <span class="seal-mark" aria-hidden="true">笺</span>
+            <span data-i18n="heroCaption">素笺 · 案头对话</span>
+          </figcaption>
+        </figure>
+      </section>
+
+      <section class="band" id="desk" aria-labelledby="heading-desk">
+        <div class="band-head">
+          <div>
+            <span class="band-kicker" data-i18n="deskKicker">〇一 · 案头</span>
+            <h2 class="band-title" id="heading-desk" data-i18n="deskTitle">
+              打开，就能静下心来做事
+            </h2>
+          </div>
+          <p class="band-lead" data-i18n="deskLead">
+            没有喧闹的仪表盘。对话、收藏、四套纸墨外观与手机端，共用同一种克制的呼吸。
+          </p>
+        </div>
+
+        <div
+          class="gallery-tabs"
+          role="tablist"
+          aria-label="界面预览"
+          data-i18n-aria="galleryTablistAria"
+        >
+          <button
+            class="gallery-tab"
+            id="tab-collection"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            aria-controls="galleryPanel"
+            tabindex="0"
+            data-shot="collection"
+            data-i18n="tabCollection"
+          >
+            收藏与小应用
+          </button>
+          <button
+            class="gallery-tab"
+            id="tab-dark"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="galleryPanel"
+            tabindex="-1"
+            data-shot="dark"
+            data-i18n="tabDark"
+          >
+            深夜墨夜
+          </button>
+          <button
+            class="gallery-tab"
+            id="tab-settings"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="galleryPanel"
+            tabindex="-1"
+            data-shot="settings"
+            data-i18n="tabSettings"
+          >
+            外观与动效
+          </button>
+          <button
+            class="gallery-tab"
+            id="tab-chat"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="galleryPanel"
+            tabindex="-1"
+            data-shot="chat"
+            data-i18n="tabChat"
+          >
+            案头对话
+          </button>
+        </div>
+
+        <div class="gallery-stage" id="galleryPanel" role="tabpanel" aria-labelledby="tab-collection">
+          <img
+            id="galleryImage"
+            src="assets/ailora-desk-collection.png"
+            alt="Ailora 收藏与小应用界面"
+            width="1360"
+            height="860"
+            loading="lazy"
+          />
+        </div>
+        <p id="galleryCaption" class="gallery-caption" data-i18n="capCollection">
+          行程单、读书札记与日常小工具安静排开，打开就能接着做事。
         </p>
-      </div>
 
-      <div class="gallery-tabs" role="tablist" aria-label="界面预览" data-i18n-aria="galleryTablistAria">
-        <button class="gallery-tab" id="tab-chat" type="button" role="tab" aria-selected="true" aria-controls="galleryPanel" tabindex="0" data-shot="chat" data-i18n="tabChat">案头对话</button>
-        <button class="gallery-tab" id="tab-collection" type="button" role="tab" aria-selected="false" aria-controls="galleryPanel" tabindex="-1" data-shot="collection" data-i18n="tabCollection">私人收藏</button>
-        <button class="gallery-tab" id="tab-dark" type="button" role="tab" aria-selected="false" aria-controls="galleryPanel" tabindex="-1" data-shot="dark" data-i18n="tabDark">深夜墨夜</button>
-        <button class="gallery-tab" id="tab-settings" type="button" role="tab" aria-selected="false" aria-controls="galleryPanel" tabindex="-1" data-shot="settings" data-i18n="tabSettings">外观与画风</button>
-      </div>
+        <figure class="quiet-plate">
+          <div class="quiet-video theme-art">
+            <video
+              class="only-light ambient-video"
+              muted
+              loop
+              playsinline
+              preload="none"
+              poster="assets/editorial/ambient-ink-mountain-poster.webp"
+              aria-hidden="true"
+            >
+              <source
+                data-src="assets/editorial/ailora-ambient-ink-mountain.mp4"
+                type="video/mp4"
+              />
+            </video>
+            <video
+              class="only-dark ambient-video"
+              muted
+              loop
+              playsinline
+              preload="none"
+              poster="assets/editorial/ambient-moon-branch-poster.webp"
+              aria-hidden="true"
+            >
+              <source
+                data-src="assets/editorial/ailora-ambient-moon-branch.mp4"
+                type="video/mp4"
+              />
+            </video>
+          </div>
+          <figcaption class="quiet-caption" data-i18n="quietQuote">
+            一案清风，半日闲坐。把安静留给你，把繁琐留在台面之下。
+          </figcaption>
+        </figure>
+      </section>
 
-      <div class="gallery-stage" id="galleryPanel" role="tabpanel" aria-labelledby="tab-chat">
-        <img id="galleryImage" src="assets/ailora-desk-chat.png" alt="Ailora 案头对话界面" width="1360" height="860" loading="lazy" />
-        <p id="galleryCaption" class="gallery-caption" data-i18n="capChat">像写信一样清爽的衬线对话，没有头像刷屏与时间戳干扰。</p>
-      </div>
-
-      <div class="ambient-strip" aria-hidden="true">
-        <video class="mark-light ambient-video" muted loop playsinline preload="none" data-poster="assets/editorial/ambient-ink-mountain-poster.webp">
-          <source data-src="assets/editorial/ailora-ambient-ink-mountain.mp4" type="video/mp4" />
-        </video>
-        <video class="mark-dark ambient-video" muted loop playsinline preload="none" data-poster="assets/editorial/ambient-moon-branch-poster.webp">
-          <source data-src="assets/editorial/ailora-ambient-moon-branch.mp4" type="video/mp4" />
-        </video>
-      </div>
-    </section>
-
-    <section class="band" id="presence" aria-labelledby="heading-presence">
-      <div class="band-head">
-        <div>
-          <span class="band-kicker" data-i18n="presenceKicker">02 · 素墨伴侣</span>
-          <h2 class="band-title" id="heading-presence" data-i18n="presenceTitle">平时安生在侧，要紧处轻声示态</h2>
+      <section class="band" id="presence" aria-labelledby="heading-presence">
+        <div class="band-head">
+          <div>
+            <span class="band-kicker" data-i18n="presenceKicker">〇二 · 素墨伴侣</span>
+            <h2 class="band-title" id="heading-presence" data-i18n="presenceTitle">
+              平时安生在侧，要紧处轻声示态
+            </h2>
+          </div>
+          <p class="band-lead" data-i18n="presenceLead">
+            不必盯着进度条。倾听、低头做事与安静歇息，都藏在她细微的神态里；也可以随时换成静像，或把动效彻底关掉。
+          </p>
         </div>
-        <p class="band-lead" data-i18n="presenceLead">
-          不用翻看冗长的运行提示——倾听、思索、核对、轻声提醒，全写在她安静的微动里。随时可切换静像，或把动效彻底关掉。
-        </p>
-      </div>
 
-      <div class="mood-panel">
-        <div class="mood-head">
-          <h3 class="mood-head-title" data-i18n="moodHeading">日常神态</h3>
-          <button class="control-btn" id="btnMotion" type="button">暂停微动</button>
+        <div class="presence-intro">
+          <div class="presence-copy">
+            <p class="presence-note" data-i18n="presenceNote">
+              从案头小像到页面留白，都是同一位素墨画风的伙伴。她不会催你，也不用红点和角标打断你；事情办完，就安静地回到桌角。
+            </p>
+            <div class="mood-head">
+              <h3 class="mood-head-title" data-i18n="moodHeading">日常神态</h3>
+              <button class="control-btn" id="btnMotion" type="button">暂停微动</button>
+            </div>
+          </div>
+          <figure class="ink-plate">
+            <img
+              src="assets/editorial/ailora-desk-reading.png"
+              alt="Ailora 在案头读书，手边一盏温茶"
+              data-i18n-alt="readingAlt"
+              width="768"
+              height="768"
+              loading="lazy"
+            />
+            <figcaption data-i18n="readingCaption">案头读书，茶尚温。</figcaption>
+          </figure>
         </div>
+
         <div class="mood-grid">
           <figure class="mood-card">
             <div class="mood-media">
-              <video width="480" height="480" muted loop playsinline preload="none" data-poster="assets/companion/ailora-idle-poster.jpg" aria-hidden="true">
+              <video
+                width="480"
+                height="480"
+                muted
+                loop
+                playsinline
+                preload="none"
+                poster="assets/companion/ailora-idle-poster.jpg"
+                aria-hidden="true"
+              >
                 <source data-src="assets/companion/ailora-idle.mp4" type="video/mp4" />
               </video>
             </div>
-            <figcaption class="mood-caption"><span data-i18n="moodIdleTitle">安生在侧</span><small data-i18n="moodIdleSub">静候对话</small></figcaption>
+            <figcaption class="mood-caption">
+              <span data-i18n="moodIdleTitle">安生在侧</span>
+              <small data-i18n="moodIdleSub">静候对话</small>
+            </figcaption>
           </figure>
           <figure class="mood-card">
             <div class="mood-media">
-              <video width="480" height="480" muted loop playsinline preload="none" data-poster="assets/companion/ailora-listening-poster.jpg" aria-hidden="true">
+              <video
+                width="480"
+                height="480"
+                muted
+                loop
+                playsinline
+                preload="none"
+                poster="assets/companion/ailora-listening-poster.jpg"
+                aria-hidden="true"
+              >
                 <source data-src="assets/companion/ailora-listening.mp4" type="video/mp4" />
               </video>
             </div>
-            <figcaption class="mood-caption"><span data-i18n="moodListenTitle">侧耳倾听</span><small data-i18n="moodListenSub">正在聆听</small></figcaption>
+            <figcaption class="mood-caption">
+              <span data-i18n="moodListenTitle">侧耳倾听</span>
+              <small data-i18n="moodListenSub">正在聆听</small>
+            </figcaption>
           </figure>
           <figure class="mood-card">
             <div class="mood-media">
-              <video width="480" height="480" muted loop playsinline preload="none" data-poster="assets/companion/ailora-working-poster.jpg" aria-hidden="true">
+              <video
+                width="480"
+                height="480"
+                muted
+                loop
+                playsinline
+                preload="none"
+                poster="assets/companion/ailora-working-poster.jpg"
+                aria-hidden="true"
+              >
                 <source data-src="assets/companion/ailora-working.mp4" type="video/mp4" />
               </video>
             </div>
-            <figcaption class="mood-caption"><span data-i18n="moodWorkTitle">静默理纸</span><small data-i18n="moodWorkSub">后台忙碌</small></figcaption>
+            <figcaption class="mood-caption">
+              <span data-i18n="moodWorkTitle">静默理纸</span>
+              <small data-i18n="moodWorkSub">手中之事</small>
+            </figcaption>
           </figure>
           <figure class="mood-card">
             <div class="mood-media">
-              <video width="480" height="480" muted loop playsinline preload="none" data-poster="assets/companion/ailora-thinking-poster.jpg" aria-hidden="true">
-                <source data-src="assets/companion/ailora-checking.mp4" type="video/mp4" />
+              <video
+                width="480"
+                height="480"
+                muted
+                loop
+                playsinline
+                preload="none"
+                poster="assets/companion/ailora-quiet-poster.jpg"
+                aria-hidden="true"
+              >
+                <source data-src="assets/companion/ailora-quiet.mp4" type="video/mp4" />
               </video>
             </div>
-            <figcaption class="mood-caption"><span data-i18n="moodCheckTitle">仔细核对</span><small data-i18n="moodCheckSub">交付前自查</small></figcaption>
+            <figcaption class="mood-caption">
+              <span data-i18n="moodQuietTitle">静默小憩</span>
+              <small data-i18n="moodQuietSub">事毕歇息</small>
+            </figcaption>
           </figure>
         </div>
 
         <div class="skin-row">
           <div class="skin-row-copy">
             <strong data-i18n="skinsTitle">四幅版画静像，与一盏茶的小歇</strong>
-            <p data-i18n="skinsSub">偏好更安静的桌面？随时换上挽髻、圆镜、披发或素围版画，空态页也有素墨小贴士作伴。</p>
+            <p data-i18n="skinsSub">
+              想要更安静的桌面？随时换上挽髻、圆镜、披发或素围版画，空页里还有素墨小贴士作伴。
+            </p>
           </div>
           <div class="skin-strip">
-            <img src="assets/companion/alt-bun.webp" alt="挽髻簪花" data-i18n-alt="skinAltBun" width="96" height="96" loading="lazy" />
-            <img src="assets/companion/alt-glasses.webp" alt="圆框书镜" data-i18n-alt="skinAltGlasses" width="96" height="96" loading="lazy" />
-            <img src="assets/companion/alt-long.webp" alt="披发红花" data-i18n-alt="skinAltLong" width="96" height="96" loading="lazy" />
-            <img src="assets/companion/alt-winter.webp" alt="素围流苏" data-i18n-alt="skinAltWinter" width="96" height="96" loading="lazy" />
-            <img src="assets/companion/chibi-tea.webp" alt="煮茶静候" data-i18n-alt="skinAltTea" width="96" height="96" loading="lazy" />
-            <img src="assets/companion/chibi-smile.webp" alt="轻声致意" data-i18n-alt="skinAltSmile" width="96" height="96" loading="lazy" />
+            <img
+              src="assets/companion/alt-bun.webp"
+              alt="挽髻簪花"
+              data-i18n-alt="skinAltBun"
+              width="96"
+              height="96"
+              loading="lazy"
+            />
+            <img
+              src="assets/companion/alt-glasses.webp"
+              alt="圆框书镜"
+              data-i18n-alt="skinAltGlasses"
+              width="96"
+              height="96"
+              loading="lazy"
+            />
+            <img
+              src="assets/companion/alt-long.webp"
+              alt="披发红花"
+              data-i18n-alt="skinAltLong"
+              width="96"
+              height="96"
+              loading="lazy"
+            />
+            <img
+              src="assets/companion/alt-winter.webp"
+              alt="素围流苏"
+              data-i18n-alt="skinAltWinter"
+              width="96"
+              height="96"
+              loading="lazy"
+            />
+            <img
+              src="assets/companion/chibi-tea.webp"
+              alt="煮茶静候"
+              data-i18n-alt="skinAltTea"
+              width="96"
+              height="96"
+              loading="lazy"
+            />
+            <img
+              src="assets/companion/chibi-smile.webp"
+              alt="轻声致意"
+              data-i18n-alt="skinAltSmile"
+              width="96"
+              height="96"
+              loading="lazy"
+            />
           </div>
         </div>
-        <p class="mood-foot" data-i18n="moodFoot">自动尊重系统的「减少动态效果」偏好，也可随时点击右上角按钮定格画面。</p>
-      </div>
-    </section>
-
-    <section class="band" id="promises" aria-labelledby="heading-philosophy">
-      <div class="band-head">
-        <div>
-          <span class="band-kicker" data-i18n="philKicker">03 · 分寸与信赖</span>
-          <h2 class="band-title" id="heading-philosophy" data-i18n="philTitle">温和在面，原则在底</h2>
-        </div>
-        <p class="band-lead" data-i18n="philLead">
-          Ailora 希望值得长期托付——所以把最要紧的四条分寸直接做进了产品里。
+        <p class="mood-foot" data-i18n="moodFoot">
+          会尊重系统的「减少动态效果」偏好；右上角的按钮也能随时让画面定格。
         </p>
-      </div>
+      </section>
 
-      <div class="principles-grid">
-        <article class="principle-cell">
-          <span class="principle-num">01</span>
-          <h3 data-i18n="p1Title">只打扰真正要紧的事</h3>
-          <p data-i18n="p1Body">巡检、整理与长任务在安静处推进。没变化时不刷存在感，需要你拿主意时才递出一张清晰的纸条。</p>
-        </article>
-        <article class="principle-cell">
-          <span class="principle-num">02</span>
-          <h3 data-i18n="p2Title">敏感动作，永远等你点头</h3>
-          <p data-i18n="p2Body">花钱、对外发信和彻底删除必须经过你的亲口确认；超时或离线时默认停下来等你，绝不自作主张。</p>
-        </article>
-        <article class="principle-cell">
-          <span class="principle-num">03</span>
-          <h3 data-i18n="p3Title">记忆归你，随时可翻改</h3>
-          <p data-i18n="p3Body">删掉一段对话，不会抹掉真正记住的事；所有关于你的笔记都能直接阅读、修改、溯源和打包带走。</p>
-        </article>
-        <article class="principle-cell">
-          <span class="principle-num">04</span>
-          <h3 data-i18n="p4Title">随聊长出的私人小应用</h3>
-          <p data-i18n="p4Body">行程单、阅读札记、日常清单，都能从聊天里长成独立沙盒小页面，误删也有 30 天回收站温柔兜底。</p>
-        </article>
-      </div>
-    </section>
-
-    <section class="band" aria-labelledby="heading-stage">
-      <div class="status-card">
-        <div>
-          <span class="band-kicker" id="heading-stage" data-i18n="stageKicker">v0.2.0 · 开源自托管</span>
-          <h2 data-i18n="stageTitle">几分钟就能把她请上自己的书桌</h2>
-          <p data-i18n="stageBody">网页桌面端已可用，代码以 Apache-2.0 协议开放；数据与模型密钥始终留在你自己的设备上。</p>
+      <section class="band" id="principles" aria-labelledby="heading-principles">
+        <div class="band-head">
+          <div>
+            <span class="band-kicker" data-i18n="philKicker">〇三 · 分寸</span>
+            <h2 class="band-title" id="heading-principles" data-i18n="philTitle">
+              温和在面，原则在底
+            </h2>
+          </div>
+          <p class="band-lead" data-i18n="philLead">
+            值得长期托付，是因为有些界线从第一天起就不肯退让。
+          </p>
         </div>
-        <a class="cta-btn solid" href="https://github.com/Ebonyhtx/ailora" target="_blank" rel="noopener noreferrer" data-i18n="stageCta">查看 GitHub 与快速开始</a>
-      </div>
-    </section>
-  </main>
 
-  <footer class="site-footer">
-    <span data-i18n="footerText">Ailora · ailora.cloud · Apache-2.0 开源协议</span>
-    <div class="footer-links">
-      <a href="https://github.com/Ebonyhtx/ailora" target="_blank" rel="noopener noreferrer" data-i18n="footerRepo">源码仓库</a>
-      <a href="https://github.com/Ebonyhtx/ailora/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer" data-i18n="footerSecurity">安全说明</a>
-      <a href="https://github.com/Ebonyhtx/ailora/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="footerLicense">开源协议</a>
-    </div>
-  </footer>
-</body>
+        <div class="principles-grid">
+          <article class="principle-cell">
+            <span class="principle-num" aria-hidden="true">一</span>
+            <h3 data-i18n="p1Title">只把要紧的事，递到你面前</h3>
+            <p data-i18n="p1Body">
+              整理、提醒与例行的小事都在幕后完成。没有变化时，它只是安静陪着；真需要你拿主意，才递来一张清清楚楚的纸条。
+            </p>
+          </article>
+          <article class="principle-cell">
+            <span class="principle-num" aria-hidden="true">二</span>
+            <h3 data-i18n="p2Title">重要的事，永远等你点头</h3>
+            <p data-i18n="p2Body">
+              花钱、给外人发消息，或是彻底删掉什么，都会先停下来问你。你不点头，它就不动手。
+            </p>
+          </article>
+          <article class="principle-cell">
+            <span class="principle-num" aria-hidden="true">三</span>
+            <h3 data-i18n="p3Title">删掉对话，不会抹掉真正记住的事</h3>
+            <p data-i18n="p3Body">
+              关于你的记忆会好好收着，也能随时翻看、修改、找到最初的来处，再连同整个行囊一起带走。
+            </p>
+          </article>
+          <article class="principle-cell">
+            <span class="principle-num" aria-hidden="true">四</span>
+            <h3 data-i18n="p4Title">日子用着用着，就长出顺手的小工具</h3>
+            <p data-i18n="p4Body">
+              行程单、读书札记、常喝的茶单，聊着聊着就能变成安静的小页面，收在收藏里，随时打开。
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section class="band closing-band" aria-labelledby="heading-closing">
+        <div class="closing-card">
+          <div class="closing-mark theme-art" aria-hidden="true">
+            <img
+              class="only-light"
+              src="assets/brand/ailora-icon-256.png"
+              alt=""
+              width="256"
+              height="256"
+              loading="lazy"
+            />
+            <img
+              class="only-dark"
+              src="assets/brand/ailora-icon-dark-256.png"
+              alt=""
+              width="256"
+              height="256"
+              loading="lazy"
+            />
+          </div>
+          <span class="band-kicker" data-i18n="closingKicker">开源自托管 · Apache-2.0</span>
+          <h2 id="heading-closing" data-i18n="closingTitle">把她请上自己的书桌</h2>
+          <p data-i18n="closingBody">
+            一条命令，几张纸墨，余下的日子由你们慢慢相处。对话、记忆与密钥，始终留在你自己的设备里。
+          </p>
+          <div class="hero-actions">
+            <a
+              class="cta-btn solid"
+              href="https://github.com/Ebonyhtx/ailora"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-i18n="stageCta"
+              >从 GitHub 开始</a
+            >
+            <a
+              class="cta-btn"
+              href="https://github.com/Ebonyhtx/ailora/blob/main/docs/README.md"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-i18n="ctaDocs"
+              >翻阅文档</a
+            >
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="footer-brand">
+        <span class="footer-name">Ailora</span>
+        <span class="footer-line" data-i18n="footerLine">收住注意力，静静替你把事办妥。</span>
+      </div>
+      <div class="footer-links">
+        <a
+          href="https://github.com/Ebonyhtx/ailora"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-i18n="footerRepo"
+          >源码仓库</a
+        >
+        <a
+          href="https://github.com/Ebonyhtx/ailora/blob/main/SECURITY.md"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-i18n="footerSecurity"
+          >安全说明</a
+        >
+        <a
+          href="https://github.com/Ebonyhtx/ailora/blob/main/LICENSE"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-i18n="footerLicense"
+          >开源协议</a
+        >
+      </div>
+      <p class="footer-meta" data-i18n="footerText">Ailora · ailora.cloud · Apache-2.0 开源协议</p>
+    </footer>
+  </body>
 </html>
