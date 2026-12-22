@@ -1,3 +1,9 @@
+import { configure } from '@testing-library/react';
+
+// Lazy Settings/Models chunks can exceed the 1s Testing Library default on cold, CPU-bound
+// CI workers shared with the server/protocol test suites; keep awaits aligned with testTimeout.
+configure({ asyncUtilTimeout: 5000 });
+
 // jsdom lacks Web Animations API used by Base UI presence/ScrollArea.
 if (typeof Element !== 'undefined') {
   const proto = Element.prototype as Element & {
