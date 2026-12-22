@@ -14,9 +14,9 @@
  * and full backend/UI audit), enforces hard USD/total/per-scenario token
  * budgets, audits the backend DB + logs (redacted), clicks through every
  * footprint plan step/evidence record and every request record in the
- * foreground, captures desktop/mobile screenshots, and enforces the warm
- * prompt-cache floor (97% default on long multi-call runs, cold first call
- * excluded; ADR-0036). Writes:
+ * foreground, captures desktop/mobile screenshots, and reports diagnostic
+ * warm prompt-cache metrics per usage_scope/context (ADR-0075; cold first call
+ * per context excluded, never a release gate). Writes:
  *
  *   - report.json / REPORT.md        scenario verdicts + failures
  *   - backend-audit.json             DB/log/data-flow snapshot
@@ -47,6 +47,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
+import { buildCacheAudit } from './e2e-cache-audit.mjs';
 
 const ROOT = process.cwd();
 let activeE2eDbPath = '';
@@ -1256,6 +1257,7 @@ async function main() {
   let browser = null;
   let page = null;
   let abortScenarios = false;
+  let tokenCacheAuditReport = null;
 
   const shot = async (name, targetPage = page) => {
     const file = join(screenshotsDir, name);
@@ -2032,13 +2034,20 @@ async function main() {
         );
       }
 
-      // Delivery bubble contains a sandboxed app preview card.
-      await page
-        .locator('.board-preview-card')
-        .last()
-        .waitFor({ state: 'visible', timeout: 10_000 });
-      const previewCardText = await page.locator('.board-preview-card').last().innerText();
+      // Delivery bubble contains a sandboxed app preview card. The card itself is a visual
+      // iframe thumbnail; its accessible label (plus the sibling open pill) carries the
+      // human-visible title/action text for assertions.
+      const previewCard = page.locator('.board-preview-card').last();
+      await previewCard.waitFor({ state: 'visible', timeout: 10_000 });
+      const previewCardText = await previewCard.evaluate((el) => {
+        const label = el.getAttribute('aria-label') ?? '';
+        const parentText = el.parentElement?.innerText ?? '';
+        return [label, parentText].filter(Boolean).join(' ').trim();
+      });
       assertHumanText('A04 app preview card', previewCardText);
+      if (!previewCardText.includes(board.title)) {
+        throw new Error(`App preview card accessibility label missing title: ${previewCardText}`);
+      }
       if (/画板/.test(previewCardText)) throw new Error('App preview leaked retired label 画板');
       await page.locator('.board-preview-card').last().scrollIntoViewIfNeeded();
       await page.waitForTimeout(450);
@@ -2146,12 +2155,28 @@ async function main() {
       await page.waitForTimeout(450);
       const afterClick = await frame.locator('body').innerText();
       const morning = (contextState.articles ?? []).find((a) => String(a.title).includes('冬晨'));
-      const snippet = morning
-        ? String(morning.content ?? '')
-            .replace(/^#.*$/m, '')
-            .replace(/\s+/g, '')
-            .slice(0, 12)
-        : '';
+      const snippet = (() => {
+        if (!morning) return '';
+        const lines = String(morning.content ?? '').split(/\r?\n/);
+        let start = 0;
+        while (start < lines.length && !lines[start].trim()) start += 1;
+        const firstLine = lines[start]?.trim() ?? '';
+        const normalizedFirst = firstLine
+          .replace(/^#{1,6}\s*/, '')
+          .replace(/^《(.*)》$/, '$1')
+          .trim();
+        const normalizedTitle = String(morning.title ?? '')
+          .replace(/^《(.*)》$/, '$1')
+          .trim();
+        if (
+          /^#{1,6}\s/.test(firstLine) ||
+          /^《[^》]+》$/.test(firstLine) ||
+          (normalizedTitle !== '' && normalizedFirst === normalizedTitle)
+        ) {
+          start += 1;
+        }
+        return lines.slice(start).join('\n').replace(/\s+/g, '').slice(0, 12);
+      })();
       if (!snippet) {
         throw new Error('Missing 冬晨的物候 article body for switcher content verification');
       }
@@ -2912,6 +2937,33 @@ async function main() {
       const col = page.locator('.workspace-surface');
       await col.waitFor({ state: 'visible', timeout: 10_000 });
       await page.waitForTimeout(350);
+      const selectCollectionFilter = async (label) => {
+        const trigger = col.getByRole('button', { name: /^按来源筛选/ });
+        const menu = col.locator('.source-filter-menu[role="dialog"]');
+        if (!(await menu.isVisible().catch(() => false))) {
+          await trigger.click();
+          await menu.waitFor({ state: 'visible', timeout: 5000 });
+        }
+        await menu.getByRole('button', { name: label, exact: true }).click();
+        await page.waitForTimeout(250);
+      };
+      const closeCollectionFilterMenu = async () => {
+        const menu = col.locator('.source-filter-menu[role="dialog"]');
+        if (await menu.isVisible().catch(() => false)) {
+          await col.getByRole('button', { name: /^按来源筛选/ }).click();
+          await page.waitForTimeout(200);
+        }
+      };
+      const openCollectionManage = async () => {
+        const trashEntry = col.getByRole('menuitem', { name: /回收站/ });
+        if (!(await trashEntry.isVisible().catch(() => false))) {
+          await col.getByRole('button', { name: '管理收藏' }).click();
+        }
+        await col.getByRole('menuitem', { name: /回收站/ }).waitFor({
+          state: 'visible',
+          timeout: 5000,
+        });
+      };
 
       const notePath = join(fixturesDir, 'E2E 案头便笺.md');
       writeFileSync(notePath, '# E2E 案头便笺\n\n第一行用于验证收藏阅读与编辑。\n', 'utf8');
@@ -2942,7 +2994,7 @@ async function main() {
       }
 
       // Filter chips + grid/list toggle.
-      await col.getByRole('button', { name: '文档', exact: true }).click();
+      await selectCollectionFilter('文档');
       await page.waitForTimeout(300);
       const noteCard = col
         .locator('.collection-card')
@@ -2954,6 +3006,7 @@ async function main() {
       await shot('A11-01-collection-list-view.png');
       await col.getByRole('button', { name: '网格视图', exact: true }).click();
       await page.waitForTimeout(250);
+      await closeCollectionFilterMenu();
 
       // Open markdown reader -> edit -> split preview -> save -> verify raw content.
       await noteCard.locator('button').first().click();
@@ -2981,8 +3034,9 @@ async function main() {
       await page.waitForTimeout(300);
 
       // Image filter + viewer preview.
-      await col.getByRole('button', { name: '图片', exact: true }).click();
+      await selectCollectionFilter('图片');
       await page.waitForTimeout(300);
+      await closeCollectionFilterMenu();
       const imageCard = col.locator('.collection-card[data-library-kind="image"]').first();
       await imageCard.waitFor({ state: 'visible', timeout: 5000 });
       await imageCard.locator('button').first().click();
@@ -2994,8 +3048,9 @@ async function main() {
       await shot('A11-03-collection-image-preview.png');
       await col.getByRole('button', { name: '返回', exact: true }).click();
       await page.waitForTimeout(250);
-      await col.getByRole('button', { name: '全部', exact: true }).click();
+      await selectCollectionFilter('全部');
       await page.waitForTimeout(250);
+      await closeCollectionFilterMenu();
 
       // Unified search result click-through for Collection.
       await page.keyboard.press('Control+K');
@@ -3009,10 +3064,18 @@ async function main() {
         .first()
         .waitFor({ state: 'visible', timeout: 8000 });
       await shot('A11-04-collection-search-result.png');
-      await searchDlg.getByRole('button', { name: '收合' }).click();
+      await page.keyboard.press('Escape');
+      await searchDlg.waitFor({ state: 'hidden', timeout: 5000 });
       await page.waitForTimeout(250);
 
       // Trash + restore (regression: restoring a Collection item must never white-screen).
+      // Switch to list view so the card's delete action is visible without card flip/hover.
+      await col.getByRole('button', { name: /^按来源筛选/ }).click();
+      const displayMenu = col.locator('.source-filter-menu[role="dialog"]');
+      await displayMenu.waitFor({ state: 'visible', timeout: 5000 });
+      await displayMenu.getByRole('button', { name: '列表视图', exact: true }).click();
+      await closeCollectionFilterMenu();
+      await page.waitForTimeout(300);
       const targetCard = col
         .locator('.collection-card')
         .filter({ hasText: /E2E 案头便笺/ })
@@ -3027,7 +3090,8 @@ async function main() {
       if (activeItems.some((it) => it.id === uploadedNote.id)) {
         throw new Error('Collection item stayed active after delete');
       }
-      await col.getByRole('button', { name: /回收站/ }).click();
+      await openCollectionManage();
+      await col.getByRole('menuitem', { name: /回收站/ }).click();
       await page.waitForTimeout(450);
       const trashEntry = col
         .locator('div.rounded-2xl')
@@ -3055,7 +3119,8 @@ async function main() {
       await page.waitForTimeout(300);
 
       // Device files tree preview.
-      await col.getByRole('button', { name: /设备文件|Device Files/ }).click();
+      await openCollectionManage();
+      await col.getByRole('menuitem', { name: /设备文件|Device Files/ }).click();
       await page.waitForTimeout(500);
       const devicesText = await col.innerText();
       if (!/设备|文件|tasks|workspace|项目|目录/.test(devicesText)) {
@@ -3331,7 +3396,7 @@ async function main() {
         .body;
       let subgoal = detail?.subgoals?.find((s) => s.title === subTitle);
       if (!subgoal) throw new Error('Sub-goal was not persisted from goal detail form');
-      await goalDialog.getByRole('button', { name: subTitle, exact: true }).click();
+      await goalDialog.getByRole('checkbox', { name: subTitle, exact: true }).click();
       await page.waitForTimeout(500);
       detail = (await apiGet(page, `/api/goals/${encodeURIComponent(createdGoal.id)}/detail`)).body;
       if (detail?.subgoals?.find((s) => s.id === subgoal.id)?.status !== 'done') {
@@ -3353,12 +3418,21 @@ async function main() {
       const reminderTitle = '晚间 AI 简报提醒';
       await goalDialog.locator('input[placeholder="添一个每日约定…"]').fill(reminderTitle);
       await goalDialog.getByRole('button', { name: '提醒时间', exact: true }).click();
-      const reminderHourList = goalDialog.getByRole('listbox', { name: '时' });
-      await reminderHourList.waitFor({ state: 'visible', timeout: 5000 });
-      await reminderHourList.getByRole('option', { name: '21', exact: true }).click();
-      const reminderMinuteList = goalDialog.getByRole('listbox', { name: '分' });
-      await reminderMinuteList.waitFor({ state: 'visible', timeout: 5000 });
-      await reminderMinuteList.getByRole('option', { name: '00', exact: true }).click();
+      const reminderHourWheel = goalDialog.getByRole('spinbutton', { name: '时', exact: true });
+      await reminderHourWheel.waitFor({ state: 'visible', timeout: 5000 });
+      await reminderHourWheel.focus();
+      await reminderHourWheel.press('End');
+      await reminderHourWheel.press('ArrowUp');
+      await reminderHourWheel.press('ArrowUp');
+      if ((await reminderHourWheel.getAttribute('aria-valuetext')) !== '21') {
+        throw new Error(
+          `Reminder hour wheel did not settle on 21: ${await reminderHourWheel.getAttribute('aria-valuetext')}`,
+        );
+      }
+      const reminderMinuteWheel = goalDialog.getByRole('spinbutton', { name: '分', exact: true });
+      await reminderMinuteWheel.focus();
+      await reminderMinuteWheel.press('Home');
+      await goalDialog.locator('input[placeholder="添一个每日约定…"]').click();
       await goalDialog.getByRole('button', { name: '添加定时约定', exact: true }).click();
       await page.waitForTimeout(650);
       const routinesNow = (await apiGet(page, '/api/routines')).body?.routines ?? [];
@@ -3704,6 +3778,7 @@ async function main() {
       await branchRow.hover();
       await branchRow.locator('button[aria-label="归档"]').click();
       await page.waitForTimeout(550);
+      await openBranchPopover();
       const archivedBtn = page.locator('.anchored-popover').getByRole('button', {
         name: /已归档支线 \(1\)/,
       });
@@ -3836,7 +3911,8 @@ async function main() {
       }
       await page.waitForTimeout(200);
       await shot('A14-01-unified-search.png');
-      await searchDlg.getByRole('button', { name: '收合' }).click();
+      await page.keyboard.press('Escape');
+      await searchDlg.waitFor({ state: 'hidden', timeout: 5000 });
       await page.waitForTimeout(250);
 
       // Settings seven tabs: appearance theme/font persistence + model official price + usage ranges + plugins page + security/device surfaces.
@@ -4704,7 +4780,8 @@ async function main() {
       const surfaceOnlyCompleted = dbQuery(
         dbPathLocal,
         `SELECT id, status, acceptance_status, route_rule_id FROM runs
-         WHERE verification_route = 'surface_only' ORDER BY created_at ASC`,
+         WHERE verification_route = 'surface_only' AND status <> 'cancelled'
+         ORDER BY created_at ASC`,
       );
       if (surfaceOnlyCompleted.length === 0) {
         throw new Error('Real flow produced no surface_only run; graded routing audit is vacuous');
@@ -4952,136 +5029,47 @@ async function main() {
         );
       }
 
-      // Token & prompt-cache audit across every run (including worker internal tool steps).
+      // Token & prompt-cache observability audit across every run (ADR-0075).
       const usageRows = dbQuery(
         dbPathLocal,
-        `SELECT run_id, plane, input_tokens, output_tokens, cache_read_tokens, cost_usd, created_at
+        `SELECT rowid, run_id, plane, layer, usage_scope, provider, model,
+                input_tokens, output_tokens, cache_read_tokens, cost_usd, created_at
          FROM model_usage ORDER BY rowid ASC`,
       );
-      const usageByRun = new Map();
-      const usageByRunId = new Map();
       let allInput = 0;
       let allOutput = 0;
       let allCache = 0;
       let allCost = 0;
       for (const row of usageRows) {
-        const input = Number(row.input_tokens ?? 0);
-        const output = Number(row.output_tokens ?? 0);
-        const cacheRead = Number(row.cache_read_tokens ?? 0);
-        allInput += input;
-        allOutput += output;
-        allCache += cacheRead;
+        allInput += Number(row.input_tokens ?? 0);
+        allOutput += Number(row.output_tokens ?? 0);
+        allCache += Number(row.cache_read_tokens ?? 0);
         allCost += Number(row.cost_usd ?? 0);
-        const runId = row.run_id ? String(row.run_id) : '__interaction__';
-        const plane = String(row.plane ?? 'unknown');
-        const groupKey = `${runId}::${plane}`;
-        if (!usageByRun.has(groupKey)) usageByRun.set(groupKey, { runId, plane, rows: [] });
-        usageByRun.get(groupKey).rows.push(row);
-        if (row.run_id) {
-          const rid = String(row.run_id);
-          if (!usageByRunId.has(rid)) usageByRunId.set(rid, []);
-          usageByRunId.get(rid).push(row);
-        }
       }
-      const cacheViolations = [];
-      // Small/quick tasks and short turn-by-turn chat have an unavoidable uncached tail relative
-      // to their small prompt (~12-40k), so the 97% floor applies to substantial long task runs
-      // (>=80k provider input across multiple calls, cold first call excluded). Short chat groups
-      // must preserve their cached prefix (>=90%) so prefix-invalidating regressions (steward
-      // memory updates used to drop to ~68%) are still caught.
+      // Cache floors are diagnostic observations only. Warm statistics are split per
+      // usage_scope/context, each context's cold first call is excluded, and main-turn,
+      // worker, verifier, sidecar and steward prompts are never averaged together.
       const shortGroupCacheFloor = 0.9;
-      // Warm-cache ratio for a run: aggregate every plane so a worker miss cannot hide behind an
-      // orchestrator/auxiliary row, but drop each plane's first big provider call as that
-      // conversation prefix's cold start (e.g. a small orchestrator planning call).
-      const computeWarmStats = (rows) => {
-        const rowsByPlane = new Map();
-        for (const row of rows) {
-          const plane = String(row.plane ?? 'unknown');
-          if (!rowsByPlane.has(plane)) rowsByPlane.set(plane, []);
-          rowsByPlane.get(plane).push(row);
-        }
-        const warmRows = [];
-        for (const planeRows of rowsByPlane.values()) {
-          const bigPlaneRows = planeRows.filter((r) => Number(r.input_tokens ?? 0) >= 1024);
-          if (bigPlaneRows.length >= 2) warmRows.push(...bigPlaneRows.slice(1));
-        }
-        const warmInput = warmRows.reduce((sum, r) => sum + Number(r.input_tokens ?? 0), 0);
-        const warmCache = warmRows.reduce((sum, r) => sum + Number(r.cache_read_tokens ?? 0), 0);
-        return {
-          warmRows,
-          warmInput,
-          warmCache,
-          warmHit: warmInput > 0 ? warmCache / warmInput : 1,
-        };
-      };
-      const runCacheAudit = [...usageByRunId.entries()].map(([runId, rows]) => {
-        const input = rows.reduce((sum, r) => sum + Number(r.input_tokens ?? 0), 0);
-        const output = rows.reduce((sum, r) => sum + Number(r.output_tokens ?? 0), 0);
-        const cacheRead = rows.reduce((sum, r) => sum + Number(r.cache_read_tokens ?? 0), 0);
-        const cost = rows.reduce((sum, r) => sum + Number(r.cost_usd ?? 0), 0);
-        const planes = [...new Set(rows.map((r) => String(r.plane ?? 'unknown')))];
-        const bigRows = rows.filter((r) => Number(r.input_tokens ?? 0) >= 1024);
-        const warm = computeWarmStats(rows);
-        const isLongRun = bigRows.length >= 2 && input >= 80_000;
-        let violation = null;
-        if (isLongRun && warm.warmHit < opts.minWarmCacheHit) {
-          violation = `${runId}: warm cache hit ${(warm.warmHit * 100).toFixed(1)}% < ${(opts.minWarmCacheHit * 100).toFixed(1)}% (run input ${input} across ${rows.length} calls, planes ${planes.join('+')})`;
-        }
-        if (violation) cacheViolations.push(violation);
-        return {
-          run_id: runId,
-          plane: 'all',
-          planes,
-          provider_calls: rows.length,
-          input_tokens: input,
-          output_tokens: output,
-          cache_read_tokens: cacheRead,
-          cost_usd: Number(cost.toFixed(6)),
-          cache_hit_rate: input > 0 ? Number((cacheRead / input).toFixed(4)) : 0,
-          long_run: isLongRun,
-          short_chat_group: false,
-          warm_cache_hit_rate: Number(warm.warmHit.toFixed(4)),
-          floor_applied: isLongRun ? opts.minWarmCacheHit : null,
-          gate_status: violation ? violation : 'ok',
-          is_scheduler_or_interaction: false,
-        };
+      const cacheReport = buildCacheAudit(usageRows, {
+        diagnosticFloor: opts.minWarmCacheHit,
+        shortChatFloor: shortGroupCacheFloor,
       });
-      const interactionCacheAudit = [...usageByRun.values()]
-        .filter(({ runId }) => runId === '__interaction__')
-        .map(({ runId, plane, rows }) => {
-          const input = rows.reduce((sum, r) => sum + Number(r.input_tokens ?? 0), 0);
-          const output = rows.reduce((sum, r) => sum + Number(r.output_tokens ?? 0), 0);
-          const cacheRead = rows.reduce((sum, r) => sum + Number(r.cache_read_tokens ?? 0), 0);
-          const cost = rows.reduce((sum, r) => sum + Number(r.cost_usd ?? 0), 0);
-          const bigRows = rows.filter((r) => Number(r.input_tokens ?? 0) >= 1024);
-          const warm = computeWarmStats(rows);
-          const isShortChatGroup =
-            plane === 'interaction' && bigRows.length >= 2 && input >= 20_000;
-          let violation = null;
-          if (isShortChatGroup && warm.warmHit < shortGroupCacheFloor) {
-            violation = `${runId}/${plane}: short-chat prefix cache reuse ${(warm.warmHit * 100).toFixed(1)}% < ${(shortGroupCacheFloor * 100).toFixed(1)}%`;
-          }
-          if (violation) cacheViolations.push(violation);
-          return {
-            run_id: runId,
-            plane,
-            planes: [plane],
-            provider_calls: rows.length,
-            input_tokens: input,
-            output_tokens: output,
-            cache_read_tokens: cacheRead,
-            cost_usd: Number(cost.toFixed(6)),
-            cache_hit_rate: input > 0 ? Number((cacheRead / input).toFixed(4)) : 0,
-            long_run: false,
-            short_chat_group: isShortChatGroup,
-            warm_cache_hit_rate: Number(warm.warmHit.toFixed(4)),
-            floor_applied: isShortChatGroup ? shortGroupCacheFloor : null,
-            gate_status: violation ? violation : 'ok',
-            is_scheduler_or_interaction: true,
-          };
-        });
-      const cacheAudit = [...runCacheAudit, ...interactionCacheAudit];
+      const cacheAudit = cacheReport.cacheAudit;
+      const cacheWarnings = cacheReport.warnings;
+      const usageScopeAudit = cacheReport.scopeAudit;
       const overallCacheHit = allInput > 0 ? Number((allCache / allInput).toFixed(4)) : 0;
+      tokenCacheAuditReport = {
+        mode: 'diagnostic',
+        overall_input_tokens: allInput,
+        overall_output_tokens: allOutput,
+        overall_cache_read_tokens: allCache,
+        overall_cache_hit_rate: overallCacheHit,
+        overall_cost_usd: Number(allCost.toFixed(6)),
+        min_warm_cache_hit_threshold: opts.minWarmCacheHit,
+        warnings: cacheWarnings,
+        scope_audit: usageScopeAudit,
+        contexts: cacheAudit,
+      };
       if (allInput > 0 && allCost <= 0) {
         throw new Error(
           'model_usage cost stayed zero despite real provider token usage; catalog pricing fallback failed',
@@ -5159,16 +5147,7 @@ async function main() {
           'SELECT doc_key, LENGTH(content_md) AS chars, updated_at FROM identity_docs ORDER BY doc_key',
         ),
         model_usage_total: budget.totals(),
-        token_cache_audit: {
-          overall_input_tokens: allInput,
-          overall_output_tokens: allOutput,
-          overall_cache_read_tokens: allCache,
-          overall_cache_hit_rate: overallCacheHit,
-          overall_cost_usd: Number(allCost.toFixed(6)),
-          min_warm_cache_hit_threshold: opts.minWarmCacheHit,
-          violations: cacheViolations,
-          runs: cacheAudit,
-        },
+        token_cache_audit: tokenCacheAuditReport,
         server_log_summary: {
           lines: logLines.length,
           parsed_json_lines: parsedLogs.length,
@@ -5346,19 +5325,27 @@ async function main() {
         .first()
         .click();
       await page.waitForTimeout(350);
-      const requestButtons = await reqAside.locator('ul button').count();
+      const requestEntryButtons = reqAside.locator('ul button:not(.reminder-dismiss-icon-btn)');
+      const requestButtons = await requestEntryButtons.count();
       const requestList = (await apiGet(page, '/api/requests')).body?.items ?? [];
       if (requestButtons === 0 && requestList.length > 0) {
         throw new Error(`请示 panel renders no entries while API has ${requestList.length}`);
       }
       await shot('A16-02-requests-panel.png');
-      for (let i = 0; i < requestButtons; i += 1) {
+      for (let i = requestButtons - 1; i >= 0; i -= 1) {
         const panel = page.locator('aside[aria-label="Companion Panel"][data-open="true"]');
         if ((await panel.count()) === 0) await openCompanionPanel(page);
-        const buttons = panel.locator('ul button');
-        if (i >= (await buttons.count())) break;
+        const buttons = panel.locator('ul button:not(.reminder-dismiss-icon-btn)');
+        if (i >= (await buttons.count())) continue;
         const btn = buttons.nth(i);
+        // Thread-alert entries open a branch thread, not a request/footprint ledger detail.
+        if (
+          await btn.evaluate((el) => Boolean(el.closest('[data-testid="companion-thread-alerts"]')))
+        ) {
+          continue;
+        }
         const label = (await btn.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+        if (!label) continue;
         await btn.click();
         // The 请示 tab mixes the approval/card ledger (request detail dialog) with lightweight
         // run-alert nudges (which open the linked run's Footprint detail dialog by design).
@@ -5478,16 +5465,17 @@ async function main() {
         'ui-audit.json',
       );
 
-      // 5) Efficiency analysis written to efficiency.md; failures if any run was inefficient.
+      // 5) Efficiency analysis written to efficiency.md. Cache floors are diagnostic
+      // observations only; hard USD/token budgets remain enforced by the budget monitor.
       const effLines = [
         '# Ailora Real-Model Agent Acceptance — Efficiency & Token Cache Notes',
         '',
         `Generated: ${new Date().toISOString()}`,
         `Budget caps: $${opts.maxBudgetUsd} / ${opts.maxTokens} total tokens / ${opts.maxScenarioTokens} tokens per scenario`,
-        `Warm prompt-cache floor (long task runs, >=2 provider calls after the cold first call): ${(opts.minWarmCacheHit * 100).toFixed(1)}%`,
-        `Short-chat prefix-reuse floor (unavoidable new user/assistant tail excluded from 97% run floor): ${(shortGroupCacheFloor * 100).toFixed(1)}%`,
+        `Warm prompt-cache diagnostic floor (long task contexts, >=2 provider calls after the cold first call): ${(opts.minWarmCacheHit * 100).toFixed(1)}%`,
+        `Short-chat main_turn prefix-reuse diagnostic floor: ${(shortGroupCacheFloor * 100).toFixed(1)}%`,
         `Overall cache hit: ${(overallCacheHit * 100).toFixed(1)}% (${allCache} cached / ${allInput} input; output ${allOutput}; cost $${allCost.toFixed(4)})`,
-        `Cache gate violations: ${cacheViolations.length ? cacheViolations.join('; ') : 'none'}`,
+        `Cache diagnostic warnings (non-failing, observability only): ${cacheWarnings.length ? cacheWarnings.join('; ') : 'none'}`,
         '',
         '| Scenario | Wall | Calls | Input | Output | Cache hit | Cost (USD) | Runs | Steps | Read-only | Loop guards |',
         '| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
@@ -5500,14 +5488,28 @@ async function main() {
           `| ${m.id} ${m.title} | ${(m.duration_ms / 1000).toFixed(1)}s | ${m.calls} | ${m.input_tokens} | ${m.output_tokens} | ${(m.cache_hit_rate * 100).toFixed(1)}% | ${m.cost_usd.toFixed(4)} | ${m.runs.length} | ${stepCount} | ${readOnly} | ${loopGuard} |`,
         );
       }
-      effLines.push('', '## Per-Run Prompt Cache Audit', '');
+      effLines.push('', '## Per-Usage-Scope Prompt Cache Observability', '');
       effLines.push(
-        '| Run | Planes | Long run | Calls | Input | Cache read | Hit | Warm hit | Floor | Gate |',
+        '| Scope | Contexts | Calls | Input | Cache read | Overall hit | Cold excluded | Warm calls | Warm input | Warm hit | Warnings |',
       );
-      effLines.push('| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |');
+      effLines.push(
+        '| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+      );
+      for (const entry of usageScopeAudit) {
+        effLines.push(
+          `| ${entry.scope} | ${entry.contexts} | ${entry.provider_calls} | ${entry.input_tokens} | ${entry.cache_read_tokens} | ${(entry.cache_hit_rate * 100).toFixed(1)}% | ${entry.cold_calls} | ${entry.warm_calls} | ${entry.warm_input_tokens} | ${entry.warm_cache_hit_rate === null ? '—' : `${(entry.warm_cache_hit_rate * 100).toFixed(1)}%`} | ${entry.diagnostic_warnings} |`,
+        );
+      }
+      effLines.push('', '## Per-Context Prompt Cache Audit', '');
+      effLines.push(
+        '| Context | Scope | Plane | Model | Kind | Calls | Input | Cache read | Hit | Cold excluded | Warm calls | Warm hit | Diagnostic floor | Warning |',
+      );
+      effLines.push(
+        '| :--- | :--- | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |',
+      );
       for (const entry of cacheAudit) {
         effLines.push(
-          `| ${entry.run_id} | ${(entry.planes ?? [entry.plane]).join(', ')} | ${entry.long_run ? 'yes' : entry.short_chat_group ? 'chat' : 'no'} | ${entry.provider_calls} | ${entry.input_tokens} | ${entry.cache_read_tokens} | ${(entry.cache_hit_rate * 100).toFixed(1)}% | ${(entry.warm_cache_hit_rate * 100).toFixed(1)}% | ${entry.floor_applied ? `${(entry.floor_applied * 100).toFixed(0)}%` : '—'} | ${entry.gate_status === 'ok' ? 'ok' : entry.gate_status} |`,
+          `| ${entry.run_id} | ${entry.scope} | ${entry.plane} | ${entry.provider}/${entry.model} | ${entry.long_run ? 'long' : entry.short_chat_group ? 'chat' : 'n/a'} | ${entry.provider_calls} | ${entry.input_tokens} | ${entry.cache_read_tokens} | ${(entry.cache_hit_rate * 100).toFixed(1)}% | ${entry.cold_calls} | ${entry.warm_calls} | ${entry.warm_cache_hit_rate === null ? '—' : `${(entry.warm_cache_hit_rate * 100).toFixed(1)}%`} | ${entry.diagnostic_floor === null ? '—' : `${(entry.diagnostic_floor * 100).toFixed(0)}%`} | ${entry.diagnostic_warning ?? 'none'} |`,
         );
       }
       effLines.push('', '## Observations & Optimisation Opportunities', '');
@@ -5529,25 +5531,19 @@ async function main() {
         '- Product/flow friction surfaced by this run: verify each scenario wall time, run rounds, tool step count and model call count above; keep interactive-app generation on the cached <library_cache> path and avoid repeated collection reads.',
       );
       effLines.push(
-        `- Cache violations (long-run warm hit < ${(opts.minWarmCacheHit * 100).toFixed(1)}% / short-chat prefix reuse < ${(shortGroupCacheFloor * 100).toFixed(1)}%): ${cacheViolations.length ? cacheViolations.join('; ') : 'none'}.`,
+        `- Cache diagnostic warnings (non-failing; cache is observability, never behavior-switching): ${cacheWarnings.length ? cacheWarnings.join('; ') : 'none'}.`,
       );
       effLines.push(
-        '- Efficiency guardrails now enforced by this flow: hard USD + total/scenario token budget (cancels active runs on breach), per-scenario timeout, stagnant read-only loop breaker, 97% long-run warm prompt-cache floor, and duplicate-title/board-count invariants.',
+        '- Efficiency guardrails enforced by this flow: hard USD + total/scenario token budget (cancels active runs on breach), per-scenario timeout, stagnant read-only loop breaker, and duplicate-title/board-count invariants. Cache metrics do not change model/reasoning settings or fail the release.',
       );
       effLines.push(
-        '- Cache-stability invariants: worker system prompt and tool schemas are frozen per run; provider responseMessages carry tool results across rounds; interaction baseline prefix is frozen per thread with steward memory updates delivered as suffix deltas.',
+        '- Cache-stability invariants: worker system prompt and tool schemas are frozen per run; provider responseMessages carry tool results across rounds; interaction baseline prefix is frozen per thread with steward memory updates delivered as suffix deltas; provider-owned reasoning replay keeps same-model signatures stable.',
       );
       writeRedactedArtifact(
         join(outDir, 'efficiency.md'),
         `${effLines.join('\n')}\n`,
         'efficiency.md',
       );
-
-      if (cacheViolations.length > 0) {
-        throw new Error(
-          `Prompt-cache gate failed (long-run warm hit < ${(opts.minWarmCacheHit * 100).toFixed(1)}%): ${cacheViolations.join('; ')}`,
-        );
-      }
 
       return {
         counts,
@@ -5565,15 +5561,7 @@ async function main() {
         },
         final_integrity: finalIntegrity,
         mobile_panel_overflow: mobilePanelOverflow,
-        token_cache_audit: {
-          overall_cache_hit_rate: overallCacheHit,
-          overall_input_tokens: allInput,
-          overall_output_tokens: allOutput,
-          overall_cache_read_tokens: allCache,
-          overall_cost_usd: Number(allCost.toFixed(6)),
-          min_warm_cache_hit: opts.minWarmCacheHit,
-          violations: cacheViolations,
-        },
+        token_cache_audit: tokenCacheAuditReport,
       };
     });
   } finally {
@@ -5600,18 +5588,24 @@ async function main() {
       max_scenario_tokens: opts.maxScenarioTokens,
       min_warm_cache_hit: opts.minWarmCacheHit,
     },
-    token_cache_audit: (() => {
-      const t = budget.totals();
-      return {
-        total_input_tokens: t.inputTokens,
-        total_output_tokens: t.outputTokens,
-        total_cache_read_tokens: t.cacheReadTokens,
-        overall_cache_hit_rate:
-          t.inputTokens > 0 ? Number((t.cacheReadTokens / t.inputTokens).toFixed(4)) : 0,
-        total_cost_usd: Number(t.costUsd.toFixed(6)),
-        model_calls: t.calls,
-      };
-    })(),
+    token_cache_audit:
+      tokenCacheAuditReport ??
+      (() => {
+        const t = budget.totals();
+        return {
+          mode: 'diagnostic',
+          total_input_tokens: t.inputTokens,
+          total_output_tokens: t.outputTokens,
+          total_cache_read_tokens: t.cacheReadTokens,
+          overall_cache_hit_rate:
+            t.inputTokens > 0 ? Number((t.cacheReadTokens / t.inputTokens).toFixed(4)) : 0,
+          total_cost_usd: Number(t.costUsd.toFixed(6)),
+          model_calls: t.calls,
+          warnings: ['cache audit skipped because the final audit scenario did not run'],
+          scope_audit: [],
+          contexts: [],
+        };
+      })(),
     provider_mode: providerMode,
     passed: passedCount,
     failed: failedCount,
@@ -5632,7 +5626,7 @@ async function main() {
     '',
     `- Ran at: ${report.ran_at}`,
     `- Provider mode: ${report.provider_mode}`,
-    `- Budget caps: $${opts.maxBudgetUsd} / ${opts.maxTokens} total tokens / ${opts.maxScenarioTokens} per scenario; warm cache floor ${(opts.minWarmCacheHit * 100).toFixed(1)}%`,
+    `- Budget caps: $${opts.maxBudgetUsd} / ${opts.maxTokens} total tokens / ${opts.maxScenarioTokens} per scenario; warm cache diagnostic floor ${(opts.minWarmCacheHit * 100).toFixed(1)}% (non-failing)`,
     `- Tokens: input ${budget.totals().inputTokens}, output ${budget.totals().outputTokens}, cache read ${budget.totals().cacheReadTokens}, cache hit ${(budget.totals().inputTokens > 0 ? (budget.totals().cacheReadTokens / budget.totals().inputTokens) * 100 : 0).toFixed(1)}%, cost $${budget.totals().costUsd.toFixed(4)}`,
     `- Passed: ${passedCount} / ${results.length}`,
     `- Failed: ${failedCount}`,

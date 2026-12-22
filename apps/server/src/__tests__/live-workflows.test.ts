@@ -1299,7 +1299,8 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(trivialRes.extractedClaims).toHaveLength(0);
       expect(llmCalledForTrivial).toBe(false);
 
-      // 4. 400 retry fallback + self-healing unfitFields cache across subsequent calls
+      // 4. Explicit provider-rejected reasoning field is stripped per call, never poisoning
+      // subsequent calls' user-authoritative reasoning configuration (ADR-0075).
       await new Promise((r) => setTimeout(r, 25));
       expect(providerOptsAttempted).toBeGreaterThanOrEqual(1);
       let freshOptsAttempted = 0;
@@ -1363,7 +1364,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         traceId: 'tr_400_2',
         prompt: 'Test cached self-healing second call',
       });
-      expect(freshOptsAttempted).toBe(1);
+      expect(freshOptsAttempted).toBe(2);
       expect(fallbackRes2.text).toBe('[]');
 
       // 5. MEMORY.md projects core claims in chronological ascending order for KV prefix stability
@@ -1682,6 +1683,214 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       })) as { ok: boolean; block_types: string[] };
       expect(clipRes.ok).toBe(true);
       expect(clipRes.block_types).toEqual(['video']);
+      // Fabricated delivery groups / boards / library ids must never render or emit blocks.
+      const emittedBeforeRejectedBlocks = emittedGalleryBlocks.length;
+      const fakeDeliveryRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'delivery_group',
+            group_id: 'group_fake',
+            run_id: 'run_fake',
+            items: [
+              {
+                library_item_id: 'lib_liu-yi-zhan-deng',
+                title: '《留一盏灯》',
+                kind: 'file',
+              },
+            ],
+          },
+        ],
+      })) as { ok: boolean; issues?: string[]; rendered_count?: number };
+      expect(fakeDeliveryRes.ok).toBe(false);
+      expect(fakeDeliveryRes.issues).toContain('delivery_group_not_allowed_in_present_media');
+      const fakeBoardRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'board_preview',
+            board_id: 'brd_missing',
+            slug: 'board-missing',
+            title: '不存在的应用',
+          },
+        ],
+      })) as { ok: boolean; issues?: string[] };
+      expect(fakeBoardRes.ok).toBe(false);
+      expect(fakeBoardRes.issues).toContain('board_not_found:brd_missing');
+      const fakeLibraryBlockRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'file',
+            title: '不存在的收藏',
+            mime_type: 'text/plain',
+            library_item_id: 'lib_missing_block',
+          },
+        ],
+      })) as { ok: boolean; issues?: string[] };
+      expect(fakeLibraryBlockRes.ok).toBe(false);
+      expect(fakeLibraryBlockRes.issues).toContain('library_item_not_found:lib_missing_block');
+      const fakeLibraryUrlRes = (await runTool(tools.present_media!, {
+        blocks: [{ type: 'image', url: '/api/library/lib_missing_url/raw' }],
+      })) as { ok: boolean; issues?: string[] };
+      expect(fakeLibraryUrlRes.ok).toBe(false);
+      expect(fakeLibraryUrlRes.issues).toContain('library_item_not_found:lib_missing_url');
+      const fakeInternalApiUrlRes = (await runTool(tools.present_media!, {
+        blocks: [{ type: 'video', url: '/api/boards/brd_missing/preview' }],
+      })) as { ok: boolean; issues?: string[] };
+      expect(fakeInternalApiUrlRes.ok).toBe(false);
+      expect(
+        fakeInternalApiUrlRes.issues?.some((issue) =>
+          issue.startsWith('unsupported_internal_media_url:'),
+        ),
+      ).toBe(true);
+      const unsafeUrlRes = (await runTool(tools.present_media!, {
+        blocks: [{ type: 'image', url: 'javascript:alert(1)' }],
+      })) as { ok: boolean; issues?: string[] };
+      expect(unsafeUrlRes.ok).toBe(false);
+      expect(unsafeUrlRes.issues?.some((issue) => issue.startsWith('unsafe_media_url:'))).toBe(
+        true,
+      );
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks);
+      const tableRes = (await runTool(tools.present_media!, {
+        blocks: [{ type: 'table', headers: ['项'], rows: [['值']] }],
+      })) as { ok: boolean; block_types?: string[]; rendered_count?: number };
+      expect(tableRes.ok).toBe(true);
+      expect(tableRes.block_types).toEqual(['table']);
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks + 1);
+      // Valid model-authored board previews are canonicalized and cannot forge verification.
+      ctx.db
+        .prepare(
+          `INSERT INTO library_items (id, title, artifact_kind, mime_type, storage_path, content_hash, bytes, created_at, presentation_surface)
+           VALUES ('lib_media_valid', '媒体校验', 'html_preview', 'text/html', 'library/media-valid.html', 'hash-valid', 10, ?, 'micro_card')`,
+        )
+        .run('2026-12-23T00:00:00.000Z');
+      ctx.db
+        .prepare(
+          `INSERT INTO boards (
+             id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at
+           ) VALUES ('brd_media_valid', 'media-valid', '媒体校验', 'check', 'html_app', 0, 0, 'lib_media_valid', '{}', ?, ?)`,
+        )
+        .run('2026-12-23T00:00:00.000Z', '2026-12-23T00:00:00.000Z');
+      const realBoardPreviewRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'board_preview',
+            board_id: 'brd_media_valid',
+            slug: 'forged-slug',
+            title: '媒体校验',
+            acceptance_status: 'verified_pass',
+          },
+        ],
+      })) as { ok: boolean; block_types?: string[] };
+      expect(realBoardPreviewRes.ok).toBe(true);
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks + 2);
+      const emittedBoardPreview = emittedGalleryBlocks.at(-1) as Record<string, unknown>;
+      expect(emittedBoardPreview.slug).toBe('media-valid');
+      expect(emittedBoardPreview.acceptance_status).toBeUndefined();
+
+      // Forged surface kind/library identity on an existing board must be derived from trusted
+      // DB rows; a micro_card board must never trigger an app_bundle preview request (404s).
+      ctx.db
+        .prepare(
+          `INSERT INTO library_items (id, title, artifact_kind, mime_type, storage_path, content_hash, bytes, created_at, presentation_surface)
+           VALUES ('lib_media_micro', '微卡应用', 'html_preview', 'text/html', 'library/micro.html', 'hash-micro', 10, ?, 'micro_card')`,
+        )
+        .run('2026-12-23T00:00:00.000Z');
+      ctx.db
+        .prepare(
+          `INSERT INTO boards (
+             id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at
+           ) VALUES ('brd_media_micro', 'media-micro', '微卡应用', 'check', 'html_app', 0, 0, 'lib_media_micro', '{"app_mode":"interactive"}', ?, ?)`,
+        )
+        .run('2026-12-23T00:00:00.000Z', '2026-12-23T00:00:00.000Z');
+      const forgedMicroRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'board_preview',
+            board_id: 'brd_media_micro',
+            slug: 'media-micro',
+            title: '微卡应用',
+            presentation_surface: 'app_bundle',
+          },
+        ],
+      })) as { ok: boolean; issues?: string[] };
+      expect(forgedMicroRes.ok).toBe(true);
+      expect(forgedMicroRes.issues).toContain('board_presentation_surface_normalized');
+      const emittedMicro = emittedGalleryBlocks.at(-1) as Record<string, unknown>;
+      expect(emittedMicro.library_item_id).toBe('lib_media_micro');
+      expect(emittedMicro.presentation_surface).toBeUndefined();
+
+      // A real app_bundle board derives app_bundle and canonical library id even when omitted.
+      ctx.db
+        .prepare(
+          `INSERT INTO library_items (id, title, artifact_kind, mime_type, storage_path, content_hash, bytes, created_at, presentation_surface)
+           VALUES ('lib_media_bundle', '真实应用包', 'html_preview', 'text/html', 'bundles/media-bundle/index.html', 'hash-bundle', 10, ?, 'app_bundle')`,
+        )
+        .run('2026-12-23T00:00:00.000Z');
+      ctx.db
+        .prepare(
+          `INSERT INTO boards (
+             id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at
+           ) VALUES ('brd_media_bundle', 'media-bundle', '真实应用包', 'check', 'html_app', 0, 0, 'lib_media_bundle', '{"app_mode":"interactive","presentation_surface":"app_bundle"}', ?, ?)`,
+        )
+        .run('2026-12-23T00:00:00.000Z', '2026-12-23T00:00:00.000Z');
+      const derivedBundleRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'board_preview',
+            board_id: 'brd_media_bundle',
+            slug: 'media-bundle',
+            title: '真实应用包',
+          },
+        ],
+      })) as { ok: boolean };
+      expect(derivedBundleRes.ok).toBe(true);
+      const emittedBundle = emittedGalleryBlocks.at(-1) as Record<string, unknown>;
+      expect(emittedBundle.library_item_id).toBe('lib_media_bundle');
+      expect(emittedBundle.presentation_surface).toBe('app_bundle');
+
+      // Supplying another/forged library id for a board is normalized to its entry item.
+      const mismatchedLibraryRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'board_preview',
+            board_id: 'brd_media_micro',
+            slug: 'media-micro',
+            title: '微卡应用',
+            library_item_id: 'lib_fabricated_by_model',
+          },
+        ],
+      })) as { ok: boolean; issues?: string[] };
+      expect(mismatchedLibraryRes.ok).toBe(true);
+      expect(mismatchedLibraryRes.issues).toContain('board_library_item_normalized');
+      const emittedNormalized = emittedGalleryBlocks.at(-1) as Record<string, unknown>;
+      expect(emittedNormalized.library_item_id).toBe('lib_media_micro');
+      expect(emittedNormalized.presentation_surface).toBeUndefined();
+
+      // An active board whose entry library is missing/deleted cannot emit a 404 preview.
+      ctx.db
+        .prepare(
+          `INSERT INTO library_items (id, title, artifact_kind, mime_type, storage_path, content_hash, bytes, created_at, deleted_at, presentation_surface)
+           VALUES ('lib_media_deleted', '已删入口', 'html_preview', 'text/html', 'library/deleted.html', 'hash-deleted', 10, ?, ?, 'micro_card')`,
+        )
+        .run('2026-12-23T00:00:00.000Z', '2026-12-23T00:00:01.000Z');
+      ctx.db
+        .prepare(
+          `INSERT INTO boards (
+             id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at
+           ) VALUES ('brd_media_orphan', 'media-orphan', '缺失入口', 'check', 'html_app', 0, 0, 'lib_media_deleted', '{}', ?, ?)`,
+        )
+        .run('2026-12-23T00:00:00.000Z', '2026-12-23T00:00:00.000Z');
+      const orphanBoardRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'board_preview',
+            board_id: 'brd_media_orphan',
+            slug: 'media-orphan',
+            title: '缺失入口',
+          },
+        ],
+      })) as { ok: boolean; issues?: string[] };
+      expect(orphanBoardRes.ok).toBe(false);
+      expect(orphanBoardRes.issues).toContain('board_entry_library_missing:brd_media_orphan');
 
       // 2. Interactive app generation fails closed without synthesizing a fallback template
       const offlineCtx = setupLiveHarness();

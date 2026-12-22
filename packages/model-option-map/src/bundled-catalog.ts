@@ -34,6 +34,21 @@ const O_SERIES_RE = /^(?:openai\/)?o(?:1|3|4)(?:-mini|-pro)?$/i;
 export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
   // Tier 1 (lowest): builtinProviderModelRules
   {
+    // OpenAI Responses reasoning replay is stateless for every reasoning-capable model,
+    // including model-default (which sends no explicit effort field) and off paths. Without
+    // store:false + include, the SDK drops encrypted reasoning items and same-model replay
+    // cannot preserve them or stay prefix-stable.
+    id: 'builtin-openai-responses-stateless-reasoning',
+    tier: 'builtinProviderModelRules',
+    when: (c) => c.apiProtocol === 'openai_responses' && c.capabilities?.reasoning === true,
+    mergePatch: {
+      openai: {
+        store: false,
+        include: ['reasoning.encrypted_content'],
+      },
+    },
+  },
+  {
     id: 'builtin-openai-responses-reasoning-on',
     tier: 'builtinProviderModelRules',
     when: (c) =>
@@ -42,6 +57,8 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
     mergePatch: {
       openai: {
         reasoningEffort: '${reasoningEffort}',
+        store: false,
+        include: ['reasoning.encrypted_content'],
       },
     },
   },
@@ -52,6 +69,8 @@ export const BUNDLED_OPTION_RULES: readonly ModelOptionRule[] = [
     mergePatch: {
       openai: {
         reasoningEffort: 'high',
+        store: false,
+        include: ['reasoning.encrypted_content'],
       },
     },
   },

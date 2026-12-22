@@ -345,7 +345,8 @@ function findReflectionActivity(
   const active = db
     .prepare(
       `SELECT COUNT(*) AS cnt FROM runs
-       WHERE parent_run_id IS NULL AND status IN ('queued', 'running', 'paused')`,
+       WHERE parent_run_id IS NULL AND agent_role <> 'verifier'
+         AND status IN ('queued', 'running', 'paused')`,
     )
     .get() as { cnt: number } | undefined;
   if ((active?.cnt ?? 0) > 0) return null;
@@ -355,7 +356,9 @@ function findReflectionActivity(
     .get() as { created_at: string } | undefined;
   const latestRun = db
     .prepare(
-      `SELECT updated_at FROM runs WHERE parent_run_id IS NULL ORDER BY updated_at DESC LIMIT 1`,
+      `SELECT updated_at FROM runs
+       WHERE parent_run_id IS NULL AND agent_role <> 'verifier'
+       ORDER BY updated_at DESC LIMIT 1`,
     )
     .get() as { updated_at: string } | undefined;
   let latestMs = Number.NEGATIVE_INFINITY;
@@ -557,7 +560,8 @@ function collectHeartbeatSnapshot(input: {
     .prepare(
       `SELECT id, title, updated_at
        FROM runs
-       WHERE status = 'failed' AND parent_run_id IS NULL AND updated_at >= ?
+       WHERE status = 'failed' AND parent_run_id IS NULL AND agent_role <> 'verifier'
+         AND updated_at >= ?
        ORDER BY updated_at DESC
        LIMIT 8`,
     )
@@ -586,7 +590,8 @@ function collectHeartbeatSnapshot(input: {
     .prepare(
       `SELECT id, title, status, updated_at
        FROM runs
-       WHERE status = 'awaiting_user' AND parent_run_id IS NULL AND updated_at >= ?
+       WHERE status = 'awaiting_user' AND parent_run_id IS NULL AND agent_role <> 'verifier'
+         AND updated_at >= ?
        ORDER BY updated_at DESC
        LIMIT 8`,
     )

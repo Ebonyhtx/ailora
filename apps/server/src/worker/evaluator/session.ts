@@ -3210,6 +3210,7 @@ export class EvaluatorSession {
             scenario: 'creation',
             plane: 'capabilities',
             layer: 'verifier',
+            usageScope: 'verifier',
             traceId: this.spec.traceId,
             runId: this.runId,
             cacheKey: 'ailora:evaluator:vision:v1',

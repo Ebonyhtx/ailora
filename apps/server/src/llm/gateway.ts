@@ -64,15 +64,18 @@ import { extractThinkBlocks } from './thinking-bridge.js';
 import type { UsageBreakdownReport, UsageSummaryRow } from './usage-report.js';
 import {
   applyProviderCacheHints,
-  assertReasoningOutputBudget,
   extractStepToolNames,
-  minimumStepOutputTokensForBinding,
   normalizeUsage,
   resolveLayerFromRequest,
-  resolveMaxOutputTokensForBinding,
-  resolveTotalOutputCapForBinding,
   sleepWithAbort,
 } from './gateway-helpers.js';
+import {
+  assertReasoningOutputBudget,
+  minimumStepOutputTokensForBinding,
+  resolveMaxOutputTokensForBinding,
+  resolveTotalOutputCapForBinding,
+} from './output-budget.js';
+import { repairRejectedReasoningHistory } from './reasoning-replay.js';
 import {
   resolveBindingForCandidate,
   resolveScenarioBindings,
@@ -86,6 +89,7 @@ export type ServerPlane = 'interaction' | 'orchestrator' | 'capabilities' | 'ste
 export type ModelLayer = 'main' | 'worker' | 'verifier' | 'steward';
 export type LegacyModelLayer = 'chat' | 'router' | 'watch' | 'attention';
 export type CacheStatus = 'hit' | 'miss' | 'unknown';
+export type UsageScope = 'main_turn' | 'sidecar' | 'worker' | 'verifier' | 'steward' | 'unknown';
 export type { ModelScenario };
 export type { UsageBreakdownReport, UsageSummaryRow } from './usage-report.js';
 
@@ -113,6 +117,8 @@ export interface GenerateChatRequest {
   readonly scenario?: ModelScenario | undefined;
   readonly plane: ServerPlane;
   readonly layer?: ModelLayer | undefined;
+  /** Cache/usage attribution context (ADR-0075); derived from plane/layer when omitted. */
+  readonly usageScope?: UsageScope | undefined;
   readonly prefixSha256?: string | undefined;
   readonly traceId: string;
   readonly runId?: string | undefined;
@@ -146,6 +152,24 @@ export interface GenerateChatRequest {
   readonly temperature?: number | undefined;
   readonly cacheKey?: string | undefined;
   readonly abortSignal?: AbortSignal | undefined;
+}
+
+function deriveUsageScope(
+  req: { readonly plane: ServerPlane; readonly usageScope?: UsageScope | undefined },
+  layer: ModelLayer,
+): UsageScope {
+  if (req.usageScope) return req.usageScope;
+  switch (req.plane) {
+    case 'steward':
+      return 'steward';
+    case 'capabilities':
+      if (layer === 'verifier') return 'verifier';
+      return layer === 'worker' ? 'worker' : 'unknown';
+    case 'interaction':
+      return layer === 'main' ? 'main_turn' : 'sidecar';
+    case 'orchestrator':
+      return layer === 'worker' ? 'worker' : 'sidecar';
+  }
 }
 
 /**
@@ -732,6 +756,7 @@ export class ModelGateway {
       runId: params.runId,
       plane: 'interaction',
       layer: 'worker',
+      usageScope: 'sidecar',
       provider: resolvedProvider,
       model: resolvedModelId,
       inputTokens: 0,
@@ -1010,12 +1035,24 @@ export class ModelGateway {
 
   private getStripFieldsForRoute(candidate: ModelRouteCandidate): Set<string> {
     const key = this.routeSignature(candidate);
+    const persisted = this.unfitFieldsByRoute.get(key);
+    return persisted ? new Set(persisted) : new Set<string>();
+  }
+
+  /**
+   * Only non-semantic cache hints may persist route-wide after a 400. Reasoning fields are
+   * user-authoritative (ADR-0075): a one-off rejection must never poison later calls or
+   * silently downgrade the configured level.
+   */
+  private persistUnfitField(candidate: ModelRouteCandidate, field: string): void {
+    if (field === 'reasoning_effort' || field === 'reasoning_content') return;
+    const key = this.routeSignature(candidate);
     let set = this.unfitFieldsByRoute.get(key);
     if (!set) {
       set = new Set<string>();
       this.unfitFieldsByRoute.set(key, set);
     }
-    return set;
+    set.add(field);
   }
 
   private filterBindingsByCooldown(
@@ -1093,13 +1130,16 @@ export class ModelGateway {
       // that share a credential that just failed in this call.
       const signature = this.cooldownSignature(candidate);
       if (failedSignatures.has(signature) && this.isRouteCooling(candidate)) continue;
+      let didRepairReasoning = false;
       for (let attempt = 1; attempt <= this.maxAttemptsPerRoute; attempt++) {
         const startedAt = performance.now();
         try {
           const stripFields = this.getStripFieldsForRoute(candidate);
-          const hinted = applyProviderCacheHints(candidate, req.system, req.messages);
+          let hinted = applyProviderCacheHints(candidate, req.system, req.messages);
+          let executeSawStepActivity = false;
 
           const executeWithOptions = async (overrideStrip?: ReadonlySet<string>) => {
+            executeSawStepActivity = false;
             const activeStrip = overrideStrip ?? stripFields;
             const runtimeOpts: CreateLanguageModelRuntimeOptions = {
               ...(req.cacheKey && !activeStrip.has('prompt_cache_key')
@@ -1398,13 +1438,20 @@ export class ModelGateway {
                     ...(prepareStep ? { prepareStep } : {}),
                   }
                 : {}),
-              ...(req.onStepFinish !== undefined
-                ? {
-                    onStepFinish: (step) => {
-                      req.onStepFinish?.({ toolNames: extractStepToolNames(step) });
-                    },
-                  }
-                : {}),
+              onStepFinish: (step) => {
+                const toolNames = extractStepToolNames(step);
+                if (
+                  step.text.length > 0 ||
+                  (step.reasoningText?.length ?? 0) > 0 ||
+                  toolNames.length > 0 ||
+                  step.toolResults.length > 0 ||
+                  step.files.length > 0 ||
+                  step.sources.length > 0
+                ) {
+                  executeSawStepActivity = true;
+                }
+                req.onStepFinish?.({ toolNames });
+              },
               ...(providerOptions !== undefined ? { providerOptions } : {}),
               maxOutputTokens: Math.max(1, Math.floor(initialMaxOutputTokens)),
               ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
@@ -1420,13 +1467,24 @@ export class ModelGateway {
             if (details.error.code === 'ERR_LLM_OUTPUT_BUDGET') {
               throw details.error;
             }
-            if (details.error.httpStatus === 400) {
-              if (details.rejectedFieldHint) {
-                stripFields.add(details.rejectedFieldHint);
-              } else {
-                stripFields.add('reasoning_effort');
-                stripFields.add('prompt_cache_key');
-              }
+            if (details.reasoningReplayRejected) {
+              // Provider rejected historical reasoning/signature metadata. Repair the history
+              // projection (persisting a deterministic rejected marker on caller-owned worker
+              // messages) instead of stripping the user's reasoning_effort setting.
+              if (didRepairReasoning || executeSawStepActivity) throw details.error;
+              didRepairReasoning = true;
+              const repaired = repairRejectedReasoningHistory(
+                (req.messages ?? []) as unknown[],
+                resolveApiProtocol(candidate.provider, candidate.apiProtocol),
+              );
+              if (repaired === 0) throw details.error;
+              hinted = applyProviderCacheHints(candidate, req.system, req.messages);
+              result = await executeWithOptions();
+            } else if (details.error.httpStatus === 400) {
+              const hint = details.rejectedFieldHint;
+              if (!hint) throw details.error;
+              stripFields.add(hint);
+              if (hint === 'prompt_cache_key') this.persistUnfitField(candidate, hint);
               result = await executeWithOptions(stripFields);
             } else {
               throw innerErr;
@@ -1565,8 +1623,22 @@ export class ModelGateway {
     const createSlot = (binding: ResolvedModelBinding) => {
       const candidate = binding.candidate;
       const stripFields = this.getStripFieldsForRoute(candidate);
-      const hinted = applyProviderCacheHints(candidate, req.system, req.messages);
+      let hinted = applyProviderCacheHints(candidate, req.system, req.messages);
       let streamError: unknown = null;
+      let didRepairReasoning = false;
+      const repairReasoning = (): boolean => {
+        if (didRepairReasoning) return false;
+        didRepairReasoning = true;
+        const repaired = repairRejectedReasoningHistory(
+          (req.messages ?? []) as unknown[],
+          resolveApiProtocol(candidate.provider, candidate.apiProtocol),
+        );
+        if (repaired === 0) return false;
+        // Repair is persisted on caller-owned worker messages and the cache hints are
+        // recomputed so the retried request uses the same deterministic repaired prefix.
+        hinted = applyProviderCacheHints(candidate, req.system, req.messages);
+        return true;
+      };
       const open = async (activeStrip: ReadonlySet<string>) => {
         streamError = null;
         const runtimeOpts: CreateLanguageModelRuntimeOptions = {
@@ -1671,8 +1743,11 @@ export class ModelGateway {
       return {
         candidate,
         stripFields,
-        hinted,
+        get hinted() {
+          return hinted;
+        },
         open,
+        repairReasoning,
         getError: () => streamError,
       };
     };
@@ -1691,6 +1766,9 @@ export class ModelGateway {
       } catch (err) {
         const details = classifyErrorDetails(err, req.traceId);
         recordFailure(activeSlot.candidate, details);
+        if (details.reasoningReplayRejected && !sawStepActivity && activeSlot.repairReasoning()) {
+          continue;
+        }
         let nextSlot: Slot | null = null;
         while (candidateIndex + 1 < candidates.length) {
           candidateIndex += 1;
@@ -1789,18 +1867,43 @@ export class ModelGateway {
                 if (details.error.code === 'ERR_LLM_OUTPUT_BUDGET') {
                   throw details.error;
                 }
+                if (details.reasoningReplayRejected) {
+                  if (
+                    !emittedAny &&
+                    !sawStepActivity &&
+                    !retriedOn400 &&
+                    activeSlot.repairReasoning()
+                  ) {
+                    retriedOn400 = true;
+                    try {
+                      activeResult = await activeSlot.open(activeSlot.stripFields);
+                      innerIter = activeResult.textStream[Symbol.asyncIterator]();
+                      streamProjector = createStreamProjector();
+                      flushedRemainder = false;
+                      continue;
+                    } catch (retryErr) {
+                      const retryDetails = classifyErrorDetails(retryErr, req.traceId);
+                      recordFailure(activeSlot.candidate, retryDetails);
+                      if (!emittedAny && !sawStepActivity && (await advanceCandidate())) {
+                        continue;
+                      }
+                      throw retryDetails.error;
+                    }
+                  }
+                  throw details.error;
+                }
                 if (
                   !emittedAny &&
                   !sawStepActivity &&
                   !retriedOn400 &&
-                  details.error.httpStatus === 400
+                  details.error.httpStatus === 400 &&
+                  details.rejectedFieldHint
                 ) {
                   retriedOn400 = true;
-                  if (details.rejectedFieldHint) {
-                    activeSlot.stripFields.add(details.rejectedFieldHint);
-                  } else {
-                    activeSlot.stripFields.add('reasoning_effort');
-                    activeSlot.stripFields.add('prompt_cache_key');
+                  const hint = details.rejectedFieldHint;
+                  activeSlot.stripFields.add(hint);
+                  if (hint === 'prompt_cache_key') {
+                    this.persistUnfitField(activeSlot.candidate, hint);
                   }
                   try {
                     activeResult = await activeSlot.open(activeSlot.stripFields);
@@ -1964,6 +2067,7 @@ export class ModelGateway {
         runId: req.runId,
         plane: req.plane,
         layer,
+        usageScope: deriveUsageScope(req, layer),
         provider: primary.provider,
         model: primary.modelId,
         inputTokens,
@@ -2089,6 +2193,7 @@ export class ModelGateway {
     readonly thinkingTokens: number;
   } {
     const { req, candidate, layer, totalTokens, steps } = params;
+    const usageScope = deriveUsageScope(req, layer);
     const thinkingFallback = (step: { readonly text?: string | undefined }): number => {
       if (!step.text) return 0;
       return extractThinkBlocks(step.text).estimatedThinkingTokens;
@@ -2113,6 +2218,7 @@ export class ModelGateway {
         runId: req.runId,
         plane: req.plane,
         layer,
+        usageScope,
         provider: candidate.provider,
         model: candidate.modelId,
         inputTokens: totalTokens.inputTokens,
@@ -2151,6 +2257,7 @@ export class ModelGateway {
         runId: req.runId,
         plane: req.plane,
         layer,
+        usageScope,
         provider: candidate.provider,
         model: candidate.modelId,
         inputTokens: tokens.inputTokens,
@@ -2175,6 +2282,7 @@ export class ModelGateway {
     readonly runId?: string | undefined;
     readonly plane: ServerPlane;
     readonly layer: ModelLayer;
+    readonly usageScope?: UsageScope | undefined;
     readonly provider: string;
     readonly model: string;
     readonly inputTokens: number;
@@ -2194,18 +2302,19 @@ export class ModelGateway {
       this.options.db
         .prepare(
           `INSERT INTO model_usage (
-             id, run_id, plane, layer, provider, model,
+             id, run_id, plane, layer, usage_scope, provider, model,
              input_tokens, output_tokens, cache_read_tokens,
              cache_write_tokens, thinking_tokens, cache_status,
              cache_break_reason, reasoning_effort,
              latency_ms, cost_usd, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
           entry.runId ?? null,
           entry.plane,
           entry.layer,
+          entry.usageScope ?? 'unknown',
           entry.provider,
           entry.model,
           entry.inputTokens,

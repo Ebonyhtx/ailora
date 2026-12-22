@@ -4,7 +4,10 @@ import { CollectionWorkspace } from '../components/CollectionWorkspace.js';
 import { CommitmentDetailDialog } from '../components/CommitmentDetailDialog.js';
 import { FootprintDetailDialog } from '../components/FootprintDetailDialog.js';
 import { WatchWorkspace } from '../components/WatchWorkspace.js';
-import { ModelsSection } from '../components/settings/ModelsSection.js';
+import {
+  ModelsSection,
+  scrubReasoningLevelForChoices,
+} from '../components/settings/ModelsSection.js';
 import { NumberField } from '../components/ui/NumberField.js';
 import { TimeField } from '../components/ui/TimeField.js';
 import { useAiloraDialog } from '../components/ui/useAiloraDialog.js';
@@ -554,5 +557,13 @@ describe('W2 accessibility primitives and safety', () => {
           .getAttribute('aria-checked'),
       ).toBe('true');
     });
+  });
+
+  it('scrubs explicit tier reasoning when switching to a model without declared levels', () => {
+    expect(scrubReasoningLevelForChoices('high', ['off', 'low', 'high'])).toBe('high');
+    expect(scrubReasoningLevelForChoices('high', ['off', 'low'])).toBe('default');
+    expect(scrubReasoningLevelForChoices('high', [])).toBe('default');
+    expect(scrubReasoningLevelForChoices('default', [])).toBe('default');
+    expect(scrubReasoningLevelForChoices(undefined, [])).toBeUndefined();
   });
 });

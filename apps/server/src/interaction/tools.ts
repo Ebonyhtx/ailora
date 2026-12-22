@@ -146,6 +146,137 @@ interface LibraryBlockRow {
   readonly bytes: number;
 }
 
+function validatePresentMediaBlocks(
+  db: DatabaseSync,
+  blocks: readonly ContentBlock[],
+): { readonly valid: ContentBlock[]; readonly issues: string[] } {
+  const valid: ContentBlock[] = [];
+  const issues: string[] = [];
+  const libraryExists = (id: string): boolean =>
+    Boolean(
+      db.prepare('SELECT id FROM library_items WHERE id = ? AND deleted_at IS NULL').get(id) as
+        { id: string } | undefined,
+    );
+  const validateMediaUrl = (rawUrl: string): string | undefined => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return 'media_url_empty';
+    if (trimmed.startsWith('/')) {
+      const rawMatch = /^\/api\/library\/([^/?#]+)\/raw(?:[?#].*)?$/.exec(trimmed);
+      if (rawMatch?.[1]) {
+        let decoded: string;
+        try {
+          decoded = decodeURIComponent(rawMatch[1]);
+        } catch {
+          return `invalid_library_url:${trimmed.slice(0, 120)}`;
+        }
+        return libraryExists(decoded) ? undefined : `library_item_not_found:${decoded}`;
+      }
+      if (trimmed.startsWith('/api/')) {
+        return `unsupported_internal_media_url:${trimmed.slice(0, 120)}`;
+      }
+      return `unsupported_media_url:${trimmed.slice(0, 120)}`;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return undefined;
+    } catch {
+      // fall through to issue
+    }
+    return `unsafe_media_url:${trimmed.slice(0, 120)}`;
+  };
+  for (const block of blocks) {
+    // Delivery groups are emitted only by the runtime after acceptance; model-authored
+    // delivery_group blocks can reference fabricated run/library ids and trigger 404 previews.
+    if (block.type === 'delivery_group') {
+      issues.push('delivery_group_not_allowed_in_present_media');
+      continue;
+    }
+    let sanitizedBlock: ContentBlock = block;
+    if (block.type === 'board_preview') {
+      const board = db
+        .prepare(
+          `SELECT b.id, b.slug, b.entry_library_item_id,
+                  li.id AS entry_library_id,
+                  li.presentation_surface AS entry_presentation_surface
+           FROM boards b
+           LEFT JOIN library_items li
+             ON li.id = b.entry_library_item_id AND li.deleted_at IS NULL
+           WHERE b.id = ? AND b.deleted_at IS NULL`,
+        )
+        .get(block.board_id) as
+        | {
+            readonly id: string;
+            readonly slug: string;
+            readonly entry_library_item_id: string | null;
+            readonly entry_library_id: string | null;
+            readonly entry_presentation_surface: string | null;
+          }
+        | undefined;
+      if (!board) {
+        issues.push(`board_not_found:${block.board_id}`);
+        continue;
+      }
+      if (!board.entry_library_item_id || !board.entry_library_id) {
+        issues.push(`board_entry_library_missing:${board.id}`);
+        continue;
+      }
+      // Model-authored previews must not forge verification states, surface kind, or library
+      // identity; derive them from the trusted entry library row that the preview route uses.
+      const rest = { ...block } as Record<string, unknown>;
+      delete rest['acceptance_status'];
+      rest['slug'] = board.slug;
+      const trustedSurface =
+        board.entry_presentation_surface === 'app_bundle' ? 'app_bundle' : 'micro_card';
+      rest['library_item_id'] = board.entry_library_id;
+      if (trustedSurface === 'app_bundle') {
+        rest['presentation_surface'] = 'app_bundle';
+      } else {
+        delete rest['presentation_surface'];
+      }
+      if (
+        block.presentation_surface !== undefined &&
+        block.presentation_surface !== trustedSurface
+      ) {
+        issues.push('board_presentation_surface_normalized');
+      }
+      if (block.library_item_id !== undefined && block.library_item_id !== board.entry_library_id) {
+        issues.push('board_library_item_normalized');
+      }
+      sanitizedBlock = rest as unknown as ContentBlock;
+    }
+    const libraryItemId =
+      'library_item_id' in sanitizedBlock && typeof sanitizedBlock.library_item_id === 'string'
+        ? sanitizedBlock.library_item_id
+        : undefined;
+    if (libraryItemId && !libraryExists(libraryItemId)) {
+      issues.push(`library_item_not_found:${libraryItemId}`);
+      continue;
+    }
+    const mediaUrls: string[] = [];
+    if ('url' in block && typeof block.url === 'string') mediaUrls.push(block.url);
+    if ('poster_url' in block && typeof block.poster_url === 'string') {
+      mediaUrls.push(block.poster_url);
+    }
+    if (block.type === 'gallery') {
+      for (const image of block.images) {
+        mediaUrls.push(image.url);
+        if (image.video_url) mediaUrls.push(image.video_url);
+      }
+    }
+    let urlIssue: string | undefined;
+    for (const rawUrl of mediaUrls) {
+      urlIssue = validateMediaUrl(rawUrl);
+      if (urlIssue) break;
+    }
+    if (urlIssue) {
+      issues.push(urlIssue);
+      continue;
+    }
+    valid.push(sanitizedBlock);
+  }
+  return { valid, issues };
+}
+
 function buildLibraryItemBlock(db: DatabaseSync, row: LibraryBlockRow): ContentBlock {
   const rawUrl = `/api/library/${encodeURIComponent(row.id)}/raw`;
   const mime = row.mime_type.toLowerCase();
@@ -1381,7 +1512,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
         const rendered: ContentBlock[] = [];
         const issues: string[] = [];
-        if (blocks && blocks.length > 0) rendered.push(...blocks);
+        if (blocks && blocks.length > 0) {
+          const checked = validatePresentMediaBlocks(ctx.db, blocks);
+          rendered.push(...checked.valid);
+          issues.push(...checked.issues);
+        }
 
         if (library_item_ids && library_item_ids.length > 0) {
           for (const id of library_item_ids) {

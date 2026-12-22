@@ -25,7 +25,8 @@ describe('ADR-0072 Phase 4 migration 0040_goal_workspaces', () => {
       .sort();
     expect(allMigrations.some((name) => name.startsWith('0040_'))).toBe(true);
     for (const name of allMigrations) {
-      if (name.startsWith('0040_') || name.startsWith('0041_')) continue;
+      if (name.startsWith('0040_') || name.startsWith('0041_') || name.startsWith('0042_'))
+        continue;
       copyFileSync(join(migrationsSource, name), join(migrationsDir, name));
     }
 

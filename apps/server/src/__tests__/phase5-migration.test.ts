@@ -24,8 +24,9 @@ describe('ADR-0071 Phase 5 migration 0041_runner_devices', () => {
       .filter((name) => /^\d{4}_.+\.sql$/.test(name))
       .sort();
     expect(allMigrations.some((name) => name.startsWith('0041_'))).toBe(true);
+    expect(allMigrations.some((name) => name.startsWith('0042_'))).toBe(true);
     for (const name of allMigrations) {
-      if (name.startsWith('0041_')) continue;
+      if (name.startsWith('0041_') || name.startsWith('0042_')) continue;
       copyFileSync(join(migrationsSource, name), join(migrationsDir, name));
     }
 

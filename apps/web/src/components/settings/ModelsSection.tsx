@@ -43,6 +43,16 @@ import {
 } from './model-section-helpers.js';
 import { ModelProviderPicker } from './ModelProviderPicker.js';
 import { DecisionPortSection } from './DecisionPortSection.js';
+
+export function scrubReasoningLevelForChoices(
+  level: ReasoningEffort | undefined,
+  choices: readonly ReasoningEffort[],
+): ReasoningEffort | undefined {
+  return level && level !== 'default' && (choices.length === 0 || !choices.includes(level))
+    ? 'default'
+    : level;
+}
+
 export interface ModelsSectionProps {
   readonly locale: LocaleCode;
   readonly modelConfig: ModelConfigState | null;
@@ -496,12 +506,8 @@ export function ModelsSection({
     const val = nextCanonicalRef || null;
     const prevSr = cur.scenarioReasoning ?? {};
     const tierModelChoices = resolveReasoningChoicesForTier(val ?? '');
-    const scrubInvalidReasoning = (
-      lvl: ReasoningEffort | undefined,
-    ): ReasoningEffort | undefined =>
-      lvl && lvl !== 'default' && tierModelChoices.length > 0 && !tierModelChoices.includes(lvl)
-        ? 'default'
-        : lvl;
+    const scrubInvalidReasoning = (lvl: ReasoningEffort | undefined): ReasoningEffort | undefined =>
+      scrubReasoningLevelForChoices(lvl, tierModelChoices);
 
     const nextAssignments =
       tier === 'dialogue'
@@ -1344,6 +1350,46 @@ export function ModelsSection({
             });
             const defaultRef =
               cur.assignments.primaryModelRef || `${selectedProvider.id}:${savedModel.id}`;
+            const savedChoices =
+              savedModel.reasoningLevels !== undefined
+                ? savedModel.reasoningLevels
+                : resolveModelMetaForUi({
+                    modelId: savedModel.modelId,
+                    providerKind: selectedProvider.providerKind,
+                    apiProtocol: selectedProvider.apiProtocol,
+                    templateId: selectedProvider.templateId,
+                    baseUrl: pendingUrl || selectedProvider.baseUrl,
+                    catalogModels: catalogModelsList,
+                  }).reasoningLevels;
+            const savedCanonicalRef = `${selectedProvider.id}:${savedModel.id}`;
+            const savedLegacyRef = `${selectedProvider.id}:${savedModel.modelId}`;
+            const matchesSaved = (ref: string | null | undefined): boolean =>
+              ref === savedCanonicalRef || ref === savedLegacyRef;
+            const nextSrMap: Partial<Record<ModelScenario, ReasoningEffort>> = {
+              ...(cur.scenarioReasoning ?? {}),
+            };
+            const scrubAssignedTier = (
+              keys: readonly ModelScenario[],
+              assignedRef: string | null | undefined,
+            ): void => {
+              if (!matchesSaved(assignedRef)) return;
+              for (const key of keys) {
+                const current = nextSrMap[key];
+                if (current === undefined) continue;
+                const next = scrubReasoningLevelForChoices(current, savedChoices);
+                if (next === undefined) delete nextSrMap[key];
+                else nextSrMap[key] = next;
+              }
+            };
+            scrubAssignedTier(
+              ['dialogue'],
+              cur.assignments.dialogue ?? cur.assignments.primaryModelRef,
+            );
+            scrubAssignedTier(['creation'], cur.assignments.worker);
+            scrubAssignedTier(
+              ['quick', 'watch', 'steward'],
+              cur.assignments.quick ?? cur.assignments.lightweightModelRef,
+            );
             const nextDraft: ProvidersConfigV2 = {
               ...cur,
               providers: updatedProviders,
@@ -1352,6 +1398,7 @@ export function ModelsSection({
                 primaryModelRef: defaultRef,
                 dialogue: cur.assignments.dialogue || defaultRef,
               },
+              ...(cur.scenarioReasoning !== undefined ? { scenarioReasoning: nextSrMap } : {}),
             };
             setEditingModel(null);
             if (pendingKey) {

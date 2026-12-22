@@ -16,7 +16,10 @@ import {
 export type ReasoningSource = 'scenario_explicit' | 'model_default' | 'economy' | 'none';
 
 export interface BindingOutputPolicy {
-  /** True only when a non-default, non-off reasoning level is sent to the provider. */
+  /**
+   * True when reasoning may consume output: an explicit non-off level, or model-default on a
+   * model that declares reasoning levels (provider-default thinking may still run).
+   */
   readonly reasoningEnabled: boolean;
   readonly reasoningLevel: ReasoningEffort;
   /** Configured/inferred model output ceiling used for reasoning-enabled requests. */
@@ -87,7 +90,11 @@ function buildBinding(params: {
   readonly source: ReasoningSource;
 }): ResolvedModelBinding {
   const { candidate, scenario, level, declaredLevels, modelMaxOutputTokens, source } = params;
-  const reasoningEnabled = level !== 'default' && !isOffReasoningLevel(level);
+  // Model-default on a reasoning-capable model may still run provider-default thinking even
+  // though no explicit reasoning field is sent; reserve output headroom for that case while
+  // off/disabled aliases and non-reasoning models keep the compact caps.
+  const declaresReasoning = declaredLevels.some((declared) => !isOffReasoningLevel(declared));
+  const reasoningEnabled = level === 'default' ? declaresReasoning : !isOffReasoningLevel(level);
   return {
     scenario,
     candidate: { ...candidate, reasoningEffort: level },

@@ -5,10 +5,8 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import {
   APICallError,
   LoadAPIKeyError,
-  wrapLanguageModel,
   type EmbeddingModel,
   type LanguageModel,
-  type LanguageModelMiddleware,
   type ModelMessage,
   type JSONValue,
 } from 'ai';
@@ -21,6 +19,22 @@ import {
   type ExplicitReasoningLevel,
 } from '@ailora/model-option-map';
 import { AiloraError, type AiloraErrorCode } from '@ailora/protocol';
+import {
+  RAW_TOOL_INPUT_METADATA_KEY,
+  isJsonText,
+  readRawToolInputMarker,
+  withoutRawToolInputMarker,
+  wrapOpenAICompatibleRawToolInput,
+  wrapProviderReasoningReplay,
+  isReasoningReplayRejectedMessage,
+  isUnsupportedReasoningFieldMessage,
+} from './reasoning-replay.js';
+
+export {
+  RAW_TOOL_INPUT_METADATA_KEY,
+  wrapOpenAICompatibleRawToolInput,
+  wrapProviderReasoningReplay,
+};
 import { validateOutboundUrl, type SealedVault } from '../vault/index.js';
 
 export type ModelTier = 'fast_cheap' | 'balanced' | 'deep' | 'embedding';
@@ -59,7 +73,9 @@ export interface ClassifiedModelError {
   readonly errorClass: ModelErrorClass;
   readonly cooldownMs: number;
   readonly retryAfterMs?: number | undefined;
-  readonly rejectedFieldHint?: 'reasoning_effort' | 'prompt_cache_key' | undefined;
+  readonly rejectedFieldHint?:
+    'reasoning_effort' | 'reasoning_content' | 'prompt_cache_key' | undefined;
+  readonly reasoningReplayRejected?: boolean | undefined;
 }
 
 function parseRetryAfterMs(headers: Record<string, string> | undefined): number | undefined {
@@ -374,13 +390,18 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
         cooldownMs: 0,
       };
     }
+    const reasoningReplayRejected =
+      status === 400 && isReasoningReplayRejectedMessage(combinedMessage);
+    const unsupportedFieldMessage = isUnsupportedReasoningFieldMessage(error.message);
     const rejectedFieldHint =
-      status === 400
+      status === 400 && !reasoningReplayRejected
         ? /prompt[_\s]?cache[_\s]?key/i.test(error.message)
           ? 'prompt_cache_key'
-          : /reasoning[_\s]?effort|thinking/i.test(error.message)
-            ? 'reasoning_effort'
-            : undefined
+          : /reasoning[_\s]?content/i.test(error.message) && unsupportedFieldMessage
+            ? 'reasoning_content'
+            : /reasoning[_\s]?effort|thinking/i.test(error.message) && unsupportedFieldMessage
+              ? 'reasoning_effort'
+              : undefined
         : undefined;
 
     if (status === 401 || status === 403) {
@@ -483,6 +504,7 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
       errorClass: status === 400 ? 'invalid_request' : error.isRetryable ? 'rate_limit' : 'unknown',
       cooldownMs: error.isRetryable ? 15_000 : 0,
       ...(rejectedFieldHint ? { rejectedFieldHint } : {}),
+      ...(reasoningReplayRejected ? { reasoningReplayRejected: true } : {}),
     };
   }
 
@@ -568,54 +590,6 @@ async function assertCandidateEndpointSafe(
 export interface CreateLanguageModelRuntimeOptions {
   readonly promptCacheKey?: string | undefined;
   readonly stripBodyFields?: ReadonlySet<string> | undefined;
-}
-
-const RAW_TOOL_INPUT_METADATA_KEY = 'ailoraRawToolInput';
-
-interface RawToolCallPartLike {
-  type?: unknown;
-  input?: unknown;
-  providerOptions?: unknown;
-  providerMetadata?: unknown;
-}
-
-function readRawToolInputMarker(providerOptions: unknown): string | undefined {
-  if (!providerOptions || typeof providerOptions !== 'object') return undefined;
-  const marker = (providerOptions as Record<string, unknown>)[RAW_TOOL_INPUT_METADATA_KEY];
-  if (!marker || typeof marker !== 'object') return undefined;
-  const raw = (marker as Record<string, unknown>)['raw'];
-  return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
-}
-
-function isJsonText(value: string): boolean {
-  try {
-    JSON.parse(value);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function attachRawToolInputMarker<T extends object>(part: T): T {
-  const record = part as RawToolCallPartLike;
-  if (
-    record.type !== 'tool-call' ||
-    typeof record.input !== 'string' ||
-    record.input.length === 0
-  ) {
-    return part;
-  }
-  const existing =
-    record.providerMetadata && typeof record.providerMetadata === 'object'
-      ? (record.providerMetadata as Record<string, unknown>)
-      : {};
-  return {
-    ...part,
-    providerMetadata: {
-      ...existing,
-      [RAW_TOOL_INPUT_METADATA_KEY]: { raw: record.input },
-    },
-  } as T;
 }
 
 // Oversized payloads (>12KB serialized, e.g. full HTML app writes) are compacted. Normal small
@@ -711,15 +685,6 @@ function compactHistoricalPlanToolInput(
   return compacted;
 }
 
-function withoutRawToolInputMarker(
-  providerOptions: Record<string, unknown> | undefined,
-): Record<string, unknown> | undefined {
-  if (!providerOptions || typeof providerOptions !== 'object') return undefined;
-  const rest = { ...providerOptions };
-  delete rest[RAW_TOOL_INPUT_METADATA_KEY];
-  return Object.keys(rest).length > 0 ? rest : undefined;
-}
-
 /**
  * Keeps historical OpenAI-compatible tool-call prompts cache-friendly across multi-step
  * runs and checkpoint resumes. Oversized tool payloads (>12KB serialized, for example a full
@@ -796,126 +761,6 @@ export function compactPromptCacheToolInputHistory(messages: ModelMessage[]): Mo
   return changed ? nextMessages : messages;
 }
 
-/**
- * OpenAI-compatible prompt cache middleware.
- *
- * 1. Preserve byte-identical assistant tool-call arguments across provider steps/rounds. The AI
- *    SDK parses streamed `function.arguments` into an object for tool execution and reserializes
- *    that object for the next provider request. Even semantically identical JSON can differ in
- *    whitespace/escaping from what the model emitted, which breaks the provider KV-cache prefix
- *    and turns the whole tool call payload into a cache miss. OpenAI-compatible chat accepts the
- *    raw JSON string as tool-call input, so we stash the emitted string in provider metadata and
- *    restore it on the next request.
- * 2. Drop historical assistant `reasoning` parts before provider replay on the third-party
- *    OpenAI-compatible chat path (`openai_compatible` + `openai_chat`, e.g. DeepSeek). For that
- *    path prior CoT is optional in later tool-call requests, and replaying long reasoning makes
- *    the next prompt's biggest segment depend on provider-side generation caching, which can
- *    partially miss. Tool calls/results alone keep the uncached suffix tiny and prefix-cache
- *    reuse stable. Native `openai` chat, `openai_responses`, Anthropic, and Google routes do not
- *    pass through this middleware and keep their own reasoning/signature/item semantics.
- */
-export function wrapOpenAICompatibleRawToolInput(
-  model: Exclude<LanguageModel, string>,
-): LanguageModel {
-  const middleware: LanguageModelMiddleware = {
-    specificationVersion: 'v4',
-    transformParams: async ({ params }) => {
-      const prompt = (params as unknown as { prompt?: unknown }).prompt;
-      if (!Array.isArray(prompt)) return params;
-      let changed = false;
-      const nextPrompt = prompt.map((message) => {
-        if (!message || typeof message !== 'object') return message;
-        const record = message as {
-          role?: unknown;
-          content?: unknown;
-          providerOptions?: Record<string, unknown>;
-        };
-        if (record.role !== 'assistant' || !Array.isArray(record.content)) return message;
-        let contentChanged = false;
-        let removedReasoning = false;
-        const nextContent: unknown[] = [];
-        for (const part of record.content) {
-          if (!part || typeof part !== 'object') {
-            nextContent.push(part);
-            continue;
-          }
-          const partType = (part as { type?: unknown }).type;
-          if (partType === 'reasoning') {
-            contentChanged = true;
-            removedReasoning = true;
-            continue;
-          }
-          const toolPart = part as RawToolCallPartLike;
-          if (toolPart.type !== 'tool-call') {
-            nextContent.push(part);
-            continue;
-          }
-          const raw = readRawToolInputMarker(toolPart.providerOptions);
-          if (!raw || !isJsonText(raw) || toolPart.input === raw) {
-            nextContent.push(part);
-            continue;
-          }
-          contentChanged = true;
-          nextContent.push({ ...toolPart, input: raw });
-        }
-        if (!contentChanged || nextContent.length === 0) return message;
-        changed = true;
-        const nextMessage: Record<string, unknown> = { ...record, content: nextContent };
-        // DeepSeek-style thinking relays re-inject cached chain-of-thought when a historical
-        // assistant tool-call message omits `reasoning_content`, inflating the next prompt by
-        // the whole CoT and breaking the prefix cache as soon as a new user turn drops it.
-        // Send an explicit empty placeholder so the dropped CoT stays dropped across tool-loop
-        // steps and checkpoint resumes (both requests keep the same cached prefix).
-        if (
-          removedReasoning &&
-          nextContent.some(
-            (part) =>
-              Boolean(part) &&
-              typeof part === 'object' &&
-              (part as { type?: unknown }).type === 'tool-call',
-          )
-        ) {
-          const existing = record.providerOptions;
-          const existingCompatible =
-            existing &&
-            typeof existing['openaiCompatible'] === 'object' &&
-            existing['openaiCompatible']
-              ? (existing['openaiCompatible'] as Record<string, unknown>)
-              : {};
-          nextMessage['providerOptions'] = {
-            ...(existing ?? {}),
-            openaiCompatible: {
-              ...existingCompatible,
-              reasoning_content: '',
-            },
-          };
-        }
-        return nextMessage;
-      });
-      return changed ? ({ ...params, prompt: nextPrompt } as typeof params) : params;
-    },
-    wrapGenerate: async ({ doGenerate }) => {
-      const result = await doGenerate();
-      return {
-        ...result,
-        content: result.content.map((part) => attachRawToolInputMarker(part)),
-      };
-    },
-    wrapStream: async ({ doStream }) => {
-      const result = await doStream();
-      const stream = result.stream.pipeThrough(
-        new TransformStream({
-          transform(chunk, controller) {
-            controller.enqueue(attachRawToolInputMarker(chunk as object));
-          },
-        }),
-      );
-      return { ...result, stream };
-    },
-  };
-  return wrapLanguageModel({ model, middleware });
-}
-
 export async function createLanguageModelWithSecret(
   route: ModelRouteCandidate,
   apiKey: string,
@@ -924,6 +769,15 @@ export async function createLanguageModelWithSecret(
 ): Promise<LanguageModel> {
   await assertCandidateEndpointSafe(route, allowPrivateEgressHosts);
   const protocol = resolveApiProtocol(route.provider, route.apiProtocol);
+  const replayOptions = {
+    protocol,
+    provider: route.provider,
+    modelId: route.modelId,
+    ...(route.baseUrl !== undefined ? { endpoint: route.baseUrl } : {}),
+    ...(runtimeOptions?.stripBodyFields?.has('reasoning_content')
+      ? { omitReasoningContentPlaceholder: true }
+      : {}),
+  } as const;
 
   switch (protocol) {
     case 'openai_responses': {
@@ -931,7 +785,7 @@ export async function createLanguageModelWithSecret(
         apiKey,
         ...(route.baseUrl !== undefined ? { baseURL: route.baseUrl } : {}),
       });
-      return provider.responses(route.modelId);
+      return wrapProviderReasoningReplay(provider.responses(route.modelId), replayOptions);
     }
     case 'openai_chat': {
       if (route.provider === 'openai') {
@@ -939,7 +793,7 @@ export async function createLanguageModelWithSecret(
           apiKey,
           ...(route.baseUrl !== undefined ? { baseURL: route.baseUrl } : {}),
         });
-        return provider.chat(route.modelId);
+        return wrapProviderReasoningReplay(provider.chat(route.modelId), replayOptions);
       }
       if (!route.baseUrl) {
         throw new AiloraError(
@@ -970,21 +824,21 @@ export async function createLanguageModelWithSecret(
             }
           : {}),
       });
-      return wrapOpenAICompatibleRawToolInput(provider(route.modelId));
+      return wrapProviderReasoningReplay(provider(route.modelId), replayOptions);
     }
     case 'anthropic_messages': {
       const provider = createAnthropic({
         apiKey,
         ...(route.baseUrl !== undefined ? { baseURL: route.baseUrl } : {}),
       });
-      return provider(route.modelId);
+      return wrapProviderReasoningReplay(provider(route.modelId), replayOptions);
     }
     case 'google_genai': {
       const provider = createGoogleGenerativeAI({
         apiKey,
         ...(route.baseUrl !== undefined ? { baseURL: route.baseUrl } : {}),
       });
-      return provider(route.modelId);
+      return wrapProviderReasoningReplay(provider(route.modelId), replayOptions);
     }
   }
 }

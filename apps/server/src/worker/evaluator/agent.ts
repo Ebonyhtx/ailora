@@ -210,10 +210,12 @@ function evidenceCompactionLine(entry: EvaluatorEvidenceLedgerEntry): string {
 }
 
 /**
- * The evaluator is a strict tool-only loop: assistant prose/reasoning emitted alongside tool
- * calls must never be carried into later rounds. Besides enforcing the tool-call-only contract,
- * dropping those parts keeps the uncached prompt tail small (only tool calls/results are new
- * tokens), which is required for multi-round evaluator prompt-cache reuse.
+ * The evaluator is a strict tool-only loop: assistant prose emitted alongside tool calls must
+ * never be carried into later rounds. Provider-owned reasoning replay (ADR-0075) retains or
+ * strips reasoning/signature parts per protocol, so we must keep reasoning metadata here:
+ * removing it would break same-model Anthropic thinking/tool loops and discard
+ * OpenAI Responses encrypted reasoning / Google thought signatures. Reasoning-only prose turns
+ * without any tool activity are still dropped.
  */
 export function compactEvaluatorCarriedMessages(messages: readonly ModelMessage[]): ModelMessage[] {
   const carried: ModelMessage[] = [];
@@ -230,9 +232,14 @@ export function compactEvaluatorCarriedMessages(messages: readonly ModelMessage[
     const parts = message.content.filter((part) => {
       if (!part || typeof part !== 'object') return true;
       const type = (part as { readonly type?: unknown }).type;
-      return type !== 'text' && type !== 'reasoning';
+      return type !== 'text';
     });
     if (parts.length === 0) continue;
+    const hasToolActivity = parts.some((part) => {
+      if (!part || typeof part !== 'object') return false;
+      return (part as { readonly type?: unknown }).type !== 'reasoning';
+    });
+    if (!hasToolActivity) continue;
     carried.push({ ...message, content: parts } as ModelMessage);
   }
   return carried;
@@ -483,6 +490,7 @@ export async function executeCleanRoomEvaluator(
           scenario: 'creation',
           plane: 'capabilities',
           layer: 'verifier',
+          usageScope: 'verifier',
           traceId: spec.traceId,
           runId: spec.runId,
           cacheKey,

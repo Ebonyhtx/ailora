@@ -231,6 +231,8 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
     ).toEqual({
       openai: {
         reasoningEffort: 'minimal',
+        store: false,
+        include: ['reasoning.encrypted_content'],
         promptCacheKey: 'ailora:chat:main',
       },
     });
@@ -272,6 +274,49 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
     ).toEqual({
       anthropic: {
         thinking: { type: 'enabled', budgetTokens: 16_384 },
+      },
+    });
+
+    // OpenAI Responses reasoning replay is stateless: encrypted reasoning items are requested
+    // explicitly while server-side storage stays disabled for both numeric and alias levels.
+    expect(
+      compileProviderRequestOptions({
+        provider: 'openai',
+        modelId: 'gpt-5',
+        reasoningEffort: 'high',
+      }),
+    ).toEqual({
+      openai: {
+        reasoningEffort: 'high',
+        store: false,
+        include: ['reasoning.encrypted_content'],
+      },
+    });
+    expect(
+      compileProviderRequestOptions({
+        provider: 'openai',
+        modelId: 'gpt-5',
+        reasoningEffort: 'max',
+      }),
+    ).toEqual({
+      openai: {
+        reasoningEffort: 'high',
+        store: false,
+        include: ['reasoning.encrypted_content'],
+      },
+    });
+    // Model-default sends no explicit effort field, yet reasoning-capable Responses models
+    // still require stateless encrypted-reasoning replay options.
+    expect(
+      compileProviderRequestOptions({
+        provider: 'openai',
+        modelId: 'gpt-5',
+        reasoningEffort: 'default',
+      }),
+    ).toEqual({
+      openai: {
+        store: false,
+        include: ['reasoning.encrypted_content'],
       },
     });
   });

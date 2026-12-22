@@ -355,6 +355,7 @@ export async function generateBoardHtmlDetailed(params: {
         scenario: 'creation',
         plane: 'orchestrator',
         layer: 'worker',
+        usageScope: 'sidecar',
         traceId,
         ...(runId !== undefined ? { runId } : {}),
         system: systemPrompt,

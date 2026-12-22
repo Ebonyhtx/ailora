@@ -467,12 +467,23 @@ describe('ADR-0069 Phase 3 evaluator context compaction', () => {
     expect(note).toContain('ev_bbbbbbbbbbbbbbbbbbbbbbbb verify_browser failed flags=page_errors');
   });
 
-  it('strips assistant prose and reasoning from carried evaluator tool-loop history', () => {
+  it('strips assistant prose but keeps provider-owned reasoning metadata in carried evaluator history', () => {
     const carried = compactEvaluatorCarriedMessages([
       {
         role: 'assistant',
         content: [
-          { type: 'reasoning', text: 'hidden reasoning' },
+          {
+            type: 'reasoning',
+            text: 'hidden reasoning',
+            providerOptions: {
+              anthropic: { signature: 'sig_eval' },
+              ailoraReasoningSource: {
+                protocol: 'anthropic_messages',
+                provider: 'anthropic',
+                modelId: 'claude-sonnet-4-5',
+              },
+            },
+          },
           { type: 'text', text: 'Let me inspect the artifact first.' },
           {
             type: 'tool-call',
@@ -493,12 +504,91 @@ describe('ADR-0069 Phase 3 evaluator context compaction', () => {
           },
         ],
       },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'reasoning',
+            text: 'encrypted plan',
+            providerOptions: {
+              openai: { itemId: 'rs_eval', reasoningEncryptedContent: 'enc_eval' },
+              ailoraReasoningSource: {
+                protocol: 'openai_responses',
+                provider: 'openai',
+                modelId: 'gpt-5',
+              },
+            },
+          },
+          {
+            type: 'tool-call',
+            toolCallId: 'call_2',
+            toolName: 'verify_exec',
+            input: {},
+          },
+        ],
+      },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'reasoning',
+            text: 'google thought',
+            providerOptions: {
+              google: { thoughtSignature: 'sig_google_eval' },
+              ailoraReasoningSource: {
+                protocol: 'google_genai',
+                provider: 'google',
+                modelId: 'gemini-2.5-pro',
+              },
+            },
+          },
+          {
+            type: 'tool-call',
+            toolCallId: 'call_3',
+            toolName: 'artifact_read',
+            input: {},
+            providerOptions: {
+              google: { thoughtSignature: 'sig_google_call' },
+              ailoraReasoningSource: {
+                protocol: 'google_genai',
+                provider: 'google',
+                modelId: 'gemini-2.5-pro',
+              },
+            },
+          },
+        ],
+      },
       { role: 'assistant', content: 'prose-only turn' },
     ] as unknown as ModelMessage[]);
-    expect(carried).toHaveLength(2);
-    const assistantParts = (carried[0]?.content ?? []) as Array<{ type?: string }>;
-    expect(assistantParts.map((part) => part.type)).toEqual(['tool-call']);
+    expect(carried).toHaveLength(4);
+    const assistantParts = (carried[0]?.content ?? []) as Array<{
+      type?: string;
+      providerOptions?: Record<string, unknown>;
+    }>;
+    expect(assistantParts.map((part) => part.type)).toEqual(['reasoning', 'tool-call']);
+    expect(assistantParts[0]?.providerOptions?.['anthropic']).toEqual({ signature: 'sig_eval' });
+    expect(assistantParts[0]?.providerOptions?.['ailoraReasoningSource']).toMatchObject({
+      protocol: 'anthropic_messages',
+      modelId: 'claude-sonnet-4-5',
+    });
     expect(carried[1]?.role).toBe('tool');
+    const responsesParts = (carried[2]?.content ?? []) as Array<{
+      type?: string;
+      providerOptions?: Record<string, unknown>;
+    }>;
+    expect(responsesParts[0]?.providerOptions?.['openai']).toMatchObject({
+      reasoningEncryptedContent: 'enc_eval',
+    });
+    const googleParts = (carried[3]?.content ?? []) as Array<{
+      type?: string;
+      providerOptions?: Record<string, unknown>;
+    }>;
+    expect(googleParts[0]?.providerOptions?.['google']).toEqual({
+      thoughtSignature: 'sig_google_eval',
+    });
+    expect(googleParts[1]?.providerOptions?.['google']).toEqual({
+      thoughtSignature: 'sig_google_call',
+    });
   });
 
   it('compacts only an unreplayed rejected submit_verdict call before the correction turn', () => {

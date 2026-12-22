@@ -1168,6 +1168,8 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
     ).toEqual({
       openai: {
         reasoningEffort: 'medium',
+        store: false,
+        include: ['reasoning.encrypted_content'],
         promptCacheKey: 'thread_main:dialogue',
       },
     });
@@ -1186,6 +1188,8 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
     ).toEqual({
       openai: {
         reasoningEffort: 'minimal',
+        store: false,
+        include: ['reasoning.encrypted_content'],
         promptCacheKey: 'thread_2:dialogue',
       },
     });
@@ -1993,9 +1997,11 @@ describe('apps/server ModelGateway output budget & response trail', () => {
       const generated = await gateway.generateText(baseReq);
       expect(generated.text).toBe('OK');
       expect(generated.responseMessages?.length).toBeGreaterThan(0);
+      // Model-default on a reasoning-capable route keeps the compact 65,536 route clamp when
+      // the caller requests no explicit ceiling, while explicit tight caps reserve headroom.
       expect(captured[0]?.maxOutputTokens).toBe(65_536);
       await gateway.generateText({ ...baseReq, maxOutputTokens: 5_000 });
-      expect(captured[1]?.maxOutputTokens).toBe(5_000);
+      expect(captured[1]?.maxOutputTokens).toBe(5_000 + 8192);
     } finally {
       tv.cleanup();
       db.close();
@@ -3284,6 +3290,40 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
     }
   });
 
+  it('reserves reasoning headroom for model-default on reasoning-capable routes without sending an explicit field', async () => {
+    const h = await setupGateway(
+      makeConfig({
+        main: makeRelayModel('prof_main', {
+          reasoningEffort: 'default' as Effort,
+          reasoningLevels: ['disabled', 'low', 'high'],
+        }),
+      }),
+    );
+    try {
+      const result = await h.gateway.generateText({
+        tier: 'deep',
+        scenario: 'creation',
+        plane: 'capabilities',
+        layer: 'verifier',
+        traceId: 'tr_default_headroom',
+        prompt: 'verify',
+        maxOutputTokens: 4096,
+      });
+      expect(result.text).toBe('OK');
+      // No explicit reasoning field is sent; provider default remains authoritative.
+      expect(h.calls[0]?.providerOptions).toBeUndefined();
+      // A reasoning-capable model default still reserves headroom so thinking cannot consume
+      // the evaluator's visible 4,096 output cap before a tool call is emitted.
+      expect(h.calls[0]?.maxOutputTokens).toBe(4096 + 8192);
+      const usage = h.db
+        .prepare('SELECT reasoning_effort FROM model_usage ORDER BY rowid DESC LIMIT 1')
+        .get() as { reasoning_effort: string };
+      expect(usage.reasoning_effort).toBe('default');
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it('applies explicit dialogue/creation/lightweight tiers and unified lightweight auto-economy', async () => {
     const h = await setupGateway(
       makeConfig({
@@ -3802,6 +3842,159 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
       expect(failing.calls).toHaveLength(1);
     } finally {
       await failing.cleanup();
+    }
+  });
+
+  it('never strips user reasoning on an unrelated generic 400 and never poisons the route', async () => {
+    let attempts = 0;
+    const h = await setupGateway(makeConfig({ main: makeRelayModel('prof_main') }), () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new APICallError({
+          message: 'Invalid schema for function echo: required field missing',
+          url: 'https://127.0.0.1:19999/v1/chat/completions',
+          requestBodyValues: {},
+          statusCode: 400,
+          isRetryable: false,
+        });
+      }
+      return textResult();
+    });
+    try {
+      await expect(
+        h.gateway.generateText({
+          tier: 'deep',
+          scenario: 'creation',
+          plane: 'capabilities',
+          traceId: 'tr_generic_400',
+          prompt: 'work',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_LLM_INVALID' });
+      expect(attempts).toBe(1);
+      const retry = await h.gateway.generateText({
+        tier: 'deep',
+        scenario: 'creation',
+        plane: 'capabilities',
+        traceId: 'tr_generic_400_next',
+        prompt: 'work again',
+      });
+      expect(retry.text).toBe('OK');
+      expect(attempts).toBe(2);
+      const section = (
+        h.calls[1]?.providerOptions as Record<string, Record<string, unknown>> | undefined
+      )?.['ailoraCompatible'];
+      expect(section?.['reasoning_effort']).toBe('high');
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('persists prompt_cache_key strip across calls without stripping reasoning fields', async () => {
+    const tv = createTempVault();
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    runMigrations(db);
+    try {
+      tv.vault.setSecret('cred://test', 'sk-test-v2');
+      let attempts = 0;
+      const stripSets: Array<ReadonlySet<string> | undefined> = [];
+      const gateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai_compatible',
+              apiProtocol: 'openai_chat',
+              modelId: 'relay-model',
+              credentialHandle: 'cred://test',
+              baseUrl: 'https://relay.example.com/v1',
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+              maxOutputTokens: 65_536,
+              reasoningEffort: 'high',
+              reasoningLevels: ['disabled', 'low', 'high'],
+            },
+          ],
+        },
+        baseBackoffMs: 1,
+        maxAttemptsPerRoute: 2,
+        resolveLanguageModel: (_route, runtimeOpts) => {
+          stripSets.push(runtimeOpts?.stripBodyFields);
+          return new MockLanguageModelV4({
+            doGenerate: async () => {
+              attempts += 1;
+              if (attempts === 1) {
+                throw new APICallError({
+                  message: 'Unknown field: prompt_cache_key is unsupported',
+                  url: 'https://relay.example.com/v1/chat/completions',
+                  requestBodyValues: {},
+                  statusCode: 400,
+                  isRetryable: false,
+                });
+              }
+              return {
+                content: [{ type: 'text', text: 'OK' }],
+                finishReason: { unified: 'stop', raw: 'stop' },
+                usage: {
+                  inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 1, text: 1, reasoning: 0 },
+                },
+                warnings: [],
+              };
+            },
+          });
+        },
+      });
+      await gateway.generateText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr_persist_cache_1',
+        cacheKey: 'ck_one',
+        prompt: 'one',
+      });
+      expect(attempts).toBe(2);
+      expect(stripSets[1]?.has('prompt_cache_key')).toBe(true);
+      await gateway.generateText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr_persist_cache_2',
+        cacheKey: 'ck_two',
+        prompt: 'two',
+      });
+      expect(attempts).toBe(3);
+      expect(stripSets[2]?.has('prompt_cache_key')).toBe(true);
+      expect(stripSets[2]?.has('reasoning_effort')).toBe(false);
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
+  });
+
+  it('reserves model-default headroom without failing closed on a smaller model ceiling', async () => {
+    const h = await setupGateway(
+      makeConfig({
+        main: makeRelayModel('prof_main', {
+          reasoningEffort: 'default' as Effort,
+          reasoningLevels: ['disabled', 'low', 'high'],
+          maxOutputTokens: 8_192,
+        }),
+      }),
+    );
+    try {
+      const result = await h.gateway.generateText({
+        tier: 'deep',
+        scenario: 'creation',
+        plane: 'capabilities',
+        layer: 'verifier',
+        traceId: 'tr_default_small_ceiling',
+        prompt: 'verify',
+        maxOutputTokens: 4096,
+      });
+      expect(result.text).toBe('OK');
+      expect(h.calls[0]?.providerOptions).toBeUndefined();
+      expect(h.calls[0]?.maxOutputTokens).toBe(8_192);
+    } finally {
+      await h.cleanup();
     }
   });
 

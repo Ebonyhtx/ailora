@@ -227,6 +227,29 @@ describe('ADR-0060 heartbeat steward', () => {
     }
   });
 
+  it('ignores hidden verifier runs for reflection activity and quiet windows', () => {
+    const db = setupDb();
+    try {
+      const base = Date.parse('2026-12-18T00:00:00.000Z');
+      db.prepare(
+        `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+         VALUES ('msg_verifier_activity', 'thread_main', 'user', '{"text":"\\u6574\\u7406\\u8ba1\\u5212"}', ?)`,
+      ).run(new Date(base).toISOString());
+      db.prepare(
+        `INSERT INTO runs (
+           id, thread_id, idempotency_key, trace_id, title, mode, status,
+           agent_role, created_at, updated_at
+         ) VALUES ('run_verifier_hb', 'thread_main', 'ik_verifier_hb', 'tr_verifier_hb',
+                   '核验', 'react', 'running', 'verifier', ?, ?)`,
+      ).run(new Date(base).toISOString(), new Date(base + 10 * 60_000).toISOString());
+      // The hidden verifier run must neither postpone reflection while active nor advance its
+      // quiet-window timestamp after completion.
+      expect(nextHeartbeatDueMs(db, base)).toBe(base + HEARTBEAT_QUIET_REFLECTION_MS);
+    } finally {
+      db.close();
+    }
+  });
+
   it('runs a quiet reflection with recent-conversation summary and preference list', async () => {
     const db = setupDb();
     const dir = mkdtempSync(join(tmpdir(), 'ailora-heartbeat-prefs-'));
@@ -548,6 +571,38 @@ describe('ADR-0060 heartbeat steward', () => {
       });
       expect(second.trigger).toBe('event');
       expect(second.decision).toBe('notify');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('never raises failed-run nudges for hidden verifier runs', async () => {
+    const db = setupDb();
+    try {
+      const baseMs = Date.parse('2026-12-18T02:00:00.000Z');
+      const nowIso = new Date(baseMs).toISOString();
+      const verifierRun = seedFailedRun(db, nowIso, 'verifier');
+      db.prepare("UPDATE runs SET agent_role = 'verifier' WHERE id = ?").run(verifierRun.id);
+      expect(
+        requestHeartbeatEvent(db, {
+          trigger: 'run_needs_attention',
+          nowMs: baseMs,
+          delayMs: 5_000,
+        }),
+      ).toBe(true);
+      const stub = stubGateway('{"decision":"silent","reason":"no_user_action"}');
+      await runHeartbeatWake({
+        db,
+        gateway: stub.gateway,
+        gate: new AttentionGate(db),
+        nowMs: baseMs + 5_000,
+      });
+      for (const call of stub.calls) {
+        expect(JSON.stringify(call)).not.toContain(`导出季度报表 verifier`);
+      }
+      expect(
+        db.prepare('SELECT id FROM attention_queue WHERE ref_id = ?').all(verifierRun.id),
+      ).toEqual([]);
     } finally {
       db.close();
     }

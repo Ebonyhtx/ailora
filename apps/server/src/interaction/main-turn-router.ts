@@ -1044,6 +1044,7 @@ export class MainTurnRouter {
         tier: 'balanced',
         scenario: 'dialogue',
         plane: 'interaction',
+        usageScope: 'main_turn',
         traceId,
         cacheKey: `ailora:${input.threadId}:${context.promptParts.prefixSha256.slice(0, 16)}`,
         system: systemPrompt,
@@ -1167,6 +1168,7 @@ export class MainTurnRouter {
               tier: 'balanced',
               scenario: 'dialogue',
               plane: 'interaction',
+              usageScope: 'main_turn',
               traceId,
               cacheKey: `ailora:${input.threadId}:${context.promptParts.prefixSha256.slice(0, 16)}`,
               system: systemPrompt,
@@ -1535,6 +1537,7 @@ export class MainTurnRouter {
         tier: 'fast_cheap',
         scenario: 'quick',
         plane: 'interaction',
+        usageScope: 'sidecar',
         traceId,
         maxOutputTokens: 32,
         system:
