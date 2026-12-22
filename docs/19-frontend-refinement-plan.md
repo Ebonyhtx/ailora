@@ -5,6 +5,8 @@
 > **Scope**: `apps/web` + `packages/design-tokens`（Web/PWA；不改 `server` / `protocol` / DB / 信息架构）
 >
 > **Authority**: [`DESIGN.md`](../DESIGN.md)、[`docs/06-ui-ux-spec.md`](06-ui-ux-spec.md)、[`docs/12-cross-platform-ux-matrix.md`](12-cross-platform-ux-matrix.md) 与 `web.test.tsx` / `e2e-live.mjs` 守护的渲染 DOM；本方案只做精修，不改既有气质与语义。
+>
+> **Historical icon note**: 本 2026-12-17 记录中的 Phosphor 图标体系已于 2026-12-22 由 vendored MIT `lucide-animated` 桥接与 192 枚 ribbon 专用应用图标取代（ADR-0073 §2.10）；当前图标口径以 `AGENTS.md`、`DESIGN.md`、`docs/05-tech-stack.md` 与 `docs/core/04-tech-stack.md` 为准。
 
 ---
 
