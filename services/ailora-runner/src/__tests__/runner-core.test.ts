@@ -476,82 +476,88 @@ describe('ailora-runner ACP client and process trees', () => {
     }
   });
 
-  it('managed Windows job kills leader-alive detached grandchild after its intermediate parent exited', async () => {
-    const midScript =
-      "const {spawn}=require('node:child_process');" +
-      "const g=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',detached:true});" +
-      'console.log(String(g.pid));setTimeout(()=>process.exit(0),120);';
-    const leaderScript =
-      "const {spawn}=require('node:child_process');" +
-      `const mid=spawn(process.execPath,['-e',${JSON.stringify(midScript)}],{stdio:['ignore','pipe','ignore'],detached:${process.platform === 'win32' ? 'true' : 'false'}});` +
-      "let b='';mid.stdout.on('data',(d)=>{b+=d;const nl=b.indexOf('\\n');if(nl>=0)console.log(String(mid.pid)+' '+b.slice(0,nl).trim());});" +
-      'setInterval(()=>{},1000);';
-    const child = spawnManagedProcess({
-      command: process.execPath,
-      args: ['-e', leaderScript],
-      cwd: process.cwd(),
-      env: { ...buildSanitizedChildEnv({ PATH: process.env['PATH'] }) },
-    });
-    const line = await new Promise<string>((resolve, reject) => {
-      let buf = '';
-      const timer = setTimeout(
-        () => reject(new Error('no intermediate/grandchild pid output')),
-        15_000,
-      );
-      child.stderr.on('data', (chunk: Buffer | string) => {
-        buf += String(chunk);
+  // POSIX killProcessTree terminates the isolated process group; a detached grandchild that
+  // creates its own session escapes that group. The Job Object guarantee is Windows-specific.
+  (process.platform === 'win32' ? it : it.skip)(
+    'managed Windows job kills leader-alive detached grandchild after its intermediate parent exited',
+    async () => {
+      const midScript =
+        "const {spawn}=require('node:child_process');" +
+        "const g=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',detached:true});" +
+        'console.log(String(g.pid));setTimeout(()=>process.exit(0),120);';
+      const leaderScript =
+        "const {spawn}=require('node:child_process');" +
+        `const mid=spawn(process.execPath,['-e',${JSON.stringify(midScript)}],{stdio:['ignore','pipe','ignore'],detached:${process.platform === 'win32' ? 'true' : 'false'}});` +
+        "let b='';mid.stdout.on('data',(d)=>{b+=d;const nl=b.indexOf('\\n');if(nl>=0)console.log(String(mid.pid)+' '+b.slice(0,nl).trim());});" +
+        'setInterval(()=>{},1000);';
+      const child = spawnManagedProcess({
+        command: process.execPath,
+        args: ['-e', leaderScript],
+        cwd: process.cwd(),
+        env: { ...buildSanitizedChildEnv({ PATH: process.env['PATH'] }) },
       });
-      child.stdout.setEncoding('utf8');
-      child.stdout.on('data', (chunk: string) => {
-        buf += chunk;
-        const nl = buf.indexOf('\n');
-        if (nl >= 0) {
-          clearTimeout(timer);
-          resolve(buf.slice(0, nl));
+      const line = await new Promise<string>((resolve, reject) => {
+        let buf = '';
+        const timer = setTimeout(
+          () => reject(new Error('no intermediate/grandchild pid output')),
+          15_000,
+        );
+        child.stderr.on('data', (chunk: Buffer | string) => {
+          buf += String(chunk);
+        });
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', (chunk: string) => {
+          buf += chunk;
+          const nl = buf.indexOf('\n');
+          if (nl >= 0) {
+            clearTimeout(timer);
+            resolve(buf.slice(0, nl));
+          }
+        });
+      });
+      const [midPid, grandchildPid] = line
+        .trim()
+        .split(/\s+/)
+        .map((value) => Number.parseInt(value, 10));
+      expect(midPid).toBeGreaterThan(0);
+      expect(grandchildPid).toBeGreaterThan(0);
+      try {
+        // Wait until the intermediate process has exited while the leader stays alive and the
+        // detached grandchild remains alive (no live ParentProcessId chain from leader to it).
+        const exitedDeadline = Date.now() + 10_000;
+        while (processIsAlive(midPid) && Date.now() < exitedDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
         }
-      });
-    });
-    const [midPid, grandchildPid] = line
-      .trim()
-      .split(/\s+/)
-      .map((value) => Number.parseInt(value, 10));
-    expect(midPid).toBeGreaterThan(0);
-    expect(grandchildPid).toBeGreaterThan(0);
-    try {
-      // Wait until the intermediate process has exited while the leader stays alive and the
-      // detached grandchild remains alive (no live ParentProcessId chain from leader to it).
-      const exitedDeadline = Date.now() + 10_000;
-      while (processIsAlive(midPid) && Date.now() < exitedDeadline) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      expect(processIsAlive(midPid)).toBe(false);
-      expect(processIsAlive(grandchildPid)).toBe(true);
-      expect(child.pid && processIsAlive(child.pid)).toBe(true);
-      await killProcessTree(child, {
-        graceMs: 400,
-        managedJob: process.platform === 'win32',
-      });
-      const deadline = Date.now() + 10_000;
-      while (
-        (processIsAlive(grandchildPid) || (child.pid !== undefined && processIsAlive(child.pid))) &&
-        Date.now() < deadline
-      ) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      expect(processIsAlive(grandchildPid)).toBe(false);
-      expect(child.pid !== undefined && processIsAlive(child.pid)).toBe(false);
-    } finally {
-      await killProcessTree(child, {
-        graceMs: 400,
-        managedJob: process.platform === 'win32',
-      });
-      if (processIsAlive(grandchildPid)) {
-        try {
-          process.kill(grandchildPid, 'SIGKILL');
-        } catch {
-          // best effort cleanup if the assertion failed
+        expect(processIsAlive(midPid)).toBe(false);
+        expect(processIsAlive(grandchildPid)).toBe(true);
+        expect(child.pid && processIsAlive(child.pid)).toBe(true);
+        await killProcessTree(child, {
+          graceMs: 400,
+          managedJob: process.platform === 'win32',
+        });
+        const deadline = Date.now() + 10_000;
+        while (
+          (processIsAlive(grandchildPid) ||
+            (child.pid !== undefined && processIsAlive(child.pid))) &&
+          Date.now() < deadline
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        expect(processIsAlive(grandchildPid)).toBe(false);
+        expect(child.pid !== undefined && processIsAlive(child.pid)).toBe(false);
+      } finally {
+        await killProcessTree(child, {
+          graceMs: 400,
+          managedJob: process.platform === 'win32',
+        });
+        if (processIsAlive(grandchildPid)) {
+          try {
+            process.kill(grandchildPid, 'SIGKILL');
+          } catch {
+            // best effort cleanup if the assertion failed
+          }
         }
       }
-    }
-  });
+    },
+  );
 });
