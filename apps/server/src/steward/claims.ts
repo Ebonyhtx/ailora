@@ -634,7 +634,6 @@ export class MemorySteward {
       layer: 'steward',
       traceId: input.traceId,
       maxOutputTokens: 256,
-      disableReasoning: true,
       system: [
         'Extract ONLY durable, self-contained long-term facts, preferences, explicit rules, or ongoing projects worth remembering weeks later.',
         'Write each claim in the SAME language as Current utterance as a complete, clear sentence with explicit subject.',

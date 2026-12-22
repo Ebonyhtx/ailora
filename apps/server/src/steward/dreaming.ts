@@ -307,7 +307,6 @@ export async function runMemoryDreaming(input: {
             layer: 'steward',
             cacheKey: 'ailora:attention:dream:v1',
             traceId: input.traceId ?? `tr_dream_${runId}`,
-            disableReasoning: true,
             maxOutputTokens: 480,
             system: [
               'Synthesize 2-4 quiet, tentative observations across these user memory claims.',
@@ -357,7 +356,6 @@ export async function runMemoryDreaming(input: {
             layer: 'steward',
             cacheKey: 'ailora:attention:alignment:v1',
             traceId: input.traceId ?? `tr_align_${runId}`,
-            disableReasoning: true,
             maxOutputTokens: 280,
             system: [
               'Write a concise private relational alignment note (<= 380 chars) in Markdown bullets describing how to converse warmly and helpfully with this user:',

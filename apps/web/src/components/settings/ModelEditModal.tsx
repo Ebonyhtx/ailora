@@ -55,6 +55,7 @@ export interface ModelEditModalProps {
         base_url?: string | undefined;
         allow_private_host?: boolean | undefined;
         reasoning_effort?: ReasoningEffort | undefined;
+        reasoning_levels?: readonly ReasoningEffort[] | undefined;
         reasoning_param_map?: string | undefined;
       }) => Promise<{ ok: boolean; latency_ms?: number | undefined; message?: string | undefined }>)
     | undefined;
@@ -886,6 +887,7 @@ export function ModelEditModal({
                         ? { allow_private_host: allowPrivateHost }
                         : {}),
                       reasoning_effort: reasoningEffort,
+                      reasoning_levels: [...reasoningLevels],
                       ...(reasoningParamMap.trim()
                         ? { reasoning_param_map: reasoningParamMap.trim() }
                         : {}),

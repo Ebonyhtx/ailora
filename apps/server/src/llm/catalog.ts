@@ -110,6 +110,7 @@ export interface ModelRouteCandidate {
   readonly maxOutputTokens?: number | undefined;
   readonly capabilities?: ModelCapabilities | undefined;
   readonly reasoningEffort?: ReasoningEffort | undefined;
+  readonly reasoningLevels?: readonly ExplicitReasoningLevel[] | undefined;
   readonly reasoningParamMap?: string | undefined;
   readonly inputCostPer1M: number;
   readonly outputCostPer1M: number;
@@ -156,6 +157,7 @@ export function inferModelCapabilities(
     | 'contextWindow'
     | 'maxOutputTokens'
     | 'capabilities'
+    | 'reasoningLevels'
     | 'reasoningParamMap'
   >,
 ): InferredModelMeta {
@@ -169,6 +171,7 @@ export function inferModelCapabilities(
     contextWindow: route.contextWindow,
     maxOutputTokens: route.maxOutputTokens,
     capabilities: route.capabilities,
+    reasoningLevels: route.reasoningLevels,
     catalog: BUNDLED_CATALOG,
   });
 
@@ -227,6 +230,7 @@ export function buildProviderOptionsForRoute(
     | 'apiProtocol'
     | 'modelKind'
     | 'reasoningEffort'
+    | 'reasoningLevels'
     | 'reasoningParamMap'
     | 'capabilities'
   >,
@@ -248,6 +252,7 @@ export function buildProviderOptionsForRoute(
     modelId: route.modelId,
     modelKind: route.modelKind,
     capabilities: route.capabilities,
+    reasoningLevels: route.reasoningLevels,
     reasoningEffort: stripReasoning ? 'default' : (route.reasoningEffort ?? 'default'),
     ...(route.reasoningParamMap !== undefined
       ? { reasoningParamMap: route.reasoningParamMap }
@@ -353,6 +358,22 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
     const status = error.statusCode;
     const combinedMessage = `${error.message} ${error.responseBody ?? ''}`;
     const msg = combinedMessage.toLowerCase();
+    if (
+      status === 400 &&
+      /(?:max_tokens|maxoutputtokens)[\s\S]{0,120}(?:thinking|budget_tokens|reasoning[\s_-]?budget)|(?:thinking|budget_tokens|reasoning[\s_-]?budget)[\s\S]{0,120}(?:max_tokens|maxoutputtokens)/i.test(
+        combinedMessage,
+      )
+    ) {
+      return {
+        error: new AiloraError('ERR_LLM_OUTPUT_BUDGET', error.message, {
+          traceId,
+          httpStatus: status,
+          cause: error,
+        }),
+        errorClass: 'invalid_request',
+        cooldownMs: 0,
+      };
+    }
     const rejectedFieldHint =
       status === 400
         ? /prompt[_\s]?cache[_\s]?key/i.test(error.message)

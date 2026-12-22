@@ -2,9 +2,16 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { AiloraError, CredentialHandleSchema, safeJsonParse } from '@ailora/protocol';
+import {
+  BUNDLED_CATALOG,
+  canonicalizeReasoningLevel,
+  resolveModelMeta,
+  type ExplicitReasoningLevel,
+} from '@ailora/model-option-map';
 import { SYSTEM_META_KEYS } from '../config/system-meta.js';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import { validateOutboundUrl } from '../vault/index.js';
+import { scenarioRequestedReasoning } from './model-binding.js';
 import type {
   ApiProtocol,
   ModelCapabilities,
@@ -32,6 +39,25 @@ export const ReasoningEffortSchema = z.enum([
   'xhigh',
   'max',
 ]);
+export const ExplicitReasoningLevelSchema = z.enum([
+  'off',
+  'disabled',
+  'enabled',
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]);
+export const StoredReasoningLevelsSchema = z
+  .array(z.union([ExplicitReasoningLevelSchema, z.literal('default')]))
+  .max(12)
+  .transform((levels) =>
+    levels.filter((level): level is ExplicitReasoningLevel => level !== 'default'),
+  )
+  .optional();
 export const ApiProtocolSchema = z.enum([
   'openai_responses',
   'openai_chat',
@@ -70,6 +96,7 @@ export const ModelRouteCandidateSchema = z
     maxOutputTokens: z.number().int().min(128).max(4_000_000).optional(),
     capabilities: ModelCapabilitiesSchema.optional(),
     reasoningEffort: ReasoningEffortSchema.optional(),
+    reasoningLevels: StoredReasoningLevelsSchema,
     reasoningParamMap: z.string().max(4000).optional(),
     inputCostPer1M: z.number().nonnegative().default(0),
     outputCostPer1M: z.number().nonnegative().default(0),
@@ -112,6 +139,7 @@ export const ModelProfileSchema = z
     maxOutputTokens: z.number().int().min(128).max(4_000_000).optional(),
     capabilities: ModelCapabilitiesSchema.optional(),
     reasoningEffort: ReasoningEffortSchema.optional(),
+    reasoningLevels: StoredReasoningLevelsSchema,
     reasoningParamMap: z.string().max(4000).optional(),
     inputCostPer1M: z.number().nonnegative().default(0),
     outputCostPer1M: z.number().nonnegative().default(0),
@@ -189,7 +217,7 @@ export const ModelEntryV2Schema = z
     maxOutputTokens: z.number().int().min(128).max(4_000_000).optional(),
     capabilities: ModelCapabilitiesSchema.optional(),
     reasoningEffort: ReasoningEffortSchema.optional(),
-    reasoningLevels: z.array(ReasoningEffortSchema).max(12).optional(),
+    reasoningLevels: StoredReasoningLevelsSchema,
     reasoningParamMap: z.string().max(4000).optional(),
     inputCostPer1M: z.number().nonnegative().default(0),
     outputCostPer1M: z.number().nonnegative().default(0),
@@ -311,6 +339,9 @@ function normalizeCandidate(r: z.input<typeof ModelRouteCandidateSchema>): Model
     ...(r.reasoningEffort !== undefined
       ? { reasoningEffort: r.reasoningEffort as ReasoningEffort }
       : {}),
+    ...(r.reasoningLevels !== undefined
+      ? { reasoningLevels: r.reasoningLevels as readonly ExplicitReasoningLevel[] }
+      : {}),
     ...(r.reasoningParamMap !== undefined ? { reasoningParamMap: r.reasoningParamMap } : {}),
     ...(r.cacheReadCostPer1M !== undefined ? { cacheReadCostPer1M: r.cacheReadCostPer1M } : {}),
     ...(r.cacheWriteCostPer1M !== undefined ? { cacheWriteCostPer1M: r.cacheWriteCostPer1M } : {}),
@@ -346,6 +377,7 @@ function profileFromCandidate(
     inputCostPer1M: c.inputCostPer1M ?? 0,
     outputCostPer1M: c.outputCostPer1M ?? 0,
     reasoningEffort: c.reasoningEffort ?? 'default',
+    ...(c.reasoningLevels !== undefined ? { reasoningLevels: [...c.reasoningLevels] } : {}),
     ...(c.reasoningParamMap !== undefined ? { reasoningParamMap: c.reasoningParamMap } : {}),
     ...(c.templateId !== undefined ? { templateId: c.templateId } : {}),
     ...(c.baseUrl !== undefined ? { baseUrl: c.baseUrl } : {}),
@@ -574,6 +606,7 @@ export function synthesizeProvidersV2FromStudio(studio: ModelStudioConfig): Prov
       ...(prof.maxOutputTokens !== undefined ? { maxOutputTokens: prof.maxOutputTokens } : {}),
       ...(prof.capabilities !== undefined ? { capabilities: prof.capabilities } : {}),
       ...(prof.reasoningEffort !== undefined ? { reasoningEffort: prof.reasoningEffort } : {}),
+      ...(prof.reasoningLevels !== undefined ? { reasoningLevels: prof.reasoningLevels } : {}),
       ...(prof.reasoningParamMap !== undefined
         ? { reasoningParamMap: prof.reasoningParamMap }
         : {}),
@@ -689,6 +722,7 @@ export function compileProvidersV2ToStudio(v2: ProvidersConfigV2): ModelStudioCo
         ...(mdl.maxOutputTokens !== undefined ? { maxOutputTokens: mdl.maxOutputTokens } : {}),
         ...(mdl.capabilities !== undefined ? { capabilities: mdl.capabilities } : {}),
         ...(mdl.reasoningEffort !== undefined ? { reasoningEffort: mdl.reasoningEffort } : {}),
+        ...(mdl.reasoningLevels !== undefined ? { reasoningLevels: mdl.reasoningLevels } : {}),
         ...(mdl.reasoningParamMap !== undefined
           ? { reasoningParamMap: mdl.reasoningParamMap }
           : {}),
@@ -1361,6 +1395,81 @@ export function loadModelConfigFromSingleSource(
   return { providersV2, studio, catalog: fallbackCatalog };
 }
 
+function validateProvidersV2Reasoning(v2: ProvidersConfigV2): void {
+  // Validate against the exact compiled projection the gateway will use: disabled providers /
+  // models are excluded and every assignment ref follows compileProvidersV2ToStudio's
+  // precedence (including router -> quick and lightweight fallbacks).
+  const studio = compileProvidersV2ToStudio(v2);
+  const profileById = new Map(studio.profiles.map((profile) => [profile.id, profile]));
+  const pathById = new Map<string, (string | number)[]>();
+  for (const [pi, provider] of v2.providers.entries()) {
+    for (const [mi, model] of provider.models.entries()) {
+      if (!pathById.has(model.id)) pathById.set(model.id, ['providers', pi, 'models', mi]);
+    }
+  }
+  const levelsForProfile = (profile: ModelProfile): readonly ExplicitReasoningLevel[] =>
+    resolveModelMeta({
+      provider: profile.provider,
+      templateId: profile.templateId,
+      baseUrl: profile.baseUrl,
+      apiProtocol: profile.apiProtocol,
+      modelId: profile.modelId,
+      modelKind: profile.modelKind,
+      contextWindow: profile.contextWindow,
+      maxOutputTokens: profile.maxOutputTokens,
+      capabilities: profile.capabilities,
+      reasoningLevels: profile.reasoningLevels,
+      catalog: BUNDLED_CATALOG,
+    }).reasoningLevels;
+
+  const issues: Array<{ readonly path: (string | number)[]; readonly message: string }> = [];
+  for (const profile of studio.profiles) {
+    if (profile.reasoningEffort === undefined || profile.reasoningEffort === 'default') continue;
+    const levels = levelsForProfile(profile);
+    if (canonicalizeReasoningLevel(profile.reasoningEffort, levels) === undefined) {
+      issues.push({
+        path: [...(pathById.get(profile.id) ?? ['providers']), 'reasoningEffort'],
+        message:
+          'Model "' +
+          profile.modelId +
+          '" does not declare reasoning level "' +
+          profile.reasoningEffort +
+          '"',
+      });
+    }
+  }
+
+  const fallbackProfile = studio.profiles[0];
+  for (const scenario of ['dialogue', 'creation', 'quick', 'watch', 'steward'] as const) {
+    // Mirror runtime lightweight policy: quick -> watch -> steward share the first explicit
+    // selection (including quick='default' winning over stale legacy watch/steward values).
+    const requested = scenarioRequestedReasoning(scenario, v2.scenarioReasoning);
+    if (!requested.explicit || requested.level === undefined) continue;
+    const assignedId = studio.assignments[scenario] ?? studio.defaultProfileId;
+    const profile = (assignedId ? profileById.get(assignedId) : undefined) ?? fallbackProfile;
+    if (!profile) continue;
+    const levels = levelsForProfile(profile);
+    if (canonicalizeReasoningLevel(requested.level, levels) === undefined) {
+      issues.push({
+        path: ['scenarioReasoning', scenario],
+        message:
+          'Assigned model "' +
+          profile.modelId +
+          '" for scenario "' +
+          scenario +
+          '" does not declare reasoning level "' +
+          requested.level +
+          '"',
+      });
+    }
+  }
+  if (issues.length > 0) {
+    throw new AiloraError('ERR_VALIDATION', 'Invalid reasoning configuration', {
+      details: { issues },
+    });
+  }
+}
+
 export async function validateProvidersV2Payload(
   rawV2: unknown,
   allowPrivateEgressHosts: readonly string[] = [],
@@ -1372,6 +1481,7 @@ export async function validateProvidersV2Payload(
     });
   }
   const providersV2 = parsed.data;
+  validateProvidersV2Reasoning(providersV2);
   const routes: Array<{ baseUrl?: string | undefined; allowPrivateHost?: boolean | undefined }> = [
     ...providersV2.providers,
   ];

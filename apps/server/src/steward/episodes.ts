@@ -675,7 +675,6 @@ export async function buildEpisodeFromBlock(input: {
           layer: 'steward',
           cacheKey: 'ailora:attention:episode:v1',
           traceId: input.traceId,
-          disableReasoning: true,
           maxOutputTokens: 1200,
           system: [
             'You condense one complete covered block of a personal conversation into a durable continuity episode.',

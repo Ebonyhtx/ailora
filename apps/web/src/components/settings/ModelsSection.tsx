@@ -62,6 +62,7 @@ export interface ModelsSectionProps {
     base_url?: string | undefined;
     allow_private_host?: boolean | undefined;
     reasoning_effort?: ReasoningEffort | undefined;
+    reasoning_levels?: readonly ReasoningEffort[] | undefined;
     reasoning_param_map?: string | undefined;
   }) => Promise<{
     ok: boolean;
@@ -967,6 +968,9 @@ export function ModelsSection({
                           ...(baseUrlDraft.trim() ? { base_url: baseUrlDraft.trim() } : {}),
                           allow_private_host: selectedProvider.allowPrivateHost,
                           reasoning_effort: targetModel.reasoningEffort,
+                          ...(targetModel.reasoningLevels
+                            ? { reasoning_levels: targetModel.reasoningLevels }
+                            : {}),
                           ...(targetModel.reasoningParamMap
                             ? { reasoning_param_map: targetModel.reasoningParamMap }
                             : {}),

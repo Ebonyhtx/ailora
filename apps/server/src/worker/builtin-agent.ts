@@ -1943,12 +1943,6 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         maxSteps: 6,
         // `finish` is terminal: no extra model turn is needed just to acknowledge its result.
         stopWhenToolNames: ['finish'],
-        // Historical provider reasoning is stripped before replay (see catalog prompt-cache
-        // middleware), so a reasoning-enabled worker request keeps only the previous prompt in
-        // the provider prefix cache and re-bills every appended assistant tool call as an
-        // uncached tail. Disabling reasoning keeps generated assistant tool calls cacheable so
-        // long worker loops stay above the warm prompt-cache floor, matching the evaluator.
-        disableReasoning: true,
         abortSignal: ctx.abortSignal,
       });
 

@@ -420,3 +420,135 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
     ).toBeUndefined();
   });
 });
+
+import {
+  canonicalizeReasoningLevel,
+  clearProviderOptionsCache,
+  clearReasoningParamMapCache,
+  providerOptionsCacheSize,
+  PROVIDER_OPTIONS_CACHE_LIMIT,
+  REASONING_PARAM_MAP_CACHE_LIMIT,
+  reasoningParamMapCacheSize,
+  resolveEconomyLevel,
+  resolveEffectiveReasoningLevels,
+} from '../index.js';
+
+describe('ADR-0075 explicit reasoning levels and compile cache', () => {
+  it('lets explicit reasoningLevels override catalog inference and treats [] as non-reasoning', () => {
+    const explicit = resolveModelMeta({
+      provider: 'openai',
+      apiProtocol: 'openai_responses',
+      modelId: 'gpt-4o',
+      reasoningLevels: ['low', 'high'],
+    });
+    expect(explicit.reasoningLevels).toEqual(['low', 'high']);
+    expect(explicit.capabilities.reasoning).toBe(true);
+    expect(explicit.defaultReasoningLevel).toBe('high');
+
+    const empty = resolveModelMeta({
+      provider: 'openai',
+      apiProtocol: 'openai_responses',
+      modelId: 'gpt-5',
+      reasoningLevels: [],
+    });
+    expect(empty.reasoningLevels).toEqual([]);
+    expect(empty.capabilities.reasoning).toBe(false);
+    expect(
+      resolveEffectiveReasoningLevels({
+        provider: 'openai',
+        apiProtocol: 'openai_responses',
+        modelId: 'gpt-4o',
+        reasoningLevels: ['low', 'high'],
+      }),
+    ).toEqual(['low', 'high']);
+  });
+
+  it('canonicalizes off aliases to the model-declared off alias and rejects undeclared levels', () => {
+    expect(canonicalizeReasoningLevel('off', ['disabled', 'low', 'high'])).toBe('disabled');
+    expect(canonicalizeReasoningLevel('none', ['off', 'high'])).toBe('off');
+    expect(canonicalizeReasoningLevel('high', ['off', 'low'])).toBeUndefined();
+    expect(canonicalizeReasoningLevel('default', [])).toBe('default');
+    // Non-reasoning models treat explicit off aliases as a neutral no-op for legacy/UI parity.
+    expect(canonicalizeReasoningLevel('off', [])).toBe('default');
+    expect(canonicalizeReasoningLevel('disabled', [])).toBe('default');
+    expect(canonicalizeReasoningLevel('high', [])).toBeUndefined();
+    expect(resolveEconomyLevel(['disabled', 'low', 'high'])).toBe('disabled');
+    expect(resolveEconomyLevel(['low', 'high'])).toBe('low');
+    expect(resolveEconomyLevel([])).toBeUndefined();
+  });
+
+  it('compiles explicit off aliases and caches parsed reasoning maps within the bound', () => {
+    clearReasoningParamMapCache();
+    expect(reasoningParamMapCacheSize()).toBe(0);
+    const direct = '{"thinking": {"type": reasoningLevel}}';
+    const route = {
+      provider: 'openai_compatible' as const,
+      apiProtocol: 'openai_chat' as const,
+      modelId: 'relay-model',
+      reasoningLevels: ['disabled', 'low', 'high'] as const,
+      reasoningParamMap: direct,
+    };
+    expect(compileProviderRequestOptions({ ...route, reasoningEffort: 'off' })).toEqual({
+      ailoraCompatible: { thinking: { type: 'disabled' } },
+    });
+    expect(reasoningParamMapCacheSize()).toBe(1);
+    compileProviderRequestOptions({ ...route, reasoningEffort: 'high' });
+    expect(reasoningParamMapCacheSize()).toBe(1);
+
+    for (let i = 0; i < REASONING_PARAM_MAP_CACHE_LIMIT + 40; i += 1) {
+      evaluateReasoningParamMap(`{"reasoning_effort":"level_${i}"}`, 'low');
+    }
+    expect(reasoningParamMapCacheSize()).toBeLessThanOrEqual(REASONING_PARAM_MAP_CACHE_LIMIT);
+  });
+
+  it('compiles rule/provider options once in a bounded cache and clones returned options', () => {
+    clearProviderOptionsCache();
+    expect(providerOptionsCacheSize()).toBe(0);
+    const route = {
+      provider: 'openai_compatible' as const,
+      apiProtocol: 'openai_chat' as const,
+      modelId: 'deepseek-v4.1-flash-1214',
+      baseUrl: 'https://relay.example.com/v1',
+      reasoningLevels: ['disabled', 'low', 'high', 'max'] as const,
+      reasoningEffort: 'high' as const,
+    };
+    const first = compileProviderRequestOptions({ ...route, cacheKey: 'thread:1' });
+    expect(first).toEqual({
+      ailoraCompatible: {
+        thinking: { type: 'enabled' },
+        reasoning_effort: 'high',
+        promptCacheKey: 'thread:1',
+      },
+    });
+    expect(providerOptionsCacheSize()).toBe(1);
+    const second = compileProviderRequestOptions({ ...route, cacheKey: 'thread:2' });
+    expect(second).toEqual({
+      ailoraCompatible: {
+        thinking: { type: 'enabled' },
+        reasoning_effort: 'high',
+        promptCacheKey: 'thread:2',
+      },
+    });
+    expect(providerOptionsCacheSize()).toBe(1);
+    // Mutating a returned object must not corrupt the cached compiled base.
+    (second as Record<string, Record<string, unknown>>)['ailoraCompatible']!['thinking'] = {
+      type: 'tampered',
+    };
+    expect(compileProviderRequestOptions({ ...route, cacheKey: 'thread:3' })).toEqual({
+      ailoraCompatible: {
+        thinking: { type: 'enabled' },
+        reasoning_effort: 'high',
+        promptCacheKey: 'thread:3',
+      },
+    });
+    for (let i = 0; i < PROVIDER_OPTIONS_CACHE_LIMIT + 30; i += 1) {
+      compileProviderRequestOptions({
+        ...route,
+        modelId: `relay-model-${i}`,
+        reasoningLevels: ['disabled', 'low', 'high', 'max'],
+        reasoningEffort: 'high',
+      });
+    }
+    expect(providerOptionsCacheSize()).toBeLessThanOrEqual(PROVIDER_OPTIONS_CACHE_LIMIT);
+  });
+});

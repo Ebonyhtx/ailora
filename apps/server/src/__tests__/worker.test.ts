@@ -566,14 +566,14 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     expect(readySerialized).toContain('Registered worker-role tools (authoritative registry)');
   });
 
-  it('disables provider reasoning for worker turns so generated tool calls stay prompt-cacheable', async () => {
+  it('uses the user-authoritative creation scenario without a hidden reasoning disable', async () => {
     const h = setupWorkerHarness([
       toolResponse('finish', { summary: '完成。' }, 'tc_finish_cache_friendly'),
     ]);
-    const requests: Array<{ disableReasoning?: boolean | undefined }> = [];
+    const requests: Array<{ scenario?: string | undefined }> = [];
     const original = h.gateway.generateText.bind(h.gateway);
     h.gateway.generateText = async (req) => {
-      requests.push({ disableReasoning: req.disableReasoning });
+      requests.push({ scenario: req.scenario });
       return original(req);
     };
     try {
@@ -605,7 +605,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       );
       expect(result.status).toBe('completed');
       expect(requests.length).toBeGreaterThan(0);
-      expect(requests.every((request) => request.disableReasoning === true)).toBe(true);
+      expect(requests.every((request) => request.scenario === 'creation')).toBe(true);
     } finally {
       h.cleanup();
     }

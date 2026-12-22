@@ -417,6 +417,8 @@ describe('ADR-0069 Phase 3 plugin behavioral dry-run', () => {
       });
       expect(passed.trial_status).toBe('passed');
       expect(passGateway.requests).toHaveLength(2);
+      expect(passGateway.requests.every((req) => req.scenario === 'quick')).toBe(true);
+      expect(passGateway.requests.every((req) => !('disableReasoning' in req))).toBe(true);
       const executionPrompt = String(passGateway.requests[0]?.['prompt']);
       expect(executionPrompt).toContain('<untrusted_artifact');
       expect(executionPrompt).toContain('Read notes carefully.');

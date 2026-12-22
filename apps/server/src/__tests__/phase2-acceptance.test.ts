@@ -510,7 +510,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
         readonly kind: string;
         readonly maxOutputTokens?: number | undefined;
         readonly maxTotalOutputTokens?: number | undefined;
-        readonly disableReasoning?: boolean | undefined;
+        readonly scenario?: string | undefined;
       }> = [];
       const originalGenerateText = h.gateway.generateText.bind(h.gateway);
       h.gateway.generateText = (async (req) => {
@@ -524,7 +524,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
           kind: requestKind,
           maxOutputTokens: req.maxOutputTokens,
           maxTotalOutputTokens: req.maxTotalOutputTokens,
-          disableReasoning: req.disableReasoning,
+          scenario: req.scenario,
         });
         return originalGenerateText(req);
       }) as typeof h.gateway.generateText;
@@ -583,7 +583,8 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(evaluatorRequest?.maxOutputTokens).toBe(4096);
       expect(mainRequest?.maxOutputTokens).toBe(600);
       expect(mainRequest?.maxTotalOutputTokens).toBe(600);
-      expect(mainRequest?.disableReasoning).toBe(true);
+      expect(mainRequest?.scenario).toBe('dialogue');
+      expect(evaluatorRequest?.scenario).toBe('creation');
 
       const after = h.store.requireRun(run.id);
       expect(after.status).toBe('completed');

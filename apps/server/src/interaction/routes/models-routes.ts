@@ -12,6 +12,7 @@ import {
 import { appendAuditLog, withImmediateTx } from '../../db/index.js';
 import {
   ApiProtocolSchema,
+  ExplicitReasoningLevelSchema,
   ModelStudioConfigSchema,
   ProvidersConfigV2Schema,
   ReasoningEffortSchema,
@@ -59,6 +60,7 @@ const TestModelRequestSchema = z
     base_url: z.string().max(512).optional(),
     allow_private_host: z.boolean().optional(),
     reasoning_effort: ReasoningEffortSchema.optional(),
+    reasoning_levels: z.array(ExplicitReasoningLevelSchema).max(12).optional(),
     reasoning_param_map: z.string().max(4000).optional(),
   })
   .strict();
@@ -387,6 +389,7 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       baseUrl: parsedBody.base_url,
       allowPrivateHost: parsedBody.allow_private_host,
       reasoningEffort: parsedBody.reasoning_effort,
+      reasoningLevels: parsedBody.reasoning_levels,
       reasoningParamMap: parsedBody.reasoning_param_map,
     });
     return c.json(result);

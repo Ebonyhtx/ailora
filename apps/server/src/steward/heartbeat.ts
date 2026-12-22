@@ -993,7 +993,6 @@ export async function runHeartbeatWake(input: {
       plane: 'steward',
       layer: 'steward',
       traceId: modelTraceId,
-      disableReasoning: true,
       maxOutputTokens: 96,
       abortSignal: AbortSignal.timeout(HEARTBEAT_JUDGE_TIMEOUT_MS),
       system:

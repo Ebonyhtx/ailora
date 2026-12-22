@@ -835,6 +835,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
                     modelId: 'gpt-4o',
                     kind: 'chat',
                     reasoningEffort: 'medium',
+                    reasoningLevels: ['off', 'low', 'medium', 'high'],
                     inputCostPer1M: 2.5,
                     outputCostPer1M: 10,
                     enabled: true,

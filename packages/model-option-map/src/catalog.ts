@@ -419,6 +419,55 @@ function evaluateCascadingRules(input: {
   };
 }
 
+const OFF_REASONING_LEVELS: ReadonlySet<ReasoningEffort> = new Set(['off', 'disabled', 'none']);
+
+export function isOffReasoningLevel(level: ReasoningEffort | undefined): boolean {
+  return level !== undefined && OFF_REASONING_LEVELS.has(level);
+}
+
+export function resolveEconomyLevel(
+  levels: readonly ExplicitReasoningLevel[],
+): ExplicitReasoningLevel | undefined {
+  return levels[0];
+}
+
+/**
+ * Canonicalizes a requested reasoning level against the model's effective declaration.
+ * Off aliases map to the model-declared off alias; undeclared levels return undefined so
+ * callers fail closed instead of silently downgrading the user's choice.
+ */
+export function canonicalizeReasoningLevel(
+  level: ReasoningEffort,
+  levels: readonly ExplicitReasoningLevel[],
+): ReasoningEffort | undefined {
+  if (level === 'default') return 'default';
+  if (isOffReasoningLevel(level)) {
+    const declaredOff = levels.find((candidate) => isOffReasoningLevel(candidate));
+    if (declaredOff !== undefined) return declaredOff;
+    // Non-reasoning models declare no levels; an explicit off selection is a valid no-op
+    // (Settings stores this for such models) and resolves to the neutral default.
+    return levels.length === 0 ? 'default' : undefined;
+  }
+  return levels.includes(level) ? level : undefined;
+}
+
+export function pickDefaultReasoningLevel(
+  levels: readonly ExplicitReasoningLevel[],
+): ExplicitReasoningLevel {
+  return levels.includes('medium')
+    ? 'medium'
+    : levels.includes('high')
+      ? 'high'
+      : (levels[0] ?? 'off');
+}
+
+export function resolveEffectiveReasoningLevels(
+  input: ResolveModelMetaInput,
+): readonly ExplicitReasoningLevel[] {
+  if (input.reasoningLevels !== undefined) return input.reasoningLevels;
+  return resolveModelMeta(input).reasoningLevels;
+}
+
 /**
  * Resolves full model capabilities, real context/output bounds (unconstrained beyond 256K),
  * and valid per-model reasoning levels from the 5-tier cascading catalog.
@@ -474,7 +523,10 @@ export function resolveModelMeta(input: ResolveModelMetaInput): ResolvedModelMet
     audio: ov?.audio ?? base.capabilities.audio,
     video: ov?.video ?? base.capabilities.video,
     tools: ov?.tools ?? (modelKind === 'chat' ? base.capabilities.tools : false),
-    reasoning: ov?.reasoning ?? base.capabilities.reasoning,
+    reasoning:
+      input.reasoningLevels !== undefined
+        ? input.reasoningLevels.some((level) => !isOffReasoningLevel(level))
+        : (ov?.reasoning ?? base.capabilities.reasoning),
     imageGen: ov?.imageGen ?? (modelKind === 'image' || base.capabilities.imageGen),
     videoGen: ov?.videoGen ?? (modelKind === 'video' || base.capabilities.videoGen),
     promptCaching: ov?.promptCaching ?? base.capabilities.promptCaching,
@@ -484,11 +536,17 @@ export function resolveModelMeta(input: ResolveModelMetaInput): ResolvedModelMet
   };
 
   let reasoningLevels = base.reasoningLevels;
-  if (ov?.reasoning === false) {
+  if (input.reasoningLevels !== undefined) {
+    reasoningLevels = input.reasoningLevels;
+  } else if (ov?.reasoning === false) {
     reasoningLevels = [];
   } else if (ov?.reasoning === true && reasoningLevels.length === 0 && modelKind === 'chat') {
     reasoningLevels = ['off', 'low', 'medium', 'high'];
   }
+  const defaultReasoningLevel: ExplicitReasoningLevel =
+    input.reasoningLevels !== undefined
+      ? pickDefaultReasoningLevel(reasoningLevels)
+      : (base.defaultReasoningLevel ?? pickDefaultReasoningLevel(reasoningLevels));
 
   const baseParamMap = useEntry ? entry.reasoningParamMap : cascade.reasoningParamMap;
   const reasoningParamMap =
@@ -508,7 +566,7 @@ export function resolveModelMeta(input: ResolveModelMetaInput): ResolvedModelMet
     maxOutputTokens,
     capabilities,
     reasoningLevels,
-    defaultReasoningLevel: base.defaultReasoningLevel ?? reasoningLevels[0] ?? 'off',
+    defaultReasoningLevel,
     ...(reasoningParamMap !== undefined ? { reasoningParamMap } : {}),
     inputCostPer1M: useEntry && entry ? (entry.inputCostPer1M ?? 0) : 0,
     outputCostPer1M: useEntry && entry ? (entry.outputCostPer1M ?? 0) : 0,
@@ -560,7 +618,7 @@ function interpolatePlaceholders(
   return out;
 }
 
-function resolveBudgetTokens(effort: ReasoningEffort): {
+export function resolveReasoningBudgetTokens(effort: ReasoningEffort): {
   readonly anthropicBudget: number;
   readonly googleBudget: number;
 } {
@@ -585,113 +643,189 @@ function resolveBudgetTokens(effort: ReasoningEffort): {
   }
 }
 
+export const PROVIDER_OPTIONS_CACHE_LIMIT = 256;
+const compiledOptionsCache = new Map<
+  string,
+  { readonly protocol: ApiProtocol; readonly base: Record<string, Record<string, unknown>> }
+>();
+
+export function providerOptionsCacheSize(): number {
+  return compiledOptionsCache.size;
+}
+
+export function clearProviderOptionsCache(): void {
+  compiledOptionsCache.clear();
+}
+
+function cloneOptionSections(
+  source: Record<string, Record<string, unknown>>,
+): Record<string, Record<string, unknown>> {
+  const cloneValue = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(cloneValue);
+    if (value !== null && typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+        out[key] = cloneValue(item);
+      }
+      return out;
+    }
+    return value;
+  };
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [ns, section] of Object.entries(source)) {
+    out[ns] = cloneValue(section) as Record<string, unknown>;
+  }
+  return out;
+}
+
+function providerOptionsCacheKey(input: CompileProviderOptionsInput): string {
+  const capEntries = input.capabilities
+    ? Object.keys(input.capabilities)
+        .sort()
+        .map((key) => [key, (input.capabilities as Record<string, unknown>)[key]])
+        .filter((entry) => entry[1] !== undefined)
+    : null;
+  return JSON.stringify([
+    input.provider,
+    input.templateId ?? null,
+    input.baseUrl ?? null,
+    input.apiProtocol ?? null,
+    input.modelId,
+    input.modelKind ?? null,
+    input.contextWindow ?? null,
+    input.maxOutputTokens ?? null,
+    input.reasoningEffort ?? null,
+    input.reasoningLevels ?? null,
+    input.reasoningParamMap ?? null,
+    capEntries,
+  ]);
+}
+
 /**
  * Evaluates all 5 rule tiers via predicate functions + RFC 7396 Merge Patch to emit
  * deterministic provider SDK options and cache keys for any model/protocol combo.
+ * The rule/map evaluation result (excluding per-request promptCacheKey) is compiled once
+ * per immutable model binding input and cached in a bounded insertion-order map.
  */
 export function compileProviderRequestOptions(
   input: CompileProviderOptionsInput,
 ): Record<string, Record<string, unknown>> | undefined {
   const catalog = input.catalog ?? BUNDLED_CATALOG;
-  const meta = resolveModelMeta({
-    provider: input.provider,
-    templateId: input.templateId,
-    baseUrl: input.baseUrl,
-    apiProtocol: input.apiProtocol,
-    modelId: input.modelId,
-    modelKind: input.modelKind,
-    contextWindow: input.contextWindow,
-    maxOutputTokens: input.maxOutputTokens,
-    capabilities: input.capabilities,
-    catalog,
-  });
+  const cacheable = input.catalog === undefined || input.catalog === BUNDLED_CATALOG;
+  const cacheKey = cacheable ? providerOptionsCacheKey(input) : undefined;
+  let cached = cacheKey !== undefined ? compiledOptionsCache.get(cacheKey) : undefined;
 
-  const effort: ReasoningEffort = input.reasoningEffort ?? 'default';
-  const budgets = resolveBudgetTokens(effort);
-  const siteHost = extractHost(input.baseUrl);
-
-  const context: ModelOptionContext & Record<string, unknown> = {
-    provider: input.provider,
-    templateId: meta.templateId ?? '',
-    apiProtocol: meta.protocol,
-    modelId: input.modelId,
-    modelKind: meta.modelKind,
-    siteHost: siteHost ?? '',
-    reasoningEffort: effort,
-    reasoningBudgetTokens: budgets.anthropicBudget,
-    googleThinkingBudget: budgets.googleBudget,
-    contextWindow: meta.contextWindow,
-    maxOutputTokens: meta.maxOutputTokens,
-    capabilities: meta.capabilities,
-  };
-
-  const matched: ModelOptionRule[] = [];
-  for (const rule of catalog.rules) {
-    if (rule.when(context)) {
-      matched.push(rule);
-    }
-  }
-  // A rule that explicitly deletes the whole `ailoraCompatible` namespace (e.g. the
-  // deepseek-reasoner/r1 no-off-override model rule) must also suppress the raw per-model
-  // reasoning map so it cannot re-introduce a field the rule intentionally removed.
-  const compatibleNamespaceSuppressed = matched.some(
-    (rule) => rule.mergePatch['ailoraCompatible'] === null,
-  );
-
-  let compiled = composeMatchedRulePatches(matched);
-  compiled = interpolatePlaceholders(compiled, context);
-
-  // Clean out null keys left by template interpolation edge cases and ensure structured shape
-  const finalOptions: Record<string, Record<string, unknown>> = {};
-  for (const [providerNs, section] of Object.entries(compiled)) {
-    if (section !== null && typeof section === 'object' && !Array.isArray(section)) {
-      const cleaned = section as Record<string, unknown>;
-      if (Object.keys(cleaned).length > 0) {
-        finalOptions[providerNs] = cleaned;
-      }
-    }
-  }
-
-  // The per-model `reasoningParamMap` describes raw wire-level reasoning parameters for
-  // OpenAI-compatible chat relays (e.g. DeepSeek `thinking: { type: "disabled" }`), which the
-  // SDK's generic `reasoningEffort` option cannot express. `@ai-sdk/openai-compatible` passes
-  // unknown provider-option keys through to the request body, so the evaluated map replaces
-  // the generic camelCase `reasoningEffort` option for compatible-chat routes only. Native
-  // OpenAI/Anthropic/Google SDKs keep their typed rule-compiled options.
-  const reasoningParamMap = input.reasoningParamMap ?? meta.reasoningParamMap;
-  if (
-    input.provider !== 'openai' &&
-    meta.protocol === 'openai_chat' &&
-    effort !== 'default' &&
-    !compatibleNamespaceSuppressed &&
-    reasoningParamMap !== undefined
-  ) {
-    const mapped = evaluateReasoningParamMap(reasoningParamMap, effort, {
-      offAlias: meta.reasoningLevels.includes('disabled')
-        ? 'disabled'
-        : meta.reasoningLevels.includes('none')
-          ? 'none'
-          : meta.reasoningLevels.includes('off')
-            ? 'off'
-            : 'none',
+  if (cached === undefined) {
+    const meta = resolveModelMeta({
+      provider: input.provider,
+      templateId: input.templateId,
+      baseUrl: input.baseUrl,
+      apiProtocol: input.apiProtocol,
+      modelId: input.modelId,
+      modelKind: input.modelKind,
+      contextWindow: input.contextWindow,
+      maxOutputTokens: input.maxOutputTokens,
+      capabilities: input.capabilities,
+      reasoningLevels: input.reasoningLevels,
+      catalog,
     });
-    if (mapped !== undefined) {
-      const existing = { ...(finalOptions['ailoraCompatible'] ?? {}) };
-      delete existing['reasoningEffort'];
-      for (const [key, value] of Object.entries(mapped)) {
-        existing[key] = value;
+
+    const requestedEffort: ReasoningEffort = input.reasoningEffort ?? 'default';
+    const effort: ReasoningEffort =
+      canonicalizeReasoningLevel(requestedEffort, meta.reasoningLevels) ?? requestedEffort;
+    const budgets = resolveReasoningBudgetTokens(effort);
+    const siteHost = extractHost(input.baseUrl);
+
+    const context: ModelOptionContext & Record<string, unknown> = {
+      provider: input.provider,
+      templateId: meta.templateId ?? '',
+      apiProtocol: meta.protocol,
+      modelId: input.modelId,
+      modelKind: meta.modelKind,
+      siteHost: siteHost ?? '',
+      reasoningEffort: effort,
+      reasoningBudgetTokens: budgets.anthropicBudget,
+      googleThinkingBudget: budgets.googleBudget,
+      contextWindow: meta.contextWindow,
+      maxOutputTokens: meta.maxOutputTokens,
+      capabilities: meta.capabilities,
+    };
+
+    const matched: ModelOptionRule[] = [];
+    for (const rule of catalog.rules) {
+      if (rule.when(context)) {
+        matched.push(rule);
       }
-      if (Object.keys(existing).length > 0) {
-        finalOptions['ailoraCompatible'] = existing;
-      } else {
-        delete finalOptions['ailoraCompatible'];
+    }
+    // A rule that explicitly deletes the whole `ailoraCompatible` namespace (e.g. the
+    // deepseek-reasoner/r1 no-off-override model rule) must also suppress the raw per-model
+    // reasoning map so it cannot re-introduce a field the rule intentionally removed.
+    const compatibleNamespaceSuppressed = matched.some(
+      (rule) => rule.mergePatch['ailoraCompatible'] === null,
+    );
+
+    let compiled = composeMatchedRulePatches(matched);
+    compiled = interpolatePlaceholders(compiled, context);
+
+    // Clean out null keys left by template interpolation edge cases and ensure structured shape
+    const finalOptions: Record<string, Record<string, unknown>> = {};
+    for (const [providerNs, section] of Object.entries(compiled)) {
+      if (section !== null && typeof section === 'object' && !Array.isArray(section)) {
+        const cleaned = section as Record<string, unknown>;
+        if (Object.keys(cleaned).length > 0) {
+          finalOptions[providerNs] = cleaned;
+        }
       }
+    }
+
+    // The per-model `reasoningParamMap` describes raw wire-level reasoning parameters for
+    // OpenAI-compatible chat relays (e.g. DeepSeek `thinking: { type: "disabled" }`), which the
+    // SDK's generic `reasoningEffort` option cannot express. `@ai-sdk/openai-compatible` passes
+    // unknown provider-option keys through to the request body, so the evaluated map replaces
+    // the generic camelCase `reasoningEffort` option for compatible-chat routes only. Native
+    // OpenAI/Anthropic/Google SDKs keep their typed rule-compiled options.
+    const reasoningParamMap = input.reasoningParamMap ?? meta.reasoningParamMap;
+    if (
+      input.provider !== 'openai' &&
+      meta.protocol === 'openai_chat' &&
+      effort !== 'default' &&
+      !compatibleNamespaceSuppressed &&
+      reasoningParamMap !== undefined
+    ) {
+      const mapped = evaluateReasoningParamMap(reasoningParamMap, effort, {
+        offAlias: meta.reasoningLevels.find((level) => isOffReasoningLevel(level)) ?? 'none',
+      });
+      if (mapped !== undefined) {
+        const existing = { ...(finalOptions['ailoraCompatible'] ?? {}) };
+        delete existing['reasoningEffort'];
+        for (const [key, value] of Object.entries(mapped)) {
+          existing[key] = value;
+        }
+        if (Object.keys(existing).length > 0) {
+          finalOptions['ailoraCompatible'] = existing;
+        } else {
+          delete finalOptions['ailoraCompatible'];
+        }
+      }
+    }
+
+    cached = { protocol: meta.protocol, base: finalOptions };
+    if (cacheKey !== undefined) {
+      if (compiledOptionsCache.size >= PROVIDER_OPTIONS_CACHE_LIMIT) {
+        const oldest = compiledOptionsCache.keys().next().value;
+        if (oldest !== undefined) compiledOptionsCache.delete(oldest);
+      }
+      compiledOptionsCache.set(cacheKey, cached);
     }
   }
 
+  const finalOptions = cloneOptionSections(cached.base);
   // Inject promptCacheKey uniformly across OpenAI Responses and Chat protocols
-  if (input.cacheKey && (meta.protocol === 'openai_responses' || meta.protocol === 'openai_chat')) {
-    if (meta.protocol === 'openai_responses' || input.provider === 'openai') {
+  if (
+    input.cacheKey &&
+    (cached.protocol === 'openai_responses' || cached.protocol === 'openai_chat')
+  ) {
+    if (cached.protocol === 'openai_responses' || input.provider === 'openai') {
       finalOptions['openai'] = {
         ...(finalOptions['openai'] ?? {}),
         promptCacheKey: input.cacheKey,

@@ -346,7 +346,9 @@ export async function generateBoardHtmlDetailed(params: {
     ? `Update and improve the existing interactive micro-app "${title}".\nRequested changes: ${purpose}\n\nExisting HTML:\n${existingHtml.slice(0, 16_000)}`
     : `Create a clean, fully functional, warm tactile interactive HTML micro-app titled "${title}" for: ${purpose}`;
 
-  for (const disableReasoning of [false, true]) {
+  // Retry once with a stricter output prompt while keeping the same user-authoritative
+  // reasoning binding; never silently disable thinking on retry.
+  for (const strictPrompt of [false, true]) {
     try {
       const gen = await gateway.generateText({
         tier: 'deep',
@@ -355,9 +357,8 @@ export async function generateBoardHtmlDetailed(params: {
         layer: 'worker',
         traceId,
         ...(runId !== undefined ? { runId } : {}),
-        ...(disableReasoning ? { disableReasoning: true } : {}),
         system: systemPrompt,
-        prompt: disableReasoning
+        prompt: strictPrompt
           ? `${userPrompt}\n\nRespond IMMEDIATELY with valid self-contained HTML only (no eval, no Function constructor).`
           : userPrompt,
         maxOutputTokens: 16_384,
@@ -374,7 +375,7 @@ export async function generateBoardHtmlDetailed(params: {
         }
       }
     } catch {
-      // Retry once without reasoning before falling back
+      // Retry once with the stricter prompt before falling back
     }
   }
 

@@ -1173,9 +1173,6 @@ export class MainTurnRouter {
               messages: correctionMessages,
               outputSchema: MainTurnResponseSchema,
               maxSteps: 1,
-              // The correction retry only fixes a strict JSON envelope; disabling reasoning
-              // avoids providers that emit blank content after reasoning in JSON mode.
-              disableReasoning: true,
               abortSignal: abortController.signal,
             });
             let retryRawText = '';
@@ -1540,7 +1537,6 @@ export class MainTurnRouter {
         plane: 'interaction',
         traceId,
         maxOutputTokens: 32,
-        disableReasoning: true,
         system:
           'Summarize the user opening message into a concise 4 to 12 character thread title in the same language. Output ONLY the plain title with zero quotes or punctuation.',
         prompt: seedText.slice(0, 400),

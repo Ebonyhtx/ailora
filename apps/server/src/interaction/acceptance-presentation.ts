@@ -639,7 +639,6 @@ export async function presentMainAcceptance(
           ...(input.runId ? { runId: input.runId } : {}),
           maxOutputTokens: budget.maxOutputTokens,
           maxTotalOutputTokens: budget.maxOutputTokens,
-          disableReasoning: true,
           abortSignal,
           system,
           prompt,

@@ -495,9 +495,6 @@ export async function executeCleanRoomEvaluator(
           maxSteps: 3,
           stopWhenToolNames: ['submit_verdict'],
           maxOutputTokens: 4096,
-          // Verification tool loops are evidence extraction, not open-ended reasoning:
-          // disabling CoT keeps outputs concise and keeps the cached prefix stable.
-          disableReasoning: true,
           abortSignal: ctx.abortSignal,
         });
       } catch (error) {

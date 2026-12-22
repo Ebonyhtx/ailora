@@ -50,6 +50,7 @@ export interface PluginDryRunSandboxClient {
 
 export interface PluginDryRunGatewayRequest {
   readonly tier: 'fast_cheap' | 'balanced' | 'deep';
+  readonly scenario?: 'dialogue' | 'creation' | 'steward' | 'watch' | 'quick' | undefined;
   readonly plane: 'orchestrator';
   readonly layer?: 'verifier' | 'worker' | undefined;
   readonly traceId: string;
@@ -57,7 +58,6 @@ export interface PluginDryRunGatewayRequest {
   readonly prompt?: string | undefined;
   readonly maxOutputTokens?: number | undefined;
   readonly maxSteps?: number | undefined;
-  readonly disableReasoning?: boolean | undefined;
   readonly temperature?: number | undefined;
 }
 
@@ -276,6 +276,7 @@ async function judgeDryRunExpected(params: {
     'Return the JSON verdict now.',
   ].join('\n\n');
   const call = await callDryRunModel(params.gateway, {
+    scenario: 'quick',
     plane: 'orchestrator',
     layer: 'verifier',
     traceId: params.traceId,
@@ -283,7 +284,6 @@ async function judgeDryRunExpected(params: {
     prompt,
     maxOutputTokens: 220,
     maxSteps: 1,
-    disableReasoning: true,
     temperature: 0,
   });
   if (!call.ok) {
@@ -363,6 +363,7 @@ async function evaluateSkillDryRun(
     'Produce the final response for this sample now.',
   ].join('\n\n');
   const call = await callDryRunModel(gateway, {
+    scenario: 'quick',
     plane: 'orchestrator',
     layer: 'worker',
     traceId,
@@ -370,7 +371,6 @@ async function evaluateSkillDryRun(
     prompt,
     maxOutputTokens: 700,
     maxSteps: 1,
-    disableReasoning: true,
     temperature: 0,
   });
   if (!call.ok) {
@@ -767,6 +767,7 @@ async function selectMcpDryRunTool(params: {
     'Return the JSON tool call now.',
   ].join('\n\n');
   const call = await callDryRunModel(params.gateway, {
+    scenario: 'quick',
     plane: 'orchestrator',
     layer: 'worker',
     traceId: params.traceId,
@@ -774,7 +775,6 @@ async function selectMcpDryRunTool(params: {
     prompt,
     maxOutputTokens: 320,
     maxSteps: 1,
-    disableReasoning: true,
     temperature: 0,
   });
   if (!call.ok) {

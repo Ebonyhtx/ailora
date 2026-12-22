@@ -1017,6 +1017,7 @@ export const ailoraApi = {
     base_url?: string | undefined;
     allow_private_host?: boolean | undefined;
     reasoning_effort?: ReasoningEffort | undefined;
+    reasoning_levels?: readonly ReasoningEffort[] | undefined;
     reasoning_param_map?: string | undefined;
   }): Promise<{
     ok: boolean;

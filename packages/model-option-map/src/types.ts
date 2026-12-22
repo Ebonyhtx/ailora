@@ -142,6 +142,7 @@ export interface ResolveModelMetaInput {
   readonly contextWindow?: number | undefined;
   readonly maxOutputTokens?: number | undefined;
   readonly capabilities?: ModelCapabilities | undefined;
+  readonly reasoningLevels?: readonly ExplicitReasoningLevel[] | undefined;
   readonly smartConfig?: boolean | undefined;
   readonly catalog?: BundledCatalogData | undefined;
 }
@@ -170,6 +171,7 @@ export interface CompileProviderOptionsInput {
   readonly modelId: string;
   readonly modelKind?: ModelKind | undefined;
   readonly reasoningEffort?: ReasoningEffort | undefined;
+  readonly reasoningLevels?: readonly ExplicitReasoningLevel[] | undefined;
   readonly capabilities?: ModelCapabilities | undefined;
   readonly contextWindow?: number | undefined;
   readonly maxOutputTokens?: number | undefined;

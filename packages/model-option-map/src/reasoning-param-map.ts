@@ -412,6 +412,36 @@ function sanitizeJsonValue(value: unknown): unknown {
  * This is a bounded interpreter with no `eval`/`new Function`; invalid input fails closed
  * (`undefined`) so a malformed user mapping can never corrupt provider requests.
  */
+const MAX_PARSE_CACHE_ENTRIES = 256;
+const astCache = new Map<string, ExpressionNode | null>();
+
+function parseCached(expression: string): ExpressionNode | null {
+  const cached = astCache.get(expression);
+  if (cached !== undefined) return cached;
+  let ast: ExpressionNode | null;
+  try {
+    ast = new ReasoningMapParser(expression).parse();
+  } catch {
+    ast = null;
+  }
+  if (astCache.size >= MAX_PARSE_CACHE_ENTRIES) {
+    const oldest = astCache.keys().next().value;
+    if (oldest !== undefined) astCache.delete(oldest);
+  }
+  astCache.set(expression, ast);
+  return ast;
+}
+
+export const REASONING_PARAM_MAP_CACHE_LIMIT = MAX_PARSE_CACHE_ENTRIES;
+
+export function reasoningParamMapCacheSize(): number {
+  return astCache.size;
+}
+
+export function clearReasoningParamMapCache(): void {
+  astCache.clear();
+}
+
 export interface ReasoningParamMapOptions {
   /** Model-declared off alias (`disabled`/`none`/`off`) used for direct interval values. */
   readonly offAlias?: string | undefined;
@@ -424,7 +454,8 @@ export function evaluateReasoningParamMap(
 ): Record<string, unknown> | undefined {
   if (expression.length > MAX_EXPRESSION_CHARS) return undefined;
   try {
-    const ast = new ReasoningMapParser(expression).parse();
+    const ast = parseCached(expression);
+    if (ast === null) return undefined;
     const offAlias =
       options.offAlias !== undefined && OFF_ALIASES.has(options.offAlias)
         ? options.offAlias

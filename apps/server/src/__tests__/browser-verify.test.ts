@@ -666,6 +666,30 @@ describe('generateBoardHtmlDetailed fail-closed behavior', () => {
     expect(sanitizeBoardHtml(outcome.html)).toBe('');
   });
 
+  it('retries interactive-app generation on the same creation scenario without disabling reasoning', async () => {
+    const requests: Array<{ scenario?: string | undefined; disableReasoning?: unknown }> = [];
+    const html =
+      '<style>.btn{color:red}</style><button type="button" id="go">Click</button><script>document.getElementById("go").addEventListener("click", function () { document.body.dataset.ok = "1"; });</script>';
+    const gateway = {
+      isTierReady: () => true,
+      generateText: async (req: { scenario?: string | undefined; disableReasoning?: unknown }) => {
+        requests.push(req);
+        if (requests.length === 1) throw new Error('transient first attempt');
+        return { text: html, costUsd: 0, provider: 'test', model: 'test' };
+      },
+    } as unknown as ModelGateway;
+    const outcome = await generateBoardHtmlDetailed({
+      gateway,
+      title: '计算器',
+      purpose: '可交互四则计算器',
+      traceId: 'tr_verify_retry_binding',
+    });
+    expect(outcome.ok).toBe(true);
+    expect(requests).toHaveLength(2);
+    expect(requests.every((req) => req.scenario === 'creation')).toBe(true);
+    expect(requests.every((req) => !('disableReasoning' in req))).toBe(true);
+  });
+
   it('returns sanitized existing HTML but ok:false when updating without a model', async () => {
     const gateway = { isTierReady: () => false } as unknown as ModelGateway;
     const outcome = await generateBoardHtmlDetailed({

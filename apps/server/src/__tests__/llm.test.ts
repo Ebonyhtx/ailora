@@ -28,12 +28,14 @@ import {
   sanitizeMessagesForCrossProtocolSwitch,
   projectTransportText,
   synthesizeProvidersV2FromStudio,
+  validateProvidersV2Payload,
   wrapOpenAICompatibleRawToolInput,
   type ModelRouteCandidate,
   type TierCatalog,
 } from '../llm/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import { classifyErrorDetails } from '../llm/catalog.js';
+import { resolveScenarioBindings } from '../llm/model-binding.js';
 import { AILORA_SELF_HANDBOOK } from '../interaction/self-handbook.js';
 
 function createTempVault(masterKey = 'test-vault-master-key-1234') {
@@ -1451,7 +1453,7 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
     expect(openaiPassthrough.messages).toBe(msgs);
   });
 
-  it('enforces steward/quick off-reasoning defaults and resolves mediaGeneration.profileId credentials', async () => {
+  it('applies user-authoritative scenario reasoning with auto-economy defaults and resolves mediaGeneration.profileId credentials', async () => {
     const tv = createTempVault();
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
@@ -1505,6 +1507,7 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
                 label: 'Claude Reasoning',
                 kind: 'chat',
                 reasoningEffort: 'high',
+                reasoningLevels: ['off', 'low', 'medium', 'high', 'max'],
                 inputCostPer1M: 3,
                 outputCostPer1M: 15,
                 enabled: true,
@@ -1541,9 +1544,7 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
       });
       expect(gateway.getPrimaryRouteMeta('dialogue').route?.reasoningEffort).toBe('low');
       expect(gateway.getPrimaryRouteMeta('creation', 'deep').route?.reasoningEffort).toBe('max');
-      expect(gateway.getPrimaryRouteMeta('quick', 'fast_cheap').route?.reasoningEffort).toBe(
-        'disabled',
-      );
+      expect(gateway.getPrimaryRouteMeta('quick', 'fast_cheap').route?.reasoningEffort).toBe('off');
 
       fetchSpy.mockResolvedValueOnce(
         new Response(
@@ -3066,5 +3067,916 @@ describe('apps/server OpenAI-compatible raw tool-call cache prefix', () => {
     );
     expect(limitReachedWithoutStatus.errorClass).toBe('rate_limit');
     expect(limitReachedWithoutStatus.error.code).toBe('ERR_LLM_RATE_LIMIT');
+  });
+});
+
+describe('ADR-0075 user-authoritative reasoning binding', () => {
+  type Effort =
+    | 'default'
+    | 'off'
+    | 'disabled'
+    | 'enabled'
+    | 'none'
+    | 'minimal'
+    | 'low'
+    | 'medium'
+    | 'high'
+    | 'xhigh'
+    | 'max';
+
+  type CapturedCall = {
+    readonly modelId?: string | undefined;
+    readonly providerOptions?: Record<string, unknown> | undefined;
+    readonly maxOutputTokens?: number | undefined;
+  };
+  type MockGenerateOptions = Parameters<NonNullable<MockLanguageModelV4['doGenerate']>>[0];
+  type MockGenerateResult = Awaited<ReturnType<NonNullable<MockLanguageModelV4['doGenerate']>>>;
+
+  function textResult(text = 'OK') {
+    return {
+      content: [{ type: 'text' as const, text }],
+      finishReason: { unified: 'stop' as const, raw: 'stop' },
+      usage: {
+        inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 2, text: 2, reasoning: 0 },
+      },
+      warnings: [],
+    };
+  }
+
+  function makeRelayModel(
+    id: string,
+    overrides: Partial<{
+      modelId: string;
+      reasoningEffort: Effort;
+      reasoningLevels: readonly Effort[];
+      maxOutputTokens: number;
+    }> = {},
+  ) {
+    return {
+      id,
+      modelId: overrides.modelId ?? 'deepseek-v4.1-flash-1214',
+      label: id,
+      kind: 'chat' as const,
+      reasoningEffort: overrides.reasoningEffort ?? ('high' as const),
+      reasoningLevels: overrides.reasoningLevels ?? ['disabled', 'low', 'high', 'max'],
+      ...(overrides.maxOutputTokens !== undefined
+        ? { maxOutputTokens: overrides.maxOutputTokens }
+        : {}),
+      inputCostPer1M: 0,
+      outputCostPer1M: 0,
+      enabled: true,
+    };
+  }
+
+  function makeConfig(params: {
+    readonly main?: ReturnType<typeof makeRelayModel>;
+    readonly fallback?: ReturnType<typeof makeRelayModel>;
+    readonly scenarioReasoning?: Record<string, Effort>;
+    readonly providerKind?: 'openai_compatible' | 'anthropic';
+    readonly apiProtocol?: 'openai_chat' | 'anthropic_messages';
+    readonly baseUrl?: string;
+  }) {
+    const providerKind = params.providerKind ?? 'openai_compatible';
+    const apiProtocol = params.apiProtocol ?? 'openai_chat';
+    const baseUrl = params.baseUrl ?? 'https://127.0.0.1:19999/v1';
+    const main = params.main ?? makeRelayModel('prof_main');
+    const models = [
+      main,
+      ...(params.fallback
+        ? [params.fallback]
+        : [
+            makeRelayModel('prof_light', {
+              reasoningEffort: 'default',
+              reasoningLevels: ['off', 'low', 'high'],
+            }),
+          ]),
+    ];
+    return {
+      version: 2 as const,
+      providers: [
+        {
+          id: 'prv_test',
+          name: 'Test Relay',
+          providerKind,
+          apiProtocol,
+          baseUrl,
+          allowPrivateHost: true,
+          credentialHandle: 'cred://primary',
+          enabled: true,
+          models,
+        },
+      ],
+      assignments: {
+        primaryModelRef: `prv_test:${main.id}`,
+        dialogue: `prv_test:${main.id}`,
+        worker: `prv_test:${main.id}`,
+        router: 'prv_test:prof_light',
+        quick: 'prv_test:prof_light',
+        watch: 'prv_test:prof_light',
+        attention: 'prv_test:prof_light',
+      },
+      ...(params.scenarioReasoning ? { scenarioReasoning: params.scenarioReasoning } : {}),
+    };
+  }
+
+  async function setupGateway(
+    config: ReturnType<typeof makeConfig>,
+    onGenerate?: (
+      opts: MockGenerateOptions,
+      modelId: string,
+    ) => Promise<MockGenerateResult> | MockGenerateResult,
+  ) {
+    const tv = createTempVault();
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    runMigrations(db);
+    const calls: CapturedCall[] = [];
+    const gateway = new ModelGateway({
+      db,
+      vault: tv.vault,
+      catalog: {
+        balanced: [
+          {
+            provider: config.providers[0]!.providerKind,
+            apiProtocol: config.providers[0]!.apiProtocol,
+            baseUrl: config.providers[0]!.baseUrl,
+            modelId: config.providers[0]!.models[0]!.modelId,
+            credentialHandle: 'cred://primary',
+            reasoningEffort: 'high',
+            reasoningLevels: ['disabled', 'low', 'high', 'max'],
+            inputCostPer1M: 0,
+            outputCostPer1M: 0,
+          },
+        ],
+      },
+      resolveLanguageModel: (route) =>
+        new MockLanguageModelV4({
+          doGenerate: async (opts) => {
+            calls.push({
+              modelId: route.modelId,
+              providerOptions: opts.providerOptions as Record<string, unknown> | undefined,
+              maxOutputTokens: opts.maxOutputTokens,
+            });
+            return onGenerate ? onGenerate(opts, route.modelId) : textResult();
+          },
+        }),
+    });
+    await gateway.updateProvidersV2Config(config as never);
+    return {
+      db,
+      gateway,
+      calls,
+      async cleanup() {
+        tv.cleanup();
+        db.close();
+      },
+    };
+  }
+
+  it('honors the visible creation tier for worker/evaluator and logs the effective reasoning level', async () => {
+    // Mirrors the Settings screenshot: 深度与创作 follows the main model whose default is high.
+    const h = await setupGateway(makeConfig({ main: makeRelayModel('prof_main') }));
+    try {
+      const worker = await h.gateway.generateText({
+        tier: 'deep',
+        scenario: 'creation',
+        plane: 'capabilities',
+        layer: 'worker',
+        traceId: 'tr_worker_high',
+        prompt: 'work',
+      });
+      expect(worker.text).toBe('OK');
+      const evaluator = await h.gateway.generateText({
+        tier: 'deep',
+        scenario: 'creation',
+        plane: 'capabilities',
+        layer: 'verifier',
+        traceId: 'tr_eval_high',
+        prompt: 'verify',
+        maxOutputTokens: 4096,
+      });
+      expect(evaluator.text).toBe('OK');
+
+      expect(h.calls).toHaveLength(2);
+      expect(h.calls[0]?.providerOptions).toEqual({
+        ailoraCompatible: {
+          thinking: { type: 'enabled' },
+          reasoning_effort: 'high',
+        },
+      });
+      expect(h.calls[1]?.providerOptions).toEqual({
+        ailoraCompatible: {
+          thinking: { type: 'enabled' },
+          reasoning_effort: 'high',
+        },
+      });
+      // High reasoning worker is not silently truncated to the legacy 65,536 cap.
+      expect(h.calls[0]?.maxOutputTokens).toBe(384_000);
+      // Evaluator's visible 4,096 cap keeps room for the high reasoning budget.
+      expect(h.calls[1]?.maxOutputTokens).toBe(4_096 + 16_384);
+
+      const usageRows = h.db
+        .prepare('SELECT layer, reasoning_effort FROM model_usage ORDER BY rowid ASC')
+        .all() as Array<{ layer: string; reasoning_effort: string }>;
+      expect(usageRows.map((row) => row.reasoning_effort)).toEqual(['high', 'high']);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('applies explicit dialogue/creation/lightweight tiers and unified lightweight auto-economy', async () => {
+    const h = await setupGateway(
+      makeConfig({
+        scenarioReasoning: {
+          dialogue: 'low',
+          creation: 'max',
+          quick: 'high',
+        },
+      }),
+    );
+    try {
+      for (const scenario of ['dialogue', 'creation', 'quick', 'watch', 'steward'] as const) {
+        await h.gateway.generateText({
+          tier:
+            scenario === 'creation' ? 'deep' : scenario === 'dialogue' ? 'balanced' : 'fast_cheap',
+          scenario,
+          plane:
+            scenario === 'dialogue'
+              ? 'interaction'
+              : scenario === 'creation'
+                ? 'capabilities'
+                : 'steward',
+          traceId: `tr_${scenario}`,
+          prompt: 'hi',
+        });
+      }
+      const efforts = h.calls.map((call) => {
+        const section = (
+          call.providerOptions as Record<string, Record<string, unknown>> | undefined
+        )?.ailoraCompatible;
+        return section?.['reasoning_effort'];
+      });
+      expect(efforts).toEqual(['low', 'max', 'high', 'high', 'high']);
+
+      // Legacy quick='default' wins over stale watch/steward values and means auto economy:
+      // the first declared public level ('disabled' here), never an invented lower level.
+      await h.gateway.updateProvidersV2Config({
+        ...h.gateway.getProvidersV2Config(),
+        scenarioReasoning: { quick: 'default', watch: 'low', steward: 'low' },
+      });
+      h.calls.length = 0;
+      for (const scenario of ['quick', 'watch', 'steward'] as const) {
+        await h.gateway.generateText({
+          tier: 'fast_cheap',
+          scenario,
+          plane: 'steward',
+          traceId: `tr_econ_${scenario}`,
+          prompt: 'hi',
+        });
+      }
+      for (const call of h.calls) {
+        expect(call.providerOptions).toEqual({
+          ailoraCompatible: { thinking: { type: 'disabled' } },
+        });
+      }
+
+      // Legacy storage without quick falls back to the first explicit lightweight key.
+      await h.gateway.updateProvidersV2Config({
+        ...h.gateway.getProvidersV2Config(),
+        scenarioReasoning: { watch: 'high' },
+      });
+      h.calls.length = 0;
+      await h.gateway.generateText({
+        tier: 'fast_cheap',
+        scenario: 'quick',
+        plane: 'steward',
+        traceId: 'tr_legacy_watch',
+        prompt: 'hi',
+      });
+      expect(
+        (h.calls[0]?.providerOptions as Record<string, Record<string, unknown>> | undefined)
+          ?.ailoraCompatible?.['reasoning_effort'],
+      ).toBe('high');
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('resolves fallback bindings without downgrading explicit levels and fails closed when none declares it', async () => {
+    const unsupported = {
+      provider: 'openai_compatible' as const,
+      apiProtocol: 'openai_chat' as const,
+      modelId: 'relay-unsupported',
+      credentialHandle: 'cred://primary',
+      baseUrl: 'https://127.0.0.1:19999/v1',
+      reasoningEffort: 'high' as const,
+      reasoningLevels: ['disabled', 'low'] as const,
+      inputCostPer1M: 0,
+      outputCostPer1M: 0,
+    };
+    const supported = {
+      ...unsupported,
+      modelId: 'relay-supported',
+      reasoningLevels: ['disabled', 'low', 'high', 'max'] as const,
+    };
+    const bindings = resolveScenarioBindings({
+      scenario: 'creation',
+      candidates: [unsupported, supported],
+      scenarioReasoning: { creation: 'high' },
+    });
+    expect(bindings).toHaveLength(1);
+    expect(bindings[0]?.candidate.modelId).toBe('relay-supported');
+    expect(bindings[0]?.reasoningLevel).toBe('high');
+    expect(() =>
+      resolveScenarioBindings({
+        scenario: 'creation',
+        candidates: [unsupported],
+        scenarioReasoning: { creation: 'high' },
+      }),
+    ).toThrowError(/reasoning level "high"/);
+
+    const h = await setupGateway(
+      makeConfig({
+        main: makeRelayModel('prof_main', { reasoningLevels: ['disabled', 'low', 'high', 'max'] }),
+        fallback: makeRelayModel('prof_fallback', {
+          reasoningEffort: 'low',
+          reasoningLevels: ['disabled', 'low'],
+        }),
+        scenarioReasoning: { creation: 'high', dialogue: 'high', quick: 'high' },
+      }),
+    );
+    try {
+      await h.gateway.generateText({
+        tier: 'deep',
+        scenario: 'creation',
+        plane: 'capabilities',
+        layer: 'worker',
+        traceId: 'tr_fallback_high',
+        prompt: 'work',
+      });
+      expect(h.calls).toHaveLength(1);
+      expect(h.calls[0]?.providerOptions).toEqual({
+        ailoraCompatible: {
+          thinking: { type: 'enabled' },
+          reasoning_effort: 'high',
+        },
+      });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('round-trips reasoningLevels and rejects invalid explicit reasoning configuration on save', async () => {
+    const studio = {
+      profiles: [
+        {
+          id: 'prof_main',
+          name: 'Main',
+          provider: 'openai_compatible' as const,
+          apiProtocol: 'openai_chat' as const,
+          baseUrl: 'https://api.example.com/v1',
+          modelId: 'deepseek-v4.1-flash-1214',
+          credentialHandle: 'cred://primary',
+          reasoningEffort: 'high' as const,
+          reasoningLevels: ['disabled', 'low', 'high', 'max'] as const,
+          reasoningParamMap: '{"thinking": {"type": reasoningLevel}}',
+          inputCostPer1M: 0,
+          outputCostPer1M: 0,
+        },
+      ],
+      defaultProfileId: 'prof_main',
+      assignments: { dialogue: 'prof_main', creation: 'prof_main' },
+      scenarioReasoning: { creation: 'high' as const },
+    };
+    const v2 = synthesizeProvidersV2FromStudio(studio as never);
+    expect(v2.providers[0]?.models[0]?.reasoningLevels).toEqual(['disabled', 'low', 'high', 'max']);
+    expect(v2.providers[0]?.models[0]?.reasoningParamMap).toBe(
+      '{"thinking": {"type": reasoningLevel}}',
+    );
+    const roundTripped = compileProvidersV2ToStudio(v2);
+    expect(roundTripped.profiles[0]?.reasoningLevels).toEqual(['disabled', 'low', 'high', 'max']);
+    expect(roundTripped.profiles[0]?.reasoningEffort).toBe('high');
+    expect(roundTripped.scenarioReasoning?.creation).toBe('high');
+
+    const tv = createTempVault();
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    runMigrations(db);
+    try {
+      const gateway = new ModelGateway({ db, vault: tv.vault, catalog: { balanced: [] } });
+      await expect(
+        gateway.updateProvidersV2Config({
+          ...v2,
+          providers: v2.providers.map((provider) => ({
+            ...provider,
+            models: provider.models.map((model) => ({
+              ...model,
+              reasoningEffort: 'max' as const,
+              reasoningLevels: ['low', 'high'] as const,
+            })),
+          })),
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_VALIDATION' });
+      await expect(
+        gateway.updateProvidersV2Config({
+          ...v2,
+          scenarioReasoning: { creation: 'max' },
+          providers: v2.providers.map((provider) => ({
+            ...provider,
+            models: provider.models.map((model) => ({
+              ...model,
+              reasoningLevels: ['disabled', 'low', 'high'] as const,
+            })),
+          })),
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_VALIDATION' });
+      // Empty levels declare a non-reasoning model; explicit reasoning effort is rejected.
+      await expect(
+        gateway.updateProvidersV2Config({
+          ...v2,
+          scenarioReasoning: undefined,
+          providers: v2.providers.map((provider) => ({
+            ...provider,
+            models: provider.models.map((model) => ({
+              ...model,
+              reasoningEffort: 'high' as const,
+              reasoningLevels: [] as const,
+            })),
+          })),
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_VALIDATION' });
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
+  });
+
+  it('keeps compact output caps when reasoning is off/non-reasoning and fails closed on Anthropic budget conflicts', async () => {
+    const off = await setupGateway(
+      makeConfig({
+        main: makeRelayModel('prof_main', {
+          modelId: 'deepseek-v4.1-flash-1214',
+          reasoningEffort: 'disabled',
+          reasoningLevels: ['disabled', 'low', 'high', 'max'],
+          maxOutputTokens: 100_000,
+        }),
+        scenarioReasoning: { creation: 'disabled' },
+      }),
+    );
+    try {
+      await off.gateway.generateText({
+        tier: 'deep',
+        scenario: 'creation',
+        plane: 'capabilities',
+        traceId: 'tr_off_cap',
+        prompt: 'hi',
+      });
+      expect(off.calls[0]?.providerOptions).toEqual({
+        ailoraCompatible: { thinking: { type: 'disabled' } },
+      });
+      // Off reasoning keeps the legacy compact default clamp (model configured 100k -> 65,536).
+      expect(off.calls[0]?.maxOutputTokens).toBe(65_536);
+    } finally {
+      await off.cleanup();
+    }
+
+    const anthropic = await setupGateway(
+      makeConfig({
+        providerKind: 'anthropic',
+        apiProtocol: 'anthropic_messages',
+        baseUrl: 'https://127.0.0.1:19999/anthropic',
+        main: makeRelayModel('prof_main', {
+          modelId: 'claude-sonnet-4-5',
+          reasoningEffort: 'high',
+          reasoningLevels: ['off', 'low', 'medium', 'high'],
+          maxOutputTokens: 128_000,
+        }),
+        scenarioReasoning: { creation: 'high' },
+      }),
+    );
+    try {
+      await anthropic.gateway.generateText({
+        tier: 'deep',
+        scenario: 'creation',
+        plane: 'capabilities',
+        layer: 'verifier',
+        traceId: 'tr_anthropic_budget',
+        prompt: 'verify',
+        maxOutputTokens: 4096,
+      });
+      expect(anthropic.calls[0]?.maxOutputTokens).toBe(4096 + 16_384);
+      expect(anthropic.calls[0]?.providerOptions).toEqual({
+        anthropic: { thinking: { type: 'enabled', budgetTokens: 16_384 } },
+      });
+      await anthropic.gateway.updateProvidersV2Config({
+        ...anthropic.gateway.getProvidersV2Config(),
+        providers: anthropic.gateway.getProvidersV2Config().providers.map((provider) => ({
+          ...provider,
+          models: provider.models.map((model) => ({
+            ...model,
+            maxOutputTokens: 17_000,
+          })),
+        })),
+      });
+      await expect(
+        anthropic.gateway.generateText({
+          tier: 'deep',
+          scenario: 'creation',
+          plane: 'capabilities',
+          layer: 'verifier',
+          traceId: 'tr_anthropic_budget_fail',
+          prompt: 'verify',
+          maxOutputTokens: 4096,
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_LLM_OUTPUT_BUDGET' });
+    } finally {
+      await anthropic.cleanup();
+    }
+  });
+
+  it('accepts off/default no-op reasoning for non-reasoning models and normalizes legacy default levels', async () => {
+    const config = makeConfig({
+      main: makeRelayModel('prof_main', {
+        modelId: 'gpt-4o',
+        reasoningEffort: 'off',
+        reasoningLevels: [],
+      }),
+    });
+    const h = await setupGateway(config as never);
+    try {
+      const response = await h.gateway.generateText({
+        tier: 'deep',
+        scenario: 'creation',
+        plane: 'capabilities',
+        traceId: 'tr_non_reasoning_off',
+        prompt: 'hi',
+      });
+      expect(response.text).toBe('OK');
+      expect(h.calls[0]?.providerOptions).toBeUndefined();
+      expect(h.calls[0]?.maxOutputTokens).toBe(16_384);
+      const usageRow = h.db
+        .prepare('SELECT reasoning_effort FROM model_usage ORDER BY rowid DESC LIMIT 1')
+        .get() as { reasoning_effort: string };
+      expect(usageRow.reasoning_effort).toBe('default');
+
+      const raw = h.gateway.getProvidersV2Config();
+      const withLegacyLevels = {
+        ...raw,
+        providers: raw.providers.map((provider) => ({
+          ...provider,
+          models: provider.models.map((model) =>
+            model.id === 'prof_main'
+              ? {
+                  ...model,
+                  reasoningEffort: 'low' as const,
+                  reasoningLevels: ['default', 'low'] as readonly string[],
+                }
+              : model,
+          ),
+        })),
+      };
+      const validated = await validateProvidersV2Payload(withLegacyLevels);
+      expect(
+        validated.providers[0]?.models.find((model) => model.id === 'prof_main')?.reasoningLevels,
+      ).toEqual(['low']);
+      await h.gateway.updateProvidersV2Config(withLegacyLevels as never);
+      expect(
+        h.gateway
+          .getProvidersV2Config()
+          .providers[0]?.models.find((model) => model.id === 'prof_main')?.reasoningLevels,
+      ).toEqual(['low']);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('keeps connection tests valid when reasoning is enabled on Anthropic', async () => {
+    const h = await setupGateway(
+      makeConfig({
+        providerKind: 'anthropic',
+        apiProtocol: 'anthropic_messages',
+        baseUrl: 'https://127.0.0.1:19999/anthropic',
+        main: makeRelayModel('prof_main', {
+          modelId: 'claude-sonnet-4-5',
+          reasoningEffort: 'high',
+          reasoningLevels: ['off', 'low', 'medium', 'high'],
+          maxOutputTokens: 128_000,
+        }),
+        scenarioReasoning: { creation: 'high' },
+      }),
+    );
+    try {
+      const result = await h.gateway.testConnection({ profileId: 'prof_main' });
+      expect(result.ok).toBe(true);
+      expect(h.calls).toHaveLength(1);
+      expect(h.calls[0]?.maxOutputTokens).toBe(16 + 16_384);
+      expect(h.calls[0]?.providerOptions).toEqual({
+        anthropic: { thinking: { type: 'enabled', budgetTokens: 16_384 } },
+      });
+      // A maxTotalOutputTokens-only call (no maxOutputTokens) must not assume a 1024 visible floor.
+      await h.gateway.generateText({
+        tier: 'balanced',
+        scenario: 'dialogue',
+        plane: 'interaction',
+        traceId: 'tr_total_cap_only',
+        prompt: 'hi',
+        maxTotalOutputTokens: 50,
+      });
+      expect(h.calls[1]?.maxOutputTokens).toBe(50 + 16_384);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('keeps per-step reasoning headroom across multi-step tool calls and fails closed on provider budget rejection', async () => {
+    let step = 0;
+    const multi = await setupGateway(
+      makeConfig({
+        providerKind: 'anthropic',
+        apiProtocol: 'anthropic_messages',
+        baseUrl: 'https://127.0.0.1:19999/anthropic',
+        main: makeRelayModel('prof_main', {
+          modelId: 'claude-sonnet-4-5',
+          reasoningEffort: 'high',
+          reasoningLevels: ['off', 'low', 'medium', 'high'],
+          maxOutputTokens: 128_000,
+        }),
+        scenarioReasoning: { dialogue: 'high', creation: 'high' },
+      }),
+      () => {
+        step += 1;
+        if (step === 1) {
+          return {
+            content: [
+              {
+                type: 'tool-call',
+                toolCallId: 'call_echo',
+                toolName: 'echo',
+                input: JSON.stringify({ msg: 'hello' }),
+              },
+            ],
+            finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+            usage: {
+              inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 500, text: 500, reasoning: 0 },
+            },
+            warnings: [],
+          };
+        }
+        return textResult('done');
+      },
+    );
+    try {
+      const result = await multi.gateway.generateText({
+        tier: 'balanced',
+        scenario: 'dialogue',
+        plane: 'interaction',
+        traceId: 'tr_multistep_anthropic_budget',
+        prompt: 'use echo',
+        maxSteps: 2,
+        maxOutputTokens: 600,
+        maxTotalOutputTokens: 600,
+        tools: {
+          echo: tool({
+            description: 'Echo',
+            inputSchema: jsonSchema({
+              type: 'object',
+              properties: { msg: { type: 'string' } },
+              required: ['msg'],
+            }),
+            execute: async () => ({ ok: true }),
+          }),
+        },
+      });
+      expect(result.text).toBe('done');
+      expect(multi.calls).toHaveLength(2);
+      expect(multi.calls[0]?.maxOutputTokens).toBe(600 + 16_384);
+      expect(multi.calls[1]?.maxOutputTokens).toBe(600 + 16_384);
+    } finally {
+      await multi.cleanup();
+    }
+
+    const failing = await setupGateway(
+      makeConfig({
+        providerKind: 'anthropic',
+        apiProtocol: 'anthropic_messages',
+        baseUrl: 'https://127.0.0.1:19999/anthropic',
+        main: makeRelayModel('prof_main', {
+          modelId: 'claude-sonnet-4-5',
+          reasoningEffort: 'high',
+          reasoningLevels: ['off', 'low', 'medium', 'high'],
+          maxOutputTokens: 128_000,
+        }),
+        fallback: makeRelayModel('prof_fallback', {
+          modelId: 'claude-sonnet-4-5',
+          reasoningEffort: 'low',
+          reasoningLevels: ['off', 'low'],
+        }),
+        scenarioReasoning: { creation: 'high' },
+      }),
+      () => {
+        throw new APICallError({
+          message: 'max_tokens must be greater than thinking.budget_tokens',
+          url: 'https://127.0.0.1:19999/anthropic/v1/messages',
+          requestBodyValues: {},
+          statusCode: 400,
+          responseBody: JSON.stringify({
+            error: { message: 'max_tokens must be greater than thinking.budget_tokens' },
+          }),
+          isRetryable: false,
+        });
+      },
+    );
+    try {
+      await expect(
+        failing.gateway.generateText({
+          tier: 'deep',
+          scenario: 'creation',
+          plane: 'capabilities',
+          layer: 'verifier',
+          traceId: 'tr_provider_budget_error',
+          prompt: 'verify',
+          maxOutputTokens: 4096,
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_LLM_OUTPUT_BUDGET' });
+      // Must not retry with stripped reasoning_effort fields or fall back to a lower level.
+      expect(failing.calls).toHaveLength(1);
+    } finally {
+      await failing.cleanup();
+    }
+  });
+
+  it('validates scenario reasoning against exact compiled assignments and ignores disabled profiles', async () => {
+    const tv = createTempVault();
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    runMigrations(db);
+    try {
+      const gateway = new ModelGateway({ db, vault: tv.vault, catalog: { balanced: [] } });
+      const baseProvider = {
+        name: 'Enabled',
+        providerKind: 'openai_compatible' as const,
+        apiProtocol: 'openai_chat' as const,
+        baseUrl: 'https://127.0.0.1:19999/v1',
+        allowPrivateHost: true,
+        credentialHandle: 'cred://primary',
+        enabled: true,
+      };
+      const danglingRouterConfig = {
+        version: 2 as const,
+        providers: [
+          {
+            ...baseProvider,
+            id: 'p1',
+            models: [
+              {
+                id: 'main',
+                modelId: 'deepseek-v4.1-flash-1214',
+                label: 'Main',
+                kind: 'chat' as const,
+                reasoningEffort: 'low' as const,
+                reasoningLevels: ['off', 'low', 'high'],
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+              {
+                id: 'light',
+                modelId: 'qwen3.8-max',
+                label: 'Light',
+                kind: 'chat' as const,
+                reasoningEffort: 'low' as const,
+                reasoningLevels: ['off', 'low'],
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+            ],
+          },
+        ],
+        assignments: {
+          primaryModelRef: 'p1:main',
+          dialogue: 'p1:main',
+          worker: 'p1:main',
+          router: 'missing:ref',
+          quick: 'p1:main',
+          lightweightModelRef: 'p1:light',
+        },
+        scenarioReasoning: { quick: 'high' as const },
+      };
+      await expect(
+        gateway.updateProvidersV2Config(danglingRouterConfig as never),
+      ).rejects.toMatchObject({ code: 'ERR_VALIDATION' });
+
+      const lightweightPolicyBase = {
+        version: 2 as const,
+        providers: [
+          {
+            ...baseProvider,
+            id: 'p1',
+            models: [
+              {
+                id: 'model_a',
+                modelId: 'deepseek-v4.1-flash-1214',
+                label: 'Model A',
+                kind: 'chat' as const,
+                reasoningEffort: 'low' as const,
+                reasoningLevels: ['off', 'low'],
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+              {
+                id: 'model_b',
+                modelId: 'deepseek-v4.1-flash-1214',
+                label: 'Model B',
+                kind: 'chat' as const,
+                reasoningEffort: 'low' as const,
+                reasoningLevels: ['off', 'low', 'high'],
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+            ],
+          },
+        ],
+        assignments: {
+          primaryModelRef: 'p1:model_a',
+          dialogue: 'p1:model_a',
+          worker: 'p1:model_a',
+          quick: 'p1:model_a',
+          watch: 'p1:model_b',
+          attention: 'p1:model_b',
+        },
+      };
+      // watch='high' is the shared lightweight policy and therefore applies to quick (model A
+      // lacks high). Validation must reject exactly as runtime binding resolution would.
+      await expect(
+        gateway.updateProvidersV2Config({
+          ...lightweightPolicyBase,
+          scenarioReasoning: { watch: 'high' as const },
+        } as never),
+      ).rejects.toMatchObject({ code: 'ERR_VALIDATION' });
+      // quick='default' wins over stale watch='high' and means auto-economy, so runtime never
+      // sends 'high' to either lightweight assignment.
+      await expect(
+        gateway.updateProvidersV2Config({
+          ...lightweightPolicyBase,
+          scenarioReasoning: { quick: 'default' as const, watch: 'high' as const },
+        } as never),
+      ).resolves.toBeDefined();
+
+      const disabledConfig = {
+        ...danglingRouterConfig,
+        providers: [
+          {
+            ...baseProvider,
+            id: 'p1',
+            models: [
+              {
+                id: 'main',
+                modelId: 'deepseek-v4.1-flash-1214',
+                label: 'Main',
+                kind: 'chat' as const,
+                reasoningEffort: 'low' as const,
+                reasoningLevels: ['off', 'low'],
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+            ],
+          },
+          {
+            ...baseProvider,
+            id: 'p2',
+            name: 'Disabled',
+            enabled: false,
+            models: [
+              {
+                id: 'disabled_high',
+                modelId: 'deepseek-v4.1-flash-1214',
+                label: 'Disabled High',
+                kind: 'chat' as const,
+                reasoningEffort: 'high' as const,
+                reasoningLevels: ['off', 'low', 'high'],
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+            ],
+          },
+        ],
+        assignments: {
+          primaryModelRef: 'p1:main',
+          dialogue: 'p2:disabled_high',
+          worker: 'p1:main',
+        },
+        scenarioReasoning: { dialogue: 'high' as const },
+      };
+      await expect(gateway.updateProvidersV2Config(disabledConfig as never)).rejects.toMatchObject({
+        code: 'ERR_VALIDATION',
+      });
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
   });
 });

@@ -3225,7 +3225,6 @@ export class EvaluatorSession {
             ],
             maxOutputTokens: 900,
             maxSteps: 1,
-            disableReasoning: true,
             abortSignal: this.ctx.abortSignal,
           });
           const text = projectModelText(response.text).trim();

@@ -16,6 +16,7 @@ import {
 } from 'ai';
 import type { ZodTypeAny } from 'zod';
 import { AiloraError, CredentialHandleSchema } from '@ailora/protocol';
+import type { ExplicitReasoningLevel } from '@ailora/model-option-map';
 
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import { validateOutboundUrl, type SealedVault } from '../vault/index.js';
@@ -63,12 +64,21 @@ import { extractThinkBlocks } from './thinking-bridge.js';
 import type { UsageBreakdownReport, UsageSummaryRow } from './usage-report.js';
 import {
   applyProviderCacheHints,
-  defaultMaxOutputTokensForRoute,
+  assertReasoningOutputBudget,
   extractStepToolNames,
+  minimumStepOutputTokensForBinding,
   normalizeUsage,
   resolveLayerFromRequest,
+  resolveMaxOutputTokensForBinding,
+  resolveTotalOutputCapForBinding,
   sleepWithAbort,
 } from './gateway-helpers.js';
+import {
+  resolveBindingForCandidate,
+  resolveScenarioBindings,
+  resolveTierBindings,
+  type ResolvedModelBinding,
+} from './model-binding.js';
 import { computeUsageBreakdown, computeUsageSummary } from './usage-report.js';
 export { applyProviderCacheHints } from './gateway-helpers.js';
 
@@ -134,7 +144,6 @@ export interface GenerateChatRequest {
    */
   readonly requireVision?: boolean | undefined;
   readonly temperature?: number | undefined;
-  readonly disableReasoning?: boolean | undefined;
   readonly cacheKey?: string | undefined;
   readonly abortSignal?: AbortSignal | undefined;
 }
@@ -263,6 +272,7 @@ export interface TestProfileInput {
   readonly baseUrl?: string | undefined;
   readonly allowPrivateHost?: boolean | undefined;
   readonly reasoningEffort?: ReasoningEffort | undefined;
+  readonly reasoningLevels?: readonly ExplicitReasoningLevel[] | undefined;
   readonly reasoningParamMap?: string | undefined;
 }
 
@@ -434,7 +444,7 @@ export class ModelGateway {
   } {
     let route: ModelRouteCandidate | undefined;
     try {
-      route = this.getCandidatesForScenario(scenario, fallbackTier)[0];
+      route = this.getBindingsForScenario(scenario, fallbackTier)[0]?.candidate;
     } catch {
       route = undefined;
     }
@@ -543,6 +553,7 @@ export class ModelGateway {
   }> {
     const started = performance.now();
     let candidate: ModelRouteCandidate | undefined;
+    let binding: ResolvedModelBinding | undefined;
     try {
       if (input.profileId) {
         const found = this.modelConfig.studio.profiles.find((p) => p.id === input.profileId);
@@ -558,6 +569,9 @@ export class ModelGateway {
           baseUrl: input.baseUrl,
           allowPrivateHost: input.allowPrivateHost,
           reasoningEffort: input.reasoningEffort,
+          ...(input.reasoningLevels !== undefined
+            ? { reasoningLevels: input.reasoningLevels }
+            : {}),
           ...(input.reasoningParamMap !== undefined
             ? { reasoningParamMap: input.reasoningParamMap }
             : {}),
@@ -567,9 +581,21 @@ export class ModelGateway {
       }
 
       if (!candidate) {
-        candidate = this.getCandidatesForScenario('dialogue', 'balanced')[0];
+        binding = this.getBindingsForScenario('dialogue', 'balanced')[0];
+        candidate = binding?.candidate;
+      } else if (candidate) {
+        const resolved = resolveBindingForCandidate(candidate, 'dialogue', undefined);
+        if (resolved === null) {
+          const level = candidate.reasoningEffort ?? 'default';
+          throw new AiloraError(
+            'ERR_LLM_INVALID',
+            `Model "${candidate.modelId}" does not declare reasoning level "${level}"`,
+          );
+        }
+        binding = resolved;
+        candidate = resolved.candidate;
       }
-      if (!candidate) {
+      if (!candidate || !binding) {
         return {
           ok: false,
           latency_ms: 0,
@@ -593,11 +619,18 @@ export class ModelGateway {
             );
 
       const providerOptions = buildProviderOptionsForRoute(candidate);
+      const testMaxOutputTokens = resolveMaxOutputTokensForBinding(binding, 16);
+      assertReasoningOutputBudget({
+        binding,
+        providerOptions,
+        maxOutputTokens: testMaxOutputTokens,
+        requestedMaxOutputTokens: 16,
+      });
       await generateText({
         model,
         prompt: 'Reply ONLY with "OK".',
         maxRetries: 0,
-        maxOutputTokens: 16,
+        maxOutputTokens: testMaxOutputTokens,
         ...(providerOptions !== undefined ? { providerOptions } : {}),
       });
 
@@ -985,15 +1018,15 @@ export class ModelGateway {
     return set;
   }
 
-  private filterByCooldown(
-    candidates: readonly ModelRouteCandidate[],
-  ): readonly ModelRouteCandidate[] {
+  private filterBindingsByCooldown(
+    bindings: readonly ResolvedModelBinding[],
+  ): readonly ResolvedModelBinding[] {
     const now = Date.now();
-    const healthy = candidates.filter((c) => {
-      const until = this.providerCooldownUntil.get(this.cooldownSignature(c)) ?? 0;
+    const healthy = bindings.filter((binding) => {
+      const until = this.providerCooldownUntil.get(this.cooldownSignature(binding.candidate)) ?? 0;
       return until <= now;
     });
-    return healthy.length > 0 ? healthy : candidates;
+    return healthy.length > 0 ? healthy : bindings;
   }
 
   private computePrefixBreakAndStatus(params: {
@@ -1035,24 +1068,27 @@ export class ModelGateway {
     this.assertModelConfigHealthy();
     this.assertRunBudgetAvailable(req.runId, req.traceId);
 
-    const rawCandidates = req.scenario
-      ? this.getCandidatesForScenario(req.scenario, req.tier)
-      : this.getCandidates(req.tier);
-    const visionCandidates = req.requireVision
-      ? rawCandidates.filter((candidate) => inferModelCapabilities(candidate).capabilities.vision)
-      : rawCandidates;
-    if (req.requireVision && visionCandidates.length === 0) {
+    const rawBindings = req.scenario
+      ? this.getBindingsForScenario(req.scenario, req.tier)
+      : resolveTierBindings(this.getCandidates(req.tier));
+    const visionBindings = req.requireVision
+      ? rawBindings.filter(
+          (binding) => inferModelCapabilities(binding.candidate).capabilities.vision,
+        )
+      : rawBindings;
+    if (req.requireVision && visionBindings.length === 0) {
       throw new AiloraError(
         'ERR_LLM_INVALID',
         'No configured model route supports vision input for image inspection',
       );
     }
-    const candidates = this.filterByCooldown(visionCandidates);
+    const candidates = this.filterBindingsByCooldown(visionBindings);
     const layer = resolveLayerFromRequest(req.layer, req.plane);
     let lastError: AiloraError | null = null;
     const failedSignatures = new Set<string>();
 
-    for (const candidate of candidates) {
+    for (const binding of candidates) {
+      const candidate = binding.candidate;
       // Auth/billing/quota cooldowns apply to the provider credential; skip sibling profiles
       // that share a credential that just failed in this call.
       const signature = this.cooldownSignature(candidate);
@@ -1060,11 +1096,8 @@ export class ModelGateway {
       for (let attempt = 1; attempt <= this.maxAttemptsPerRoute; attempt++) {
         const startedAt = performance.now();
         try {
-          const effectiveCandidate = req.disableReasoning
-            ? { ...candidate, reasoningEffort: 'off' as const }
-            : candidate;
           const stripFields = this.getStripFieldsForRoute(candidate);
-          const hinted = applyProviderCacheHints(effectiveCandidate, req.system, req.messages);
+          const hinted = applyProviderCacheHints(candidate, req.system, req.messages);
 
           const executeWithOptions = async (overrideStrip?: ReadonlySet<string>) => {
             const activeStrip = overrideStrip ?? stripFields;
@@ -1075,16 +1108,24 @@ export class ModelGateway {
               ...(activeStrip.size > 0 ? { stripBodyFields: activeStrip } : {}),
             };
             const model = await this.getLanguageModel(candidate, runtimeOpts);
-            const providerOptions = buildProviderOptionsForRoute(effectiveCandidate, {
+            const providerOptions = buildProviderOptionsForRoute(candidate, {
               cacheKey: req.cacheKey,
               stripFields: activeStrip,
             });
-            const configuredMaxOutputTokens =
-              req.maxOutputTokens ?? defaultMaxOutputTokensForRoute(effectiveCandidate);
-            const outputCap =
-              req.maxTotalOutputTokens !== undefined && Number.isFinite(req.maxTotalOutputTokens)
-                ? Math.max(1, Math.floor(req.maxTotalOutputTokens))
-                : undefined;
+            const configuredMaxOutputTokens = resolveMaxOutputTokensForBinding(
+              binding,
+              req.maxOutputTokens,
+            );
+            const outputCap = resolveTotalOutputCapForBinding(
+              binding,
+              req.maxTotalOutputTokens,
+              req.tools !== undefined ? (req.maxSteps ?? 6) : 1,
+            );
+            const minimumStepOutputTokens = minimumStepOutputTokensForBinding(
+              binding,
+              req.maxOutputTokens,
+              req.maxTotalOutputTokens,
+            );
             const repairGuard = this.readRepairCostGuard(req.runId);
             const repairSpentBefore = repairGuard
               ? Math.max(0, repairGuard.treeCostUsd - repairGuard.baselineRunCostUsd)
@@ -1099,14 +1140,14 @@ export class ModelGateway {
               }
             };
             const estimateInputCostUsd = (inputTokens: number): number =>
-              estimateCostUsd(effectiveCandidate, {
+              estimateCostUsd(candidate, {
                 inputTokens: Math.max(0, Math.ceil(inputTokens)),
                 outputTokens: 0,
                 cacheReadTokens: 0,
                 timestamp: new Date().toISOString(),
               });
             const outputPricePerToken =
-              estimateCostUsd(effectiveCandidate, {
+              estimateCostUsd(candidate, {
                 inputTokens: 0,
                 outputTokens: 1_000_000,
                 cacheReadTokens: 0,
@@ -1136,7 +1177,7 @@ export class ModelGateway {
               let total = 0;
               for (const step of steps) {
                 const tokens = normalizeUsage(step.usage);
-                total += estimateCostUsd(effectiveCandidate, {
+                total += estimateCostUsd(candidate, {
                   ...tokens,
                   timestamp: new Date().toISOString(),
                 });
@@ -1270,37 +1311,58 @@ export class ModelGateway {
                 ? ({ steps, messages, instructions }) => {
                     let stepMaxOutputTokens = configuredMaxOutputTokens;
                     let capActive = false;
-                    if (outputCap !== undefined) {
+                    const applyStepCap = (cap: number): void => {
                       capActive = true;
-                      const remainingOutput = outputCap - totalOutputTokens(steps);
-                      if (remainingOutput <= 0) return { maxOutputTokens: 1 };
-                      stepMaxOutputTokens = Math.min(stepMaxOutputTokens, remainingOutput);
+                      stepMaxOutputTokens = Math.min(stepMaxOutputTokens, cap);
+                    };
+                    if (outputCap !== undefined) {
+                      applyStepCap(outputCap - totalOutputTokens(steps));
                     }
                     if (repairGuard) {
-                      capActive = true;
                       const spent = repairSpentBefore + stepsCostUsd(steps);
                       const remainingBudget = repairGuard.remainingUsd - spent;
-                      if (remainingBudget <= 1e-9) return { maxOutputTokens: 1 };
-                      const promptUpper = estimatePromptTokensUpperBound({
-                        instructions: instructions ?? null,
-                        messages,
-                      });
-                      const affordable = affordableOutputTokens(remainingBudget, promptUpper);
-                      if (affordable <= 0) return { maxOutputTokens: 1 };
-                      stepMaxOutputTokens = Math.min(stepMaxOutputTokens, affordable);
+                      if (remainingBudget <= 1e-9) {
+                        applyStepCap(0);
+                      } else {
+                        const promptUpper = estimatePromptTokensUpperBound({
+                          instructions: instructions ?? null,
+                          messages,
+                        });
+                        applyStepCap(affordableOutputTokens(remainingBudget, promptUpper));
+                      }
                     }
                     if (taskGuard) {
-                      capActive = true;
                       const spent = taskSpentBefore + stepsCostUsd(steps);
                       const remainingBudget = taskGuard.maxCostUsd - spent;
-                      if (remainingBudget <= 1e-9) return { maxOutputTokens: 1 };
-                      const promptUpper = estimatePromptTokensUpperBound({
-                        instructions: instructions ?? null,
-                        messages,
-                      });
-                      const affordable = affordableOutputTokens(remainingBudget, promptUpper);
-                      if (affordable <= 0) return { maxOutputTokens: 1 };
-                      stepMaxOutputTokens = Math.min(stepMaxOutputTokens, affordable);
+                      if (remainingBudget <= 1e-9) {
+                        applyStepCap(0);
+                      } else {
+                        const promptUpper = estimatePromptTokensUpperBound({
+                          instructions: instructions ?? null,
+                          messages,
+                        });
+                        applyStepCap(affordableOutputTokens(remainingBudget, promptUpper));
+                      }
+                    }
+                    if (capActive) {
+                      if (
+                        binding.outputPolicy.reasoningEnabled &&
+                        stepMaxOutputTokens < minimumStepOutputTokens
+                      ) {
+                        throw new AiloraError(
+                          'ERR_LLM_OUTPUT_BUDGET',
+                          `Remaining output budget ${stepMaxOutputTokens} cannot fit reasoning level "${binding.reasoningLevel}" (minimum ${minimumStepOutputTokens} tokens per step)`,
+                          {
+                            details: {
+                              model: candidate.modelId,
+                              reasoningLevel: binding.reasoningLevel,
+                              remainingOutputTokens: stepMaxOutputTokens,
+                              minimumOutputTokens: minimumStepOutputTokens,
+                            },
+                          },
+                        );
+                      }
+                      stepMaxOutputTokens = Math.max(1, Math.floor(stepMaxOutputTokens));
                     }
                     const compactedMessages = compactPromptCacheToolInputHistory(
                       messages as ModelMessage[],
@@ -1308,13 +1370,18 @@ export class ModelGateway {
                     const messagesChanged = compactedMessages !== messages;
                     if (!capActive && !messagesChanged) return {};
                     return {
-                      ...(capActive
-                        ? { maxOutputTokens: Math.max(1, Math.floor(stepMaxOutputTokens)) }
-                        : {}),
+                      ...(capActive ? { maxOutputTokens: stepMaxOutputTokens } : {}),
                       ...(messagesChanged ? { messages: compactedMessages } : {}),
                     };
                   }
                 : undefined;
+            assertReasoningOutputBudget({
+              binding,
+              providerOptions,
+              maxOutputTokens: initialMaxOutputTokens,
+              requestedMaxOutputTokens: req.maxOutputTokens,
+              visibleOutputCap: req.maxTotalOutputTokens,
+            });
             return generateText({
               model,
               ...(hinted.messages && hinted.messages.length > 0
@@ -1350,6 +1417,9 @@ export class ModelGateway {
             result = await executeWithOptions();
           } catch (innerErr) {
             const details = classifyErrorDetails(innerErr, req.traceId);
+            if (details.error.code === 'ERR_LLM_OUTPUT_BUDGET') {
+              throw details.error;
+            }
             if (details.error.httpStatus === 400) {
               if (details.rejectedFieldHint) {
                 stripFields.add(details.rejectedFieldHint);
@@ -1375,7 +1445,7 @@ export class ModelGateway {
           const tokens = normalizeUsage(result.totalUsage);
           const usageRecord = this.recordStepUsages({
             req,
-            candidate: effectiveCandidate,
+            candidate: candidate,
             layer,
             latencyMs,
             totalTokens: tokens,
@@ -1451,19 +1521,21 @@ export class ModelGateway {
     this.assertModelConfigHealthy();
     this.assertRunBudgetAvailable(req.runId, req.traceId);
 
-    const rawCandidates = req.scenario
-      ? this.getCandidatesForScenario(req.scenario, req.tier)
-      : this.getCandidates(req.tier);
-    const visionCandidates = req.requireVision
-      ? rawCandidates.filter((candidate) => inferModelCapabilities(candidate).capabilities.vision)
-      : rawCandidates;
-    if (req.requireVision && visionCandidates.length === 0) {
+    const rawBindings = req.scenario
+      ? this.getBindingsForScenario(req.scenario, req.tier)
+      : resolveTierBindings(this.getCandidates(req.tier));
+    const visionBindings = req.requireVision
+      ? rawBindings.filter(
+          (binding) => inferModelCapabilities(binding.candidate).capabilities.vision,
+        )
+      : rawBindings;
+    if (req.requireVision && visionBindings.length === 0) {
       throw new AiloraError(
         'ERR_LLM_INVALID',
         'No configured model route supports vision input for image inspection',
       );
     }
-    const candidates = this.filterByCooldown(visionCandidates);
+    const candidates = this.filterBindingsByCooldown(visionBindings);
     if (candidates.length === 0) {
       throw new AiloraError('ERR_LLM_INVALID', `No model configured for tier "${req.tier}"`);
     }
@@ -1490,12 +1562,10 @@ export class ModelGateway {
       }
     };
 
-    const createSlot = (candidate: ModelRouteCandidate) => {
-      const effectiveCandidate = req.disableReasoning
-        ? { ...candidate, reasoningEffort: 'off' as const }
-        : candidate;
+    const createSlot = (binding: ResolvedModelBinding) => {
+      const candidate = binding.candidate;
       const stripFields = this.getStripFieldsForRoute(candidate);
-      const hinted = applyProviderCacheHints(effectiveCandidate, req.system, req.messages);
+      const hinted = applyProviderCacheHints(candidate, req.system, req.messages);
       let streamError: unknown = null;
       const open = async (activeStrip: ReadonlySet<string>) => {
         streamError = null;
@@ -1506,9 +1576,17 @@ export class ModelGateway {
           ...(activeStrip.size > 0 ? { stripBodyFields: activeStrip } : {}),
         };
         const model = await this.getLanguageModel(candidate, runtimeOpts);
-        const providerOptions = buildProviderOptionsForRoute(effectiveCandidate, {
+        const providerOptions = buildProviderOptionsForRoute(candidate, {
           cacheKey: req.cacheKey,
           stripFields: activeStrip,
+        });
+        const wireMaxOutputTokens = resolveMaxOutputTokensForBinding(binding, req.maxOutputTokens);
+        assertReasoningOutputBudget({
+          binding,
+          providerOptions,
+          maxOutputTokens: wireMaxOutputTokens,
+          requestedMaxOutputTokens: req.maxOutputTokens,
+          visibleOutputCap: req.maxTotalOutputTokens,
         });
 
         return streamText({
@@ -1585,15 +1663,13 @@ export class ModelGateway {
             streamError = event.error;
           },
           ...(providerOptions !== undefined ? { providerOptions } : {}),
-          maxOutputTokens:
-            req.maxOutputTokens ?? defaultMaxOutputTokensForRoute(effectiveCandidate),
+          maxOutputTokens: wireMaxOutputTokens,
           ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
           ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
         });
       };
       return {
         candidate,
-        effectiveCandidate,
         stripFields,
         hinted,
         open,
@@ -1618,14 +1694,14 @@ export class ModelGateway {
         let nextSlot: Slot | null = null;
         while (candidateIndex + 1 < candidates.length) {
           candidateIndex += 1;
-          const nextCandidate = candidates[candidateIndex]!;
+          const nextBinding = candidates[candidateIndex]!;
           if (
-            failedSignatures.has(this.cooldownSignature(nextCandidate)) &&
-            this.isRouteCooling(nextCandidate)
+            failedSignatures.has(this.cooldownSignature(nextBinding.candidate)) &&
+            this.isRouteCooling(nextBinding.candidate)
           ) {
             continue;
           }
-          nextSlot = createSlot(nextCandidate);
+          nextSlot = createSlot(nextBinding);
           break;
         }
         if (!nextSlot) throw details.error;
@@ -1656,14 +1732,14 @@ export class ModelGateway {
           }
           while (candidateIndex + 1 < candidates.length) {
             candidateIndex += 1;
-            const nextCandidate = candidates[candidateIndex]!;
+            const nextBinding = candidates[candidateIndex]!;
             if (
-              failedSignatures.has(this.cooldownSignature(nextCandidate)) &&
-              this.isRouteCooling(nextCandidate)
+              failedSignatures.has(this.cooldownSignature(nextBinding.candidate)) &&
+              this.isRouteCooling(nextBinding.candidate)
             ) {
               continue;
             }
-            const nextSlot = createSlot(nextCandidate);
+            const nextSlot = createSlot(nextBinding);
             try {
               activeResult = await nextSlot.open(nextSlot.stripFields);
               activeSlot = nextSlot;
@@ -1710,6 +1786,9 @@ export class ModelGateway {
               } catch (err) {
                 const details = classifyErrorDetails(err, req.traceId);
                 recordFailure(activeSlot.candidate, details);
+                if (details.error.code === 'ERR_LLM_OUTPUT_BUDGET') {
+                  throw details.error;
+                }
                 if (
                   !emittedAny &&
                   !sawStepActivity &&
@@ -1819,7 +1898,7 @@ export class ModelGateway {
           const tokens = normalizeUsage(usage);
           const usageRecord = this.recordStepUsages({
             req,
-            candidate: activeSlot.effectiveCandidate,
+            candidate: activeSlot.candidate,
             layer,
             latencyMs,
             totalTokens: tokens,
@@ -1919,52 +1998,37 @@ export class ModelGateway {
     return computeUsageBreakdown(this.options.db, sinceIso, timeZone);
   }
 
-  private getCandidatesForScenario(
+  private getBindingsForScenario(
     scenario: ModelScenario,
     fallbackTier: Exclude<ModelTier, 'embedding'>,
-  ): readonly ModelRouteCandidate[] {
-    const explicitTierReasoning = this.modelConfig.studio.scenarioReasoning?.[scenario];
-    const effectiveScenarioReasoning =
-      explicitTierReasoning && explicitTierReasoning !== 'default'
-        ? explicitTierReasoning
-        : scenario === 'steward' || scenario === 'quick'
-          ? 'off'
-          : undefined;
-
-    const applyScenarioReasoning = (c: ModelRouteCandidate): ModelRouteCandidate => {
-      if (explicitTierReasoning && explicitTierReasoning !== 'default') {
-        return { ...c, reasoningEffort: explicitTierReasoning };
-      }
-      if (!effectiveScenarioReasoning) return c;
-      if (scenario === 'steward' || scenario === 'quick') {
-        return { ...c, reasoningEffort: effectiveScenarioReasoning };
-      }
-      return c.reasoningEffort && c.reasoningEffort !== 'default'
-        ? c
-        : { ...c, reasoningEffort: effectiveScenarioReasoning };
-    };
-
+  ): readonly ResolvedModelBinding[] {
     const assignedId =
       this.modelConfig.studio.assignments[scenario] ?? this.modelConfig.studio.defaultProfileId;
+    let rawCandidates: readonly ModelRouteCandidate[];
     if (assignedId && this.modelConfig.studio.profiles.length > 0) {
       const assigned = this.modelConfig.studio.profiles.find((p) => p.id === assignedId);
       if (assigned) {
-        const tierFallbacks = this.getCandidates(fallbackTier);
-        const primary = applyScenarioReasoning(profileToCandidate(assigned));
-        return [
+        const primary = profileToCandidate(assigned);
+        rawCandidates = [
           primary,
-          ...tierFallbacks
-            .filter(
-              (c) =>
-                c.modelId !== primary.modelId ||
-                c.provider !== primary.provider ||
-                c.credentialHandle !== primary.credentialHandle,
-            )
-            .map(applyScenarioReasoning),
+          ...this.getCandidates(fallbackTier).filter(
+            (c) =>
+              c.modelId !== primary.modelId ||
+              c.provider !== primary.provider ||
+              c.credentialHandle !== primary.credentialHandle,
+          ),
         ];
+      } else {
+        rawCandidates = this.getCandidates(fallbackTier);
       }
+    } else {
+      rawCandidates = this.getCandidates(fallbackTier);
     }
-    return this.getCandidates(fallbackTier).map(applyScenarioReasoning);
+    return resolveScenarioBindings({
+      scenario,
+      candidates: rawCandidates,
+      scenarioReasoning: this.modelConfig.studio.scenarioReasoning,
+    });
   }
 
   private getCandidates(tier: ModelTier): readonly ModelRouteCandidate[] {
