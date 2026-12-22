@@ -6042,6 +6042,8 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         abortSignal?: AbortSignal;
         prompt?: string;
         system?: string;
+        observer?: boolean;
+        usageScope?: string;
       }> = [];
       const leakyGateway = {
         isTierReady: () => true,
@@ -6050,6 +6052,8 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
           abortSignal?: AbortSignal;
           prompt?: string;
           system?: string;
+          observer?: boolean;
+          usageScope?: string;
         }) => {
           captureCalls.push(req);
           return { text: 'Worker sidecar ERR_VALIDATION failed in sandbox' };
@@ -6070,6 +6074,8 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       expect(captureCalls.length).toBe(2);
       expect(captureCalls[0]?.maxOutputTokens).toBe(300);
       expect(captureCalls[0]?.abortSignal).toBeTruthy();
+      expect(captureCalls[0]?.observer).toBe(true);
+      expect(captureCalls[0]?.usageScope).toBe('sidecar');
 
       const cleanSimple = await presentMainAcceptance({
         gateway: {

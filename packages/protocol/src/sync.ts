@@ -44,6 +44,8 @@ export const EventTypeSchema = z.enum([
   'handoff.created',
   'skill.updated',
   'browser.session.updated',
+  'model_request_queued',
+  'model_request_admitted',
   'approval.dismissed',
   'checkpoint.decided',
   'checkpoint.rejected',

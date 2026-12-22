@@ -636,6 +636,7 @@ export async function presentMainAcceptance(
           scenario: 'dialogue',
           plane: 'interaction',
           usageScope: 'sidecar',
+          observer: true,
           traceId: input.traceId,
           ...(input.runId ? { runId: input.runId } : {}),
           maxOutputTokens: budget.maxOutputTokens,

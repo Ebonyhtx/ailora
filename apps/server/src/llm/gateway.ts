@@ -18,7 +18,7 @@ import type { ZodTypeAny } from 'zod';
 import { AiloraError, CredentialHandleSchema } from '@ailora/protocol';
 import type { ExplicitReasoningLevel } from '@ailora/model-option-map';
 
-import { appendAuditLog, withImmediateTx } from '../db/index.js';
+import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import { validateOutboundUrl, type SealedVault } from '../vault/index.js';
 import {
   buildProviderOptionsForRoute,
@@ -77,6 +77,11 @@ import {
 } from './output-budget.js';
 import { repairRejectedReasoningHistory } from './reasoning-replay.js';
 import {
+  ModelRequestAdmission,
+  wrapModelWithRequestAdmission,
+  type ModelRequestAdmissionEvent,
+} from './request-admission.js';
+import {
   resolveBindingForCandidate,
   resolveScenarioBindings,
   resolveTierBindings,
@@ -102,6 +107,10 @@ export interface ModelGatewayOptions {
   readonly baseBackoffMs?: number | undefined;
   /** Minimum wait before retrying a transient rate-limit response on the same route. */
   readonly rateLimitBackoffMs?: number | undefined;
+  /** ADR-0076 initial per-bucket admission cap (default 3, matching max concurrent Runs). */
+  readonly maxConcurrentRuns?: number | undefined;
+  /** Optional shared admission controller for tests/custom wiring; defaults to a process-local one. */
+  readonly admission?: ModelRequestAdmission | undefined;
   readonly resolveLanguageModel?:
     | ((
         route: ModelRouteCandidate,
@@ -152,6 +161,11 @@ export interface GenerateChatRequest {
   readonly temperature?: number | undefined;
   readonly cacheKey?: string | undefined;
   readonly abortSignal?: AbortSignal | undefined;
+  /**
+   * ADR-0076: user-visible observer calls (e.g. acceptance presentation) bypass provider
+   * admission queuing and never consume capacity, regardless of accounting `usageScope`.
+   */
+  readonly observer?: boolean | undefined;
 }
 
 function deriveUsageScope(
@@ -320,13 +334,46 @@ export class ModelGateway {
   private readonly unfitFieldsByRoute = new Map<string, Set<string>>();
   private readonly providerCooldownUntil = new Map<string, number>();
   private readonly lastPrefixShaByKey = new Map<string, string>();
+  private readonly admission: ModelRequestAdmission;
 
   constructor(private readonly options: ModelGatewayOptions) {
     this.maxAttemptsPerRoute = options.maxAttemptsPerRoute ?? 2;
     this.baseBackoffMs = options.baseBackoffMs ?? 150;
     this.rateLimitBackoffMs = options.rateLimitBackoffMs ?? 2_000;
+    this.admission =
+      options.admission ??
+      new ModelRequestAdmission({
+        initialCap: options.maxConcurrentRuns ?? 3,
+        onEvent: (event) => this.recordAdmissionEvent(event),
+      });
     migrateLegacyModelConfig(options.db);
     this.modelConfig = this.loadModelConfigOrDegrade();
+  }
+
+  private recordAdmissionEvent(event: ModelRequestAdmissionEvent): void {
+    try {
+      appendEventLog(this.options.db, {
+        eventType: event.type,
+        entityType: 'model_request',
+        entityId: event.ticketId,
+        payload: {
+          ticket_id: event.ticketId,
+          bucket: event.bucket,
+          provider: event.provider,
+          model_id: event.modelId,
+          run_id: event.runId ?? null,
+          trace_id: event.traceId ?? null,
+          usage_scope: event.usageScope,
+          wait_ms: event.waitMs,
+          limit: event.limit,
+          in_flight: event.inFlight,
+          queued_at: event.queuedAt,
+          admitted_at: event.admittedAt ?? null,
+        },
+      });
+    } catch {
+      // Observability must never affect model execution or admission accounting.
+    }
   }
 
   private loadModelConfigOrDegrade(): PersistedModelConfig {
@@ -1147,7 +1194,8 @@ export class ModelGateway {
                 : {}),
               ...(activeStrip.size > 0 ? { stripBodyFields: activeStrip } : {}),
             };
-            const model = await this.getLanguageModel(candidate, runtimeOpts);
+            const resolvedModel = await this.getLanguageModel(candidate, runtimeOpts);
+            const model = this.wrapLanguageModelForAdmission(resolvedModel, candidate, req, layer);
             const providerOptions = buildProviderOptionsForRoute(candidate, {
               cacheKey: req.cacheKey,
               stripFields: activeStrip,
@@ -1647,7 +1695,8 @@ export class ModelGateway {
             : {}),
           ...(activeStrip.size > 0 ? { stripBodyFields: activeStrip } : {}),
         };
-        const model = await this.getLanguageModel(candidate, runtimeOpts);
+        const resolvedModel = await this.getLanguageModel(candidate, runtimeOpts);
+        const model = this.wrapLanguageModelForAdmission(resolvedModel, candidate, req, layer);
         const providerOptions = buildProviderOptionsForRoute(candidate, {
           cacheKey: req.cacheKey,
           stripFields: activeStrip,
@@ -2150,6 +2199,27 @@ export class ModelGateway {
     const configured = new Set(this.options.vault.listHandles());
     const ready = list.filter((c) => configured.has(c.credentialHandle));
     return ready.length > 0 ? ready : list;
+  }
+
+  private wrapLanguageModelForAdmission(
+    model: LanguageModel,
+    candidate: ModelRouteCandidate,
+    req: GenerateChatRequest,
+    layer: ModelLayer,
+  ): LanguageModel {
+    const usageScope = deriveUsageScope(req, layer);
+    if (req.observer === true || usageScope === 'main_turn') return model;
+    if (typeof model === 'string') return model;
+    return wrapModelWithRequestAdmission(model, {
+      admission: this.admission,
+      credentialHandle: candidate.credentialHandle,
+      provider: candidate.provider,
+      modelId: candidate.modelId,
+      ...(req.runId !== undefined ? { runId: req.runId } : {}),
+      traceId: req.traceId,
+      usageScope,
+      ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
+    });
   }
 
   private async getLanguageModel(

@@ -318,6 +318,7 @@ export function startAiloraServer(
     vault,
     catalog,
     allowPrivateEgressHosts: config.allowPrivateEgressHosts,
+    maxConcurrentRuns: config.maxConcurrentRuns,
   });
   const runStore = new RunStore(db);
   const steward = new MemorySteward(db, gateway);

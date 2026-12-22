@@ -7,3 +7,4 @@ export * from './config-store.js';
 export * from './projection.js';
 export * from './gateway.js';
 export * from './decision-port.js';
+export * from './request-admission.js';

@@ -474,6 +474,7 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
         }),
         errorClass: 'overloaded',
         cooldownMs: 45_000,
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
       };
     }
     if (/context[_\s]?length|maximum context|too many tokens|prompt is too long/i.test(msg)) {

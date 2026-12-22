@@ -54,6 +54,7 @@ PRAGMA temp_store = MEMORY;
    - `balanced`: Daily conversation & standard built-in routine flows
    - `deep`: Complex planning & debugging only
 3. **Coalesced Streaming**: Server batches token chunks every `30–50ms` over WebSocket (avoiding thousands of tiny WS frames); clients paint text inside `requestAnimationFrame` (`streamdown`) to eliminate layout thrashing.
+4. **Provider request admission (ADR-0076)**: one process-local admission controller buckets physical chat `LanguageModel` provider requests by opaque `credentialHandle + provider + modelId`, starts at `AILORA_MAX_CONCURRENT_RUNS` (ceiling 2×), halves capacity and cools the bucket on 429/overload/`Retry-After`, recovers additively after a success streak, schedules queued requests round-robin per `run_id` (FIFO within a Run), and removes aborted waiters immediately. Each physical chat provider attempt (`generateText`/`streamText`) acquires exactly one ticket through `LanguageModel` middleware (multi-step tool loops and retry backoff hold none; streams hold theirs until completion/error/cancel), while `main_turn` and user-visible acceptance presentation (`observer: true`) bypass admission so background saturation never blocks the conversation or final delivery. Settings connection tests, embedding calls, and image-generation endpoints stay outside this Run admission boundary. `model_request_queued`/`model_request_admitted` events record wait/bucket/limit/in-flight diagnostics; no UI, ProgressState, or migration is added.
 
 ---
 
