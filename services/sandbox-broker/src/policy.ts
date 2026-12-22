@@ -38,6 +38,16 @@ export const DEFAULT_EVIDENCE_QUOTA_MB = 64;
 export const SANDBOX_UID = 10001;
 export const SANDBOX_GID = 10001;
 
+/**
+ * Uses the broker/core primary gid as the sandbox primary gid on POSIX hosts so files created
+ * in shared workspaces inherit the host group (0660/0770); falls back to 10001 when unavailable.
+ */
+export function resolveSandboxPrimaryGid(brokerGid: number | undefined): number {
+  return brokerGid !== undefined && Number.isInteger(brokerGid) && brokerGid > 0
+    ? brokerGid
+    : SANDBOX_GID;
+}
+
 const APPROVAL_TOKEN_HEX_PATTERN = /^[0-9a-f]{64}$/;
 const RESERVED_PROXY_ENV_KEYS = new Set([
   'HTTP_PROXY',
@@ -964,7 +974,7 @@ function buildSandboxContainerSpec(
   const brokerGid = typeof process.getgid === 'function' ? process.getgid() : undefined;
   // Use the broker/core group as the sandbox primary gid so files created in shared
   // workspaces inherit the host group (0660/0770) instead of requiring world-writable modes.
-  const sandboxPrimaryGid = brokerGid !== undefined && brokerGid > 0 ? brokerGid : SANDBOX_GID;
+  const sandboxPrimaryGid = resolveSandboxPrimaryGid(brokerGid);
   const keepStdinOpen =
     kind === 'persistent' || (req as ResolvedBrokerExecRequest).stdin_text !== undefined;
   const dockerArgs: string[] = [

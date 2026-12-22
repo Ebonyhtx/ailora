@@ -18,12 +18,15 @@ import {
 import {
   MAX_SANDBOX_OUTPUT_BYTES,
   PERSISTENT_JOB_EXPIRED_RETENTION_MS,
+  SANDBOX_GID,
+  SANDBOX_UID,
   SandboxBrokerRuntime,
   buildHardenedDockerArgs,
   buildHardenedPersistentDockerArgs,
   classifyDockerRunFailure,
   createBrokerHttpServer,
   extractPortsFromOutput,
+  resolveSandboxPrimaryGid,
   verifyApprovalEnvelope,
   verifyBrokerApprovalToken,
   verifyBrokerToken,
@@ -64,6 +67,25 @@ async function captureRejection<T>(promise: Promise<T>, code: string): Promise<A
     return error as AiloraError;
   }
   throw new Error(`Expected rejection with ${code}`);
+}
+
+function expectSandboxUserAndGroup(dockerArgs: readonly string[]): void {
+  const brokerGid =
+    process.platform !== 'win32' && typeof process.getgid === 'function'
+      ? process.getgid()
+      : undefined;
+  const expectedGid = resolveSandboxPrimaryGid(brokerGid);
+  expect(dockerArgs).toContain(`--user=${SANDBOX_UID}:${expectedGid}`);
+  const groupAddIndex = dockerArgs.indexOf('--group-add');
+  if (expectedGid === SANDBOX_GID) {
+    expect(groupAddIndex).toBe(-1);
+  } else {
+    expect(groupAddIndex).toBeGreaterThan(-1);
+    expect(dockerArgs.slice(groupAddIndex, groupAddIndex + 2)).toEqual([
+      '--group-add',
+      String(SANDBOX_GID),
+    ]);
+  }
 }
 
 const baseExecInput: BrokerExecInput = {
@@ -313,6 +335,11 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
   });
 
   it('enforces immutable Docker security flags and rejects path traversal or secret env injection', () => {
+    expect(resolveSandboxPrimaryGid(1001)).toBe(1001);
+    expect(resolveSandboxPrimaryGid(0)).toBe(SANDBOX_GID);
+    expect(resolveSandboxPrimaryGid(-1)).toBe(SANDBOX_GID);
+    expect(resolveSandboxPrimaryGid(Number.NaN)).toBe(SANDBOX_GID);
+    expect(resolveSandboxPrimaryGid(undefined)).toBe(SANDBOX_GID);
     const validReq = makeExecRequest();
     const built = buildHardenedDockerArgs(validReq, {
       dataHostDir: TEST_DATA_ROOT,
@@ -323,7 +350,7 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     expect(built.dockerArgs).toContain('--read-only');
     expect(built.dockerArgs).toContain('--cap-drop=ALL');
     expect(built.dockerArgs).toContain('--security-opt=no-new-privileges:true');
-    expect(built.dockerArgs).toContain('--user=10001:10001');
+    expectSandboxUserAndGroup(built.dockerArgs);
     expect(built.dockerArgs).toContain(`${join(TEST_DATA_ROOT, 'tasks', 'run_001')}:/workspace:rw`);
     expect(built.dockerArgs.at(-1)).toBe('script.js');
     expect(built.dockerArgs).toContain(DEFAULT_SANDBOX_IMAGE);
@@ -738,7 +765,7 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     expect(built.dockerArgs).toContain('--read-only');
     expect(built.dockerArgs).toContain('--cap-drop=ALL');
     expect(built.dockerArgs).toContain('--security-opt=no-new-privileges:true');
-    expect(built.dockerArgs).toContain('--user=10001:10001');
+    expectSandboxUserAndGroup(built.dockerArgs);
     expect(built.dockerArgs).toContain(`${join(TEST_DATA_ROOT, 'tasks', 'run_001')}:/workspace:rw`);
     expect(built.dockerArgs).toContain('512m');
     expect(built.dockerArgs).toContain('128');
