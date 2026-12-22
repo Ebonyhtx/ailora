@@ -173,6 +173,7 @@ export interface CompileProviderOptionsInput {
   readonly capabilities?: ModelCapabilities | undefined;
   readonly contextWindow?: number | undefined;
   readonly maxOutputTokens?: number | undefined;
+  readonly reasoningParamMap?: string | undefined;
   readonly cacheKey?: string | undefined;
   readonly catalog?: BundledCatalogData | undefined;
 }

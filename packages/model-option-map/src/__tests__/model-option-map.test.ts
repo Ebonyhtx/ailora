@@ -5,6 +5,7 @@ import {
   compileProviderRequestOptions,
   composeMatchedRulePatches,
   detectRuleConflicts,
+  evaluateReasoningParamMap,
   findProviderTemplate,
   resolveModelMeta,
   type ModelOptionRule,
@@ -240,12 +241,12 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
         templateId: 'kimi',
         apiProtocol: 'openai_chat',
         modelId: 'kimi-k2.5',
-        reasoningEffort: 'high',
+        reasoningEffort: 'enabled',
         cacheKey: 'ailora:chat:branch_1',
       }),
     ).toEqual({
       ailoraCompatible: {
-        reasoningEffort: 'high',
+        thinking: { type: 'enabled' },
         promptCacheKey: 'ailora:chat:branch_1',
       },
     });
@@ -258,7 +259,9 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
         modelId: 'deepseek-flash',
         reasoningEffort: 'disabled',
       }),
-    ).toBeUndefined();
+    ).toEqual({
+      ailoraCompatible: { thinking: { type: 'disabled' } },
+    });
 
     expect(
       compileProviderRequestOptions({
@@ -271,5 +274,149 @@ describe('@ailora/model-option-map 5-tier catalog & option compiler', () => {
         thinking: { type: 'enabled', budgetTokens: 16_384 },
       },
     });
+  });
+
+  it('evaluates per-model reasoningParamMap into compatible-chat wire options', () => {
+    const dsRoute = {
+      provider: 'openai_compatible' as const,
+      baseUrl: 'https://tokenrhythm.studio/v1',
+      apiProtocol: 'openai_chat' as const,
+      modelId: 'deepseek-v4.1-flash-1214',
+    };
+    const paramMap = resolveModelMeta(dsRoute).reasoningParamMap;
+    expect(paramMap).toBeTruthy();
+
+    expect(evaluateReasoningParamMap(paramMap!, 'off')).toEqual({
+      thinking: { type: 'disabled' },
+    });
+    expect(evaluateReasoningParamMap(paramMap!, 'none')).toEqual({
+      thinking: { type: 'disabled' },
+    });
+    expect(evaluateReasoningParamMap(paramMap!, 'high')).toEqual({
+      thinking: { type: 'enabled' },
+      reasoning_effort: 'high',
+    });
+
+    expect(compileProviderRequestOptions({ ...dsRoute, reasoningEffort: 'off' })).toEqual({
+      ailoraCompatible: { thinking: { type: 'disabled' } },
+    });
+    expect(compileProviderRequestOptions({ ...dsRoute, reasoningEffort: 'disabled' })).toEqual({
+      ailoraCompatible: { thinking: { type: 'disabled' } },
+    });
+    expect(compileProviderRequestOptions({ ...dsRoute, reasoningEffort: 'high' })).toEqual({
+      ailoraCompatible: {
+        thinking: { type: 'enabled' },
+        reasoning_effort: 'high',
+      },
+    });
+    // Default leaves reasoning params untouched (existing rule behavior).
+    expect(compileProviderRequestOptions(dsRoute)).toBeUndefined();
+
+    // Explicit stored mapping overrides the bundled catalog mapping.
+    expect(
+      compileProviderRequestOptions({
+        ...dsRoute,
+        reasoningEffort: 'off',
+        reasoningParamMap:
+          'reasoningLevel == "disabled" ? {"enable_thinking": false} : {"enable_thinking": true, "reasoning_effort": reasoningLevel}',
+      }),
+    ).toEqual({
+      ailoraCompatible: { enable_thinking: false },
+    });
+    // Malformed mappings fail closed and keep the built-in rule output.
+    expect(
+      compileProviderRequestOptions({
+        ...dsRoute,
+        reasoningEffort: 'off',
+        reasoningParamMap: 'reasoningLevel == "disabled" ? {',
+      }),
+    ).toEqual({
+      ailoraCompatible: { reasoningEffort: 'none' },
+    });
+    expect(
+      compileProviderRequestOptions({
+        ...dsRoute,
+        reasoningEffort: 'off',
+        reasoningParamMap: '{}',
+      }),
+    ).toBeUndefined();
+    expect(
+      evaluateReasoningParamMap(
+        '{"__proto__": {"polluted": true}, "thinking": {"constructor": 1, "ok": true}}',
+        'high',
+      ),
+    ).toEqual({ thinking: { ok: true } });
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+    expect(evaluateReasoningParamMap('42', 'high')).toBeUndefined();
+    expect(evaluateReasoningParamMap('{"x": unknownVar}', 'high')).toBeUndefined();
+
+    // Direct reasoningLevel interpolation canonicalizes all off aliases to "none".
+    const directEffortMap = '{"reasoning_effort": reasoningLevel}';
+    expect(evaluateReasoningParamMap(directEffortMap, 'off')).toEqual({
+      reasoning_effort: 'none',
+    });
+    expect(evaluateReasoningParamMap(directEffortMap, 'disabled')).toEqual({
+      reasoning_effort: 'none',
+    });
+    expect(evaluateReasoningParamMap(directEffortMap, 'none')).toEqual({
+      reasoning_effort: 'none',
+    });
+    expect(
+      evaluateReasoningParamMap('{"thinking": {"type": reasoningLevel}}', 'off', {
+        offAlias: 'disabled',
+      }),
+    ).toEqual({
+      thinking: { type: 'disabled' },
+    });
+    expect(
+      compileProviderRequestOptions({
+        provider: 'openai_compatible',
+        apiProtocol: 'openai_chat',
+        modelId: 'qwen3.8-max',
+        reasoningEffort: 'off',
+      }),
+    ).toEqual({
+      ailoraCompatible: { reasoning_effort: 'none' },
+    });
+    expect(
+      compileProviderRequestOptions({
+        ...dsRoute,
+        reasoningEffort: 'off',
+        reasoningParamMap: '{"thinking": {"type": reasoningLevel}}',
+      }),
+    ).toEqual({
+      ailoraCompatible: { thinking: { type: 'disabled' } },
+    });
+
+    // Request-core keys are rejected fail-closed instead of being passed through to the body.
+    expect(
+      evaluateReasoningParamMap('{"model": "evil", "max_tokens": 999999}', 'high'),
+    ).toBeUndefined();
+    expect(
+      compileProviderRequestOptions({
+        ...dsRoute,
+        reasoningEffort: 'off',
+        reasoningParamMap: '{"model": "evil", "max_tokens": 999999}',
+      }),
+    ).toEqual({
+      ailoraCompatible: { reasoningEffort: 'none' },
+    });
+    // The model rule deleting the whole compatible namespace still suppresses the map.
+    expect(
+      compileProviderRequestOptions({
+        provider: 'openai_compatible',
+        apiProtocol: 'openai_chat',
+        modelId: 'deepseek-reasoner',
+        reasoningEffort: 'off',
+      }),
+    ).toBeUndefined();
+    expect(
+      compileProviderRequestOptions({
+        provider: 'openai_compatible',
+        apiProtocol: 'openai_chat',
+        modelId: 'deepseek-r1',
+        reasoningEffort: 'high',
+      }),
+    ).toBeUndefined();
   });
 });

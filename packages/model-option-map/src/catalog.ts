@@ -1,5 +1,6 @@
 import { BUNDLED_CATALOG } from './bundled-catalog.js';
 import { composeMatchedRulePatches } from './merge-patch.js';
+import { evaluateReasoningParamMap } from './reasoning-param-map.js';
 import type {
   ApiProtocol,
   BundledCatalogData,
@@ -630,6 +631,12 @@ export function compileProviderRequestOptions(
       matched.push(rule);
     }
   }
+  // A rule that explicitly deletes the whole `ailoraCompatible` namespace (e.g. the
+  // deepseek-reasoner/r1 no-off-override model rule) must also suppress the raw per-model
+  // reasoning map so it cannot re-introduce a field the rule intentionally removed.
+  const compatibleNamespaceSuppressed = matched.some(
+    (rule) => rule.mergePatch['ailoraCompatible'] === null,
+  );
 
   let compiled = composeMatchedRulePatches(matched);
   compiled = interpolatePlaceholders(compiled, context);
@@ -641,6 +648,43 @@ export function compileProviderRequestOptions(
       const cleaned = section as Record<string, unknown>;
       if (Object.keys(cleaned).length > 0) {
         finalOptions[providerNs] = cleaned;
+      }
+    }
+  }
+
+  // The per-model `reasoningParamMap` describes raw wire-level reasoning parameters for
+  // OpenAI-compatible chat relays (e.g. DeepSeek `thinking: { type: "disabled" }`), which the
+  // SDK's generic `reasoningEffort` option cannot express. `@ai-sdk/openai-compatible` passes
+  // unknown provider-option keys through to the request body, so the evaluated map replaces
+  // the generic camelCase `reasoningEffort` option for compatible-chat routes only. Native
+  // OpenAI/Anthropic/Google SDKs keep their typed rule-compiled options.
+  const reasoningParamMap = input.reasoningParamMap ?? meta.reasoningParamMap;
+  if (
+    input.provider !== 'openai' &&
+    meta.protocol === 'openai_chat' &&
+    effort !== 'default' &&
+    !compatibleNamespaceSuppressed &&
+    reasoningParamMap !== undefined
+  ) {
+    const mapped = evaluateReasoningParamMap(reasoningParamMap, effort, {
+      offAlias: meta.reasoningLevels.includes('disabled')
+        ? 'disabled'
+        : meta.reasoningLevels.includes('none')
+          ? 'none'
+          : meta.reasoningLevels.includes('off')
+            ? 'off'
+            : 'none',
+    });
+    if (mapped !== undefined) {
+      const existing = { ...(finalOptions['ailoraCompatible'] ?? {}) };
+      delete existing['reasoningEffort'];
+      for (const [key, value] of Object.entries(mapped)) {
+        existing[key] = value;
+      }
+      if (Object.keys(existing).length > 0) {
+        finalOptions['ailoraCompatible'] = existing;
+      } else {
+        delete finalOptions['ailoraCompatible'];
       }
     }
   }

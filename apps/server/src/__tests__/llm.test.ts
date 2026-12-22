@@ -17,16 +17,19 @@ import {
   buildProviderOptionsForRoute,
   compileProvidersV2ToStudio,
   createLanguageModelForRoute,
+  createLanguageModelWithSecret,
   estimateCostUsd,
   extractThinkBlocks,
   inferModelCapabilities,
   normalizeAssistantReasoningParts,
+  profileToCandidate,
   resolveApiProtocol,
   safeSliceUtf8Bytes,
   sanitizeMessagesForCrossProtocolSwitch,
   projectTransportText,
   synthesizeProvidersV2FromStudio,
   wrapOpenAICompatibleRawToolInput,
+  type ModelRouteCandidate,
   type TierCatalog,
 } from '../llm/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
@@ -1203,6 +1206,209 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
     ).toEqual({
       google: { thinkingConfig: { thinkingBudget: 0 } },
     });
+  });
+
+  it('applies reasoningParamMap for compatible chat, preserves stored mappings, and sends thinking disabled on the wire', async () => {
+    const dsRoute = {
+      provider: 'openai_compatible' as const,
+      apiProtocol: 'openai_chat' as const,
+      modelId: 'deepseek-v4.1-flash-1214',
+      baseUrl: 'https://tokenrhythm.studio/v1',
+    };
+    expect(buildProviderOptionsForRoute({ ...dsRoute, reasoningEffort: 'off' })).toEqual({
+      ailoraCompatible: { thinking: { type: 'disabled' } },
+    });
+    expect(buildProviderOptionsForRoute({ ...dsRoute, reasoningEffort: 'high' })).toEqual({
+      ailoraCompatible: {
+        thinking: { type: 'enabled' },
+        reasoning_effort: 'high',
+      },
+    });
+    expect(
+      buildProviderOptionsForRoute({
+        provider: 'openai_compatible',
+        apiProtocol: 'openai_chat',
+        modelId: 'qwen3.8-max',
+        reasoningEffort: 'off',
+      }),
+    ).toEqual({
+      ailoraCompatible: { reasoning_effort: 'none' },
+    });
+    expect(
+      buildProviderOptionsForRoute({
+        ...dsRoute,
+        reasoningEffort: 'off',
+        reasoningParamMap:
+          'reasoningLevel == "disabled" ? {"enable_thinking": false} : {"enable_thinking": true, "reasoning_effort": reasoningLevel}',
+      }),
+    ).toEqual({
+      ailoraCompatible: { enable_thinking: false },
+    });
+
+    const storedMap =
+      'reasoningLevel == "disabled" ? {"thinking": {"type": "disabled"}} : {"enable_thinking": true, "reasoning_effort": reasoningLevel}';
+    const v2 = synthesizeProvidersV2FromStudio({
+      profiles: [
+        {
+          id: 'prof_wire',
+          name: 'Wire Compat',
+          provider: 'openai_compatible',
+          apiProtocol: 'openai_chat',
+          baseUrl: 'https://tokenrhythm.studio/v1',
+          modelId: 'deepseek-v4.1-flash-1214',
+          credentialHandle: 'cred://wire',
+          reasoningParamMap: storedMap,
+          inputCostPer1M: 0,
+          outputCostPer1M: 0,
+        },
+      ],
+      defaultProfileId: 'prof_wire',
+      assignments: { dialogue: 'prof_wire' },
+    });
+    expect(v2.providers[0]?.models[0]?.reasoningParamMap).toBe(storedMap);
+    const roundTripped = compileProvidersV2ToStudio(v2);
+    expect(roundTripped.profiles[0]?.reasoningParamMap).toBe(storedMap);
+    expect(profileToCandidate(roundTripped.profiles[0]!).reasoningParamMap).toBe(storedMap);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            id: 'chatcmpl-wire',
+            object: 'chat.completion',
+            created: 1,
+            model: 'deepseek-v4.1-flash-1214',
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'OK' },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    try {
+      const route = {
+        provider: 'openai_compatible' as const,
+        apiProtocol: 'openai_chat' as const,
+        modelId: 'deepseek-v4.1-flash-1214',
+        credentialHandle: 'cred://wire',
+        baseUrl: 'http://127.0.0.1:19999/v1',
+        allowPrivateHost: true,
+        reasoningEffort: 'off' as const,
+        inputCostPer1M: 0,
+        outputCostPer1M: 0,
+      };
+      const model = await createLanguageModelWithSecret(route, 'sk-wire-test', []);
+      const providerOptions = buildProviderOptionsForRoute(route);
+      expect(providerOptions).toEqual({
+        ailoraCompatible: { thinking: { type: 'disabled' } },
+      });
+      const result = await generateText({
+        model,
+        prompt: 'Reply OK',
+        maxOutputTokens: 16,
+        maxRetries: 0,
+        ...(providerOptions !== undefined ? { providerOptions } : {}),
+      });
+      expect(result.text).toBe('OK');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [calledUrl, calledInit] = fetchSpy.mock.calls[0]!;
+      expect(String(calledUrl)).toContain('/chat/completions');
+      const body = JSON.parse(String(calledInit?.body ?? '{}')) as Record<string, unknown>;
+      expect(body['thinking']).toEqual({ type: 'disabled' });
+      expect(body['reasoning_effort']).toBeUndefined();
+
+      // A stored mapping cannot inject request-core fields into the actual wire body.
+      const blockedRoute = {
+        ...route,
+        reasoningParamMap: '{"model": "evil", "max_tokens": 999999}',
+      };
+      const blockedOptions = buildProviderOptionsForRoute(blockedRoute);
+      expect(blockedOptions).toEqual({
+        ailoraCompatible: { reasoningEffort: 'none' },
+      });
+      const blockedResult = await generateText({
+        model,
+        prompt: 'Reply OK',
+        maxOutputTokens: 16,
+        maxRetries: 0,
+        ...(blockedOptions !== undefined ? { providerOptions: blockedOptions } : {}),
+      });
+      expect(blockedResult.text).toBe('OK');
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      const [, blockedInit] = fetchSpy.mock.calls[1]!;
+      const blockedBody = JSON.parse(String(blockedInit?.body ?? '{}')) as Record<string, unknown>;
+      expect(blockedBody['model']).toBe('deepseek-v4.1-flash-1214');
+      expect(blockedBody['max_tokens']).toBe(16);
+      expect(blockedBody['reasoning_effort']).toBe('none');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('passes custom reasoningParamMap through gateway connection tests', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const tv = createTempVault();
+    try {
+      runMigrations(db);
+      let capturedRoute: ModelRouteCandidate | undefined;
+      const model = new MockLanguageModelV4({
+        provider: 'ailoraCompatible',
+        modelId: 'deepseek-v4.1-flash-1214',
+        doGenerate: [
+          {
+            content: [{ type: 'text', text: 'OK' }],
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: {
+              inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 1, text: 1, reasoning: 0 },
+            },
+            warnings: [],
+          },
+        ],
+      });
+      const gateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai_compatible',
+              apiProtocol: 'openai_chat',
+              modelId: 'deepseek-v4.1-flash-1214',
+              credentialHandle: 'cred://wire',
+              baseUrl: 'https://tokenrhythm.studio/v1',
+              inputCostPer1M: 0,
+              outputCostPer1M: 0,
+            },
+          ],
+        },
+        resolveLanguageModel: (route) => {
+          capturedRoute = route;
+          return model;
+        },
+      });
+      const customMap =
+        'reasoningLevel == "disabled" ? {"enable_thinking": false} : {"enable_thinking": true}';
+      const result = await gateway.testConnection({
+        provider: 'openai_compatible',
+        apiProtocol: 'openai_chat',
+        modelId: 'deepseek-v4.1-flash-1214',
+        credentialHandle: 'cred://wire',
+        baseUrl: 'https://tokenrhythm.studio/v1',
+        reasoningEffort: 'off',
+        reasoningParamMap: customMap,
+      });
+      expect(result.ok).toBe(true);
+      expect(capturedRoute?.reasoningParamMap).toBe(customMap);
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
   });
 
   it('adds Anthropic ephemeral cache breakpoints without mutating non-Anthropic or opted-out routes', () => {

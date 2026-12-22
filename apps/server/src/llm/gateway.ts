@@ -263,6 +263,7 @@ export interface TestProfileInput {
   readonly baseUrl?: string | undefined;
   readonly allowPrivateHost?: boolean | undefined;
   readonly reasoningEffort?: ReasoningEffort | undefined;
+  readonly reasoningParamMap?: string | undefined;
 }
 
 /**
@@ -557,6 +558,9 @@ export class ModelGateway {
           baseUrl: input.baseUrl,
           allowPrivateHost: input.allowPrivateHost,
           reasoningEffort: input.reasoningEffort,
+          ...(input.reasoningParamMap !== undefined
+            ? { reasoningParamMap: input.reasoningParamMap }
+            : {}),
           inputCostPer1M: 0,
           outputCostPer1M: 0,
         };

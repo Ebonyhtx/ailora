@@ -55,6 +55,7 @@ export interface ModelEditModalProps {
         base_url?: string | undefined;
         allow_private_host?: boolean | undefined;
         reasoning_effort?: ReasoningEffort | undefined;
+        reasoning_param_map?: string | undefined;
       }) => Promise<{ ok: boolean; latency_ms?: number | undefined; message?: string | undefined }>)
     | undefined;
   readonly onClose: () => void;
@@ -885,6 +886,9 @@ export function ModelEditModal({
                         ? { allow_private_host: allowPrivateHost }
                         : {}),
                       reasoning_effort: reasoningEffort,
+                      ...(reasoningParamMap.trim()
+                        ? { reasoning_param_map: reasoningParamMap.trim() }
+                        : {}),
                     });
                     setTestBanner({
                       ok: res.ok,

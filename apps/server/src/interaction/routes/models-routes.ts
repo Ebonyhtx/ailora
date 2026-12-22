@@ -59,6 +59,7 @@ const TestModelRequestSchema = z
     base_url: z.string().max(512).optional(),
     allow_private_host: z.boolean().optional(),
     reasoning_effort: ReasoningEffortSchema.optional(),
+    reasoning_param_map: z.string().max(4000).optional(),
   })
   .strict();
 
@@ -386,6 +387,7 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       baseUrl: parsedBody.base_url,
       allowPrivateHost: parsedBody.allow_private_host,
       reasoningEffort: parsedBody.reasoning_effort,
+      reasoningParamMap: parsedBody.reasoning_param_map,
     });
     return c.json(result);
   });

@@ -70,6 +70,7 @@ export const ModelRouteCandidateSchema = z
     maxOutputTokens: z.number().int().min(128).max(4_000_000).optional(),
     capabilities: ModelCapabilitiesSchema.optional(),
     reasoningEffort: ReasoningEffortSchema.optional(),
+    reasoningParamMap: z.string().max(4000).optional(),
     inputCostPer1M: z.number().nonnegative().default(0),
     outputCostPer1M: z.number().nonnegative().default(0),
     cacheReadCostPer1M: z.number().nonnegative().optional(),
@@ -111,6 +112,7 @@ export const ModelProfileSchema = z
     maxOutputTokens: z.number().int().min(128).max(4_000_000).optional(),
     capabilities: ModelCapabilitiesSchema.optional(),
     reasoningEffort: ReasoningEffortSchema.optional(),
+    reasoningParamMap: z.string().max(4000).optional(),
     inputCostPer1M: z.number().nonnegative().default(0),
     outputCostPer1M: z.number().nonnegative().default(0),
     cacheReadCostPer1M: z.number().nonnegative().optional(),
@@ -309,6 +311,7 @@ function normalizeCandidate(r: z.input<typeof ModelRouteCandidateSchema>): Model
     ...(r.reasoningEffort !== undefined
       ? { reasoningEffort: r.reasoningEffort as ReasoningEffort }
       : {}),
+    ...(r.reasoningParamMap !== undefined ? { reasoningParamMap: r.reasoningParamMap } : {}),
     ...(r.cacheReadCostPer1M !== undefined ? { cacheReadCostPer1M: r.cacheReadCostPer1M } : {}),
     ...(r.cacheWriteCostPer1M !== undefined ? { cacheWriteCostPer1M: r.cacheWriteCostPer1M } : {}),
   };
@@ -343,6 +346,7 @@ function profileFromCandidate(
     inputCostPer1M: c.inputCostPer1M ?? 0,
     outputCostPer1M: c.outputCostPer1M ?? 0,
     reasoningEffort: c.reasoningEffort ?? 'default',
+    ...(c.reasoningParamMap !== undefined ? { reasoningParamMap: c.reasoningParamMap } : {}),
     ...(c.templateId !== undefined ? { templateId: c.templateId } : {}),
     ...(c.baseUrl !== undefined ? { baseUrl: c.baseUrl } : {}),
     ...(c.allowPrivateHost !== undefined ? { allowPrivateHost: c.allowPrivateHost } : {}),
@@ -570,6 +574,9 @@ export function synthesizeProvidersV2FromStudio(studio: ModelStudioConfig): Prov
       ...(prof.maxOutputTokens !== undefined ? { maxOutputTokens: prof.maxOutputTokens } : {}),
       ...(prof.capabilities !== undefined ? { capabilities: prof.capabilities } : {}),
       ...(prof.reasoningEffort !== undefined ? { reasoningEffort: prof.reasoningEffort } : {}),
+      ...(prof.reasoningParamMap !== undefined
+        ? { reasoningParamMap: prof.reasoningParamMap }
+        : {}),
       inputCostPer1M: prof.inputCostPer1M ?? 0,
       outputCostPer1M: prof.outputCostPer1M ?? 0,
       ...(prof.cacheReadCostPer1M !== undefined
@@ -682,6 +689,9 @@ export function compileProvidersV2ToStudio(v2: ProvidersConfigV2): ModelStudioCo
         ...(mdl.maxOutputTokens !== undefined ? { maxOutputTokens: mdl.maxOutputTokens } : {}),
         ...(mdl.capabilities !== undefined ? { capabilities: mdl.capabilities } : {}),
         ...(mdl.reasoningEffort !== undefined ? { reasoningEffort: mdl.reasoningEffort } : {}),
+        ...(mdl.reasoningParamMap !== undefined
+          ? { reasoningParamMap: mdl.reasoningParamMap }
+          : {}),
         ...(mdl.cacheReadCostPer1M !== undefined
           ? { cacheReadCostPer1M: mdl.cacheReadCostPer1M }
           : {}),

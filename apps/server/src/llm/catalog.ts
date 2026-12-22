@@ -110,6 +110,7 @@ export interface ModelRouteCandidate {
   readonly maxOutputTokens?: number | undefined;
   readonly capabilities?: ModelCapabilities | undefined;
   readonly reasoningEffort?: ReasoningEffort | undefined;
+  readonly reasoningParamMap?: string | undefined;
   readonly inputCostPer1M: number;
   readonly outputCostPer1M: number;
   readonly cacheReadCostPer1M?: number | undefined;
@@ -155,6 +156,7 @@ export function inferModelCapabilities(
     | 'contextWindow'
     | 'maxOutputTokens'
     | 'capabilities'
+    | 'reasoningParamMap'
   >,
 ): InferredModelMeta {
   const resolved = resolveModelMeta({
@@ -176,9 +178,11 @@ export function inferModelCapabilities(
     contextWindow: resolved.contextWindow,
     maxOutputTokens: resolved.maxOutputTokens,
     reasoningLevels: resolved.reasoningLevels,
-    ...(resolved.reasoningParamMap !== undefined
-      ? { reasoningParamMap: resolved.reasoningParamMap }
-      : {}),
+    ...(route.reasoningParamMap !== undefined
+      ? { reasoningParamMap: route.reasoningParamMap }
+      : resolved.reasoningParamMap !== undefined
+        ? { reasoningParamMap: resolved.reasoningParamMap }
+        : {}),
     capabilities: {
       vision: resolved.capabilities.vision,
       pdf: resolved.capabilities.pdf,
@@ -223,6 +227,7 @@ export function buildProviderOptionsForRoute(
     | 'apiProtocol'
     | 'modelKind'
     | 'reasoningEffort'
+    | 'reasoningParamMap'
     | 'capabilities'
   >,
   options: {
@@ -244,6 +249,9 @@ export function buildProviderOptionsForRoute(
     modelKind: route.modelKind,
     capabilities: route.capabilities,
     reasoningEffort: stripReasoning ? 'default' : (route.reasoningEffort ?? 'default'),
+    ...(route.reasoningParamMap !== undefined
+      ? { reasoningParamMap: route.reasoningParamMap }
+      : {}),
     cacheKey: stripCacheKey ? undefined : options.cacheKey,
     catalog: BUNDLED_CATALOG,
   });
