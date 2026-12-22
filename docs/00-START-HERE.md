@@ -1,6 +1,6 @@
 # 00 · START HERE — Ailora 接手第一小时
 
-> **Status**: Authoritative onboarding map (2026-12-16).  
+> **Status**: Authoritative onboarding map (2026-12-23).  
 > **Audience**: 新接手的工程师、审查者、AI coding agent。  
 > **Rule**: 先读这一页，按顺序读四份文档，再动代码。不要凭“个人助理 Agent 的常见做法”猜 Ailora 的语义。
 
@@ -28,7 +28,7 @@ Ailora 是一个**本地优先、单用户、有长期记忆与审美人格的�
 | 2 | 本页 + [`16-product-glossary.md`](16-product-glossary.md) | 产品概念与禁用标签。先能正确复述“约定 / 关注 / 足迹 / 收藏 / 请示”。 |
 | 3 | [`02-architecture.md`](02-architecture.md) | 两层角色 + 后台维护 + 11 个 server elements；一次对话如何变成 direct reply 或 durable Run。 |
 | 4 | [`17-implementation-status.md`](17-implementation-status.md) | 哪些已上线、哪些只是模块、哪些是路线图。**以这里为准，不要相信旧文档的完成时态。** |
-| 5 | [`09-mvp-roadmap-and-testing.md`](09-mvp-roadmap-and-testing.md) | 当前施工顺序 P2-1…P2-10、已发货状态与验收标准。 |
+| 5 | [`09-mvp-roadmap-and-testing.md`](09-mvp-roadmap-and-testing.md) | 当前已发货状态、历史 P2 项状态、测试/真实 E2E 基线与验收标准（最新基线以 `docs/17` 为准）。 |
 | 6 | 按任务读 | UI 改 [`06-ui-ux-spec.md`](06-ui-ux-spec.md) + [`../DESIGN.md`](../DESIGN.md)；数据改 [`04-data-and-memory.md`](04-data-and-memory.md)；安全改 [`07-security-and-self-mod.md`](07-security-and-self-mod.md)。 |
 
 ---
@@ -64,19 +64,20 @@ interaction/main-turn-router ── 纯聊天 ──► direct_reply（即时回
 apps/server/src/
   interaction/   网关、鉴权、One Agent Core（`agent-core.ts`）、Turn 控制面、消息/收藏/备份 HTTP
   orchestrator/  Run 状态机、内置固定例行流程（ADR-0056）、调度器、checkpointer、watchdog、ConcurrentRunPool
-  worker/        内置 peer agent 运行时、规范 Worker 工具集（见 `worker/builtin-tools.ts`）、外部 adapter、SKILL 目录
-  watch/         只读验收/足迹投影
+  worker/        内置 peer agent 运行时、规范 Worker 工具集（见 `worker/builtin-tools.ts`）、WorkerRuntime（builtin/acp/a2a）、SKILL 目录
+  watch/         只读观察：Layer 0 carrier floor、足迹投影（旧确定检查目录为历史只读）
   capabilities/  连接器、MCP、sandbox-broker 客户端、浏览器
   steward/       claims、压缩、dreaming、projector、housekeeping
   approval/      审批门（fail-closed）
   vault/         AES-256-GCM + Argon2id、cred:// 句柄、SSRF 防护
-  llm/           ModelGateway（model_usage 唯一写者）、目录、缓存、单一文本投影 `projection.ts`
+  llm/           ModelGateway（model_usage 唯一写者）、单一 ModelBinding、reasoning 回放、请求准入、目录、缓存、单一文本投影 `projection.ts`
   db/            node:sqlite、迁移、事务
   config/        配置与安全默认值
 packages/
   protocol/ design-tokens/ model-option-map/   （零 JSX）
 apps/web/         Vite + React + Tailwind v4；`web.test.tsx` 是 DOM 契约
 services/sandbox-broker/   无网络、只读、cap-drop=ALL 的隔离执行
+services/ailora-runner/    仅出站 WSS/HTTPS 的外部 Worker Runner（ACP/A2A、配对/撤销）
 scripts/         门禁、E2E、部署与仓库检查
 docs/            公开事实源；本地私有材料永不提交、永不互相引用
 ```
@@ -96,13 +97,13 @@ node scripts/check-public-repo.mjs
 node scripts/check-boundaries.mjs
 node scripts/check-foundation.mjs
 node scripts/e2e-live.mjs --mode=smoke   # S01–S13，live-only 场景诚实标 skipped，0 console/page errors
-pnpm e2e:phase2                         # ADR-0040/0041/0042 + 恢复/进度/human checkpoint/brief revision 确定性运行时门禁（10 checks，先 build）
+pnpm e2e:phase2                         # ADR-0040/0041/0042 + ADR-0069 Phase 3 + 恢复/进度/human checkpoint/brief revision 确定性运行时门禁（6 checks，先 build）
 ```
 
 - Node 24 LTS（仓库锁定 `.nvmrc`），pnpm 10。
 - 数据库是 `node:sqlite` + FTS5；没有 Postgres/Redis/外部向量库。
 - `pnpm dev` 起开发服务；E2E 会自起隔离实例，不需要手工造数据。
-- 当前测试基线（Phase 0 止血与瘦身后，2026-12-19）：server 55 suites / 496 tests，web 12 suites / 113 tests（含并入的 core 4 tests、英文渲染 13 项与全 EN 标点扫描），protocol 1 suite / 35 tests，design-tokens 1 suite / 6 tests，model-option-map 2 suites / 10 tests，broker 2 suites / 18 tests（17 broker + 1 真实 Docker 镜像，`AILORA_REQUIRE_DOCKER_INTEGRATION=1` 模式 19 项），`pnpm eval` 18/18，`pnpm verify` 全绿（628 文本文件、69 ADR、291 TS 边界文件/18 elements、49 表、318 链接、4 schemas、i18n 76 文件 0 违规 allowlist 3/3，含 AGENTS.md 18,255 B / docs/core 6 篇锚点门禁与 ADR-0043 `check-compat-release` stage N+1），E2E smoke 7 passed / 6 skipped / 0 failed（live-only 场景诚实标 skipped，0 console/page errors），`pnpm e2e:phase2` 10/10 确定性运行时边界门禁，真实模型连续验收 A01–A17 17/17（2026-12-19 UI 修复轮复审后最终复跑，79 screenshots，缓存门禁 violations none；长程暖缓存 A05 97.8%，短对话前缀复用 91.3%，成本 $0.0696）。
+- 当前测试基线（2026-12-23 ADR-0075/0076 Phase 1–3 后；详细以 [`17-implementation-status.md`](17-implementation-status.md) 为准）：server 85 suites / 846 tests，web 20 suites / 189 tests，runner 2 suites / 19 tests，protocol 1 suite / 39 tests，design-tokens 1 suite / 6 tests，model-option-map 2 suites / 15 tests，sandbox-broker 4 suites / 41 passed + 1 skipped (42)；`pnpm eval` 18/18；`pnpm verify` 全绿（928 文本文件、76 ADR 0001–0076、515 TS 边界文件/19 elements、49 表、336 链接、4 schemas、i18n 227 production web files 0 违规 allowlist 3/3、`AGENTS.md` 23,415 B / docs/core 6 篇锚点、`check-model-reasoning` 500 production files 0 call-site overrides、compat stage N+1）；E2E smoke 7 passed / 6 skipped / 0 failed（0 console/page errors）；`pnpm e2e:phase2` 6/6；`audit:ui --strict` 42 scenarios failed none（41 截图，初始 JS 实测 424,055 B / 491,520 B 预算）；真实模型连续验收 A01–A17 **17/17**（2026-12-23 ADR-0076 Phase 3 最终复跑，88 screenshots，成本 $0.0883，缓存诊断 0 warnings）。
 
 ---
 

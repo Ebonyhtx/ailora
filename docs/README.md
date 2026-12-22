@@ -1,7 +1,7 @@
-# Ailora Engineering Documentation (v9.0)
+# Ailora Engineering Documentation (v9.1)
 
-> **Status**: Authoritative Full-Lifecycle Architecture, Security & Literary Companion Design (2026-12-19)  
-> **Runtime**: two-layer agent roles (`main` → `worker`/`verifier`) + background maintenance (`steward`/Attention/Watch/heartbeat) over 11 import-bounded server elements (`config`, `db`, `llm`, `vault`, `approval`, `capabilities`, `worker`, `watch`, `orchestrator`, `steward`, `interaction`) and shared protocol/design packages.  
+> **Status**: Authoritative Full-Lifecycle Architecture, Security & Literary Companion Design (2026-12-23)  
+> **Runtime**: two-layer agent roles (`main` → `worker`/`verifier`) + background maintenance (`steward`/Attention/Watch/heartbeat) over 11 import-bounded server elements (`config`, `db`, `llm`, `vault`, `approval`, `capabilities`, `worker`, `watch`, `orchestrator`, `steward`, `interaction`), shared protocol/design packages, and the outbound-only `ailora-runner`; LLM execution resolves one immutable `ModelBinding` per candidate with provider-owned reasoning replay and process-local request admission (ADR-0075/0076).  
 > **Visual Explorers**: [`ailora-architecture-overview.html`](ailora-architecture-overview.html) for the architecture & ADR explorer; [`prototype/ailora-ui-v4-preview.html`](prototype/ailora-ui-v4-preview.html) is a **historical** UI explorer (labels superseded by `docs/06`).  
 > **Governance & Design**: [`../AGENTS.md`](../AGENTS.md) for hard invariants and [`../DESIGN.md`](../DESIGN.md) for UI craft rules.
 
@@ -18,12 +18,12 @@ This directory (`docs/`) is the **sole authoritative engineering & product desig
 | [`02-architecture.md`](02-architecture.md) | Role-Bounded Durable Runtime | `main`/`worker`/`verifier` agent roles + `steward`/Attention/Watch background maintenance over 11 server elements |
 | [`03-protocols-and-contracts.md`](03-protocols-and-contracts.md) | Typed Contracts & Sync | Zod domain commands, run state machine, HTTP/WSS stream, `event_log` + outbox |
 | [`04-data-and-memory.md`](04-data-and-memory.md) | Data, Memory & Backups | SQLite single source of truth, claims, attention queue, dreaming, trash |
-| [`schemas/`](schemas/) | JSON Schemas | Generated from `packages/protocol/src/manifests.ts` zod schemas via `scripts/generate-schemas.mjs` (`pnpm check:schemas` in `verify`) for `character`/`mcp`/`skill`/`board`; runtime validation stays zod-only. The stale SQL migration copies were removed (live migrations `0001`–`0037_thread_episodes_and_pinned_facts.sql` in `apps/server/src/db/migrations/` are authoritative and exercised by `migrate.ts`/tests; `check-foundation.mjs` checks DDL invariants on the initial migrations) |
+| [`schemas/`](schemas/) | JSON Schemas | Generated from `packages/protocol/src/manifests.ts` zod schemas via `scripts/generate-schemas.mjs` (`pnpm check:schemas` in `verify`) for `character`/`mcp`/`skill`/`board`; runtime validation stays zod-only. The stale SQL migration copies were removed (live migrations `0001`–`0042_model_usage_usage_scope.sql` in `apps/server/src/db/migrations/` are authoritative and exercised by `migrate.ts`/tests; `check-foundation.mjs` checks DDL invariants on the initial migrations) |
 | [`05-tech-stack.md`](05-tech-stack.md) | Tech Stack & Monorepo | Node 24/26, `node:sqlite` + FTS5 (live), `sqlite-vec`/Drizzle (planned), Hono, AI SDK, MCP, PWA/Expo/Tauri |
 | [`06-ui-ux-spec.md`](06-ui-ux-spec.md) | **Literary Companion UI/UX (v9.0)** | Top-center companion, bookmark ribbon, overlay panel (`足迹`/`请示`/`性格`; narrow-screen `浏览`), live browser session cards, composer blocks, deliverable cards |
 | [`07-security-and-self-mod.md`](07-security-and-self-mod.md) | Security & Evolution | Prompt-injection defense, surrogate egress, sandbox broker, safe declarative/skill evolution |
 | [`08-networking-and-deployment.md`](08-networking-and-deployment.md) | Connectivity & Ops | Cloud/LAN/tunnel routing, QR mutual pairing, 2C/2G compose, drain/recovery |
-| [`09-mvp-roadmap-and-testing.md`](09-mvp-roadmap-and-testing.md) | **Current State & Next Phases** | Shipped inventory, P2-1…P2-10 status with file anchors, Phase 3 clients, acceptance gates |
+| [`09-mvp-roadmap-and-testing.md`](09-mvp-roadmap-and-testing.md) | **Current State & Next Phases** | Shipped inventory, current test/E2E baseline, historical P2-1…P2-10 status with file anchors, acceptance gates |
 | [`10-engineering-standards.md`](10-engineering-standards.md) | Engineering Discipline | TS strictness, boundary linting, `AiloraError` taxonomy, secret-redacting logs, CI gates |
 | [`11-user-journeys-and-lifecycle.md`](11-user-journeys-and-lifecycle.md) | Lifecycle & Resilience | Day-0 onboarding, daily loop, offline outbox, degradation matrix, privacy exit |
 | [`12-cross-platform-ux-matrix.md`](12-cross-platform-ux-matrix.md) | Multi-Platform UX | Web (shipped) + Desktop/Mobile (v1.1), shortcuts, i18n |
@@ -41,4 +41,4 @@ This directory (`docs/`) is the **sole authoritative engineering & product desig
 | [`prototype/ailora-ui-v4-preview.html`](prototype/ailora-ui-v4-preview.html) | Historical Prototype | Early 4-platform / 4-theme preview; labels superseded by `docs/06` |
 | [`../evals/run-evals.mjs`](../evals/run-evals.mjs) | Runtime Contract Eval Baseline | 18 offline deterministic gates on real built modules + [`local-harness.mjs`](../evals/local-harness.mjs) (no external runner dependency) |
 | [`../deploy/docker/Dockerfile.core`](../deploy/docker/Dockerfile.core) | Container Templates | Distroless core/broker + `--network=none` sandbox images |
-| [`adr/ADR-INDEX.md`](adr/ADR-INDEX.md) | Decision Records | Indexed ADRs (`0001`–`0072`) |
+| [`adr/ADR-INDEX.md`](adr/ADR-INDEX.md) | Decision Records | Indexed ADRs (`0001`–`0076`) |
