@@ -36,7 +36,7 @@ export function EditorialDocView({
     dialogProps,
   } = useAiloraDialog(open, onClose);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(() => doc?.content_md ?? '');
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [canUndo, setCanUndo] = useState(false);

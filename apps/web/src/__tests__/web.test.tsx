@@ -921,9 +921,10 @@ describe('Ailora v9.0 Web App', () => {
     fireEvent.click(within(panel).getByText('自述'));
     await waitFor(() => {
       expect(screen.getByText(/关于这份手稿。它记着你替我取的称呼/)).toBeTruthy();
-      expect(document.querySelector('dialog[open]')).toBeTruthy();
+      const dialog = screen.getByRole('dialog', { name: '自述' });
+      expect(dialog.querySelector('em')?.textContent).toBe('写给初见与久伴的我们');
     });
-    const docDialog = document.querySelector('dialog[open]') as HTMLDialogElement;
+    const docDialog = screen.getByRole('dialog', { name: '自述' }) as HTMLDialogElement;
     expect(docDialog.querySelector('em')?.textContent).toBe('写给初见与久伴的我们');
     expect(within(docDialog).queryByRole('button', { name: '加粗' })).toBeNull();
     fireEvent.click(within(docDialog).getByRole('button', { name: '修改' }));
