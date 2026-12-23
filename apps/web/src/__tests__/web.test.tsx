@@ -1948,7 +1948,15 @@ describe('Ailora v9.0 Web App', () => {
       () => {
         expect(within(dlg).getByText('50%')).toBeTruthy();
         expect(within(dlg).getByText('主对话')).toBeTruthy();
-        expect(dlg.querySelector('.usage-recharts-wrap[role="img"]')).toBeTruthy();
+        const usageChart = dlg.querySelector(
+          '.usage-recharts-wrap[role="img"][data-metric-mode="tokens"]',
+        );
+        expect(usageChart).toBeTruthy();
+        expect(usageChart?.getAttribute('aria-label')).toContain('每日');
+        expect(within(dlg).getByRole('button', { name: '查看数据表' })).toBeTruthy();
+        expect(
+          within(dlg).getByRole('button', { name: '缓存命中' }).getAttribute('aria-pressed'),
+        ).toBe('false');
         expect(within(dlg).getByText('未收录价格')).toBeTruthy();
         expect(within(dlg).getByText(/1 次调用未收录价格/)).toBeTruthy();
       },

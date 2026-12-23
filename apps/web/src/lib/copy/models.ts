@@ -268,8 +268,20 @@ export interface ModelsCopy {
   readonly usageSeriesInput: string;
   readonly usageSeriesOutput: string;
   readonly usageSeriesCache: string;
-  readonly usageChartAria: string;
-  readonly usageBarAriaUnit: string;
+  readonly usageChartTokensBaseAria: string;
+  readonly usageChartTokensAria: string;
+  readonly usageChartCostAria: string;
+  readonly usageChartCallsAria: string;
+  readonly usageShowDataTable: string;
+  readonly usageHideDataTable: string;
+  readonly usageDataTableAria: string;
+  readonly usageTableDate: string;
+  readonly usageTableInput: string;
+  readonly usageTableOutput: string;
+  readonly usageTableCache: string;
+  readonly usageTableCalls: string;
+  readonly usageTableCost: string;
+  readonly usageChartKeyboardHint: string;
   readonly usageTooltipCache: string;
   readonly usageTooltipEstimate: string;
   readonly usageBreakdownTitle: string;
@@ -558,8 +570,20 @@ export const MODELS_ZH: ModelsCopy = {
   usageSeriesInput: '输入',
   usageSeriesOutput: '输出',
   usageSeriesCache: '缓存命中',
-  usageChartAria: '每日用量堆叠柱状图',
-  usageBarAriaUnit: ' tokens, ',
+  usageChartTokensBaseAria: '每日输入与输出用量走势图',
+  usageChartTokensAria: '每日输入、输出与缓存用量走势图',
+  usageChartCostAria: '每日估算费用柱状图',
+  usageChartCallsAria: '每日调用次数柱状图',
+  usageShowDataTable: '查看数据表',
+  usageHideDataTable: '收起数据表',
+  usageDataTableAria: '每日用量数据表',
+  usageTableDate: '日期',
+  usageTableInput: '输入',
+  usageTableOutput: '输出',
+  usageTableCache: '缓存命中',
+  usageTableCalls: '调用次数',
+  usageTableCost: '估算费用',
+  usageChartKeyboardHint: '聚焦图表后，用 ← → 键逐日查看',
   usageTooltipCache: '缓存',
   usageTooltipEstimate: '估算',
   usageBreakdownTitle: '各处耗费分布',
@@ -860,8 +884,20 @@ export const MODELS_EN: ModelsCopy = {
   usageSeriesInput: 'Input',
   usageSeriesOutput: 'Output',
   usageSeriesCache: 'Cache Hit',
-  usageChartAria: 'Daily usage stacked bar chart',
-  usageBarAriaUnit: ' tokens, ',
+  usageChartTokensBaseAria: 'Daily input and output token trend',
+  usageChartTokensAria: 'Daily input, output and cache token trend',
+  usageChartCostAria: 'Daily estimated cost bar chart',
+  usageChartCallsAria: 'Daily call count bar chart',
+  usageShowDataTable: 'View data table',
+  usageHideDataTable: 'Hide data table',
+  usageDataTableAria: 'Daily usage data table',
+  usageTableDate: 'Date',
+  usageTableInput: 'Input',
+  usageTableOutput: 'Output',
+  usageTableCache: 'Cache hit',
+  usageTableCalls: 'Calls',
+  usageTableCost: 'Est. cost',
+  usageChartKeyboardHint: 'Focus the chart and use ← → to step through days',
   usageTooltipCache: 'Cache',
   usageTooltipEstimate: 'Estimate',
   usageBreakdownTitle: 'Breakdown by Role',

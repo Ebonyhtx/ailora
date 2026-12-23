@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState, type KeyboardEvent } from 'react';
 import {
   Area,
   AreaChart,
@@ -12,9 +12,10 @@ import {
 } from 'recharts';
 import { LazyMotion, domLayout, m, useReducedMotion } from 'motion/react';
 import { AnimatedChartLine as ChartBar } from '../motion/icons/index.js';
-import { MOTION_SECONDS } from '../../lib/motion.js';
+import { MOTION_EASE_TUPLES, MOTION_SECONDS } from '../../lib/motion.js';
 import { useAiloraMotion } from '../../lib/motion-runtime.js';
 import { getSettingsCopy } from '../../lib/copy/settings-bundle.js';
+import type { ModelsCopy } from '../../lib/copy/models.js';
 import { Empty, EmptyMedia } from '../ui/Empty.js';
 import { DeskSkeleton } from '../ui/DeskSkeleton.js';
 import { SlidingNumber } from '../motion/SlidingNumber.js';
@@ -31,6 +32,25 @@ export interface UsageSectionProps {
 }
 
 type UsageMetricMode = 'tokens' | 'cost' | 'calls';
+
+export interface UsageChartRow {
+  readonly date: string;
+  readonly label: string;
+  readonly fullLabel: string;
+  readonly input: number;
+  readonly output: number;
+  readonly cache: number;
+  readonly cost: number;
+  readonly calls: number;
+}
+
+interface UsageTooltipRow {
+  readonly key: string;
+  readonly label: string;
+  readonly value: string;
+  readonly color?: string | undefined;
+  readonly emphasis?: boolean | undefined;
+}
 
 function formatCompactTokens(value: number, locale: LocaleCode, tenThousandSuffix = ''): string {
   if (!Number.isFinite(value) || value <= 0) return '0';
@@ -92,14 +112,115 @@ function formatDayLabel(dateStr: string, locale: LocaleCode): string {
   }
 }
 
-// Calm monochrome-slate & warm-taupe chart palette (zero pine green, crisp in light & dark).
+function formatFullDayLabel(dateStr: string, locale: LocaleCode): string {
+  const date = new Date(`${dateStr}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return dateStr;
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      timeZone: 'UTC',
+    }).format(date);
+  } catch {
+    return dateStr;
+  }
+}
+
+// Theme-aware chart series tokens (DTCG `--ailora-chart-*`), tuned for all four themes.
 const SERIES_COLORS = {
-  input: '#486575',
-  output: '#8b7355',
-  cache: '#78848f',
-  cost: '#486575',
-  calls: '#8b7355',
+  input: 'var(--ailora-chart-input)',
+  output: 'var(--ailora-chart-output)',
+  cache: 'var(--ailora-chart-cache)',
+  cost: 'var(--ailora-chart-input)',
+  calls: 'var(--ailora-chart-output)',
 } as const;
+
+function buildTooltipRows(
+  row: UsageChartRow,
+  metricMode: UsageMetricMode,
+  copy: ModelsCopy,
+  locale: LocaleCode,
+): readonly UsageTooltipRow[] {
+  const input: UsageTooltipRow = {
+    key: 'input',
+    label: copy.priceMetricInput,
+    value: formatCompactTokens(row.input, locale, ''),
+    color: SERIES_COLORS.input,
+  };
+  const output: UsageTooltipRow = {
+    key: 'output',
+    label: copy.priceMetricOutput,
+    value: formatCompactTokens(row.output, locale, ''),
+    color: SERIES_COLORS.output,
+  };
+  const cache: UsageTooltipRow = {
+    key: 'cache',
+    label: copy.usageTooltipCache,
+    value: formatCompactTokens(row.cache, locale, ''),
+    color: SERIES_COLORS.cache,
+  };
+  const calls: UsageTooltipRow = {
+    key: 'calls',
+    label: copy.usageModeCalls,
+    value: String(row.calls),
+    color: SERIES_COLORS.calls,
+  };
+  const estimate: UsageTooltipRow = {
+    key: 'estimate',
+    label: copy.usageTooltipEstimate,
+    value: formatCostUsd(row.cost, locale),
+    emphasis: true,
+  };
+  if (metricMode === 'cost') return [estimate, calls, input, output];
+  if (metricMode === 'calls') return [calls, input, output, estimate];
+  return [input, output, cache, estimate];
+}
+
+export interface UsageChartTooltipContentProps {
+  readonly active?: boolean | undefined;
+  readonly payload?: ReadonlyArray<{ readonly payload?: UsageChartRow | undefined }> | undefined;
+  readonly metricMode: UsageMetricMode;
+  readonly copy: ModelsCopy;
+  readonly locale: LocaleCode;
+}
+
+export function UsageChartTooltipContent({
+  active,
+  payload,
+  metricMode,
+  copy,
+  locale,
+}: UsageChartTooltipContentProps) {
+  const row = payload?.[0]?.payload;
+  if (!active || !row) return null;
+  const rows = buildTooltipRows(row, metricMode, copy, locale);
+  return (
+    <div className="usage-recharts-tooltip" aria-hidden="true">
+      <div className="usage-recharts-tooltip-date">{row.fullLabel}</div>
+      {rows.map((item) => (
+        <div
+          key={item.key}
+          className={`usage-recharts-tooltip-row${
+            item.emphasis ? ' usage-recharts-tooltip-cost' : ''
+          }`}
+        >
+          <span>
+            {item.color ? (
+              <span
+                className="usage-recharts-tooltip-dot"
+                style={{ background: item.color }}
+                aria-hidden="true"
+              />
+            ) : null}
+            {item.label}
+          </span>
+          <span>{item.value}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function UsageSection({
   locale,
@@ -113,6 +234,14 @@ export function UsageSection({
   const reduceMotion = useReducedMotion() || appMotion.reduced;
   const [metricMode, setMetricMode] = useState<UsageMetricMode>('tokens');
   const [showCacheSeries, setShowCacheSeries] = useState(false);
+  const [showDataTable, setShowDataTable] = useState(false);
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const chartId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const dataTableId = `usage-data-${chartId}`;
+  const chartHintId = `usage-hint-${chartId}`;
+  const gradInputId = `ailoraGradInput-${chartId}`;
+  const gradOutputId = `ailoraGradOutput-${chartId}`;
+  const gradCacheId = `ailoraGradCache-${chartId}`;
 
   const totals = usageBreakdown?.totals;
   const daily = usageBreakdown?.daily ?? [];
@@ -130,6 +259,14 @@ export function UsageSection({
     cost: copy.models.usageModeCost,
     calls: copy.models.usageModeCalls,
   };
+  const chartAriaLabel =
+    metricMode === 'tokens'
+      ? showCacheSeries
+        ? copy.models.usageChartTokensAria
+        : copy.models.usageChartTokensBaseAria
+      : metricMode === 'cost'
+        ? copy.models.usageChartCostAria
+        : copy.models.usageChartCallsAria;
   const compactTok = (v: number) =>
     formatCompactTokens(v, locale, copy.models.usageTenThousandSuffix);
 
@@ -188,11 +325,12 @@ export function UsageSection({
     [usageBreakdown?.by_model],
   );
 
-  const chartData = useMemo(
+  const chartData = useMemo<readonly UsageChartRow[]>(
     () =>
       daily.map((d) => ({
         date: d.date,
         label: formatDayLabel(d.date, locale),
+        fullLabel: formatFullDayLabel(d.date, locale),
         input: d.input_tokens,
         output: d.output_tokens,
         cache: d.cache_read_tokens,
@@ -202,60 +340,76 @@ export function UsageSection({
     [daily, locale],
   );
 
+  const activeRow =
+    activeIndex !== null && activeIndex >= 0 && activeIndex < chartData.length
+      ? chartData[activeIndex]
+      : undefined;
+
   const maxLayerTokens = Math.max(
     1,
     ...layers.map((layer) => layer.input_tokens + layer.output_tokens),
   );
 
-  const renderTooltip = ({
-    active,
-    payload,
-  }: {
-    active?: boolean;
-    payload?: ReadonlyArray<{ payload?: (typeof chartData)[number] }>;
-  }) => {
-    const row = payload?.[0]?.payload;
-    if (!active || !row) return null;
-    return (
-      <div className="usage-recharts-tooltip" role="status">
-        <div className="usage-recharts-tooltip-date">{row.label}</div>
-        <div className="usage-recharts-tooltip-row">
-          <span>
-            <span
-              className="usage-recharts-tooltip-dot"
-              style={{ background: SERIES_COLORS.input }}
-            />
-            {copy.models.priceMetricInput}
-          </span>
-          <span>{formatCompactTokens(row.input, locale, '')}</span>
-        </div>
-        <div className="usage-recharts-tooltip-row">
-          <span>
-            <span
-              className="usage-recharts-tooltip-dot"
-              style={{ background: SERIES_COLORS.output }}
-            />
-            {copy.models.priceMetricOutput}
-          </span>
-          <span>{formatCompactTokens(row.output, locale, '')}</span>
-        </div>
-        <div className="usage-recharts-tooltip-row">
-          <span>
-            <span
-              className="usage-recharts-tooltip-dot"
-              style={{ background: SERIES_COLORS.cache }}
-            />
-            {copy.models.usageTooltipCache}
-          </span>
-          <span>{formatCompactTokens(row.cache, locale, '')}</span>
-        </div>
-        <div className="usage-recharts-tooltip-row usage-recharts-tooltip-cost">
-          <span>{copy.models.usageTooltipEstimate}</span>
-          <span>{formatCostUsd(row.cost, locale)}</span>
-        </div>
-      </div>
-    );
+  const renderTooltip = (props: {
+    active?: boolean | undefined;
+    payload?: ReadonlyArray<{ readonly payload?: UsageChartRow | undefined }> | undefined;
+  }) => (
+    <UsageChartTooltipContent
+      active={props.active}
+      payload={props.payload}
+      metricMode={metricMode}
+      copy={copy.models}
+      locale={locale}
+    />
+  );
+
+  const handleChartFocus = () => {
+    if (chartData.length === 0) return;
+    if (activeIndex === null || activeIndex < 0 || activeIndex >= chartData.length) {
+      setActiveIndex(chartData.length - 1);
+    }
   };
+
+  const handleChartKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (chartData.length === 0) return;
+    const last = chartData.length - 1;
+    const current =
+      activeIndex !== null && activeIndex >= 0 && activeIndex <= last ? activeIndex : last;
+    let next = current;
+    if (event.key === 'ArrowRight') {
+      next = Math.min(last, current + 1);
+    } else if (event.key === 'ArrowLeft') {
+      next = Math.max(0, current - 1);
+    } else if (event.key === 'Home') {
+      next = 0;
+    } else if (event.key === 'End') {
+      next = last;
+    } else if (event.key === 'Escape') {
+      if (activeIndex !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        setActiveIndex(null);
+      }
+      return;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    setActiveIndex(next);
+  };
+
+  const tooltipCursor =
+    metricMode === 'tokens'
+      ? { stroke: 'var(--ailora-border-strong)', strokeDasharray: '3 3' }
+      : { fill: 'var(--ailora-surface-subtle)', opacity: 0.6 };
+
+  const activeDot = (color: string) => ({
+    r: 4,
+    strokeWidth: 2,
+    stroke: 'var(--ailora-surface-paper)',
+    fill: color,
+  });
+  const singleDot = (color: string) => (chartData.length === 1 ? { r: 3, fill: color } : false);
 
   return (
     <LazyMotion features={domLayout}>
@@ -431,125 +585,278 @@ export function UsageSection({
                   <span>{copy.usageEmptyTitle}</span>
                 </Empty>
               ) : (
-                <div
-                  className="usage-recharts-wrap"
-                  role="img"
-                  aria-label={copy.models.usageChartAria}
-                >
-                  <ResponsiveContainer width="100%" height="100%">
-                    {metricMode === 'tokens' ? (
-                      <AreaChart
-                        data={chartData}
-                        margin={{ top: 10, right: 12, left: 4, bottom: 2 }}
-                      >
-                        <defs>
-                          <linearGradient id="ailoraGradInput" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor={SERIES_COLORS.input} stopOpacity={0.22} />
-                            <stop offset="95%" stopColor={SERIES_COLORS.input} stopOpacity={0.01} />
-                          </linearGradient>
-                          <linearGradient id="ailoraGradOutput" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor={SERIES_COLORS.output} stopOpacity={0.22} />
-                            <stop
-                              offset="95%"
-                              stopColor={SERIES_COLORS.output}
-                              stopOpacity={0.01}
+                <div className="usage-chart-stage">
+                  <div
+                    className="usage-recharts-wrap"
+                    role="img"
+                    aria-label={chartAriaLabel}
+                    aria-describedby={chartHintId}
+                    tabIndex={0}
+                    data-metric-mode={metricMode}
+                    data-cache-series={showCacheSeries ? 'true' : 'false'}
+                    data-chart-motion={reduceMotion ? 'static' : 'animated'}
+                    onFocus={handleChartFocus}
+                    onBlur={() => setActiveIndex(null)}
+                    onKeyDown={handleChartKeyDown}
+                  >
+                    <m.div
+                      key={`${metricMode}:${showCacheSeries ? 'with-cache' : 'base'}`}
+                      className="usage-chart-motion"
+                      initial={reduceMotion ? false : { opacity: 0, y: appMotion.distance }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{
+                        duration: reduceMotion ? 0 : appMotion.duration,
+                        ease: MOTION_EASE_TUPLES.calm,
+                      }}
+                    >
+                      <ResponsiveContainer width="100%" height="100%">
+                        {metricMode === 'tokens' ? (
+                          <AreaChart
+                            data={chartData}
+                            accessibilityLayer={false}
+                            margin={{ top: 12, right: 14, left: 2, bottom: 2 }}
+                          >
+                            <defs>
+                              <linearGradient id={gradInputId} x1="0" y1="0" x2="0" y2="1">
+                                <stop
+                                  offset="4%"
+                                  stopColor={SERIES_COLORS.input}
+                                  stopOpacity={0.22}
+                                />
+                                <stop
+                                  offset="96%"
+                                  stopColor={SERIES_COLORS.input}
+                                  stopOpacity={0.015}
+                                />
+                              </linearGradient>
+                              <linearGradient id={gradOutputId} x1="0" y1="0" x2="0" y2="1">
+                                <stop
+                                  offset="4%"
+                                  stopColor={SERIES_COLORS.output}
+                                  stopOpacity={0.2}
+                                />
+                                <stop
+                                  offset="96%"
+                                  stopColor={SERIES_COLORS.output}
+                                  stopOpacity={0.015}
+                                />
+                              </linearGradient>
+                              <linearGradient id={gradCacheId} x1="0" y1="0" x2="0" y2="1">
+                                <stop
+                                  offset="4%"
+                                  stopColor={SERIES_COLORS.cache}
+                                  stopOpacity={0.17}
+                                />
+                                <stop
+                                  offset="96%"
+                                  stopColor={SERIES_COLORS.cache}
+                                  stopOpacity={0.01}
+                                />
+                              </linearGradient>
+                            </defs>
+                            <CartesianGrid
+                              vertical={false}
+                              stroke="var(--ailora-border-subtle)"
+                              strokeDasharray="2 5"
                             />
-                          </linearGradient>
-                          <linearGradient id="ailoraGradCache" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor={SERIES_COLORS.cache} stopOpacity={0.18} />
-                            <stop offset="95%" stopColor={SERIES_COLORS.cache} stopOpacity={0.01} />
-                          </linearGradient>
-                        </defs>
-                        <CartesianGrid
-                          vertical={false}
-                          stroke="var(--ailora-border-subtle)"
-                          strokeDasharray="3 4"
-                        />
-                        <XAxis
-                          dataKey="label"
-                          tickLine={false}
-                          axisLine={false}
-                          padding={{ left: 10, right: 10 }}
-                          tick={{ fill: 'var(--ailora-text-muted)', fontSize: 12 }}
-                        />
-                        <YAxis
-                          width={52}
-                          tickLine={false}
-                          axisLine={false}
-                          tickFormatter={(v: number) => compactTok(v)}
-                          tick={{ fill: 'var(--ailora-text-muted)', fontSize: 12 }}
-                        />
-                        <RechartsTooltip
-                          content={renderTooltip}
-                          cursor={{ stroke: 'var(--ailora-border-strong)' }}
-                        />
-                        {showCacheSeries ? (
-                          <Area
-                            type="monotone"
-                            dataKey="cache"
-                            stroke={SERIES_COLORS.cache}
-                            strokeWidth={1.75}
-                            fill="url(#ailoraGradCache)"
-                            isAnimationActive={false}
-                          />
-                        ) : null}
-                        <Area
-                          type="monotone"
-                          dataKey="input"
-                          stroke={SERIES_COLORS.input}
-                          strokeWidth={2}
-                          fill="url(#ailoraGradInput)"
-                          isAnimationActive={false}
-                        />
-                        <Area
-                          type="monotone"
-                          dataKey="output"
-                          stroke={SERIES_COLORS.output}
-                          strokeWidth={2}
-                          fill="url(#ailoraGradOutput)"
-                          isAnimationActive={false}
-                        />
-                      </AreaChart>
-                    ) : (
-                      <BarChart
-                        data={chartData}
-                        margin={{ top: 10, right: 12, left: 4, bottom: 2 }}
-                      >
-                        <CartesianGrid
-                          vertical={false}
-                          stroke="var(--ailora-border-subtle)"
-                          strokeDasharray="3 4"
-                        />
-                        <XAxis
-                          dataKey="label"
-                          tickLine={false}
-                          axisLine={false}
-                          padding={{ left: 10, right: 10 }}
-                          tick={{ fill: 'var(--ailora-text-muted)', fontSize: 12 }}
-                        />
-                        <YAxis
-                          width={52}
-                          tickLine={false}
-                          axisLine={false}
-                          tickFormatter={(v: number) =>
-                            metricMode === 'cost' ? formatCostUsd(v, locale) : String(v)
-                          }
-                          tick={{ fill: 'var(--ailora-text-muted)', fontSize: 12 }}
-                        />
-                        <RechartsTooltip
-                          content={renderTooltip}
-                          cursor={{ fill: 'var(--ailora-surface-subtle)', opacity: 0.6 }}
-                        />
-                        <Bar
-                          dataKey={metricMode === 'cost' ? 'cost' : 'calls'}
-                          fill={metricMode === 'cost' ? SERIES_COLORS.cost : SERIES_COLORS.calls}
-                          radius={[6, 6, 0, 0]}
-                          maxBarSize={32}
-                          isAnimationActive={false}
-                        />
-                      </BarChart>
-                    )}
-                  </ResponsiveContainer>
+                            <XAxis
+                              dataKey="label"
+                              tickLine={false}
+                              axisLine={false}
+                              tickMargin={10}
+                              minTickGap={16}
+                              interval="preserveStartEnd"
+                              padding={{ left: 8, right: 8 }}
+                              tick={{ fill: 'var(--ailora-text-muted)', fontSize: 12 }}
+                            />
+                            <YAxis
+                              width={52}
+                              tickLine={false}
+                              axisLine={false}
+                              tickMargin={6}
+                              tickCount={4}
+                              tickFormatter={(v: number) => compactTok(v)}
+                              tick={{ fill: 'var(--ailora-text-muted)', fontSize: 12 }}
+                            />
+                            <RechartsTooltip
+                              content={renderTooltip}
+                              cursor={tooltipCursor}
+                              allowEscapeViewBox={{ x: false, y: false }}
+                              wrapperStyle={{ zIndex: 30, pointerEvents: 'none' }}
+                              isAnimationActive={false}
+                            />
+                            {showCacheSeries ? (
+                              <Area
+                                type="monotone"
+                                dataKey="cache"
+                                stroke={SERIES_COLORS.cache}
+                                strokeWidth={1.75}
+                                strokeDasharray="5 4"
+                                fill={`url(#${gradCacheId})`}
+                                fillOpacity={1}
+                                dot={singleDot(SERIES_COLORS.cache)}
+                                activeDot={activeDot(SERIES_COLORS.cache)}
+                                isAnimationActive={false}
+                              />
+                            ) : null}
+                            <Area
+                              type="monotone"
+                              dataKey="input"
+                              stroke={SERIES_COLORS.input}
+                              strokeWidth={2}
+                              fill={`url(#${gradInputId})`}
+                              fillOpacity={1}
+                              dot={singleDot(SERIES_COLORS.input)}
+                              activeDot={activeDot(SERIES_COLORS.input)}
+                              isAnimationActive={false}
+                            />
+                            <Area
+                              type="monotone"
+                              dataKey="output"
+                              stroke={SERIES_COLORS.output}
+                              strokeWidth={2}
+                              fill={`url(#${gradOutputId})`}
+                              fillOpacity={1}
+                              dot={singleDot(SERIES_COLORS.output)}
+                              activeDot={activeDot(SERIES_COLORS.output)}
+                              isAnimationActive={false}
+                            />
+                          </AreaChart>
+                        ) : (
+                          <BarChart
+                            data={chartData}
+                            accessibilityLayer={false}
+                            margin={{ top: 12, right: 14, left: 2, bottom: 2 }}
+                          >
+                            <CartesianGrid
+                              vertical={false}
+                              stroke="var(--ailora-border-subtle)"
+                              strokeDasharray="2 5"
+                            />
+                            <XAxis
+                              dataKey="label"
+                              tickLine={false}
+                              axisLine={false}
+                              tickMargin={10}
+                              minTickGap={16}
+                              interval="preserveStartEnd"
+                              padding={{ left: 8, right: 8 }}
+                              tick={{ fill: 'var(--ailora-text-muted)', fontSize: 12 }}
+                            />
+                            <YAxis
+                              width={52}
+                              tickLine={false}
+                              axisLine={false}
+                              tickMargin={6}
+                              tickCount={4}
+                              tickFormatter={(v: number) =>
+                                metricMode === 'cost' ? formatCostUsd(v, locale) : String(v)
+                              }
+                              tick={{ fill: 'var(--ailora-text-muted)', fontSize: 12 }}
+                            />
+                            <RechartsTooltip
+                              content={renderTooltip}
+                              cursor={tooltipCursor}
+                              allowEscapeViewBox={{ x: false, y: false }}
+                              wrapperStyle={{ zIndex: 30, pointerEvents: 'none' }}
+                              isAnimationActive={false}
+                            />
+                            <Bar
+                              dataKey={metricMode === 'cost' ? 'cost' : 'calls'}
+                              fill={
+                                metricMode === 'cost' ? SERIES_COLORS.cost : SERIES_COLORS.calls
+                              }
+                              radius={[7, 7, 0, 0]}
+                              maxBarSize={34}
+                              minPointSize={2}
+                              isAnimationActive={false}
+                            />
+                          </BarChart>
+                        )}
+                      </ResponsiveContainer>
+                    </m.div>
+                  </div>
+
+                  <div
+                    className={`usage-chart-readout${activeRow ? '' : ' sr-only'}`}
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                  >
+                    {activeRow ? (
+                      <>
+                        <span className="usage-chart-readout-date">{activeRow.fullLabel}</span>
+                        {buildTooltipRows(activeRow, metricMode, copy.models, locale).map(
+                          (item) => (
+                            <span key={item.key} className="usage-chart-readout-item">
+                              {item.color ? (
+                                <span
+                                  className="usage-recharts-tooltip-dot"
+                                  style={{ background: item.color }}
+                                  aria-hidden="true"
+                                />
+                              ) : null}
+                              <span>{item.label}</span>
+                              <strong>{item.value}</strong>
+                            </span>
+                          ),
+                        )}
+                      </>
+                    ) : null}
+                  </div>
+
+                  <div className="usage-chart-footer">
+                    <button
+                      type="button"
+                      className="usage-data-toggle"
+                      aria-expanded={showDataTable}
+                      aria-controls={showDataTable ? dataTableId : undefined}
+                      onClick={() => setShowDataTable((v) => !v)}
+                    >
+                      {showDataTable
+                        ? copy.models.usageHideDataTable
+                        : copy.models.usageShowDataTable}
+                    </button>
+                    <span id={chartHintId} className="usage-chart-hint">
+                      {copy.models.usageChartKeyboardHint}
+                    </span>
+                  </div>
+
+                  {showDataTable ? (
+                    <div
+                      id={dataTableId}
+                      className="usage-data-table-wrap"
+                      role="region"
+                      aria-label={copy.models.usageDataTableAria}
+                      tabIndex={0}
+                    >
+                      <table className="usage-data-table">
+                        <caption className="sr-only">{copy.models.usageDataTableAria}</caption>
+                        <thead>
+                          <tr>
+                            <th scope="col">{copy.models.usageTableDate}</th>
+                            <th scope="col">{copy.models.usageTableInput}</th>
+                            <th scope="col">{copy.models.usageTableOutput}</th>
+                            <th scope="col">{copy.models.usageTableCache}</th>
+                            <th scope="col">{copy.models.usageTableCalls}</th>
+                            <th scope="col">{copy.models.usageTableCost}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {chartData.map((row) => (
+                            <tr key={row.date}>
+                              <th scope="row">{row.fullLabel}</th>
+                              <td>{formatCompactTokens(row.input, locale, '')}</td>
+                              <td>{formatCompactTokens(row.output, locale, '')}</td>
+                              <td>{formatCompactTokens(row.cache, locale, '')}</td>
+                              <td>{row.calls}</td>
+                              <td>{formatCostUsd(row.cost, locale)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : null}
                 </div>
               )}
             </section>
@@ -583,7 +890,10 @@ export function UsageSection({
                             transition={
                               reduceMotion
                                 ? { duration: 0 }
-                                : { duration: MOTION_SECONDS.gentle, ease: [0.16, 1, 0.3, 1] }
+                                : {
+                                    duration: MOTION_SECONDS.gentle,
+                                    ease: MOTION_EASE_TUPLES.calm,
+                                  }
                             }
                           />
                         </div>
