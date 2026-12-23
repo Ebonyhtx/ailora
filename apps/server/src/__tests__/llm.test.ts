@@ -1,10 +1,24 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { APICallError, Output, generateText, jsonSchema, stepCountIs, streamText, tool } from 'ai';
+import {
+  APICallError,
+  Output,
+  asSchema,
+  generateText,
+  jsonSchema,
+  stepCountIs,
+  streamText,
+  tool,
+} from 'ai';
 import { MockEmbeddingModelV4, MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import { describe, expect, it, vi } from 'vitest';
-import { AiloraError, MainTurnResponseSchema } from '@ailora/protocol';
+import {
+  AiloraError,
+  MainTurnResponseSchema,
+  ManagePluginInputSchema,
+  PluginNameSchema,
+} from '@ailora/protocol';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { createOpenAI } from '@ai-sdk/openai';
 import {
@@ -1808,6 +1822,15 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
 });
 
 describe('apps/server ModelGateway strict output schema providers', () => {
+  it('keeps model-facing plugin name schemas free of lookahead regexes', () => {
+    const serialized = JSON.stringify(asSchema(ManagePluginInputSchema).jsonSchema);
+    expect(serialized).not.toMatch(/\(\?[=!<]/);
+    expect(PluginNameSchema.safeParse('demo-plugin').success).toBe(true);
+    expect(PluginNameSchema.safeParse('demo..plugin').success).toBe(false);
+    expect(PluginNameSchema.safeParse('demo--plugin').success).toBe(false);
+    expect(PluginNameSchema.safeParse('-demo').success).toBe(false);
+  });
+
   it('sends MainTurnResponse strict schema with both fields required to OpenAI Responses', async () => {
     let requestBody: unknown;
     const provider = createOpenAI({

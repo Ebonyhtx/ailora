@@ -11,14 +11,22 @@ export const AGENT_PLUGIN_MCP_SCHEMA_URL =
 export const PLUGIN_NAME_PATTERN =
   /^(?=.{1,64}$)(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
 
+/**
+ * JSON-Schema-safe shape for model-facing tool schemas. Several OpenAI-compatible inference
+ * servers compile tool-schema `pattern` values into regex grammars that reject lookaheads, so
+ * the `--` / `..` exclusion stays in a runtime refinement while the wire pattern stays plain.
+ */
+const PLUGIN_NAME_WIRE_PATTERN = /^[a-z0-9](?:[a-z0-9.-]{0,62}[a-z0-9])?$/;
+
+const PLUGIN_NAME_ERROR_MESSAGE =
+  'Plugin name must be 1-64 lowercase letters/digits/-/. with alphanumeric ends and no -- or ..';
+
 export const PluginNameSchema = z
   .string()
   .min(1)
   .max(64)
-  .regex(
-    PLUGIN_NAME_PATTERN,
-    'Plugin name must be 1-64 lowercase letters/digits/-/. with alphanumeric ends and no -- or ..',
-  );
+  .regex(PLUGIN_NAME_WIRE_PATTERN, PLUGIN_NAME_ERROR_MESSAGE)
+  .refine((value) => PLUGIN_NAME_PATTERN.test(value), PLUGIN_NAME_ERROR_MESSAGE);
 
 export const AgentPluginManifestSchema = z
   .object({
