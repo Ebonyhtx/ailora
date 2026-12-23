@@ -17,6 +17,7 @@
     "@ailora/model-option-map": "workspace:*",
     "@ailora/protocol": "workspace:*",
     "@base-ui/react": "1.9.0",
+    "@paper-design/shaders-react": "0.0.84",
     "@phosphor-icons/react": "2.1.10",
     "@tanstack/react-virtual": "^3.13.0",
     "class-variance-authority": "^0.7.1",

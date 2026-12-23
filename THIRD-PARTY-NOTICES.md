@@ -55,3 +55,20 @@ The local SVG marks live in `apps/web/public/assets/provider-logos/` and are bun
 | `lm-studio.svg` | `lm-studio` / `mono` | MIT | `https://github.com/glincker/thesvg/blob/a4e63d1930b012ea032008e8991740e073b4d1b8/public/icons/lm-studio/mono.svg` |
 | `xai.svg` | `xai` / `mono` | MIT | `https://github.com/glincker/thesvg/blob/a4e63d1930b012ea032008e8991740e073b4d1b8/public/icons/xai/mono.svg` |
 | `github.svg` | `github` / `mono` | CC0-1.0 | `https://github.com/glincker/thesvg/blob/a4e63d1930b012ea032008e8991740e073b4d1b8/public/icons/github/mono.svg` |
+
+## Paper Shaders (Optional Web UI Decoration)
+
+- **Packages**: `@paper-design/shaders-react@0.0.84` and transitive `@paper-design/shaders@0.0.84` (declared only in `apps/web/package.json`).
+- **License**: Apache-2.0 for both packages; the upstream `NOTICE` is reproduced verbatim below.
+- **Source**: `https://github.com/paper-design/shaders` / `https://shaders.paper.design` (pinned via `pnpm-lock.yaml`).
+- **Bundled attribution (upstream NOTICE)**:
+
+  ```text
+  Paper Shaders
+  Copyright 2026 Paper
+
+  Powered by Paper Shaders:
+  https://shaders.paper.design
+  ```
+
+- **Usage**: A lazy-loaded, decorative WebGL2 paper-fiber layer (`apps/web/src/components/PaperShimmer.tsx` + `PaperShimmerCanvas.tsx`, ADR-0081) rendered only on startup/onboarding and listed empty surfaces. It uses the `PaperTexture` preset's built-in fragment shader with resolved colors and its bundled noise image; Ailora's color/opacity/motion treatment is applied by CSS. The package imports no network, analytics, or telemetry code, and no CDN or runtime fetch is used. When WebGL2 is unavailable or motion is off/reduced, the shader chunk is not loaded and the existing static `.ailora-grain` paper texture remains.

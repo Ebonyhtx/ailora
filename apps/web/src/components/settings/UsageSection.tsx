@@ -18,6 +18,7 @@ import { getSettingsCopy } from '../../lib/copy/settings-bundle.js';
 import type { ModelsCopy } from '../../lib/copy/models.js';
 import { Empty, EmptyMedia } from '../ui/Empty.js';
 import { DeskSkeleton } from '../ui/DeskSkeleton.js';
+import { PaperShimmer } from '../PaperShimmer.js';
 import { SlidingNumber } from '../motion/SlidingNumber.js';
 import { NumberTicker } from '../magicui/number-ticker.js';
 import { AnimatedBackground } from '../motion-primitives/animated-background.js';
@@ -579,6 +580,7 @@ export function UsageSection({
 
               {daily.length === 0 ? (
                 <Empty className="usage-empty">
+                  <PaperShimmer variant="empty" />
                   <EmptyMedia>
                     <ChartBar size={20} aria-hidden="true" />
                   </EmptyMedia>
@@ -937,6 +939,7 @@ export function UsageSection({
 
             {totalTokens === 0 && hasAnyUsage ? (
               <Empty className="usage-empty">
+                <PaperShimmer variant="empty" />
                 <EmptyMedia>
                   <ChartBar size={20} aria-hidden="true" />
                 </EmptyMedia>

@@ -42,6 +42,9 @@
     color: var(--ailora-text-muted);
   }
   .onboarding-card {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
     gap: 18px;
