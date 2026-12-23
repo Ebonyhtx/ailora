@@ -1,5 +1,7 @@
 import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
+  DeclarativeAnswerPayload,
+  DeclarativeAnswerRecord,
   EventLogEntry,
   PresenceState,
   ProgressState,
@@ -1354,6 +1356,14 @@ export function App() {
             .then((r) => setRequests(r.items))
             .catch(() => undefined);
         });
+      } else if (t === 'message.updated') {
+        const eventThreadId =
+          typeof evt.payload['thread_id'] === 'string' ? evt.payload['thread_id'] : undefined;
+        if (!eventThreadId || eventThreadId === activeThreadIdRef.current) {
+          scheduleCoalescedRefresh('messages:active', () => {
+            void loadMessagesForThread(activeThreadIdRef.current);
+          });
+        }
       } else if (t === 'run.updated' || t === 'run.step.updated') {
         scheduleCoalescedRefresh('runs', () => {
           void ailoraApi
@@ -2237,6 +2247,40 @@ export function App() {
     [cancelCoalescedRefresh, loadMessagesForThread, threads],
   );
 
+  const handleSubmitDeclarativeAnswer = useCallback(
+    async (
+      messageId: string,
+      blockId: string,
+      payload: DeclarativeAnswerPayload,
+    ): Promise<DeclarativeAnswerRecord> => {
+      const result = await ailoraApi.submitDeclarativeAnswer(messageId, blockId, payload);
+      setMessages((prev) =>
+        prev.map((message) => {
+          if (message.id !== messageId) return message;
+          try {
+            const parsed = JSON.parse(message.content_json) as Record<string, unknown>;
+            const existingRaw = parsed['block_answers'];
+            const existing =
+              existingRaw && typeof existingRaw === 'object' && !Array.isArray(existingRaw)
+                ? (existingRaw as Record<string, unknown>)
+                : {};
+            return {
+              ...message,
+              content_json: JSON.stringify({
+                ...parsed,
+                block_answers: { ...existing, [blockId]: result.answer },
+              }),
+            };
+          } catch {
+            return message;
+          }
+        }),
+      );
+      return result.answer;
+    },
+    [],
+  );
+
   // Ephemeral chat slips
   const handleResolveChoice = useCallback(
     (
@@ -2973,6 +3017,7 @@ export function App() {
                   onResolveChoice={(messageId, label, selectedIds, answers) =>
                     handleResolveChoice(messageId, label, selectedIds, answers)
                   }
+                  onSubmitDeclarativeAnswer={handleSubmitDeclarativeAnswer}
                   onApproveSlip={handleApproveSlip}
                   onDecideCheckpoint={(_messageId, checkpointId, decision, comment) =>
                     handleDecideCheckpoint(checkpointId, decision, comment)

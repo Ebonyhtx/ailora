@@ -3069,6 +3069,118 @@ describe('Ailora v9.0 Web App', () => {
     });
   });
 
+  it('refreshes the active thread when a declarative block answer emits message.updated', async () => {
+    const muxRef: { current: AiloraWsMultiplexer | null } = { current: null };
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(function (
+      this: AiloraWsMultiplexer,
+    ) {
+      muxRef.current = this;
+    });
+    vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
+    const fixtures = makeDefaultApiFixtures();
+    const declarativeMessage = {
+      id: 'msg_decl_refresh',
+      thread_id: 'thread_main',
+      role: 'ailora',
+      content_json: JSON.stringify({
+        text: '',
+        blocks: [
+          {
+            type: 'rating',
+            schema_version: '1.1',
+            id: 'mood',
+            title: '感受',
+            max: 5,
+          },
+        ],
+      }),
+      client_mutation_id: null,
+      run_id: null,
+      unread: 0,
+      created_at: '2026-12-19T10:00:03.000Z',
+    };
+    let messages = [...(fixtures.messagesByThread.thread_main ?? []), declarativeMessage];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/session') return jsonResponse(fixtures.session);
+      if (url === '/api/settings') return jsonResponse(fixtures.settings);
+      if (url === '/api/character') return jsonResponse(fixtures.character);
+      if (url.startsWith('/api/threads?')) return jsonResponse({ items: fixtures.threads });
+      if (url.startsWith('/api/threads/thread_main/messages')) {
+        return jsonResponse({ items: messages, next_cursor: null, active_stream: null });
+      }
+      if (url === '/api/runs') return jsonResponse({ items: fixtures.runs });
+      if (url === '/api/routines') return jsonResponse({ routines: fixtures.routines });
+      if (url === '/api/requests') return jsonResponse({ items: fixtures.requests });
+      if (url === '/api/goals') return jsonResponse({ items: fixtures.goals });
+      if (url === '/api/boards') return jsonResponse({ items: fixtures.boards });
+      if (url === '/api/library') return jsonResponse({ items: fixtures.library });
+      if (url === '/api/identity/files') return jsonResponse({ items: fixtures.identityDocs });
+      if (url === '/api/devices') return jsonResponse({ items: fixtures.devices });
+      if (url === '/api/models/config') return jsonResponse(fixtures.modelConfig);
+      if (url.startsWith('/api/sync/events')) return jsonResponse({ items: [], next_seq: 1 });
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole('radiogroup', { name: '感受' })).toBeTruthy();
+    });
+    expect(screen.queryByText('已记下')).toBeNull();
+    messages = messages.map((message) =>
+      message.id === 'msg_decl_refresh'
+        ? {
+            ...message,
+            content_json: JSON.stringify({
+              text: '',
+              blocks: [
+                {
+                  type: 'rating',
+                  schema_version: '1.1',
+                  id: 'mood',
+                  title: '感受',
+                  max: 5,
+                },
+              ],
+              block_answers: {
+                mood: {
+                  schema_version: '1.1',
+                  type: 'rating',
+                  block_id: 'mood',
+                  value: 4,
+                  submitted_at: '2026-12-19T10:00:04.000Z',
+                  submitted_by_device_id: 'dev_1',
+                  receipt_id: 'drc_92345678-1234-1234-1234-123456789abc',
+                },
+              },
+            }),
+          }
+        : message,
+    );
+    const mux = muxRef.current as unknown as { handleWsFrame: (frame: unknown) => void };
+    await act(async () => {
+      mux.handleWsFrame({
+        kind: 'event',
+        event: {
+          seq: 1,
+          event_type: 'message.updated',
+          entity_type: 'message',
+          entity_id: 'msg_decl_refresh',
+          payload: { message_id: 'msg_decl_refresh', thread_id: 'thread_main' },
+          is_tombstone: false,
+          created_at: '2026-12-19T10:00:04.000Z',
+        },
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByText('已记下')).toBeTruthy();
+      expect(
+        (screen.getByRole('radio', { name: '评 4 分（满分 5）' }) as HTMLInputElement).checked,
+      ).toBe(true);
+    });
+  });
+
   it('merges full HTML docs into buildSandboxedBoardDocument without nesting doctype or height seams', () => {
     const rawFullDoc = [
       '<!doctype html>',

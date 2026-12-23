@@ -28,6 +28,7 @@ export type ProgressState = z.infer<typeof ProgressStateSchema>;
 
 export const EventTypeSchema = z.enum([
   'message.created',
+  'message.updated',
   'card.updated',
   'capsule.updated',
   'routine.updated',

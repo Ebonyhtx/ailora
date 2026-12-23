@@ -15,6 +15,11 @@ import {
   MICRO_CARD_CSP,
   MICRO_CARD_SANDBOX,
   ContentBlockSchema,
+  DECLARATIVE_UI_PROTOCOL_VERSION,
+  DeclarativeAnswerPayloadSchema,
+  DeclarativeAnswerRecordSchema,
+  DeclarativeUiComponentSchema,
+  validateDeclarativeAnswer,
   DelegateWorkerInputSchema,
   DeliveryIntentSchema,
   InteractionCardPayloadSchema,
@@ -579,6 +584,306 @@ describe('@ailora/protocol manifests & attention signals', () => {
         updated_at: '2026-12-13T10:00:00Z',
       }).success,
     ).toBe(true);
+  });
+
+  it('validates declarative light interaction v1.1 components and typed answers (ADR-0080)', () => {
+    expect(DECLARATIVE_UI_PROTOCOL_VERSION).toBe('1.1');
+    const comparison = {
+      type: 'comparison_table',
+      schema_version: '1.1',
+      id: 'plan_compare',
+      title: '方案对比',
+      columns: [
+        { id: 'a', label: '甲' },
+        { id: 'b', label: '乙' },
+      ],
+      rows: [{ id: 'price', label: '价格', cells: ['10', '20'] }],
+    } as const;
+    const parsedComparison = DeclarativeUiComponentSchema.safeParse(comparison);
+    expect(parsedComparison.success).toBe(true);
+    const comparisonComponent = DeclarativeUiComponentSchema.parse(comparison);
+    if (parsedComparison.success) {
+      expect(parsedComparison.data.type).toBe('comparison_table');
+      if (parsedComparison.data.type === 'comparison_table') {
+        expect(parsedComparison.data.selection_mode).toBe('single');
+      }
+    }
+    expect(
+      DeclarativeUiComponentSchema.safeParse({
+        type: 'slider',
+        schema_version: '1.1',
+        id: 'budget',
+        title: '预算',
+        min: 0,
+        max: 100,
+        step: 5,
+        default_value: 40,
+        unit: '%',
+      }).success,
+    ).toBe(true);
+    expect(
+      DeclarativeUiComponentSchema.safeParse({
+        type: 'rating',
+        schema_version: '1.1',
+        id: 'mood',
+        title: '今天感觉如何',
+        max: 5,
+        default_value: 3,
+        min_label: '低',
+        max_label: '高',
+      }).success,
+    ).toBe(true);
+    // ContentBlockSchema includes the declarative variants.
+    expect(ContentBlockSchema.safeParse(comparison).success).toBe(true);
+
+    const invalidComponents: unknown[] = [
+      { ...comparison, schema_version: '1.0' },
+      { ...comparison, type: 'html' },
+      { ...comparison, extra: true },
+      { ...comparison, title: undefined },
+      { ...comparison, title: 'bad\u0000text' },
+      { ...comparison, title: 'x'.repeat(121) },
+      {
+        ...comparison,
+        columns: [
+          { id: 'a', label: '甲' },
+          { id: 'a', label: '乙' },
+        ],
+      },
+      {
+        ...comparison,
+        columns: Array.from({ length: 6 }, (_, i) => ({ id: `c${i}`, label: `列${i}` })),
+        rows: [{ id: 'r', label: '行', cells: Array.from({ length: 6 }, () => 'x') }],
+      },
+      {
+        ...comparison,
+        rows: [{ id: 'price', label: '价格', cells: ['only-one'] }],
+      },
+      {
+        ...comparison,
+        rows: Array.from({ length: 21 }, (_, i) => ({
+          id: `r${i}`,
+          label: `行${i}`,
+          cells: ['a', 'b'],
+        })),
+      },
+      {
+        ...comparison,
+        rows: [{ id: 'price', label: '价格', cells: ['x'.repeat(401), 'b'] }],
+      },
+      {
+        ...comparison,
+        selection_mode: 'multi',
+        max_selections: 3,
+      },
+      {
+        type: 'slider',
+        schema_version: '1.1',
+        id: 'bad_slider',
+        title: '坏滑块',
+        min: 10,
+        max: 10,
+        step: 1,
+      },
+      {
+        type: 'slider',
+        schema_version: '1.1',
+        id: 'bad_slider_step',
+        title: '坏步长',
+        min: 0,
+        max: 100,
+        step: 0,
+      },
+      {
+        type: 'slider',
+        schema_version: '1.1',
+        id: 'bad_slider_default',
+        title: '坏默认值',
+        min: 0,
+        max: 100,
+        step: 10,
+        default_value: 15,
+      },
+      {
+        type: 'slider',
+        schema_version: '1.1',
+        id: 'bad_slider_range',
+        title: '坏范围',
+        min: 0,
+        max: 2_000_000,
+        step: 1,
+      },
+      {
+        type: 'slider',
+        schema_version: '1.1',
+        id: 'bad_slider_max_off_step',
+        title: '最大值不对齐',
+        min: 0,
+        max: 10,
+        step: 3,
+      },
+      {
+        type: 'slider',
+        schema_version: '1.1',
+        id: 'bad_slider_steps',
+        title: '步数过多',
+        min: 0,
+        max: 1000,
+        step: 0.01,
+      },
+      {
+        type: 'rating',
+        schema_version: '1.1',
+        id: 'bad_rating',
+        title: '坏评分',
+        max: 11,
+      },
+      {
+        type: 'rating',
+        schema_version: '1.1',
+        id: 'bad_rating_default',
+        title: '坏默认评分',
+        max: 5,
+        default_value: 6,
+      },
+    ];
+    for (const invalid of invalidComponents) {
+      expect(DeclarativeUiComponentSchema.safeParse(invalid).success).toBe(false);
+    }
+
+    // XSS-like text is ordinary data, never markup or an expression field.
+    const literal = DeclarativeUiComponentSchema.safeParse({
+      ...comparison,
+      title: '<img src=x onerror=alert(1)>',
+      rows: [{ id: 'price', label: '<b>价格</b>', cells: ['<script>alert(1)</script>', 'b'] }],
+    });
+    expect(literal.success).toBe(true);
+    if (literal.success && literal.data.type === 'comparison_table') {
+      expect(literal.data.title).toBe('<img src=x onerror=alert(1)>');
+      expect(literal.data.rows[0]?.cells[0]).toBe('<script>alert(1)</script>');
+    }
+
+    const singleAnswer = DeclarativeAnswerPayloadSchema.safeParse({
+      schema_version: '1.1',
+      type: 'comparison_table',
+      selected_column_ids: ['a'],
+    });
+    expect(singleAnswer.success).toBe(true);
+    if (singleAnswer.success && parsedComparison.success) {
+      expect(validateDeclarativeAnswer(comparisonComponent, singleAnswer.data)).toEqual({
+        ok: true,
+      });
+    }
+    const multi = DeclarativeUiComponentSchema.parse({
+      ...comparison,
+      selection_mode: 'multi',
+      max_selections: 2,
+    });
+    expect(
+      validateDeclarativeAnswer(multi, {
+        schema_version: '1.1',
+        type: 'comparison_table',
+        selected_column_ids: ['a', 'b'],
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      validateDeclarativeAnswer(multi, {
+        schema_version: '1.1',
+        type: 'comparison_table',
+        selected_column_ids: ['a', 'b', 'c'],
+      }),
+    ).toMatchObject({ ok: false, issues: expect.arrayContaining(['unknown_selected_column']) });
+    expect(
+      validateDeclarativeAnswer(multi, {
+        schema_version: '1.1',
+        type: 'comparison_table',
+        selected_column_ids: ['a', 'a'],
+      }),
+    ).toMatchObject({ ok: false, issues: expect.arrayContaining(['duplicate_selected_column']) });
+    expect(
+      DeclarativeAnswerPayloadSchema.safeParse({
+        schema_version: '1.1',
+        type: 'comparison_table',
+        selected_column_ids: ['a', 'a'],
+      }).success,
+    ).toBe(false);
+    expect(
+      validateDeclarativeAnswer(comparisonComponent, {
+        schema_version: '1.1',
+        type: 'slider',
+        value: 50,
+      }),
+    ).toMatchObject({ ok: false, issues: expect.arrayContaining(['component_type_mismatch']) });
+
+    const slider = DeclarativeUiComponentSchema.parse({
+      type: 'slider',
+      schema_version: '1.1',
+      id: 'budget',
+      title: '预算',
+      min: 0,
+      max: 100,
+      step: 5,
+    });
+    expect(
+      validateDeclarativeAnswer(slider, { schema_version: '1.1', type: 'slider', value: 45 }),
+    ).toEqual({ ok: true });
+    expect(
+      validateDeclarativeAnswer(slider, { schema_version: '1.1', type: 'slider', value: 43 }),
+    ).toMatchObject({ ok: false, issues: expect.arrayContaining(['slider_value_off_step']) });
+    expect(
+      validateDeclarativeAnswer(slider, { schema_version: '1.1', type: 'slider', value: 101 }),
+    ).toMatchObject({ ok: false, issues: expect.arrayContaining(['slider_value_out_of_range']) });
+
+    const rating = DeclarativeUiComponentSchema.parse({
+      type: 'rating',
+      schema_version: '1.1',
+      id: 'mood',
+      title: '感受',
+      max: 5,
+    });
+    expect(
+      validateDeclarativeAnswer(rating, { schema_version: '1.1', type: 'rating', value: 5 }),
+    ).toEqual({ ok: true });
+    expect(
+      validateDeclarativeAnswer(rating, { schema_version: '1.1', type: 'rating', value: 6 }),
+    ).toMatchObject({ ok: false, issues: expect.arrayContaining(['rating_value_out_of_range']) });
+    expect(
+      DeclarativeAnswerPayloadSchema.safeParse({
+        schema_version: '1.1',
+        type: 'rating',
+        value: 3,
+        extra: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      DeclarativeAnswerPayloadSchema.safeParse({
+        schema_version: '1.0',
+        type: 'rating',
+        value: 3,
+      }).success,
+    ).toBe(false);
+    expect(
+      DeclarativeAnswerRecordSchema.safeParse({
+        schema_version: '1.1',
+        type: 'rating',
+        block_id: 'mood',
+        value: 4,
+        submitted_at: '2026-12-23T10:00:00Z',
+        submitted_by_device_id: 'dev_1',
+        receipt_id: 'drc_12345678-1234-1234-1234-123456789abc',
+      }).success,
+    ).toBe(true);
+    expect(
+      DeclarativeAnswerRecordSchema.safeParse({
+        schema_version: '1.1',
+        type: 'rating',
+        block_id: 'mood',
+        value: 4,
+        submitted_at: '2026-12-23T10:00:00Z',
+        submitted_by_device_id: 'dev_1',
+        receipt_id: 'not-a-receipt',
+      }).success,
+    ).toBe(false);
   });
 });
 

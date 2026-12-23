@@ -12,6 +12,8 @@ export interface PromptContextInput {
   readonly threadSummary?: string | undefined;
   readonly localDate: string;
   readonly activeRunDelta?: string | undefined;
+  /** Bounded typed answers submitted on declarative light interaction blocks (ADR-0080). */
+  readonly declarativeAnswers?: string | undefined;
   readonly archivalClaims?: readonly string[] | undefined;
   readonly recentTurnsText?: string | undefined;
   /** Line-level deltas for memory/portrait docs changed since the previous turn. */
@@ -67,6 +69,9 @@ export function buildPrefixStablePrompt(input: PromptContextInput): ComposedProm
 
   if (input.activeRunDelta?.trim()) {
     dynamicParts.push(`<active_run_delta>\n${input.activeRunDelta.trim()}\n</active_run_delta>`);
+  }
+  if (input.declarativeAnswers?.trim()) {
+    dynamicParts.push(input.declarativeAnswers.trim());
   }
   if (input.archivalClaims && input.archivalClaims.length > 0) {
     dynamicParts.push(

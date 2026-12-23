@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DeclarativeUiComponentSchema } from './declarative-ui.js';
 
 /**
  * Rich multi-modal content blocks rendered natively inside the dialogue stream
@@ -7,7 +8,7 @@ import { z } from 'zod';
 /** Maximum self-contained HTML size accepted for a published interactive app. */
 export const MAX_BOARD_HTML_BYTES = 1_048_576;
 
-export const ContentBlockSchema = z.discriminatedUnion('type', [
+const CoreContentBlockSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('text'),
@@ -148,6 +149,8 @@ export const ContentBlockSchema = z.discriminatedUnion('type', [
     })
     .strict(),
 ]);
+
+export const ContentBlockSchema = z.union([CoreContentBlockSchema, DeclarativeUiComponentSchema]);
 
 export type ContentBlock = z.infer<typeof ContentBlockSchema>;
 

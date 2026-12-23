@@ -1628,6 +1628,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         threadId: 'thread_main',
         traceId: 'tr_m3_tools',
         flushEvents: () => undefined,
+        emittedDeclarativeBlockIds: new Set<string>(),
         onBlocksEmitted: (blocks) => {
           emittedGalleryBlocks.push(...blocks);
         },
@@ -1756,6 +1757,102 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(tableRes.ok).toBe(true);
       expect(tableRes.block_types).toEqual(['table']);
       expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks + 1);
+      const declarativeRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'comparison_table',
+            schema_version: '1.1',
+            id: 'compare_one',
+            title: '方案对比',
+            columns: [
+              { id: 'a', label: '甲' },
+              { id: 'b', label: '乙' },
+            ],
+            rows: [{ id: 'price', label: '价格', cells: ['10', '20'] }],
+          },
+          {
+            type: 'slider',
+            schema_version: '1.1',
+            id: 'budget_one',
+            title: '预算',
+            min: 0,
+            max: 100,
+            step: 5,
+          },
+          {
+            type: 'rating',
+            schema_version: '1.1',
+            id: 'mood_one',
+            title: '感受',
+            max: 5,
+          },
+        ],
+      })) as { ok: boolean; block_types?: string[]; rendered_count?: number };
+      expect(declarativeRes.ok).toBe(true);
+      expect(declarativeRes.block_types).toEqual(['comparison_table', 'slider', 'rating']);
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks + 4);
+      const invalidDeclarativeRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'rating',
+            schema_version: '1.0',
+            id: 'bad_one',
+            title: '旧版本',
+            max: 5,
+          },
+        ],
+      })) as { ok: boolean; issues?: string[] };
+      expect(invalidDeclarativeRes.ok).toBe(false);
+      expect(
+        invalidDeclarativeRes.issues?.some((issue) =>
+          issue.startsWith('invalid_declarative_block:'),
+        ),
+      ).toBe(true);
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks + 4);
+      const duplicateDeclarativeRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'rating',
+            schema_version: '1.1',
+            id: 'same_id',
+            title: '第一次',
+            max: 5,
+          },
+          {
+            type: 'rating',
+            schema_version: '1.1',
+            id: 'same_id',
+            title: '第二次',
+            max: 5,
+          },
+        ],
+      })) as { ok: boolean; issues?: string[]; block_types?: string[] };
+      expect(duplicateDeclarativeRes.ok).toBe(true);
+      expect(duplicateDeclarativeRes.block_types).toEqual(['rating']);
+      expect(
+        duplicateDeclarativeRes.issues?.some((issue) =>
+          issue.startsWith('duplicate_declarative_block_id:'),
+        ),
+      ).toBe(true);
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks + 5);
+      const crossCallDuplicateRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'rating',
+            schema_version: '1.1',
+            id: 'same_id',
+            title: '跨调用重复',
+            max: 5,
+          },
+        ],
+      })) as { ok: boolean; issues?: string[] };
+      expect(crossCallDuplicateRes.ok).toBe(false);
+      expect(
+        crossCallDuplicateRes.issues?.some((issue) =>
+          issue.startsWith('duplicate_declarative_block_id:'),
+        ),
+      ).toBe(true);
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks + 5);
       // Valid model-authored board previews are canonicalized and cannot forge verification.
       ctx.db
         .prepare(
@@ -1782,7 +1879,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         ],
       })) as { ok: boolean; block_types?: string[] };
       expect(realBoardPreviewRes.ok).toBe(true);
-      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks + 2);
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks + 6);
       const emittedBoardPreview = emittedGalleryBlocks.at(-1) as Record<string, unknown>;
       expect(emittedBoardPreview.slug).toBe('media-valid');
       expect(emittedBoardPreview.acceptance_status).toBeUndefined();

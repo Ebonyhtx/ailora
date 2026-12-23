@@ -49,6 +49,24 @@ export interface ChatCopy {
   readonly deliverablesCountTemplate: string;
   readonly lightboxAlt: string;
 
+  // Declarative light interaction blocks (ADR-0080)
+  readonly declarativeComparisonPromptSingle: string;
+  readonly declarativeComparisonPromptMulti: string;
+  readonly declarativeChoiceRequired: string;
+  readonly declarativeChoiceAtMost: string;
+  readonly declarativeSubmitChoice: string;
+  readonly declarativeUpdateChoice: string;
+  readonly declarativeSubmitSlider: string;
+  readonly declarativeUpdateSlider: string;
+  readonly declarativeSubmitRating: string;
+  readonly declarativeUpdateRating: string;
+  readonly declarativeSaving: string;
+  readonly declarativeSaved: string;
+  readonly declarativeSaveFailed: string;
+  readonly declarativeUnavailable: string;
+  readonly declarativeRatingOption: string;
+  readonly declarativeSliderValueAria: string;
+
   // Slips
   readonly eyebrowBrowser: string;
   readonly labelPage: string;
@@ -400,6 +418,23 @@ export const CHAT_ZH: ChatCopy = {
   allDeliverables: '全部成果',
   deliverablesCountTemplate: '共 {count} 份',
   lightboxAlt: '预览',
+
+  declarativeComparisonPromptSingle: '选一项你更倾向的',
+  declarativeComparisonPromptMulti: '可多选，最多 {max} 项',
+  declarativeChoiceRequired: '请先选一项。',
+  declarativeChoiceAtMost: '最多选 {max} 项。',
+  declarativeSubmitChoice: '记下选择',
+  declarativeUpdateChoice: '更新选择',
+  declarativeSubmitSlider: '记下数值',
+  declarativeUpdateSlider: '更新数值',
+  declarativeSubmitRating: '记下评分',
+  declarativeUpdateRating: '更新评分',
+  declarativeSaving: '正在记下…',
+  declarativeSaved: '已记下',
+  declarativeSaveFailed: '没能记下，请再试一次。',
+  declarativeUnavailable: '这个互动暂时无法使用。',
+  declarativeRatingOption: '评 {value} 分（满分 {max}）',
+  declarativeSliderValueAria: '{value}{unit}',
 
   eyebrowBrowser: '浏览',
   labelPage: '页面',
@@ -765,6 +800,23 @@ export const CHAT_EN: ChatCopy = {
   allDeliverables: 'All deliverables',
   deliverablesCountTemplate: '{count} items',
   lightboxAlt: 'preview',
+
+  declarativeComparisonPromptSingle: 'Choose one you prefer',
+  declarativeComparisonPromptMulti: 'Choose up to {max}',
+  declarativeChoiceRequired: 'Choose an option first.',
+  declarativeChoiceAtMost: 'Choose up to {max}.',
+  declarativeSubmitChoice: 'Save choice',
+  declarativeUpdateChoice: 'Update choice',
+  declarativeSubmitSlider: 'Save value',
+  declarativeUpdateSlider: 'Update value',
+  declarativeSubmitRating: 'Save rating',
+  declarativeUpdateRating: 'Update rating',
+  declarativeSaving: 'Saving…',
+  declarativeSaved: 'Saved',
+  declarativeSaveFailed: 'Could not save. Please try again.',
+  declarativeUnavailable: 'This interaction is unavailable right now.',
+  declarativeRatingOption: 'Rate {value} out of {max}',
+  declarativeSliderValueAria: '{value}{unit}',
 
   eyebrowBrowser: 'Browser',
   labelPage: 'Page',

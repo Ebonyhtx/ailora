@@ -212,7 +212,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   present_media: conversationTool({
     name: 'present_media',
     description:
-      'Present any rich content inside the reply stream using one generic contract: `blocks[]` (validated ContentBlock objects), `library_item_ids[]` (any Collection item — image/video/audio/document/table/app — auto-typed by MIME), `asset_ids[]` (built-in/configured assets from `<self_manifest>`, e.g. `avatar:all`, `avatar:<state>`, `avatar:working-loop`), and/or `asset_paths[]` (safe companion asset paths). ALWAYS call this in the same turn when the user asks to see your look/avatar, a file, image, video, audio, document, or app; there is no separate avatar tool. Never invent asset URLs.',
+      "Present any rich content inside the reply stream using one generic contract: `blocks[]` (validated ContentBlock objects, including declarative `comparison_table`, `slider`, and `rating` light interactions), `library_item_ids[]` (any Collection item — image/video/audio/document/table/app — auto-typed by MIME), `asset_ids[]` (built-in/configured assets from `<self_manifest>`, e.g. `avatar:all`, `avatar:<state>`, `avatar:working-loop`), and/or `asset_paths[]` (safe companion asset paths). Declarative blocks carry only plain text/numbers (no HTML, JavaScript, JSX, URLs, or expressions); the user's typed answer is stored on the message and appears in later turn context. ALWAYS call this in the same turn when the user asks to see your look/avatar, a file, image, video, audio, document, or app; there is no separate avatar tool. Never invent asset URLs.",
     inputSchema: z.object({
       title: z.string().max(160).optional(),
       blocks: z.array(ContentBlockSchema).min(1).max(12).optional(),

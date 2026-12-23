@@ -916,6 +916,7 @@ export class MainTurnRouter {
     this.wsHub?.flushPendingEvents();
 
     const emittedBlocks: ContentBlock[] = [];
+    const emittedDeclarativeBlockIds = new Set<string>();
     const executedTools: string[] = [];
     const pendingTurnCards: DeferredTurnCard[] = [];
     let deskStateChanged = false;
@@ -959,6 +960,7 @@ export class MainTurnRouter {
         onBlocksEmitted: (blocks) => {
           for (const b of blocks) emittedBlocks.push(b);
         },
+        emittedDeclarativeBlockIds,
         onToolExecuted: (info) => {
           executedToolDetails.push(info);
         },

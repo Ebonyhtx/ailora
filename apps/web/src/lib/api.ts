@@ -1,6 +1,8 @@
 import {
   ApiErrorEnvelopeSchema,
   type AppIconSpec,
+  type DeclarativeAnswerPayload,
+  type DeclarativeAnswerRecord,
   type DeliveryIntent,
   type EventLogEntry,
   type OutboxMutation,
@@ -493,6 +495,27 @@ export const ailoraApi = {
       method: 'POST',
       body: JSON.stringify(input),
     });
+  },
+
+  submitDeclarativeAnswer(
+    messageId: string,
+    blockId: string,
+    payload: DeclarativeAnswerPayload,
+  ): Promise<{
+    ok: boolean;
+    receipt_id: string;
+    message_id: string;
+    thread_id: string;
+    block_id: string;
+    answer: DeclarativeAnswerRecord;
+  }> {
+    return requestJson(
+      `/api/messages/${encodeURIComponent(messageId)}/declarative-blocks/${encodeURIComponent(blockId)}/answer`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
   },
 
   decideApproval(

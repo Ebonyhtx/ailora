@@ -4,11 +4,16 @@ import { z } from 'zod';
 import {
   AiloraError,
   CursorPageQuerySchema,
+  DeclarativeAnswerPayloadSchema,
+  DeclarativeAnswerRecordSchema,
+  DeclarativeUiComponentSchema,
   DeliveryIntentSchema,
   MAX_USER_REQUEST_CHARS,
+  safeJsonParse,
   toolsForProfileNames,
+  validateDeclarativeAnswer,
 } from '@ailora/protocol';
-import { appendEventLog, withImmediateTx } from '../../db/index.js';
+import { appendAuditLog, appendEventLog, withImmediateTx } from '../../db/index.js';
 import { reassignThreadOwnedGoalsAndRoutines } from '../../orchestrator/index.js';
 import { buildThreadContextStatus } from '../../steward/index.js';
 import { estimateThreadBaseBudgetParts } from '../agent-core.js';
@@ -365,5 +370,121 @@ export function registerThreadsRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
 
   app.post('/api/threads/:id/stop', (c) => {
     return c.json(deps.router.stopThreadGeneration(c.req.param('id')));
+  });
+
+  app.post('/api/messages/:id/declarative-blocks/:blockId/answer', async (c) => {
+    const messageId = c.req.param('id');
+    const blockId = c.req.param('blockId');
+    const payload = await parseJsonRequest(c, DeclarativeAnswerPayloadSchema);
+    const result = withImmediateTx(deps.db, () => {
+      const row = deps.db
+        .prepare('SELECT id, thread_id, role, content_json FROM messages WHERE id = ?')
+        .get(messageId) as
+        | {
+            id: string;
+            thread_id: string;
+            role: string;
+            content_json: string;
+          }
+        | undefined;
+      if (!row || row.role !== 'ailora') {
+        throw new AiloraError('ERR_NOT_FOUND', `Message "${messageId}" not found`);
+      }
+      const content = safeJsonParse<unknown>(row.content_json);
+      if (!content || typeof content !== 'object' || Array.isArray(content)) {
+        throw new AiloraError('ERR_VALIDATION', 'Message content is not a JSON object');
+      }
+      const contentRecord = content as Record<string, unknown>;
+      const blocks = Array.isArray(contentRecord['blocks']) ? contentRecord['blocks'] : [];
+      const matchingBlocks = blocks.filter(
+        (candidate) =>
+          candidate &&
+          typeof candidate === 'object' &&
+          !Array.isArray(candidate) &&
+          (candidate as Record<string, unknown>)['id'] === blockId,
+      );
+      if (matchingBlocks.length === 0) {
+        throw new AiloraError('ERR_NOT_FOUND', `Declarative block "${blockId}" not found`);
+      }
+      if (matchingBlocks.length > 1) {
+        throw new AiloraError('ERR_VALIDATION', `Declarative block "${blockId}" is ambiguous`);
+      }
+      const rawBlock = matchingBlocks[0];
+      const parsedBlock = DeclarativeUiComponentSchema.safeParse(rawBlock);
+      if (!parsedBlock.success) {
+        throw new AiloraError('ERR_VALIDATION', 'Stored declarative block is invalid', {
+          details: { issues: parsedBlock.error.issues },
+        });
+      }
+      const checked = validateDeclarativeAnswer(parsedBlock.data, payload);
+      if (!checked.ok) {
+        throw new AiloraError('ERR_VALIDATION', 'Declarative answer does not match the component', {
+          details: { issues: checked.issues },
+        });
+      }
+      const nowIso = new Date().toISOString();
+      const receiptId = `drc_${randomUUID()}`;
+      const answer = DeclarativeAnswerRecordSchema.parse({
+        ...payload,
+        block_id: blockId,
+        submitted_at: nowIso,
+        submitted_by_device_id: c.get('session').deviceId,
+        receipt_id: receiptId,
+      });
+      const existingAnswersRaw = contentRecord['block_answers'];
+      const existingAnswers =
+        existingAnswersRaw &&
+        typeof existingAnswersRaw === 'object' &&
+        !Array.isArray(existingAnswersRaw)
+          ? (existingAnswersRaw as Record<string, unknown>)
+          : {};
+      const updatedContent = {
+        ...contentRecord,
+        block_answers: {
+          ...existingAnswers,
+          [blockId]: answer,
+        },
+      };
+      deps.db
+        .prepare('UPDATE messages SET content_json = ? WHERE id = ?')
+        .run(JSON.stringify(updatedContent), row.id);
+      appendEventLog(deps.db, {
+        eventType: 'message.updated',
+        entityType: 'message',
+        entityId: row.id,
+        payload: {
+          message_id: row.id,
+          thread_id: row.thread_id,
+          block_id: blockId,
+          component_type: answer.type,
+          receipt_id: receiptId,
+        },
+        createdAt: nowIso,
+      });
+      appendAuditLog(deps.db, {
+        actor: c.get('session').deviceId,
+        plane: 'interaction',
+        action: 'declarative_block.answered',
+        targetRef: row.id,
+        metadata: {
+          message_id: row.id,
+          thread_id: row.thread_id,
+          block_id: blockId,
+          component_type: answer.type,
+          receipt_id: receiptId,
+        },
+        timestamp: nowIso,
+      });
+      return { row, answer, receiptId };
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json({
+      ok: true,
+      receipt_id: result.receiptId,
+      message_id: result.row.id,
+      thread_id: result.row.thread_id,
+      block_id: blockId,
+      answer: result.answer,
+    });
   });
 }

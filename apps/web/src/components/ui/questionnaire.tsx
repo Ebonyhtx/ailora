@@ -82,6 +82,7 @@ export interface QuestionnaireChoiceProps {
   readonly disabled?: boolean | undefined;
   readonly description?: string | undefined;
   readonly shortcut?: string | undefined;
+  readonly ariaLabel?: string | undefined;
   readonly onCheckedChange: (checked: boolean) => void;
   readonly className?: string | undefined;
   readonly children: React.ReactNode;
@@ -95,6 +96,7 @@ function QuestionnaireChoice({
   disabled = false,
   description,
   shortcut,
+  ariaLabel,
   onCheckedChange,
   className,
   children,
@@ -122,6 +124,7 @@ function QuestionnaireChoice({
         value={value}
         checked={checked}
         disabled={disabled}
+        aria-label={ariaLabel}
         onChange={(e) => onCheckedChange(e.target.checked)}
         data-slot="questionnaire-choice-input"
         className="absolute inset-0 z-10 size-full cursor-pointer opacity-0 m-0"

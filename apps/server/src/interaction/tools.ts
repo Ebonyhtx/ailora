@@ -14,6 +14,7 @@ import type {
 import {
   AiloraError,
   ContentBlockSchema,
+  DeclarativeUiComponentSchema,
   DelegateWorkerInputSchema,
   InteractionQuestionSchema,
   ManagePluginInputSchema,
@@ -111,6 +112,8 @@ export interface InteractionToolsContext {
   readonly runControl?: RunControlFn | undefined;
   readonly onProgress?: ((event: RuntimeProgressEvent) => void) | undefined;
   readonly onBlocksEmitted?: ((blocks: readonly ContentBlock[]) => void) | undefined;
+  /** Turn-wide registry so repeated present_media calls cannot reuse a declarative block id. */
+  readonly emittedDeclarativeBlockIds?: Set<string> | undefined;
   readonly onToolExecuted?:
     | ((info: {
         readonly name: string;
@@ -152,9 +155,11 @@ interface LibraryBlockRow {
 function validatePresentMediaBlocks(
   db: DatabaseSync,
   blocks: readonly ContentBlock[],
+  reservedDeclarativeIds?: ReadonlySet<string>,
 ): { readonly valid: ContentBlock[]; readonly issues: string[] } {
   const valid: ContentBlock[] = [];
   const issues: string[] = [];
+  const declarativeBlockIds = new Set<string>();
   const libraryExists = (id: string): boolean =>
     Boolean(
       db.prepare('SELECT id FROM library_items WHERE id = ? AND deleted_at IS NULL').get(id) as
@@ -192,6 +197,23 @@ function validatePresentMediaBlocks(
     // delivery_group blocks can reference fabricated run/library ids and trigger 404 previews.
     if (block.type === 'delivery_group') {
       issues.push('delivery_group_not_allowed_in_present_media');
+      continue;
+    }
+    if (block.type === 'comparison_table' || block.type === 'slider' || block.type === 'rating') {
+      const parsedDeclarative = DeclarativeUiComponentSchema.safeParse(block);
+      if (!parsedDeclarative.success) {
+        issues.push(`invalid_declarative_block:${block.type}`);
+        continue;
+      }
+      if (
+        declarativeBlockIds.has(parsedDeclarative.data.id) ||
+        reservedDeclarativeIds?.has(parsedDeclarative.data.id)
+      ) {
+        issues.push(`duplicate_declarative_block_id:${parsedDeclarative.data.id}`);
+        continue;
+      }
+      declarativeBlockIds.add(parsedDeclarative.data.id);
+      valid.push(parsedDeclarative.data);
       continue;
     }
     let sanitizedBlock: ContentBlock = block;
@@ -1470,7 +1492,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     present_media: tool({
       description:
-        'Present any rich content inside the reply stream using one generic contract: `blocks[]` (validated ContentBlock objects), `library_item_ids[]` (any Collection item — image/video/audio/document/table/app — auto-typed by MIME), `asset_ids[]` (built-in/configured assets from `<self_manifest>`, e.g. `avatar:all`, `avatar:<state>`, `avatar:working-loop`), and/or `asset_paths[]` (safe companion asset paths). ALWAYS call this in the same turn when the user asks to see your look/avatar, a file, image, video, audio, document, or app; there is no separate avatar tool. Never invent asset URLs.',
+        "Present any rich content inside the reply stream using one generic contract: `blocks[]` (validated ContentBlock objects, including declarative `comparison_table`, `slider`, and `rating` light interactions), `library_item_ids[]` (any Collection item — image/video/audio/document/table/app — auto-typed by MIME), `asset_ids[]` (built-in/configured assets from `<self_manifest>`, e.g. `avatar:all`, `avatar:<state>`, `avatar:working-loop`), and/or `asset_paths[]` (safe companion asset paths). Declarative blocks carry only plain text/numbers (no HTML, JavaScript, JSX, URLs, or expressions); the user's typed answer is stored on the message and appears in later turn context. ALWAYS call this in the same turn when the user asks to see your look/avatar, a file, image, video, audio, document, or app; there is no separate avatar tool. Never invent asset URLs.",
       inputSchema: z.object({
         title: z.string().max(160).optional(),
         blocks: z.array(ContentBlockSchema).min(1).max(12).optional(),
@@ -1516,7 +1538,11 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         const rendered: ContentBlock[] = [];
         const issues: string[] = [];
         if (blocks && blocks.length > 0) {
-          const checked = validatePresentMediaBlocks(ctx.db, blocks);
+          const checked = validatePresentMediaBlocks(
+            ctx.db,
+            blocks,
+            ctx.emittedDeclarativeBlockIds,
+          );
           rendered.push(...checked.valid);
           issues.push(...checked.issues);
         }
@@ -1649,6 +1675,15 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           };
         }
 
+        for (const block of rendered) {
+          if (
+            block.type === 'comparison_table' ||
+            block.type === 'slider' ||
+            block.type === 'rating'
+          ) {
+            ctx.emittedDeclarativeBlockIds?.add(block.id);
+          }
+        }
         ctx.onBlocksEmitted?.(rendered);
         ctx.onToolExecuted?.({
           name: 'present_media',

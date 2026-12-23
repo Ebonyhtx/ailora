@@ -50,7 +50,15 @@ import { useTiltSpotlight } from '../lib/use-tilt-spotlight.js';
 import { useModalOverlay } from './ui/useAiloraDialog.js';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
-import { MICRO_CARD_SANDBOX, type TurnErrorState } from '@ailora/protocol';
+import {
+  DeclarativeAnswerRecordSchema,
+  DeclarativeUiComponentSchema,
+  validateDeclarativeAnswer,
+  MICRO_CARD_SANDBOX,
+  type DeclarativeAnswerPayload,
+  type DeclarativeAnswerRecord,
+  type TurnErrorState,
+} from '@ailora/protocol';
 import { ailoraApi, ApiRequestError } from '../lib/api.js';
 import { formatLocalizedError } from '../lib/errors.js';
 import {
@@ -72,6 +80,7 @@ import { formatChatCopy, formatElicitationPolicy, formatRiskTier } from '../lib/
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { prefersReducedMotion, THEME_OPTIONS } from '../lib/theme.js';
 import { SoftScrollArea } from './SoftScroll.js';
+import { DeclarativeBlockCard } from './DeclarativeBlockCard.js';
 import {
   ElicitationFields,
   cleanElicitationValues,
@@ -117,6 +126,13 @@ export interface ChatStreamProps {
     selectedIds: string[],
     answers?: Record<string, string | string[]>,
   ) => void;
+  readonly onSubmitDeclarativeAnswer?:
+    | ((
+        messageId: string,
+        blockId: string,
+        payload: DeclarativeAnswerPayload,
+      ) => Promise<DeclarativeAnswerRecord>)
+    | undefined;
   readonly onApproveSlip: (
     messageId: string,
     approvalId: string,
@@ -172,6 +188,7 @@ interface ParsedDialogueOrSlip {
   readonly attachments?: readonly MessageAttachmentRef[] | undefined;
   readonly refs?: readonly ComposerContextRef[] | undefined;
   readonly blocks?: readonly ContentBlock[] | undefined;
+  readonly blockAnswers?: Readonly<Record<string, unknown>> | undefined;
   readonly slip?: EphemeralSlipPayload | undefined;
 }
 
@@ -678,12 +695,19 @@ function parseContentJson(raw: string): ParsedDialogueOrSlip {
     const quote =
       obj.quote && typeof obj.quote === 'object' ? (obj.quote as MessageQuote) : undefined;
     const blocks = Array.isArray(obj.blocks) ? (obj.blocks as ContentBlock[]) : undefined;
+    const blockAnswers =
+      obj.block_answers &&
+      typeof obj.block_answers === 'object' &&
+      !Array.isArray(obj.block_answers)
+        ? (obj.block_answers as Record<string, unknown>)
+        : undefined;
     return {
       text: typeof obj.text === 'string' ? obj.text : String(obj.content ?? ''),
       ...(quote ? { quote } : {}),
       ...(attachments && attachments.length > 0 ? { attachments } : {}),
       ...(refs && refs.length > 0 ? { refs } : {}),
       ...(blocks && blocks.length > 0 ? { blocks } : {}),
+      ...(blockAnswers ? { blockAnswers } : {}),
     };
   } catch {
     return { text: raw };
@@ -840,6 +864,7 @@ export function ChatStream({
   scrollTarget,
   onScrollTargetHandled,
   onResolveChoice,
+  onSubmitDeclarativeAnswer,
   onApproveSlip,
   onDecideCheckpoint,
   onDismissApproval,
@@ -1280,7 +1305,12 @@ export function ChatStream({
   const usePlainFallback =
     !shouldVirtualize || (virtualItems.length === 0 && visibleItems.length > 0);
 
-  const renderContentBlock = (block: ContentBlock, idx: number) => {
+  const renderContentBlock = (
+    block: ContentBlock,
+    idx: number,
+    msg: MessageRecord,
+    parsed: ParsedDialogueOrSlip,
+  ) => {
     switch (block.type) {
       case 'text':
         return <div key={`blk-${idx}`}>{renderLiteraryMarkdown(block.text)}</div>;
@@ -1509,6 +1539,36 @@ export function ChatStream({
             onOpenBoard={onOpenBoard}
           />
         );
+      case 'comparison_table':
+      case 'slider':
+      case 'rating': {
+        const parsedBlock = DeclarativeUiComponentSchema.safeParse(block);
+        if (!parsedBlock.success) return null;
+        const rawAnswer = parsed.blockAnswers?.[parsedBlock.data.id];
+        const parsedAnswer =
+          rawAnswer === undefined ? null : DeclarativeAnswerRecordSchema.safeParse(rawAnswer);
+        const existingAnswer =
+          parsedAnswer?.success &&
+          parsedAnswer.data.block_id === parsedBlock.data.id &&
+          parsedAnswer.data.type === parsedBlock.data.type &&
+          validateDeclarativeAnswer(parsedBlock.data, parsedAnswer.data).ok
+            ? parsedAnswer.data
+            : undefined;
+        return (
+          <DeclarativeBlockCard
+            key={`blk-${idx}`}
+            block={parsedBlock.data}
+            existingAnswer={existingAnswer}
+            copy={copy.chat}
+            locale={locale}
+            onSubmit={
+              onSubmitDeclarativeAnswer
+                ? (payload) => onSubmitDeclarativeAnswer(msg.id, parsedBlock.data.id, payload)
+                : undefined
+            }
+          />
+        );
+      }
       case 'table':
         return (
           <div key={`blk-${idx}`} className="content-block-card overflow-x-auto">
@@ -3172,7 +3232,7 @@ export function ChatStream({
               {parsed.text ? renderLiteraryMarkdown(parsed.text) : null}
               {blocks.length > 0 ? (
                 <div className={parsed.text ? 'mt-3 space-y-3' : 'space-y-3'}>
-                  {blocks.map((blk, bIdx) => renderContentBlock(blk, bIdx))}
+                  {blocks.map((blk, bIdx) => renderContentBlock(blk, bIdx, msg, parsed))}
                 </div>
               ) : null}
             </div>
