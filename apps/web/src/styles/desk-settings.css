@@ -1616,9 +1616,6 @@
     flex-shrink: 0;
   }
   .usage-empty {
-    position: relative;
-    isolation: isolate;
-    overflow: hidden;
     display: flex;
     flex-direction: column;
     align-items: center;

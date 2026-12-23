@@ -9,7 +9,6 @@ import {
 import { getCopy } from '../lib/i18n.js';
 import type { LocaleCode, ProviderKind } from '../lib/types.js';
 import { ProviderLogo } from './ProviderLogo.js';
-import { PaperShimmer } from './PaperShimmer.js';
 import { Field, FieldLabel } from './ui/Field.js';
 
 export interface ModelPreset {
@@ -308,7 +307,6 @@ export function OnboardingHero({
 
         {step === 'hero' ? (
           <div className="onboarding-card">
-            <PaperShimmer variant="startup" />
             <div
               className="mb-4 overflow-hidden rounded-2xl"
               style={{
@@ -617,7 +615,6 @@ export function OnboardingHero({
         ) : (
           /* Optional Step 2: 1-Click Model Preset */
           <form onSubmit={(e) => void handleSaveModelStep(e)} className="onboarding-card">
-            <PaperShimmer variant="startup" />
             <div className="onboarding-model-head">
               <div className="onboarding-eyebrow">{copy.chat.eyebrowSecondStep}</div>
               <h2 className="onboarding-title">{copy.chat.modelTitle}</h2>

@@ -18,7 +18,6 @@ import {
 } from './ui/breadcrumb.js';
 import { File as TreeFile, Folder as TreeFolder, Tree } from './magicui/file-tree.js';
 import { InteractiveHoverButton } from './magicui/interactive-hover-button.js';
-import { PaperShimmer } from './PaperShimmer.js';
 import { ailoraApi } from '../lib/api.js';
 import { formatLocalizedError } from '../lib/errors.js';
 import type { CopyBundle } from '../lib/i18n.js';
@@ -368,8 +367,7 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
               )}
             </div>
           ) : (
-            <div className="ailora-empty-surface h-full flex flex-col items-center justify-center gap-3 py-8 text-xs ailora-serif text-[color:var(--ailora-text-muted)]">
-              <PaperShimmer variant="empty" />
+            <div className="h-full flex flex-col items-center justify-center gap-3 py-8 text-xs ailora-serif text-[color:var(--ailora-text-muted)]">
               <img
                 src="/assets/editorial/empty-device.webp"
                 alt=""

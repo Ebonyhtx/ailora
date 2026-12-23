@@ -64,7 +64,6 @@ const THEME_CARDS = [
 // and temporarily to 480 KiB (491,520 B) for Batch 2.2 icons/micro-interactions/loading.
 // while layout/animation features remain in the lazy domLayout chunk.
 const INITIAL_JS_BUDGET_BYTES = 480 * 1024;
-const SHADER_CHUNK_BUDGET_BYTES = 64 * 1024;
 const SMALL_TEXT_PX = 12;
 const MIN_TARGET_PX = 44;
 
@@ -148,21 +147,11 @@ function collectBuildBudget() {
   const assetsDir = join(webDist, 'assets');
   let woff2Count = 0;
   let woff2Bytes = 0;
-  let shaderChunk = null;
   if (existsSync(assetsDir)) {
     for (const name of readdirSync(assetsDir)) {
-      if (name.endsWith('.woff2')) {
-        woff2Count += 1;
-        woff2Bytes += statSync(join(assetsDir, name)).size;
-      }
-      if (/^PaperShimmerCanvas-.*\.js$/.test(name)) {
-        const file = join(assetsDir, name);
-        shaderChunk = {
-          name,
-          rawBytes: statSync(file).size,
-          gzipBytes: gzipSync(readFileSync(file)).length,
-        };
-      }
+      if (!name.endsWith('.woff2')) continue;
+      woff2Count += 1;
+      woff2Bytes += statSync(join(assetsDir, name)).size;
     }
   }
   return {
@@ -178,7 +167,6 @@ function collectBuildBudget() {
     fontFaceCount: (cssText.match(/@font-face/g) ?? []).length,
     woff2Count,
     woff2Bytes,
-    shaderChunk,
   };
 }
 
@@ -1283,9 +1271,6 @@ async function main() {
     const buildOk = report.build.available
       ? report.build.initialJsGzipBytes <= INITIAL_JS_BUDGET_BYTES
       : false;
-    const shaderSourceExists = existsSync(
-      join(ROOT, 'apps', 'web', 'src', 'components', 'PaperShimmerCanvas.tsx'),
-    );
     report.thresholds = {
       smallText: {
         pass: report.aggregated.smallText.length === 0,
@@ -1360,15 +1345,6 @@ async function main() {
         initialJsGzipBytes: report.build.initialJsGzipBytes,
         budgetBytes: INITIAL_JS_BUDGET_BYTES,
       },
-      shaderChunkBudget: {
-        pass:
-          report.build.available &&
-          (!shaderSourceExists ||
-            (Boolean(report.build.shaderChunk) &&
-              report.build.shaderChunk.gzipBytes <= SHADER_CHUNK_BUDGET_BYTES)),
-        gzipBytes: report.build.shaderChunk?.gzipBytes ?? 0,
-        budgetBytes: SHADER_CHUNK_BUDGET_BYTES,
-      },
       consoleErrors: { pass: report.consoleErrors.length === 0 },
       pageErrors: { pass: report.pageErrors.length === 0 },
     };
@@ -1399,13 +1375,11 @@ async function main() {
           ? `${value.count}`
           : value.initialJsGzipBytes !== undefined
             ? `${Math.round(value.initialJsGzipBytes / 1024)} KB gzip / ${Math.round(value.budgetBytes / 1024)} KB`
-            : value.gzipBytes !== undefined
-              ? `${value.gzipBytes} B gzip / ${value.budgetBytes} B`
-              : value.themes !== undefined
-                ? `${value.themes} themes`
-                : value.pass
-                  ? 'OK'
-                  : 'FAIL';
+            : value.themes !== undefined
+              ? `${value.themes} themes`
+              : value.pass
+                ? 'OK'
+                : 'FAIL';
       md.push(`| ${key} | ${value.pass ? 'PASS' : 'FAIL'} | ${detail} |`);
     }
     md.push('');
@@ -1416,11 +1390,6 @@ async function main() {
         `- Initial JS: ${Math.round(report.build.initialJsGzipBytes / 1024)} KB gzip (${report.build.jsFiles.map((f) => f.ref).join(', ')})`,
       );
       md.push(`- CSS: ${Math.round(report.build.cssGzipBytes / 1024)} KB gzip`);
-      if (report.build.shaderChunk) {
-        md.push(
-          `- Paper Shimmer lazy chunk: ${report.build.shaderChunk.name} (${report.build.shaderChunk.gzipBytes} B gzip / ${report.build.shaderChunk.rawBytes} B raw; budget ${SHADER_CHUNK_BUDGET_BYTES} B)`,
-        );
-      }
       md.push(
         `- Fonts: ${report.build.fontFaceCount} @font-face, ${report.build.woff2Count} woff2, ${(report.build.woff2Bytes / 1048576).toFixed(2)} MB`,
       );

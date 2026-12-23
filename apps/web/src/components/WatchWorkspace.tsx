@@ -10,7 +10,6 @@ import { AnimatedBackground } from './motion-primitives/animated-background.js';
 import { Tooltip } from './ui/Tooltip.js';
 import { Spinner } from './ui/Spinner.js';
 import { DeskSkeleton } from './ui/DeskSkeleton.js';
-import { PaperShimmer } from './PaperShimmer.js';
 import {
   AnimatedArchive as ArchiveIcon,
   AnimatedCalendarDays as CalendarClock,
@@ -745,10 +744,9 @@ export function WatchWorkspace({
               <DeskSkeleton variant="watch" rows={3} label={copy.surfaceLoadingLabel} />
             ) : visibleList.length === 0 ? (
               <div
-                className="ailora-empty-surface py-10 flex flex-col items-center justify-center gap-3 text-center text-sm"
+                className="py-10 flex flex-col items-center justify-center gap-3 text-center text-sm"
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
-                <PaperShimmer variant="empty" />
                 <img
                   src="/assets/editorial/empty-watch.webp"
                   alt=""

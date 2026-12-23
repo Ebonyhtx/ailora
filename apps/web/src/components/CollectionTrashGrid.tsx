@@ -2,7 +2,6 @@ import type { CopyBundle } from '../lib/i18n.js';
 import { AnimatedCheck as Check, AnimatedRotateCcw as RotateCcw } from './motion/icons/index.js';
 import type { TrashListPayload } from '../lib/types.js';
 import { formatDisplayTitle } from './collection-helpers.js';
-import { PaperShimmer } from './PaperShimmer.js';
 
 export interface CollectionTrashGridProps {
   readonly copy: CopyBundle;
@@ -56,10 +55,9 @@ export function CollectionTrashGrid({
     hiddenBoardId || hiddenItemId ? visibleBoards.length + visibleItems.length : trashCount;
   return visibleCount === 0 ? (
     <div
-      className="ailora-empty-surface py-12 px-4 flex flex-col items-center justify-center gap-3 text-center text-xs ailora-serif"
+      className="py-12 px-4 flex flex-col items-center justify-center gap-3 text-center text-xs ailora-serif"
       style={{ color: 'var(--ailora-text-muted)' }}
     >
-      <PaperShimmer variant="empty" />
       <img
         src="/assets/editorial/empty-trash.webp"
         alt=""

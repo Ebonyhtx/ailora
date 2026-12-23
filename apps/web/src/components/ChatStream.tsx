@@ -28,7 +28,6 @@ import {
   AnimatedBadgeAlert as AlertCircle,
   AnimatedX as X,
 } from './motion/icons/index.js';
-import { PaperShimmer } from './PaperShimmer.js';
 import { Tooltip } from './ui/Tooltip.js';
 import { AnimatePresence, m } from 'motion/react';
 import {
@@ -3364,8 +3363,7 @@ export function ChatStream({
           </div>
 
           {visibleItems.length === 0 && streamingText === null ? (
-            <div className="ailora-empty-surface my-auto flex flex-col items-center justify-center py-10 px-6">
-              <PaperShimmer variant="empty" />
+            <div className="my-auto flex flex-col items-center justify-center py-10 px-6">
               <img
                 src="/assets/editorial/empty-chat.webp"
                 alt=""

@@ -62,7 +62,7 @@ PRAGMA temp_store = MEMORY;
 
 | Metric / Budget | Web / PWA (`apps/web`) | Mobile Native (`apps/mobile`) |
 | :--- | :--- | :--- |
-| **Initial JS Payload** | Temporarily `<= 480 KiB` (`491,520 B`) gzipped (ADR-0073 §2.7; measured 436,022 B (~426 KB); converge after the visual pass) (route/modal code-splitting; Shiki/Mermaid/Settings lazy-loaded) | Cold start `< 2.5s` via Hermes bytecode |
+| **Initial JS Payload** | Temporarily `<= 480 KiB` (`491,520 B`) gzipped (ADR-0073 §2.7; measured 435,195 B (~425 KB); converge after the visual pass) (route/modal code-splitting; Shiki/Mermaid/Settings lazy-loaded) | Cold start `< 2.5s` via Hermes bytecode |
 | **Core Web Vitals** | `LCP < 1.8s`, `INP < 100ms`, `CLS = 0` | `60/120fps` scroll on `10,000+` messages (`@legendapp/list`) |
 | **DOM / Layout Motion** | Strictly GPU `transform` & `opacity`; zero `width`/`height` drawer transitions | Native Reanimated worklets on UI thread |
 | **Background Battery / Radio** | Pause WS keepalive pings on `document.visibilityState === 'hidden'`; instant `?since_seq` delta catchup on focus | No constant background polling (`AppState` foreground-driven pull sync) |
