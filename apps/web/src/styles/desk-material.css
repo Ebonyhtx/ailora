@@ -551,7 +551,7 @@
     opacity: 1;
   }
   .composer-pill {
-    border-radius: 26px;
+    border-radius: var(--ailora-radius-card);
     border-color: color-mix(in srgb, var(--ailora-border-strong) 72%, transparent);
     background: color-mix(in srgb, var(--ailora-surface-elevated) 91%, transparent);
     backdrop-filter: blur(18px) saturate(1.04);
@@ -641,7 +641,7 @@
     position: relative;
     isolation: isolate;
     overflow: hidden;
-    border-radius: 24px;
+    border-radius: var(--ailora-radius-card);
     background: var(--ailora-surface-paper);
     box-shadow: var(--ailora-shadow-card), var(--ailora-highlight-top);
     transition:
@@ -1091,7 +1091,7 @@
 
   /* ---------------------------------------------------------------- Settings material */
   .ailora-dialog.ailora-dialog-settings {
-    border-radius: 26px;
+    border-radius: var(--ailora-radius-card);
     box-shadow: var(--ailora-shadow-overlay), var(--ailora-highlight-top);
   }
   .settings-layout {

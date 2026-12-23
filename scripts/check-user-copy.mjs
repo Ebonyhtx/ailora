@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * User-facing copy guard (ADR-0082 §4.10).
+ * User-facing copy guard (ADR-0081 §2.5).
  *
- * Scans typed copy dictionaries and JSX literals for forbidden engineering
- * vocabulary and raw internal identifiers that belong only in the folded
- * provenance layer (ReceiptDrawer details, logs, diagnostics).
+ * Scans typed copy dictionaries and JSX user-facing text/attributes/expressions for
+ * forbidden engineering vocabulary and raw internal identifiers that belong only in
+ * the folded provenance layer (ReceiptDrawer details, logs, diagnostics).
  *
- * Technical terms users must type (API Key, HTTPS, sha256, origin) and the
- * folded L3 provenance view are intentionally out of scope; `containsInternalFailureLeak`
+ * Technical terms users must type (API Key, HTTPS, sha256, origin) and the folded L3
+ * provenance view are intentionally out of scope; `containsInternalFailureLeak`
  * remains the server-side last-resort fail-closed guard.
  *
  * Usage:
@@ -20,9 +20,6 @@ import ts from 'typescript';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const WEB_SRC = join(ROOT, 'apps', 'web', 'src');
-
-const COPY_DIR = join(WEB_SRC, 'lib', 'copy');
-const COPY_EXTRA = new Set([join(WEB_SRC, 'lib', 'i18n.ts')]);
 
 const BANNED_BACKEND_TERMS = [
   'fast path',
@@ -76,8 +73,14 @@ function walk(dir, out = []) {
   return out;
 }
 
-function isCopyFile(file) {
-  return file.startsWith(COPY_DIR + sep) || COPY_EXTRA.has(file);
+function isCopyPath(file) {
+  const norm = file.replace(/\\/g, '/');
+  return (
+    norm.includes('/lib/copy/') ||
+    norm.endsWith('/lib/i18n.ts') ||
+    norm.startsWith('lib/copy/') ||
+    norm === 'lib/i18n.ts'
+  );
 }
 
 function propertyNameOf(node) {
@@ -115,12 +118,54 @@ function isTypePosition(node) {
   return false;
 }
 
-function jsxAttributeName(node) {
-  const parent = node.parent;
-  if (parent && ts.isJsxAttribute(parent)) {
-    return parent.name.getText();
+function nearestJsxAttribute(node) {
+  let cur = node.parent;
+  while (cur) {
+    if (ts.isJsxAttribute(cur)) return cur.name.getText();
+    if (ts.isSourceFile(cur)) return null;
+    cur = cur.parent;
   }
   return null;
+}
+
+function isInternalCodeLiteral(node) {
+  const parent = node.parent;
+  if (!parent) return false;
+  if (ts.isBinaryExpression(parent) && (parent.left === node || parent.right === node)) {
+    const op = parent.operatorToken.kind;
+    if (
+      op === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+      op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+      op === ts.SyntaxKind.EqualsEqualsToken ||
+      op === ts.SyntaxKind.ExclamationEqualsToken ||
+      op === ts.SyntaxKind.InKeyword ||
+      op === ts.SyntaxKind.InstanceOfKeyword
+    ) {
+      return true;
+    }
+  }
+  if (ts.isElementAccessExpression(parent) && parent.argumentExpression === node) return true;
+  if (ts.isCaseClause(parent) && parent.expression === node) return true;
+  return false;
+}
+
+function insideJsxExpression(node) {
+  let cur = node.parent;
+  while (cur) {
+    if (ts.isJsxExpression(cur)) return true;
+    if (ts.isSourceFile(cur)) return false;
+    cur = cur.parent;
+  }
+  return false;
+}
+
+function isTemplateChunk(node) {
+  return (
+    node.kind === ts.SyntaxKind.NoSubstitutionTemplateLiteral ||
+    node.kind === ts.SyntaxKind.TemplateHead ||
+    node.kind === ts.SyntaxKind.TemplateMiddle ||
+    node.kind === ts.SyntaxKind.TemplateTail
+  );
 }
 
 function checkText(text, file, findings, sourceFile, node) {
@@ -141,8 +186,7 @@ function checkText(text, file, findings, sourceFile, node) {
   }
 }
 
-export function analyzeFile(file) {
-  const source = readFileSync(file, 'utf8');
+export function analyzeSource(file, source) {
   const sf = ts.createSourceFile(
     file,
     source,
@@ -151,10 +195,10 @@ export function analyzeFile(file) {
     file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
   );
   const findings = [];
-  const copyFile = isCopyFile(file);
+  const copyFile = isCopyPath(file);
 
   const visit = (node) => {
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    if (ts.isStringLiteral(node) || isTemplateChunk(node)) {
       if (isTypePosition(node)) return;
       if (propertyNameOf(node) !== null) return;
       if (copyFile) {
@@ -162,14 +206,18 @@ export function analyzeFile(file) {
         return;
       }
       if (ts.isJsxAttribute(node.parent)) {
-        const attr = jsxAttributeName(node);
-        if (attr && USER_FACING_ATTRIBUTES.has(attr)) {
+        const attr = node.parent.name.getText();
+        if (USER_FACING_ATTRIBUTES.has(attr)) {
           checkText(node.text, file, findings, sf, node);
         }
         return;
       }
-      // In component modules, string literals are usually internal comparisons/keys;
-      // only JSX text and user-facing attributes carry display copy.
+      if (insideJsxExpression(node)) {
+        const attr = nearestJsxAttribute(node);
+        if (attr && !USER_FACING_ATTRIBUTES.has(attr)) return;
+        if (isInternalCodeLiteral(node)) return;
+        checkText(node.text, file, findings, sf, node);
+      }
       return;
     }
     if (ts.isJsxText(node)) {
@@ -182,29 +230,86 @@ export function analyzeFile(file) {
   return findings;
 }
 
+export function analyzeFile(file) {
+  return analyzeSource(file, readFileSync(file, 'utf8'));
+}
+
 function selfTest() {
   const cases = [
-    ['export const copy = { label: "Fast Path is running" };', true],
-    ['export const copy = { label: "正在慢慢整理" };', false],
-    ['export const copy = { label: "run_abc123 failed" };', true],
-    ['export const copy = { label: "env_unavailable" };', true],
-    ['export const copy = { label: "Checking the connection" };', false],
+    [
+      'copy dictionary backend term',
+      'apps/web/src/lib/copy/fixture.ts',
+      'export const copy = { label: "Fast Path is running" };',
+      true,
+    ],
+    [
+      'copy dictionary raw identifier',
+      'apps/web/src/lib/copy/fixture.ts',
+      'export const copy = { label: "run_abc123 failed" };',
+      true,
+    ],
+    [
+      'copy dictionary template interpolation',
+      'apps/web/src/lib/copy/fixture.ts',
+      'export const copy = (name: string) => ({ label: `Prompt Cache ${name}` });',
+      true,
+    ],
+    [
+      'copy dictionary safe copy',
+      'apps/web/src/lib/copy/fixture.ts',
+      'export const copy = { label: "正在慢慢整理" };',
+      false,
+    ],
+    [
+      'JSX text banned term',
+      'apps/web/src/components/Fixture.tsx',
+      'export const C = () => <div>Fast Path</div>;',
+      true,
+    ],
+    [
+      'JSX expression raw status',
+      'apps/web/src/components/Fixture.tsx',
+      'export const C = ({ ok }: { ok: boolean }) => <div>{ok ? "env_unavailable" : "ok"}</div>;',
+      true,
+    ],
+    [
+      'JSX template literal in expression',
+      'apps/web/src/components/Fixture.tsx',
+      'export const C = ({ id }: { id: string }) => <div>{`run_abc123 ${id}`}</div>;',
+      true,
+    ],
+    [
+      'JSX user-facing attribute',
+      'apps/web/src/components/Fixture.tsx',
+      'export const C = () => <button title="run_abc123">x</button>;',
+      true,
+    ],
+    [
+      'JSX comparison literal is ignored',
+      'apps/web/src/components/Fixture.tsx',
+      'export const C = ({ kind }: { kind: string }) => <div>{kind === "run_alert" ? "x" : "y"}</div>;',
+      false,
+    ],
+    [
+      'internal comparison outside JSX is ignored',
+      'apps/web/src/components/Fixture.tsx',
+      'export const C = ({ kind }: { kind: string }) => (kind === "run_alert" ? 1 : 0);',
+      false,
+    ],
+    [
+      'className expression is ignored',
+      'apps/web/src/components/Fixture.tsx',
+      'export const C = ({ x }: { x: boolean }) => <div className={x ? "run_alert" : "x"} />;',
+      false,
+    ],
   ];
-  for (const [source, shouldFail] of cases) {
-    const sf = ts.createSourceFile('fixture.ts', source, ts.ScriptTarget.Latest, true);
-    const findings = [];
-    const visit = (node) => {
-      if (ts.isStringLiteral(node) && propertyNameOf(node) === null && !isTypePosition(node)) {
-        checkText(node.text, 'fixture.ts', findings, sf, node);
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(sf);
+  for (const [name, file, source, shouldFail] of cases) {
+    const findings = analyzeSource(file, source);
     if (findings.length > 0 !== shouldFail) {
-      throw new Error(`self-test failed for: ${source}`);
+      throw new Error(`self-test failed (${name}): ${findings.join('; ') || 'no findings'}`);
     }
   }
-  console.log('[user-copy] self-test OK');
+  console.log(`[user-copy] self-test OK (${cases.length} cases)`);
 }
 
 if (process.argv.includes('--self-test')) {

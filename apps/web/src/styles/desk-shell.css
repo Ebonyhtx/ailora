@@ -498,7 +498,7 @@
     border: 1px solid var(--ailora-border-subtle);
     background: var(--ailora-surface-paper);
     box-shadow:
-      0 12px 34px rgba(0, 0, 0, 0.085),
+      var(--ailora-shadow-lifted),
       inset 0 1px 0 rgba(255, 255, 255, 0.72);
     cursor: pointer;
     overflow: visible;
@@ -813,7 +813,7 @@
     --chat-scroll-top: 214px;
     flex: 1 1 auto;
     width: 100%;
-    max-width: var(--ailora-chat-max-width);
+    max-width: calc(var(--ailora-chat-max-width) + var(--ailora-space-12));
     margin-inline: auto;
     min-height: 0;
     overflow-y: auto;
@@ -1515,7 +1515,7 @@
     max-height: min(82dvh, 760px);
     display: flex;
     flex-direction: column;
-    border-radius: 24px;
+    border-radius: var(--ailora-radius-card);
     border: 1px solid var(--ailora-border-strong);
     background: var(--ailora-surface-paper);
     box-shadow: var(--ailora-shadow-overlay);
@@ -1561,7 +1561,7 @@
     border-top-right-radius: 6px;
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.06),
-      0 4px 14px rgba(24, 20, 16, 0.12);
+      var(--ailora-shadow-card);
   }
   .bubble-row[data-highlighted='true'] .bubble-paper {
     box-shadow: 0 0 0 2.5px var(--ailora-accent-seal);
@@ -1602,7 +1602,7 @@
   .bubble-paper[data-menu-target='true'] {
     box-shadow:
       0 0 0 2px var(--ailora-accent-seal),
-      0 10px 26px rgba(38, 34, 29, 0.08);
+      var(--ailora-shadow-lifted);
   }
   #chatScroll[data-menu-open='true'] .bubble-row[data-role='user'],
   #chatScroll[data-menu-open='true'] .bubble-row[data-role='ailora'] {
@@ -1830,7 +1830,7 @@
     background: var(--ailora-surface-elevated);
     border: 1px solid var(--ailora-border-strong);
     box-shadow:
-      0 14px 34px rgba(38, 34, 29, 0.09),
+      var(--ailora-shadow-lifted),
       0 1px 0 rgba(255, 255, 255, 0.35) inset;
     transition:
       opacity var(--ailora-motion-wing) ease,
@@ -2672,7 +2672,7 @@
     flex-direction: column;
     gap: var(--ailora-space-2);
     padding: var(--ailora-space-8) var(--ailora-space-10);
-    border-radius: 24px;
+    border-radius: var(--ailora-radius-card);
     background: var(--ailora-surface-elevated);
     border: 1px solid var(--ailora-border-strong);
     box-shadow: var(--ailora-shadow-lifted);
@@ -2680,7 +2680,7 @@
   .composer-pill:focus-within {
     border-color: color-mix(in srgb, var(--ailora-accent-seal) 42%, var(--ailora-border-strong));
     box-shadow:
-      0 14px 36px rgba(0, 0, 0, 0.09),
+      var(--ailora-shadow-lifted),
       0 0 0 3px color-mix(in srgb, var(--ailora-accent-seal) 10%, transparent);
   }
 

@@ -1021,6 +1021,7 @@ async function main() {
       await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
       await rowWait();
       await page.waitForTimeout(800);
+      await shot('chat-populated-1360.png');
 
       const chatInitial = await measureChatInk(page);
       // Opening the ribbon while the thread is scrolled keeps it usable for navigation; the
@@ -1072,6 +1073,7 @@ async function main() {
       await page.locator('#ailoraComposer').waitFor({ state: 'visible', timeout: 15_000 });
       await rowWait();
       await page.waitForTimeout(700);
+      await shot('chat-populated-390.png');
       const mobileInitial = await measureChatInk(page);
       await page.locator('#chatScroll').evaluate((el) => el.scrollTo(0, 0));
       await page.waitForTimeout(350);

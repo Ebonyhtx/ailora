@@ -24,7 +24,7 @@ The 2026-12-24 read-only audit found Ailora's design constitution was strong but
 - Add a DTCG `space` group: `0, 2, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 64, 80px` plus `neg2/neg4` geometry tokens and semantic aliases `inline.*`, `inset.*`, `stack.*`, `page.*`.
 - **4px base**; `2` is an optical micro-unit; `2/6/10` half-steps are restricted to icon-label gaps and compact control interiors. Tiers: tight `0–10` (icons/badges), component `12–24` (cards/fields), layout `32–80` (page/sections/empty states). Negative spacing is limited to `-2/-4`; only two documented geometry overrides remain (`-190px` fan-deck centering, `-10px` voice-bar centering) and are allowlisted in the gate.
 - Spacing tokens do **not** scale with `--ailora-ui-scale`; the 44px touch-target floor must never shrink.
-- CSS migration maps legacy values contextually (`14px`: gap → 12, padding/margin → 16; `18px` → 20; `11/13px` → 12; `22/26px` → 24; etc.). 99% of spacing declarations now consume `var(--ailora-space-*)`; remaining values are documented responsive `clamp()/env()/calc()` expressions or the two geometry exceptions.
+- CSS migration maps legacy values contextually (`14px`: gap → 12, padding/margin → 16; `18px` → 20; `11/13px` → 12; `22/26px` → 24; etc.). 97% (775/795) of spacing declarations now consume `var(--ailora-space-*)`; remaining values are documented responsive `clamp()/env()/calc()` expressions or the two geometry exceptions.
 
 ### 2.2 Window classes & layout contract (borrow Material 3 / Fluent 2 / Apple)
 
@@ -68,5 +68,5 @@ The 2026-12-24 read-only audit found Ailora's design constitution was strong but
 
 - Phase 0–5 executed on branch `feat/design-system-foundations`: token schema/generator/tests → breakpoint and layout contract → CSS spacing/radius/font/shadow migration → TSX arbitrary text/radius/shadow migration → state/focus and copy gates → docs and ADR.
 - Existing DOM contracts, all four themes, font families, paper grain, brand media, icon family, copy strings, routes, APIs, migrations, and JS budgets are unchanged; no runtime dependency was added.
-- Expected measurable outcome: spacing token coverage ≥95% (measured 99% of non-responsive declarations), canonical breakpoint set only, zero visible text below 12px, zero off-ladder component radii, zero raw neutral elevation shadows, and zero engineering-copy leaks in scanned user surfaces.
+- Expected measurable outcome: spacing token coverage ≥95% (measured 97%, 775/795 declarations; remaining are responsive clamp/env/calc expressions or documented geometry/optical/viewport exceptions), canonical breakpoint set only, zero visible text below 12px, zero off-ladder component radii, zero raw neutral elevation shadows, and zero engineering-copy leaks in scanned user surfaces.
 - Rejected: adopting Material 3 dynamic color/FAB/ripple, Fluent acrylic/mica/Segoe, Apple materials/SF fonts, Ant 24-column dashboard grid, Carbon enterprise density, or any new user-visible density/layout setting. Ailora remains a quiet paper-and-ink reading companion, not a control console.

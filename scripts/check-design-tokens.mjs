@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Design-token consumption guard (ADR-0082).
+ * Design-token consumption guard (ADR-0081).
  *
  * Enforces that the stylesheet layer actually consumes the DTCG design tokens:
  *  - spacing properties use --ailora-space-* tokens (or documented responsive expressions);
@@ -58,7 +58,44 @@ const ALLOWED_MIN_WIDTHS = new Set([640, 768, 1024, 1440]);
 const SPACING_ALLOWLIST = new Set([
   'desk-batch22.css|margin|-190px 0 0 -190px',
   'desk-material.css|margin-top|-10px',
+  'desk-batch22.css|padding-block|0.08em',
+  'desk-batch22.css|margin-block|-0.08em',
+  'desk-system.css|margin-top|13vh',
+  'desk-shell.css|padding-inline-start|1.4em',
+  'desk-shell.css|margin-block-start|0.28em',
 ]);
+
+const GEOMETRY_RADIUS_SELECTOR =
+  /top-companion-trigger|top-companion-media-wrap|companion-halo|companion-portrait-lg|top-companion-media/;
+
+function splitShadowLayers(value) {
+  const out = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of value) {
+    if (ch === '(') depth += 1;
+    if (ch === ')') depth -= 1;
+    if (ch === ',' && depth === 0) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+function selectorAt(text, index) {
+  const open = text.lastIndexOf('{', index);
+  if (open < 0) return '';
+  const prev = Math.max(
+    text.lastIndexOf('}', open),
+    text.lastIndexOf('{', open - 1),
+    text.lastIndexOf(';', open),
+  );
+  return text.slice(prev + 1, open).trim();
+}
 
 const REQUIRED_CONSUMED_TOKENS = [
   '--ailora-chat-max-width',
@@ -123,9 +160,11 @@ export function analyzeCss(files, label = 'css') {
           .replace(/(?:var|env|calc|clamp|min|max)\((?:[^()]|\([^()]*\))*\)/g, '')
           .trim();
         const hasBareNumber = /(^|\s)-?0*[1-9]\d*(?:\.\d+)?(?=\s|$)/.test(stripped);
+        const hasRawUnit =
+          /\d+px/.test(stripped) || /\d+(?:\.\d+)?(?:em|rem|vh|vw|vmin|vmax|pt|%)/.test(stripped);
         if (SPACING_ALLOWLIST.has(`${name}|${prop}|${value}`)) {
-          // documented geometry exception
-        } else if (hasBareNumber || /d+px/.test(stripped)) {
+          // documented geometry / optical / viewport exception
+        } else if (hasBareNumber || hasRawUnit) {
           findings.push(
             `${name}:${line}: raw spacing number in "${prop}: ${value}" (use --ailora-space-*)`,
           );
@@ -157,22 +196,31 @@ export function analyzeCss(files, label = 'css') {
         }
       }
 
-      if (prop === 'border-radius' && /\d+(?:\.\d+)?px/.test(value) && !/var\(/.test(value)) {
+      if (prop === 'border-radius' && /\d+(?:\.\d+)?px/.test(value)) {
+        const selector = selectorAt(text, match.index);
         for (const m of value.matchAll(/(\d+(?:\.\d+)?)px/g)) {
           const n = Number(m[1]);
-          if (n !== 999 && n < 24) {
+          if (n === 999) continue;
+          if (n < 24) {
             findings.push(
               `${name}:${line}: raw border-radius ${n}px (use radius ladder xs/small/medium/card/pill)`,
+            );
+          } else if (!GEOMETRY_RADIUS_SELECTOR.test(selector)) {
+            findings.push(
+              `${name}:${line}: raw large border-radius ${n}px outside companion/portrait geometry in "${selector.slice(0, 60)}"`,
             );
           }
         }
       }
 
-      if (prop === 'box-shadow') {
-        if (value !== 'none' && !/var\(|inset|color-mix/.test(value) && /\brgba?\(/.test(value)) {
-          findings.push(
-            `${name}:${line}: raw elevation shadow "${value.slice(0, 60)}" (use --ailora-shadow-*)`,
-          );
+      if (prop === 'box-shadow' && value !== 'none') {
+        for (const layer of splitShadowLayers(value)) {
+          if (/inset|var\(|color-mix/.test(layer)) continue;
+          if (/\brgba?\(/.test(layer)) {
+            findings.push(
+              `${name}:${line}: raw elevation shadow layer "${layer.slice(0, 60)}" (use --ailora-shadow-*)`,
+            );
+          }
         }
       }
     }
@@ -199,6 +247,8 @@ function selfTest() {
       name: 'fixture.css',
       source: `
         .x { padding: 13px; font-size: 11px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,.2); }
+        .mixed { box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 12px 34px rgba(0,0,0,.2); }
+        .large { border-radius: 26px; padding-block: 0.08em; }
         @media (max-width: 760px) { .x { gap: 5px; } }
       `,
     },
@@ -208,6 +258,7 @@ function selfTest() {
     'font-size below 12px',
     'raw border-radius',
     'raw elevation shadow',
+    'raw large border-radius',
     'non-canonical media max-width',
   ];
   for (const needle of expected) {
