@@ -7,6 +7,7 @@ import {
 
 import { ScrollArea } from '../ui/ScrollArea.js';
 import { useAiloraDialog } from '../ui/useAiloraDialog.js';
+import { ProviderLogo } from '../ProviderLogo.js';
 import { getSettingsCopy } from '../../lib/copy/settings-bundle.js';
 import type { CatalogTemplateItem, LocaleCode } from '../../lib/types.js';
 import { TEMPLATE_GROUPS, getTemplateModels, getTemplateName } from './model-section-helpers.js';
@@ -173,7 +174,10 @@ export function ModelProviderPicker({
                           color: 'var(--ailora-text-primary)',
                         }}
                       >
-                        <div className="font-medium truncate">{getTemplateName(tpl)}</div>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <ProviderLogo id={tpl.id} size={15} />
+                          <div className="font-medium truncate">{getTemplateName(tpl)}</div>
+                        </div>
                         <div
                           className="text-xs truncate mt-0.5"
                           style={{ color: 'var(--ailora-text-muted)' }}

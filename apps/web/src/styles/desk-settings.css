@@ -998,6 +998,16 @@
     overflow-wrap: anywhere;
     color: var(--ailora-text-primary);
   }
+  .settings-capability-label {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .settings-capability-label > span:last-child {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   .settings-link-danger {
     display: inline-flex;
     align-items: center;

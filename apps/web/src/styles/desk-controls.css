@@ -8,6 +8,24 @@
       transform var(--ailora-motion-base, 240ms) var(--ailora-easing-spring-fallback, ease-out),
       opacity var(--ailora-motion-fast, 160ms) ease-out;
   }
+
+  /* Decorative monochrome brand marks: SVG alpha mask inherits currentColor across all four themes. */
+  .provider-logo {
+    display: inline-block;
+    inline-size: var(--provider-logo-size, 16px);
+    block-size: var(--provider-logo-size, 16px);
+    flex: none;
+    background-color: currentColor;
+    -webkit-mask-image: var(--provider-logo-url);
+    mask-image: var(--provider-logo-url);
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-position: center;
+    mask-position: center;
+    -webkit-mask-size: contain;
+    mask-size: contain;
+    pointer-events: none;
+  }
   .icon-btn.icon-btn-seal::before {
     content: '';
     position: absolute;

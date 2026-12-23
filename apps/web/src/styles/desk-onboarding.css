@@ -329,6 +329,10 @@
     gap: 8px;
   }
   .onboarding-preset-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
     min-height: 44px;
     padding: 7px 9px;
     border-radius: 12px;

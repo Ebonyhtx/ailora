@@ -22,6 +22,7 @@ import type {
   PersonalVaultItem,
   PersonalVaultPayload,
 } from '../../lib/types.js';
+import { ProviderLogo } from '../ProviderLogo.js';
 import { SettingsConfirmDialog } from './SettingsConfirmDialog.js';
 
 export interface SecuritySectionProps {
@@ -333,7 +334,10 @@ export function SecuritySection({
               return (
                 <li key={`${row.kind}:${row.id}`} className="settings-list-row">
                   <span className="settings-list-label">
-                    <span>{describeCapability(row, copy.settings, locale)}</span>
+                    <span className="settings-capability-label">
+                      <ProviderLogo id={row.connector} size={15} />
+                      <span>{describeCapability(row, copy.settings, locale)}</span>
+                    </span>
                     <span className="settings-row-desc" style={{ display: 'block' }}>
                       {meta.details}
                     </span>

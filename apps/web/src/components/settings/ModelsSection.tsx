@@ -42,6 +42,7 @@ import {
   withUpdatedProviderFields,
 } from './model-section-helpers.js';
 import { ModelProviderPicker } from './ModelProviderPicker.js';
+import { ProviderLogo } from '../ProviderLogo.js';
 import { DecisionPortSection } from './DecisionPortSection.js';
 
 export function scrubReasoningLevelForChoices(
@@ -723,7 +724,10 @@ export function ModelsSection({
                       : 'none',
                   }}
                 >
-                  <span className="truncate font-medium">{prv.name}</span>
+                  <span className="flex items-center gap-2 min-w-0">
+                    <ProviderLogo id={prv.templateId ?? prv.id} size={15} />
+                    <span className="truncate font-medium">{prv.name}</span>
+                  </span>
                   <span
                     className="w-2 h-2 rounded-full shrink-0"
                     title={

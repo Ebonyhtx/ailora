@@ -8,6 +8,7 @@ import {
 } from './motion/icons/index.js';
 import { getCopy } from '../lib/i18n.js';
 import type { LocaleCode, ProviderKind } from '../lib/types.js';
+import { ProviderLogo } from './ProviderLogo.js';
 import { Field, FieldLabel } from './ui/Field.js';
 
 export interface ModelPreset {
@@ -633,7 +634,8 @@ export function OnboardingHero({
                   onClick={() => handleSelectPreset(p)}
                   className="onboarding-preset-btn"
                 >
-                  {copy.chat.modelPresetLabels[p.id] ?? p.id}
+                  <ProviderLogo id={p.id} size={14} />
+                  <span>{copy.chat.modelPresetLabels[p.id] ?? p.id}</span>
                 </button>
               ))}
             </div>
