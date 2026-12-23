@@ -86,6 +86,9 @@ describe('provider logo mapping and component (offline brand marks)', () => {
     expect(resolveProviderLogoId('custom')).toBeNull();
     expect(resolveProviderLogoId('openai_compatible')).toBeNull();
     expect(resolveProviderLogoId('http')).toBeNull();
+    expect(resolveProviderLogoId('constructor')).toBeNull();
+    expect(resolveProviderLogoId('toString')).toBeNull();
+    expect(resolveProviderLogoId('__proto__')).toBeNull();
     expect(resolveProviderLogoId('')).toBeNull();
     expect(resolveProviderLogoId(null)).toBeNull();
     expect(resolveProviderLogoId(undefined)).toBeNull();

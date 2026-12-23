@@ -114,5 +114,7 @@ export function resolveProviderLogoId(rawId: string | null | undefined): Provide
   if (typeof rawId !== 'string') return null;
   const normalized = rawId.trim().toLowerCase();
   if (!normalized) return null;
-  return PROVIDER_LOGO_ALIASES[normalized] ?? null;
+  return Object.hasOwn(PROVIDER_LOGO_ALIASES, normalized)
+    ? (PROVIDER_LOGO_ALIASES[normalized] ?? null)
+    : null;
 }

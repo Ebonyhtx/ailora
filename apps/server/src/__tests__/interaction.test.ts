@@ -59,10 +59,11 @@ function createTestServer(
     readonly bundleMainOrigin?: string | undefined;
     readonly secureCookies?: boolean | undefined;
     readonly withProgress?: boolean | undefined;
+    readonly dbPath?: string | undefined;
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'ailora-http-'));
-  const db = openAiloraDatabase({ dbPath: ':memory:' });
+  const db = openAiloraDatabase({ dbPath: options.dbPath ?? ':memory:' });
   runMigrations(db);
 
   const redactor = new SecretRedactor();
@@ -7779,6 +7780,71 @@ describe('declarative light interaction blocks (ADR-0080)', () => {
       expect(goodOrigin.status).toBe(200);
     } finally {
       ctx.cleanup();
+    }
+  });
+
+  it('keeps declarative block answers and prompt context after a database reopen', async () => {
+    const restartDir = mkdtempSync(join(tmpdir(), 'ailora-declarative-restart-'));
+    const dbPath = join(restartDir, 'ailora.db');
+    try {
+      const first = createTestServer({ dbPath });
+      const creds = first.auth.issueDeviceCredentials({ name: 'CLI', platform: 'cli' });
+      const nowIso = new Date().toISOString();
+      const block = {
+        type: 'rating',
+        schema_version: '1.1',
+        id: 'mood_restart',
+        title: '感受',
+        max: 5,
+      };
+      first.db
+        .prepare(
+          `INSERT INTO messages (id, thread_id, role, content_json, client_mutation_id, run_id, unread, created_at)
+           VALUES ('msg_declarative_restart', 'thread_main', 'ailora', ?, NULL, NULL, 0, ?)`,
+        )
+        .run(JSON.stringify({ text: '', blocks: [block] }), nowIso);
+      const answerRes = await first.app.request(
+        '/api/messages/msg_declarative_restart/declarative-blocks/mood_restart/answer',
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${creds.deviceToken}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ schema_version: '1.1', type: 'rating', value: 4 }),
+        },
+      );
+      expect(answerRes.status).toBe(200);
+      const answerBody = (await answerRes.json()) as { receipt_id: string };
+      first.cleanup();
+
+      const second = createTestServer({ dbPath });
+      try {
+        const stored = second.db
+          .prepare("SELECT content_json FROM messages WHERE id = 'msg_declarative_restart'")
+          .get() as { content_json: string };
+        const parsed = JSON.parse(stored.content_json) as {
+          block_answers: Record<string, { receipt_id: string; value?: number }>;
+        };
+        expect(parsed.block_answers['mood_restart']?.value).toBe(4);
+        expect(parsed.block_answers['mood_restart']?.receipt_id).toBe(answerBody.receipt_id);
+        const turnContext = loadTurnAgentContext(
+          second.db,
+          second.steward,
+          second.dir,
+          '继续',
+          'thread_main',
+          '继续',
+          '{}',
+        );
+        expect(turnContext.promptParts.dynamicSuffix).toContain('<declarative_answers');
+        expect(turnContext.promptParts.dynamicSuffix).toContain('感受');
+        expect(turnContext.promptParts.dynamicSuffix).toContain('4/5');
+      } finally {
+        second.cleanup();
+      }
+    } finally {
+      rmSync(restartDir, { recursive: true, force: true });
     }
   });
 });

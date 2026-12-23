@@ -70,7 +70,7 @@ If WebGL2 is unavailable, the shader fails capability detection, or the lazy chu
 ## 3. Consequences
 
 - Startup and the five empty surfaces gain a very subtle breathing paper-fiber light derived from an audited Apache-2.0 preset, with no reference to third-party inspiration in product code.
-- Bundle cost is isolated to a lazy chunk (no Shader code in the initial JS graph): measured `PaperShimmerCanvas` chunk 31,754 B gzip (63,689 B raw, within the ≤ 64 KiB acceptance gate), initial JS 436,030 B gzip (budget 491,520 B), CSS 138,683 B gzip.
+- Bundle cost is isolated to a lazy chunk (no Shader code in the initial JS graph): measured `PaperShimmerCanvas` chunk 31,754 B gzip (63,689 B raw, within the ≤ 64 KiB acceptance gate), initial JS 436,022 B gzip (budget 491,520 B), CSS 138,683 B gzip.
 - Off/reduced users and non-WebGL2 browsers pay zero shader/rAF cost and see the existing static paper system.
 - Maintenance risk is small and contained: one pinned optional UI dependency with a documented rollback path.
 
