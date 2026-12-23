@@ -1828,7 +1828,9 @@ describe('apps/server ModelGateway strict output schema providers', () => {
     expect(PluginNameSchema.safeParse('demo-plugin').success).toBe(true);
     expect(PluginNameSchema.safeParse('demo..plugin').success).toBe(false);
     expect(PluginNameSchema.safeParse('demo--plugin').success).toBe(false);
-    expect(PluginNameSchema.safeParse('-demo').success).toBe(false);
+    const leadingHyphen = PluginNameSchema.safeParse('-demo');
+    expect(leadingHyphen.success).toBe(false);
+    if (!leadingHyphen.success) expect(leadingHyphen.error.issues).toHaveLength(1);
   });
 
   it('sends MainTurnResponse strict schema with both fields required to OpenAI Responses', async () => {

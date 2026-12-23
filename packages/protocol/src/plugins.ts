@@ -26,7 +26,10 @@ export const PluginNameSchema = z
   .min(1)
   .max(64)
   .regex(PLUGIN_NAME_WIRE_PATTERN, PLUGIN_NAME_ERROR_MESSAGE)
-  .refine((value) => PLUGIN_NAME_PATTERN.test(value), PLUGIN_NAME_ERROR_MESSAGE);
+  .refine(
+    (value) => !PLUGIN_NAME_WIRE_PATTERN.test(value) || PLUGIN_NAME_PATTERN.test(value),
+    PLUGIN_NAME_ERROR_MESSAGE,
+  );
 
 export const AgentPluginManifestSchema = z
   .object({
