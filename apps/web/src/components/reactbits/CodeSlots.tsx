@@ -90,7 +90,7 @@ export function CodeSlots({
             transition={{ type: 'spring', stiffness: 420, damping: 24 }}
             aria-hidden="true"
             className={cn(
-              'grid h-11 w-9 place-items-center rounded-xl border text-[19px] font-semibold tabular-nums ailora-mono transition-colors',
+              'grid h-11 w-9 place-items-center rounded-xl border text-lg font-semibold tabular-nums ailora-mono transition-colors',
               status === 'error'
                 ? 'border-[color:var(--ailora-accent-danger)] text-[color:var(--ailora-accent-danger)] bg-[color-mix(in_srgb,var(--ailora-accent-danger)_8%,var(--ailora-surface-paper))]'
                 : status === 'success'

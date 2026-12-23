@@ -432,7 +432,7 @@ export function UsageSection({
               <AnimatedBackground
                 value={usageRange}
                 layoutIdPrefix="usage-range-seg"
-                className="rounded-[7px] bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
+                className="rounded-xs bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
               >
                 {(
                   [
@@ -523,7 +523,7 @@ export function UsageSection({
                     <AnimatedBackground
                       value={metricMode}
                       layoutIdPrefix="usage-metric-seg"
-                      className="rounded-[7px] bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
+                      className="rounded-xs bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
                     >
                       {(['tokens', 'cost', 'calls'] as const).map((mode) => (
                         <button

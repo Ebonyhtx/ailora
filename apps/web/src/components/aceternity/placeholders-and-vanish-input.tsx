@@ -70,7 +70,7 @@ export function PlaceholdersAndVanishInput({
           autoFocus={autoFocus}
           onChange={(e) => onChange(e.target.value)}
           className={cn(
-            'relative z-[1] h-full w-full border-0 bg-transparent text-[15px] text-foreground outline-none transition-[opacity,transform,filter] duration-300',
+            'relative z-[1] h-full w-full border-0 bg-transparent text-base text-foreground outline-none transition-[opacity,transform,filter] duration-300',
             vanishing ? 'scale-[0.98] opacity-40 blur-[2px]' : 'opacity-100',
           )}
         />
@@ -83,7 +83,7 @@ export function PlaceholdersAndVanishInput({
                 animate={{ y: 0, opacity: 1 }}
                 exit={reduced ? { opacity: 0 } : { y: -8, opacity: 0 }}
                 transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-                className="truncate text-[15px] text-[var(--ailora-text-muted)]"
+                className="truncate text-base text-[var(--ailora-text-muted)]"
               >
                 {placeholders[index] ?? ''}
               </m.span>

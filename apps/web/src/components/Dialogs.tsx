@@ -180,7 +180,7 @@ export function SearchDialog({
         {result ? (
           <BlurFade
             duration={0.22}
-            className="max-h-[60dvh] space-y-5 overflow-y-auto rounded-[20px] border border-border/80 bg-[var(--ailora-surface-paper)] p-5 shadow-[0_24px_56px_-18px_rgba(0,0,0,0.22)] ailora-scroll"
+            className="max-h-[60dvh] space-y-5 overflow-y-auto rounded-card border border-border/80 bg-[var(--ailora-surface-paper)] p-5 shadow-overlay ailora-scroll"
           >
             {totalResults === 0 ? (
               <p

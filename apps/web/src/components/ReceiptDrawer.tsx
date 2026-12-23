@@ -176,7 +176,7 @@ export function ReceiptDrawer({
       <div className="p-3.5 space-y-3 bg-[var(--ailora-surface-paper)]">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="ailora-serif text-[14.5px] font-semibold truncate text-[color:var(--ailora-text-primary)]">
+            <div className="ailora-serif text-base font-semibold truncate text-[color:var(--ailora-text-primary)]">
               {copy.receiptTitle}
             </div>
             {receipt ? (

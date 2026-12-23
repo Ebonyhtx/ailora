@@ -60,9 +60,13 @@ if (/<svg\b|<path\b|<circle\b|<rect\b/.test(bridge)) {
 
 const materialCss = readFileSync(join(WEB_SRC, 'styles', 'desk-material.css'), 'utf8');
 const indicatorMatch = materialCss.match(/\.ribbon-nav-indicator\s*\{([^}]*)\}/);
-if (!indicatorMatch || !indicatorMatch[1].includes('border-radius: 999px')) {
+if (
+  !indicatorMatch ||
+  (!indicatorMatch[1].includes('border-radius: 999px') &&
+    !indicatorMatch[1].includes('border-radius: var(--ailora-radius-pill)'))
+) {
   errors.push(
-    '[ui-primitives] .ribbon-nav-indicator must keep border-radius: 999px (circular pill).',
+    '[ui-primitives] .ribbon-nav-indicator must keep a circular pill radius (999px or --ailora-radius-pill).',
   );
 }
 

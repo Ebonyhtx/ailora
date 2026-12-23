@@ -184,7 +184,7 @@ export function AppearanceSection({
             return (
               <MagicCard
                 key={opt.id}
-                className="rounded-[14px] h-full"
+                className="rounded-medium h-full"
                 gradientSize={160}
                 gradientOpacity={0.08}
               >
@@ -220,7 +220,7 @@ export function AppearanceSection({
               <AnimatedBackground
                 value={locale}
                 layoutIdPrefix="locale-seg"
-                className="rounded-[7px] bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
+                className="rounded-xs bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
               >
                 {(['zh-CN', 'en-US'] as const).map((loc) => {
                   const active = locale === loc;
@@ -257,7 +257,7 @@ export function AppearanceSection({
               <AnimatedBackground
                 value={uiPrefs.font_scale}
                 layoutIdPrefix="font-seg"
-                className="rounded-[7px] bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
+                className="rounded-xs bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
               >
                 {(
                   [
@@ -328,7 +328,7 @@ export function AppearanceSection({
                       <span
                         data-mp-pill="true"
                         aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 rounded-[7px] bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
+                        className="pointer-events-none absolute inset-0 rounded-xs bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
                       />
                     ) : null}
                     <span className="relative z-[1] inline-flex items-center justify-center gap-1.5">

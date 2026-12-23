@@ -55,7 +55,7 @@ export function BellToggle({
       </m.span>
       <span>{pressed ? onLabel : offLabel}</span>
       {pressed && count > 0 ? (
-        <span className="rounded-full bg-[color:var(--ailora-accent-seal)] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-white tabular-nums">
+        <span className="rounded-full bg-[color:var(--ailora-accent-seal)] px-1.5 py-0.5 text-xs leading-none font-semibold text-white tabular-nums">
           {count > 9 ? '9+' : count}
         </span>
       ) : null}

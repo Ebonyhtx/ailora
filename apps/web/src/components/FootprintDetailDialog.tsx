@@ -1065,13 +1065,13 @@ export function FootprintDetailDialog({
                             <span className="min-w-0">
                               <span className="block truncate font-medium">{cp.title}</span>
                               {cp.decision_comment ? (
-                                <span className="block text-[11px] opacity-80">
+                                <span className="block text-xs opacity-80">
                                   {cp.decision_comment}
                                 </span>
                               ) : null}
                             </span>
                             <span
-                              className="shrink-0 text-[11px]"
+                              className="shrink-0 text-xs"
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
                               {cp.status === 'approved'
@@ -1088,7 +1088,7 @@ export function FootprintDetailDialog({
                   ) : null}
                   {expiredApprovalsForRun.length > 0 ? (
                     <div className="space-y-1.5" data-testid="footprint-expired-approvals">
-                      <div className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+                      <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                         {copy.footprint.expiredApprovalsHeading}
                       </div>
                       {expiredApprovalsForRun.map((approval) => (
@@ -1105,7 +1105,7 @@ export function FootprintDetailDialog({
                               {approval.action_summary || approval.impact_summary}
                             </span>
                             <span
-                              className="block text-[11px]"
+                              className="block text-xs"
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
                               {approval.dismissed_at
@@ -1117,7 +1117,7 @@ export function FootprintDetailDialog({
                             {onReissueApproval && approval.status === 'expired' ? (
                               <button
                                 type="button"
-                                className="slip-btn slip-btn-secondary !min-h-0 !px-2 !py-1 text-[11px]"
+                                className="slip-btn slip-btn-secondary !min-h-0 !px-2 !py-1 text-xs"
                                 disabled={checkpointBusy}
                                 onClick={() =>
                                   void runApprovalAction(() => onReissueApproval(approval.id))
@@ -1129,7 +1129,7 @@ export function FootprintDetailDialog({
                             {onDismissApproval && !approval.dismissed_at ? (
                               <button
                                 type="button"
-                                className="slip-btn slip-btn-quiet !min-h-0 !px-2 !py-1 text-[11px]"
+                                className="slip-btn slip-btn-quiet !min-h-0 !px-2 !py-1 text-xs"
                                 disabled={checkpointBusy}
                                 onClick={() =>
                                   void runApprovalAction(() => onDismissApproval(approval.id))
@@ -1203,7 +1203,7 @@ export function FootprintDetailDialog({
                     >
                       {copy.footprint.observationsHeading}
                     </span>
-                    <span className="text-[11px]" style={{ color: 'var(--ailora-text-muted)' }}>
+                    <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                       {copy.footprint.observationsHint}
                     </span>
                   </div>
@@ -1230,10 +1230,7 @@ export function FootprintDetailDialog({
                           }}
                         >
                           <span>{label}</span>
-                          <span
-                            className="text-[11px]"
-                            style={{ color: 'var(--ailora-text-muted)' }}
-                          >
+                          <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                             {formatDeskDate(finding.created_at, locale, timezone)}
                           </span>
                         </li>
@@ -1269,10 +1266,7 @@ export function FootprintDetailDialog({
                           <span>
                             {label} · {statusLabel}
                           </span>
-                          <span
-                            className="text-[11px]"
-                            style={{ color: 'var(--ailora-text-muted)' }}
-                          >
+                          <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                             {formatDeskDate(signal.created_at, locale, timezone)}
                           </span>
                         </li>

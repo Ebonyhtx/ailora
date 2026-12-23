@@ -432,6 +432,10 @@
     "radiusPill": {
       "$value": "999px",
       "$description": "Compose pill, studio ribbon & frosted toggles"
+    },
+    "radiusXs": {
+      "$value": "6px",
+      "$description": "Tag, badge, checkbox and inset thumbnail radius (radius ladder step 1)"
     }
   },
   "duration": {
@@ -536,6 +540,10 @@
     "desktop": {
       "$value": "1024px",
       "$description": "Desktop split-pane boundary"
+    },
+    "wide": {
+      "$value": "1440px",
+      "$description": "Wide desktop boundary where content caps and centers"
     }
   },
   "easing": {
@@ -624,6 +632,307 @@
           "$value": "0 20px 52px rgba(3, 9, 14, 0.58), 0 48px 108px rgba(3, 9, 14, 0.62)"
         }
       }
+    }
+  },
+  "space": {
+    "0": {
+      "$value": "0px"
+    },
+    "2": {
+      "$value": "2px",
+      "$description": "Optical micro-unit only: icon nudge, hairline gap"
+    },
+    "4": {
+      "$value": "4px",
+      "$description": "Tightest icon-text gap, badge inset"
+    },
+    "6": {
+      "$value": "6px",
+      "$description": "Half-step: icon-label gap, dense inline gap"
+    },
+    "8": {
+      "$value": "8px",
+      "$description": "Base unit: control inset, row gap, list spacing"
+    },
+    "10": {
+      "$value": "10px",
+      "$description": "Half-step: compact control and segmented inset"
+    },
+    "12": {
+      "$value": "12px",
+      "$description": "Card/list inset, field stack gap"
+    },
+    "16": {
+      "$value": "16px",
+      "$description": "Standard card inset, intra-section spacing"
+    },
+    "20": {
+      "$value": "20px",
+      "$description": "Loose card inset, panel inset"
+    },
+    "24": {
+      "$value": "24px",
+      "$description": "Section gap, dialog inset"
+    },
+    "32": {
+      "$value": "32px",
+      "$description": "Large section gap, desktop page margin"
+    },
+    "40": {
+      "$value": "40px",
+      "$description": "Page spacing, empty state vertical padding"
+    },
+    "48": {
+      "$value": "48px",
+      "$description": "Chapter spacing, onboarding whitespace"
+    },
+    "64": {
+      "$value": "64px",
+      "$description": "Large empty state / landing whitespace only"
+    },
+    "80": {
+      "$value": "80px",
+      "$description": "Extreme whitespace or mobile safe clearance only"
+    },
+    "$type": "dimension",
+    "$description": "4px-based spacing scale; 2px micro-unit for optical alignment and 2/6/10 half-steps limited to icon and compact controls (Fluent 2 / Carbon / Atlassian adapted for Ailora).",
+    "neg2": {
+      "$value": "-2px",
+      "$description": "Negative spacing: optical overlap only"
+    },
+    "neg4": {
+      "$value": "-4px",
+      "$description": "Negative spacing: badge overlap / bleed only"
+    },
+    "inline": {
+      "$type": "dimension",
+      "iconLabel": {
+        "$value": "6px",
+        "$description": "Icon to label"
+      },
+      "tight": {
+        "$value": "4px",
+        "$description": "Badge, tag, status dot"
+      },
+      "default": {
+        "$value": "8px",
+        "$description": "Button icon, inline actions"
+      }
+    },
+    "inset": {
+      "$type": "dimension",
+      "card": {
+        "$value": "16px",
+        "$description": "Standard card padding"
+      },
+      "cardLoose": {
+        "$value": "20px",
+        "$description": "Settings and panel card padding"
+      },
+      "dialog": {
+        "$value": "24px",
+        "$description": "Dialog content padding"
+      }
+    },
+    "stack": {
+      "$type": "dimension",
+      "field": {
+        "$value": "12px",
+        "$description": "Between fields / form rows"
+      },
+      "section": {
+        "$value": "24px",
+        "$description": "Between sections"
+      }
+    },
+    "page": {
+      "$type": "dimension",
+      "compact": {
+        "$value": "16px",
+        "$description": "Compact window page inline margin"
+      },
+      "medium": {
+        "$value": "24px",
+        "$description": "Medium window page inline margin"
+      },
+      "expanded": {
+        "$value": "32px",
+        "$description": "Expanded+ window page inline margin"
+      }
+    }
+  },
+  "layout": {
+    "$type": "dimension",
+    "$description": "Named layout dimensions consumed by chrome, dialogue, panels, dialogs and workspace grids.",
+    "chatColumn": {
+      "$value": "720px",
+      "$description": "Dialogue column cap including outside-bubble hover actions"
+    },
+    "bubbleMax": {
+      "$value": "590px",
+      "$description": "Maximum prose bubble width"
+    },
+    "deliveryMax": {
+      "$value": "560px",
+      "$description": "Maximum delivery group width"
+    },
+    "companionDesktop": {
+      "$value": "132px",
+      "$description": "Top-center companion portrait (desktop)"
+    },
+    "companionCompact": {
+      "$value": "96px",
+      "$description": "Top-center companion portrait (<= compact)"
+    },
+    "panelWidth": {
+      "$value": "312px",
+      "$description": "Overlay companion panel width"
+    },
+    "panelInset": {
+      "$value": "16px",
+      "$description": "Overlay panel viewport inset"
+    },
+    "panelMobileMaxHeight": {
+      "$value": "86dvh",
+      "$description": "Compact bottom-sheet max height"
+    },
+    "settingsMax": {
+      "$value": "1060px",
+      "$description": "Settings dialog width cap"
+    },
+    "settingsHeight": {
+      "$value": "840px",
+      "$description": "Settings dialog height cap"
+    },
+    "settingsRail": {
+      "$value": "238px",
+      "$description": "Settings sidebar width"
+    },
+    "dialogCompactMax": {
+      "$value": "560px",
+      "$description": "Compact dialog width cap"
+    },
+    "cardMin": {
+      "$value": "230px",
+      "$description": "Auto-fill collection/skeleton card minimum"
+    },
+    "splitLeftMin": {
+      "$value": "340px",
+      "$description": "Side-by-side split left pane minimum"
+    },
+    "splitRightMin": {
+      "$value": "360px",
+      "$description": "Side-by-side split right pane minimum"
+    }
+  },
+  "type": {
+    "$description": "Typography role rhythm; font sizes remain in --ailora-text-* scale tokens in desk.css.",
+    "minVisible": {
+      "$type": "dimension",
+      "$value": "12px",
+      "$description": "Minimum visible text size across all five font scales"
+    },
+    "lineHeight": {
+      "$type": "number",
+      "brand": {
+        "$value": 1.15
+      },
+      "title": {
+        "$value": 1.25
+      },
+      "heading": {
+        "$value": 1.35
+      },
+      "bodyReading": {
+        "$value": 1.8
+      },
+      "bodyUi": {
+        "$value": 1.55
+      },
+      "small": {
+        "$value": 1.45
+      },
+      "label": {
+        "$value": 1.35
+      },
+      "caption": {
+        "$value": 1.35
+      },
+      "eyebrow": {
+        "$value": 1.3
+      }
+    },
+    "weight": {
+      "$type": "number",
+      "body": {
+        "$value": 400
+      },
+      "label": {
+        "$value": 500
+      },
+      "heading": {
+        "$value": 600
+      },
+      "eyebrow": {
+        "$value": 600
+      }
+    },
+    "tracking": {
+      "$type": "string",
+      "body": {
+        "$value": "0"
+      },
+      "eyebrow": {
+        "$value": "0.03em"
+      }
+    }
+  },
+  "state": {
+    "disabledOpacity": {
+      "$type": "number",
+      "$value": 0.45,
+      "$description": "Disabled control opacity"
+    },
+    "hoverAlpha": {
+      "$type": "number",
+      "$value": 0.05,
+      "$description": "Hover state-layer ink alpha"
+    },
+    "pressAlpha": {
+      "$type": "number",
+      "$value": 0.09,
+      "$description": "Pressed state-layer ink alpha"
+    },
+    "focusWidth": {
+      "$type": "dimension",
+      "$value": "2px",
+      "$description": "Focus-visible ring width"
+    },
+    "focusOffset": {
+      "$type": "dimension",
+      "$value": "2px",
+      "$description": "Focus-visible ring offset"
+    }
+  },
+  "icon": {
+    "16": {
+      "$value": "16px"
+    },
+    "18": {
+      "$value": "18px"
+    },
+    "20": {
+      "$value": "20px"
+    },
+    "24": {
+      "$value": "24px"
+    },
+    "$type": "dimension",
+    "$description": "Native lucide-animated icon sizing step (24px source grid).",
+    "stroke": {
+      "$type": "number",
+      "$value": 1.5,
+      "$description": "Default icon stroke width"
     }
   }
 }

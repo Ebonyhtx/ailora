@@ -191,7 +191,7 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
           fileIcon={fileIcon}
           onClick={() => void openFile(ent)}
           meta={
-            <span className="shrink-0 ailora-mono text-[11px] text-[color:var(--ailora-text-muted)] tabular-nums">
+            <span className="shrink-0 ailora-mono text-xs text-[color:var(--ailora-text-muted)] tabular-nums">
               {formatBytesHuman(ent.size)}
             </span>
           }
@@ -252,7 +252,7 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
       <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
         <div
           aria-busy={loading}
-          className="md:col-span-5 rounded-[20px] p-2.5 min-h-[42dvh] md:min-h-[58dvh] max-h-[68dvh] overflow-y-auto ailora-scroll border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-paper)]"
+          className="md:col-span-5 rounded-card p-2.5 min-h-[42dvh] md:min-h-[58dvh] max-h-[68dvh] overflow-y-auto ailora-scroll border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-paper)]"
         >
           {loading && currentEntries.length === 0 ? (
             <div className="p-4 text-xs inline-flex items-center gap-2 text-[color:var(--ailora-text-muted)]">
@@ -268,7 +268,7 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
           )}
         </div>
 
-        <div className="md:col-span-7 rounded-[20px] p-5 min-h-[42dvh] md:min-h-[58dvh] max-h-[68dvh] overflow-y-auto ailora-scroll border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-paper)]">
+        <div className="md:col-span-7 rounded-card p-5 min-h-[42dvh] md:min-h-[58dvh] max-h-[68dvh] overflow-y-auto ailora-scroll border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-paper)]">
           {preview ? (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[color:var(--ailora-border-subtle)]">
@@ -349,7 +349,7 @@ export function DeviceFileTree({ copy, locale, onCiteFile, focusTarget }: Device
                   />
                 </div>
               ) : isMarkdownPreview && !rawCodeMode ? (
-                <div className="ailora-serif text-[15.5px] leading-[1.8]">
+                <div className="ailora-serif text-md leading-[1.8]">
                   {renderLiteraryMarkdown(preview.content ?? '')}
                 </div>
               ) : preview.kind === 'text' ? (

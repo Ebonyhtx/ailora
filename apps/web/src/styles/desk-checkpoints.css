@@ -4,7 +4,7 @@
  * ------------------------------------------------------------------------- */
 .slip-action-summary {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--ailora-text-xs);
   line-height: 1.55;
   font-weight: 500;
   color: var(--ailora-text-primary);
@@ -13,10 +13,10 @@
 .cp-wait-hint {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  border-radius: 999px;
-  padding: 1px 8px;
-  font-size: 11px;
+  gap: var(--ailora-space-4);
+  border-radius: var(--ailora-radius-pill);
+  padding: var(--ailora-space-2) var(--ailora-space-8);
+  font-size: var(--ailora-text-xs);
   font-weight: 500;
   color: var(--ailora-accent-amber);
   background: color-mix(in srgb, var(--ailora-accent-amber) 12%, transparent);
@@ -25,23 +25,23 @@
 
 .cp-card .slip-card-header {
   flex-wrap: wrap;
-  gap: 6px 10px;
+  gap: var(--ailora-space-6) var(--ailora-space-10);
 }
 
 .cp-evidence-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: var(--ailora-space-8);
 }
 
 .cp-evidence-card {
   min-width: 0;
-  border-radius: 14px;
-  padding: 8px;
+  border-radius: var(--ailora-radius-medium);
+  padding: var(--ailora-space-8);
   background: var(--ailora-surface-paper);
   border: 1px solid var(--ailora-border-subtle);
   color: var(--ailora-text-primary);
-  font-size: 12px;
+  font-size: var(--ailora-text-xs);
   line-height: 1.45;
 }
 
@@ -54,7 +54,7 @@ button.cp-evidence-card {
 .cp-evidence-title {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--ailora-space-6);
   min-width: 0;
   font-weight: 500;
 }
@@ -67,7 +67,7 @@ button.cp-evidence-card {
 }
 
 .cp-evidence-media {
-  padding: 6px;
+  padding: var(--ailora-space-6);
 }
 
 .cp-evidence-image-btn {
@@ -77,7 +77,7 @@ button.cp-evidence-card {
   border: 0;
   background: transparent;
   cursor: pointer;
-  border-radius: 10px;
+  border-radius: var(--ailora-radius-small);
   overflow: hidden;
 }
 
@@ -86,30 +86,30 @@ button.cp-evidence-card {
   width: 100%;
   max-height: 168px;
   object-fit: cover;
-  border-radius: 10px;
+  border-radius: var(--ailora-radius-small);
 }
 
 .cp-evidence-video {
   display: block;
   width: 100%;
   max-height: 168px;
-  border-radius: 10px;
+  border-radius: var(--ailora-radius-small);
   background: rgba(0, 0, 0, 0.06);
 }
 
 .cp-evidence-audio {
   width: 100%;
   height: 34px;
-  margin-top: 6px;
+  margin-top: var(--ailora-space-6);
 }
 
 .cp-evidence-caption {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  margin-top: 5px;
-  font-size: 11px;
+  gap: var(--ailora-space-6);
+  margin-top: var(--ailora-space-6);
+  font-size: var(--ailora-text-xs);
   color: var(--ailora-text-muted);
   min-width: 0;
 }
@@ -122,8 +122,8 @@ button.cp-evidence-card {
 }
 
 .cp-evidence-note {
-  margin-top: 4px;
-  font-size: 11px;
+  margin-top: var(--ailora-space-4);
+  font-size: var(--ailora-text-xs);
   color: var(--ailora-text-muted);
   word-break: break-word;
 }
@@ -131,9 +131,9 @@ button.cp-evidence-card {
 .cp-evidence-invalid {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  margin-top: 4px;
-  font-size: 11px;
+  gap: var(--ailora-space-6);
+  margin-top: var(--ailora-space-4);
+  font-size: var(--ailora-text-xs);
   color: var(--ailora-accent-danger);
 }
 
@@ -142,7 +142,7 @@ button.cp-evidence-card {
 }
 
 .cp-evidence-text-body {
-  margin: 6px 0 0;
+  margin: var(--ailora-space-6) 0 0;
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 160px;
@@ -152,40 +152,40 @@ button.cp-evidence-card {
 
 .cp-evidence-link {
   display: block;
-  margin-top: 4px;
+  margin-top: var(--ailora-space-4);
   color: var(--ailora-accent-seal);
   text-decoration: none;
   word-break: break-all;
-  font-size: 11px;
+  font-size: var(--ailora-text-xs);
 }
 
 .cp-evidence-file {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--ailora-space-2);
 }
 
 .cp-evidence-file-meta {
-  font-size: 11px;
+  font-size: var(--ailora-text-xs);
   color: var(--ailora-text-muted);
 }
 
 .cp-spend-block {
-  border-radius: 14px;
-  padding: 8px 10px;
+  border-radius: var(--ailora-radius-medium);
+  padding: var(--ailora-space-8) var(--ailora-space-10);
   background: var(--ailora-surface-subtle);
 }
 
 .cp-spend-source {
-  font-size: 11px;
+  font-size: var(--ailora-text-xs);
   color: var(--ailora-text-muted);
 }
 
 .cp-merged-payment {
-  margin-top: 8px;
-  border-radius: 12px;
-  padding: 8px 10px;
-  font-size: 12px;
+  margin-top: var(--ailora-space-8);
+  border-radius: var(--ailora-radius-medium);
+  padding: var(--ailora-space-8) var(--ailora-space-10);
+  font-size: var(--ailora-text-xs);
   line-height: 1.5;
   background: color-mix(in srgb, var(--ailora-accent-amber) 10%, transparent);
   color: var(--ailora-text-primary);
@@ -193,23 +193,23 @@ button.cp-evidence-card {
 
 .cp-merged-title {
   font-weight: 500;
-  margin-bottom: 4px;
+  margin-bottom: var(--ailora-space-4);
   color: var(--ailora-accent-amber);
 }
 
 .cp-stop-confirm {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  border-radius: 12px;
-  padding: 8px 10px;
-  font-size: 12px;
+  gap: var(--ailora-space-8);
+  border-radius: var(--ailora-radius-medium);
+  padding: var(--ailora-space-8) var(--ailora-space-10);
+  font-size: var(--ailora-text-xs);
   background: color-mix(in srgb, var(--ailora-accent-danger) 8%, transparent);
   color: var(--ailora-text-primary);
 }
 
 .cp-decision-error {
-  font-size: 12px;
+  font-size: var(--ailora-text-xs);
   color: var(--ailora-accent-danger);
   line-height: 1.45;
 }
@@ -217,10 +217,10 @@ button.cp-evidence-card {
 .cp-decision-comment {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  border-radius: 12px;
-  padding: 8px 10px;
-  font-size: 12px;
+  gap: var(--ailora-space-4);
+  border-radius: var(--ailora-radius-medium);
+  padding: var(--ailora-space-8) var(--ailora-space-10);
+  font-size: var(--ailora-text-xs);
   background: var(--ailora-surface-subtle);
 }
 
@@ -229,12 +229,12 @@ button.cp-evidence-card {
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 6px 10px;
-  margin: 6px auto 2px;
-  padding: 6px 12px;
-  max-width: min(100%, 560px);
-  border-radius: 999px;
-  font-size: 12px;
+  gap: var(--ailora-space-6) var(--ailora-space-10);
+  margin: var(--ailora-space-6) auto var(--ailora-space-2);
+  padding: var(--ailora-space-6) var(--ailora-space-12);
+  max-width: min(100%, var(--ailora-layout-delivery-max));
+  border-radius: var(--ailora-radius-pill);
+  font-size: var(--ailora-text-xs);
   color: var(--ailora-text-secondary);
   background: var(--ailora-surface-elevated);
   border: 1px solid var(--ailora-border-subtle);
@@ -245,12 +245,12 @@ button.cp-evidence-card {
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 4px 10px;
-  margin: 10px auto 4px;
-  padding: 8px 14px;
+  gap: var(--ailora-space-4) var(--ailora-space-10);
+  margin: var(--ailora-space-10) auto var(--ailora-space-4);
+  padding: var(--ailora-space-8) var(--ailora-space-16);
   max-width: min(100%, 520px);
-  border-radius: 12px;
-  font-size: 12.5px;
+  border-radius: var(--ailora-radius-medium);
+  font-size: var(--ailora-text-xs);
   line-height: 1.5;
   color: var(--ailora-text-secondary);
   background: var(--ailora-surface-subtle);
@@ -265,11 +265,11 @@ button.cp-evidence-card {
   border: 0;
   background: transparent;
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--ailora-text-xs);
   font-weight: 500;
   color: var(--ailora-accent-amber);
-  padding: 2px 4px;
-  border-radius: 999px;
+  padding: var(--ailora-space-2) var(--ailora-space-4);
+  border-radius: var(--ailora-radius-pill);
 }
 
 .chat-queue-more {
@@ -309,7 +309,7 @@ button.cp-evidence-card {
 .active-run-dot[data-kind='running'] .active-run-pip {
   width: 8px;
   height: 8px;
-  border-radius: 999px;
+  border-radius: var(--ailora-radius-pill);
   background: var(--ailora-accent-indigo);
   animation: active-run-breathe 2.4s ease-in-out infinite;
 }
@@ -317,15 +317,15 @@ button.cp-evidence-card {
 .active-run-dot[data-kind='queued'] .active-run-pip {
   width: 8px;
   height: 8px;
-  border-radius: 999px;
+  border-radius: var(--ailora-radius-pill);
   border: 1.5px solid var(--ailora-border-strong);
 }
 
 .active-run-badge {
   flex-shrink: 0;
-  border-radius: 999px;
-  padding: 1px 7px;
-  font-size: 10.5px;
+  border-radius: var(--ailora-radius-pill);
+  padding: var(--ailora-space-2) var(--ailora-space-8);
+  font-size: var(--ailora-text-xs);
   font-weight: 500;
   color: var(--ailora-accent-amber);
   background: color-mix(in srgb, var(--ailora-accent-amber) 14%, transparent);
@@ -352,11 +352,11 @@ button.cp-evidence-card {
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 639px) {
   .cp-evidence-grid {
     grid-template-columns: 1fr;
   }
   .chat-queue-bar {
-    border-radius: 14px;
+    border-radius: var(--ailora-radius-medium);
   }
 }

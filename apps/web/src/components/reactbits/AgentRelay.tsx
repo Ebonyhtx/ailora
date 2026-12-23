@@ -89,7 +89,7 @@ export function AgentRelay({ hubLabel, hubIcon, items, className }: AgentRelayPr
         >
           {hubIcon ?? <Sparkles size={14} strokeWidth={1.8} />}
         </div>
-        <span className="max-w-[44px] truncate text-[9.5px] font-medium text-[color:var(--ailora-text-muted)]">
+        <span className="max-w-[44px] truncate text-xs font-medium text-[color:var(--ailora-text-muted)]">
           {hubLabel}
         </span>
       </div>
@@ -105,7 +105,7 @@ export function AgentRelay({ hubLabel, hubIcon, items, className }: AgentRelayPr
             data-run-id={item.dataRunId}
             data-status={item.dataStatus}
             data-progress={item.dataProgress}
-            className="active-run-card group w-full text-left flex items-center rounded-xl border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-elevated)] text-[11px] text-[color:var(--ailora-text-primary)] cursor-pointer transition-[border-color,transform,box-shadow] duration-150 hover:border-[color:var(--ailora-border-strong)] hover:shadow-[var(--ailora-shadow-soft)]"
+            className="active-run-card group w-full text-left flex items-center rounded-xl border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-elevated)] text-xs text-[color:var(--ailora-text-primary)] cursor-pointer transition-[border-color,transform,box-shadow] duration-150 hover:border-[color:var(--ailora-border-strong)] hover:shadow-[var(--ailora-shadow-soft)]"
             style={{ padding: '7px 10px', gap: 8 }}
           >
             <span
@@ -122,12 +122,12 @@ export function AgentRelay({ hubLabel, hubIcon, items, className }: AgentRelayPr
                 {item.badge}
               </span>
               {item.subtitle ? (
-                <span className="block truncate text-[10px] leading-snug text-[color:var(--ailora-text-muted)]">
+                <span className="block truncate text-xs leading-snug text-[color:var(--ailora-text-muted)]">
                   {item.subtitle}
                 </span>
               ) : null}
               {item.meta ? (
-                <span className="flex items-center gap-1.5 flex-wrap text-[10px] text-[color:var(--ailora-text-muted)]">
+                <span className="flex items-center gap-1.5 flex-wrap text-xs text-[color:var(--ailora-text-muted)]">
                   {item.meta}
                 </span>
               ) : null}

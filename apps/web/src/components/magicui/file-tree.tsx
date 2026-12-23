@@ -63,7 +63,7 @@ export function Tree({
       <div
         role="tree"
         data-slot="file-tree"
-        className={cn('flex flex-col gap-0.5 text-[13px]', className)}
+        className={cn('flex flex-col gap-0.5 text-xs', className)}
       >
         {children}
       </div>
@@ -135,7 +135,7 @@ export function Folder({
               aria-hidden="true"
             />
           )}
-          <span className="truncate ailora-mono text-[12.5px]">{element}</span>
+          <span className="truncate ailora-mono text-xs">{element}</span>
         </span>
         {meta}
       </button>
@@ -195,7 +195,7 @@ export function File({
     >
       <span className="flex items-center gap-2 min-w-0">
         {fileIcon ?? <FileIcon size={15} className="shrink-0 opacity-75" aria-hidden="true" />}
-        <span className="truncate ailora-mono text-[12.5px]">{children}</span>
+        <span className="truncate ailora-mono text-xs">{children}</span>
       </span>
       {meta}
     </button>

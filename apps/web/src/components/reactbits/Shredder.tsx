@@ -79,7 +79,7 @@ export function ShredderButton({
                 }}
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.42, delay: strip * 0.025, ease: [0.4, 0, 1, 1] }}
-                className="h-4 w-2 rounded-[2px] border border-[color:var(--ailora-border-subtle)] bg-[color:var(--ailora-surface-elevated)] shadow-sm"
+                className="h-4 w-2 rounded-xs border border-[color:var(--ailora-border-subtle)] bg-[color:var(--ailora-surface-elevated)] shadow-sm"
               />
             ))}
           </span>

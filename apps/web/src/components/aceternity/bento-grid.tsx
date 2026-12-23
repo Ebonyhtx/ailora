@@ -45,7 +45,7 @@ export function BentoGridItem({
       data-slot="bento-grid-item"
       style={style}
       className={cn(
-        'group/bento flex flex-col justify-between gap-2.5 rounded-[20px] border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-paper)] p-3.5 transition-[transform,box-shadow,border-color] duration-200 hover:border-[color:var(--ailora-border-strong)] hover:shadow-[var(--ailora-shadow-card)]',
+        'group/bento flex flex-col justify-between gap-2.5 rounded-card border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-paper)] p-3.5 transition-[transform,box-shadow,border-color] duration-200 hover:border-[color:var(--ailora-border-strong)] hover:shadow-[var(--ailora-shadow-card)]',
         className,
       )}
     >
@@ -54,7 +54,7 @@ export function BentoGridItem({
         <div className="transition-transform duration-200 group-hover/bento:translate-x-0.5">
           {icon}
           {title ? (
-            <div className="mt-1.5 text-[14px] font-medium text-[color:var(--ailora-text-primary)]">
+            <div className="mt-1.5 text-sm font-medium text-[color:var(--ailora-text-primary)]">
               {title}
             </div>
           ) : null}

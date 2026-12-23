@@ -31,7 +31,7 @@ export function CollectionOfficePreview({
   if (activeItemKind === 'spreadsheet') {
     return (
       /* Rich Spreadsheet / CSV Semantic Data Table Viewer */
-      <div className="collection-doc-sheet rounded-[22px] p-5 sm:p-6 space-y-4">
+      <div className="collection-doc-sheet rounded-card p-5 sm:p-6 space-y-4">
         {officePreviewLoading ? (
           <div className="py-12 text-center text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
             {copy.collection.spreadsheetLoading}
@@ -152,7 +152,7 @@ export function CollectionOfficePreview({
       <div className="space-y-3">
         {officePreviewLoading ? (
           <div
-            className="collection-doc-sheet rounded-[22px] p-10 text-center text-xs"
+            className="collection-doc-sheet rounded-card p-10 text-center text-xs"
             style={{ color: 'var(--ailora-text-muted)' }}
           >
             {copy.collection.slidesLoading}
@@ -160,10 +160,7 @@ export function CollectionOfficePreview({
         ) : officePreview?.kind === 'slides' && officePreview.slides.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {officePreview.slides.map((slide) => (
-              <div
-                key={slide.index}
-                className="collection-doc-sheet rounded-[20px] p-5 space-y-2.5"
-              >
+              <div key={slide.index} className="collection-doc-sheet rounded-card p-5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span
                     className="rounded-full px-2 py-0.5 text-xs tabular-nums"
@@ -191,7 +188,7 @@ export function CollectionOfficePreview({
           </div>
         ) : (
           <div
-            className="collection-doc-sheet rounded-[22px] p-10 text-center text-xs"
+            className="collection-doc-sheet rounded-card p-10 text-center text-xs"
             style={{ color: 'var(--ailora-text-muted)' }}
           >
             {copy.collection.slidesPreviewUnavailable}
@@ -203,7 +200,7 @@ export function CollectionOfficePreview({
   if (activeItemKind === 'document') {
     return (
       /* Word Document Editorial Reader */
-      <article className="collection-doc-sheet mx-auto max-w-[760px] rounded-[22px] px-6 py-7 sm:px-10 sm:py-9 ailora-serif text-[15.5px] leading-[1.84] space-y-4">
+      <article className="collection-doc-sheet mx-auto max-w-[760px] rounded-card px-6 py-7 sm:px-10 sm:py-9 ailora-serif text-md leading-[1.84] space-y-4">
         {officePreviewLoading ? (
           <div className="py-8 text-center text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
             {copy.collection.documentLoading}
@@ -224,7 +221,7 @@ export function CollectionOfficePreview({
   }
   return (
     /* Binary / Downloadable Attachment Card */
-    <div className="collection-doc-sheet rounded-[22px] p-10 flex flex-col items-center justify-center gap-4 text-center">
+    <div className="collection-doc-sheet rounded-card p-10 flex flex-col items-center justify-center gap-4 text-center">
       <div
         className="w-14 h-14 rounded-2xl flex items-center justify-center"
         style={{

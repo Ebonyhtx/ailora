@@ -5,7 +5,7 @@ import { RippleButton, type RippleButtonProps } from '@/components/magicui/rippl
 import { cn } from '@/lib/utils.js';
 
 const buttonVariants = cva(
-  'group/button inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[11px] border border-transparent bg-clip-padding text-[13.5px] font-medium tracking-[-0.005em] whitespace-nowrap outline-none select-none transition-[transform,opacity] duration-150 ease-out focus-visible:ring-3 focus-visible:ring-ring/55 active:scale-[0.975] disabled:pointer-events-none disabled:opacity-45 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*="size-"])]:size-4',
+  'group/button inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-small border border-transparent bg-clip-padding text-sm font-medium tracking-[-0.005em] whitespace-nowrap outline-none select-none transition-[transform,opacity] duration-150 ease-out focus-visible:ring-3 focus-visible:ring-ring/55 active:scale-[0.975] disabled:pointer-events-none disabled:opacity-45 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*="size-"])]:size-4',
   {
     variants: {
       variant: {
@@ -23,10 +23,10 @@ const buttonVariants = cva(
       },
       size: {
         default: 'h-[36px] min-h-[36px] px-3.5',
-        sm: 'h-8 min-h-[32px] rounded-[9px] px-2.5 text-[12.5px]',
-        lg: 'h-10 min-h-[40px] rounded-[12px] px-4 text-[14px]',
+        sm: 'h-8 min-h-[32px] rounded-xs px-2.5 text-xs',
+        lg: 'h-10 min-h-[40px] rounded-medium px-4 text-sm',
         icon: 'size-[36px] min-h-[36px] min-w-[36px] p-0',
-        'icon-sm': 'size-8 min-h-[32px] min-w-[32px] rounded-[8px] p-0',
+        'icon-sm': 'size-8 min-h-[32px] min-w-[32px] rounded-xs p-0',
       },
     },
     defaultVariants: {

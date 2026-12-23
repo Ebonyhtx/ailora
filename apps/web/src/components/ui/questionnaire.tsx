@@ -43,7 +43,7 @@ function QuestionnaireTitle({ className, ...props }: React.ComponentProps<'legen
     <legend
       data-slot="questionnaire-title"
       className={cn(
-        'w-full text-[14.5px] leading-snug font-medium text-foreground text-pretty',
+        'w-full text-base leading-snug font-medium text-foreground text-pretty',
         className,
       )}
       {...props}
@@ -55,10 +55,7 @@ function QuestionnaireDescription({ className, ...props }: React.ComponentProps<
   return (
     <p
       data-slot="questionnaire-description"
-      className={cn(
-        'm-0 text-[12.5px] leading-relaxed text-pretty text-muted-foreground',
-        className,
-      )}
+      className={cn('m-0 text-xs leading-relaxed text-pretty text-muted-foreground', className)}
       {...props}
     />
   );
@@ -108,7 +105,7 @@ function QuestionnaireChoice({
       data-checked={checked ? 'true' : undefined}
       data-disabled={disabled ? 'true' : undefined}
       className={cn(
-        'group/questionnaire-choice relative flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-start text-[13.5px] transition-[background-color,border-color,transform] duration-150 outline-none select-none',
+        'group/questionnaire-choice relative flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-start text-sm transition-[background-color,border-color,transform] duration-150 outline-none select-none',
         'border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-elevated)] text-[color:var(--ailora-text-primary)]',
         'hover:border-[color:var(--ailora-border-strong)] hover:bg-[var(--ailora-surface-subtle)]',
         'has-[>input:focus-visible]:border-[color:var(--ailora-text-primary)] has-[>input:focus-visible]:ring-2 has-[>input:focus-visible]:ring-[color-mix(in_srgb,var(--ailora-text-primary)_18%,transparent)]',
@@ -134,7 +131,7 @@ function QuestionnaireChoice({
         data-slot="questionnaire-choice-indicator"
         className={cn(
           'pointer-events-none relative flex size-4 shrink-0 items-center justify-center border transition-[background-color,border-color,transform] duration-150',
-          type === 'radio' ? 'rounded-full' : 'rounded-[5px]',
+          type === 'radio' ? 'rounded-full' : 'rounded-xs',
           checked
             ? 'border-[color:var(--ailora-text-primary)] bg-[color:color-mix(in_srgb,var(--ailora-text-primary)_14%,var(--ailora-surface-paper))] text-[color:var(--ailora-text-primary)] scale-105'
             : 'border-[color:color-mix(in_srgb,var(--ailora-text-primary)_26%,transparent)] bg-transparent',
@@ -171,7 +168,7 @@ function QuestionnaireChoice({
       {shortcut ? (
         <span
           data-slot="questionnaire-choice-shortcut"
-          className="pointer-events-none ms-auto inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-paper)] font-mono text-[10px] leading-none font-medium text-[color:var(--ailora-text-muted)]"
+          className="pointer-events-none ms-auto inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-paper)] font-mono text-xs leading-none font-medium text-[color:var(--ailora-text-muted)]"
         >
           {shortcut}
         </span>
@@ -196,7 +193,7 @@ function QuestionnaireInput({ className, ...props }: React.ComponentProps<'input
       <input
         data-slot="questionnaire-input"
         className={cn(
-          'min-h-11 w-full min-w-0 rounded-xl border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-paper)] px-3 py-2 text-[14px] text-[color:var(--ailora-text-primary)] placeholder:text-[color:var(--ailora-text-muted)] transition-[color,box-shadow,border-color] outline-none',
+          'min-h-11 w-full min-w-0 rounded-xl border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-paper)] px-3 py-2 text-sm text-[color:var(--ailora-text-primary)] placeholder:text-[color:var(--ailora-text-muted)] transition-[color,box-shadow,border-color] outline-none',
           'focus-visible:border-[color:color-mix(in_srgb,var(--ailora-text-primary)_46%,transparent)] focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--ailora-text-primary)_14%,transparent)]',
           'disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50',
           className,

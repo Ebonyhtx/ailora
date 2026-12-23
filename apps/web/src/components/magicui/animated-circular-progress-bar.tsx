@@ -47,7 +47,7 @@ export function AnimatedCircularProgressBar({
           style={{ transition: 'stroke-dashoffset 480ms cubic-bezier(0.22, 1, 0.36, 1)' }}
         />
       </svg>
-      <span className="absolute text-[11px] font-semibold text-[color:var(--ailora-text-primary)]">
+      <span className="absolute text-xs font-semibold text-[color:var(--ailora-text-primary)]">
         {pct}%
       </span>
     </div>

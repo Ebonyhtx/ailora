@@ -163,7 +163,7 @@ function WheelTick({
   return (
     <m.span
       aria-hidden="true"
-      className="pointer-events-none absolute inset-x-0 top-1/2 -mt-[17px] grid h-[34px] place-items-center text-[17px] font-medium tabular-nums"
+      className="pointer-events-none absolute inset-x-0 top-1/2 -mt-[17px] grid h-[34px] place-items-center text-md font-medium tabular-nums"
       style={{ y, scale, opacity }}
     >
       {label}

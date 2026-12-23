@@ -28,9 +28,17 @@
   --text-xl: var(--ailora-text-xl);
   --text-2xl: var(--ailora-text-2xl);
 
+  --radius: var(--ailora-radius-xs);
   --radius-small: var(--ailora-radius-small);
   --radius-medium: var(--ailora-radius-medium);
   --radius-card: var(--ailora-radius-card);
+  --radius-xs: var(--ailora-radius-xs);
+  --radius-sm: var(--ailora-radius-xs);
+  --radius-md: var(--ailora-radius-small);
+  --radius-lg: var(--ailora-radius-small);
+  --radius-xl: var(--ailora-radius-medium);
+  --radius-2xl: var(--ailora-radius-card);
+  --radius-3xl: var(--ailora-radius-card);
   --radius-pill: var(--ailora-radius-pill);
 
   --color-canvas: var(--ailora-surface-canvas);
@@ -68,6 +76,12 @@
   --color-input: var(--ailora-border-subtle);
   --color-ring: color-mix(in srgb, var(--ailora-text-primary) 26%, transparent);
 
+  --shadow-soft: var(--ailora-shadow-soft);
+  --shadow-card: var(--ailora-shadow-card);
+  --shadow-lifted: var(--ailora-shadow-lifted);
+  --shadow-island: var(--ailora-shadow-island);
+  --shadow-overlay: var(--ailora-shadow-overlay);
+
   --ease-calm: var(--ailora-easing-calm);
   --ease-spring: var(--ailora-easing-spring-fallback);
 }
@@ -83,6 +97,7 @@
   --ailora-text-xl: max(22px, calc(26px * var(--ailora-ui-scale)));
   --ailora-text-2xl: max(28px, calc(34px * var(--ailora-ui-scale)));
 
+  --ailora-focus-color: var(--ailora-text-primary);
   --ailora-selection-line: color-mix(in srgb, var(--ailora-accent-indigo) 30%, transparent);
   --ailora-ease-out: var(--ailora-easing-calm);
   --ailora-ease-press: cubic-bezier(0.2, 0, 0, 1);
@@ -110,4 +125,11 @@
 
 :root[data-font-scale='xlarge'] {
   --ailora-ui-scale: 1.2;
+}
+
+@layer base {
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: var(--ailora-focus-width) solid var(--ailora-focus-color);
+    outline-offset: var(--ailora-focus-offset);
+  }
 }

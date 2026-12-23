@@ -57,13 +57,13 @@ export function SourceStack({
 
   return (
     <div ref={rootRef} data-slot="source-stack" className={cn('w-full max-w-[340px]', className)}>
-      <div className="overflow-hidden rounded-[18px] border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-elevated)] shadow-[var(--ailora-shadow-soft)]">
+      <div className="overflow-hidden rounded-card border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-elevated)] shadow-[var(--ailora-shadow-soft)]">
         <button
           type="button"
           aria-expanded={open}
           aria-controls={panelId}
           onClick={() => setOpen((v) => !v)}
-          className="flex w-full min-h-[42px] items-center justify-between gap-2 border-0 bg-transparent px-3 py-1.5 text-[12.5px] font-medium text-[color:var(--ailora-text-primary)] cursor-pointer hover:bg-[var(--ailora-surface-subtle)]"
+          className="flex w-full min-h-[42px] items-center justify-between gap-2 border-0 bg-transparent px-3 py-1.5 text-xs font-medium text-[color:var(--ailora-text-primary)] cursor-pointer hover:bg-[var(--ailora-surface-subtle)]"
         >
           <span className="inline-flex items-center gap-2 min-w-0">
             <span className="flex -space-x-2" aria-hidden="true">
@@ -135,13 +135,13 @@ export function SourceStack({
                     href={safeHref}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-start gap-1 text-[13px] font-medium text-[color:var(--ailora-text-primary)] no-underline hover:underline"
+                    className="inline-flex items-start gap-1 text-xs font-medium text-[color:var(--ailora-text-primary)] no-underline hover:underline"
                   >
                     <span>{current.title}</span>
                     <ArrowUpRight size={13} className="shrink-0 mt-0.5" aria-hidden="true" />
                   </a>
                 ) : (
-                  <div className="text-[13px] font-medium text-[color:var(--ailora-text-primary)]">
+                  <div className="text-xs font-medium text-[color:var(--ailora-text-primary)]">
                     {current.title}
                   </div>
                 )}

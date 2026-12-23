@@ -257,7 +257,7 @@ export function EditorialDocView({
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 rows={16}
-                className="w-full rounded-2xl p-4 ailora-serif text-[15.5px] leading-[1.82] resize-none outline-none"
+                className="w-full rounded-2xl p-4 ailora-serif text-md leading-[1.82] resize-none outline-none"
                 style={{
                   background: 'var(--ailora-surface-elevated)',
                   border: '1px solid var(--ailora-border-strong)',
@@ -268,7 +268,7 @@ export function EditorialDocView({
               <div
                 onClick={() => setEditing(true)}
                 title={copy.docTitles[docKey]}
-                className="ailora-serif text-[16px] leading-[1.82] cursor-text"
+                className="ailora-serif text-md leading-[1.82] cursor-text"
               >
                 {renderLiteraryMarkdown(draft)}
               </div>

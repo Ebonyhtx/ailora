@@ -58,7 +58,7 @@ export function KeyReveal({
     <div
       data-slot="key-reveal"
       className={cn(
-        'inline-flex max-w-full items-center gap-1.5 rounded-xl border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-elevated)] py-1 pr-1.5 pl-3 text-[13px] text-[color:var(--ailora-text-primary)]',
+        'inline-flex max-w-full items-center gap-1.5 rounded-xl border border-[color:var(--ailora-border-subtle)] bg-[var(--ailora-surface-elevated)] py-1 pr-1.5 pl-3 text-xs text-[color:var(--ailora-text-primary)]',
         className,
       )}
     >

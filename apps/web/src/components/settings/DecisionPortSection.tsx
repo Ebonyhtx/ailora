@@ -263,7 +263,7 @@ export function DecisionPortSection({ locale, onNotify }: DecisionPortSectionPro
       <div className="space-y-1">
         <div className="settings-eyebrow">{copy.models.decisionPortEyebrow}</div>
         <h4
-          className="ailora-serif text-[16px] font-semibold m-0"
+          className="ailora-serif text-md font-semibold m-0"
           style={{ color: 'var(--ailora-text-primary)' }}
         >
           {copy.models.decisionPortTitle}

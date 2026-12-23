@@ -376,7 +376,7 @@ export function ModelEditModal({
           style={{ borderBottom: '1px solid var(--ailora-border-subtle)' }}
         >
           <div className="min-w-0">
-            <h3 id={headingId} className="ailora-serif text-[18px] font-semibold m-0">
+            <h3 id={headingId} className="ailora-serif text-lg font-semibold m-0">
               {model ? copy.models.editModalTitleEdit : copy.models.editModalTitleAdd}
             </h3>
             <div className="model-edit-headmeta">

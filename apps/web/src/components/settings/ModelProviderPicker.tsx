@@ -167,7 +167,7 @@ export function ModelProviderPicker({
                         key={tpl.id}
                         type="button"
                         onClick={() => onAddTemplate(tpl)}
-                        className="min-h-[52px] rounded-xl px-3 py-2.5 text-left text-[13px] border cursor-pointer transition-transform active:scale-[0.98]"
+                        className="min-h-[52px] rounded-xl px-3 py-2.5 text-left text-xs border cursor-pointer transition-transform active:scale-[0.98]"
                         style={{
                           borderColor: 'var(--ailora-border-subtle)',
                           background: 'var(--ailora-surface-elevated)',

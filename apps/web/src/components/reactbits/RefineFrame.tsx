@@ -66,7 +66,7 @@ export function RefineFrame({ status, label, children, className }: RefineFrameP
           <div className="flex items-center justify-between gap-2">
             <div className="h-5 w-14 rounded-full bg-[color:color-mix(in_srgb,var(--ailora-text-primary)_8%,transparent)]" />
             {status === 'loading' && label ? (
-              <span className="text-[10.5px] font-medium text-[color:var(--ailora-text-muted)]">
+              <span className="text-xs font-medium text-[color:var(--ailora-text-muted)]">
                 {label}
               </span>
             ) : null}

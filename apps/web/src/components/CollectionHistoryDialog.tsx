@@ -330,7 +330,7 @@ export function CollectionHistoryDialog({
                           </span>
                           {isCurrent ? (
                             <span
-                              className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                              className="rounded-full px-1.5 py-0.5 text-xs font-medium"
                               style={{
                                 background: 'var(--ailora-surface-subtle)',
                                 color: 'var(--ailora-text-secondary)',
@@ -352,7 +352,7 @@ export function CollectionHistoryDialog({
                           </div>
                         ) : null}
                         <div
-                          className="text-[11px] tabular-nums"
+                          className="text-xs tabular-nums"
                           style={{ color: 'var(--ailora-text-muted)' }}
                         >
                           {[
@@ -463,13 +463,13 @@ export function CollectionHistoryDialog({
                           <>
                             {detail?.truncated ? (
                               <p
-                                className="text-[11px] m-0 mb-1.5"
+                                className="text-xs m-0 mb-1.5"
                                 style={{ color: 'var(--ailora-text-muted)' }}
                               >
                                 {copy.collection.revisionPreviewTruncated}
                               </p>
                             ) : null}
-                            <pre className="ailora-mono text-[11px] leading-relaxed m-0 whitespace-pre-wrap break-words max-h-64 overflow-auto ailora-scroll">
+                            <pre className="ailora-mono text-xs leading-relaxed m-0 whitespace-pre-wrap break-words max-h-64 overflow-auto ailora-scroll">
                               {detail?.text ?? ''}
                             </pre>
                           </>

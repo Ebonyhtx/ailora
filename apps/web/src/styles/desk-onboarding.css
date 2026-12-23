@@ -17,25 +17,25 @@
     width: min(720px, 100%);
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: var(--ailora-space-16);
     margin: auto 0;
   }
   .onboarding-brand {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 0 6px;
+    gap: var(--ailora-space-8);
+    padding: 0 var(--ailora-space-6);
   }
   .onboarding-brand-name {
     font-family: var(--ailora-font-serif);
-    font-size: calc(17px * var(--ailora-ui-scale));
+    font-size: var(--ailora-text-md);
     font-weight: 600;
     letter-spacing: 0.02em;
     color: var(--ailora-text-primary);
   }
   .onboarding-brand-sub {
-    margin-left: 2px;
-    padding-left: 10px;
+    margin-left: var(--ailora-space-2);
+    padding-left: var(--ailora-space-10);
     border-left: 1px solid var(--ailora-border-subtle);
     font-size: var(--ailora-text-xs);
     letter-spacing: 0.04em;
@@ -44,7 +44,7 @@
   .onboarding-card {
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: var(--ailora-space-20);
     padding: clamp(20px, 3.6vw, 32px);
     border-radius: 24px;
     border: 1px solid var(--ailora-border-subtle);
@@ -54,13 +54,13 @@
   .onboarding-hero-head {
     display: flex;
     align-items: center;
-    gap: 18px;
+    gap: var(--ailora-space-20);
   }
   .onboarding-portrait {
     width: 84px;
     height: 84px;
     flex-shrink: 0;
-    border-radius: 22px;
+    border-radius: var(--ailora-radius-card);
     overflow: hidden;
     border: 1px solid var(--ailora-border-subtle);
     background: var(--ailora-surface-elevated);
@@ -73,7 +73,7 @@
     color: var(--ailora-accent-seal);
   }
   .onboarding-title {
-    margin: 4px 0 0;
+    margin: var(--ailora-space-4) 0 0;
     font-family: var(--ailora-font-serif);
     font-size: clamp(21px, 3.2vw, 28px);
     font-weight: 600;
@@ -82,33 +82,34 @@
     color: var(--ailora-text-primary);
   }
   .onboarding-lead {
-    margin: 8px 0 0;
+    margin: var(--ailora-space-8) 0 0;
     max-width: 58ch;
     font-family: var(--ailora-font-serif);
-    font-size: calc(13.5px * var(--ailora-ui-scale));
+    font-size: var(--ailora-text-sm);
     line-height: 1.7;
     color: var(--ailora-text-secondary);
   }
   .onboarding-alert {
-    padding: 10px 14px;
-    border-radius: 14px;
+    padding: var(--ailora-space-10) var(--ailora-space-16);
+    border-radius: var(--ailora-radius-medium);
     background: color-mix(in srgb, var(--ailora-accent-danger) 10%, var(--ailora-surface-paper));
     border: 1px solid color-mix(in srgb, var(--ailora-accent-danger) 24%, transparent);
     color: var(--ailora-accent-danger);
-    font-size: calc(12.5px * var(--ailora-ui-scale));
+    font-size: var(--ailora-text-xs);
     line-height: 1.5;
   }
   .onboarding-steps {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--ailora-space-8);
   }
   .onboarding-step-chip {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 10px 4px 5px;
-    border-radius: 999px;
+    gap: var(--ailora-space-6);
+    padding: var(--ailora-space-4) var(--ailora-space-10) var(--ailora-space-4)
+      var(--ailora-space-6);
+    border-radius: var(--ailora-radius-pill);
     border: 1px solid var(--ailora-border-subtle);
     background: var(--ailora-surface-elevated);
     color: var(--ailora-text-muted);
@@ -118,7 +119,7 @@
   .onboarding-step-chip > span {
     width: 20px;
     height: 20px;
-    border-radius: 999px;
+    border-radius: var(--ailora-radius-pill);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -144,14 +145,14 @@
   .onboarding-form-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
+    gap: var(--ailora-space-12);
   }
   .onboarding-field {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--ailora-space-6);
     min-width: 0;
-    font-size: calc(12px * var(--ailora-ui-scale));
+    font-size: var(--ailora-text-xs);
     font-weight: 500;
     color: var(--ailora-text-secondary);
   }
@@ -159,7 +160,7 @@
   .onboarding-field > .ailora-field-label {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: var(--ailora-space-6);
   }
   .onboarding-field-wide {
     grid-column: 1 / -1;
@@ -167,29 +168,29 @@
   .onboarding-field .ailora-field {
     width: 100%;
     min-height: 44px;
-    padding: 10px 13px;
-    border-radius: 12px;
-    font-size: calc(13.5px * var(--ailora-ui-scale));
+    padding: var(--ailora-space-10) var(--ailora-space-12);
+    border-radius: var(--ailora-radius-medium);
+    font-size: var(--ailora-text-sm);
     color: var(--ailora-text-primary);
   }
   .onboarding-serif-input {
     font-family: var(--ailora-font-serif);
-    font-size: calc(14.5px * var(--ailora-ui-scale)) !important;
+    font-size: var(--ailora-text-base) !important;
   }
   .onboarding-primary-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
+    gap: var(--ailora-space-8);
     width: 100%;
     min-height: 48px;
-    padding: 0 18px;
+    padding: 0 var(--ailora-space-20);
     border: 0;
-    border-radius: 14px;
+    border-radius: var(--ailora-radius-medium);
     background: var(--ailora-accent-seal);
     color: var(--ailora-accent-seal-ink);
     font-family: var(--ailora-font-sans);
-    font-size: calc(14.5px * var(--ailora-ui-scale));
+    font-size: var(--ailora-text-base);
     font-weight: 600;
     letter-spacing: 0.01em;
     cursor: pointer;
@@ -211,12 +212,12 @@
   .onboarding-secondary-link {
     width: 100%;
     min-height: 44px;
-    padding: 6px 8px;
+    padding: var(--ailora-space-6) var(--ailora-space-8);
     border: 0;
-    border-radius: 10px;
+    border-radius: var(--ailora-radius-small);
     background: transparent;
     color: var(--ailora-text-muted);
-    font-size: calc(12px * var(--ailora-ui-scale));
+    font-size: var(--ailora-text-xs);
     line-height: 1.45;
     cursor: pointer;
     text-align: center;
@@ -228,27 +229,27 @@
   .onboarding-trust-row {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px 16px;
+    gap: var(--ailora-space-6) var(--ailora-space-16);
     font-size: var(--ailora-text-xs);
     color: var(--ailora-text-muted);
   }
   .onboarding-trust-row > span {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: var(--ailora-space-6);
     line-height: 1.4;
   }
   .onboarding-pair-form {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: var(--ailora-space-16);
   }
   .onboarding-pair-summary {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 12px 14px;
-    border-radius: 14px;
+    gap: var(--ailora-space-10);
+    padding: var(--ailora-space-12) var(--ailora-space-16);
+    border-radius: var(--ailora-radius-medium);
     border: 1px solid color-mix(in srgb, var(--ailora-accent-sage) 32%, var(--ailora-border-subtle));
     background: color-mix(in srgb, var(--ailora-accent-sage) 7%, var(--ailora-surface-elevated));
   }
@@ -258,7 +259,7 @@
     color: var(--ailora-accent-sage);
   }
   .onboarding-pair-summary-title {
-    font-size: calc(13px * var(--ailora-ui-scale));
+    font-size: var(--ailora-text-sm);
     font-weight: 600;
     color: var(--ailora-text-primary);
   }
@@ -266,8 +267,8 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px 9px;
-    margin-top: 3px;
+    gap: var(--ailora-space-4) var(--ailora-space-10);
+    margin-top: var(--ailora-space-4);
     font-size: var(--ailora-text-xs);
     color: var(--ailora-text-secondary);
   }
@@ -278,16 +279,16 @@
   .onboarding-paste-link {
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: var(--ailora-space-8);
   }
   .onboarding-link-row {
     display: flex;
     align-items: stretch;
-    gap: 8px;
+    gap: var(--ailora-space-8);
   }
   .onboarding-inline-note {
-    padding: 7px 10px;
-    border-radius: 9px;
+    padding: var(--ailora-space-8) var(--ailora-space-10);
+    border-radius: var(--ailora-radius-xs);
     background: var(--ailora-surface-elevated);
     color: var(--ailora-text-secondary);
     font-size: var(--ailora-text-xs);
@@ -296,7 +297,7 @@
   .onboarding-manual-divider {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--ailora-space-10);
     font-size: var(--ailora-text-xs);
     color: var(--ailora-text-muted);
   }
@@ -309,7 +310,7 @@
   }
   .onboarding-inline-toggle {
     margin-left: auto;
-    padding: 2px 4px;
+    padding: var(--ailora-space-2) var(--ailora-space-4);
     border: 0;
     background: transparent;
     color: var(--ailora-accent-seal);
@@ -326,20 +327,20 @@
   .onboarding-preset-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
-    gap: 8px;
+    gap: var(--ailora-space-8);
   }
   .onboarding-preset-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
+    gap: var(--ailora-space-6);
     min-height: 44px;
-    padding: 7px 9px;
-    border-radius: 12px;
+    padding: var(--ailora-space-8) var(--ailora-space-10);
+    border-radius: var(--ailora-radius-medium);
     border: 1px solid var(--ailora-border-subtle);
     background: var(--ailora-surface-elevated);
     color: var(--ailora-text-secondary);
-    font-size: calc(12.5px * var(--ailora-ui-scale));
+    font-size: var(--ailora-text-xs);
     font-weight: 500;
     cursor: pointer;
     transition: transform var(--ailora-motion-micro, 100ms) ease-out;
@@ -360,7 +361,7 @@
   .onboarding-hint-row {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: var(--ailora-space-8);
     font-size: var(--ailora-text-xs);
     line-height: 1.45;
     color: var(--ailora-text-muted);
@@ -368,22 +369,22 @@
   .onboarding-model-actions {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--ailora-space-2);
   }
-  @media (max-width: 600px) {
+  @media (max-width: 639px) {
     .onboarding-card {
-      border-radius: 20px;
-      padding: 18px;
-      gap: 15px;
+      border-radius: var(--ailora-radius-card);
+      padding: var(--ailora-space-20);
+      gap: var(--ailora-space-16);
     }
     .onboarding-hero-head {
       align-items: flex-start;
-      gap: 12px;
+      gap: var(--ailora-space-12);
     }
     .onboarding-portrait {
       width: 62px;
       height: 62px;
-      border-radius: 17px;
+      border-radius: var(--ailora-radius-card);
     }
     .onboarding-form-grid {
       grid-template-columns: 1fr;
@@ -395,7 +396,7 @@
       flex-direction: column;
     }
     .onboarding-trust-row {
-      gap: 5px 12px;
+      gap: var(--ailora-space-6) var(--ailora-space-12);
     }
   }
   .message-menu-item:active,

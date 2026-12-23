@@ -601,7 +601,7 @@ export function ModelsSection({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="ailora-serif text-[18px] font-semibold m-0 leading-snug">
+            <h3 className="ailora-serif text-lg font-semibold m-0 leading-snug">
               {copy.models.providersHeading}
             </h3>
             {syncState === 'saving' ? (
@@ -1197,7 +1197,7 @@ export function ModelsSection({
         >
           <div className="space-y-1">
             <h4
-              className="ailora-serif text-[16px] font-semibold m-0"
+              className="ailora-serif text-md font-semibold m-0"
               style={{ color: 'var(--ailora-text-primary)' }}
             >
               {copy.models.tierSectionTitle}

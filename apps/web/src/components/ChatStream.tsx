@@ -294,7 +294,7 @@ function InlineStreamFileCard({
         <button
           type="button"
           onClick={() => onOpenImageLightbox(rawSrc, title)}
-          className="border-0 bg-transparent p-0 cursor-pointer rounded-2xl overflow-hidden block shadow-[0_2px_10px_rgba(0,0,0,0.06)]"
+          className="border-0 bg-transparent p-0 cursor-pointer rounded-2xl overflow-hidden block shadow-card"
         >
           <img
             src={rawSrc}
@@ -1923,7 +1923,7 @@ export function ChatStream({
                 return (
                   <QuestionnaireItem key={q.id}>
                     {showPromptHeader ? (
-                      <QuestionnaireTitle className="text-[14px]">
+                      <QuestionnaireTitle className="text-sm">
                         {isMultiStep ? `${qIdx + 1}. ` : ''}
                         {q.prompt}
                       </QuestionnaireTitle>

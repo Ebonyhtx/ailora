@@ -436,7 +436,7 @@ export function ComposerDock({
                 >
                   <span className="flex items-center gap-2 min-w-0">
                     <span
-                      className="ailora-mono rounded-md px-1.5 py-0.5 text-[10.5px] font-medium shrink-0"
+                      className="ailora-mono rounded-md px-1.5 py-0.5 text-xs font-medium shrink-0"
                       style={{
                         background: 'var(--ailora-surface-subtle)',
                         color: 'var(--ailora-accent-seal)',
@@ -446,10 +446,7 @@ export function ComposerDock({
                     </span>
                     <span className="font-medium truncate">{cmd.title}</span>
                   </span>
-                  <span
-                    className="truncate text-[11px]"
-                    style={{ color: 'var(--ailora-text-muted)' }}
-                  >
+                  <span className="truncate text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                     {cmd.desc}
                   </span>
                 </button>
@@ -483,10 +480,7 @@ export function ComposerDock({
                     </span>
                     <span className="font-medium truncate">{cand.title}</span>
                   </span>
-                  <span
-                    className="shrink-0 text-[11px]"
-                    style={{ color: 'var(--ailora-text-muted)' }}
-                  >
+                  <span className="shrink-0 text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                     {cand.subtitle}
                   </span>
                 </button>

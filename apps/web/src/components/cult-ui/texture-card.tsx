@@ -16,14 +16,14 @@ export function TextureCardStyled({
   return (
     <div
       className={cn(
-        'rounded-[16px] border border-[color-mix(in_srgb,var(--ailora-text-primary)_8%,transparent)] bg-[var(--ailora-surface-elevated)] p-[1px] shadow-[0_1px_2px_rgba(0,0,0,0.03),0_4px_12px_-6px_rgba(0,0,0,0.06)]',
+        'rounded-medium border border-[color-mix(in_srgb,var(--ailora-text-primary)_8%,transparent)] bg-[var(--ailora-surface-elevated)] p-[1px] shadow-[0_1px_2px_rgba(0,0,0,0.03),0_4px_12px_-6px_rgba(0,0,0,0.06)]',
         className,
       )}
       {...props}
     >
       <div
         className={cn(
-          'w-full overflow-hidden rounded-[15px] border border-[color-mix(in_srgb,var(--ailora-surface-paper)_65%,transparent)] bg-[var(--ailora-surface-paper)] dark:border-white/[0.06]',
+          'w-full overflow-hidden rounded-medium border border-[color-mix(in_srgb,var(--ailora-surface-paper)_65%,transparent)] bg-[var(--ailora-surface-paper)] dark:border-white/[0.06]',
           innerClassName,
         )}
       >

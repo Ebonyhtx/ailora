@@ -686,7 +686,7 @@ export function TopCompanionBar({
                   size="sm"
                   disabled={creatingBranch}
                   onClick={() => void handleCreateBranch()}
-                  className="w-full rounded-[11px] h-[36px] min-h-[36px]"
+                  className="w-full rounded-small h-[36px] min-h-[36px]"
                 >
                   <AnimatedPlus size={15} weight="regular" />
                   <span>{copy.branchCreateBtn}</span>

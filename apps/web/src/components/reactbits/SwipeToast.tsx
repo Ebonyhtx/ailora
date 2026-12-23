@@ -69,7 +69,7 @@ export function SwipeToast({
             if (info.offset.y > 42 || info.velocity.y > 260) onClose();
           }}
           className={cn(
-            'fixed right-6 bottom-6 z-[95] flex min-w-[280px] max-w-[380px] items-center gap-3 overflow-hidden rounded-2xl border border-[color:var(--ailora-border-strong)] bg-[var(--ailora-surface-elevated)] px-3.5 py-2.5 text-[13px] text-[color:var(--ailora-text-primary)] shadow-[var(--ailora-shadow-lifted)]',
+            'fixed right-6 bottom-6 z-[95] flex min-w-[280px] max-w-[380px] items-center gap-3 overflow-hidden rounded-2xl border border-[color:var(--ailora-border-strong)] bg-[var(--ailora-surface-elevated)] px-3.5 py-2.5 text-xs text-[color:var(--ailora-text-primary)] shadow-[var(--ailora-shadow-lifted)]',
             className,
           )}
         >

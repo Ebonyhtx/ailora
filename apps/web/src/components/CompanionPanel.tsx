@@ -657,9 +657,7 @@ export function CompanionPanel({
                             )}
                           </span>
                           <span className="min-w-0 flex-1 space-y-0.5">
-                            <span className="block truncate font-medium text-[12.5px]">
-                              {rt.title}
-                            </span>
+                            <span className="block truncate font-medium text-xs">{rt.title}</span>
                             <span
                               className="block text-xs leading-snug"
                               style={{ color: 'var(--ailora-text-secondary)' }}
@@ -867,7 +865,7 @@ export function CompanionPanel({
                         <span className="font-medium truncate">{alert.threadTitle}</span>
                         {alert.excerpt ? (
                           <span
-                            className="truncate text-[11.5px]"
+                            className="truncate text-xs"
                             style={{ color: 'var(--ailora-text-secondary)' }}
                           >
                             {alert.excerpt}

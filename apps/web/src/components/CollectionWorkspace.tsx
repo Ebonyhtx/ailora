@@ -484,7 +484,7 @@ function CollectionItemLiveCover({
               className="h-full w-full object-cover"
             />
             <span
-              className="absolute inline-flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md shadow-[0_4px_14px_rgba(0,0,0,0.22)]"
+              className="absolute inline-flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md shadow-lifted"
               style={{ background: 'rgba(38, 34, 29, 0.56)', color: '#faf7f0' }}
             >
               <Play size={16} aria-hidden="true" />
@@ -502,32 +502,32 @@ function CollectionItemLiveCover({
           />
         ) : allowed && kind === 'code' && textContent ? (
           <div className="collection-doc-preview-sheet collection-code-preview-sheet">
-            <div className="flex items-center justify-between gap-2 text-[10.5px] font-medium text-[color:var(--ailora-text-muted)]">
+            <div className="flex items-center justify-between gap-2 text-xs font-medium text-[color:var(--ailora-text-muted)]">
               <span className="truncate ailora-mono">{cardDisplayTitle}</span>
-              <span className="shrink-0 rounded-md px-1.5 py-0.5 bg-[var(--ailora-surface-paper)] text-[10px]">
+              <span className="shrink-0 rounded-md px-1.5 py-0.5 bg-[var(--ailora-surface-paper)] text-xs">
                 {formatBadge}
               </span>
             </div>
-            <pre className="m-0 overflow-hidden whitespace-pre-wrap break-words ailora-mono text-[10.5px] leading-[1.55] text-[color:var(--ailora-text-secondary)]">
+            <pre className="m-0 overflow-hidden whitespace-pre-wrap break-words ailora-mono text-xs leading-[1.55] text-[color:var(--ailora-text-secondary)]">
               {textContent.split(/\r?\n/).slice(0, 14).join('\n')}
             </pre>
           </div>
         ) : allowed && (kind === 'markdown' || kind === 'document') && textContent ? (
           <div className="collection-doc-preview-sheet">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] font-medium tracking-wider uppercase text-[color:var(--ailora-text-muted)]">
+              <span className="text-xs font-medium tracking-wider uppercase text-[color:var(--ailora-text-muted)]">
                 {formatBadge}
               </span>
               {bytesLabel ? (
-                <span className="text-[10px] tabular-nums text-[color:var(--ailora-text-muted)]">
+                <span className="text-xs tabular-nums text-[color:var(--ailora-text-muted)]">
                   {bytesLabel}
                 </span>
               ) : null}
             </div>
-            <div className="ailora-serif text-[15px] font-semibold leading-snug text-[color:var(--ailora-text-primary)] line-clamp-2">
+            <div className="ailora-serif text-base font-semibold leading-snug text-[color:var(--ailora-text-primary)] line-clamp-2">
               {cardDisplayTitle}
             </div>
-            <p className="m-0 ailora-serif text-[11.5px] leading-[1.7] text-[color:var(--ailora-text-secondary)] whitespace-pre-line">
+            <p className="m-0 ailora-serif text-xs leading-[1.7] text-[color:var(--ailora-text-secondary)] whitespace-pre-line">
               {textContent.replace(/^#+\s*/gm, '').slice(0, 320)}
             </p>
           </div>
@@ -550,22 +550,22 @@ function CollectionItemLiveCover({
               }}
             />
             <div className="relative z-[2] flex items-center justify-between gap-2">
-              <span className="rounded-md px-2 py-0.5 text-[10.5px] font-medium bg-[var(--ailora-surface-subtle)] text-[color:var(--ailora-text-secondary)]">
+              <span className="rounded-md px-2 py-0.5 text-xs font-medium bg-[var(--ailora-surface-subtle)] text-[color:var(--ailora-text-secondary)]">
                 {formatBadge}
               </span>
               {bytesLabel ? (
-                <span className="text-[10.5px] tabular-nums text-[color:var(--ailora-text-muted)]">
+                <span className="text-xs tabular-nums text-[color:var(--ailora-text-muted)]">
                   {bytesLabel}
                 </span>
               ) : null}
             </div>
             <div className="relative z-[1] space-y-1.5 my-auto">
               <div className="h-0.5 w-7 rounded-full bg-[color:var(--ailora-border-strong)]" />
-              <div className="ailora-serif text-[17px] font-semibold leading-snug text-[color:var(--ailora-text-primary)] line-clamp-3">
+              <div className="ailora-serif text-md font-semibold leading-snug text-[color:var(--ailora-text-primary)] line-clamp-3">
                 {cardDisplayTitle}
               </div>
             </div>
-            <div className="relative z-[1] text-[11px] tabular-nums text-[color:var(--ailora-text-muted)]">
+            <div className="relative z-[1] text-xs tabular-nums text-[color:var(--ailora-text-muted)]">
               {dateLabel || formatBadge}
             </div>
           </div>
@@ -1759,7 +1759,7 @@ export function CollectionWorkspace({
                                 {cnt > 0 && key !== 'all' ? (
                                   <span
                                     aria-hidden="true"
-                                    className="text-[11px] opacity-65 tabular-nums"
+                                    className="text-xs opacity-65 tabular-nums"
                                   >
                                     {cnt}
                                   </span>
@@ -1774,7 +1774,7 @@ export function CollectionWorkspace({
                             aria-label={copy.collection.sourceFilterLabel}
                             className="pt-1.5 border-t border-[color:var(--ailora-border-subtle)] space-y-0.5"
                           >
-                            <div className="px-2 py-0.5 text-[11px] text-[color:var(--ailora-text-muted)]">
+                            <div className="px-2 py-0.5 text-xs text-[color:var(--ailora-text-muted)]">
                               {copy.collection.sourceFilterLabel}
                             </div>
                             {sourceOptions.map((option) => {
@@ -1919,9 +1919,7 @@ export function CollectionWorkspace({
                             <span>{copy.collectionTrashBtn}</span>
                           </span>
                           {trashCount > 0 ? (
-                            <span className="text-[11px] tabular-nums opacity-70">
-                              {trashCount}
-                            </span>
+                            <span className="text-xs tabular-nums opacity-70">{trashCount}</span>
                           ) : null}
                         </button>
                         {filteredBoards.length > 0 || filteredItems.length > 0 ? (
@@ -2046,7 +2044,7 @@ export function CollectionWorkspace({
                       variant="default"
                       size="sm"
                       onClick={() => onEditAppInChat(activeBoard.title)}
-                      className="h-[34px] min-h-[34px] rounded-full px-3.5 text-[12.5px]"
+                      className="h-[34px] min-h-[34px] rounded-full px-3.5 text-xs"
                     >
                       <AnimatedSparkle size={15} weight="regular" />
                       <span>{copy.editAppBtn}</span>
@@ -2272,7 +2270,7 @@ export function CollectionWorkspace({
                           variant="outline"
                           size="sm"
                           onClick={() => setEditingDoc(true)}
-                          className="h-[34px] min-h-[34px] rounded-full px-3.5 text-[12.5px]"
+                          className="h-[34px] min-h-[34px] rounded-full px-3.5 text-xs"
                         >
                           {copy.collection.editContentBtn}
                         </Button>
@@ -2333,7 +2331,7 @@ export function CollectionWorkspace({
                         variant="outline"
                         size="sm"
                         onClick={() => void handleCopyDocText()}
-                        className="h-[34px] min-h-[34px] rounded-full px-3.5 text-[12.5px]"
+                        className="h-[34px] min-h-[34px] rounded-full px-3.5 text-xs"
                       >
                         {copiedDoc ? <Check size={14} aria-hidden="true" /> : null}
                         <span>{copiedDoc ? copy.collection.copied : copy.collection.copyBtn}</span>
@@ -2608,7 +2606,7 @@ export function CollectionWorkspace({
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <span
-                      className="text-[11px] font-medium shrink-0"
+                      className="text-xs font-medium shrink-0"
                       style={{ color: 'var(--ailora-text-muted)' }}
                     >
                       {copy.collection.appActionsHeading}
@@ -2636,7 +2634,7 @@ export function CollectionWorkspace({
                       );
                     })}
                   </div>
-                  <p className="text-[11px] m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                  <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
                     {copy.collection.appActionsHint}
                   </p>
                   {pendingBoardAction ? (
@@ -2704,7 +2702,7 @@ export function CollectionWorkspace({
                   libraryItemId={activeBoard.entry_library_item_id}
                   title={activeBoard.title}
                   copy={copy}
-                  frameClassName="collection-preview-frame w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+                  frameClassName="collection-preview-frame w-full rounded-card border-0 shadow-card"
                   frameStyle={{
                     background: 'var(--ailora-surface-paper)',
                   }}
@@ -2716,7 +2714,7 @@ export function CollectionWorkspace({
                   sandbox={MICRO_CARD_SANDBOX}
                   srcDoc={stableBoardSrcDoc}
                   data-auto-height={previewFrameHeight !== null ? 'true' : 'false'}
-                  className="collection-preview-frame w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+                  className="collection-preview-frame w-full rounded-card border-0 shadow-card"
                   style={{
                     background: 'var(--ailora-surface-paper)',
                     ...(previewFrameHeight !== null ? { height: `${previewFrameHeight}px` } : {}),
@@ -2732,7 +2730,7 @@ export function CollectionWorkspace({
                   libraryItemId={activeItem.id}
                   title={activeItem.title}
                   copy={copy}
-                  frameClassName="collection-preview-frame w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+                  frameClassName="collection-preview-frame w-full rounded-card border-0 shadow-card"
                   frameStyle={{
                     background: 'var(--ailora-surface-paper)',
                   }}
@@ -2744,14 +2742,14 @@ export function CollectionWorkspace({
                   sandbox={MICRO_CARD_SANDBOX}
                   srcDoc={htmlItemSrcDoc}
                   data-auto-height={previewFrameHeight !== null ? 'true' : 'false'}
-                  className="collection-preview-frame w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+                  className="collection-preview-frame w-full rounded-card border-0 shadow-card"
                   style={{
                     background: 'var(--ailora-surface-paper)',
                     ...(previewFrameHeight !== null ? { height: `${previewFrameHeight}px` } : {}),
                   }}
                 />
               ) : editingDoc ? (
-                <div className="collection-doc-sheet rounded-[22px] overflow-hidden">
+                <div className="collection-doc-sheet rounded-card overflow-hidden">
                   <textarea
                     ref={docTextareaRef}
                     aria-label={copy.fieldEditorLabel}
@@ -2765,7 +2763,7 @@ export function CollectionWorkspace({
                       }
                     }}
                     rows={14}
-                    className="collection-editor-textarea w-full p-5 border-0 bg-transparent ailora-mono text-[13px] leading-[1.65] resize-none outline-none"
+                    className="collection-editor-textarea w-full p-5 border-0 bg-transparent ailora-mono text-xs leading-[1.65] resize-none outline-none"
                     style={{
                       color: 'var(--ailora-text-primary)',
                     }}
@@ -3069,7 +3067,7 @@ export function CollectionWorkspace({
               </div>
             ) : activeItemKind === 'audio' ? (
               /* Audio Paper Card */
-              <div className="collection-doc-sheet rounded-[22px] p-8 flex flex-col items-center justify-center gap-5 min-h-[240px]">
+              <div className="collection-doc-sheet rounded-card p-8 flex flex-col items-center justify-center gap-5 min-h-[240px]">
                 <div
                   className="w-14 h-14 rounded-2xl flex items-center justify-center"
                   style={{
@@ -3090,7 +3088,7 @@ export function CollectionWorkspace({
               <iframe
                 title={activeItem.title}
                 src={`/api/library/${encodeURIComponent(activeItem.id)}/raw`}
-                className="collection-preview-frame w-full rounded-[22px] border-0 shadow-[0_8px_30px_rgba(38,34,29,0.06)]"
+                className="collection-preview-frame w-full rounded-card border-0 shadow-card"
                 style={{
                   background: 'var(--ailora-surface-paper)',
                 }}
@@ -3098,7 +3096,7 @@ export function CollectionWorkspace({
             ) : activeItemKind === 'code' ? (
               /* Structured Code / JSON Viewer & Inline Editor */
               editingDoc ? (
-                <div className="collection-doc-sheet rounded-[22px] overflow-hidden">
+                <div className="collection-doc-sheet rounded-card overflow-hidden">
                   <div
                     className="flex items-center justify-between px-4 py-2 text-xs ailora-mono"
                     style={{
@@ -3125,7 +3123,7 @@ export function CollectionWorkspace({
                       }
                     }}
                     rows={14}
-                    className="collection-editor-textarea w-full p-5 border-0 bg-transparent ailora-mono text-[13px] leading-[1.65] resize-none outline-none"
+                    className="collection-editor-textarea w-full p-5 border-0 bg-transparent ailora-mono text-xs leading-[1.65] resize-none outline-none"
                     style={{
                       color: 'var(--ailora-text-primary)',
                     }}
@@ -3150,7 +3148,7 @@ export function CollectionWorkspace({
               /* Editorial Markdown Manuscript Reader + Quiet Formatting Editor */
               editingDoc ? (
                 <div
-                  className={`collection-doc-sheet rounded-[22px] ${
+                  className={`collection-doc-sheet rounded-card ${
                     splitPreview ? 'collection-doc-sheet-split' : 'overflow-hidden'
                   }`}
                 >
@@ -3230,7 +3228,7 @@ export function CollectionWorkspace({
                         }
                       }}
                       rows={12}
-                      className="collection-editor-textarea w-full p-5 sm:p-6 border-0 bg-transparent ailora-serif text-[15.5px] leading-[1.82] resize-none outline-none"
+                      className="collection-editor-textarea w-full p-5 sm:p-6 border-0 bg-transparent ailora-serif text-md leading-[1.82] resize-none outline-none"
                       style={{
                         color: 'var(--ailora-text-primary)',
                       }}
@@ -3238,7 +3236,7 @@ export function CollectionWorkspace({
                     {splitPreview ? (
                       <div
                         ref={splitPreviewRef}
-                        className="collection-split-preview p-5 sm:p-6 ailora-serif text-[15.5px] leading-[1.82]"
+                        className="collection-split-preview p-5 sm:p-6 ailora-serif text-md leading-[1.82]"
                       >
                         {renderLiteraryMarkdown(rawText || ' ')}
                       </div>
@@ -3262,7 +3260,7 @@ export function CollectionWorkspace({
               ) : (
                 <article
                   onDoubleClick={() => setEditingDoc(true)}
-                  className="collection-doc-sheet mx-auto max-w-[760px] rounded-[22px] px-6 py-7 sm:px-10 sm:py-9 mb-6 ailora-serif text-[15.5px] leading-[1.84]"
+                  className="collection-doc-sheet mx-auto max-w-[760px] rounded-card px-6 py-7 sm:px-10 sm:py-9 mb-6 ailora-serif text-md leading-[1.84]"
                 >
                   {renderLiteraryMarkdown(rawText || ' ')}
                 </article>
@@ -3444,7 +3442,7 @@ export function CollectionWorkspace({
                           >
                             <span className="min-w-0 flex-1">
                               <span className="flex items-center gap-1.5 min-w-0">
-                                <span className="ailora-serif text-[15px] font-medium truncate">
+                                <span className="ailora-serif text-base font-medium truncate">
                                   {board.title}
                                 </span>
                                 {isPinned ? (
@@ -3471,7 +3469,7 @@ export function CollectionWorkspace({
                         {selected && viewMode === 'grid' ? (
                           <span
                             aria-hidden="true"
-                            className="pointer-events-none absolute inset-0 rounded-[20px]"
+                            className="pointer-events-none absolute inset-0 rounded-card"
                             style={{
                               zIndex: 15,
                               boxShadow: 'inset 0 0 0 1.5px var(--ailora-text-primary)',
@@ -3586,7 +3584,7 @@ export function CollectionWorkspace({
 
                     const cardBack = (
                       <div
-                        className="flex h-full min-h-[252px] flex-col justify-between rounded-[20px] p-4"
+                        className="flex h-full min-h-[252px] flex-col justify-between rounded-card p-4"
                         style={{
                           background: 'var(--ailora-surface-elevated)',
                           border: '1px solid var(--ailora-border-strong)',
@@ -3594,7 +3592,7 @@ export function CollectionWorkspace({
                       >
                         <div className="space-y-1.5 min-w-0">
                           <div className="flex items-center justify-between gap-2 min-w-0">
-                            <div className="ailora-serif text-[15px] font-medium truncate">
+                            <div className="ailora-serif text-base font-medium truncate">
                               {board.title}
                             </div>
                             <button
@@ -3612,7 +3610,7 @@ export function CollectionWorkspace({
                           <p className="m-0 text-xs leading-relaxed line-clamp-2 text-[color:var(--ailora-text-secondary)]">
                             {boardPreview.body || boardModeLabel}
                           </p>
-                          <div className="text-[11px] tabular-nums text-[color:var(--ailora-text-muted)]">
+                          <div className="text-xs tabular-nums text-[color:var(--ailora-text-muted)]">
                             {[boardModeLabel, boardDate].filter(Boolean).join(' · ')}
                           </div>
                         </div>
@@ -3844,7 +3842,7 @@ export function CollectionWorkspace({
                                   {cardDisplayTitle}
                                 </div>
                                 <div
-                                  className="collection-item-meta mt-1 flex items-center gap-1.5 text-[11px] tabular-nums"
+                                  className="collection-item-meta mt-1 flex items-center gap-1.5 text-xs tabular-nums"
                                   style={{ color: 'var(--ailora-text-muted)' }}
                                 >
                                   <span className="collection-format-badge">{formatBadge}</span>
@@ -3868,7 +3866,7 @@ export function CollectionWorkspace({
                         {selected && viewMode === 'grid' ? (
                           <span
                             aria-hidden="true"
-                            className="pointer-events-none absolute inset-0 rounded-[20px]"
+                            className="pointer-events-none absolute inset-0 rounded-card"
                             style={{
                               zIndex: 15,
                               boxShadow: 'inset 0 0 0 1.5px var(--ailora-text-primary)',
@@ -3982,7 +3980,7 @@ export function CollectionWorkspace({
 
                     const itemCardBack = (
                       <div
-                        className="flex h-full min-h-[252px] flex-col justify-between rounded-[20px] p-4"
+                        className="flex h-full min-h-[252px] flex-col justify-between rounded-card p-4"
                         style={{
                           background: 'var(--ailora-surface-elevated)',
                           border: '1px solid var(--ailora-border-strong)',
@@ -3990,7 +3988,7 @@ export function CollectionWorkspace({
                       >
                         <div className="space-y-2 min-w-0">
                           <div className="flex items-center justify-between gap-2 min-w-0">
-                            <div className="ailora-serif text-[15px] font-medium truncate">
+                            <div className="ailora-serif text-base font-medium truncate">
                               {cardDisplayTitle}
                             </div>
                             <button
@@ -4010,7 +4008,7 @@ export function CollectionWorkspace({
                               {itemExcerpt || copy.collection.fromChat}
                             </p>
                           ) : null}
-                          <div className="text-[11px] tabular-nums text-[color:var(--ailora-text-muted)]">
+                          <div className="text-xs tabular-nums text-[color:var(--ailora-text-muted)]">
                             {itemMetaText}
                           </div>
                         </div>

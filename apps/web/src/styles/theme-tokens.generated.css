@@ -18,6 +18,74 @@
   --ailora-radius-medium: 14px;
   --ailora-radius-small: 10px;
   --ailora-radius-pill: 999px;
+  --ailora-radius-xs: 6px;
+  --ailora-space-0: 0px;
+  --ailora-space-2: 2px;
+  --ailora-space-4: 4px;
+  --ailora-space-6: 6px;
+  --ailora-space-8: 8px;
+  --ailora-space-10: 10px;
+  --ailora-space-12: 12px;
+  --ailora-space-16: 16px;
+  --ailora-space-20: 20px;
+  --ailora-space-24: 24px;
+  --ailora-space-32: 32px;
+  --ailora-space-40: 40px;
+  --ailora-space-48: 48px;
+  --ailora-space-64: 64px;
+  --ailora-space-80: 80px;
+  --ailora-space-neg-2: -2px;
+  --ailora-space-neg-4: -4px;
+  --ailora-space-inline-icon-label: 6px;
+  --ailora-space-inline-tight: 4px;
+  --ailora-space-inline-default: 8px;
+  --ailora-space-inset-card: 16px;
+  --ailora-space-inset-card-loose: 20px;
+  --ailora-space-inset-dialog: 24px;
+  --ailora-space-stack-field: 12px;
+  --ailora-space-stack-section: 24px;
+  --ailora-space-page-compact: 16px;
+  --ailora-space-page-medium: 24px;
+  --ailora-space-page-expanded: 32px;
+  --ailora-layout-chat-column: 720px;
+  --ailora-layout-bubble-max: 590px;
+  --ailora-layout-delivery-max: 560px;
+  --ailora-layout-companion-desktop: 132px;
+  --ailora-layout-companion-compact: 96px;
+  --ailora-layout-panel-width: 312px;
+  --ailora-layout-panel-inset: 16px;
+  --ailora-layout-panel-mobile-max-height: 86dvh;
+  --ailora-layout-settings-max: 1060px;
+  --ailora-layout-settings-height: 840px;
+  --ailora-layout-settings-rail: 238px;
+  --ailora-layout-dialog-compact-max: 560px;
+  --ailora-layout-card-min: 230px;
+  --ailora-layout-split-left-min: 340px;
+  --ailora-layout-split-right-min: 360px;
+  --ailora-type-min-visible: 12px;
+  --ailora-leading-brand: 1.15;
+  --ailora-leading-title: 1.25;
+  --ailora-leading-heading: 1.35;
+  --ailora-leading-body-reading: 1.8;
+  --ailora-leading-body-ui: 1.55;
+  --ailora-leading-small: 1.45;
+  --ailora-leading-label: 1.35;
+  --ailora-leading-caption: 1.35;
+  --ailora-leading-eyebrow: 1.3;
+  --ailora-weight-body: 400;
+  --ailora-weight-label: 500;
+  --ailora-weight-heading: 600;
+  --ailora-weight-eyebrow: 600;
+  --ailora-tracking-body: 0;
+  --ailora-tracking-eyebrow: 0.03em;
+  --ailora-state-disabled-opacity: 0.45;
+  --ailora-focus-width: 2px;
+  --ailora-focus-offset: 2px;
+  --ailora-icon-16: 16px;
+  --ailora-icon-18: 18px;
+  --ailora-icon-20: 20px;
+  --ailora-icon-24: 24px;
+  --ailora-icon-stroke: 1.5;
   --ailora-duration-micro: 100ms;
   --ailora-duration-fast: 160ms;
   --ailora-duration-base: 240ms;
@@ -44,6 +112,7 @@
   --ailora-breakpoint-mobile: 640px;
   --ailora-breakpoint-tablet: 768px;
   --ailora-breakpoint-desktop: 1024px;
+  --ailora-breakpoint-wide: 1440px;
   --ailora-easing-spring: linear(
     0,
     0.015,
@@ -110,6 +179,8 @@
   --ailora-shadow-overlay: 0 18px 48px rgba(25, 24, 22, 0.14), 0 40px 96px rgba(25, 24, 22, 0.16);
   --ailora-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.22);
   --ailora-sheen: rgba(255, 255, 255, 0.22);
+  --ailora-state-hover-layer: color-mix(in srgb, #1d1a16 5%, transparent);
+  --ailora-state-press-layer: color-mix(in srgb, #1d1a16 9%, transparent);
   --ailora-grain-opacity: 0.026;
 }
 
@@ -165,6 +236,8 @@
   --ailora-shadow-overlay: 0 18px 48px rgba(25, 24, 22, 0.14), 0 40px 96px rgba(25, 24, 22, 0.16);
   --ailora-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.22);
   --ailora-sheen: rgba(255, 255, 255, 0.22);
+  --ailora-state-hover-layer: color-mix(in srgb, #1d1a16 5%, transparent);
+  --ailora-state-press-layer: color-mix(in srgb, #1d1a16 9%, transparent);
   --ailora-grain-opacity: 0.026;
 }
 
@@ -220,6 +293,8 @@
   --ailora-shadow-overlay: 0 18px 48px rgba(22, 48, 38, 0.16), 0 44px 100px rgba(22, 48, 38, 0.18);
   --ailora-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.22);
   --ailora-sheen: rgba(255, 255, 255, 0.22);
+  --ailora-state-hover-layer: color-mix(in srgb, #12211f 5%, transparent);
+  --ailora-state-press-layer: color-mix(in srgb, #12211f 9%, transparent);
   --ailora-grain-opacity: 0.026;
 }
 
@@ -275,6 +350,8 @@
   --ailora-shadow-overlay: 0 20px 52px rgba(4, 3, 2, 0.58), 0 48px 108px rgba(4, 3, 2, 0.62);
   --ailora-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.07);
   --ailora-sheen: rgba(255, 255, 255, 0.07);
+  --ailora-state-hover-layer: color-mix(in srgb, #f3ece1 5%, transparent);
+  --ailora-state-press-layer: color-mix(in srgb, #f3ece1 9%, transparent);
   --ailora-grain-opacity: 0.032;
 }
 
@@ -330,6 +407,8 @@
   --ailora-shadow-overlay: 0 20px 52px rgba(3, 9, 14, 0.58), 0 48px 108px rgba(3, 9, 14, 0.62);
   --ailora-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.07);
   --ailora-sheen: rgba(255, 255, 255, 0.07);
+  --ailora-state-hover-layer: color-mix(in srgb, #ebf1f9 5%, transparent);
+  --ailora-state-press-layer: color-mix(in srgb, #ebf1f9 9%, transparent);
   --ailora-grain-opacity: 0.032;
 }
 
@@ -386,6 +465,8 @@
     --ailora-shadow-overlay: 0 20px 52px rgba(4, 3, 2, 0.58), 0 48px 108px rgba(4, 3, 2, 0.62);
     --ailora-highlight-top: inset 0 1px 0 rgba(255, 255, 255, 0.07);
     --ailora-sheen: rgba(255, 255, 255, 0.07);
+    --ailora-state-hover-layer: color-mix(in srgb, #f3ece1 5%, transparent);
+    --ailora-state-press-layer: color-mix(in srgb, #f3ece1 9%, transparent);
     --ailora-grain-opacity: 0.032;
   }
 }

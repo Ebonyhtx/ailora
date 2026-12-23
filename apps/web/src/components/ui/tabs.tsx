@@ -15,7 +15,7 @@ function Tabs({ className, orientation = 'horizontal', ...props }: TabsPrimitive
 }
 
 const tabsListVariants = cva(
-  'group/tabs-list inline-flex w-fit min-h-[36px] items-center justify-center rounded-[10px] border border-border bg-secondary p-[3px] text-muted-foreground',
+  'group/tabs-list inline-flex w-fit min-h-[36px] items-center justify-center rounded-small border border-border bg-secondary p-[3px] text-muted-foreground',
   {
     variants: {
       variant: {
@@ -49,7 +49,7 @@ function TabsTrigger({ className, ...props }: TabsPrimitive.Tab.Props) {
     <TabsPrimitive.Tab
       data-slot="tabs-trigger"
       className={cn(
-        'relative inline-flex h-[30px] min-h-[30px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[7px] border-0 bg-transparent px-3 text-[13px] font-medium whitespace-nowrap text-muted-foreground outline-none transition-[color,background-color,box-shadow] duration-150 after:absolute after:inset-x-0 after:-inset-y-[7px] after:content-[""] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-[selected]:bg-[var(--ailora-surface-paper)] data-[selected]:font-semibold data-[selected]:text-foreground data-[selected]:shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]',
+        'relative inline-flex h-[30px] min-h-[30px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xs border-0 bg-transparent px-3 text-xs font-medium whitespace-nowrap text-muted-foreground outline-none transition-[color,background-color,box-shadow] duration-150 after:absolute after:inset-x-0 after:-inset-y-[7px] after:content-[""] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-[selected]:bg-[var(--ailora-surface-paper)] data-[selected]:font-semibold data-[selected]:text-foreground data-[selected]:shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]',
         className,
       )}
       {...props}

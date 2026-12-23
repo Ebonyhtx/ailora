@@ -8,7 +8,7 @@ function Empty({ className, ...props }: React.ComponentProps<'div'>) {
     <div
       data-slot="empty"
       className={cn(
-        'ailora-empty flex w-full min-w-0 flex-1 flex-col items-center justify-center gap-3 rounded-[16px] border border-dashed border-border bg-[var(--ailora-surface-paper)]/60 p-6 text-center text-balance',
+        'ailora-empty flex w-full min-w-0 flex-1 flex-col items-center justify-center gap-3 rounded-medium border border-dashed border-border bg-[var(--ailora-surface-paper)]/60 p-6 text-center text-balance',
         className,
       )}
       {...props}
@@ -32,7 +32,7 @@ const emptyMediaVariants = cva(
     variants: {
       variant: {
         default: 'bg-transparent text-muted-foreground',
-        icon: 'ailora-empty-media-icon flex size-10 shrink-0 items-center justify-center rounded-[12px] border border-border bg-secondary/70 text-foreground [&_svg:not([class*="size-"])]:size-4',
+        icon: 'ailora-empty-media-icon flex size-10 shrink-0 items-center justify-center rounded-medium border border-border bg-secondary/70 text-foreground [&_svg:not([class*="size-"])]:size-4',
       },
     },
     defaultVariants: {
@@ -61,7 +61,7 @@ function EmptyTitle({ className, ...props }: React.ComponentProps<'div'>) {
     <div
       data-slot="empty-title"
       className={cn(
-        'ailora-empty-title text-[14px] font-medium tracking-[-0.01em] text-foreground',
+        'ailora-empty-title text-sm font-medium tracking-[-0.01em] text-foreground',
         className,
       )}
       {...props}
@@ -74,7 +74,7 @@ function EmptyDescription({ className, ...props }: React.ComponentProps<'p'>) {
     <p
       data-slot="empty-description"
       className={cn(
-        'ailora-empty-description text-[13px] leading-relaxed text-muted-foreground',
+        'ailora-empty-description text-xs leading-relaxed text-muted-foreground',
         className,
       )}
       {...props}

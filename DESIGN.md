@@ -62,7 +62,17 @@ Runtime Web/Desktop/PWA bundles package fonts via `@fontsource-variable/*` (zero
 
 ---
 
-## 5. Rendered-DOM Authority & Retired Labels
+## 5. Layout, Spacing, Disclosure & Copy (ADR-0081)
+
+- **Spacing scale**: 4px base with `--ailora-space-*` tokens (0/2/4/6/8/10/12/16/20/24/32/40/48/64/80 + neg-2/neg-4); 2px is an optical micro-unit and 2/6/10 half-steps are limited to icon-label gaps and compact control interiors. Tight (0–10) = icons/badges, component (12–24) = cards/fields, layout (32–80) = page/sections/empty states. Spacing tokens stay fixed across all five font scales; the 44px touch-target floor never shrinks.
+- **Window classes & layout tokens**: Compact ≤639px / Medium 640–767px / Expanded 768–1023px / Large 1024–1439px / Wide ≥1440px (`breakpoint.wide`). CSS media queries only use canonical boundaries (max 639/767/1023 + documented 359 micro-exception; min 640/768/1024/1440); component-width behavior uses CSS grid/minmax instead of new global breakpoints. Named `layout.*` tokens own chat column 720 / chat measure 660 / bubble 590 / delivery 560 / companion 132–96 / panel 312 / settings 1060×840 / rail 238 / card min 230 / split min 340–360 / dialog compact 560 / touch 44.
+- **Typography, radius, elevation & state**: visible text never drops below 12px (`type.minVisible`); every font-size consumes `--ailora-text-*` (line-height/weight/tracking tokens: bodyReading 1.8, bodyUi 1.55, headings 1.25–1.35). Radius ladder is xs 6 / small 10 / medium 14 / card 20 / pill 999 (values ≥24px are reserved for companion/portrait/panel geometry). Component elevation uses only ADR-0073 `--ailora-shadow-{soft,card,lifted,island,overlay}`; raw neutral outer shadows are forbidden. `:focus-visible` uses `2px` width and `2px` offset tokens with `--ailora-focus-color`; hover/press/disabled state tokens exist without Material ripple or translucent layers.
+- **Progressive disclosure**: three layers — **L1 now** (result, decision, primary action, honest error/blocking state, always visible), **L2 on demand** (low-frequency `高级配置`/`查看全部`/`改动记录` with explicit labelled triggers, `aria-expanded`, keyboard/focus return and 44px hit area), **L3 provenance** (`run_*`/`msg_*`, raw statuses, logs/JSON/citations folded by default in `ReceiptDrawer` details or copyable detail views). Errors, blocking states and empty states are never folded away; slips still dissolve into the durable `请示`/`足迹`/`出处` records.
+- **Copy**: effect-first, second-person, one thought per sentence, verb+object actions, honest status, no invented concepts. L1/L2 never show backend/architecture terms (`Fast Path`, `Outbox`, `Prompt Cache`, `Durable Run`, `SQLite`, `FTS5`, `CAS`, `embedding`, `sidecar`, `BoardBridge`, `model_usage`, `event_log`, `llm_providers`) or raw identifiers/status enums; required technical inputs (`API Key`, `HTTPS`, `sha256`, `origin`) keep a plain explanation. `scripts/check-design-tokens.mjs` and `scripts/check-user-copy.mjs` enforce the stylesheet and copy boundaries in `pnpm verify`.
+
+---
+
+## 6. Rendered-DOM Authority & Retired Labels
 
 When a design document conflicts with the shipped UI, the DOM guarded by `apps/web/src/__tests__/web.test.tsx` and `scripts/e2e-live.mjs` wins; update the document—never relax the test.
 

@@ -40,17 +40,17 @@ export function CodeBlock({
     <div
       data-slot="code-block"
       className={cn(
-        'relative flex w-full min-w-0 flex-col overflow-hidden rounded-[14px] border border-border/80 bg-[color-mix(in_srgb,var(--ailora-surface-elevated)_76%,var(--ailora-surface-paper))] text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.03)]',
+        'relative flex w-full min-w-0 flex-col overflow-hidden rounded-medium border border-border/80 bg-[color-mix(in_srgb,var(--ailora-surface-elevated)_76%,var(--ailora-surface-paper))] text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.03)]',
         className,
       )}
     >
       <div
         data-slot="code-block-header"
-        className="flex min-h-[38px] items-center justify-between gap-2 border-b border-border/70 bg-[var(--ailora-surface-subtle)]/75 px-3.5 text-[12px] text-muted-foreground"
+        className="flex min-h-[38px] items-center justify-between gap-2 border-b border-border/70 bg-[var(--ailora-surface-subtle)]/75 px-3.5 text-xs text-muted-foreground"
       >
         <div className="flex min-w-0 items-center gap-2">
           {language ? (
-            <span className="font-mono text-[11px] font-medium uppercase tracking-[0.06em] text-foreground/75">
+            <span className="font-mono text-xs font-medium uppercase tracking-[0.06em] text-foreground/75">
               {language}
             </span>
           ) : null}
@@ -62,7 +62,7 @@ export function CodeBlock({
             type="button"
             onClick={handleCopy}
             aria-label={copied ? copiedLabel : copyLabel}
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] border-0 bg-transparent px-1.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground"
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-1.5 text-xs text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground"
           >
             {copied ? <Check size={13} /> : <Copy size={13} />}
           </button>
@@ -71,7 +71,7 @@ export function CodeBlock({
 
       <div
         data-slot="code-block-content"
-        className="overflow-x-auto py-3.5 font-mono text-[13px] leading-[1.68]"
+        className="overflow-x-auto py-3.5 font-mono text-xs leading-[1.68]"
       >
         {showLineNumbers ? (
           <table className="w-full border-collapse">
@@ -80,7 +80,7 @@ export function CodeBlock({
                 <tr key={i} className="hover:bg-foreground/[0.025]">
                   <td
                     aria-hidden="true"
-                    className="w-[1%] select-none pr-4 pl-3.5 text-right align-top text-[11.5px] tabular-nums text-[var(--ailora-text-muted)]/65"
+                    className="w-[1%] select-none pr-4 pl-3.5 text-right align-top text-xs tabular-nums text-[var(--ailora-text-muted)]/65"
                   >
                     {i + 1}
                   </td>

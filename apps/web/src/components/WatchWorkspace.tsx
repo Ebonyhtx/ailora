@@ -690,7 +690,7 @@ export function WatchWorkspace({
           ) : null}
           {/* Quiet Header */}
           <header className="flex items-center justify-between gap-3 pb-1">
-            <h1 className="ailora-serif text-[26px] font-medium m-0 tracking-[-0.01em]">
+            <h1 className="ailora-serif text-xl font-medium m-0 tracking-[-0.01em]">
               {showCompleted ? copy.watchCompletedTitle : copy.watchTitle}
             </h1>
 
@@ -880,7 +880,7 @@ export function WatchWorkspace({
                                 style={{ color: 'var(--ailora-text-primary)' }}
                               >
                                 <div
-                                  className="text-[14.5px] font-medium leading-snug flex items-center gap-1.5 flex-wrap"
+                                  className="text-base font-medium leading-snug flex items-center gap-1.5 flex-wrap"
                                   style={{
                                     textDecoration: isDone ? 'line-through' : 'none',
                                     color: isClosed
@@ -891,7 +891,7 @@ export function WatchWorkspace({
                                   <span>{goal.title}</span>
                                   {goal.kind === 'tracker' ? (
                                     <span
-                                      className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
+                                      className="rounded-full px-1.5 py-0.5 text-xs font-normal"
                                       style={{
                                         background: 'var(--ailora-surface-paper)',
                                         color: 'var(--ailora-text-muted)',
@@ -902,7 +902,7 @@ export function WatchWorkspace({
                                   ) : null}
                                   {isArchived ? (
                                     <span
-                                      className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
+                                      className="rounded-full px-1.5 py-0.5 text-xs font-normal"
                                       style={{
                                         background: 'var(--ailora-surface-subtle)',
                                         color: 'var(--ailora-text-muted)',
@@ -915,7 +915,7 @@ export function WatchWorkspace({
                                   goal.current_state.attention !== 'none' &&
                                   !isClosed ? (
                                     <span
-                                      className="rounded-full px-1.5 py-0.5 text-[10px] font-normal"
+                                      className="rounded-full px-1.5 py-0.5 text-xs font-normal"
                                       style={{
                                         background: 'var(--ailora-surface-elevated)',
                                         border: '1px solid var(--ailora-border-subtle)',
@@ -944,7 +944,7 @@ export function WatchWorkspace({
                                 ) : null}
                                 {goal.current_state && !isClosed ? (
                                   <div
-                                    className="text-[11px] leading-relaxed line-clamp-2"
+                                    className="text-xs leading-relaxed line-clamp-2"
                                     style={{ color: 'var(--ailora-text-secondary)' }}
                                   >
                                     <span style={{ color: 'var(--ailora-text-primary)' }}>
@@ -1202,7 +1202,7 @@ export function WatchWorkspace({
                           style={{ color: 'var(--ailora-text-secondary)', flexShrink: 0 }}
                         />
                         <span className="min-w-0 flex-1">
-                          <span className="block text-[14px] font-medium leading-snug">
+                          <span className="block text-sm font-medium leading-snug">
                             {cat.label}
                           </span>
                           {hintText ? (
@@ -1379,7 +1379,7 @@ export function WatchWorkspace({
                   <AnimatedBackground
                     value={detailTab}
                     layoutIdPrefix="watch-detail-tabs"
-                    className="rounded-[7px] bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
+                    className="rounded-xs bg-[var(--ailora-surface-paper)] shadow-[0_1px_2px_rgba(0,0,0,0.06),inset_0_0_0_1px_color-mix(in_srgb,var(--ailora-text-primary)_12%,transparent)]"
                   >
                     <button
                       data-id="overview"
@@ -1409,7 +1409,7 @@ export function WatchWorkspace({
                   <>
                     {detailData.goal.notes_md && detailData.goal.notes_md.trim() ? (
                       <section
-                        className="rounded-2xl p-4 text-[13.5px] leading-relaxed"
+                        className="rounded-2xl p-4 text-sm leading-relaxed"
                         style={{
                           background: 'var(--ailora-surface-elevated)',
                           border: '1px solid var(--ailora-border-subtle)',
@@ -1444,7 +1444,7 @@ export function WatchWorkspace({
                             {detailData.current_state[copy.watch.stateLabelField]}
                           </span>
                           <span
-                            className="rounded-full px-2 py-0.5 text-[10px]"
+                            className="rounded-full px-2 py-0.5 text-xs"
                             style={{
                               background: 'var(--ailora-surface-paper)',
                               color:
@@ -1458,10 +1458,7 @@ export function WatchWorkspace({
                               : copy.watch.attentionNewInfo}
                           </span>
                           {detailData.current_state.provenance ? (
-                            <span
-                              className="text-[11px]"
-                              style={{ color: 'var(--ailora-text-muted)' }}
-                            >
+                            <span className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
                               {copy.watch.stateSourcePrefix}
                               {stateSourceLabel(detailData.current_state.provenance.source)}
                               {detailData.current_state.provenance.at
@@ -1528,7 +1525,7 @@ export function WatchWorkspace({
                           >
                             {workspaceConflict.attempted_paths.length > 0 ? (
                               <p
-                                className="m-0 text-[11px] leading-relaxed break-words"
+                                className="m-0 text-xs leading-relaxed break-words"
                                 style={{ color: 'var(--ailora-text-muted)' }}
                               >
                                 {copy.watch.conflictAttemptedLabel}
@@ -1576,7 +1573,7 @@ export function WatchWorkspace({
                                         </span>
                                       </span>
                                       <span
-                                        className="shrink-0 tabular-nums text-[11px]"
+                                        className="shrink-0 tabular-nums text-xs"
                                         style={{ color: 'var(--ailora-text-muted)' }}
                                       >
                                         {entry.change === 'modified'
@@ -1610,7 +1607,7 @@ export function WatchWorkspace({
                               closeDetail();
                               onDiscussInChat(copy.watch.planSubgoalsSeed(g.title));
                             }}
-                            className="text-[11px] border-0 bg-transparent p-0 cursor-pointer"
+                            className="text-xs border-0 bg-transparent p-0 cursor-pointer"
                             style={{ color: 'var(--ailora-text-secondary)' }}
                           >
                             {copy.watch.planSubgoalsBtn}
@@ -1646,10 +1643,7 @@ export function WatchWorkspace({
                       ) : null}
 
                       {detailData.goal.parent_id ? (
-                        <p
-                          className="text-[11px] m-0"
-                          style={{ color: 'var(--ailora-text-muted)' }}
-                        >
+                        <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
                           {copy.watch.subgoalsOneLevelNote}
                         </p>
                       ) : (
@@ -1702,7 +1696,7 @@ export function WatchWorkspace({
                             closeDetail();
                             onDiscussInChat(copy.watch.addRoutineSeed(g.title));
                           }}
-                          className="text-[11px] border-0 bg-transparent p-0 cursor-pointer"
+                          className="text-xs border-0 bg-transparent p-0 cursor-pointer"
                           style={{ color: 'var(--ailora-text-secondary)' }}
                         >
                           {copy.watch.addRoutineBtn}
@@ -1945,7 +1939,7 @@ export function WatchWorkspace({
                     {detailData.goal.status === 'active' &&
                     detailData.routines.some((rt) => rt.cron_expr.trim() !== '@once') ? (
                       <p
-                        className="text-[11px] leading-relaxed m-0 px-1"
+                        className="text-xs leading-relaxed m-0 px-1"
                         style={{ color: 'var(--ailora-text-muted)' }}
                       >
                         {copy.watch.stateRefreshNote}
@@ -2006,7 +2000,7 @@ export function WatchWorkspace({
                               {copy.watch.revisionsHeading}
                             </div>
                             <div
-                              className="text-[11px] tabular-nums"
+                              className="text-xs tabular-nums"
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
                               {copy.watch.currentRevLabel(workspaceData.head_rev)}
@@ -2050,7 +2044,7 @@ export function WatchWorkspace({
                                         </span>
                                         {isHead ? (
                                           <span
-                                            className="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                                            className="rounded-full px-1.5 py-0.5 text-xs font-medium"
                                             style={{
                                               background: 'var(--ailora-surface-subtle)',
                                               color: 'var(--ailora-text-secondary)',
@@ -2061,7 +2055,7 @@ export function WatchWorkspace({
                                         ) : null}
                                       </div>
                                       <div
-                                        className="text-[11px] mt-0.5 break-words"
+                                        className="text-xs mt-0.5 break-words"
                                         style={{ color: 'var(--ailora-text-muted)' }}
                                       >
                                         {revision.message_md
@@ -2075,7 +2069,7 @@ export function WatchWorkspace({
                                         type="button"
                                         aria-pressed={isSelected}
                                         onClick={() => handleSelectRevision(revision.rev)}
-                                        className="rounded-full px-2.5 min-h-[44px] text-[11px] border cursor-pointer"
+                                        className="rounded-full px-2.5 min-h-[44px] text-xs border cursor-pointer"
                                         style={{
                                           background: 'transparent',
                                           borderColor: 'var(--ailora-border-subtle)',
@@ -2089,7 +2083,7 @@ export function WatchWorkspace({
                                           type="button"
                                           disabled={rollingBack}
                                           onClick={() => void handleRollback(revision.rev)}
-                                          className="inline-flex items-center gap-1 rounded-full px-2.5 min-h-[44px] text-[11px] border cursor-pointer disabled:opacity-50"
+                                          className="inline-flex items-center gap-1 rounded-full px-2.5 min-h-[44px] text-xs border cursor-pointer disabled:opacity-50"
                                           style={{
                                             background: 'var(--ailora-surface-paper)',
                                             borderColor: 'var(--ailora-border-subtle)',
@@ -2117,7 +2111,7 @@ export function WatchWorkspace({
                               {copy.watch.filesHeading}
                             </div>
                             <span
-                              className="text-[11px] tabular-nums"
+                              className="text-xs tabular-nums"
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
                               {displayedFiles.length}
@@ -2167,7 +2161,7 @@ export function WatchWorkspace({
                                         <span className="text-xs break-all">{file.path}</span>
                                         {file.managed ? (
                                           <span
-                                            className="rounded-full px-2 py-0.5 text-[10px] shrink-0"
+                                            className="rounded-full px-2 py-0.5 text-xs shrink-0"
                                             style={{
                                               background: 'var(--ailora-surface-paper)',
                                               color: 'var(--ailora-text-muted)',
@@ -2178,7 +2172,7 @@ export function WatchWorkspace({
                                           </span>
                                         ) : null}
                                         <span
-                                          className="text-[11px] shrink-0 tabular-nums"
+                                          className="text-xs shrink-0 tabular-nums"
                                           style={{ color: 'var(--ailora-text-muted)' }}
                                         >
                                           {formatBytes(file.bytes)}
@@ -2190,7 +2184,7 @@ export function WatchWorkspace({
                                           onClick={() =>
                                             void handlePreviewFile(file.path, revForFile)
                                           }
-                                          className="rounded-full px-2.5 min-h-[44px] text-[11px] border cursor-pointer"
+                                          className="rounded-full px-2.5 min-h-[44px] text-xs border cursor-pointer"
                                           style={{
                                             background: 'transparent',
                                             borderColor: 'var(--ailora-border-subtle)',
@@ -2219,7 +2213,7 @@ export function WatchWorkspace({
                                           onClick={() =>
                                             void handleSaveToCollection(file.path, revForFile)
                                           }
-                                          className="rounded-full px-2.5 min-h-[44px] text-[11px] border cursor-pointer disabled:opacity-50"
+                                          className="rounded-full px-2.5 min-h-[44px] text-xs border cursor-pointer disabled:opacity-50"
                                           style={{
                                             background: 'var(--ailora-surface-paper)',
                                             borderColor: 'var(--ailora-border-subtle)',
@@ -2266,13 +2260,13 @@ export function WatchWorkspace({
                                           <>
                                             {filePreview.content.truncated ? (
                                               <p
-                                                className="text-[11px] m-0 mb-1.5"
+                                                className="text-xs m-0 mb-1.5"
                                                 style={{ color: 'var(--ailora-text-muted)' }}
                                               >
                                                 {copy.watch.previewTruncated}
                                               </p>
                                             ) : null}
-                                            <pre className="ailora-mono text-[11px] leading-relaxed m-0 whitespace-pre-wrap break-words max-h-64 overflow-auto ailora-scroll">
+                                            <pre className="ailora-mono text-xs leading-relaxed m-0 whitespace-pre-wrap break-words max-h-64 overflow-auto ailora-scroll">
                                               {filePreview.content.text}
                                             </pre>
                                           </>
@@ -2286,7 +2280,7 @@ export function WatchWorkspace({
                           )}
                           {!selectedFilePath && displayedFiles.length > 0 ? (
                             <p
-                              className="text-[11px] m-0 px-1"
+                              className="text-xs m-0 px-1"
                               style={{ color: 'var(--ailora-text-muted)' }}
                             >
                               {copy.watch.previewChooseHint}

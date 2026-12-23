@@ -42,9 +42,9 @@ export interface HoldButtonProps {
 type Phase = 'idle' | 'holding' | 'done';
 
 const SIZES: Record<HoldButtonSize, string> = {
-  sm: 'min-h-[38px] h-[38px] px-3.5 text-[12.5px]',
-  md: 'min-h-[44px] h-[44px] px-5 text-[13.5px]',
-  lg: 'min-h-[48px] h-[48px] px-6 text-[14.5px]',
+  sm: 'min-h-[38px] h-[38px] px-3.5 text-xs',
+  md: 'min-h-[44px] h-[44px] px-5 text-sm',
+  lg: 'min-h-[48px] h-[48px] px-6 text-base',
 };
 
 const STYLE = `

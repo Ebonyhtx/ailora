@@ -56,7 +56,7 @@ export function SpringCheck({
         {...(!reduced ? { animate: { scale: on ? [1, 1.14, 1] : 1 } } : {})}
         transition={{ type: 'spring', stiffness: 460, damping: 22 }}
         className={cn(
-          'grid shrink-0 place-items-center rounded-[7px] border transition-[background-color,border-color] duration-150',
+          'grid shrink-0 place-items-center rounded-xs border transition-[background-color,border-color] duration-150',
           on
             ? 'border-[color:var(--ailora-text-primary)] bg-[color:color-mix(in_srgb,var(--ailora-text-primary)_14%,var(--ailora-surface-paper))] text-[color:var(--ailora-text-primary)]'
             : 'border-[color:color-mix(in_srgb,var(--ailora-text-primary)_28%,transparent)] bg-transparent text-transparent group-hover:border-[color:color-mix(in_srgb,var(--ailora-text-primary)_50%,transparent)]',

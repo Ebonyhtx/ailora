@@ -164,9 +164,7 @@ export function CommitmentDetailDialog({
                       : copy.footprint.routineKindRecurring}
                 </span>
               </div>
-              <h2 className="ailora-serif text-[20px] font-medium m-0 leading-snug">
-                {routine.title}
-              </h2>
+              <h2 className="ailora-serif text-lg font-medium m-0 leading-snug">{routine.title}</h2>
               <div
                 className="flex items-center gap-1.5 text-xs"
                 style={{ color: 'var(--ailora-text-muted)' }}
@@ -217,7 +215,7 @@ export function CommitmentDetailDialog({
                     <button
                       type="button"
                       onClick={() => setSourceExpanded((v) => !v)}
-                      className="text-[11px] border-0 bg-transparent p-0 cursor-pointer underline underline-offset-2"
+                      className="text-xs border-0 bg-transparent p-0 cursor-pointer underline underline-offset-2"
                       style={{ color: 'var(--ailora-text-secondary)' }}
                     >
                       {sourceExpanded ? copy.commitmentShowLess : copy.commitmentShowFull}
@@ -236,7 +234,7 @@ export function CommitmentDetailDialog({
                           }, 1300);
                         });
                       }}
-                      className="text-[11px] border-0 bg-transparent p-0 cursor-pointer underline underline-offset-2"
+                      className="text-xs border-0 bg-transparent p-0 cursor-pointer underline underline-offset-2"
                       style={{ color: 'var(--ailora-text-secondary)' }}
                     >
                       {sourceCopied ? copy.commitmentCopied : copy.commitmentCopyText}
@@ -263,7 +261,7 @@ export function CommitmentDetailDialog({
 
             {!isOneShot ? (
               <p
-                className="text-[11px] leading-relaxed m-0"
+                className="text-xs leading-relaxed m-0"
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
                 {copy.footprint.routineScheduleNote}
@@ -322,7 +320,7 @@ export function CommitmentDetailDialog({
 
             {closedByGoal ? (
               <p
-                className="text-[11px] leading-relaxed m-0 px-1"
+                className="text-xs leading-relaxed m-0 px-1"
                 style={{ color: 'var(--ailora-text-muted)' }}
               >
                 {copy.goalRoutinesClosedNote}
