@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { AiloraError } from '@ailora/protocol';
+import { flushSearchIndex } from './search-index.js';
 import { withImmediateTx } from './tx.js';
 
 export interface AppliedMigration {
@@ -175,6 +176,10 @@ export function runMigrations(
     applyMigrationSql(db, { version, sql, sha256, appliedAt, insertMigrationStmt });
     newlyApplied.push({ version, sha256, appliedAt });
   }
+
+  // ADR-0077: drain any trigger-queued CJK search projection rows (including the
+  // migration-0043 backfill) before the database is handed back to callers.
+  flushSearchIndex(db);
 
   return newlyApplied;
 }

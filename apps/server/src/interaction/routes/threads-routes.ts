@@ -268,6 +268,7 @@ export function registerThreadsRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
       }
 
       deps.db.prepare('DELETE FROM messages_fts WHERE thread_id = ?').run(id);
+      deps.db.prepare('DELETE FROM messages_search_fts WHERE thread_id = ?').run(id);
       deps.db.prepare('DELETE FROM threads WHERE id = ?').run(id);
       appendEventLog(deps.db, {
         eventType: 'card.updated',

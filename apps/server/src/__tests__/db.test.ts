@@ -58,6 +58,7 @@ describe('apps/server SQLite DB & migrations', () => {
         '0040',
         '0041',
         '0042',
+        '0043',
       ]);
 
       const second = runMigrations(db);
@@ -67,7 +68,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0042');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0043');
       const userStateColumns = (
         db.prepare('PRAGMA table_info(user_state)').all() as Array<{ name: string }>
       ).map((c) => c.name);
@@ -215,7 +216,8 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0039_') ||
           name.startsWith('0040_') ||
           name.startsWith('0041_') ||
-          name.startsWith('0042_')
+          name.startsWith('0042_') ||
+          name.startsWith('0043_')
         ) {
           continue;
         }
@@ -339,7 +341,8 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0039_') ||
           name.startsWith('0040_') ||
           name.startsWith('0041_') ||
-          name.startsWith('0042_')
+          name.startsWith('0042_') ||
+          name.startsWith('0043_')
         ) {
           continue;
         }
@@ -455,7 +458,8 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0039_') ||
           name.startsWith('0040_') ||
           name.startsWith('0041_') ||
-          name.startsWith('0042_')
+          name.startsWith('0042_') ||
+          name.startsWith('0043_')
         ) {
           continue;
         }
@@ -536,7 +540,8 @@ describe('apps/server SQLite DB & migrations', () => {
         name.startsWith('0029_') ||
         name.startsWith('0040_') ||
         name.startsWith('0041_') ||
-        name.startsWith('0042_')
+        name.startsWith('0042_') ||
+        name.startsWith('0043_')
       )
         continue;
       writeFileSync(join(partialDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');

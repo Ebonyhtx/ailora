@@ -37,7 +37,8 @@ describe('ADR-0069 Phase 3 migration 0039 validation', () => {
         name.startsWith('0039_') ||
         name.startsWith('0040_') ||
         name.startsWith('0041_') ||
-        name.startsWith('0042_')
+        name.startsWith('0042_') ||
+        name.startsWith('0043_')
       )
         continue;
       copyFileSync(join(migrationsSource, name), join(migrationsDir, name));

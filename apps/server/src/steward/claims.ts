@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError, safeJsonParse } from '@ailora/protocol';
-import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  buildSearchFtsQuery,
+  flushSearchIndex,
+  withImmediateTx,
+} from '../db/index.js';
 import type { ModelGateway } from '../llm/index.js';
 
 export type ClaimTopic = 'preference' | 'fact' | 'person' | 'group' | 'rule' | 'project';
@@ -49,17 +55,6 @@ export interface UpsertClaimInput {
 export interface RecalledClaim {
   readonly claim: ClaimRow;
   readonly score: number;
-}
-
-function sanitizeFtsQuery(raw: string): string {
-  const tokens = raw
-    .replace(/[^\p{L}\p{N}_]+/gu, ' ')
-    .trim()
-    .split(/\s+/)
-    .filter((t) => t.length > 0)
-    .slice(0, 8);
-  if (tokens.length === 0) return '';
-  return tokens.map((t) => `"${t}"`).join(' OR ');
 }
 
 function isMemoryPaused(db: DatabaseSync): boolean {
@@ -454,7 +449,8 @@ export class MemorySteward {
   }): readonly RecalledClaim[] {
     const atIso = options.activeAtIso ?? new Date().toISOString();
     const limit = Math.min(50, Math.max(1, options.limit ?? 12));
-    const ftsQuery = sanitizeFtsQuery(options.query);
+    flushSearchIndex(this.db);
+    const ftsQuery = buildSearchFtsQuery(options.query, { maxTokens: 8 });
     const tierFilter = options.includePending ? '' : " AND c.tier != 'pending'";
     const tierFilterBare = options.includePending ? '' : " AND tier != 'pending'";
 
@@ -466,10 +462,10 @@ export class MemorySteward {
     if (ftsQuery) {
       const ftsRows = this.db
         .prepare(
-          `SELECT c.*, (-bm25(claims_fts)) AS rank_score
-           FROM claims_fts
-           JOIN claims c ON c.id = claims_fts.claim_id
-           WHERE claims_fts MATCH ?
+          `SELECT c.*, (-bm25(claims_search_fts)) AS rank_score
+           FROM claims_search_fts
+           JOIN claims c ON c.id = claims_search_fts.claim_id
+           WHERE claims_search_fts MATCH ?
              AND c.status = 'active'${tierFilter}
              AND (c.valid_at IS NULL OR c.valid_at <= ?)
              AND (c.invalid_at IS NULL OR c.invalid_at > ?)

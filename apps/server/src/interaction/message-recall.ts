@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { safeJsonParse } from '@ailora/protocol';
+import { buildSearchFtsQuery, flushSearchIndex } from '../db/index.js';
 import { formatMessageLocalTime } from './message-time.js';
 
 export const MAX_RECALL_MESSAGE_CHARS = 32_000;
@@ -53,6 +54,8 @@ function escapeLike(value: string): string {
  * unless the caller explicitly opts into `scope: 'all'`.
  */
 export function recallMessages(input: RecallMessagesInput): RecalledMessage[] {
+  // Apply any trigger-queued index updates before reading the CJK projection.
+  flushSearchIndex(input.db);
   const scopeAll = input.scope === 'all';
   const limit = Math.max(1, Math.min(12, input.limit ?? 6));
   const where: string[] = ["role IN ('user', 'ailora')"];
@@ -80,16 +83,9 @@ export function recallMessages(input: RecallMessagesInput): RecalledMessage[] {
   const rows: MessageRow[] = [];
   const query = input.query?.trim();
   if (query) {
-    const cleanTokens = query
-      .replace(/[^\p{L}\p{N}_]+/gu, ' ')
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean)
-      .slice(0, 6)
-      .map((token) => `"${token}"`)
-      .join(' OR ');
+    const ftsQuery = buildSearchFtsQuery(query, { maxTokens: 6 });
 
-    if (cleanTokens) {
+    if (ftsQuery) {
       const ftsWhere = [
         ...where.map((clause) =>
           clause
@@ -98,14 +94,14 @@ export function recallMessages(input: RecallMessagesInput): RecalledMessage[] {
             .replace(/^id /, 'm.id ')
             .replace(/^created_at /, 'm.created_at '),
         ),
-        'messages_fts MATCH ?',
+        'messages_search_fts MATCH ?',
       ];
-      const ftsParams = [...params, cleanTokens];
+      const ftsParams = [...params, ftsQuery];
       const ftsRows = input.db
         .prepare(
           `SELECT m.id, m.thread_id, m.role, m.content_json, m.created_at
-           FROM messages_fts
-           JOIN messages m ON m.id = messages_fts.message_id
+           FROM messages_search_fts
+           JOIN messages m ON m.id = messages_search_fts.message_id
            WHERE ${ftsWhere.join(' AND ')}
            ORDER BY m.created_at DESC
            LIMIT ?`,

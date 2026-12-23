@@ -1,6 +1,7 @@
 export * from './sqlite.js';
 export * from './tx.js';
 export * from './migrate.js';
+export * from './search-index.js';
 export * from './plan-store.js';
 export * from './brief-revisions.js';
 

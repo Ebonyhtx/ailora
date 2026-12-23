@@ -1,6 +1,7 @@
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { Hono } from 'hono';
+import { buildSearchFtsQuery, flushSearchIndex } from '../../db/index.js';
 import { guessMimeType, isBlockedFsPath } from '../library-fs.js';
 import { type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
@@ -18,6 +19,7 @@ export function registerSearchRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         workspace_files: [],
       });
     }
+    flushSearchIndex(deps.db);
     const escapedLike = `%${q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
     const qLower = q.toLowerCase();
 
@@ -55,27 +57,20 @@ export function registerSearchRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       }
     }
 
-    const cleanTokens = q
-      .replace(/[^\p{L}\p{N}_]+/gu, ' ')
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean)
-      .slice(0, 6)
-      .map((t) => `"${t}"`)
-      .join(' OR ');
+    const ftsQuery = buildSearchFtsQuery(q, { maxTokens: 6 });
 
-    const ftsMessages = cleanTokens
+    const ftsMessages = ftsQuery
       ? (deps.db
           .prepare(
             `SELECT m.id, m.thread_id, m.role, m.content_json, m.created_at
-           FROM messages_fts
-           JOIN messages m ON m.id = messages_fts.message_id
+           FROM messages_search_fts
+           JOIN messages m ON m.id = messages_search_fts.message_id
            JOIN threads t ON t.id = m.thread_id AND t.kind <> 'workspace'
-           WHERE messages_fts MATCH ?
+           WHERE messages_search_fts MATCH ?
              AND m.role IN ('user', 'ailora')
            LIMIT 15`,
           )
-          .all(cleanTokens) as Array<{
+          .all(ftsQuery) as Array<{
           id: string;
           thread_id: string;
           role: string;

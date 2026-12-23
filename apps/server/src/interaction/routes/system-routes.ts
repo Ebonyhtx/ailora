@@ -396,6 +396,11 @@ export function registerSystemRoutes(
       -- thread_episodes is immutable and its delete guard forbids direct DELETE while the
       -- thread exists; deleting threads last cascades and clears thread_episodes.
       DELETE FROM threads;
+      -- ADR-0077: clear derived search projections and any pending rows enqueued by the
+      -- deletes/cascades above as the final reset step.
+      DELETE FROM claims_search_fts;
+      DELETE FROM messages_search_fts;
+      DELETE FROM search_index_pending;
     `);
       resetCompatCutoverState(deps.db, nowIso);
 

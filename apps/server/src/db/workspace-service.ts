@@ -1335,6 +1335,9 @@ function cleanupWorkspaceThreadSideRows(
     db.prepare(`DELETE FROM messages_fts WHERE thread_id IN (${placeholders})`).run(
       ...input.threadIds,
     );
+    db.prepare(`DELETE FROM messages_search_fts WHERE thread_id IN (${placeholders})`).run(
+      ...input.threadIds,
+    );
   }
   const approvalIdSet = new Set<string>();
   if (input.runIds.length > 0) {

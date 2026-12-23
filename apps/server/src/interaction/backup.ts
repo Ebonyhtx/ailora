@@ -23,6 +23,7 @@ import {
   parseAppKvSpillPointer,
   parseAppKvSpillPointerShape,
   parseJsonPreservingOverflow,
+  rebuildSearchIndex,
   stringifyJsonPreservingOverflow,
   PluginService,
   validateGoalWorkspacePath,
@@ -2594,6 +2595,9 @@ export async function planAndRestoreBackup(
           details: { violations: fkViolations.slice(0, 10) },
         });
       }
+
+      // ADR-0077: rebuild derived CJK search projections from restored messages/claims.
+      rebuildSearchIndex(db);
 
       appendAuditLog(db, {
         actor: 'user',

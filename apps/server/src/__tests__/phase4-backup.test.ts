@@ -984,7 +984,12 @@ describe('ADR-0072 backup/restore/Day-0 workspace protections', () => {
       .filter((name) => /^\d{4}_.+\.sql$/.test(name))
       .sort();
     for (const name of allMigrations) {
-      if (name.startsWith('0040_') || name.startsWith('0041_') || name.startsWith('0042_')) {
+      if (
+        name.startsWith('0040_') ||
+        name.startsWith('0041_') ||
+        name.startsWith('0042_') ||
+        name.startsWith('0043_')
+      ) {
         continue;
       }
       copyFileSync(join(migrationsSource, name), join(migrationsDir, name));
