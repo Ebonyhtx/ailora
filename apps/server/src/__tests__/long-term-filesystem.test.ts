@@ -1919,6 +1919,154 @@ describe('ADR-0079 review regressions', () => {
     ).toBe(0);
   });
 
+  it('rejects revisions for media, PDF, and binary content while never snapshotting binary baselines', async () => {
+    const s = createRouteServer();
+    const cases = [
+      {
+        title: '图片.png',
+        mime: 'image/png',
+        bytes: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3, 255]),
+      },
+      {
+        title: '文档.pdf',
+        mime: 'application/pdf',
+        bytes: Buffer.from('%PDF-1.7\n%%EOF', 'utf8'),
+      },
+      {
+        title: '数据.bin',
+        mime: 'application/octet-stream',
+        bytes: Buffer.from([0, 1, 2, 3, 255, 254, 253]),
+      },
+      {
+        title: '伪装文本.txt',
+        mime: 'text/plain',
+        bytes: Buffer.from([0, 1, 2, 3, 255]),
+      },
+    ];
+    for (const entry of cases) {
+      const uploadRes = await s.app.request('/api/library/upload', {
+        method: 'POST',
+        headers: s.headers,
+        body: JSON.stringify({
+          title: entry.title,
+          mime_type: entry.mime,
+          content_base64: entry.bytes.toString('base64'),
+        }),
+      });
+      expect(uploadRes.status).toBe(201);
+      const item = (await uploadRes.json()) as { id: string };
+      expect(listLibraryItemRevisions(s.db, item.id)).toHaveLength(0);
+
+      expect(
+        (await s.app.request(`/api/library/${item.id}/revisions`, { headers: s.headers })).status,
+      ).toBe(409);
+      const putRes = await s.app.request(`/api/library/${item.id}`, {
+        method: 'PUT',
+        headers: s.headers,
+        body: JSON.stringify({ content_text: '尝试改写成文本' }),
+      });
+      expect(putRes.status).toBe(409);
+      expect(listLibraryItemRevisions(s.db, item.id)).toHaveLength(0);
+      const rawRes = await s.app.request(`/api/library/${item.id}/raw`, { headers: s.headers });
+      expect(Buffer.from(await rawRes.arrayBuffer())).toEqual(entry.bytes);
+      const itemDir = join(s.dir, 'library-revisions', sha256(item.id));
+      expect(existsSync(itemDir) ? readdirSync(itemDir).length : 0).toBe(0);
+    }
+
+    // A binary legacy item converted to text by a worker publish never snapshots binary bytes;
+    // once the item is real text, later edits resume versioning with a text baseline.
+    const bridge = createSqliteFallbackDeskBridge(s.db, s.dir, () => undefined);
+    const run = spawnTestRun(s.db, 'binary_to_text_publish');
+    const binaryItem = bridge.publishLibraryItem({
+      runId: run.id,
+      title: '记录.txt',
+      artifactKind: 'file',
+      mimeType: 'application/octet-stream',
+      bytes: Buffer.from([0, 1, 2, 3, 255, 254]),
+      sourcePath: 'artifacts/record.txt',
+    });
+    expect(listLibraryItemRevisions(s.db, binaryItem.libraryItemId)).toHaveLength(0);
+    const converted = bridge.publishLibraryItem({
+      runId: run.id,
+      title: '记录.txt',
+      artifactKind: 'file',
+      mimeType: 'text/plain',
+      bytes: Buffer.from('第一版文本', 'utf8'),
+      sourcePath: 'artifacts/record.txt',
+    });
+    expect(converted.libraryItemId).toBe(binaryItem.libraryItemId);
+    expect(listLibraryItemRevisions(s.db, converted.libraryItemId)).toHaveLength(0);
+    expect(readFileSync(join(s.dir, converted.storagePath), 'utf8')).toBe('第一版文本');
+
+    const next = bridge.publishLibraryItem({
+      runId: run.id,
+      title: '记录.txt',
+      artifactKind: 'file',
+      mimeType: 'text/plain',
+      bytes: Buffer.from('第二版文本', 'utf8'),
+      sourcePath: 'artifacts/record.txt',
+    });
+    const revisions = listLibraryItemRevisions(s.db, next.libraryItemId);
+    expect(revisions.map((revision) => revision.rev)).toEqual([2, 1]);
+    expect(readLibraryRevisionContent(s.db, s.dir, next.libraryItemId, 1).text).toBe('第一版文本');
+    expect(readLibraryRevisionContent(s.db, s.dir, next.libraryItemId, 2).text).toBe('第二版文本');
+  });
+
+  it('keeps credential-like filenames usable for explicit file access while README/search still filter them', async () => {
+    const s = createRouteServer();
+    const uploadRes = await s.app.request('/api/library/upload', {
+      method: 'POST',
+      headers: s.headers,
+      body: JSON.stringify({
+        title: 'session.token',
+        mime_type: 'text/plain',
+        content_text: '令牌笔记正文',
+      }),
+    });
+    expect(uploadRes.status).toBe(201);
+    const uploaded = (await uploadRes.json()) as { id: string };
+    const rawRes = await s.app.request(`/api/library/${uploaded.id}/raw`, { headers: s.headers });
+    expect(rawRes.status).toBe(200);
+    expect(await rawRes.text()).toBe('令牌笔记正文');
+    expect(
+      (await s.app.request(`/api/library/${uploaded.id}/revisions`, { headers: s.headers })).status,
+    ).toBe(200);
+
+    mkdirSync(join(s.dir, 'device-notes'), { recursive: true });
+    mkdirSync(join(s.dir, 'keys'), { recursive: true });
+    writeFileSync(join(s.dir, 'device-notes', 'secret-santa.md'), '聚会内容：桃酥点心');
+    writeFileSync(join(s.dir, 'device-notes', 'password-policy.md'), '密码说明：桃酥点心');
+    writeFileSync(join(s.dir, 'keys', 'readme.md'), '目录说明：桃酥点心');
+
+    const notesTree = (await (
+      await s.app.request('/api/fs/tree?path=/device-notes', { headers: s.headers })
+    ).json()) as { entries: Array<{ name: string; kind: string }> };
+    expect(notesTree.entries.map((entry) => entry.name)).toEqual(
+      expect.arrayContaining(['secret-santa.md', 'password-policy.md']),
+    );
+    const rootTree = (await (
+      await s.app.request('/api/fs/tree?path=/', { headers: s.headers })
+    ).json()) as { entries: Array<{ name: string }> };
+    expect(rootTree.entries.some((entry) => entry.name === 'keys')).toBe(true);
+    const keysTree = (await (
+      await s.app.request('/api/fs/tree?path=/keys', { headers: s.headers })
+    ).json()) as { entries: Array<{ name: string }> };
+    expect(keysTree.entries.some((entry) => entry.name === 'readme.md')).toBe(true);
+
+    // Device search and managed README still skip credential-like segments without blocking I/O.
+    const searchRes = await s.app.request('/api/search?q=' + encodeURIComponent('桃酥点心'), {
+      headers: s.headers,
+    });
+    const searchBody = (await searchRes.json()) as {
+      workspace_files: Array<{ path: string }>;
+    };
+    expect(searchBody.workspace_files).toEqual([]);
+    const goal = await addGoal(s, { title: '敏感命名边界', subtitle: '检查过滤' });
+    const readme = getGoalWorkspaceManagedReadme(s.db, goal.id);
+    expect(readme?.content_md).not.toContain('secret-santa.md');
+    expect(readme?.content_md).not.toContain('password-policy.md');
+  });
+
   it('publishes >16 MiB and binary worker artifacts without breaking revision bounds or corrupting bytes', async () => {
     const s = createRouteServer();
     const bridge = createSqliteFallbackDeskBridge(s.db, s.dir, () => undefined);

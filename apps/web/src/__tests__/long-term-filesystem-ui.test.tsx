@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { CollectionHistoryDialog } from '../components/CollectionHistoryDialog.js';
-import { CollectionWorkspace } from '../components/CollectionWorkspace.js';
+import {
+  CollectionWorkspace,
+  isRevisionHistoryEligibleItem,
+} from '../components/CollectionWorkspace.js';
 import { SearchDialog } from '../components/Dialogs.js';
 import { WatchWorkspace } from '../components/WatchWorkspace.js';
 import { getCopy } from '../lib/i18n.js';
@@ -240,6 +243,7 @@ describe('ADR-0079 long-term filesystem UI', () => {
     };
     const rev2 = makeRevision({
       rev: 2,
+      content_hash: 'b'.repeat(64),
       summary: { ...makeRevision({ rev: 2 }).summary, added_chars: 2 },
     });
     const rev1 = makeRevision({
@@ -352,6 +356,105 @@ describe('ADR-0079 long-term filesystem UI', () => {
     expect(await within(dialog).findByText('已恢复到这一版。')).toBeTruthy();
   });
 
+  it('marks a revision current only when it matches live content hash and title', async () => {
+    const copy = getCopy('zh-CN');
+    const rev2 = makeRevision({ rev: 2, content_hash: 'a'.repeat(64) });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/library/lib_doc/revisions') {
+        return jsonResponse({
+          item_id: 'lib_doc',
+          revisions: [rev2],
+          items: [rev2],
+          count: 1,
+          latest_rev: 2,
+        });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const common = {
+      open: true,
+      itemId: 'lib_doc',
+      itemTitle: '读书记.md',
+      copy,
+      locale: 'zh-CN' as const,
+      timezone: 'Asia/Shanghai',
+      onClose: () => undefined,
+      onRestored: () => undefined,
+    };
+    const { rerender } = render(
+      <CollectionHistoryDialog {...common} itemContentHash={'b'.repeat(64)} />,
+    );
+    await waitFor(() => expect(screen.getByText('第 2 版')).toBeTruthy());
+    expect(screen.queryByText('当前')).toBeNull();
+    expect(screen.getByRole('button', { name: '恢复这一版' })).toBeTruthy();
+
+    rerender(<CollectionHistoryDialog {...common} itemContentHash={'a'.repeat(64)} />);
+    await waitFor(() => expect(screen.getByText('当前')).toBeTruthy());
+
+    // Title-only/unversioned edits leave the latest snapshot unmatched rather than mislabeled.
+    rerender(
+      <CollectionHistoryDialog
+        {...common}
+        itemTitle="改过标题.md"
+        itemContentHash={'a'.repeat(64)}
+      />,
+    );
+    await waitFor(() => expect(screen.queryByText('当前')).toBeNull());
+  });
+
+  it('hides revision history for media, PDF, office binaries, and oversized items', () => {
+    const base: LibraryItemRecord = {
+      id: 'lib_shape',
+      source_run_id: null,
+      title: '文档.md',
+      artifact_kind: 'markdown',
+      mime_type: 'text/markdown',
+      bytes: 12,
+      content_hash: 'a'.repeat(64),
+      created_at: NOW,
+    };
+    expect(isRevisionHistoryEligibleItem(base)).toBe(true);
+    expect(isRevisionHistoryEligibleItem({ ...base, title: '表.csv', mime_type: 'text/csv' })).toBe(
+      true,
+    );
+    expect(
+      isRevisionHistoryEligibleItem({ ...base, title: '图.png', mime_type: 'image/png' }),
+    ).toBe(false);
+    expect(
+      isRevisionHistoryEligibleItem({
+        ...base,
+        title: '文档.pdf',
+        mime_type: 'application/pdf',
+      }),
+    ).toBe(false);
+    expect(
+      isRevisionHistoryEligibleItem({
+        ...base,
+        title: '表格.xlsx',
+        mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      }),
+    ).toBe(false);
+    expect(
+      isRevisionHistoryEligibleItem({
+        ...base,
+        title: '文档.docx',
+        mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      }),
+    ).toBe(false);
+    expect(
+      isRevisionHistoryEligibleItem({
+        ...base,
+        title: '大文件.md',
+        bytes: 16 * 1024 * 1024 + 1,
+      }),
+    ).toBe(false);
+    expect(isRevisionHistoryEligibleItem({ ...base, presentation_surface: 'app_bundle' })).toBe(
+      false,
+    );
+  });
+
   it('Watch workspace shows the managed README badge and opens a focused workspace file from search', async () => {
     const copy = getCopy('zh-CN');
     const goal = makeGoal();
@@ -447,6 +550,95 @@ describe('ADR-0079 long-term filesystem UI', () => {
     expect(await within(dialog).findByText('都a的路线和抹茶地图')).toBeTruthy();
     expect(within(dialog).getByText('自动整理')).toBeTruthy();
     expect(within(dialog).getByText('AILORA_README.md')).toBeTruthy();
+  });
+
+  it('resolves a stale managed README search hit against the live workspace head', async () => {
+    const copy = getCopy('zh-CN');
+    const goal = makeGoal();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === `/api/goals/${goal.id}/detail`) {
+        return jsonResponse({
+          goal,
+          subgoals: [],
+          routines: [],
+          activity: [],
+          events: [],
+          derived_status: 'active',
+        });
+      }
+      if (url === `/api/goals/${goal.id}/workspace` && method === 'GET') {
+        return jsonResponse({
+          goal_id: goal.id,
+          head_rev: 2,
+          workspace_thread_id: 'thr_ws_goal',
+          updated_at: NOW,
+          files: [{ path: 'AILORA_README.md', sha256: 'd'.repeat(64), bytes: 60, managed: true }],
+          managed_readme: {
+            goal_id: goal.id,
+            path: 'AILORA_README.md',
+            rev: 2,
+            content_md: '更新后的目录自述',
+            content_sha256: 'd'.repeat(64),
+            bytes: 60,
+            generated_at: NOW,
+            updated_at: NOW,
+          },
+          revisions: [
+            {
+              goal_id: goal.id,
+              rev: 2,
+              parent_rev: 1,
+              manifest_json: '{}',
+              message_md: null,
+              created_by_run_id: null,
+              created_at: NOW,
+              files: [],
+            },
+          ],
+          latest_conflict: null,
+        });
+      }
+      if (url.includes(`/api/goals/${goal.id}/workspace/file?`) && method === 'GET') {
+        return textResponse('更新后的目录自述');
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <WatchWorkspace
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        docked={false}
+        goals={[goal]}
+        routines={[]}
+        runs={[]}
+        focusGoal={{
+          goalId: goal.id,
+          nonce: 1,
+          filePath: 'AILORA_README.md',
+          rev: 1,
+        }}
+        onFocusConsumed={() => undefined}
+        onToggleDock={() => undefined}
+        onDiscussInChat={() => undefined}
+        onSelectStarterCategory={() => undefined}
+        onCreateGoal={async () => undefined}
+        onPatchGoal={async () => undefined}
+        onDeleteGoal={async () => undefined}
+        onCreateRoutine={async () => undefined}
+      />,
+    );
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([url]) =>
+        String(url).includes('/workspace/file?path=AILORA_README.md'),
+      );
+      expect(call).toBeTruthy();
+      expect(String(call![0])).toContain('rev=2');
+    });
+    expect(await screen.findByText('更新后的目录自述')).toBeTruthy();
   });
 
   it('resets history detail state and ignores stale responses when switching items', async () => {

@@ -13,9 +13,11 @@ import {
   getLibraryItemRevision,
   isActiveWorkspaceRunConflict,
   isLibraryRevisionEligibleContent,
+  isLibraryRevisionEligibleMetadata,
   listLibraryItemRevisions,
   parseJsonPreservingOverflow,
   purgeLibraryRevisionFiles,
+  readCurrentLibraryItemBytes,
   readLibraryRevisionContent,
   restoreBoardLifecycle,
   serializeBoardWithAppKv,
@@ -81,6 +83,62 @@ function parseLibraryRevisionRev(raw: string): number {
     throw new AiloraError('ERR_VALIDATION', 'Invalid revision number');
   }
   return rev;
+}
+
+interface LibraryRevisionRouteItem {
+  readonly id: string;
+  readonly mime_type: string;
+  readonly storage_path: string;
+  readonly bytes: number;
+  readonly content_hash: string;
+  readonly presentation_surface: string;
+  readonly deleted_at: string | null;
+}
+
+function requireRevisionEligibleLibraryItem(
+  db: InteractionRouteDeps['db'],
+  dataDir: string,
+  id: string,
+): LibraryRevisionRouteItem {
+  const item = db
+    .prepare(
+      `SELECT id, mime_type, storage_path, bytes, content_hash, presentation_surface, deleted_at
+       FROM library_items WHERE id = ?`,
+    )
+    .get(id) as LibraryRevisionRouteItem | undefined;
+  if (!item || item.deleted_at !== null) {
+    throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
+  }
+  if (item.presentation_surface === 'app_bundle') {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'App bundle items contain multiple files and do not have inline revision history',
+      { httpStatus: 409 },
+    );
+  }
+  if (!isLibraryRevisionEligibleMetadata(item.bytes, item.mime_type)) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'Collection item is not a text document eligible for inline revision history',
+      { httpStatus: 409 },
+    );
+  }
+  // Text-sniff legacy files as a second gate (for example an octet-stream upload with binary
+  // bytes) while leaving a genuinely missing main file as a read-only/restorable history case.
+  const currentBytes = readCurrentLibraryItemBytes(
+    dataDir,
+    item.storage_path,
+    item.bytes,
+    item.content_hash,
+  );
+  if (currentBytes !== null && !isLibraryRevisionEligibleContent(currentBytes, item.mime_type)) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'Collection item is not a text document eligible for inline revision history',
+      { httpStatus: 409 },
+    );
+  }
+  return item;
 }
 
 function publicLibraryItem(raw: Record<string, unknown>): Record<string, unknown> {
@@ -700,20 +758,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
 
   app.get('/api/library/:id/revisions', (c) => {
     const id = parseLibraryItemId(c.req.param('id'));
-    const item = deps.db
-      .prepare('SELECT id, presentation_surface, deleted_at FROM library_items WHERE id = ?')
-      .get(id) as
-      { id: string; presentation_surface: string; deleted_at: string | null } | undefined;
-    if (!item || item.deleted_at !== null) {
-      throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
-    }
-    if (item.presentation_surface === 'app_bundle') {
-      throw new AiloraError(
-        'ERR_VALIDATION',
-        'App bundle items contain multiple files and do not have inline revision history',
-        { httpStatus: 409 },
-      );
-    }
+    requireRevisionEligibleLibraryItem(deps.db, workspaceDataDir, id);
     const revisions = listLibraryItemRevisions(deps.db, id).map((revision) =>
       publicLibraryRevision(revision),
     );
@@ -729,20 +774,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
   app.get('/api/library/:id/revisions/:rev', (c) => {
     const id = parseLibraryItemId(c.req.param('id'));
     const rev = parseLibraryRevisionRev(c.req.param('rev'));
-    const item = deps.db
-      .prepare('SELECT id, presentation_surface, deleted_at FROM library_items WHERE id = ?')
-      .get(id) as
-      { id: string; presentation_surface: string; deleted_at: string | null } | undefined;
-    if (!item || item.deleted_at !== null) {
-      throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
-    }
-    if (item.presentation_surface === 'app_bundle') {
-      throw new AiloraError(
-        'ERR_VALIDATION',
-        'App bundle items contain multiple files and do not have inline revision history',
-        { httpStatus: 409 },
-      );
-    }
+    requireRevisionEligibleLibraryItem(deps.db, workspaceDataDir, id);
     const content = readLibraryRevisionContent(deps.db, workspaceDataDir, id, rev);
     return c.json({
       item_id: id,
@@ -757,20 +789,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     const id = parseLibraryItemId(c.req.param('id'));
     const rev = parseLibraryRevisionRev(c.req.param('rev'));
     await parseJsonRequest(c, z.object({}).strict());
-    const item = deps.db
-      .prepare('SELECT id, presentation_surface, deleted_at FROM library_items WHERE id = ?')
-      .get(id) as
-      { id: string; presentation_surface: string; deleted_at: string | null } | undefined;
-    if (!item || item.deleted_at !== null) {
-      throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
-    }
-    if (item.presentation_surface === 'app_bundle') {
-      throw new AiloraError(
-        'ERR_VALIDATION',
-        'App bundle items contain multiple files and do not have inline revision history',
-        { httpStatus: 409 },
-      );
-    }
+    requireRevisionEligibleLibraryItem(deps.db, workspaceDataDir, id);
     const target = readLibraryRevisionContent(deps.db, workspaceDataDir, id, rev);
     const nowIso = new Date().toISOString();
     const result = withImmediateTx(deps.db, () => {

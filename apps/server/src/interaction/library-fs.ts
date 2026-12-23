@@ -13,11 +13,12 @@ import { AiloraError } from '@ailora/protocol';
 import {
   guessMimeType,
   isBlockedFsPath,
+  isSensitiveFsPath,
   resolveSafeDataPath,
   resolveUploadExt,
 } from '../config/workspace-fs.js';
 
-export { guessMimeType, isBlockedFsPath, resolveSafeDataPath, resolveUploadExt };
+export { guessMimeType, isBlockedFsPath, isSensitiveFsPath, resolveSafeDataPath, resolveUploadExt };
 
 export interface FsEntrySummary {
   readonly name: string;

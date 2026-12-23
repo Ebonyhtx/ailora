@@ -110,6 +110,30 @@ import {
   type LibraryItemKind,
 } from './collection-helpers.js';
 
+const REVISION_HISTORY_MAX_BYTES = 16 * 1024 * 1024;
+
+export function isRevisionHistoryEligibleItem(item: LibraryItemRecord): boolean {
+  if (item.presentation_surface === 'app_bundle') return false;
+  if (item.bytes > REVISION_HISTORY_MAX_BYTES) return false;
+  const kind = classifyLibraryItem(item);
+  if (
+    kind === 'image' ||
+    kind === 'video' ||
+    kind === 'audio' ||
+    kind === 'pdf' ||
+    kind === 'slides' ||
+    kind === 'document' ||
+    kind === 'binary'
+  ) {
+    return false;
+  }
+  if (kind === 'spreadsheet') {
+    const mime = item.mime_type.toLowerCase();
+    return mime.includes('csv') || mime.includes('tab-separated');
+  }
+  return true;
+}
+
 export interface CollectionWorkspaceProps {
   readonly copy: CopyBundle;
   readonly locale: LocaleCode;
@@ -2318,7 +2342,7 @@ export function CollectionWorkspace({
                   ) : null}
 
                   <div className="collection-detail-trailing-actions inline-flex items-center gap-1.5">
-                    {activeItem.presentation_surface !== 'app_bundle' ? (
+                    {isRevisionHistoryEligibleItem(activeItem) ? (
                       <button
                         type="button"
                         onClick={() => setHistoryOpen(true)}
@@ -4135,10 +4159,9 @@ export function CollectionWorkspace({
         />
         <CollectionHistoryDialog
           open={historyOpen}
-          itemId={
-            activeItem && activeItem.presentation_surface !== 'app_bundle' ? activeItem.id : null
-          }
+          itemId={activeItem && isRevisionHistoryEligibleItem(activeItem) ? activeItem.id : null}
           itemTitle={activeItem ? activeItem.title : ''}
+          itemContentHash={activeItem?.content_hash ?? null}
           copy={copy}
           locale={locale}
           timezone={timezone}

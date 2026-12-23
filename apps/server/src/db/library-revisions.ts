@@ -74,10 +74,14 @@ const REVISION_BINARY_MIME_RE = /^(?:image|video|audio|font)\//i;
  * Revision snapshots are text-only and bounded: media/PDF or non-text/binary/oversized
  * single-file items still publish to Collection but simply keep no inline revision history.
  */
-export function isLibraryRevisionEligibleContent(bytes: Buffer, mimeType: string): boolean {
-  if (bytes.byteLength > LIBRARY_REVISION_MAX_BYTES) return false;
+export function isLibraryRevisionEligibleMetadata(bytes: number, mimeType: string): boolean {
+  if (bytes > LIBRARY_REVISION_MAX_BYTES) return false;
   const mime = mimeType.toLowerCase().split(';')[0]?.trim() ?? '';
-  if (REVISION_BINARY_MIME_RE.test(mime) || mime === 'application/pdf') return false;
+  return !(REVISION_BINARY_MIME_RE.test(mime) || mime === 'application/pdf');
+}
+
+export function isLibraryRevisionEligibleContent(bytes: Buffer, mimeType: string): boolean {
+  if (!isLibraryRevisionEligibleMetadata(bytes.byteLength, mimeType)) return false;
   if (bytes.byteLength === 0) return true;
   const sampleLength = Math.min(bytes.byteLength, 4096);
   let control = 0;
@@ -858,6 +862,7 @@ export function ensureLibraryRevisionDirectoryIsEmptySafe(dataDir: string): bool
 export interface LibraryItemRevisionRow {
   readonly id: string;
   readonly title: string;
+  readonly mime_type: string;
   readonly storage_path: string;
   readonly bytes: number;
   readonly content_hash: string;
@@ -886,6 +891,8 @@ export function applySingleFileLibraryChange(input: {
   readonly bytes: Buffer;
   readonly nowIso: string;
   readonly kind: 'updated' | 'restored';
+  /** MIME type of the incoming bytes; defaults to the item's existing MIME type. */
+  readonly mimeType?: string | undefined;
   readonly restoredFromRev?: number | undefined;
   /** Used when an existing single-file item is relinked to a canonical new path. */
   readonly storagePathOverride?: string | undefined;
@@ -903,10 +910,10 @@ export function applySingleFileLibraryChange(input: {
   }
   const existing = input.db
     .prepare(
-      `SELECT id, title, storage_path, bytes, content_hash, presentation_surface, deleted_at
+      `SELECT id, title, mime_type, storage_path, bytes, content_hash, presentation_surface, deleted_at
        FROM library_items WHERE id = ?`,
     )
-    .get(input.itemId) as (LibraryItemRevisionRow & { bytes: number }) | undefined;
+    .get(input.itemId) as LibraryItemRevisionRow | undefined;
   if (!existing || existing.deleted_at !== null) {
     throw new AiloraError('ERR_NOT_FOUND', `Collection item "${input.itemId}" not found`);
   }
@@ -915,6 +922,14 @@ export function applySingleFileLibraryChange(input: {
     throw new AiloraError(
       'ERR_VALIDATION',
       'App bundle items contain multiple files and cannot be edited as inline text',
+      { httpStatus: 409 },
+    );
+  }
+  const nextMimeType = input.mimeType ?? existing.mime_type;
+  if (!isLibraryRevisionEligibleContent(input.bytes, nextMimeType)) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'Collection item content is not a text document eligible for inline revision history',
       { httpStatus: 409 },
     );
   }
@@ -934,6 +949,13 @@ export function applySingleFileLibraryChange(input: {
         existing.bytes,
         existing.content_hash,
       );
+  if (oldBytes !== null && !isLibraryRevisionEligibleContent(oldBytes, existing.mime_type)) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'Collection current content is not a text document eligible for inline revision history',
+      { httpStatus: 409 },
+    );
+  }
   // Only an exact content+title match is an honest no-op. Restoring an older title while the
   // body already matches still records a restored revision. Even a no-op validates that the
   // current main file really exists and matches metadata (missing/corrupt fails closed).

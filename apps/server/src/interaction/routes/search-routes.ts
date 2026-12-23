@@ -10,7 +10,12 @@ import {
   pathTraversesSymlink,
   readCasBlob,
 } from '../../db/index.js';
-import { guessMimeType, isBlockedFsPath, resolveSafeDataPath } from '../library-fs.js';
+import {
+  guessMimeType,
+  isBlockedFsPath,
+  isSensitiveFsPath,
+  resolveSafeDataPath,
+} from '../library-fs.js';
 import { type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 const MAX_SNIPPET_CHARS = 160;
@@ -311,12 +316,14 @@ export function registerSearchRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         source: 'collection',
         match_kind: titleMatch ? 'title' : 'tags',
         snippet: titleMatch
-          ? row.title
-          : (row.tags_json ?? '')
-              .replace(/[[\]"']/g, ' ')
-              .replace(/\s+/g, ' ')
-              .trim()
-              .slice(0, MAX_SNIPPET_CHARS),
+          ? makeSnippet(row.title, q)
+          : makeSnippet(
+              (row.tags_json ?? '')
+                .replace(/[[\]"']/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim(),
+              q,
+            ),
         open: { kind: 'collection_item', item_id: row.id },
       });
     }
@@ -348,7 +355,8 @@ export function registerSearchRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         if (librarySeen.has(row.id)) continue;
         librarySeen.add(row.id);
         const snippet =
-          readLibraryDocumentSnippet(deps.workspaceDataDir, row.storage_path, q) ?? row.title;
+          readLibraryDocumentSnippet(deps.workspaceDataDir, row.storage_path, q) ??
+          makeSnippet(row.title, q);
         libraryItems.push({
           id: row.id,
           title: row.title,
@@ -389,7 +397,7 @@ export function registerSearchRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
             path: row.path,
             rev: row.rev,
             query: q,
-          }) ?? row.path;
+          }) ?? makeSnippet(row.path, q);
         workspaceDocuments.push({
           goal_id: row.goal_id,
           goal_title: row.goal_title,
@@ -516,7 +524,7 @@ export function registerSearchRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         if (workspaceFiles.length >= 20 || visitedEntries > MAX_DEVICE_SCAN_ENTRIES) return;
         visitedEntries += 1;
         const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
-        if (ent.name.startsWith('.') || isBlockedFsPath(rel)) continue;
+        if (ent.name.startsWith('.') || isBlockedFsPath(rel) || isSensitiveFsPath(rel)) continue;
         const abs = join(absDir, ent.name);
         if (ent.isSymbolicLink() || pathTraversesSymlink(workspaceDataDir, abs)) continue;
         if (ent.isDirectory()) {

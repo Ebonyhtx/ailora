@@ -63,6 +63,8 @@ import type {
   RunRecord,
 } from '../lib/types.js';
 
+const MANAGED_README_PATH = 'AILORA_README.md';
+
 function stripTerminalPeriod(value: string): string {
   return value.replace(/[。.\s]+$/u, '');
 }
@@ -571,7 +573,12 @@ export function WatchWorkspace({
     ) {
       return;
     }
-    const targetRev = pendingFileFocus.rev ?? workspaceData.head_rev;
+    // The managed README is a virtual view of the current head only (never committed into
+    // historical snapshots), so a stale search hit resolves against the live head revision.
+    const targetRev =
+      pendingFileFocus.path === MANAGED_README_PATH
+        ? workspaceData.head_rev
+        : (pendingFileFocus.rev ?? workspaceData.head_rev);
     const revExists =
       targetRev === 0 ||
       targetRev === workspaceData.head_rev ||

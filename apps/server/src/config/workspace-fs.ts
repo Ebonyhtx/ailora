@@ -129,7 +129,7 @@ const SENSITIVE_EXACT_SEGMENTS = new Set([
   'passwords',
 ]);
 
-/** Credential-like path segments that must never be listed, indexed, searched, or read. */
+/** Credential-like path segments skipped by README and search indexing; never global file I/O. */
 export function isSensitiveFsPath(relPosix: string): boolean {
   const segments = relPosix
     .split(/[\\/]/)
@@ -143,7 +143,6 @@ export function isSensitiveFsPath(relPosix: string): boolean {
 }
 
 export function isBlockedFsPath(relPosix: string): boolean {
-  if (isSensitiveFsPath(relPosix)) return true;
   const segments = relPosix
     .split('/')
     .map((s) => s.trim())

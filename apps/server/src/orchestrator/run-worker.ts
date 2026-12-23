@@ -37,14 +37,15 @@ import {
   appendAuditLog,
   appendEventLog,
   applySingleFileLibraryChange,
-  LIBRARY_REVISION_MAX_BYTES,
   commitGoalChanges,
   createInitialLibraryRevision,
   ensureGoalWorkspace,
   getBriefRevisionStatus,
   getRunBriefVersion,
   isLibraryRevisionEligibleContent,
+  isLibraryRevisionEligibleMetadata,
   materializeGoalWorkspace,
+  readCurrentLibraryItemBytes,
   parseAcceptanceCriteriaJson,
   parseJsonPreservingOverflow,
   pruneLibraryRevisionFilesForItem,
@@ -703,6 +704,7 @@ export function createSqliteFallbackDeskBridge(
               itemId: libId,
               title: targetTitle,
               bytes: htmlBytes,
+              mimeType: 'text/html',
               nowIso,
               kind: 'updated',
               storagePathOverride: storagePath,
@@ -900,16 +902,40 @@ export function createSqliteFallbackDeskBridge(
         withImmediateTx(db, () => {
           const current = db
             .prepare(
-              'SELECT bytes, mime_type, presentation_surface FROM library_items WHERE id = ?',
+              `SELECT bytes, mime_type, content_hash, storage_path, presentation_surface
+               FROM library_items WHERE id = ?`,
             )
             .get(existing!.id) as
-            { bytes: number; mime_type: string; presentation_surface: string } | undefined;
-          const revisionEligible =
-            Boolean(current) &&
-            current!.presentation_surface !== 'app_bundle' &&
-            current!.bytes <= LIBRARY_REVISION_MAX_BYTES &&
-            isLibraryRevisionEligibleContent(Buffer.alloc(0), current!.mime_type) &&
-            isLibraryRevisionEligibleContent(input.bytes, input.mimeType);
+            | {
+                bytes: number;
+                mime_type: string;
+                content_hash: string;
+                storage_path: string;
+                presentation_surface: string;
+              }
+            | undefined;
+          let revisionEligible = false;
+          if (
+            current &&
+            current.presentation_surface !== 'app_bundle' &&
+            isLibraryRevisionEligibleContent(input.bytes, input.mimeType) &&
+            isLibraryRevisionEligibleMetadata(current.bytes, current.mime_type)
+          ) {
+            try {
+              const oldBytes = readCurrentLibraryItemBytes(
+                dataDir,
+                current.storage_path,
+                current.bytes,
+                current.content_hash,
+              );
+              revisionEligible =
+                oldBytes === null || isLibraryRevisionEligibleContent(oldBytes, current.mime_type);
+            } catch {
+              // Unreadable or metadata-mismatched legacy content is replaced atomically without
+              // snapshotting unknown/garbled bytes.
+              revisionEligible = false;
+            }
+          }
           if (revisionEligible) {
             applySingleFileLibraryChange({
               db,
@@ -917,6 +943,7 @@ export function createSqliteFallbackDeskBridge(
               itemId: existing!.id,
               title: input.title,
               bytes: input.bytes,
+              mimeType: input.mimeType,
               nowIso,
               kind: 'updated',
             });

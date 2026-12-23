@@ -44,6 +44,7 @@ export function CollectionHistoryDialog({
   open,
   itemId,
   itemTitle,
+  itemContentHash,
   copy,
   locale,
   timezone,
@@ -53,6 +54,7 @@ export function CollectionHistoryDialog({
   open: boolean;
   itemId: string | null;
   itemTitle: string;
+  itemContentHash?: string | null | undefined;
   copy: CopyBundle;
   locale: LocaleCode;
   timezone: string;
@@ -182,6 +184,14 @@ export function CollectionHistoryDialog({
 
   if (!itemId) return null;
   const latestRev = revisions[0]?.rev ?? 0;
+  // Only mark the revision that matches the live item bytes + title as current; title-only or
+  // unversioned overwrites leave the latest snapshot visibly not-current so restore stays possible.
+  const currentRevision =
+    itemContentHash !== undefined && itemContentHash !== null
+      ? revisions.find(
+          (revision) => revision.content_hash === itemContentHash && revision.title === itemTitle,
+        )
+      : revisions.find((revision) => revision.rev === latestRev);
 
   return (
     <dialog
@@ -295,7 +305,7 @@ export function CollectionHistoryDialog({
           {revisions.length > 0 ? (
             <ul className="space-y-2 list-none p-0 m-0">
               {revisions.map((revision) => {
-                const isCurrent = revision.rev === latestRev;
+                const isCurrent = revision.rev === currentRevision?.rev;
                 const isExpanded = expandedRev === revision.rev;
                 const detail = details[revision.rev];
                 const summaryText = summarizeRevision(revision, copy);
