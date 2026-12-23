@@ -59,6 +59,8 @@ describe('apps/server SQLite DB & migrations', () => {
         '0041',
         '0042',
         '0043',
+        '0044',
+        '0045',
       ]);
 
       const second = runMigrations(db);
@@ -68,7 +70,7 @@ describe('apps/server SQLite DB & migrations', () => {
         key: string;
         value: string;
       }>;
-      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0043');
+      expect(meta.find((r) => r.key === 'schema_version')?.value).toBe('0045');
       const userStateColumns = (
         db.prepare('PRAGMA table_info(user_state)').all() as Array<{ name: string }>
       ).map((c) => c.name);
@@ -217,7 +219,9 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0040_') ||
           name.startsWith('0041_') ||
           name.startsWith('0042_') ||
-          name.startsWith('0043_')
+          name.startsWith('0043_') ||
+          name.startsWith('0044_') ||
+          name.startsWith('0045_')
         ) {
           continue;
         }
@@ -342,7 +346,9 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0040_') ||
           name.startsWith('0041_') ||
           name.startsWith('0042_') ||
-          name.startsWith('0043_')
+          name.startsWith('0043_') ||
+          name.startsWith('0044_') ||
+          name.startsWith('0045_')
         ) {
           continue;
         }
@@ -459,7 +465,9 @@ describe('apps/server SQLite DB & migrations', () => {
           name.startsWith('0040_') ||
           name.startsWith('0041_') ||
           name.startsWith('0042_') ||
-          name.startsWith('0043_')
+          name.startsWith('0043_') ||
+          name.startsWith('0044_') ||
+          name.startsWith('0045_')
         ) {
           continue;
         }
@@ -541,7 +549,9 @@ describe('apps/server SQLite DB & migrations', () => {
         name.startsWith('0040_') ||
         name.startsWith('0041_') ||
         name.startsWith('0042_') ||
-        name.startsWith('0043_')
+        name.startsWith('0043_') ||
+        name.startsWith('0044_') ||
+        name.startsWith('0045_')
       )
         continue;
       writeFileSync(join(partialDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');

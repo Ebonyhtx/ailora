@@ -1435,6 +1435,40 @@ export interface DeleteGoalWorkspaceResourcesInput {
   readonly actor?: string | undefined;
 }
 
+/** Removes workspace document search projections and pending entries for deleted Goals. */
+export function clearGoalSearchProjectionRows(db: DatabaseSync, goalIds: readonly string[]): void {
+  if (goalIds.length === 0) return;
+  const placeholders = goalIds.map(() => '?').join(',');
+  const hasTable = (name: string): boolean =>
+    Boolean(
+      db
+        .prepare(
+          "SELECT 1 AS present FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?",
+        )
+        .get(name),
+    );
+  if (hasTable('goal_workspace_readme')) {
+    db.prepare(`DELETE FROM goal_workspace_readme WHERE goal_id IN (${placeholders})`).run(
+      ...goalIds,
+    );
+  }
+  if (hasTable('workspace_search_fts')) {
+    db.prepare(`DELETE FROM workspace_search_fts WHERE goal_id IN (${placeholders})`).run(
+      ...goalIds,
+    );
+  }
+  if (hasTable('search_index_pending')) {
+    try {
+      db.prepare(
+        `DELETE FROM search_index_pending
+         WHERE entity_kind = 'workspace_file' AND entity_id IN (${placeholders})`,
+      ).run(...goalIds);
+    } catch {
+      // Queue CHECK kinds may predate migration 0044; projection cleanup still runs on flush.
+    }
+  }
+}
+
 /**
  * Cleans workspace threads, app_kv, and disk blob directories for a Goal subtree before the
  * Goals themselves are deleted. Must be called inside the permanent-deletion transaction.
@@ -1453,6 +1487,7 @@ export function deleteGoalWorkspaceResources(
   }
   for (const goalId of input.goalIds) validateOwnerId(goalId);
   const placeholders = input.goalIds.map(() => '?').join(',');
+  clearGoalSearchProjectionRows(db, input.goalIds);
   const goalRows = db
     .prepare(`SELECT id, thread_id, workspace_thread_id FROM goals WHERE id IN (${placeholders})`)
     .all(...input.goalIds) as Array<{

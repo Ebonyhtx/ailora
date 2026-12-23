@@ -988,7 +988,9 @@ describe('ADR-0072 backup/restore/Day-0 workspace protections', () => {
         name.startsWith('0040_') ||
         name.startsWith('0041_') ||
         name.startsWith('0042_') ||
-        name.startsWith('0043_')
+        name.startsWith('0043_') ||
+        name.startsWith('0044_') ||
+        name.startsWith('0045_')
       ) {
         continue;
       }

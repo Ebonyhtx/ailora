@@ -374,6 +374,7 @@ export function registerSystemRoutes(
       DELETE FROM connector_policies;
       DELETE FROM attention_queue;
       DELETE FROM app_kv;
+      DELETE FROM goal_workspace_readme;
       DELETE FROM goal_workspaces;
       DELETE FROM goal_workspace_revisions;
       DELETE FROM goal_files;
@@ -400,6 +401,9 @@ export function registerSystemRoutes(
       -- deletes/cascades above as the final reset step.
       DELETE FROM claims_search_fts;
       DELETE FROM messages_search_fts;
+      DELETE FROM library_search_fts;
+      DELETE FROM workspace_search_fts;
+      DELETE FROM library_item_revisions;
       DELETE FROM search_index_pending;
     `);
       resetCompatCutoverState(deps.db, nowIso);
@@ -476,6 +480,7 @@ export function registerSystemRoutes(
 
     for (const subdir of [
       'library',
+      'library-revisions',
       'bundles',
       'tasks',
       'memory',

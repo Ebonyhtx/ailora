@@ -7,6 +7,7 @@ import {
   appendAuditLog,
   deleteBoardWorkspaceResources,
   isActiveWorkspaceRunConflict,
+  purgeLibraryRevisionFiles,
   runWorkspaceMaintenance,
   withImmediateTx,
 } from '../db/index.js';
@@ -654,6 +655,7 @@ export function runNightlyHousekeeping(input: {
       cleanedInvites: Number(inviteExpireRes.changes) + Number(inviteDeleteRes.changes),
       purgedTrashItems,
       expiredTrashStoragePaths: purgeableTrashItems.map((row) => row.storage_path),
+      expiredTrashItemIds: purgeableTrashItems.map((row) => row.id),
     };
   });
   const workspaceMaintenance = runWorkspaceMaintenance({
@@ -668,6 +670,7 @@ export function runNightlyHousekeeping(input: {
   for (const relPath of dbStats.expiredTrashStoragePaths) {
     purgeUnreferencedLibraryStoragePath(input.db, input.dataDir, relPath);
   }
+  purgeLibraryRevisionFiles(input.db, input.dataDir, dbStats.expiredTrashItemIds);
 
   // WAL truncate & query planner optimization outside transaction (`docs/13` Section 2)
   input.db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;');

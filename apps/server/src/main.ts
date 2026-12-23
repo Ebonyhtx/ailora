@@ -12,7 +12,14 @@ import {
   resolveSafeDataPath,
   sandboxShellCommand,
 } from './config/workspace-fs.js';
-import { openAiloraDatabase, PluginService, runMigrations, withImmediateTx } from './db/index.js';
+import {
+  flushSearchIndex,
+  openAiloraDatabase,
+  PluginService,
+  refreshAllGoalWorkspaceReadmes,
+  runMigrations,
+  withImmediateTx,
+} from './db/index.js';
 import { SealedVault, SecretRedactor, resolveVaultMasterKey } from './vault/index.js';
 import {
   ApprovalGate,
@@ -194,6 +201,8 @@ export function startAiloraServer(
 
   const db = openAiloraDatabase({ dbPath: join(config.dataDir, 'data', 'ailora.db') });
   runMigrations(db);
+  refreshAllGoalWorkspaceReadmes(db);
+  flushSearchIndex(db, config.dataDir);
   const pluginService = new PluginService(db, config.dataDir);
   pluginService.ensureMigrated();
 

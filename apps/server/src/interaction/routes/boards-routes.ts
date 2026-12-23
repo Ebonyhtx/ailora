@@ -16,6 +16,7 @@ import {
   serializeBoardWithAppKv,
   stringifyJsonPreservingOverflow,
   withImmediateTx,
+  purgeLibraryRevisionFiles,
 } from '../../db/index.js';
 import { syncBoardActionRoutines } from '../../orchestrator/index.js';
 import { purgeUnreferencedLibraryPaths } from '../library-fs.js';
@@ -350,6 +351,7 @@ export function registerBoardsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     });
 
     purgeUnreferencedLibraryPaths(deps.db, workspaceDataDir, purgePaths);
+    purgeLibraryRevisionFiles(deps.db, workspaceDataDir, deletedLibIds);
 
     deps.wsHub.flushPendingEvents();
     return c.json({

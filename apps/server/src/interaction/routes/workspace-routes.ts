@@ -9,12 +9,15 @@ import {
 import {
   appendEventLog,
   commitGoalChanges,
+  createInitialLibraryRevision,
   deleteAppKv,
   diffGoalWorkspace,
   ensureGoalWorkspace,
   ensureWorkspaceThread,
   getAppKv,
+  getGoalWorkspaceManagedReadme,
   getGoalWorkspaceSnapshot,
+  isLibraryRevisionEligibleContent,
   listAppKv,
   listGoalWorkspaceFiles,
   listGoalWorkspaceRevisions,
@@ -22,9 +25,10 @@ import {
   readGoalWorkspaceFile,
   rollbackGoalWorkspace,
   withImmediateTx,
+  writeCurrentLibraryFileAtomic,
 } from '../../db/index.js';
 import { prepareBoardActionTrigger, RoutineScheduler } from '../../orchestrator/index.js';
-import { guessMimeType, resolveUploadExt, writeLibraryFile } from '../library-fs.js';
+import { guessMimeType, resolveUploadExt } from '../library-fs.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 const AppKvPutSchema = z
@@ -264,6 +268,7 @@ export function registerWorkspaceRoutes(app: Hono<HonoEnv>, deps: InteractionRou
     return c.json({
       ...snapshot,
       revisions: listGoalWorkspaceRevisions(deps.db, goalId),
+      managed_readme: getGoalWorkspaceManagedReadme(deps.db, goalId),
       latest_conflict: loadLatestGoalWorkspaceConflict(deps.db, goalId),
     });
   });
@@ -277,6 +282,7 @@ export function registerWorkspaceRoutes(app: Hono<HonoEnv>, deps: InteractionRou
     return c.json({
       ...snapshot,
       revisions: listGoalWorkspaceRevisions(deps.db, snapshot.goal_id),
+      managed_readme: getGoalWorkspaceManagedReadme(deps.db, snapshot.goal_id),
       latest_conflict: loadLatestGoalWorkspaceConflict(deps.db, snapshot.goal_id),
     });
   });
@@ -342,7 +348,10 @@ export function registerWorkspaceRoutes(app: Hono<HonoEnv>, deps: InteractionRou
       actor: c.get('session')?.deviceId ?? 'user',
     });
     deps.wsHub.flushPendingEvents();
-    return c.json(snapshot);
+    return c.json({
+      ...snapshot,
+      managed_readme: getGoalWorkspaceManagedReadme(deps.db, goalId),
+    });
   });
 
   app.get('/api/goals/:id/workspace/diff', (c) => {
@@ -412,7 +421,6 @@ export function registerWorkspaceRoutes(app: Hono<HonoEnv>, deps: InteractionRou
     const filename = body.title?.trim() || (file.path.split('/').at(-1) ?? goal.title);
     const ext = resolveUploadExt(filename, mimeType);
     const storagePath = `library/${id}${ext}`;
-    writeLibraryFile(dataDir, storagePath, file.data);
     const artifactKind =
       mimeType.startsWith('image/') ||
       mimeType.startsWith('video/') ||
@@ -424,6 +432,13 @@ export function registerWorkspaceRoutes(app: Hono<HonoEnv>, deps: InteractionRou
             ? 'html_preview'
             : 'file';
     const item = withImmediateTx(deps.db, () => {
+      writeCurrentLibraryFileAtomic({
+        db: deps.db,
+        dataDir,
+        storagePath,
+        bytes: file.data,
+        previousBytes: null,
+      });
       deps.db
         .prepare(
           `INSERT INTO library_items (
@@ -442,6 +457,16 @@ export function registerWorkspaceRoutes(app: Hono<HonoEnv>, deps: InteractionRou
           JSON.stringify(['goal_workspace', `source:goal:${goalId}`, `goal:${goalId}`]),
           nowIso,
         );
+      if (isLibraryRevisionEligibleContent(file.data, mimeType)) {
+        createInitialLibraryRevision({
+          db: deps.db,
+          dataDir,
+          itemId: id,
+          title: filename,
+          bytes: file.data,
+          createdAt: nowIso,
+        });
+      }
       appendEventLog(deps.db, {
         eventType: 'library.updated',
         entityType: 'library_item',

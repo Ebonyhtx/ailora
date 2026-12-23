@@ -113,7 +113,37 @@ export function resolveUploadExt(filename: string, mimeType: string): string {
   return EXT_BY_MIME[cleanMime] ?? '.bin';
 }
 
+const SENSITIVE_SEGMENT_RE =
+  /(?:^|[._-])(?:secret|secrets|credential|credentials|token|tokens|password|passwords|passwd|private[-_]?key|api[-_]?key|access[-_]?key|auth[-_]?key|id_rsa|id_ed25519|id_ecdsa|id_dsa)(?:$|[._-])/i;
+const SENSITIVE_EXACT_SEGMENTS = new Set([
+  '.ssh',
+  '.gnupg',
+  '.aws',
+  '.azure',
+  '.kube',
+  '.docker',
+  '.netrc',
+  'keys',
+  'secrets',
+  'credentials',
+  'passwords',
+]);
+
+/** Credential-like path segments that must never be listed, indexed, searched, or read. */
+export function isSensitiveFsPath(relPosix: string): boolean {
+  const segments = relPosix
+    .split(/[\\/]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return segments.some((seg) => {
+    const lower = seg.toLowerCase();
+    if (SENSITIVE_EXACT_SEGMENTS.has(lower)) return true;
+    return SENSITIVE_SEGMENT_RE.test(seg);
+  });
+}
+
 export function isBlockedFsPath(relPosix: string): boolean {
+  if (isSensitiveFsPath(relPosix)) return true;
   const segments = relPosix
     .split('/')
     .map((s) => s.trim())

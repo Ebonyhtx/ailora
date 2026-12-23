@@ -1,9 +1,15 @@
+import { lstatSync, readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { safeJsonParse } from '@ailora/protocol';
+import { resolveSafeDataPath } from '../config/workspace-fs.js';
+import { isReadmeVisibleWorkspacePath } from './goal-readme.js';
+import { pathTraversesSymlink } from './library-revisions.js';
 import { withImmediateTxIfNeeded } from './tx.js';
+import { goalBlobRelPath, readCasBlob } from './workspace-service.js';
 
 /**
- * CJK-friendly search projections for messages and claims (ADR-0077).
+ * CJK-friendly search projections for messages, claims, Collection documents and Goal
+ * workspace text files (ADR-0077 + ADR-0079).
  *
  * SQLite FTS5's `unicode61` tokenizer treats a continuous Han run as one token, so
  * unspaced Chinese queries cannot match. We project each text into:
@@ -21,6 +27,12 @@ const DEFAULT_MAX_QUERY_TOKENS = 8;
 const HAN_RE = /\p{Script=Han}/u;
 const WORD_RE = /[\p{L}\p{N}\p{M}]/u;
 
+/** Bounded read/index size for Collection documents and Goal workspace text files. */
+export const SEARCH_DOCUMENT_MAX_BYTES = 512 * 1024;
+
+const TEXT_EXTENSION_RE =
+  /\.(?:md|markdown|txt|text|json|jsonc|ts|tsx|mts|cts|js|jsx|mjs|cjs|css|scss|less|html?|xhtml|xml|svg|sql|yml|yaml|toml|ini|csv|tsv|log|py|rb|php|go|rs|java|kt|c|h|cpp|hpp|cs|sh|bash|zsh|ps1)$/i;
+const BINARY_MIME_PREFIX_RE = /^(?:image|video|audio|font)\//i;
 function isHanChar(char: string): boolean {
   return HAN_RE.test(char);
 }
@@ -82,6 +94,7 @@ function buildQueryClause(token: string): string | null {
   }
 
   const bodyTokens: string[] = [];
+  const singleHanChars: string[] = [];
   let index = 0;
   while (index < chars.length) {
     const char = chars[index]!;
@@ -90,7 +103,7 @@ function buildQueryClause(token: string): string | null {
       while (end < chars.length && isHanChar(chars[end]!)) end += 1;
       const run = chars.slice(index, end);
       if (run.length === 1) {
-        bodyTokens.push(run[0]!);
+        singleHanChars.push(run[0]!);
       } else {
         for (let cursor = 0; cursor < run.length - 1; cursor += 1) {
           bodyTokens.push(`${run[cursor]!}${run[cursor + 1]!}`);
@@ -109,6 +122,14 @@ function buildQueryClause(token: string): string | null {
     index += 1;
   }
 
+  // ADR-0079: a mixed single-Han + Latin/number token such as `都a` must match indexed
+  // `京都a` (bigram `京都` + word `a`, unigram `都`). Phrase-only matching cannot see the
+  // standalone Han character, so combine body terms with unigram clauses.
+  if (singleHanChars.length > 0 && bodyTokens.length > 0) {
+    const clauses = bodyTokens.map((term) => `({body_text} : "${term}")`);
+    for (const han of singleHanChars) clauses.push(`({unigrams} : "${han}")`);
+    return clauses.join(' AND ');
+  }
   if (bodyTokens.length === 0) return null;
   return `{body_text} : "${bodyTokens.join(' ')}"`;
 }
@@ -149,6 +170,26 @@ function hasSearchIndexTables(db: DatabaseSync): boolean {
     )
     .get() as { cnt: number } | undefined;
   return (row?.cnt ?? 0) === 3;
+}
+
+function hasDocumentSearchTables(db: DatabaseSync): boolean {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM sqlite_master
+       WHERE type IN ('table', 'view')
+         AND name IN ('library_search_fts', 'workspace_search_fts')`,
+    )
+    .get() as { cnt: number } | undefined;
+  return (row?.cnt ?? 0) === 2;
+}
+
+function hasGoalReadmeTable(db: DatabaseSync): boolean {
+  const row = db
+    .prepare(
+      `SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'goal_workspace_readme'`,
+    )
+    .get() as { present: number } | undefined;
+  return Boolean(row);
 }
 
 function extractMessageText(contentJson: string): string {
@@ -197,12 +238,209 @@ interface ClaimProjectionRow {
   readonly status: string;
 }
 
-function drainPendingRows(db: DatabaseSync): number {
+interface LibraryProjectionRow {
+  readonly id: string;
+  readonly title: string;
+  readonly storage_path: string;
+  readonly mime_type: string;
+  readonly artifact_kind: string;
+  readonly bytes: number;
+  readonly deleted_at: string | null;
+  readonly presentation_surface: string;
+}
+
+interface WorkspaceFileProjectionRow {
+  readonly path: string;
+  readonly blob_sha256: string;
+  readonly bytes: number;
+}
+
+function isTextLikeLibraryDocument(row: {
+  readonly mime_type: string;
+  readonly storage_path: string;
+}): boolean {
+  const mime = row.mime_type.toLowerCase().split(';')[0]?.trim() ?? '';
+  if (BINARY_MIME_PREFIX_RE.test(mime)) return false;
+  if (mime === 'application/pdf') return false;
+  if (
+    mime.startsWith('text/') ||
+    mime.includes('json') ||
+    mime.includes('xml') ||
+    mime.includes('javascript') ||
+    mime.includes('yaml') ||
+    mime.includes('toml')
+  ) {
+    return true;
+  }
+  if (mime === 'application/octet-stream' || mime === '') {
+    return TEXT_EXTENSION_RE.test(row.storage_path);
+  }
+  return TEXT_EXTENSION_RE.test(row.storage_path);
+}
+
+function isTextLikeWorkspaceDocument(path: string): boolean {
+  if (TEXT_EXTENSION_RE.test(path)) return true;
+  const base = path.split('/').at(-1) ?? '';
+  // Extensionless text files (Makefile, LICENSE, README, notes) are sniffed after the
+  // bounded read; binary files without an extension are rejected by isLikelyTextBuffer.
+  return base.length > 0 && !base.startsWith('.') && !base.includes('.');
+}
+
+function isLikelyTextBuffer(bytes: Buffer): boolean {
+  if (bytes.byteLength === 0) return true;
+  const sampleLength = Math.min(bytes.byteLength, 4096);
+  let control = 0;
+  for (let index = 0; index < sampleLength; index += 1) {
+    const byte = bytes[index]!;
+    if (byte === 0) return false;
+    if (byte < 0x09 || (byte > 0x0d && byte < 0x20)) control += 1;
+  }
+  if (control / sampleLength > 0.05) return false;
+  const decoded = bytes.toString('utf8');
+  const replacementCount = (decoded.match(/\uFFFD/g) ?? []).length;
+  if (decoded.length > 0 && replacementCount / decoded.length > 0.05) return false;
+  return true;
+}
+
+function readLibrarySearchDocument(dataDir: string, storagePath: string): Buffer | null {
+  try {
+    const safe = resolveSafeDataPath(dataDir, storagePath);
+    if (pathTraversesSymlink(dataDir, safe.absPath)) return null;
+    const st = lstatSync(safe.absPath);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    if (st.size > SEARCH_DOCUMENT_MAX_BYTES) return null;
+    const bytes = readFileSync(safe.absPath);
+    if (bytes.byteLength > SEARCH_DOCUMENT_MAX_BYTES) return null;
+    return isLikelyTextBuffer(bytes) ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+function indexLibraryItem(
+  db: DatabaseSync,
+  dataDir: string,
+  itemId: string,
+  deleteStmt: ReturnType<DatabaseSync['prepare']>,
+  insertStmt: ReturnType<DatabaseSync['prepare']>,
+): void {
+  deleteStmt.run(itemId);
+  const row = db
+    .prepare(
+      `SELECT id, title, storage_path, mime_type, artifact_kind, bytes, deleted_at, presentation_surface
+       FROM library_items WHERE id = ?`,
+    )
+    .get(itemId) as LibraryProjectionRow | undefined;
+  if (
+    !row ||
+    row.deleted_at !== null ||
+    row.presentation_surface === 'app_bundle' ||
+    row.bytes > SEARCH_DOCUMENT_MAX_BYTES ||
+    !isTextLikeLibraryDocument(row)
+  ) {
+    return;
+  }
+  const bytes = readLibrarySearchDocument(dataDir, row.storage_path);
+  if (!bytes) return;
+  const body = bytes.toString('utf8');
+  const text = `${row.title}\n${body}`.trim();
+  if (!text) return;
+  const columns = buildSearchIndexColumns(text);
+  if (!columns.bodyText && !columns.unigrams) return;
+  insertStmt.run(row.id, row.title, columns.bodyText, columns.unigrams);
+}
+
+function indexWorkspaceFiles(
+  db: DatabaseSync,
+  dataDir: string,
+  goalId: string,
+  deleteStmt: ReturnType<DatabaseSync['prepare']>,
+  insertStmt: ReturnType<DatabaseSync['prepare']>,
+): void {
+  deleteStmt.run(goalId);
+  const goal = db.prepare('SELECT id FROM goals WHERE id = ?').get(goalId) as
+    { id: string } | undefined;
+  if (!goal) return;
+  const workspace = db
+    .prepare('SELECT head_rev FROM goal_workspaces WHERE goal_id = ?')
+    .get(goalId) as { head_rev: number } | undefined;
+  const headRev = workspace?.head_rev ?? 0;
+  const indexed = new Set<string>();
+  if (headRev > 0) {
+    const fileRows = db
+      .prepare(
+        `SELECT path, blob_sha256, bytes FROM goal_files
+         WHERE goal_id = ? AND rev = ? ORDER BY path ASC`,
+      )
+      .all(goalId, headRev) as unknown as WorkspaceFileProjectionRow[];
+    for (const file of fileRows) {
+      if (indexed.has(file.path)) continue;
+      if (!isReadmeVisibleWorkspacePath(file.path)) continue;
+      if (file.bytes > SEARCH_DOCUMENT_MAX_BYTES) continue;
+      if (!isTextLikeWorkspaceDocument(file.path)) continue;
+      let bytes: Buffer;
+      try {
+        const relPath = goalBlobRelPath(goalId, file.blob_sha256);
+        const abs = resolveSafeDataPath(dataDir, relPath);
+        if (pathTraversesSymlink(dataDir, abs.absPath)) continue;
+        const st = lstatSync(abs.absPath);
+        if (
+          st.isSymbolicLink() ||
+          !st.isFile() ||
+          st.size !== file.bytes ||
+          st.size > SEARCH_DOCUMENT_MAX_BYTES
+        ) {
+          continue;
+        }
+        bytes = readCasBlob(dataDir, relPath, file.blob_sha256);
+      } catch {
+        continue;
+      }
+      if (bytes.byteLength !== file.bytes || !isLikelyTextBuffer(bytes)) continue;
+      const body = bytes.toString('utf8');
+      const text = `${file.path}\n${body}`.trim();
+      if (!text) continue;
+      const columns = buildSearchIndexColumns(text);
+      if (!columns.bodyText && !columns.unigrams) continue;
+      insertStmt.run(goalId, headRev, file.path, file.path, columns.bodyText, columns.unigrams);
+      indexed.add(file.path);
+    }
+  }
+  if (hasGoalReadmeTable(db)) {
+    const readme = db
+      .prepare('SELECT path, rev, content_md FROM goal_workspace_readme WHERE goal_id = ?')
+      .get(goalId) as { path: string; rev: number; content_md: string } | undefined;
+    if (readme && !indexed.has(readme.path) && isReadmeVisibleWorkspacePath(readme.path)) {
+      const text = `${readme.path}\n${readme.content_md}`.trim();
+      if (text) {
+        const columns = buildSearchIndexColumns(text);
+        if (columns.bodyText || columns.unigrams) {
+          insertStmt.run(
+            goalId,
+            readme.rev,
+            readme.path,
+            readme.path,
+            columns.bodyText,
+            columns.unigrams,
+          );
+        }
+      }
+    }
+  }
+}
+
+function drainPendingRows(db: DatabaseSync, dataDir?: string | undefined): number {
   let processed = 0;
-  const pendingStmt = db.prepare(
-    `SELECT entity_kind, entity_id FROM search_index_pending
-     ORDER BY entity_kind ASC, entity_id ASC LIMIT ?`,
-  );
+  const documentTables = hasDocumentSearchTables(db);
+  const supportsDocuments = documentTables && Boolean(dataDir);
+  const pendingSql = supportsDocuments
+    ? `SELECT entity_kind, entity_id FROM search_index_pending
+       WHERE entity_kind IN ('message','claim','library_item','workspace_file')
+       ORDER BY entity_kind ASC, entity_id ASC LIMIT ?`
+    : `SELECT entity_kind, entity_id FROM search_index_pending
+       WHERE entity_kind IN ('message','claim')
+       ORDER BY entity_kind ASC, entity_id ASC LIMIT ?`;
+  const pendingStmt = db.prepare(pendingSql);
   const deletePending = db.prepare(
     'DELETE FROM search_index_pending WHERE entity_kind = ? AND entity_id = ?',
   );
@@ -220,6 +458,24 @@ function drainPendingRows(db: DatabaseSync): number {
     `INSERT INTO claims_search_fts (claim_id, body_text, unigrams)
      VALUES (?, ?, ?)`,
   );
+  const deleteLibraryFts = documentTables
+    ? db.prepare('DELETE FROM library_search_fts WHERE item_id = ?')
+    : null;
+  const insertLibraryFts = documentTables
+    ? db.prepare(
+        `INSERT INTO library_search_fts (item_id, title, body_text, unigrams)
+         VALUES (?, ?, ?, ?)`,
+      )
+    : null;
+  const deleteWorkspaceFts = documentTables
+    ? db.prepare('DELETE FROM workspace_search_fts WHERE goal_id = ?')
+    : null;
+  const insertWorkspaceFts = documentTables
+    ? db.prepare(
+        `INSERT INTO workspace_search_fts (goal_id, rev, path, title, body_text, unigrams)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+    : null;
 
   for (;;) {
     const batch = pendingStmt.all(PENDING_BATCH_SIZE) as unknown as PendingRow[];
@@ -250,6 +506,31 @@ function drainPendingRows(db: DatabaseSync): number {
             }
           }
         }
+      } else if (
+        item.entity_kind === 'library_item' &&
+        supportsDocuments &&
+        dataDir &&
+        deleteLibraryFts &&
+        insertLibraryFts
+      ) {
+        try {
+          indexLibraryItem(db, dataDir, item.entity_id, deleteLibraryFts, insertLibraryFts);
+        } catch {
+          // Honest skip: a missing/corrupted/unreadable file simply leaves no projection.
+          deleteLibraryFts.run(item.entity_id);
+        }
+      } else if (
+        item.entity_kind === 'workspace_file' &&
+        supportsDocuments &&
+        dataDir &&
+        deleteWorkspaceFts &&
+        insertWorkspaceFts
+      ) {
+        try {
+          indexWorkspaceFiles(db, dataDir, item.entity_id, deleteWorkspaceFts, insertWorkspaceFts);
+        } catch {
+          deleteWorkspaceFts.run(item.entity_id);
+        }
       }
       deletePending.run(item.entity_kind, item.entity_id);
       processed += 1;
@@ -262,28 +543,53 @@ function drainPendingRows(db: DatabaseSync): number {
 /**
  * Applies trigger-queued index changes. Safe to call before reads; joins an active
  * `BEGIN IMMEDIATE` transaction or opens one when needed. No-op before migration 0043.
+ * Document projections require a `dataDir`; without one their pending rows remain queued.
  */
-export function flushSearchIndex(db: DatabaseSync): number {
+export function flushSearchIndex(db: DatabaseSync, dataDir?: string | undefined): number {
   if (!hasSearchIndexTables(db)) return 0;
   const hasPending = db.prepare('SELECT 1 AS present FROM search_index_pending LIMIT 1').get() as
     { present: number } | undefined;
   if (!hasPending) return 0;
-  return withImmediateTxIfNeeded(db, () => drainPendingRows(db));
+  return withImmediateTxIfNeeded(db, () => drainPendingRows(db, dataDir));
 }
 
-/** Clears and rebuilds both projection tables from authoritative `messages`/`claims` rows. */
-export function rebuildSearchIndex(db: DatabaseSync): number {
+/** Clears and rebuilds all projection tables from authoritative rows. */
+export function rebuildSearchIndex(db: DatabaseSync, dataDir?: string | undefined): number {
   if (!hasSearchIndexTables(db)) return 0;
+  const documentTables = hasDocumentSearchTables(db);
   return withImmediateTxIfNeeded(db, () => {
     db.exec(`
       DELETE FROM messages_search_fts;
       DELETE FROM claims_search_fts;
       DELETE FROM search_index_pending;
+    `);
+    if (documentTables) {
+      db.exec(`
+        DELETE FROM library_search_fts;
+        DELETE FROM workspace_search_fts;
+      `);
+    }
+    db.exec(`
       INSERT OR IGNORE INTO search_index_pending (entity_kind, entity_id)
         SELECT 'message', id FROM messages WHERE role IN ('user', 'ailora');
       INSERT OR IGNORE INTO search_index_pending (entity_kind, entity_id)
         SELECT 'claim', id FROM claims WHERE status = 'active';
     `);
-    return drainPendingRows(db);
+    if (documentTables) {
+      db.exec(`
+        INSERT OR IGNORE INTO search_index_pending (entity_kind, entity_id)
+          SELECT 'library_item', id FROM library_items
+          WHERE deleted_at IS NULL AND presentation_surface <> 'app_bundle';
+        INSERT OR IGNORE INTO search_index_pending (entity_kind, entity_id)
+          SELECT 'workspace_file', goal_id FROM goal_workspaces;
+      `);
+      if (hasGoalReadmeTable(db)) {
+        db.exec(`
+          INSERT OR IGNORE INTO search_index_pending (entity_kind, entity_id)
+            SELECT 'workspace_file', goal_id FROM goal_workspace_readme;
+        `);
+      }
+    }
+    return drainPendingRows(db, dataDir);
   });
 }

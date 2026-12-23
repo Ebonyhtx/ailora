@@ -6,21 +6,28 @@ import { AiloraError, AppIconSpecSchema, MICRO_CARD_CSP } from '@ailora/protocol
 import { validateMicroCardHtml } from '../../config/board-static.js';
 import {
   appendEventLog,
+  applySingleFileLibraryChange,
   archiveBoardLifecycle,
+  createInitialLibraryRevision,
   deleteBoardWorkspaceResources,
+  getLibraryItemRevision,
   isActiveWorkspaceRunConflict,
+  isLibraryRevisionEligibleContent,
+  listLibraryItemRevisions,
   parseJsonPreservingOverflow,
+  purgeLibraryRevisionFiles,
+  readLibraryRevisionContent,
   restoreBoardLifecycle,
   serializeBoardWithAppKv,
   stringifyJsonPreservingOverflow,
   withImmediateTx,
+  writeCurrentLibraryFileAtomic,
 } from '../../db/index.js';
 import {
   buildRangedFileResponse,
   resolveSafeDataPath,
   purgeUnreferencedLibraryPaths,
   resolveUploadExt,
-  writeLibraryFile,
 } from '../library-fs.js';
 import { buildOfficeOrTextPreview } from '../office-preview.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
@@ -36,6 +43,79 @@ const LibraryBulkBodySchema = z
     message: 'Select at least one Collection item or app',
   });
 
+const LibraryItemIdParamSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine(
+    (value) => {
+      if (value === '.' || value === '..') return false;
+      if (value.includes('/') || value.includes(String.fromCharCode(92))) return false;
+      if (value.includes(String.fromCharCode(0))) return false;
+      for (const ch of value) {
+        const code = ch.charCodeAt(0);
+        if (code < 0x20 || code === 0x7f) return false;
+      }
+      return true;
+    },
+    { message: 'Invalid Collection item id' },
+  );
+
+const LibraryRevisionRevParamSchema = z.string().regex(/^[1-9]\d{0,8}$/, 'Invalid revision number');
+
+function parseLibraryItemId(raw: string): string {
+  const parsed = LibraryItemIdParamSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new AiloraError('ERR_VALIDATION', 'Invalid Collection item id');
+  }
+  return parsed.data;
+}
+
+function parseLibraryRevisionRev(raw: string): number {
+  const parsed = LibraryRevisionRevParamSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new AiloraError('ERR_VALIDATION', 'Invalid revision number');
+  }
+  const rev = Number.parseInt(parsed.data, 10);
+  if (!Number.isSafeInteger(rev) || rev < 1) {
+    throw new AiloraError('ERR_VALIDATION', 'Invalid revision number');
+  }
+  return rev;
+}
+
+function publicLibraryItem(raw: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: raw['id'],
+    source_run_id: raw['source_run_id'] ?? null,
+    title: raw['title'],
+    artifact_kind: raw['artifact_kind'],
+    mime_type: raw['mime_type'],
+    bytes: raw['bytes'],
+    content_hash: raw['content_hash'],
+    tags_json: raw['tags_json'],
+    presentation_surface: raw['presentation_surface'],
+    bundle_manifest_json: raw['bundle_manifest_json'],
+    created_at: raw['created_at'],
+  };
+}
+
+function publicLibraryRevision(
+  revision: ReturnType<typeof getLibraryItemRevision> & object,
+): Record<string, unknown> {
+  return {
+    item_id: revision.item_id,
+    rev: revision.rev,
+    title: revision.title,
+    content_hash: revision.content_hash,
+    bytes: revision.bytes,
+    chars: revision.chars,
+    lines: revision.lines,
+    created_at: revision.created_at,
+    summary: revision.summary,
+    human_summary: revision.human_summary,
+  };
+}
+
 export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
   const workspaceDataDir = deps.workspaceDataDir;
   app.post('/api/library/bulk', async (c) => {
@@ -49,6 +129,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     const trashedLinkedLibIds = new Set<string>();
     const restoredLinkedLibIds = new Set<string>();
     const removedLinkedLibIds = new Set<string>();
+    const purgedRevisionItemIds: string[] = [];
 
     withImmediateTx(deps.db, () => {
       if (body.action === 'trash') {
@@ -254,6 +335,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
             const del = deps.db.prepare('DELETE FROM library_items WHERE id = ?').run(libRow.id);
             if (del.changes > 0) {
               removedLinkedLibIds.add(libRow.id);
+              purgedRevisionItemIds.push(libRow.id);
               if (libRow.storage_path) purgePaths.add(libRow.storage_path);
               appendEventLog(deps.db, {
                 eventType: 'library.updated',
@@ -310,6 +392,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
             });
           }
           deps.db.prepare('DELETE FROM library_items WHERE id = ?').run(id);
+          purgedRevisionItemIds.push(id);
           if (existing.storage_path) purgePaths.add(existing.storage_path);
           appendEventLog(deps.db, {
             eventType: 'library.updated',
@@ -325,6 +408,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     });
 
     purgeUnreferencedLibraryPaths(deps.db, workspaceDataDir, purgePaths);
+    purgeLibraryRevisionFiles(deps.db, workspaceDataDir, purgedRevisionItemIds);
 
     deps.wsHub.flushPendingEvents();
     const succeeded =
@@ -408,6 +492,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
   app.post('/api/library/trash/empty', (c) => {
     const nowIso = new Date().toISOString();
     const purgePaths: string[] = [];
+    const purgedRevisionItemIds: string[] = [];
     let purgedCount = 0;
 
     withImmediateTx(deps.db, () => {
@@ -451,7 +536,10 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
         const deleteLib = deps.db.prepare(
           'DELETE FROM library_items WHERE id = ? AND deleted_at IS NOT NULL',
         );
-        for (const lr of purgeableLibRows) deleteLib.run(lr.id);
+        for (const lr of purgeableLibRows) {
+          deleteLib.run(lr.id);
+          purgedRevisionItemIds.push(lr.id);
+        }
       }
 
       for (const lr of purgeableLibRows) {
@@ -480,6 +568,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     });
 
     purgeUnreferencedLibraryPaths(deps.db, workspaceDataDir, purgePaths);
+    purgeLibraryRevisionFiles(deps.db, workspaceDataDir, purgedRevisionItemIds);
 
     deps.wsHub.flushPendingEvents();
     return c.json({ ok: true, purged: purgedCount });
@@ -562,8 +651,14 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
         ? JSON.stringify(['chat_attachment', artifactKind])
         : JSON.stringify(['upload', artifactKind]);
 
-    writeLibraryFile(workspaceDataDir, storagePath, bytes);
     withImmediateTx(deps.db, () => {
+      writeCurrentLibraryFileAtomic({
+        db: deps.db,
+        dataDir: workspaceDataDir,
+        storagePath,
+        bytes,
+        previousBytes: null,
+      });
       deps.db
         .prepare(
           `INSERT INTO library_items (
@@ -581,6 +676,16 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
           tags,
           nowIso,
         );
+      if (isLibraryRevisionEligibleContent(bytes, mimeType)) {
+        createInitialLibraryRevision({
+          db: deps.db,
+          dataDir: workspaceDataDir,
+          itemId: id,
+          title,
+          bytes,
+          createdAt: nowIso,
+        });
+      }
       appendEventLog(deps.db, {
         eventType: 'library.updated',
         entityType: 'library_item',
@@ -591,6 +696,117 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     });
     deps.wsHub.flushPendingEvents();
     return c.json(deps.db.prepare('SELECT * FROM library_items WHERE id = ?').get(id), 201);
+  });
+
+  app.get('/api/library/:id/revisions', (c) => {
+    const id = parseLibraryItemId(c.req.param('id'));
+    const item = deps.db
+      .prepare('SELECT id, presentation_surface, deleted_at FROM library_items WHERE id = ?')
+      .get(id) as
+      { id: string; presentation_surface: string; deleted_at: string | null } | undefined;
+    if (!item || item.deleted_at !== null) {
+      throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
+    }
+    if (item.presentation_surface === 'app_bundle') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'App bundle items contain multiple files and do not have inline revision history',
+        { httpStatus: 409 },
+      );
+    }
+    const revisions = listLibraryItemRevisions(deps.db, id).map((revision) =>
+      publicLibraryRevision(revision),
+    );
+    return c.json({
+      item_id: id,
+      revisions,
+      items: revisions,
+      count: revisions.length,
+      latest_rev: revisions[0] ? Number((revisions[0] as { rev: number }).rev) : 0,
+    });
+  });
+
+  app.get('/api/library/:id/revisions/:rev', (c) => {
+    const id = parseLibraryItemId(c.req.param('id'));
+    const rev = parseLibraryRevisionRev(c.req.param('rev'));
+    const item = deps.db
+      .prepare('SELECT id, presentation_surface, deleted_at FROM library_items WHERE id = ?')
+      .get(id) as
+      { id: string; presentation_surface: string; deleted_at: string | null } | undefined;
+    if (!item || item.deleted_at !== null) {
+      throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
+    }
+    if (item.presentation_surface === 'app_bundle') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'App bundle items contain multiple files and do not have inline revision history',
+        { httpStatus: 409 },
+      );
+    }
+    const content = readLibraryRevisionContent(deps.db, workspaceDataDir, id, rev);
+    return c.json({
+      item_id: id,
+      revision: {
+        ...publicLibraryRevision(content.revision),
+        content_text: content.text,
+      },
+    });
+  });
+
+  app.post('/api/library/:id/revisions/:rev/restore', async (c) => {
+    const id = parseLibraryItemId(c.req.param('id'));
+    const rev = parseLibraryRevisionRev(c.req.param('rev'));
+    await parseJsonRequest(c, z.object({}).strict());
+    const item = deps.db
+      .prepare('SELECT id, presentation_surface, deleted_at FROM library_items WHERE id = ?')
+      .get(id) as
+      { id: string; presentation_surface: string; deleted_at: string | null } | undefined;
+    if (!item || item.deleted_at !== null) {
+      throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
+    }
+    if (item.presentation_surface === 'app_bundle') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'App bundle items contain multiple files and do not have inline revision history',
+        { httpStatus: 409 },
+      );
+    }
+    const target = readLibraryRevisionContent(deps.db, workspaceDataDir, id, rev);
+    const nowIso = new Date().toISOString();
+    const result = withImmediateTx(deps.db, () => {
+      const applied = applySingleFileLibraryChange({
+        db: deps.db,
+        dataDir: workspaceDataDir,
+        itemId: id,
+        title: target.revision.title,
+        bytes: target.data,
+        nowIso,
+        kind: 'restored',
+        restoredFromRev: rev,
+      });
+      appendEventLog(deps.db, {
+        eventType: 'library.updated',
+        entityType: 'library_item',
+        entityId: id,
+        payload: {
+          id,
+          restored_from_rev: rev,
+          revision_rev: applied.revision?.rev ?? null,
+          changed: applied.changed,
+        },
+        createdAt: nowIso,
+      });
+      return applied;
+    });
+    deps.wsHub.flushPendingEvents();
+    return c.json({
+      ok: true,
+      changed: result.changed,
+      unchanged: !result.changed,
+      item: publicLibraryItem(result.item),
+      revision: result.revision ? publicLibraryRevision(result.revision) : null,
+      revision_count: result.revision_count,
+    });
   });
 
   app.get('/api/library/:id/raw', (c) => {
@@ -723,7 +939,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
   });
 
   app.put('/api/library/:id', async (c) => {
-    const id = c.req.param('id');
+    const id = parseLibraryItemId(c.req.param('id'));
     const body = await parseJsonRequest(
       c,
       z
@@ -733,48 +949,59 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
         })
         .strict(),
     );
-    const existing = deps.db
-      .prepare('SELECT * FROM library_items WHERE id = ? AND deleted_at IS NULL')
-      .get(id) as
-      | {
-          id: string;
-          title: string;
-          storage_path: string;
-          bytes: number;
-          content_hash: string;
-          presentation_surface: string;
-        }
-      | undefined;
-    if (!existing) throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
-    if (existing.presentation_surface === 'app_bundle' && body.content_text !== undefined) {
-      throw new AiloraError(
-        'ERR_VALIDATION',
-        'App bundle items contain multiple files and cannot be edited as inline text',
-        { httpStatus: 409 },
-      );
-    }
-
     const nowIso = new Date().toISOString();
-    let nextBytes = existing.bytes;
-    let nextHash = existing.content_hash;
-    if (body.content_text !== undefined) {
-      const buf = Buffer.from(body.content_text, 'utf8');
-      writeLibraryFile(workspaceDataDir, existing.storage_path, buf);
-      nextBytes = buf.byteLength;
-      nextHash = createHash('sha256').update(buf).digest('hex');
-    }
-
     withImmediateTx(deps.db, () => {
-      deps.db
-        .prepare('UPDATE library_items SET title = ?, bytes = ?, content_hash = ? WHERE id = ?')
-        .run(body.title?.trim() ?? existing.title, nextBytes, nextHash, id);
-      appendEventLog(deps.db, {
-        eventType: 'library.updated',
-        entityType: 'library_item',
-        entityId: id,
-        payload: { id },
-        createdAt: nowIso,
-      });
+      const existing = deps.db
+        .prepare('SELECT * FROM library_items WHERE id = ? AND deleted_at IS NULL')
+        .get(id) as
+        | {
+            id: string;
+            title: string;
+            storage_path: string;
+            bytes: number;
+            content_hash: string;
+            presentation_surface: string;
+          }
+        | undefined;
+      if (!existing) throw new AiloraError('ERR_NOT_FOUND', `Collection item "${id}" not found`);
+      if (existing.presentation_surface === 'app_bundle' && body.content_text !== undefined) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'App bundle items contain multiple files and cannot be edited as inline text',
+          { httpStatus: 409 },
+        );
+      }
+      const nextTitle = body.title?.trim() ?? existing.title;
+      if (body.content_text !== undefined) {
+        const result = applySingleFileLibraryChange({
+          db: deps.db,
+          dataDir: workspaceDataDir,
+          itemId: id,
+          title: nextTitle,
+          bytes: Buffer.from(body.content_text, 'utf8'),
+          nowIso,
+          kind: 'updated',
+        });
+        appendEventLog(deps.db, {
+          eventType: 'library.updated',
+          entityType: 'library_item',
+          entityId: id,
+          payload: {
+            id,
+            ...(result.changed && result.revision ? { revision: result.revision.rev } : {}),
+          },
+          createdAt: nowIso,
+        });
+      } else {
+        deps.db.prepare('UPDATE library_items SET title = ? WHERE id = ?').run(nextTitle, id);
+        appendEventLog(deps.db, {
+          eventType: 'library.updated',
+          entityType: 'library_item',
+          entityId: id,
+          payload: { id },
+          createdAt: nowIso,
+        });
+      }
     });
     deps.wsHub.flushPendingEvents();
     return c.json(deps.db.prepare('SELECT * FROM library_items WHERE id = ?').get(id));
@@ -785,6 +1012,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     const permanent = c.req.query('permanent') === 'true';
     const nowIso = new Date().toISOString();
     let purgePath: string | null = null;
+    let purgeRevisions = false;
     withImmediateTx(deps.db, () => {
       const existing = deps.db
         .prepare('SELECT id, storage_path, deleted_at FROM library_items WHERE id = ?')
@@ -799,6 +1027,7 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
 
       if (permanent) {
         purgePath = existing.storage_path;
+        purgeRevisions = true;
         if (linkedBoards.length > 0) {
           for (const brd of linkedBoards) {
             deleteBoardWorkspaceResources(deps.db, {
@@ -856,6 +1085,9 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
 
     if (purgePath) {
       purgeUnreferencedLibraryPaths(deps.db, workspaceDataDir, [purgePath]);
+    }
+    if (purgeRevisions) {
+      purgeLibraryRevisionFiles(deps.db, workspaceDataDir, [id]);
     }
 
     deps.wsHub.flushPendingEvents();

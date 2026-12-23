@@ -3,7 +3,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { AiloraError, MAX_USER_REQUEST_CHARS } from '@ailora/protocol';
-import { appendAuditLog, appendEventLog, withImmediateTx } from '../../db/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  refreshGoalWorkspaceReadme,
+  withImmediateTx,
+} from '../../db/index.js';
 import {
   BUILT_IN_SOPS,
   RoutineScheduler,
@@ -807,6 +812,7 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
           nowIso,
           nowIso,
         );
+      refreshGoalWorkspaceReadme(deps.db, id, nowIso);
       appendEventLog(deps.db, {
         eventType: 'goal.updated',
         entityType: 'goal',
@@ -879,6 +885,9 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
         });
         closedRoutineIds = transition.closedRoutineIds;
         reopenedRoutineIds = transition.reopenedRoutineIds;
+      }
+      if (body.title !== undefined || body.subtitle !== undefined) {
+        refreshGoalWorkspaceReadme(deps.db, id, nowIso);
       }
       if (body.status === undefined) {
         appendEventLog(deps.db, {

@@ -4,7 +4,9 @@ import { AiloraError, WorkerAdapterKindSchema, safeJsonParse } from '@ailora/pro
 import { z } from 'zod';
 import {
   appendEventLog,
+  clearGoalSearchProjectionRows,
   deleteGoalWorkspaceResources,
+  refreshGoalWorkspaceReadme,
   setGoalWorkspaceThreadsArchived,
   withImmediateTxIfNeeded,
 } from '../db/index.js';
@@ -267,6 +269,7 @@ export function findOrCreateWatchGoal(
           input.nowIso,
           existing.id,
         );
+        refreshGoalWorkspaceReadme(db, existing.id, input.nowIso);
         appendEventLog(db, {
           eventType: 'goal.updated',
           entityType: 'goal',
@@ -294,6 +297,7 @@ export function findOrCreateWatchGoal(
       input.nowIso,
       input.nowIso,
     );
+    refreshGoalWorkspaceReadme(db, id, input.nowIso);
     appendEventLog(db, {
       eventType: 'goal.updated',
       entityType: 'goal',
@@ -906,6 +910,9 @@ export function deleteGoalTree(
     if (res.changes === 0) {
       throw new AiloraError('ERR_NOT_FOUND', `Goal "${input.goalId}" not found`);
     }
+    // Cascading deletes of goal_files/goal_workspaces re-enqueue workspace_file pending rows
+    // via migration 0045 triggers; clear them now that the Goal rows are gone.
+    clearGoalSearchProjectionRows(db, goalIds);
     appendEventLog(db, {
       eventType: 'goal.updated',
       entityType: 'goal',

@@ -15,15 +15,23 @@ import { AiloraError, AppIconSpecSchema, PluginNameSchema, safeJsonParse } from 
 import { z } from 'zod';
 import {
   APP_KV_SPILL_THRESHOLD_BYTES,
+  GOAL_WORKSPACE_README_MAX_BYTES,
+  LIBRARY_REVISION_MAX_BYTES,
+  LibraryRevisionSummarySchema,
   appendAuditLog,
   appendEventLog,
+  assertGoalWorkspaceReadmeRecord,
   clearRunnerDevicesAndPairingCodes,
   makeAppKvSpillPointer,
   onImmediateTxCommit,
   parseAppKvSpillPointer,
   parseAppKvSpillPointerShape,
+  pathTraversesSymlink,
+  libraryRevisionStoragePath,
   parseJsonPreservingOverflow,
+  pruneLibraryRevisionFilesForItem,
   rebuildSearchIndex,
+  refreshGoalWorkspaceReadme,
   stringifyJsonPreservingOverflow,
   PluginService,
   validateGoalWorkspacePath,
@@ -31,6 +39,7 @@ import {
   withImmediateTx,
   workspaceBlobRelPath,
   writeCasBlob,
+  writeSafeRevisionFile,
 } from '../db/index.js';
 import { parsePluginFiles } from '../config/plugin-format.js';
 import {
@@ -139,6 +148,7 @@ export interface ScopedSnapshotPayload {
         readonly goal_workspaces?: Array<Record<string, unknown>> | undefined;
         readonly goal_workspace_revisions?: Array<Record<string, unknown>> | undefined;
         readonly goal_files?: Array<Record<string, unknown>> | undefined;
+        readonly goal_workspace_readme?: Array<Record<string, unknown>> | undefined;
       }
     | undefined;
   readonly settings?:
@@ -153,6 +163,7 @@ export interface ScopedSnapshotPayload {
   readonly library_files?:
     | {
         readonly library_items: Array<Record<string, unknown>>;
+        readonly library_item_revisions?: Array<Record<string, unknown>> | undefined;
       }
     | undefined;
   readonly boards_apps?:
@@ -371,6 +382,9 @@ export function buildScopedSnapshot(
       goal_files: db
         .prepare('SELECT * FROM goal_files ORDER BY goal_id ASC, rev ASC, path ASC')
         .all() as Array<Record<string, unknown>>,
+      goal_workspace_readme: db
+        .prepare('SELECT * FROM goal_workspace_readme ORDER BY goal_id ASC')
+        .all() as Array<Record<string, unknown>>,
     };
   }
 
@@ -407,6 +421,14 @@ export function buildScopedSnapshot(
     snapshot.library_files = {
       library_items: db
         .prepare('SELECT * FROM library_items WHERE deleted_at IS NULL')
+        .all() as Array<Record<string, unknown>>,
+      library_item_revisions: db
+        .prepare(
+          `SELECT r.* FROM library_item_revisions r
+           JOIN library_items i ON i.id = r.item_id
+           WHERE i.deleted_at IS NULL AND i.presentation_surface <> 'app_bundle'
+           ORDER BY r.item_id ASC, r.rev ASC`,
+        )
         .all() as Array<Record<string, unknown>>,
     };
   }
@@ -562,6 +584,68 @@ export function exportBackupZip(
       } catch {
         // Ignore missing/unsafe entries cleanly
       }
+    }
+    for (const row of snapshot.library_files.library_item_revisions ?? []) {
+      const itemId = String(row['item_id'] ?? '');
+      const rev = Number(row['rev']);
+      const contentHash = String(row['content_hash'] ?? '');
+      const storagePath = String(row['storage_path'] ?? '');
+      const bytes = Number(row['bytes']);
+      if (!itemId || !Number.isInteger(rev) || rev < 1 || !/^[0-9a-f]{64}$/.test(contentHash)) {
+        throw new AiloraError('ERR_VALIDATION', 'Backup Collection revision metadata is invalid');
+      }
+      if (storagePath !== libraryRevisionStoragePath(itemId, rev, contentHash)) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Collection revision "${itemId}:${rev}" has a non-canonical snapshot path`,
+        );
+      }
+      if (!Number.isInteger(bytes) || bytes < 0 || bytes > LIBRARY_REVISION_MAX_BYTES) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Collection revision "${itemId}:${rev}" has invalid size metadata`,
+        );
+      }
+      let safe: ReturnType<typeof resolveSafeDataPath>;
+      try {
+        safe = resolveSafeDataPath(dataDir, storagePath);
+      } catch {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup is missing Collection revision snapshot "${itemId}:${rev}"`,
+        );
+      }
+      if (pathTraversesSymlink(dataDir, safe.absPath)) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Collection revision snapshot "${itemId}:${rev}" traverses a symbolic link`,
+        );
+      }
+      let revisionBytes: Buffer;
+      try {
+        const st = lstatSync(safe.absPath);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > LIBRARY_REVISION_MAX_BYTES) {
+          throw new Error('not a bounded regular file');
+        }
+        revisionBytes = readFileSync(safe.absPath);
+      } catch {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup is missing Collection revision snapshot "${itemId}:${rev}"`,
+        );
+      }
+      const digest = createHash('sha256').update(revisionBytes).digest('hex');
+      if (revisionBytes.byteLength !== bytes || digest !== contentHash) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Collection revision snapshot "${itemId}:${rev}" failed checksum/size validation`,
+        );
+      }
+      const normalized = normalizeZipPath(`files/${storagePath}`);
+      if (packagedZipPaths.has(normalized)) continue;
+      packagedZipPaths.add(normalized);
+      entries.push({ path: normalized, data: revisionBytes });
+      packagedFilesCount += 1;
     }
   }
 
@@ -945,6 +1029,7 @@ function parseLegacyJsonRestoreInput(
     },
     library_files: {
       library_items: libraryItems,
+      library_item_revisions: arr('library_item_revisions'),
     },
     boards_apps: {
       boards: arr('boards'),
@@ -1039,11 +1124,15 @@ export async function planAndRestoreBackup(
   const libraryItems = scopeSet.has('library_files')
     ? (bundle.snapshot.library_files?.library_items ?? [])
     : [];
+  const restoredLibraryRevisions = scopeSet.has('library_files')
+    ? (bundle.snapshot.library_files?.library_item_revisions ?? [])
+    : [];
   const restoredBundles = new Map<
     string,
     { readonly storagePath: string; readonly manifestJson: string }
   >();
   const allowedBundleBlobPaths = new Set<string>();
+  const allowedRevisionSnapshotPaths = new Set<string>();
   if (scopeSet.has('library_files')) {
     for (const item of libraryItems) {
       const itemId = String(item['id'] ?? '');
@@ -1114,6 +1203,114 @@ export async function planAndRestoreBackup(
       }
     }
   }
+  if (scopeSet.has('library_files')) {
+    const restoredItemById = new Map<string, Record<string, unknown>>();
+    for (const item of libraryItems) {
+      restoredItemById.set(String(item['id'] ?? ''), item);
+    }
+    const revisionKeys = new Set<string>();
+    for (const row of restoredLibraryRevisions) {
+      const itemId = String(row['item_id'] ?? '');
+      const item = restoredItemById.get(itemId);
+      if (!item) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Collection revision references missing item "${itemId}"`,
+        );
+      }
+      const surface = item['presentation_surface'];
+      if (surface === 'app_bundle') {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Collection revision "${itemId}" belongs to an app bundle`,
+        );
+      }
+      const rev = Number(row['rev']);
+      if (!Number.isInteger(rev) || rev < 1) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Collection revision "${itemId}" has an invalid rev`,
+        );
+      }
+      const key = `${itemId}:${rev}`;
+      if (revisionKeys.has(key)) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup contains duplicate Collection revision ${key}`,
+        );
+      }
+      revisionKeys.add(key);
+      const contentHash = String(row['content_hash'] ?? '');
+      const storagePath = String(row['storage_path'] ?? '');
+      const bytes = Number(row['bytes']);
+      const chars = Number(row['chars']);
+      const lines = Number(row['lines']);
+      if (
+        !/^[0-9a-f]{64}$/.test(contentHash) ||
+        !Number.isInteger(bytes) ||
+        bytes < 0 ||
+        bytes > LIBRARY_REVISION_MAX_BYTES ||
+        !Number.isInteger(chars) ||
+        chars < 0 ||
+        !Number.isInteger(lines) ||
+        lines < 0 ||
+        typeof row['title'] !== 'string' ||
+        typeof row['created_at'] !== 'string'
+      ) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Collection revision "${key}" has invalid metadata`,
+        );
+      }
+      if (storagePath !== libraryRevisionStoragePath(itemId, rev, contentHash)) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Collection revision "${key}" has a non-canonical snapshot path`,
+        );
+      }
+      let summaryValue: unknown;
+      try {
+        summaryValue = JSON.parse(String(row['change_summary_json'] ?? ''));
+      } catch {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Collection revision "${key}" has an invalid change summary`,
+        );
+      }
+      if (!LibraryRevisionSummarySchema.safeParse(summaryValue).success) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Collection revision "${key}" has an invalid change summary`,
+        );
+      }
+      const blob = bundle.binaryFiles.get(storagePath);
+      if (!blob) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup is missing Collection revision snapshot "${key}"`,
+        );
+      }
+      const digest = createHash('sha256').update(blob).digest('hex');
+      if (blob.byteLength !== bytes || digest !== contentHash) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Collection revision snapshot "${key}" failed checksum/size validation`,
+        );
+      }
+      allowedRevisionSnapshotPaths.add(storagePath);
+    }
+    for (const storagePath of bundle.binaryFiles.keys()) {
+      if (
+        storagePath.startsWith('library-revisions/') &&
+        !allowedRevisionSnapshotPaths.has(storagePath)
+      ) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup contains an unreferenced Collection revision snapshot "${storagePath}"`,
+        );
+      }
+    }
+  }
   const boards = scopeSet.has('boards_apps') ? (bundle.snapshot.boards_apps?.boards ?? []) : [];
   const routines = scopeSet.has('routines') ? (bundle.snapshot.routines?.routines ?? []) : [];
   const backupPlugins = scopeSet.has('plugins') ? (bundle.snapshot.plugins?.plugins ?? []) : [];
@@ -1133,6 +1330,9 @@ export async function planAndRestoreBackup(
     ? (bundle.snapshot.memories?.goal_workspace_revisions ?? [])
     : [];
   const restoredGoalFiles = memoriesHasGoalCas ? (bundle.snapshot.memories?.goal_files ?? []) : [];
+  const restoredGoalReadmes = scopeSet.has('memories')
+    ? (bundle.snapshot.memories?.goal_workspace_readme ?? [])
+    : [];
   const restoredGoalAppKv = memoriesHasAppKv ? (bundle.snapshot.memories?.app_kv ?? []) : [];
   const restoredBoardAppKv = boardsHasAppKv ? (bundle.snapshot.boards_apps?.app_kv ?? []) : [];
   const allowedWorkspaceBlobPaths = new Set<string>();
@@ -1563,6 +1763,24 @@ export async function planAndRestoreBackup(
     };
     validateAppKvRows(restoredGoalAppKv, 'goal');
     validateAppKvRows(restoredBoardAppKv, 'board');
+    const restoredGoalIds = new Set(goals.map((goal) => String(goal['id'] ?? '')));
+    const readmeGoalIds = new Set<string>();
+    for (const row of restoredGoalReadmes) {
+      const parsed = assertGoalWorkspaceReadmeRecord(row);
+      if (readmeGoalIds.has(parsed.goal_id)) {
+        throw new AiloraError('ERR_VALIDATION', 'Backup contains duplicate Goal README rows');
+      }
+      readmeGoalIds.add(parsed.goal_id);
+      if (!restoredGoalIds.has(parsed.goal_id)) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          `Backup Goal README references missing Goal "${parsed.goal_id}"`,
+        );
+      }
+      if (!(parsed.path === 'AILORA_README.md') || parsed.bytes > GOAL_WORKSPACE_README_MAX_BYTES) {
+        throw new AiloraError('ERR_VALIDATION', 'Backup Goal README metadata is invalid');
+      }
+    }
     for (const storagePath of bundle.binaryFiles.keys()) {
       if (storagePath.startsWith('data/goals/') && scopeSet.has('memories')) {
         if (!allowedWorkspaceBlobPaths.has(storagePath)) {
@@ -1694,6 +1912,7 @@ export async function planAndRestoreBackup(
     claims: claims.length,
     identity_docs: identityDocs.length,
     library_items: libraryItems.length,
+    library_item_revisions: restoredLibraryRevisions.length,
     library_binary_files: scopeSet.has('library_files') ? bundle.binaryFiles.size : 0,
     boards: boards.length,
     app_kv_goal: restoredGoalAppKv.length,
@@ -1704,6 +1923,7 @@ export async function planAndRestoreBackup(
     goal_workspaces: restoredGoalWorkspaces.length,
     goal_workspace_revisions: restoredGoalRevisions.length,
     goal_files: restoredGoalFiles.length,
+    goal_workspace_readme: restoredGoalReadmes.length,
     routines: routines.length,
     plugins: backupPlugins.length,
     plugin_files: scopeSet.has('plugins')
@@ -1720,21 +1940,34 @@ export async function planAndRestoreBackup(
     };
   }
 
-  if (scopeSet.has('library_files')) {
-    for (const [storagePath, data] of bundle.binaryFiles.entries()) {
-      if (storagePath.startsWith('data/')) continue;
-      if (storagePath.startsWith('bundles/') && !allowedBundleBlobPaths.has(storagePath)) {
-        continue;
-      }
-      try {
-        writeLibraryFile(workspaceDataDir, storagePath, data);
-      } catch {
-        // Ignore unsafe paths cleanly
-      }
-    }
-  }
+  const restoredLibraryItemIds = scopeSet.has('library_files')
+    ? libraryItems.map((item) => String(item['id'] ?? '')).filter(Boolean)
+    : [];
+  const newlyWrittenRevisionPaths: string[] = [];
   const newlyWrittenBlobPaths: string[] = [];
   try {
+    if (scopeSet.has('library_files')) {
+      for (const storagePath of allowedRevisionSnapshotPaths) {
+        const data = bundle.binaryFiles.get(storagePath);
+        if (!data) continue;
+        const targetAbs = resolveSafeDataPath(workspaceDataDir, storagePath).absPath;
+        const existedBefore = existsSync(targetAbs);
+        const writtenAbs = writeSafeRevisionFile(workspaceDataDir, storagePath, data);
+        if (!existedBefore) newlyWrittenRevisionPaths.push(writtenAbs);
+      }
+      for (const [storagePath, data] of bundle.binaryFiles.entries()) {
+        if (storagePath.startsWith('data/')) continue;
+        if (storagePath.startsWith('library-revisions/')) continue;
+        if (storagePath.startsWith('bundles/') && !allowedBundleBlobPaths.has(storagePath)) {
+          continue;
+        }
+        try {
+          writeLibraryFile(workspaceDataDir, storagePath, data);
+        } catch {
+          // Ignore unsafe paths cleanly
+        }
+      }
+    }
     for (const storagePath of allowedWorkspaceBlobPaths) {
       const data = bundle.binaryFiles.get(storagePath);
       if (!data) continue;
@@ -2019,6 +2252,33 @@ export async function planAndRestoreBackup(
           presentationSurface,
           restoredBundle ? restoredBundle.manifestJson : '{}',
         );
+      }
+
+      if (scopeSet.has('library_files')) {
+        const deleteRevisions = db.prepare('DELETE FROM library_item_revisions WHERE item_id = ?');
+        for (const itemId of new Set(restoredLibraryItemIds)) {
+          deleteRevisions.run(itemId);
+        }
+        const insertRevision = db.prepare(
+          `INSERT INTO library_item_revisions
+             (item_id, rev, title, content_hash, storage_path, bytes, chars, lines,
+              change_summary_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        for (const row of restoredLibraryRevisions) {
+          insertRevision.run(
+            String(row['item_id']),
+            Number(row['rev']),
+            String(row['title']),
+            String(row['content_hash']),
+            String(row['storage_path']),
+            Number(row['bytes']),
+            Number(row['chars']),
+            Number(row['lines']),
+            String(row['change_summary_json']),
+            String(row['created_at']),
+          );
+        }
       }
 
       for (const b of boards) {
@@ -2589,6 +2849,33 @@ export async function planAndRestoreBackup(
         pluginService.ensureBuiltins(nowIso);
       }
 
+      if (scopeSet.has('memories')) {
+        const deleteReadme = db.prepare('DELETE FROM goal_workspace_readme WHERE goal_id = ?');
+        for (const g of goals) deleteReadme.run(String(g['id']));
+        const insertReadme = db.prepare(
+          `INSERT INTO goal_workspace_readme
+             (goal_id, path, rev, content_md, content_sha256, bytes, generated_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        for (const row of restoredGoalReadmes) {
+          const parsed = assertGoalWorkspaceReadmeRecord(row);
+          insertReadme.run(
+            parsed.goal_id,
+            parsed.path,
+            parsed.rev,
+            parsed.content_md,
+            parsed.content_sha256,
+            parsed.bytes,
+            String(row['generated_at'] ?? nowIso),
+            String(row['updated_at'] ?? nowIso),
+          );
+        }
+        for (const g of goals) {
+          const goalId = String(g['id']);
+          refreshGoalWorkspaceReadme(db, goalId, nowIso);
+        }
+      }
+
       const fkViolations = db.prepare('PRAGMA foreign_key_check').all();
       if (fkViolations.length > 0) {
         throw new AiloraError('ERR_TX_INVARIANT', 'Backup restore failed foreign_key_check', {
@@ -2597,7 +2884,7 @@ export async function planAndRestoreBackup(
       }
 
       // ADR-0077: rebuild derived CJK search projections from restored messages/claims.
-      rebuildSearchIndex(db);
+      rebuildSearchIndex(db, workspaceDataDir);
 
       appendAuditLog(db, {
         actor: 'user',
@@ -2615,9 +2902,12 @@ export async function planAndRestoreBackup(
         createdAt: nowIso,
       });
     });
+    for (const itemId of new Set(restoredLibraryItemIds)) {
+      pruneLibraryRevisionFilesForItem(db, workspaceDataDir, itemId);
+    }
   } catch (err) {
-    // A failed DB restore must not leave newly written CAS blobs unreferenced on disk.
-    for (const absPath of newlyWrittenBlobPaths) {
+    // A failed DB restore must not leave newly written CAS/revision blobs unreferenced on disk.
+    for (const absPath of [...newlyWrittenBlobPaths, ...newlyWrittenRevisionPaths]) {
       try {
         if (existsSync(absPath)) rmSync(absPath, { force: true });
       } catch {

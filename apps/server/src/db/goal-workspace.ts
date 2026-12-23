@@ -25,6 +25,11 @@ import {
   validateOwnerId,
   writeCasBlob,
 } from './workspace-service.js';
+import {
+  MANAGED_WORKSPACE_README_PATH,
+  getGoalWorkspaceManagedReadme,
+  refreshGoalWorkspaceReadme,
+} from './goal-readme.js';
 
 export const GOAL_WORKSPACE_MAX_PATH_CHARS = 400;
 
@@ -32,6 +37,7 @@ export interface GoalWorkspaceFileEntry {
   readonly path: string;
   readonly sha256: string;
   readonly bytes: number;
+  readonly managed?: boolean | undefined;
 }
 
 export interface GoalWorkspaceRevision {
@@ -293,6 +299,7 @@ export function ensureGoalWorkspace(
         `INSERT INTO goal_workspaces (goal_id, head_rev, updated_at) VALUES (?, 0, ?)`,
       ).run(input.goalId, nowIso);
     }
+    refreshGoalWorkspaceReadme(db, input.goalId, nowIso);
     return getGoalWorkspaceSnapshot(db, input.goalId, thread.threadId);
   });
 }
@@ -310,12 +317,26 @@ export function getGoalWorkspaceSnapshot(
     .prepare('SELECT head_rev, updated_at FROM goal_workspaces WHERE goal_id = ?')
     .get(goalId) as { head_rev: number; updated_at: string } | undefined;
   const headRev = row?.head_rev ?? 0;
+  const files = [...filesMapForRev(db, goalId, headRev).values()];
+  const managed = getGoalWorkspaceManagedReadme(db, goalId);
+  if (
+    managed &&
+    managed.rev === headRev &&
+    !files.some((file) => file.path === MANAGED_WORKSPACE_README_PATH)
+  ) {
+    files.push({
+      path: managed.path,
+      sha256: managed.content_sha256,
+      bytes: managed.bytes,
+      managed: true,
+    });
+  }
   return {
     goal_id: goalId,
     head_rev: headRev,
     workspace_thread_id: workspaceThreadId ?? goal.workspace_thread_id ?? null,
     updated_at: row?.updated_at ?? null,
-    files: [...filesMapForRev(db, goalId, headRev).values()],
+    files,
   };
 }
 
@@ -343,7 +364,21 @@ export function listGoalWorkspaceFiles(
   if (targetRev > 0 && !loadRevision(db, goalId, targetRev)) {
     throw new AiloraError('ERR_NOT_FOUND', `Goal revision ${targetRev} not found`);
   }
-  return [...filesMapForRev(db, goalId, targetRev).values()];
+  const files = [...filesMapForRev(db, goalId, targetRev).values()];
+  const managed = getGoalWorkspaceManagedReadme(db, goalId);
+  if (
+    managed &&
+    managed.rev === targetRev &&
+    !files.some((file) => file.path === MANAGED_WORKSPACE_README_PATH)
+  ) {
+    files.push({
+      path: managed.path,
+      sha256: managed.content_sha256,
+      bytes: managed.bytes,
+      managed: true,
+    });
+  }
+  return files;
 }
 
 export interface CommitGoalChangesInput {
@@ -633,6 +668,7 @@ export function commitGoalChanges(
       nowIso,
       input.goalId,
     );
+    refreshGoalWorkspaceReadme(db, input.goalId, nowIso);
     if (idemKey) {
       db.prepare(
         `INSERT INTO system_meta (key, value, updated_at) VALUES (?, ?, ?)
@@ -725,6 +761,7 @@ export function rollbackGoalWorkspace(
       nowIso,
       input.goalId,
     );
+    refreshGoalWorkspaceReadme(db, input.goalId, nowIso);
     appendEventLog(db, {
       eventType: 'goal.updated',
       entityType: 'goal',
@@ -777,7 +814,26 @@ export function readGoalWorkspaceFile(
   const row = db
     .prepare('SELECT blob_sha256, bytes FROM goal_files WHERE goal_id = ? AND rev = ? AND path = ?')
     .get(input.goalId, rev, path) as { blob_sha256: string; bytes: number } | undefined;
-  if (!row) throw new AiloraError('ERR_NOT_FOUND', `Goal file "${path}" not found at rev ${rev}`);
+  if (!row) {
+    const managed = getGoalWorkspaceManagedReadme(db, input.goalId);
+    if (managed && path === MANAGED_WORKSPACE_README_PATH && managed.rev === rev) {
+      const data = Buffer.from(managed.content_md, 'utf8');
+      if (
+        data.byteLength !== managed.bytes ||
+        createHash('sha256').update(data).digest('hex') !== managed.content_sha256
+      ) {
+        throw new AiloraError('ERR_TX_INVARIANT', 'Managed workspace README failed verification');
+      }
+      return {
+        path,
+        sha256: managed.content_sha256,
+        bytes: managed.bytes,
+        data,
+        rev,
+      };
+    }
+    throw new AiloraError('ERR_NOT_FOUND', `Goal file "${path}" not found at rev ${rev}`);
+  }
   const data = readCasBlob(
     dataDir,
     goalBlobRelPath(input.goalId, row.blob_sha256),

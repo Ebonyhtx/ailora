@@ -41,7 +41,13 @@ describe('ADR-0075 Phase 2 migration 0042_model_usage_usage_scope', () => {
       .sort();
     expect(allMigrations.some((name) => name.startsWith('0042_'))).toBe(true);
     for (const name of allMigrations) {
-      if (name.startsWith('0042_') || name.startsWith('0043_')) continue;
+      if (
+        name.startsWith('0042_') ||
+        name.startsWith('0043_') ||
+        name.startsWith('0044_') ||
+        name.startsWith('0045_')
+      )
+        continue;
       copyFileSync(join(migrationsSource, name), join(migrationsDir, name));
     }
 

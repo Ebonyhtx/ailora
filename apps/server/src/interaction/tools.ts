@@ -31,6 +31,7 @@ import { projectModelText } from '../llm/index.js';
 import {
   appendAuditLog,
   appendEventLog,
+  refreshGoalWorkspaceReadme,
   restoreBoardLifecycle,
   withImmediateTx,
 } from '../db/index.js';
@@ -2975,6 +2976,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                     ctx.db
                       .prepare('UPDATE goals SET subtitle = ?, updated_at = ? WHERE id = ?')
                       .run(cleanedSubtitle || null, nowIso, existing.id);
+                    refreshGoalWorkspaceReadme(ctx.db, existing.id, nowIso);
                   }
                   attachRoutine(existing.id);
                   appendEventLog(ctx.db, {
@@ -3019,6 +3021,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                 nowIso,
                 nowIso,
               );
+            refreshGoalWorkspaceReadme(ctx.db, newId, nowIso);
             attachRoutine(newId);
             appendEventLog(ctx.db, {
               eventType: 'goal.updated',
@@ -3108,6 +3111,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             reopenedRoutineIds = transition.reopenedRoutineIds;
           }
           if (nextStatus !== 'done') attachRoutine(target.id);
+          if ((cleanedTitle && action === 'update') || subtitle !== undefined) {
+            refreshGoalWorkspaceReadme(ctx.db, target.id, nowIso);
+          }
           if (!nextStatus) {
             // setGoalLifecycleStatus emits its own goal.updated event.
             appendEventLog(ctx.db, {

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
@@ -36,16 +36,23 @@ import {
 import {
   appendAuditLog,
   appendEventLog,
+  applySingleFileLibraryChange,
+  LIBRARY_REVISION_MAX_BYTES,
   commitGoalChanges,
+  createInitialLibraryRevision,
   ensureGoalWorkspace,
   getBriefRevisionStatus,
   getRunBriefVersion,
+  isLibraryRevisionEligibleContent,
   materializeGoalWorkspace,
   parseAcceptanceCriteriaJson,
   parseJsonPreservingOverflow,
+  pruneLibraryRevisionFilesForItem,
   stringifyJsonPreservingOverflow,
   validateGoalWorkspacePath,
   withImmediateTx,
+  writeCurrentLibraryFileAtomic,
+  writeCurrentLibraryFileUnversionedAtomic,
   type CommitGoalChangesResult,
 } from '../db/index.js';
 import { projectModelText, type ModelGateway } from '../llm/index.js';
@@ -621,12 +628,6 @@ export function createSqliteFallbackDeskBridge(
         pinned_to_rail: true,
         entry_path: storagePath,
       });
-      if (surface === 'micro_card') {
-        const safeFile = resolveSafeDataPath(dataDir, storagePath);
-        mkdirSync(dirname(safeFile.absPath), { recursive: true });
-        writeFileSync(safeFile.absPath, normalizedHtml!, 'utf8');
-      }
-
       const reusableLib = existing?.entry_library_item_id
         ? (db
             .prepare('SELECT id, storage_path FROM library_items WHERE id = ?')
@@ -675,22 +676,46 @@ export function createSqliteFallbackDeskBridge(
         if (reusableLib) {
           libId = reusableLib.id;
           previousStoragePath = reusableLib.storage_path;
-          db.prepare(
-            `UPDATE library_items
-             SET title = ?, artifact_kind = 'html_preview', mime_type = 'text/html',
-                 content_hash = ?, storage_path = ?, bytes = ?, tags_json = '["board"]',
-                 presentation_surface = ?, bundle_manifest_json = ?, deleted_at = NULL
-             WHERE id = ?`,
-          ).run(
-            targetTitle,
-            contentHash,
-            storagePath,
-            byteCount,
-            surface,
-            bundleManifestJson,
-            libId,
-          );
-        } else {
+          if (surface === 'app_bundle') {
+            // App bundles never keep single-file inline revisions; converting a micro-card to
+            // a bundle drops its revision metadata atomically (snapshot files are pruned after).
+            db.prepare('DELETE FROM library_item_revisions WHERE item_id = ?').run(libId);
+            db.prepare(
+              `UPDATE library_items
+               SET title = ?, artifact_kind = 'html_preview', mime_type = 'text/html',
+                   content_hash = ?, storage_path = ?, bytes = ?, tags_json = '["board"]',
+                   presentation_surface = ?, bundle_manifest_json = ?, deleted_at = NULL
+               WHERE id = ?`,
+            ).run(
+              targetTitle,
+              contentHash,
+              storagePath,
+              byteCount,
+              surface,
+              bundleManifestJson,
+              libId,
+            );
+          } else {
+            const htmlBytes = Buffer.from(normalizedHtml!, 'utf8');
+            applySingleFileLibraryChange({
+              db,
+              dataDir,
+              itemId: libId,
+              title: targetTitle,
+              bytes: htmlBytes,
+              nowIso,
+              kind: 'updated',
+              storagePathOverride: storagePath,
+              allowAppBundleConversion: true,
+            });
+            db.prepare(
+              `UPDATE library_items
+               SET artifact_kind = 'html_preview', mime_type = 'text/html', tags_json = '["board"]',
+                   presentation_surface = ?, bundle_manifest_json = ?, deleted_at = NULL
+               WHERE id = ?`,
+            ).run(surface, bundleManifestJson, libId);
+          }
+        } else if (surface === 'app_bundle') {
           db.prepare(
             `INSERT INTO library_items (
                id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes,
@@ -707,6 +732,39 @@ export function createSqliteFallbackDeskBridge(
             bundleManifestJson,
             nowIso,
           );
+        } else {
+          const htmlBytes = Buffer.from(normalizedHtml!, 'utf8');
+          db.prepare(
+            `INSERT INTO library_items (
+               id, source_run_id, title, artifact_kind, mime_type, content_hash, storage_path, bytes,
+               tags_json, presentation_surface, bundle_manifest_json, created_at
+             ) VALUES (?, ?, ?, 'html_preview', 'text/html', ?, ?, ?, '["board"]', ?, ?, ?)`,
+          ).run(
+            libId,
+            input.runId ?? null,
+            targetTitle,
+            contentHash,
+            storagePath,
+            byteCount,
+            surface,
+            bundleManifestJson,
+            nowIso,
+          );
+          writeCurrentLibraryFileAtomic({
+            db,
+            dataDir,
+            storagePath,
+            bytes: htmlBytes,
+            previousBytes: null,
+          });
+          createInitialLibraryRevision({
+            db,
+            dataDir,
+            itemId: libId,
+            title: targetTitle,
+            bytes: htmlBytes,
+            createdAt: nowIso,
+          });
         }
 
         if (existing) {
@@ -777,6 +835,9 @@ export function createSqliteFallbackDeskBridge(
       if (previousStoragePath !== null && previousStoragePath !== storagePath) {
         purgeUnreferencedLibraryStoragePath(db, dataDir, previousStoragePath);
       }
+      if (surface === 'app_bundle' && reusableLib) {
+        pruneLibraryRevisionFilesForItem(db, dataDir, libId);
+      }
       return { boardId, libraryItemId: libId, slug };
     },
     publishLibraryItem: (input) => {
@@ -794,7 +855,7 @@ export function createSqliteFallbackDeskBridge(
         const candidates = db
           .prepare(
             `SELECT id, storage_path, tags_json FROM library_items
-             WHERE source_run_id = ? AND deleted_at IS NULL
+             WHERE source_run_id = ? AND deleted_at IS NULL AND presentation_surface <> 'app_bundle'
              ORDER BY created_at ASC`,
           )
           .all(input.runId) as Array<{ id: string; storage_path: string; tags_json: string }>;
@@ -822,15 +883,13 @@ export function createSqliteFallbackDeskBridge(
           .prepare(
             `SELECT id, storage_path FROM library_items
              WHERE source_run_id = ? AND content_hash = ? AND deleted_at IS NULL
+               AND presentation_surface <> 'app_bundle'
              ORDER BY created_at ASC LIMIT 1`,
           )
           .get(input.runId, contentHash) as { id: string; storage_path: string } | undefined;
       }
       if (existing) {
         const existingPath = existing.storage_path;
-        const safeExisting = resolveSafeDataPath(dataDir, existingPath);
-        mkdirSync(dirname(safeExisting.absPath), { recursive: true });
-        writeFileSync(safeExisting.absPath, input.bytes);
         const tags = Array.from(
           new Set([
             ...(input.tags ?? []),
@@ -839,19 +898,54 @@ export function createSqliteFallbackDeskBridge(
           ]),
         );
         withImmediateTx(db, () => {
-          db.prepare(
-            `UPDATE library_items
-             SET title = ?, artifact_kind = ?, mime_type = ?, content_hash = ?, bytes = ?, tags_json = ?
-             WHERE id = ?`,
-          ).run(
-            input.title,
-            input.artifactKind,
-            input.mimeType,
-            contentHash,
-            input.bytes.byteLength,
-            JSON.stringify(tags),
-            existing!.id,
-          );
+          const current = db
+            .prepare(
+              'SELECT bytes, mime_type, presentation_surface FROM library_items WHERE id = ?',
+            )
+            .get(existing!.id) as
+            { bytes: number; mime_type: string; presentation_surface: string } | undefined;
+          const revisionEligible =
+            Boolean(current) &&
+            current!.presentation_surface !== 'app_bundle' &&
+            current!.bytes <= LIBRARY_REVISION_MAX_BYTES &&
+            isLibraryRevisionEligibleContent(Buffer.alloc(0), current!.mime_type) &&
+            isLibraryRevisionEligibleContent(input.bytes, input.mimeType);
+          if (revisionEligible) {
+            applySingleFileLibraryChange({
+              db,
+              dataDir,
+              itemId: existing!.id,
+              title: input.title,
+              bytes: input.bytes,
+              nowIso,
+              kind: 'updated',
+            });
+            db.prepare(
+              `UPDATE library_items
+               SET artifact_kind = ?, mime_type = ?, tags_json = ?
+               WHERE id = ?`,
+            ).run(input.artifactKind, input.mimeType, JSON.stringify(tags), existing!.id);
+          } else {
+            writeCurrentLibraryFileUnversionedAtomic({
+              db,
+              dataDir,
+              storagePath: existingPath,
+              bytes: input.bytes,
+            });
+            db.prepare(
+              `UPDATE library_items
+               SET title = ?, artifact_kind = ?, mime_type = ?, content_hash = ?, bytes = ?, tags_json = ?
+               WHERE id = ?`,
+            ).run(
+              input.title,
+              input.artifactKind,
+              input.mimeType,
+              contentHash,
+              input.bytes.byteLength,
+              JSON.stringify(tags),
+              existing!.id,
+            );
+          }
           appendEventLog(db, {
             eventType: 'library.updated',
             entityType: 'library_item',
@@ -869,9 +963,6 @@ export function createSqliteFallbackDeskBridge(
           ? '.md'
           : '.bin';
       const storagePath = `library/${libId}${ext}`;
-      const safeFile = resolveSafeDataPath(dataDir, storagePath);
-      mkdirSync(dirname(safeFile.absPath), { recursive: true });
-      writeFileSync(safeFile.absPath, input.bytes);
       const tags = Array.from(
         new Set([
           ...(input.tags ?? []),
@@ -896,6 +987,23 @@ export function createSqliteFallbackDeskBridge(
           JSON.stringify(tags),
           nowIso,
         );
+        writeCurrentLibraryFileAtomic({
+          db,
+          dataDir,
+          storagePath,
+          bytes: input.bytes,
+          previousBytes: null,
+        });
+        if (isLibraryRevisionEligibleContent(input.bytes, input.mimeType)) {
+          createInitialLibraryRevision({
+            db,
+            dataDir,
+            itemId: libId,
+            title: input.title,
+            bytes: input.bytes,
+            createdAt: nowIso,
+          });
+        }
         appendEventLog(db, {
           eventType: 'library.updated',
           entityType: 'library_item',
@@ -1479,9 +1587,8 @@ export class RunWorker {
         const md = synth?.markdown ?? `${flow.titleZh} 已完成。`;
         const nowIso = new Date().toISOString();
         const libId = `lib_${randomUUID()}`;
-        const libDir = resolve(this.dataDir, 'library');
-        mkdirSync(libDir, { recursive: true });
-        writeFileSync(join(libDir, `${libId}.md`), md, 'utf8');
+        const storagePath = `library/${libId}.md`;
+        const mdBytes = Buffer.from(md, 'utf8');
 
         withImmediateTx(this.db, () => {
           this.db
@@ -1495,10 +1602,25 @@ export class RunWorker {
               currentRun.id,
               flow.titleZh,
               sha256Hex(md),
-              `library/${libId}.md`,
-              Buffer.byteLength(md, 'utf8'),
+              storagePath,
+              mdBytes.byteLength,
               nowIso,
             );
+          writeCurrentLibraryFileAtomic({
+            db: this.db,
+            dataDir: this.dataDir,
+            storagePath,
+            bytes: mdBytes,
+            previousBytes: null,
+          });
+          createInitialLibraryRevision({
+            db: this.db,
+            dataDir: this.dataDir,
+            itemId: libId,
+            title: flow.titleZh,
+            bytes: mdBytes,
+            createdAt: nowIso,
+          });
           appendEventLog(this.db, {
             eventType: 'library.updated',
             entityType: 'library_item',
