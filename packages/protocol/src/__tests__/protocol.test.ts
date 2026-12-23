@@ -639,6 +639,7 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
         'inspect_worker',
         'read_webpage',
         'recall_messages',
+        'recall_run_logs',
         'manage_collection_trash',
         'manage_watch',
         'manage_commitment',

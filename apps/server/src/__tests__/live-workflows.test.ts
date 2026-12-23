@@ -1645,6 +1645,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         'inspect_worker',
         'read_webpage',
         'recall_messages',
+        'recall_run_logs',
         'manage_collection_trash',
         'manage_watch',
         'manage_commitment',

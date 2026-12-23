@@ -32,7 +32,7 @@ export const CORE_DOC_FILES = [
 export const REQUIRED_ANCHORS = [
   "AgentRole = 'main' | 'worker' | 'verifier'",
   'MAX_SUBAGENT_DEPTH = 1',
-  '15 conversation tools',
+  '16 conversation tools',
   '31 workspace/sandbox/browser/MCP/checkpoint tools',
   '11 clean-room evaluator tools',
   'none | surface_only | independent_eval',

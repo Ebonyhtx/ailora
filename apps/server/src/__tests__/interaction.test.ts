@@ -616,6 +616,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         'inspect_worker',
         'read_webpage',
         'recall_messages',
+        'recall_run_logs',
         'manage_collection_trash',
         'manage_watch',
         'manage_commitment',
@@ -1106,6 +1107,12 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         body: JSON.stringify({ confirm: 'RESET', keep_models: true, keep_vault: true }),
       });
       expect(resetRes.status).toBe(200);
+
+      for (const table of ['messages_search_fts', 'claims_search_fts', 'search_index_pending']) {
+        expect(
+          (ctx.db.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get() as { cnt: number }).cnt,
+        ).toBe(0);
+      }
 
       // After Day-0 reset: MEMORY.md is clean, model_usage & ui_prefs_v1 wiped, personal vault kept, audit_logs intact
       expect(
