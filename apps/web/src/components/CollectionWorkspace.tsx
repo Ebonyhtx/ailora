@@ -68,7 +68,6 @@ import {
 } from './motion/icons/index.js';
 import type { ThemeId } from '@ailora/design-tokens';
 import {
-  BOARD_BRIDGE_MAX_REPORTED_HEIGHT,
   MICRO_CARD_SANDBOX,
   type AppDeclaredAction,
   type BoardBridgeEnvelope,
@@ -678,7 +677,6 @@ export function CollectionWorkspace({
   const [editingDoc, setEditingDoc] = useState(false);
   const [splitPreview, setSplitPreview] = useState(false);
   const [htmlViewMode, setHtmlViewMode] = useState<'preview' | 'source'>('preview');
-  const [previewFrameHeight, setPreviewFrameHeight] = useState<number | null>(null);
   const [savingDoc, setSavingDoc] = useState(false);
   const [savedDocNotice, setSavedDocNotice] = useState(false);
   const [copiedDoc, setCopiedDoc] = useState(false);
@@ -764,7 +762,6 @@ export function CollectionWorkspace({
       resolvedTheme,
       initialBoardStateRef.current.state,
       activeBoardActions,
-      { viewportHeightPx: typeof window !== 'undefined' ? window.innerHeight : 820 },
     );
   }, [activeBoard?.id, activeBoard?.title, activeBoardHtml, resolvedTheme, activeBoardActions]);
 
@@ -785,13 +782,8 @@ export function CollectionWorkspace({
       resolvedTheme,
       {},
       [],
-      { viewportHeightPx: typeof window !== 'undefined' ? window.innerHeight : 820 },
     );
   }, [activeItem?.id, activeItem?.title, activeItemKind, rawText, resolvedTheme]);
-
-  useEffect(() => {
-    setPreviewFrameHeight(null);
-  }, [activeBoard?.id, activeItem?.id, htmlViewMode]);
 
   const resolvePendingActionAck = useCallback((ok: boolean) => {
     const ack = pendingActionAckRef.current;
@@ -932,20 +924,6 @@ export function CollectionWorkspace({
       if (envelope.action === 'quote_to_chat') {
         const text = typeof envelope.payload?.text === 'string' ? envelope.payload.text : '';
         if (text) onCiteToChat(text);
-        ack(true);
-        return;
-      }
-      if (envelope.action === 'report_height') {
-        const supported =
-          Boolean(activeBoard) || (activeItemKind === 'html' && htmlViewMode === 'preview');
-        if (!supported) return;
-        const reported = envelope.payload?.height;
-        if (typeof reported !== 'number' || !Number.isFinite(reported)) return;
-        const bounded = Math.min(
-          BOARD_BRIDGE_MAX_REPORTED_HEIGHT,
-          Math.max(160, Math.round(reported)),
-        );
-        setPreviewFrameHeight(bounded);
         ack(true);
         return;
       }
@@ -2713,11 +2691,9 @@ export function CollectionWorkspace({
                   title={activeBoard.title}
                   sandbox={MICRO_CARD_SANDBOX}
                   srcDoc={stableBoardSrcDoc}
-                  data-auto-height={previewFrameHeight !== null ? 'true' : 'false'}
                   className="collection-preview-frame w-full rounded-card border-0 shadow-card"
                   style={{
                     background: 'var(--ailora-surface-paper)',
-                    ...(previewFrameHeight !== null ? { height: `${previewFrameHeight}px` } : {}),
                   }}
                 />
               )}
@@ -2741,11 +2717,9 @@ export function CollectionWorkspace({
                   title={activeItem.title}
                   sandbox={MICRO_CARD_SANDBOX}
                   srcDoc={htmlItemSrcDoc}
-                  data-auto-height={previewFrameHeight !== null ? 'true' : 'false'}
                   className="collection-preview-frame w-full rounded-card border-0 shadow-card"
                   style={{
                     background: 'var(--ailora-surface-paper)',
-                    ...(previewFrameHeight !== null ? { height: `${previewFrameHeight}px` } : {}),
                   }}
                 />
               ) : editingDoc ? (

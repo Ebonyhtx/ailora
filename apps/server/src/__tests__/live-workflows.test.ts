@@ -1633,6 +1633,12 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
           emittedGalleryBlocks.push(...blocks);
         },
       });
+      const presentMediaDescription =
+        (tools.present_media as { description?: string } | undefined)?.description ?? '';
+      expect(presentMediaDescription).toContain('HTML app items');
+      expect(presentMediaDescription).toContain('explicit `file` block');
+      expect(presentMediaDescription).toContain('explicit `board_preview` block');
+      expect(presentMediaDescription).not.toMatch(/auto-selects/i);
       expect(Object.keys(tools)).toEqual([
         'manage_plugin',
         'present_question',
@@ -1826,14 +1832,29 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
             max: 5,
           },
         ],
-      })) as { ok: boolean; issues?: string[]; block_types?: string[] };
-      expect(duplicateDeclarativeRes.ok).toBe(true);
-      expect(duplicateDeclarativeRes.block_types).toEqual(['rating']);
+      })) as { ok: boolean; issues?: string[]; rendered_count?: number };
+      expect(duplicateDeclarativeRes.ok).toBe(false);
+      expect(duplicateDeclarativeRes.rendered_count).toBe(0);
       expect(
         duplicateDeclarativeRes.issues?.some((issue) =>
           issue.startsWith('duplicate_declarative_block_id:'),
         ),
       ).toBe(true);
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks + 4);
+      // A rejected call did not emit or reserve the duplicate id, so one clean call reserves it.
+      const reserveIdRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'rating',
+            schema_version: '1.1',
+            id: 'same_id',
+            title: '首次合法',
+            max: 5,
+          },
+        ],
+      })) as { ok: boolean; block_types?: string[] };
+      expect(reserveIdRes.ok).toBe(true);
+      expect(reserveIdRes.block_types).toEqual(['rating']);
       expect(emittedGalleryBlocks).toHaveLength(emittedBeforeRejectedBlocks + 5);
       const crossCallDuplicateRes = (await runTool(tools.present_media!, {
         blocks: [
@@ -1989,6 +2010,213 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       })) as { ok: boolean; issues?: string[] };
       expect(orphanBoardRes.ok).toBe(false);
       expect(orphanBoardRes.issues).toContain('board_entry_library_missing:brd_media_orphan');
+
+      // HTML app items in library_item_ids are ambiguous: the contract never guesses
+      // board_preview vs file. The whole call fails atomically with concrete retry blocks.
+      const emittedBeforeAmbiguous = emittedGalleryBlocks.length;
+      const ambiguousHtmlRes = (await runTool(tools.present_media!, {
+        library_item_ids: ['lib_media_micro'],
+      })) as {
+        ok: boolean;
+        rendered_count?: number;
+        issues?: string[];
+        error?: string;
+        html_app_items?: Array<{
+          library_item_id: string;
+          title: string;
+          board_id: string;
+          blocks: {
+            send_file: { type: string; library_item_id?: string; title?: string };
+            show_app: { type: string; board_id?: string };
+          };
+        }>;
+      };
+      expect(ambiguousHtmlRes.ok).toBe(false);
+      expect(ambiguousHtmlRes.rendered_count).toBe(0);
+      expect(ambiguousHtmlRes.issues).toContain(
+        'html_app_item_requires_explicit_block:lib_media_micro',
+      );
+      expect(ambiguousHtmlRes.error).toContain('file');
+      expect(ambiguousHtmlRes.error).toContain('board_preview');
+      expect(ambiguousHtmlRes.html_app_items).toEqual([
+        expect.objectContaining({
+          library_item_id: 'lib_media_micro',
+          title: '微卡应用',
+          board_id: 'brd_media_micro',
+          blocks: expect.objectContaining({
+            send_file: expect.objectContaining({
+              type: 'file',
+              library_item_id: 'lib_media_micro',
+            }),
+            show_app: expect.objectContaining({
+              type: 'board_preview',
+              board_id: 'brd_media_micro',
+            }),
+          }),
+        }),
+      ]);
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeAmbiguous);
+
+      // One explicit file block call delivers the HTML file exactly once (file, not board).
+      const explicitFileRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'file',
+            title: '微卡应用.html',
+            mime_type: 'text/html',
+            bytes: 10,
+            library_item_id: 'lib_media_micro',
+          },
+        ],
+      })) as { ok: boolean; rendered_count?: number; block_types?: string[] };
+      expect(explicitFileRes.ok).toBe(true);
+      expect(explicitFileRes.rendered_count).toBe(1);
+      expect(explicitFileRes.block_types).toEqual(['file']);
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeAmbiguous + 1);
+      expect(emittedGalleryBlocks.at(-1)).toEqual(
+        expect.objectContaining({
+          type: 'file',
+          library_item_id: 'lib_media_micro',
+          title: '微卡应用.html',
+          mime_type: 'text/html',
+        }),
+      );
+
+      // Multi-file / backend-dependent app bundles cannot be exported as a single runnable HTML
+      // file: library_item_ids returns only show_app, and an explicit file block is rejected.
+      const emittedBeforeBundleChecks = emittedGalleryBlocks.length;
+      const bundleAmbiguousRes = (await runTool(tools.present_media!, {
+        library_item_ids: ['lib_media_bundle'],
+      })) as {
+        ok: boolean;
+        rendered_count?: number;
+        issues?: string[];
+        error?: string;
+        hint?: string;
+        html_app_items?: Array<{
+          library_item_id: string;
+          board_id: string | null;
+          presentation_surface: string;
+          exportable_as_single_html: boolean;
+          note?: string;
+          blocks: Record<string, { type: string; board_id?: string } | undefined>;
+        }>;
+      };
+      expect(bundleAmbiguousRes.ok).toBe(false);
+      expect(bundleAmbiguousRes.rendered_count).toBe(0);
+      expect(bundleAmbiguousRes.issues).toContain('app_bundle_requires_show_app:lib_media_bundle');
+      expect(bundleAmbiguousRes.error).toContain('single runnable HTML');
+      expect(bundleAmbiguousRes.hint).toContain('show_app');
+      expect(bundleAmbiguousRes.html_app_items).toEqual([
+        expect.objectContaining({
+          library_item_id: 'lib_media_bundle',
+          board_id: 'brd_media_bundle',
+          presentation_surface: 'app_bundle',
+          exportable_as_single_html: false,
+          note: expect.stringContaining('single runnable HTML'),
+          blocks: {
+            show_app: expect.objectContaining({
+              type: 'board_preview',
+              board_id: 'brd_media_bundle',
+            }),
+          },
+        }),
+      ]);
+      expect(bundleAmbiguousRes.html_app_items?.[0]?.blocks.send_file).toBeUndefined();
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeBundleChecks);
+
+      const bundleFileRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'file',
+            title: '真实应用包.html',
+            mime_type: 'text/html',
+            library_item_id: 'lib_media_bundle',
+          },
+        ],
+      })) as {
+        ok: boolean;
+        rendered_count?: number;
+        issues?: string[];
+        error?: string;
+        hint?: string;
+      };
+      expect(bundleFileRes.ok).toBe(false);
+      expect(bundleFileRes.rendered_count).toBe(0);
+      expect(bundleFileRes.issues).toContain('app_bundle_cannot_be_sent_as_file:lib_media_bundle');
+      expect(bundleFileRes.error).toContain('single runnable HTML');
+      expect(bundleFileRes.hint).toContain('board_preview');
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeBundleChecks);
+
+      // HTML rows with MIME parameters or legacy storage paths still count as HTML app items.
+      ctx.db
+        .prepare(
+          `INSERT INTO library_items (id, title, artifact_kind, mime_type, storage_path, content_hash, bytes, created_at, presentation_surface)
+           VALUES ('lib_media_legacy_html', '遗留网页', 'file', 'text/html; charset=utf-8', 'library/legacy.html', 'hash-legacy', 11, ?, 'micro_card')`,
+        )
+        .run('2026-12-23T00:00:00.000Z');
+      ctx.db
+        .prepare(
+          `INSERT INTO boards (
+             id, slug, title, icon, kind, pinned_to_rail, sort_order, entry_library_item_id, config_json, created_at, updated_at
+           ) VALUES ('brd_media_legacy', 'media-legacy', '遗留网页', 'check', 'html_app', 0, 0, 'lib_media_legacy_html', '{}', ?, ?)`,
+        )
+        .run('2026-12-23T00:00:00.000Z', '2026-12-23T00:00:00.000Z');
+      const legacyHtmlRes = (await runTool(tools.present_media!, {
+        library_item_ids: ['lib_media_legacy_html'],
+      })) as { ok: boolean; issues?: string[] };
+      expect(legacyHtmlRes.ok).toBe(false);
+      expect(legacyHtmlRes.issues).toContain(
+        'html_app_item_requires_explicit_block:lib_media_legacy_html',
+      );
+
+      // Failure-only calls still return the unified atomic rejection shape.
+      const blockingOnlyRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'board_preview',
+            board_id: 'brd_missing_blocking_only',
+            slug: 'missing',
+            title: '不存在',
+          },
+        ],
+      })) as { ok: boolean; rendered_count?: number; error?: string; issues?: string[] };
+      expect(blockingOnlyRes.ok).toBe(false);
+      expect(blockingOnlyRes.rendered_count).toBe(0);
+      expect(blockingOnlyRes.error).toContain('rejected the whole call');
+      expect(blockingOnlyRes.issues).toContain('board_not_found:brd_missing_blocking_only');
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeBundleChecks);
+
+      // Atomicity: a mixed call with one valid block plus an ambiguous HTML app or an
+      // invalid block emits nothing and registers no declarative ids.
+      const emittedBeforeMixedAmbiguous = emittedGalleryBlocks.length;
+      const mixedAmbiguousRes = (await runTool(tools.present_media!, {
+        blocks: [{ type: 'table', headers: ['项'], rows: [['值']] }],
+        library_item_ids: ['lib_media_micro'],
+      })) as { ok: boolean; rendered_count?: number; issues?: string[] };
+      expect(mixedAmbiguousRes.ok).toBe(false);
+      expect(mixedAmbiguousRes.rendered_count).toBe(0);
+      expect(
+        mixedAmbiguousRes.issues?.some((issue) =>
+          issue.startsWith('html_app_item_requires_explicit_block:'),
+        ),
+      ).toBe(true);
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeMixedAmbiguous);
+      const mixedInvalidRes = (await runTool(tools.present_media!, {
+        blocks: [
+          { type: 'table', headers: ['项'], rows: [['值']] },
+          {
+            type: 'file',
+            title: '不存在的收藏',
+            mime_type: 'text/plain',
+            library_item_id: 'lib_missing_mixed',
+          },
+        ],
+      })) as { ok: boolean; rendered_count?: number; issues?: string[] };
+      expect(mixedInvalidRes.ok).toBe(false);
+      expect(mixedInvalidRes.rendered_count).toBe(0);
+      expect(mixedInvalidRes.issues).toContain('library_item_not_found:lib_missing_mixed');
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeMixedAmbiguous);
 
       // 2. Interactive app generation fails closed without synthesizing a fallback template
       const offlineCtx = setupLiveHarness();

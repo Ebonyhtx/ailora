@@ -2466,10 +2466,49 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       expect(text).toContain('avatar:all');
       expect(text).toContain('ailora-working-loop.mp4');
       expect(text).toContain('present_media');
+      expect(text).toContain('HTML app items');
+      expect(AILORA_SELF_HANDBOOK).not.toMatch(/auto-selects an image/i);
+      expect(AILORA_SELF_HANDBOOK).toContain(
+        'explicit `{ type: "file", title, mime_type, library_item_id }` block',
+      );
+      expect(AILORA_SELF_HANDBOOK).toContain(
+        'explicit `{ type: "board_preview", board_id, slug, title }` block',
+      );
+      expect(AILORA_SELF_HANDBOOK).toContain('app_bundle');
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('keeps the present_media HTML app contract consistent across registry, handbook, prompt and docs/18', () => {
+    const registryDesc = getToolDefinition('present_media')?.description ?? '';
+    const handbookDoc = readFileSync(
+      new URL('../../../../docs/18-ailora-self-handbook.md', import.meta.url),
+      'utf8',
+    );
+    for (const text of [
+      registryDesc,
+      AILORA_SELF_HANDBOOK,
+      AILORA_SELF_KNOWLEDGE_CONTRACT,
+      handbookDoc,
+    ]) {
+      expect(text).not.toMatch(/auto-selects an image, video, audio, file card, or app preview/i);
+    }
+    expect(registryDesc).toContain('HTML app items');
+    expect(registryDesc).toContain('explicit `file` block');
+    expect(registryDesc).toContain('explicit `board_preview` block');
+    expect(registryDesc).toContain('app bundle');
+    expect(registryDesc).toContain('single runnable HTML');
+    expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('HTML app items');
+    expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('explicit `file` block');
+    expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('app_bundle');
+    expect(handbookDoc).toContain(`current version \`${AILORA_HANDBOOK_VERSION}\``);
+    expect(handbookDoc).toContain('HTML app items');
+    expect(handbookDoc).toContain('explicit `file` block');
+    expect(handbookDoc).toContain('explicit `board_preview` block');
+    expect(handbookDoc).toContain('app bundle');
+    expect(handbookDoc).toContain('single runnable HTML');
   });
 
   it('stores a SOUL.md proposal with a diff when familiarity updates are off and applies it only after the out-of-band decision endpoint', async () => {

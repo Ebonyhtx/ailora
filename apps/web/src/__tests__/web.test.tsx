@@ -12,7 +12,7 @@ import {
 } from '@testing-library/react';
 import { App } from '../App.js';
 import { CollectionWorkspace } from '../components/CollectionWorkspace.js';
-import { ChatStream } from '../components/ChatStream.js';
+import { ChatStream, collectDeliveryItems } from '../components/ChatStream.js';
 import { ComposerDock } from '../components/ComposerDock.js';
 import { CompanionVisual } from '../components/PortraitFrame.js';
 import { WatchWorkspace } from '../components/WatchWorkspace.js';
@@ -1399,8 +1399,11 @@ describe('Ailora v9.0 Web App', () => {
     });
     const initialSrcDoc = boardIframe.getAttribute('srcdoc');
     expect(initialSrcDoc).toContain('Tea Journal Board');
-    expect(initialSrcDoc).toContain('MutationObserver');
-    expect(initialSrcDoc).toContain('freezeViewportCoupledBoxes');
+    expect(initialSrcDoc).not.toContain('report_height');
+    expect(initialSrcDoc).not.toContain('ResizeObserver');
+    expect(initialSrcDoc).not.toContain('freezeViewportCoupledBoxes');
+    expect(initialSrcDoc).not.toContain('--ailora-vh');
+    expect(initialSrcDoc).not.toContain('height: auto !important');
 
     const dispatchBoardEnvelope = (
       action: string,
@@ -1422,16 +1425,14 @@ describe('Ailora v9.0 Web App', () => {
       );
     };
 
-    dispatchBoardEnvelope('report_height', { height: 1840 }, 'req_height_1');
-    await waitFor(() => {
-      expect(boardIframe.style.height).toBe('1840px');
-      expect(boardIframe.dataset['autoHeight']).toBe('true');
-    });
-    // Invalid report payloads (including >24000px) are rejected by the strict schema.
-    dispatchBoardEnvelope('report_height', { height: 24001 }, 'req_height_bad');
-    dispatchBoardEnvelope('report_height', { height: 900, extra: true }, 'req_height_extra');
+    // The iframe keeps its container-driven real viewport: no dynamic inline height,
+    // no data-auto-height marker, and the retired report_height envelope is ignored.
+    expect(boardIframe.style.height).toBe('');
+    expect(boardIframe.dataset['autoHeight']).toBeUndefined();
+    dispatchBoardEnvelope('report_height', { height: 1840 }, 'req_height_ignored');
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(boardIframe.style.height).toBe('1840px');
+    expect(boardIframe.style.height).toBe('');
+    expect(boardIframe.dataset['autoHeight']).toBeUndefined();
 
     dispatchBoardEnvelope('kv_set', { key: 'daily_check', value: 'done' }, 'req_kv_1');
     await waitFor(() => {
@@ -2553,6 +2554,9 @@ describe('Ailora v9.0 Web App', () => {
     });
     expect(htmlIframe).toBeTruthy();
     expect(document.body.textContent).not.toContain('<style>');
+    expect(htmlIframe.getAttribute('srcdoc')).not.toContain('report_height');
+    expect(htmlIframe.style.height).toBe('');
+    expect(htmlIframe.dataset['autoHeight']).toBeUndefined();
     window.dispatchEvent(
       new MessageEvent('message', {
         origin: 'null',
@@ -2561,15 +2565,14 @@ describe('Ailora v9.0 Web App', () => {
           channel: 'ailora-board-v1',
           board_id: 'lib_html_1',
           action: 'report_height',
-          request_id: 'req_html_height',
+          request_id: 'req_html_height_ignored',
           payload: { height: 1320 },
         },
       }),
     );
-    await waitFor(() => {
-      expect(htmlIframe.style.height).toBe('1320px');
-      expect(htmlIframe.dataset['autoHeight']).toBe('true');
-    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(htmlIframe.style.height).toBe('');
+    expect(htmlIframe.dataset['autoHeight']).toBeUndefined();
 
     // Toggle Source view & Promote to Ribbon
     fireEvent.click(screen.getByRole('button', { name: '源码' }));
@@ -3189,7 +3192,7 @@ describe('Ailora v9.0 Web App', () => {
     });
   });
 
-  it('merges full HTML docs into buildSandboxedBoardDocument without nesting doctype or height seams', () => {
+  it('merges full HTML docs into buildSandboxedBoardDocument without nesting doctype or layout wrappers', () => {
     const rawFullDoc = [
       '<!doctype html>',
       '<html lang="zh-CN">',
@@ -3207,16 +3210,18 @@ describe('Ailora v9.0 Web App', () => {
     const doctypeCount = built.match(/<!doctype html>/gi)?.length ?? 0;
     expect(doctypeCount).toBe(1);
     expect(built).toContain('<h1>测试页</h1>');
-    expect(built).toContain('background-attachment: fixed');
-    expect(built).toContain('height: auto !important');
     expect(built).not.toContain('<body class="essay"><body>');
     expect(built).not.toContain('padding: 18px');
-    expect(built).toContain('report_height');
-    expect(built).toContain('MutationObserver');
-    expect(built).toContain('shouldSkipHeightElement');
-    expect(built).toContain("position === 'fixed'");
-    expect(built).toContain('clipsVerticalOverflow');
-    expect(built).toContain('freezeViewportCoupledBoxes');
+    // Embedded documents keep the real browser viewport; no auto-height measurement,
+    // no forced html/body sizing, and no vh rewriting or bridge height plumbing.
+    expect(built).not.toContain('report_height');
+    expect(built).not.toContain('ResizeObserver');
+    expect(built).not.toContain('MutationObserver');
+    expect(built).not.toContain('freezeViewportCoupledBoxes');
+    expect(built).not.toContain('height: auto !important');
+    expect(built).not.toContain('min-height: 100%');
+    expect(built).not.toContain('background-attachment: fixed');
+    expect(built).not.toContain('--ailora-vh');
     const builtFragment = buildSandboxedBoardDocument(
       'brd_fragment',
       '片段',
@@ -3224,78 +3229,25 @@ describe('Ailora v9.0 Web App', () => {
       'cotton-paper',
     );
     expect(builtFragment).toContain('padding: 18px');
-    expect(builtFragment).toContain('report_height');
+    expect(builtFragment).not.toContain('report_height');
+    expect(builtFragment).not.toContain('--ailora-vh');
   });
 
-  it('rewrites vh/svh/lvh/dvh units safely via HTML/CSS scanners without corrupting scripts or selectors', () => {
+  it('preserves native CSS viewport units in embedded documents instead of rewriting them', () => {
     const busyDoc = [
       '<!doctype html><html><head><style>',
-      '/* comment 100vh untouched */',
-      '.h-100vh { color: red; }',
-      '.p20vh { --my-100vh: 400px; }',
-      '.hero { padding: 20vh 0 14vh; min-height: 100SVH; margin-top: +10vh; line-height: .5lvh; width: 1e2vh; }',
-      '.grid { inset: -6vh 0 -6vh; background: url(sprite-2vh.svg); }',
-      '.bar { height: calc(100dvh - 40px); content: "20vh"; }',
-      '[data-h=100vh] { padding-top: 5.5vh; }',
-      '@media (min-height: 70vh) { .m { min-height: 40vh; } }',
-      '@supports (height: 100dvh) { .s { height: 20vh; } }',
-      '@container (min-height: 70vh) { .c { padding-top: 10vh; } }',
-      '#10vh { color: blue; }',
-      '</style ></head>',
-      '<body data-style="padding: 99vh" style="font-family: \'A\'; padding-bottom: 12vh">',
-      '<!-- <script> --><style>.real{height:30vh}</style>',
-      '<p>Use style="height: 100vh" in CSS</p>',
-      '<div data-a="style=\'b"></div>',
-      '<div data-style="height: 88vh"></div>',
-      '<div style=height:100vh></div>',
-      '<div style="content: &quot;20vh&quot;; padding: 8vh"></div>',
-      '<div style=\'font-family: "Foo 20vh"; height: 10vh\'></div>',
-      '<textarea><style>.t{height:100vh}</style></textarea>',
-      '<script>const label = "100vh"; const s = "<style>.x{height:100vh}</style>";</script >',
-      '<main>内容</main></body></html>',
+      '.hero { padding: 20vh 0 14vh; min-height: 100SVH; height: calc(100dvh - 40px); }',
+      '</style></head>',
+      '<body style="padding-bottom: 12vh"><main>内容</main></body></html>',
     ].join('\n');
 
-    const full = buildSandboxedBoardDocument('brd_busy', '忙', busyDoc, 'cotton-paper', {}, [], {
-      viewportHeightPx: 900,
-    });
-    expect(full).toContain('--ailora-vh:9.00px;');
-    expect(full).toContain(
-      'padding: calc(20*var(--ailora-vh,8.20px)) 0 calc(14*var(--ailora-vh,8.20px))',
-    );
-    expect(full).toContain('min-height: calc(100*var(--ailora-vh,8.20px))');
-    expect(full).toContain('margin-top: calc(10*var(--ailora-vh,8.20px))');
-    expect(full).toContain('line-height: calc(.5*var(--ailora-vh,8.20px))');
-    expect(full).toContain('width: 1e2vh;');
-    expect(full).toContain(
-      'inset: calc(-6*var(--ailora-vh,8.20px)) 0 calc(-6*var(--ailora-vh,8.20px))',
-    );
-    expect(full).toContain('url(sprite-2vh.svg)');
-    expect(full).toContain('[data-h=100vh] { padding-top: calc(5.5*var(--ailora-vh,8.20px)); }');
-    expect(full).toContain(
-      '@media (min-height: 70vh) { .m { min-height: calc(40*var(--ailora-vh,8.20px)); } }',
-    );
-    expect(full).toContain(
-      '@supports (height: 100dvh) { .s { height: calc(20*var(--ailora-vh,8.20px)); } }',
-    );
-    expect(full).toContain(
-      '@container (min-height: 70vh) { .c { padding-top: calc(10*var(--ailora-vh,8.20px)); } }',
-    );
-    expect(full).toContain('#10vh { color: blue; }');
-    expect(full).toContain('.h-100vh { color: red; }');
-    expect(full).toContain('.p20vh { --my-100vh: 400px; }');
-    expect(full).toContain('/* comment 100vh untouched */');
-    expect(full).toContain('content: "20vh"');
-    expect(full).toContain('padding-bottom: calc(12*var(--ailora-vh,8.20px))');
-    expect(full).not.toContain('padding: 99vh');
-    expect(full).toContain('.real{height:calc(30*var(--ailora-vh,8.20px))}');
-    expect(full).toContain('<p>Use style="height: 100vh" in CSS</p>');
-    expect(full).toContain('data-style="height: 88vh"');
-    expect(full).toContain('style=height:calc(100*var(--ailora-vh,8.20px))');
-    expect(full).toContain('content: &quot;20vh&quot;; padding: calc(8*var(--ailora-vh,8.20px))');
-    expect(full).toContain('font-family: "Foo 20vh"; height: calc(10*var(--ailora-vh,8.20px))');
-    expect(full).toContain('<textarea><style>.t{height:100vh}</style></textarea>');
-    expect(full).toContain('const label = "100vh";');
-    expect(full).toContain('"<style>.x{height:100vh}</style>"');
+    const full = buildSandboxedBoardDocument('brd_busy', '忙', busyDoc, 'cotton-paper');
+    expect(full).toContain('padding: 20vh 0 14vh;');
+    expect(full).toContain('min-height: 100SVH;');
+    expect(full).toContain('height: calc(100dvh - 40px);');
+    expect(full).toContain('padding-bottom: 12vh');
+    expect(full).not.toContain('--ailora-vh');
+    expect(full).not.toContain('calc(100*var(');
 
     const preview = buildSandboxedBoardDocument('brd_busy', '忙', busyDoc, 'cotton-paper', {}, [], {
       preview: true,
@@ -4891,6 +4843,175 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
     const three = renderDeliveryMessage(deliveryItems(3));
     expect(three.container.querySelectorAll('.deliverable-doc-card')).toHaveLength(3);
     expect(screen.queryByRole('button', { name: /查看全部/ })).toBeNull();
+  });
+
+  it('renders standalone HTML file blocks as existing document cards with the existing download menu and original bytes', async () => {
+    // Pure helper maps delivery_group items and standalone file blocks without mutating or
+    // deduplicating by id (contract correctness guarantees one presentation, not display dedupe).
+    expect(
+      collectDeliveryItems([
+        {
+          type: 'delivery_group',
+          group_id: 'dg_same',
+          run_id: 'run_1',
+          items: [{ library_item_id: 'lib_same', title: '同.html', kind: 'html_preview' }],
+        },
+        {
+          type: 'file',
+          title: '同.html',
+          mime_type: 'text/html',
+          library_item_id: 'lib_same',
+        },
+      ]),
+    ).toHaveLength(2);
+    expect(
+      collectDeliveryItems([{ type: 'file', title: '无附件.html', mime_type: 'text/html' }]),
+    ).toHaveLength(0);
+
+    const copy = getCopy('zh-CN');
+    const rawA = '<!doctype html><html><body><h1>第一份</h1></body></html>';
+    const rawB = '<!doctype html><html><body><h1>第二份</h1></body></html>';
+    const rawC = '<!doctype html><html><body><h1>第三份</h1></body></html>';
+    const rawById: Record<string, string> = {
+      lib_html_a: rawA,
+      lib_html_b: rawB,
+      lib_html_c: rawC,
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const match = /^\/api\/library\/(lib_html_[abc])\/raw$/.exec(url);
+      if (match?.[1] && rawById[match[1]] !== undefined) {
+        return new Response(rawById[match[1]], {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(ailoraApi, 'getLibraryPreview').mockResolvedValue(null as never);
+    const capturedBlobs: Blob[] = [];
+    const downloads: string[] = [];
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: vi.fn((blob: Blob) => {
+        capturedBlobs.push(blob);
+        return 'blob:mock-html';
+      }),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      downloads.push(this.download);
+    });
+    const renderFiles = (files: readonly Record<string, unknown>[]) => {
+      const message = {
+        id: 'msg_html_files',
+        thread_id: 'thread_main',
+        role: 'ailora' as const,
+        content_json: JSON.stringify({
+          text: '三份网页文件都在下面。',
+          blocks: files,
+        }),
+        client_mutation_id: null,
+        run_id: null,
+        unread: 0,
+        created_at: '2026-12-14T08:00:00.000Z',
+      };
+      return render(
+        <ChatStream
+          threadId="thread_main"
+          messages={[message]}
+          streamingText={null}
+          copy={copy}
+          locale="zh-CN"
+          timezone="Asia/Shanghai"
+          chapterDate="十二月十四日"
+          onResolveChoice={() => undefined}
+          onApproveSlip={() => undefined}
+          onSelectThemeFromSlip={() => undefined}
+        />,
+      );
+    };
+    try {
+      const fileBlocks = [
+        {
+          type: 'file',
+          title: '一.html',
+          mime_type: 'text/html',
+          bytes: rawA.length,
+          library_item_id: 'lib_html_a',
+        },
+        {
+          type: 'file',
+          title: '二.html',
+          mime_type: 'text/html',
+          bytes: rawB.length,
+          library_item_id: 'lib_html_b',
+        },
+        {
+          type: 'file',
+          title: '三.html',
+          mime_type: 'text/html',
+          bytes: rawC.length,
+          library_item_id: 'lib_html_c',
+        },
+      ];
+      const rendered = renderFiles(fileBlocks);
+      expect(rendered.container.querySelectorAll('.deliverable-doc-card')).toHaveLength(3);
+      expect(rendered.container.querySelectorAll('.board-preview-card')).toHaveLength(0);
+      const trigger = within(rendered.container).getByRole('button', { name: '下载成果' });
+      expect(trigger.className).toContain('bubble-download-trigger');
+      fireEvent.click(trigger);
+      const menu = screen.getByRole('menu', { name: '下载成果' });
+      const labels = within(menu)
+        .getAllByRole('menuitem')
+        .map((node) => node.textContent);
+      expect(labels).toEqual(['打包下载原文件（ZIP）']);
+      fireEvent.click(within(menu).getAllByRole('menuitem')[0]!);
+      await waitFor(() => {
+        expect(downloads).toHaveLength(1);
+      });
+      const fetchedUrls = fetchMock.mock.calls.map((call) => String(call[0]));
+      expect(fetchedUrls).toEqual(
+        expect.arrayContaining([
+          '/api/library/lib_html_a/raw',
+          '/api/library/lib_html_b/raw',
+          '/api/library/lib_html_c/raw',
+        ]),
+      );
+      cleanup();
+
+      // A single HTML file block offers the existing original-HTML download and preserves
+      // the exact raw .html bytes and filename.
+      const single = renderFiles([fileBlocks[0]!]);
+      expect(single.container.querySelectorAll('.deliverable-doc-card')).toHaveLength(1);
+      fireEvent.click(within(single.container).getByRole('button', { name: '下载成果' }));
+      const singleMenu = screen.getByRole('menu', { name: '下载成果' });
+      const singleItems = within(singleMenu).getAllByRole('menuitem');
+      expect(singleItems[0]?.textContent).toBe('下载 HTML 文件');
+      fireEvent.click(singleItems[0]!);
+      await waitFor(() => {
+        expect(capturedBlobs.length).toBeGreaterThan(0);
+      });
+      const downloaded = capturedBlobs.at(-1)!;
+      expect(await downloaded.text()).toBe(rawA);
+      expect(downloads.at(-1)).toBe('一.html');
+    } finally {
+      anchorClick.mockRestore();
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        value: originalCreate,
+      });
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        configurable: true,
+        value: originalRevoke,
+      });
+      vi.unstubAllGlobals();
+    }
   });
 
   it('removes inline expand controls from delivered documents and opens the reader on card click', async () => {

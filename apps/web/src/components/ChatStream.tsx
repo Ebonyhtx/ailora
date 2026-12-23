@@ -210,6 +210,31 @@ interface WorkerDeliveryGroup {
   readonly items: readonly DeliveryGroupItem[];
 }
 
+/**
+ * Collects delivery cards for a message from its existing block shapes: canonical worker
+ * `delivery_group.items` plus standalone `file` blocks that reference a Collection item.
+ * This is a pure display mapping — it never mutates or forges delivery_group/run metadata.
+ */
+export function collectDeliveryItems(blocks: readonly ContentBlock[]): DeliveryGroupItem[] {
+  const items: DeliveryGroupItem[] = [];
+  for (const block of blocks) {
+    if (block.type === 'delivery_group') {
+      items.push(...block.items);
+      continue;
+    }
+    if (block.type === 'file' && block.library_item_id) {
+      items.push({
+        library_item_id: block.library_item_id,
+        title: block.title,
+        kind: 'file',
+        mime_type: block.mime_type,
+        ...(block.bytes !== undefined ? { bytes: block.bytes } : {}),
+      });
+    }
+  }
+  return items;
+}
+
 function groupDeliveryItemsByWorker(items: readonly DeliveryGroupItem[]): WorkerDeliveryGroup[] {
   const groups = new Map<string, { label: string; items: DeliveryGroupItem[] }>();
   for (const item of items) {
@@ -2063,9 +2088,7 @@ export function ChatStream({
   };
 
   const openMessageMenu = (msg: MessageRecord, parsed: ParsedDialogueOrSlip, anchor: DOMRect) => {
-    const items = (parsed.blocks ?? []).flatMap((blk) =>
-      blk.type === 'delivery_group' ? blk.items : [],
-    );
+    const items = collectDeliveryItems(parsed.blocks ?? []);
     const text = (parsed.text ?? '').trim();
     if ((!text && items.length === 0) || (msg.role !== 'user' && msg.role !== 'ailora')) return;
     const width = 180;
@@ -3073,7 +3096,7 @@ export function ChatStream({
     const attachments = hasDeliveryGroup ? [] : (parsed.attachments ?? []);
     const refs = parsed.refs ?? [];
     const bubbleText = (parsed.text ?? '').trim();
-    const deliveryItems = blocks.flatMap((blk) => (blk.type === 'delivery_group' ? blk.items : []));
+    const deliveryItems = collectDeliveryItems(blocks);
     const actionCopyText = bubbleText || deliveryItems.map((item) => item.title).join('\n');
     const actionReplyText = bubbleText || deliveryItems.map((item) => item.title).join('、');
     const canHoverAct =

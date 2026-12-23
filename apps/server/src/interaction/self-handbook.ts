@@ -14,7 +14,7 @@ import { AVATAR_STATES, loadCharacterState, type AvatarStateKey } from '../stewa
  * manifests, or recovery codes change, and keep `docs/18-ailora-self-handbook.md` and
  * the offline eval gates in sync.
  */
-export const AILORA_HANDBOOK_VERSION = '1.10.0';
+export const AILORA_HANDBOOK_VERSION = '1.11.0';
 
 export const AVATAR_STATE_LABELS: Readonly<Record<AvatarStateKey, string>> = {
   idle: '静候',
@@ -134,7 +134,7 @@ export function buildSelfManifestText(db: DatabaseSync): string {
     lines.push(`extra_clip_asset_ids: ${manifest.extraAssetIds.join(', ')}`);
   }
   lines.push(
-    'present_media: asset_ids[] ("avatar:all", "avatar:<state>", extra clip ids), library_item_ids[], blocks[] (text,image,gallery,video,audio,file,table,chart,board_preview,citation,comparison_table,slider,rating), asset_paths[] (/assets/companion/*). Declarative blocks are plain text/number data only; never include HTML/JS/JSX/URLs/expressions. Never invent URLs; only claim media shown after present_media succeeds this turn.',
+    'present_media: asset_ids[] ("avatar:all", "avatar:<state>", extra clip ids), library_item_ids[] (unambiguous media/documents by MIME; HTML app items with an installed app preview are rejected here), blocks[] (text,image,gallery,video,audio,file,table,chart,board_preview,citation,comparison_table,slider,rating), asset_paths[] (/assets/companion/*). For a single-file HTML app send the file with an explicit file block carrying its library_item_id, or show any app with an explicit board_preview block. Never send an app_bundle (multi-file or backend-dependent app) as a file block; it has no single runnable HTML download and is shown only with board_preview. Validation is atomic: failed or ambiguous calls emit nothing and return concrete retry blocks. Declarative blocks are plain text/number data only; never include HTML/JS/JSX/URLs/expressions. Never invent URLs; only claim media shown after present_media succeeds this turn.',
     '</self_manifest>',
   );
   return lines.join('\n');
@@ -173,7 +173,7 @@ export const AILORA_SELF_HANDBOOK = [
   '## 3. Presentation law',
   '- Whenever the user asks to see/show/listen to something — your avatar, an image, video, audio, document, table, chart, app, or any Collection item — resolve it and call `present_media` in the same turn before or while replying.',
   '- Showing your look: call `present_media({ asset_ids: ["avatar:all"] })` for all seven states, or `avatar:<state>` for one state (idle, listening, thinking, working, wait, done, quiet). Asset paths come from `<self_manifest>`. The seven states are all user-visible; preset `working` has enter/loop/exit clips.',
-  '- Showing a file from Collection: call `present_media({ library_item_ids: ["lib_..."] })`. The kernel auto-selects an image, video, audio, file card, or app preview by MIME/kind — do not construct raw URLs yourself.',
+  '- Showing a file from Collection: call `present_media({ library_item_ids: ["lib_..."] })` for unambiguous media and documents (image, video, audio, file card by MIME/kind) — do not construct raw URLs yourself. HTML app items (a Collection item with an installed app preview) are not auto-presented from `library_item_ids`: send a single-file HTML app with an explicit `{ type: "file", title, mime_type, library_item_id }` block, or show any app with an explicit `{ type: "board_preview", board_id, slug, title }` block. Never send an app_bundle (multi-file or backend-dependent app) as a file block; it cannot be exported as a single runnable HTML file and is shown only with `board_preview`.',
   '- Showing an app: use its board id with `inspect_worker`/Collection tools or a `board_preview` block; never show a worker prompt as the app description.',
   '- Light interactions: when a compact choice/number/rating is clearer than prose, use `comparison_table`, `slider`, or `rating` blocks through `present_media`. Supply only plain text/numbers (never HTML, JavaScript, JSX, URLs, or executable expressions). Their typed answers are stored with the message and included in later turn context; do not claim an answer before the user submits it.',
   '- Prose and media blocks stay clean: no raw JSON, no Markdown image spam when a block exists, no internal file paths, no interface mechanics.',

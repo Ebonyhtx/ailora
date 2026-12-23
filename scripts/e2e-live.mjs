@@ -1956,6 +1956,85 @@ async function main() {
           await deliveryPage.close();
         }
 
+        // Standalone HTML file blocks reuse existing document cards + three-dot download menu.
+        const standaloneHtmlTitles = ['一.html', '二.html', '三.html'];
+        const standaloneHtmlPage = await openFixturePage(
+          fixtureMessages([
+            { text: '三份网页文件都在下面。' },
+            {
+              text: '',
+              blocks: standaloneHtmlTitles.map((title, idx) => ({
+                type: 'file',
+                title,
+                mime_type: 'text/html',
+                bytes: 1200 + idx,
+                library_item_id: `lib_fx_html_${idx + 1}`,
+              })),
+            },
+          ]),
+          { width: 1360, height: 860 },
+          async (fixturePage) => {
+            await fixturePage.route(/\/api\/library\/lib_fx_html_\d+\/preview/, async (route) => {
+              await route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify({
+                  kind: 'text',
+                  text: '<!doctype html><html><body><h1>网页文件</h1><p>离线预览内容</p></body></html>',
+                  truncated: false,
+                }),
+              });
+            });
+          },
+        );
+        try {
+          await standaloneHtmlPage.locator('.deliverable-doc-card').first().waitFor({
+            state: 'visible',
+            timeout: 8_000,
+          });
+          const standaloneCardCount = await standaloneHtmlPage
+            .locator('.deliverable-doc-card')
+            .count();
+          if (standaloneCardCount !== 3) {
+            throw new Error(`Expected 3 standalone HTML doc cards, got ${standaloneCardCount}`);
+          }
+          if ((await standaloneHtmlPage.locator('.board-preview-card').count()) !== 0) {
+            throw new Error('Standalone HTML file blocks must not render app preview cards');
+          }
+          const standaloneRow = standaloneHtmlPage.locator(
+            '.bubble-row[data-message-id="msg_fx_a_1"]',
+          );
+          await standaloneRow.locator('.bubble-paper').hover();
+          await standaloneHtmlPage.waitForTimeout(300);
+          await standaloneRow.locator('.bubble-download-trigger').click();
+          const standaloneDownloadMenu = standaloneHtmlPage.locator('.delivery-download-menu');
+          await standaloneDownloadMenu.waitFor({ state: 'visible', timeout: 4_000 });
+          const standaloneMenuText = await standaloneDownloadMenu.innerText();
+          if (!standaloneMenuText.includes('打包下载原文件')) {
+            throw new Error(
+              `Standalone HTML download menu missing original option: ${standaloneMenuText}`,
+            );
+          }
+          await standaloneHtmlPage.waitForTimeout(320);
+          await standaloneHtmlPage.screenshot({
+            path: join(screenshotsDir, 'S10-11e-standalone-html-files.png'),
+          });
+          await standaloneHtmlPage.keyboard.press('Escape');
+          await standaloneHtmlPage.setViewportSize({ width: 390, height: 844 });
+          await standaloneHtmlPage.waitForTimeout(350);
+          const standaloneMobileIntegrity = await assertChatDomIntegrity(standaloneHtmlPage);
+          if (standaloneMobileIntegrity.horizOverflow > 4) {
+            throw new Error(
+              `Standalone HTML files mobile overflow: ${standaloneMobileIntegrity.horizOverflow}px`,
+            );
+          }
+          await standaloneHtmlPage.screenshot({
+            path: join(screenshotsDir, 'S10-11f-standalone-html-files-mobile.png'),
+          });
+        } finally {
+          await standaloneHtmlPage.close();
+        }
+
         // Receipt provenance drawer (desktop hover entry + mobile Companion entry), ADR-0070.
         const receiptFixture = {
           message_id: 'msg_fx_a_0',
@@ -2213,6 +2292,255 @@ async function main() {
           });
         } finally {
           await avatarPage.close();
+        }
+
+        // Real Collection embedded preview (Phase 0 / ADR-0082): a long HTML app must keep
+        // the iframe's real viewport, scroll internally, and preserve normal Web semantics
+        // (TOC jump, back-to-top, sticky, fixed, 100vh, scroll events) instead of auto-height.
+        const longPreviewHtml = [
+          '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8" /><style>',
+          'html, body { margin: 0; padding: 0; }',
+          'body { font-family: system-ui, sans-serif; background: #f6f1e7; color: #2b2319; }',
+          '#bar { position: sticky; top: 0; z-index: 20; display: flex; gap: 8px; align-items: center; height: 56px; padding: 0 12px; background: #fffaf0; border-bottom: 1px solid #ddcfb8; }',
+          '#bar button { min-height: 44px; padding: 0 12px; }',
+          '#hero { height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; background: #efe4d0; }',
+          'section.block { min-height: 120vh; padding: 84px 20px 28px; border-top: 1px solid #d8c9b2; font-size: 28px; font-weight: 600; }',
+          '#fixed-badge { position: fixed; right: 12px; bottom: 12px; z-index: 30; background: #2b2319; color: #fffaf0; padding: 8px 12px; border-radius: 999px; }',
+          '</style></head><body>',
+          '<header id="bar"><strong>长卷预览</strong><button id="toc-6" type="button">跳到第六节</button><button id="top" type="button">回到顶部</button></header>',
+          '<main id="hero"><h1>长卷示例</h1><p>真实视口</p></main>',
+          ...[1, 2, 3, 4, 5, 6, 7, 8].map(
+            (idx) => `<section class="block" id="section-${idx}">第 ${idx} 节</section>`,
+          ),
+          '<div id="fixed-badge">固定角标</div>',
+          '<script>',
+          'window.__scrollEvents = 0;',
+          "window.addEventListener('scroll', function () { window.__scrollEvents += 1; });",
+          "document.getElementById('toc-6').addEventListener('click', function () { document.getElementById('section-6').scrollIntoView(); });",
+          "document.getElementById('top').addEventListener('click', function () { window.scrollTo(0, 0); });",
+          '</script></body></html>',
+        ].join('\n');
+        const previewPage = await page.context().newPage();
+        const previewErrors = [];
+        previewPage.on('pageerror', (err) => previewErrors.push(err.message));
+        await previewPage.setViewportSize({ width: 1360, height: 860 });
+        await previewPage.goto(baseHttpUrl, { waitUntil: 'domcontentloaded' });
+        await previewPage.locator('#chatScroll').waitFor({ state: 'visible', timeout: 10_000 });
+        const createdPreviewBoard = await previewPage.evaluate(async (html) => {
+          const uploadRes = await fetch('/api/library/upload', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({
+              title: '长卷预览回归.html',
+              mime_type: 'text/html',
+              content_text: html,
+            }),
+          });
+          if (!uploadRes.ok) {
+            throw new Error(`Preview fixture upload failed: ${uploadRes.status}`);
+          }
+          const item = await uploadRes.json();
+          const promoteRes = await fetch(
+            `/api/library/${encodeURIComponent(item.id)}/promote-board`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              credentials: 'include',
+              body: JSON.stringify({}),
+            },
+          );
+          if (!promoteRes.ok) {
+            throw new Error(`Preview fixture promote failed: ${promoteRes.status}`);
+          }
+          const board = await promoteRes.json();
+          return { itemId: item.id, boardId: board.id, title: board.title };
+        }, longPreviewHtml);
+        const waitForFrame = async (frame, predicate, label, timeoutMs = 6_000) => {
+          const deadline = Date.now() + timeoutMs;
+          while (Date.now() < deadline) {
+            if (await predicate().catch(() => false)) return;
+            await previewPage.waitForTimeout(80);
+          }
+          throw new Error(`Timed out waiting for ${label}`);
+        };
+        const assertFrameSemantics = async (frame, label) => {
+          const initial = await frame.evaluate(() => {
+            const bar = document.getElementById('bar');
+            const badge = document.getElementById('fixed-badge');
+            const hero = document.getElementById('hero');
+            return {
+              innerHeight: window.innerHeight,
+              scrollHeight: document.documentElement.scrollHeight,
+              scrollY: window.scrollY,
+              heroHeight: hero ? hero.getBoundingClientRect().height : 0,
+              stickyTop: bar ? bar.getBoundingClientRect().top : 999,
+              fixedRight: badge ? window.innerWidth - badge.getBoundingClientRect().right : 999,
+              fixedBottom: badge ? window.innerHeight - badge.getBoundingClientRect().bottom : 999,
+            };
+          });
+          if (initial.scrollHeight < initial.innerHeight * 3) {
+            throw new Error(
+              `${label}: long document did not overflow its real viewport: ${JSON.stringify(initial)}`,
+            );
+          }
+          if (Math.abs(initial.heroHeight - initial.innerHeight) > 2) {
+            throw new Error(
+              `${label}: 100vh did not match the real viewport: ${JSON.stringify(initial)}`,
+            );
+          }
+          await frame.locator('#toc-6').click();
+          await waitForFrame(
+            frame,
+            async () => (await frame.evaluate(() => window.scrollY)) > initial.innerHeight * 3,
+            `${label} TOC jump scroll`,
+          );
+          const scrolled = await frame.evaluate(() => {
+            const bar = document.getElementById('bar');
+            const badge = document.getElementById('fixed-badge');
+            return {
+              scrollY: window.scrollY,
+              scrollEvents: window.__scrollEvents,
+              stickyTop: bar ? bar.getBoundingClientRect().top : 999,
+              fixedRight: badge ? window.innerWidth - badge.getBoundingClientRect().right : 999,
+              fixedBottom: badge ? window.innerHeight - badge.getBoundingClientRect().bottom : 999,
+            };
+          });
+          if (scrolled.scrollEvents < 1) {
+            throw new Error(`${label}: scroll event did not fire inside the viewport`);
+          }
+          if (Math.abs(scrolled.stickyTop) > 1) {
+            throw new Error(`${label}: sticky header did not stay pinned: ${scrolled.stickyTop}`);
+          }
+          if (Math.abs(scrolled.fixedRight - 12) > 2 || Math.abs(scrolled.fixedBottom - 12) > 2) {
+            throw new Error(
+              `${label}: fixed badge lost viewport anchoring: ${JSON.stringify(scrolled)}`,
+            );
+          }
+          await frame.locator('#top').click();
+          await waitForFrame(
+            frame,
+            async () => (await frame.evaluate(() => window.scrollY)) <= 1,
+            `${label} back-to-top scroll`,
+          );
+          return initial;
+        };
+        try {
+          await ensureRibbonOpen(previewPage);
+          await previewPage.locator('nav.bookmark-ribbon button[aria-label="收藏"]').click();
+          const collectionSurface = previewPage.locator('.workspace-surface');
+          await collectionSurface.waitFor({ state: 'visible', timeout: 8_000 });
+          await collectionSurface
+            .getByRole('button', { name: createdPreviewBoard.title })
+            .first()
+            .click();
+          const previewIframe = previewPage.locator('iframe.collection-preview-frame');
+          await previewIframe.waitFor({ state: 'visible', timeout: 8_000 });
+          const iframeHandle = await previewIframe.elementHandle();
+          if (!iframeHandle) throw new Error('Collection preview iframe element missing');
+          const frame = await iframeHandle.contentFrame();
+          if (!frame) throw new Error('Collection preview iframe contentFrame missing');
+          await frame.waitForSelector('#toc-6', { timeout: 8_000 });
+          const iframeMeta = await previewIframe.evaluate((el) => ({
+            height: el.getBoundingClientRect().height,
+            inlineHeight: el.style.height,
+            autoHeightAttr: el.getAttribute('data-auto-height'),
+          }));
+          if (iframeMeta.inlineHeight || iframeMeta.autoHeightAttr !== null) {
+            throw new Error(
+              `Collection preview kept dynamic height plumbing: ${JSON.stringify(iframeMeta)}`,
+            );
+          }
+          const iframeSrcdoc = (await iframeHandle.getAttribute('srcdoc')) ?? '';
+          if (/report_height|--ailora-vh|height:\s*auto\s*!important/.test(iframeSrcdoc)) {
+            throw new Error('Collection preview srcdoc still contains auto-height/vh plumbing');
+          }
+          const embeddedInitial = await assertFrameSemantics(frame, 'embedded');
+          if (Math.abs(embeddedInitial.innerHeight - iframeMeta.height) > 4) {
+            throw new Error(
+              `Collection preview iframe height is not its container viewport: ${JSON.stringify({ embeddedInitial, iframeMeta })}`,
+            );
+          }
+          await previewIframe.scrollIntoViewIfNeeded();
+          await frame.locator('#toc-6').click();
+          await waitForFrame(
+            frame,
+            async () =>
+              (await frame.evaluate(() => window.scrollY)) > embeddedInitial.innerHeight * 3,
+            'desktop screenshot scroll',
+          );
+          await previewPage.screenshot({
+            path: join(screenshotsDir, 'S10-13-collection-preview-longapp.png'),
+          });
+
+          // Standalone regression control: opening the same raw HTML file directly matches
+          // the embedded behavior (scroll jump, sticky/fixed, 100vh, back to top).
+          const standalone = await page.context().newPage();
+          try {
+            await standalone.setViewportSize({ width: 1360, height: 860 });
+            await standalone.setContent(longPreviewHtml, { waitUntil: 'load' });
+            const standaloneInitial = await standalone.evaluate(() => ({
+              innerHeight: window.innerHeight,
+              heroHeight: document.getElementById('hero')?.getBoundingClientRect().height ?? 0,
+            }));
+            if (Math.abs(standaloneInitial.heroHeight - standaloneInitial.innerHeight) > 2) {
+              throw new Error(`Standalone 100vh mismatch: ${JSON.stringify(standaloneInitial)}`);
+            }
+            await standalone.locator('#toc-6').click();
+            const standaloneDeadline = Date.now() + 4_000;
+            let standaloneScrolled = 0;
+            while (Date.now() < standaloneDeadline) {
+              standaloneScrolled = await standalone.evaluate(() => window.scrollY);
+              if (standaloneScrolled > standaloneInitial.innerHeight * 3) break;
+              await standalone.waitForTimeout(80);
+            }
+            if (standaloneScrolled <= standaloneInitial.innerHeight * 3) {
+              throw new Error('Standalone TOC jump did not scroll');
+            }
+            const standaloneSticky = await standalone.evaluate(() => ({
+              stickyTop: document.getElementById('bar')?.getBoundingClientRect().top ?? 999,
+              scrollEvents: window.__scrollEvents,
+            }));
+            if (Math.abs(standaloneSticky.stickyTop) > 1 || standaloneSticky.scrollEvents < 1) {
+              throw new Error(
+                `Standalone sticky/scroll mismatch: ${JSON.stringify(standaloneSticky)}`,
+              );
+            }
+            await standalone.locator('#top').click();
+            await standalone.waitForFunction(() => window.scrollY <= 1, undefined, {
+              timeout: 4_000,
+            });
+          } finally {
+            await standalone.close();
+          }
+
+          await previewPage.setViewportSize({ width: 390, height: 844 });
+          await previewPage.waitForTimeout(350);
+          const mobileFrameMeta = await previewIframe.evaluate((el) => ({
+            height: el.getBoundingClientRect().height,
+          }));
+          const mobileEmbeddedInitial = await assertFrameSemantics(frame, 'embedded-mobile');
+          if (Math.abs(mobileEmbeddedInitial.innerHeight - mobileFrameMeta.height) > 4) {
+            throw new Error(
+              `Mobile preview iframe height mismatch: ${JSON.stringify({ mobileEmbeddedInitial, mobileFrameMeta })}`,
+            );
+          }
+          await previewIframe.scrollIntoViewIfNeeded();
+          await frame.locator('#toc-6').click();
+          await waitForFrame(
+            frame,
+            async () =>
+              (await frame.evaluate(() => window.scrollY)) > mobileEmbeddedInitial.innerHeight * 3,
+            'mobile screenshot scroll',
+          );
+          await previewPage.screenshot({
+            path: join(screenshotsDir, 'S10-13b-collection-preview-longapp-mobile.png'),
+          });
+          if (previewErrors.length > 0) {
+            throw new Error(`Collection preview page errors: ${previewErrors.join('; ')}`);
+          }
+        } finally {
+          await previewPage.close();
         }
 
         return { mobileIntegrity, ribbonScrollBouncePx };

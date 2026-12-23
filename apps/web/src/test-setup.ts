@@ -26,6 +26,31 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
   globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
 }
 
+// jsdom's Blob predates the standard arrayBuffer()/text() helpers used by real-browser
+// download/export flows. Fill the gap in tests via FileReader so the real code path runs.
+if (typeof Blob !== 'undefined') {
+  if (typeof Blob.prototype.arrayBuffer !== 'function') {
+    Blob.prototype.arrayBuffer = function arrayBuffer(this: Blob): Promise<ArrayBuffer> {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as ArrayBuffer);
+        reader.onerror = () => reject(reader.error ?? new Error());
+        reader.readAsArrayBuffer(this);
+      });
+    };
+  }
+  if (typeof Blob.prototype.text !== 'function') {
+    Blob.prototype.text = function text(this: Blob): Promise<string> {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(reader.error ?? new Error());
+        reader.readAsText(this);
+      });
+    };
+  }
+}
+
 // jsdom lacks PointerEvent constructor used by Base UI click dispatch with modifiers.
 if (typeof window !== 'undefined' && typeof window.PointerEvent === 'undefined') {
   class PointerEventPolyfill extends MouseEvent {

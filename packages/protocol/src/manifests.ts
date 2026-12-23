@@ -473,10 +473,7 @@ export const BoardActionSchema = z.enum([
   'propose_goal',
   'request_approval',
   'app_action',
-  'report_height',
 ]);
-
-export const BOARD_BRIDGE_MAX_REPORTED_HEIGHT = 24_000;
 
 export const BoardManifestSchema = z
   .object({
@@ -507,25 +504,6 @@ export const BoardBridgeEnvelopeSchema = z
   })
   .strict()
   .superRefine((envelope, ctx) => {
-    if (envelope.action === 'report_height') {
-      const keys = Object.keys(envelope.payload);
-      const height = envelope.payload['height'];
-      if (
-        keys.length !== 1 ||
-        typeof height !== 'number' ||
-        !Number.isFinite(height) ||
-        !Number.isInteger(height) ||
-        height < 0 ||
-        height > BOARD_BRIDGE_MAX_REPORTED_HEIGHT
-      ) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['payload', 'height'],
-          message: 'report_height payload must be exactly { height: integer 0..24000 }',
-        });
-      }
-      return;
-    }
     if (envelope.action !== 'app_action') return;
     const actionId = envelope.payload['action_id'];
     if (typeof actionId !== 'string' || !/^[a-z][a-z0-9_-]{1,47}$/.test(actionId)) {

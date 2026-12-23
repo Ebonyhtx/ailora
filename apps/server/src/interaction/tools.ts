@@ -150,21 +150,40 @@ interface LibraryBlockRow {
   readonly artifact_kind: string;
   readonly mime_type: string;
   readonly bytes: number;
+  readonly presentation_surface?: string | null;
+  readonly storage_path?: string | null;
 }
+
+function isHtmlLibraryRow(
+  row: Pick<LibraryBlockRow, 'artifact_kind' | 'mime_type' | 'storage_path'>,
+): boolean {
+  if (row.artifact_kind === 'html_preview') return true;
+  const mime = (row.mime_type ?? '').toLowerCase();
+  if (mime.includes('html')) return true;
+  const path = (row.storage_path ?? '').toLowerCase().split(/[?#]/)[0] ?? '';
+  return /\.html?$/.test(path);
+}
+
+const LIBRARY_BLOCK_COLUMNS =
+  'id, title, artifact_kind, mime_type, bytes, presentation_surface, storage_path';
 
 function validatePresentMediaBlocks(
   db: DatabaseSync,
   blocks: readonly ContentBlock[],
   reservedDeclarativeIds?: ReadonlySet<string>,
-): { readonly valid: ContentBlock[]; readonly issues: string[] } {
+): { readonly valid: ContentBlock[]; readonly issues: string[]; readonly blocking: boolean } {
   const valid: ContentBlock[] = [];
   const issues: string[] = [];
+  let blocking = false;
   const declarativeBlockIds = new Set<string>();
-  const libraryExists = (id: string): boolean =>
-    Boolean(
-      db.prepare('SELECT id FROM library_items WHERE id = ? AND deleted_at IS NULL').get(id) as
-        { id: string } | undefined,
-    );
+  const getLibraryRow = (id: string): LibraryBlockRow | undefined =>
+    db
+      .prepare(
+        `SELECT ${LIBRARY_BLOCK_COLUMNS}
+         FROM library_items WHERE id = ? AND deleted_at IS NULL`,
+      )
+      .get(id) as LibraryBlockRow | undefined;
+  const libraryExists = (id: string): boolean => Boolean(getLibraryRow(id));
   const validateMediaUrl = (rawUrl: string): string | undefined => {
     const trimmed = rawUrl.trim();
     if (!trimmed) return 'media_url_empty';
@@ -197,12 +216,14 @@ function validatePresentMediaBlocks(
     // delivery_group blocks can reference fabricated run/library ids and trigger 404 previews.
     if (block.type === 'delivery_group') {
       issues.push('delivery_group_not_allowed_in_present_media');
+      blocking = true;
       continue;
     }
     if (block.type === 'comparison_table' || block.type === 'slider' || block.type === 'rating') {
       const parsedDeclarative = DeclarativeUiComponentSchema.safeParse(block);
       if (!parsedDeclarative.success) {
         issues.push(`invalid_declarative_block:${block.type}`);
+        blocking = true;
         continue;
       }
       if (
@@ -210,6 +231,7 @@ function validatePresentMediaBlocks(
         reservedDeclarativeIds?.has(parsedDeclarative.data.id)
       ) {
         issues.push(`duplicate_declarative_block_id:${parsedDeclarative.data.id}`);
+        blocking = true;
         continue;
       }
       declarativeBlockIds.add(parsedDeclarative.data.id);
@@ -239,10 +261,12 @@ function validatePresentMediaBlocks(
         | undefined;
       if (!board) {
         issues.push(`board_not_found:${block.board_id}`);
+        blocking = true;
         continue;
       }
       if (!board.entry_library_item_id || !board.entry_library_id) {
         issues.push(`board_entry_library_missing:${board.id}`);
+        blocking = true;
         continue;
       }
       // Model-authored previews must not forge verification states, surface kind, or library
@@ -273,8 +297,15 @@ function validatePresentMediaBlocks(
       'library_item_id' in sanitizedBlock && typeof sanitizedBlock.library_item_id === 'string'
         ? sanitizedBlock.library_item_id
         : undefined;
-    if (libraryItemId && !libraryExists(libraryItemId)) {
+    const linkedLibraryRow = libraryItemId ? getLibraryRow(libraryItemId) : undefined;
+    if (libraryItemId && !linkedLibraryRow) {
       issues.push(`library_item_not_found:${libraryItemId}`);
+      blocking = true;
+      continue;
+    }
+    if (sanitizedBlock.type === 'file' && linkedLibraryRow?.presentation_surface === 'app_bundle') {
+      issues.push(`app_bundle_cannot_be_sent_as_file:${libraryItemId}`);
+      blocking = true;
       continue;
     }
     const mediaUrls: string[] = [];
@@ -295,52 +326,30 @@ function validatePresentMediaBlocks(
     }
     if (urlIssue) {
       issues.push(urlIssue);
+      blocking = true;
       continue;
     }
     valid.push(sanitizedBlock);
   }
-  return { valid, issues };
+  return { valid, issues, blocking };
 }
 
-function buildLibraryItemBlock(db: DatabaseSync, row: LibraryBlockRow): ContentBlock {
+function findHtmlAppBoard(
+  db: DatabaseSync,
+  row: LibraryBlockRow,
+): { readonly id: string; readonly slug: string; readonly title: string } | undefined {
+  if (!isHtmlLibraryRow(row)) return undefined;
+  return db
+    .prepare(
+      'SELECT id, slug, title FROM boards WHERE entry_library_item_id = ? AND deleted_at IS NULL LIMIT 1',
+    )
+    .get(row.id) as
+    { readonly id: string; readonly slug: string; readonly title: string } | undefined;
+}
+
+function buildLibraryItemBlock(row: LibraryBlockRow): ContentBlock {
   const rawUrl = `/api/library/${encodeURIComponent(row.id)}/raw`;
   const mime = row.mime_type.toLowerCase();
-  if (row.artifact_kind === 'html_preview' || mime === 'text/html') {
-    const board = db
-      .prepare(
-        'SELECT id, slug, title, config_json FROM boards WHERE entry_library_item_id = ? AND deleted_at IS NULL LIMIT 1',
-      )
-      .get(row.id) as { id: string; slug: string; title: string; config_json: string } | undefined;
-    if (board) {
-      let summary: string | undefined;
-      let presentationSurface: 'app_bundle' | undefined;
-      try {
-        const cfg = JSON.parse(board.config_json) as Record<string, unknown>;
-        if (cfg['presentation_surface'] === 'app_bundle') presentationSurface = 'app_bundle';
-        if (typeof cfg['summary'] === 'string' && cfg['summary'].trim()) {
-          summary = cfg['summary'].trim().slice(0, 220);
-        }
-      } catch {
-        // Ignore malformed board config.
-      }
-      return {
-        type: 'board_preview',
-        board_id: board.id,
-        slug: board.slug,
-        title: board.title,
-        library_item_id: row.id,
-        ...(summary ? { summary } : {}),
-        ...(presentationSurface ? { presentation_surface: presentationSurface } : {}),
-      };
-    }
-    return {
-      type: 'file',
-      title: row.title,
-      mime_type: row.mime_type,
-      bytes: row.bytes,
-      library_item_id: row.id,
-    };
-  }
   if (mime.startsWith('image/')) {
     return {
       type: 'image',
@@ -1492,7 +1501,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     present_media: tool({
       description:
-        "Present any rich content inside the reply stream using one generic contract: `blocks[]` (validated ContentBlock objects, including declarative `comparison_table`, `slider`, and `rating` light interactions), `library_item_ids[]` (any Collection item — image/video/audio/document/table/app — auto-typed by MIME), `asset_ids[]` (built-in/configured assets from `<self_manifest>`, e.g. `avatar:all`, `avatar:<state>`, `avatar:working-loop`), and/or `asset_paths[]` (safe companion asset paths). Declarative blocks carry only plain text/numbers (no HTML, JavaScript, JSX, URLs, or expressions); the user's typed answer is stored on the message and appears in later turn context. ALWAYS call this in the same turn when the user asks to see your look/avatar, a file, image, video, audio, document, or app; there is no separate avatar tool. Never invent asset URLs.",
+        "Present any rich content inside the reply stream using one generic contract: `blocks[]` (validated ContentBlock objects, including declarative `comparison_table`, `slider`, and `rating` light interactions), `library_item_ids[]` (unambiguous Collection media/documents — image/video/audio/file — auto-typed by MIME; HTML app items with an installed app preview are rejected here because their presentation is ambiguous, and multi-file or backend-dependent app bundles cannot be exported as a single runnable HTML file), `asset_ids[]` (built-in/configured assets from `<self_manifest>`, e.g. `avatar:all`, `avatar:<state>`, `avatar:working-loop`), and/or `asset_paths[]` (safe companion asset paths). To send a single-file HTML app, pass an explicit `file` block with its `library_item_id`; to show any app, pass an explicit `board_preview` block. Never send an app bundle as a `file` block — it has no single runnable HTML download; show it with `board_preview`. Validation is atomic: if any item is invalid or ambiguous, nothing is emitted and the error lists concrete retry blocks. Declarative blocks carry only plain text/numbers (no HTML, JavaScript, JSX, URLs, or expressions); the user's typed answer is stored on the message and appears in later turn context. ALWAYS call this in the same turn when the user asks to see your look/avatar, a file, image, video, audio, document, or app; there is no separate avatar tool. Never invent asset URLs.",
       inputSchema: z.object({
         title: z.string().max(160).optional(),
         blocks: z.array(ContentBlockSchema).min(1).max(12).optional(),
@@ -1537,6 +1546,19 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
         const rendered: ContentBlock[] = [];
         const issues: string[] = [];
+        let blocking = false;
+        const ambiguousHtmlApps: Array<{
+          readonly library_item_id: string;
+          readonly title: string;
+          readonly board_id: string | null;
+          readonly presentation_surface: 'micro_card' | 'app_bundle';
+          readonly exportable_as_single_html: boolean;
+          readonly blocks: {
+            readonly send_file?: ContentBlock;
+            readonly show_app?: ContentBlock;
+          };
+          readonly note?: string;
+        }> = [];
         if (blocks && blocks.length > 0) {
           const checked = validatePresentMediaBlocks(
             ctx.db,
@@ -1545,21 +1567,69 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           );
           rendered.push(...checked.valid);
           issues.push(...checked.issues);
+          if (checked.blocking) blocking = true;
         }
 
         if (library_item_ids && library_item_ids.length > 0) {
           for (const id of library_item_ids) {
             const row = ctx.db
               .prepare(
-                `SELECT id, title, artifact_kind, mime_type, bytes
+                `SELECT ${LIBRARY_BLOCK_COLUMNS}
                  FROM library_items WHERE id = ? AND deleted_at IS NULL`,
               )
               .get(id) as LibraryBlockRow | undefined;
             if (!row) {
               issues.push(`library_item_not_found:${id}`);
+              blocking = true;
               continue;
             }
-            rendered.push(buildLibraryItemBlock(ctx.db, row));
+            const isBundle = row.presentation_surface === 'app_bundle';
+            const board = findHtmlAppBoard(ctx.db, row);
+            if (board || isBundle) {
+              issues.push(
+                isBundle
+                  ? `app_bundle_requires_show_app:${row.id}`
+                  : `html_app_item_requires_explicit_block:${row.id}`,
+              );
+              blocking = true;
+              ambiguousHtmlApps.push({
+                library_item_id: row.id,
+                title: row.title,
+                board_id: board?.id ?? null,
+                presentation_surface: isBundle ? 'app_bundle' : 'micro_card',
+                exportable_as_single_html: !isBundle,
+                blocks: {
+                  ...(!isBundle
+                    ? {
+                        send_file: {
+                          type: 'file' as const,
+                          title: row.title,
+                          mime_type: row.mime_type || 'text/html',
+                          bytes: row.bytes,
+                          library_item_id: row.id,
+                        },
+                      }
+                    : {}),
+                  ...(board
+                    ? {
+                        show_app: {
+                          type: 'board_preview' as const,
+                          board_id: board.id,
+                          slug: board.slug,
+                          title: board.title,
+                        },
+                      }
+                    : {}),
+                },
+                ...(isBundle
+                  ? {
+                      note: 'This app contains multiple files or backend dependencies and cannot be exported as a single runnable HTML file; do not send it as a file block. Use show_app to display the app.',
+                    }
+                  : {}),
+              });
+              continue;
+            }
+            rendered.push(buildLibraryItemBlock(row));
           }
         }
 
@@ -1619,6 +1689,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               }
             }
             issues.push(`unknown_asset_id:${cleanId}`);
+            blocking = true;
           }
         }
 
@@ -1628,6 +1699,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             const entry = pathEntries.get(cleanPath);
             if (!entry) {
               issues.push(`unknown_asset_path:${cleanPath}`);
+              blocking = true;
               continue;
             }
             if (entry.kind === 'image') {
@@ -1652,6 +1724,57 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           }
         }
 
+        if (ambiguousHtmlApps.length > 0) {
+          const hasBundle = ambiguousHtmlApps.some((item) => !item.exportable_as_single_html);
+          return {
+            ok: false,
+            error: hasBundle
+              ? 'HTML app items cannot be auto-presented from library_item_ids[]. Multi-file or backend-dependent apps (app_bundle) cannot be exported as a single runnable HTML file and must only be shown with show_app; single-file HTML apps can use send_file or show_app. Nothing was emitted; retry once with the exact blocks listed in html_app_items.'
+              : 'HTML app items cannot be auto-presented from library_item_ids[]. Use explicit blocks[]: a "file" block with the item library_item_id sends the HTML file, and a "board_preview" block with the board_id shows the app. Nothing was emitted; retry once with the exact blocks listed in html_app_items.',
+            issues,
+            html_app_items: ambiguousHtmlApps,
+            rendered_count: 0,
+            hint: hasBundle
+              ? 'show_app displays the interactive app; app_bundle items do not support send_file because they are not a single runnable HTML file.'
+              : 'send_file sends the original .html file; show_app displays the interactive app.',
+          };
+        }
+
+        if (blocking) {
+          const appBundleFileBlocked = issues.some((issue) =>
+            issue.startsWith('app_bundle_cannot_be_sent_as_file:'),
+          );
+          const involvesUnknownAsset = issues.some(
+            (issue) =>
+              issue.startsWith('unknown_asset_id:') || issue.startsWith('unknown_asset_path:'),
+          );
+          return {
+            ok: false,
+            error: appBundleFileBlocked
+              ? 'present_media rejected the whole call because an app bundle contains multiple files or backend dependencies and cannot be exported as a single runnable HTML file. Nothing was emitted; show the app with an explicit board_preview block instead of a file block.'
+              : involvesUnknownAsset
+                ? 'Some asset references could not be presented; nothing was emitted. Use only the available manifest asset IDs or paths.'
+                : 'present_media rejected the whole call because some items were invalid; nothing was emitted. Fix the listed issues and retry.',
+            issues,
+            rendered_count: 0,
+            ...(involvesUnknownAsset
+              ? {
+                  available_asset_ids: [
+                    'avatar:all',
+                    ...manifest.states.map((entry) => entry.assetId),
+                    ...manifest.extraAssetIds,
+                  ],
+                  available_asset_paths: [...pathEntries.keys()].slice(0, 24),
+                  hint: 'For your avatar call present_media({ asset_ids: ["avatar:all"] }); choose asset IDs or paths from available_asset_ids/available_asset_paths.',
+                }
+              : appBundleFileBlocked
+                ? {
+                    hint: 'Use an explicit board_preview block to show the app. Do not send an app_bundle item as a file block.',
+                  }
+                : {}),
+          };
+        }
+
         if (rendered.length === 0) {
           const recent = ctx.db
             .prepare(
@@ -1664,6 +1787,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             error:
               'Nothing could be presented. Provide blocks[], library_item_ids[], asset_ids[] (e.g. avatar:all), or asset_paths[] from <self_manifest>.',
             issues,
+            rendered_count: 0,
             available_asset_ids: [
               'avatar:all',
               ...manifest.states.map((entry) => entry.assetId),
@@ -1671,7 +1795,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             ],
             available_asset_paths: [...pathEntries.keys()].slice(0, 24),
             recent_library_items: recent,
-            hint: 'For your avatar call present_media({ asset_ids: ["avatar:all"] }). For a Collection item pass its library_item_id.',
+            hint: 'For your avatar call present_media({ asset_ids: ["avatar:all"] }). For unambiguous Collection media/documents pass library_item_ids[]; for a single-file HTML app send an explicit file block with its library_item_id or show the app with an explicit board_preview block; multi-file or backend-dependent apps can only be shown with board_preview.',
           };
         }
 

@@ -478,21 +478,11 @@ describe('@ailora/protocol manifests & attention signals', () => {
         payload: {},
       }).success,
     ).toBe(false);
-    expect(
-      BoardBridgeEnvelopeSchema.safeParse({
-        channel: 'ailora-board-v1',
-        board_id: 'daily-habit',
-        action: 'report_height',
-        request_id: 'req-height-ok',
-        payload: { height: 24000 },
-      }).success,
-    ).toBe(true);
+    // The retired auto-height action is no longer part of the BoardBridge contract.
     for (const payload of [
-      {},
+      { height: 24000 },
       { height: -1 },
       { height: 24001 },
-      { height: 12.5 },
-      { height: '900' },
       { height: 900, extra: true },
     ]) {
       expect(
@@ -500,7 +490,7 @@ describe('@ailora/protocol manifests & attention signals', () => {
           channel: 'ailora-board-v1',
           board_id: 'daily-habit',
           action: 'report_height',
-          request_id: 'req-height-bad',
+          request_id: 'req-height-retired',
           payload,
         }).success,
       ).toBe(false);

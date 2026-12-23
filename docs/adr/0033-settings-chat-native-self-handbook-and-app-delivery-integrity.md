@@ -1,6 +1,6 @@
 # ADR-0033: Chat-Native Settings, Self-Handbook & Rich Media Contract, Adaptive Delivery & App Integrity
 
-- **Status**: Accepted (2026-12-15)
+- **Status**: Accepted (2026-12-15); `present_media` `library_item_ids[]` app resolution amended by ADR-0082 (explicit `file` / `board_preview` blocks, atomic validation)
 - **Date**: 2026-12-15
 - **Domain**: Web UI / Settings / Interaction / Worker / Watch / Orchestrator / Protocol / Testing
 - **Amends**: ADR-0021 (inline-memory whitelist), ADR-0026/0027/0028/0032 (delivery cards, acceptance, model pricing/settings), ADR-0029 (Settings boundaries), ADR-0030 (model edit controls). Adds one optional model cost field and one optional content-block field; no database migration and no new top-level dependency.
