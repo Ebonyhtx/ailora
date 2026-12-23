@@ -57,6 +57,7 @@ export function SearchDialog({
   onSelectLibraryItem,
   onSelectBoard,
   onSelectGoal,
+  onSelectWorkspaceFile,
   onSelectFile,
 }: {
   open: boolean;
@@ -68,6 +69,8 @@ export function SearchDialog({
   onSelectLibraryItem?: ((itemId: string) => void) | undefined;
   onSelectBoard?: ((boardId: string) => void) | undefined;
   onSelectGoal?: ((goalId: string) => void) | undefined;
+  onSelectWorkspaceFile?:
+    ((goalId: string, path: string, rev?: number | undefined) => void) | undefined;
   onSelectFile?: ((path: string) => void) | undefined;
 }) {
   const [query, setQuery] = useState('');
@@ -96,7 +99,16 @@ export function SearchDialog({
   const libraryResults = result?.library_items ?? [];
   const boardResults = result?.boards ?? [];
   const goalResults = result?.goals ?? [];
+  const workspaceDocResults = result?.workspace_documents ?? [];
   const fileResults = result?.workspace_files ?? [];
+  const totalResults =
+    (result?.claims.length ?? 0) +
+    (result?.messages.length ?? 0) +
+    libraryResults.length +
+    boardResults.length +
+    goalResults.length +
+    workspaceDocResults.length +
+    fileResults.length;
 
   const {
     ref: searchDialogRef,
@@ -135,6 +147,12 @@ export function SearchDialog({
           onSubmit={(e) => void handleSearch(e)}
         />
 
+        {!result && !searching && !searchError && !query.trim() ? (
+          <p className="text-xs px-1 m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+            {copy.searchEmptyHint}
+          </p>
+        ) : null}
+
         {searchError ? (
           <div
             role="alert"
@@ -164,6 +182,18 @@ export function SearchDialog({
             duration={0.22}
             className="max-h-[60dvh] space-y-5 overflow-y-auto rounded-[20px] border border-border/80 bg-[var(--ailora-surface-paper)] p-5 shadow-[0_24px_56px_-18px_rgba(0,0,0,0.22)] ailora-scroll"
           >
+            {totalResults === 0 ? (
+              <p
+                role="status"
+                className="text-xs m-0 rounded-xl px-3 py-2"
+                style={{
+                  background: 'var(--ailora-surface-elevated)',
+                  color: 'var(--ailora-text-muted)',
+                }}
+              >
+                {copy.searchNoResults}
+              </p>
+            ) : null}
             <section>
               <h3
                 className="text-xs font-medium mb-2"
@@ -252,14 +282,18 @@ export function SearchDialog({
               )}
             </section>
 
-            {libraryResults.length > 0 ? (
-              <section>
-                <h3
-                  className="text-xs font-medium mb-2"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  {copy.searchLibraryHeading}
-                </h3>
+            <section>
+              <h3
+                className="text-xs font-medium mb-2"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                {copy.searchLibraryHeading}
+              </h3>
+              {libraryResults.length === 0 ? (
+                <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                  {copy.searchNoLibrary}
+                </p>
+              ) : (
                 <ul className="space-y-1.5 list-none p-0 m-0">
                   {libraryResults.map((item) => (
                     <li key={item.id}>
@@ -277,7 +311,7 @@ export function SearchDialog({
                       >
                         <div className="ailora-serif font-medium truncate">{item.title}</div>
                         <div
-                          className="text-xs mt-0.5 truncate"
+                          className="text-xs mt-0.5 line-clamp-2"
                           style={{ color: 'var(--ailora-text-muted)' }}
                         >
                           {[
@@ -296,8 +330,8 @@ export function SearchDialog({
                     </li>
                   ))}
                 </ul>
-              </section>
-            ) : null}
+              )}
+            </section>
 
             {boardResults.length > 0 ? (
               <section>
@@ -377,14 +411,67 @@ export function SearchDialog({
               </section>
             ) : null}
 
-            {fileResults.length > 0 ? (
-              <section>
-                <h3
-                  className="text-xs font-medium mb-2"
-                  style={{ color: 'var(--ailora-text-muted)' }}
-                >
-                  {copy.searchFilesHeading}
-                </h3>
+            <section>
+              <h3
+                className="text-xs font-medium mb-2"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                {copy.searchWorkspaceHeading}
+              </h3>
+              {workspaceDocResults.length === 0 ? (
+                <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                  {copy.searchNoWorkspace}
+                </p>
+              ) : (
+                <ul className="space-y-1.5 list-none p-0 m-0">
+                  {workspaceDocResults.map((doc) => (
+                    <li key={`${doc.goal_id}:${doc.rev}:${doc.path}`}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectWorkspaceFile?.(doc.goal_id, doc.path, doc.rev);
+                          onClose();
+                        }}
+                        className="w-full rounded-xl p-3 text-left text-sm border-0 cursor-pointer"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        <div
+                          className="text-xs mb-1 truncate"
+                          style={{ color: 'var(--ailora-text-muted)' }}
+                        >
+                          {doc.goal_title}
+                        </div>
+                        <div className="ailora-serif font-medium truncate">{doc.path}</div>
+                        {doc.snippet ? (
+                          <div
+                            className="text-xs mt-0.5 line-clamp-2"
+                            style={{ color: 'var(--ailora-text-muted)' }}
+                          >
+                            {doc.snippet}
+                          </div>
+                        ) : null}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section>
+              <h3
+                className="text-xs font-medium mb-2"
+                style={{ color: 'var(--ailora-text-muted)' }}
+              >
+                {copy.searchFilesHeading}
+              </h3>
+              {fileResults.length === 0 ? (
+                <p className="text-xs m-0" style={{ color: 'var(--ailora-text-muted)' }}>
+                  {copy.searchNoFiles}
+                </p>
+              ) : (
                 <ul className="space-y-1.5 list-none p-0 m-0">
                   {fileResults.map((file) => (
                     <li key={file.path}>
@@ -407,12 +494,20 @@ export function SearchDialog({
                         >
                           {file.path}
                         </div>
+                        {file.match_kind === 'content' && file.snippet ? (
+                          <div
+                            className="text-xs mt-0.5 line-clamp-2"
+                            style={{ color: 'var(--ailora-text-muted)' }}
+                          >
+                            {file.snippet}
+                          </div>
+                        ) : null}
                       </button>
                     </li>
                   ))}
                 </ul>
-              </section>
-            ) : null}
+              )}
+            </section>
           </BlurFade>
         ) : null}
       </div>

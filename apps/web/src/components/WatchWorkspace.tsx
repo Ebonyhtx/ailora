@@ -84,7 +84,15 @@ export interface WatchWorkspaceProps {
   readonly loading?: boolean | undefined;
   readonly routines?: readonly RoutineRecord[] | undefined;
   readonly runs?: readonly RunRecord[] | undefined;
-  readonly focusGoal?: { readonly goalId: string; readonly nonce: number } | null | undefined;
+  readonly focusGoal?:
+    | {
+        readonly goalId: string;
+        readonly nonce: number;
+        readonly filePath?: string | undefined;
+        readonly rev?: number | undefined;
+      }
+    | null
+    | undefined;
   readonly onFocusConsumed?: (() => void) | undefined;
   readonly onToggleDock: () => void;
   readonly onDiscussInChat: (seedText: string | ComposerContextRef) => void;
@@ -182,6 +190,10 @@ export function WatchWorkspace({
   const [workspaceReloadKey, setWorkspaceReloadKey] = useState(0);
   const [selectedRev, setSelectedRev] = useState<number | null>(null);
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
+  const [pendingFileFocus, setPendingFileFocus] = useState<{
+    readonly path: string;
+    readonly rev?: number | undefined;
+  } | null>(null);
   const [filePreview, setFilePreview] = useState<{
     readonly path: string;
     readonly rev: number;
@@ -225,6 +237,7 @@ export function WatchWorkspace({
   };
   const resetWorkspaceDetail = () => {
     setDetailTab('overview');
+    setPendingFileFocus(null);
     setWorkspaceData(null);
     setWorkspaceLoading(false);
     setWorkspaceError(false);
@@ -278,6 +291,16 @@ export function WatchWorkspace({
     setDetailError(false);
     setDetailGoalId(focusGoal.goalId);
     resetWorkspaceDetail();
+    if (focusGoal.filePath) {
+      setDetailTab('files');
+      setPendingFileFocus(
+        focusGoal.rev === undefined
+          ? { path: focusGoal.filePath }
+          : { path: focusGoal.filePath, rev: focusGoal.rev },
+      );
+    } else {
+      setPendingFileFocus(null);
+    }
     onFocusConsumed?.();
   }, [focusGoal?.nonce]);
 
@@ -499,7 +522,7 @@ export function WatchWorkspace({
   const selectedRevision =
     workspaceRevisions.find((revision) => revision.rev === selectedRev) ?? null;
   const displayedFiles =
-    selectedRev === null
+    selectedRev === null || selectedRev === workspaceHeadRev
       ? (workspaceData?.files ?? [])
       : selectedRev === 0
         ? []
@@ -537,6 +560,28 @@ export function WatchWorkspace({
       setFilePreview({ path: filePath, rev, state: 'error' });
     }
   };
+
+  useEffect(() => {
+    if (
+      !pendingFileFocus ||
+      !detailGoalId ||
+      !workspaceData ||
+      workspaceData.goal_id !== detailGoalId ||
+      detailData?.goal.id !== detailGoalId
+    ) {
+      return;
+    }
+    const targetRev = pendingFileFocus.rev ?? workspaceData.head_rev;
+    const revExists =
+      targetRev === 0 ||
+      targetRev === workspaceData.head_rev ||
+      workspaceData.revisions.some((revision) => revision.rev === targetRev);
+    const focus = pendingFileFocus;
+    setPendingFileFocus(null);
+    if (!revExists) return;
+    setSelectedRev(targetRev);
+    void handlePreviewFile(focus.path, targetRev);
+  }, [pendingFileFocus, detailGoalId, workspaceData, detailData]);
 
   const handleSaveToCollection = async (filePath: string, rev: number) => {
     if (!detailData || savingFilePath) return;
@@ -2113,6 +2158,18 @@ export function WatchWorkspace({
                                           style={{ color: 'var(--ailora-text-muted)' }}
                                         />
                                         <span className="text-xs break-all">{file.path}</span>
+                                        {file.managed ? (
+                                          <span
+                                            className="rounded-full px-2 py-0.5 text-[10px] shrink-0"
+                                            style={{
+                                              background: 'var(--ailora-surface-paper)',
+                                              color: 'var(--ailora-text-muted)',
+                                              border: '1px solid var(--ailora-border-subtle)',
+                                            }}
+                                          >
+                                            {copy.watch.managedReadmeBadge}
+                                          </span>
+                                        ) : null}
                                         <span
                                           className="text-[11px] shrink-0 tabular-nums"
                                           style={{ color: 'var(--ailora-text-muted)' }}

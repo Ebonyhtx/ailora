@@ -215,7 +215,12 @@ export interface CopyBundle {
   readonly searchLibraryHeading: string;
   readonly searchBoardsHeading: string;
   readonly searchGoalsHeading: string;
+  readonly searchWorkspaceHeading: string;
   readonly searchFilesHeading: string;
+  readonly searchNoResults: string;
+  readonly searchNoLibrary: string;
+  readonly searchNoWorkspace: string;
+  readonly searchNoFiles: string;
   readonly searchEmptyHint: string;
   readonly searchShortcutHintMac: string;
   readonly searchShortcutHintOther: string;
@@ -559,10 +564,15 @@ const ZH: CopyBundle = {
   searchPlaceholder: '在记忆、旧信与收藏里翻找…',
   searchClaimsHeading: '记住的事',
   searchMessagesHeading: '过往对谈',
-  searchLibraryHeading: '收藏与文件',
+  searchLibraryHeading: '收藏',
   searchBoardsHeading: '应用',
   searchGoalsHeading: '关注',
-  searchFilesHeading: '工作区文件',
+  searchWorkspaceHeading: '工作区',
+  searchFilesHeading: '设备文件',
+  searchNoResults: '没有翻到匹配的内容。',
+  searchNoLibrary: '收藏里没有找到匹配的文档。',
+  searchNoWorkspace: '工作区里没有找到匹配的文件。',
+  searchNoFiles: '设备文件里没有找到匹配的文件。',
   searchEmptyHint: '输入关键词后按回车开始翻找。',
   searchShortcutHintMac: '⌘K 打开翻找 · Esc 关闭',
   searchShortcutHintOther: 'Ctrl+K 打开翻找 · Esc 关闭',
@@ -961,10 +971,15 @@ const EN: CopyBundle = {
   searchPlaceholder: 'Search memories, letters, and Collection…',
   searchClaimsHeading: 'Remembered Facts',
   searchMessagesHeading: 'Past Conversations',
-  searchLibraryHeading: 'Collection & Files',
+  searchLibraryHeading: 'Collection',
   searchBoardsHeading: 'Apps',
   searchGoalsHeading: 'Watch',
-  searchFilesHeading: 'Workspace Files',
+  searchWorkspaceHeading: 'Workspaces',
+  searchFilesHeading: 'Device Files',
+  searchNoResults: 'Nothing matched that search.',
+  searchNoLibrary: 'No matching documents in Collection.',
+  searchNoWorkspace: 'No matching files in Workspaces.',
+  searchNoFiles: 'No matching device files.',
   searchEmptyHint: 'Type a keyword and press Enter to search.',
   searchShortcutHintMac: '⌘K opens Search · Esc closes',
   searchShortcutHintOther: 'Ctrl+K opens Search · Esc closes',

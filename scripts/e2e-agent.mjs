@@ -3058,7 +3058,9 @@ async function main() {
       await searchDlg.waitFor({ state: 'visible', timeout: 5000 });
       await searchDlg.locator('input[type="text"]').fill('E2E 案头便笺');
       await searchDlg.getByRole('button', { name: '翻找', exact: true }).click();
-      await searchDlg.getByText('收藏与文件').waitFor({ state: 'visible', timeout: 8000 });
+      await searchDlg
+        .getByText('收藏', { exact: true })
+        .waitFor({ state: 'visible', timeout: 8000 });
       await searchDlg
         .getByText(/E2E 案头便笺/)
         .first()
@@ -3903,7 +3905,9 @@ async function main() {
         ),
         searchDlg.getByRole('button', { name: '翻找', exact: true }).click(),
       ]);
-      await searchDlg.getByText('收藏与文件').waitFor({ state: 'visible', timeout: 8000 });
+      await searchDlg
+        .getByText('收藏', { exact: true })
+        .waitFor({ state: 'visible', timeout: 8000 });
       await page.waitForTimeout(250);
       const searchText = await searchDlg.innerText();
       if (!searchText.includes('留一盏灯')) {

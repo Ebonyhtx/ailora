@@ -110,6 +110,31 @@ export interface CollectionCopy {
   readonly undoBtn: string;
   readonly copyCodeAria: string;
   readonly copiedCodeAria: string;
+  readonly revisionHistoryBtn: string;
+  readonly revisionHistoryTitle: string;
+  readonly revisionHistoryEmpty: string;
+  readonly revisionHistoryLoading: string;
+  readonly revisionHistoryError: string;
+  readonly revisionVersionLabel: (rev: number) => string;
+  readonly revisionCurrentBadge: string;
+  readonly revisionViewBtn: string;
+  readonly revisionHideBtn: string;
+  readonly revisionRestoreBtn: string;
+  readonly revisionRestoring: string;
+  readonly revisionRestoreConfirm: string;
+  readonly revisionRestored: string;
+  readonly revisionUnchanged: string;
+  readonly revisionSummaryCreated: (lines: number, chars: number) => string;
+  readonly revisionSummaryRestoredFrom: (rev: number) => string;
+  readonly revisionSummaryTitleChanged: (before: string, after: string) => string;
+  readonly revisionSummaryAddedLines: (count: number) => string;
+  readonly revisionSummaryRemovedLines: (count: number) => string;
+  readonly revisionSummaryAddedChars: (count: number) => string;
+  readonly revisionSummaryRemovedChars: (count: number) => string;
+  readonly revisionSummaryChanged: string;
+  readonly revisionSummaryExcerpt: (excerpt: string) => string;
+  readonly revisionSummaryCounts: (lines: number, chars: number) => string;
+  readonly revisionPreviewTruncated: string;
 }
 
 export const COLLECTION_ZH: CollectionCopy = {
@@ -419,6 +444,31 @@ export const COLLECTION_ZH: CollectionCopy = {
   undoBtn: '撤销',
   copyCodeAria: '复制代码',
   copiedCodeAria: '已复制',
+  revisionHistoryBtn: '改动记录',
+  revisionHistoryTitle: '改动记录',
+  revisionHistoryEmpty: '还没有改动记录。下一次保存正文时会记在这里。',
+  revisionHistoryLoading: '正在读改动记录…',
+  revisionHistoryError: '暂时没读到改动记录，请再试一次。',
+  revisionVersionLabel: (rev) => `第 ${rev} 版`,
+  revisionCurrentBadge: '当前',
+  revisionViewBtn: '看内容',
+  revisionHideBtn: '收起',
+  revisionRestoreBtn: '恢复这一版',
+  revisionRestoring: '正在恢复…',
+  revisionRestoreConfirm: '恢复这一版会生成一条新的改动记录，前面的内容都会留着。',
+  revisionRestored: '已恢复到这一版。',
+  revisionUnchanged: '现在就是这一版的内容。',
+  revisionSummaryCreated: (lines, chars) => `创建文档，共 ${lines} 行、${chars} 字`,
+  revisionSummaryRestoredFrom: (rev) => `从第 ${rev} 版恢复`,
+  revisionSummaryTitleChanged: (before, after) => `标题从「${before}」改为「${after}」`,
+  revisionSummaryAddedLines: (count) => `增加 ${count} 行`,
+  revisionSummaryRemovedLines: (count) => `减少 ${count} 行`,
+  revisionSummaryAddedChars: (count) => `增加 ${count} 字`,
+  revisionSummaryRemovedChars: (count) => `减少 ${count} 字`,
+  revisionSummaryChanged: '正文有改动',
+  revisionSummaryExcerpt: (excerpt) => `摘录：${excerpt}`,
+  revisionSummaryCounts: (lines, chars) => `${lines} 行 · ${chars} 字`,
+  revisionPreviewTruncated: '仅显示这一版的前一部分内容。',
 };
 
 export const COLLECTION_EN: CollectionCopy = {
@@ -729,4 +779,31 @@ export const COLLECTION_EN: CollectionCopy = {
   undoBtn: 'Undo',
   copyCodeAria: 'Copy code',
   copiedCodeAria: 'Copied',
+  revisionHistoryBtn: 'Edit history',
+  revisionHistoryTitle: 'Edit history',
+  revisionHistoryEmpty: 'No edits recorded yet. The next content save will appear here.',
+  revisionHistoryLoading: 'Loading edit history…',
+  revisionHistoryError: 'Could not load edit history. Please try again.',
+  revisionVersionLabel: (rev) => `Version ${rev}`,
+  revisionCurrentBadge: 'Current',
+  revisionViewBtn: 'View',
+  revisionHideBtn: 'Hide',
+  revisionRestoreBtn: 'Restore this version',
+  revisionRestoring: 'Restoring…',
+  revisionRestoreConfirm:
+    'Restoring adds a new entry to the history; earlier versions stay in the record.',
+  revisionRestored: 'Restored to this version.',
+  revisionUnchanged: 'This is already the current content.',
+  revisionSummaryCreated: (lines, chars) =>
+    `Created document · ${lines} lines, ${chars} characters`,
+  revisionSummaryRestoredFrom: (rev) => `Restored from version ${rev}`,
+  revisionSummaryTitleChanged: (before, after) => `Title changed from “${before}” to “${after}”`,
+  revisionSummaryAddedLines: (count) => `Added ${count} lines`,
+  revisionSummaryRemovedLines: (count) => `Removed ${count} lines`,
+  revisionSummaryAddedChars: (count) => `Added ${count} characters`,
+  revisionSummaryRemovedChars: (count) => `Removed ${count} characters`,
+  revisionSummaryChanged: 'Content changed',
+  revisionSummaryExcerpt: (excerpt) => `Excerpt: ${excerpt}`,
+  revisionSummaryCounts: (lines, chars) => `${lines} lines · ${chars} characters`,
+  revisionPreviewTruncated: 'Showing only the beginning of this version.',
 };

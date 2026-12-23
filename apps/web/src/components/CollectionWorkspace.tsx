@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from './ui/ConfirmDialog.js';
+import { CollectionHistoryDialog } from './CollectionHistoryDialog.js';
 import {
   Bold,
   Code as Code2,
@@ -11,6 +12,7 @@ import {
   Filter as FunnelSimple,
   Heading1,
   Heading2,
+  History,
   Image as ImageIcon,
   Italic,
   Music,
@@ -130,6 +132,7 @@ export interface CollectionWorkspaceProps {
     id: string,
     input: { title?: string | undefined; content_text?: string | undefined },
   ) => Promise<void>;
+  readonly onLibraryItemSynced?: ((item: LibraryItemRecord) => void) | undefined;
   readonly onDeleteLibraryItem: (id: string) => Promise<void>;
   readonly onPatchBoard: (
     id: string,
@@ -567,6 +570,7 @@ export function CollectionWorkspace({
   onEditAppInChat,
   onUploadFile,
   onUpdateLibraryItem,
+  onLibraryItemSynced,
   onDeleteLibraryItem,
   onPatchBoard,
   onReorderBoards,
@@ -646,6 +650,7 @@ export function CollectionWorkspace({
   // Document & Code editor state
   const [rawText, setRawText] = useState('');
   const [savedRawText, setSavedRawText] = useState('');
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [editingDoc, setEditingDoc] = useState(false);
   const [splitPreview, setSplitPreview] = useState(false);
   const [htmlViewMode, setHtmlViewMode] = useState<'preview' | 'source'>('preview');
@@ -989,6 +994,7 @@ export function CollectionWorkspace({
   ]);
 
   useEffect(() => {
+    setHistoryOpen(false);
     if (!activeItem) return;
     setRegionBox(null);
     setImageZoom(1);
@@ -2312,6 +2318,21 @@ export function CollectionWorkspace({
                   ) : null}
 
                   <div className="collection-detail-trailing-actions inline-flex items-center gap-1.5">
+                    {activeItem.presentation_surface !== 'app_bundle' ? (
+                      <button
+                        type="button"
+                        onClick={() => setHistoryOpen(true)}
+                        className="inline-flex items-center gap-1.5 rounded-full px-3 min-h-[44px] text-xs border cursor-pointer"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                          borderColor: 'var(--ailora-border-subtle)',
+                          color: 'var(--ailora-text-primary)',
+                        }}
+                      >
+                        <History size={15} aria-hidden="true" />
+                        <span>{copy.collection.revisionHistoryBtn}</span>
+                      </button>
+                    ) : null}
                     <InteractiveHoverButton
                       icon={<CornerUpRight size={14} aria-hidden="true" />}
                       onClick={() =>
@@ -4110,6 +4131,31 @@ export function CollectionWorkspace({
               return;
             }
             void runSoftDelete(target);
+          }}
+        />
+        <CollectionHistoryDialog
+          open={historyOpen}
+          itemId={
+            activeItem && activeItem.presentation_surface !== 'app_bundle' ? activeItem.id : null
+          }
+          itemTitle={activeItem ? activeItem.title : ''}
+          copy={copy}
+          locale={locale}
+          timezone={timezone}
+          onClose={() => setHistoryOpen(false)}
+          onRestored={(restored) => {
+            invalidateCollectionPreviewCache(restored.id);
+            onLibraryItemSynced?.(restored);
+            if (activeItem?.id === restored.id) {
+              setEditingDoc(false);
+              void ailoraApi
+                .getLibraryRawText(restored.id)
+                .then((txt) => {
+                  setRawText(txt);
+                  setSavedRawText(txt);
+                })
+                .catch(() => undefined);
+            }
           }}
         />
       </section>

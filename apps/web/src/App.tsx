@@ -345,6 +345,8 @@ export function App() {
   const [watchFocusRequest, setWatchFocusRequest] = useState<{
     readonly goalId: string;
     readonly nonce: number;
+    readonly filePath?: string | undefined;
+    readonly rev?: number | undefined;
   } | null>(null);
   const [splitDocked, setSplitDocked] = useState(false);
   const [splitLeftPct, setSplitLeftPct] = useState<number>(() => getSavedSplitPct());
@@ -3237,6 +3239,9 @@ export function App() {
                   const updated = await ailoraApi.updateLibraryItem(id, input);
                   setLibraryItems((prev) => prev.map((x) => (x.id === id ? updated : x)));
                 }}
+                onLibraryItemSynced={(item) => {
+                  setLibraryItems((prev) => prev.map((x) => (x.id === item.id ? item : x)));
+                }}
                 onDeleteLibraryItem={async (id) => {
                   await ailoraApi.deleteLibraryItem(id);
                   const removedBoardIds = new Set(
@@ -3477,6 +3482,17 @@ export function App() {
                 setWatchFocusRequest((prev) => ({
                   goalId,
                   nonce: (prev?.nonce ?? 0) + 1,
+                }));
+                runCalmViewTransition(() => setWorkspaceView('watch'));
+              }}
+              onSelectWorkspaceFile={(goalId, path, rev) => {
+                setActiveBoardId(null);
+                setSelectedLibraryItemId(null);
+                setWatchFocusRequest((prev) => ({
+                  goalId,
+                  nonce: (prev?.nonce ?? 0) + 1,
+                  filePath: path,
+                  ...(rev === undefined ? {} : { rev }),
                 }));
                 runCalmViewTransition(() => setWorkspaceView('watch'));
               }}

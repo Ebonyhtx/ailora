@@ -2482,7 +2482,9 @@ async function main() {
       const query = imageTitles[0].replace(/\.[a-z0-9]+$/i, '').slice(0, 6);
       await searchInput.fill(query);
       await searchDlg.getByRole('button', { name: '翻找', exact: true }).click();
-      await searchDlg.getByText('收藏与文件').waitFor({ state: 'visible', timeout: 8_000 });
+      await searchDlg
+        .getByText('收藏', { exact: true })
+        .waitFor({ state: 'visible', timeout: 8_000 });
       await searchDlg.getByText(imageTitles[0], { exact: false }).first().waitFor({
         state: 'visible',
         timeout: 8_000,

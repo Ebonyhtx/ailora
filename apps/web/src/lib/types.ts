@@ -700,6 +700,18 @@ export interface GoalWorkspaceFileEntry {
   readonly path: string;
   readonly sha256: string;
   readonly bytes: number;
+  readonly managed?: boolean | undefined;
+}
+
+export interface ManagedGoalWorkspaceReadme {
+  readonly goal_id: string;
+  readonly path: string;
+  readonly rev: number;
+  readonly content_md: string;
+  readonly content_sha256: string;
+  readonly bytes: number;
+  readonly generated_at: string;
+  readonly updated_at: string;
 }
 
 export interface GoalWorkspaceRevision {
@@ -729,6 +741,7 @@ export interface GoalWorkspaceSnapshot {
   readonly files: readonly GoalWorkspaceFileEntry[];
   readonly revisions: readonly GoalWorkspaceRevision[];
   readonly latest_conflict?: GoalWorkspaceConflictSummary | null | undefined;
+  readonly managed_readme?: ManagedGoalWorkspaceReadme | null | undefined;
 }
 
 export interface GoalWorkspaceDiffEntry {
@@ -980,10 +993,65 @@ export interface LibraryItemRecord {
     'markdown' | 'table' | 'code_diff' | 'mermaid' | 'html_preview' | 'media' | 'file';
   readonly mime_type: string;
   readonly bytes: number;
+  readonly content_hash?: string | undefined;
   readonly tags_json?: string | undefined;
   readonly presentation_surface?: PresentationSurface | undefined;
   readonly bundle_manifest_json?: string | undefined;
   readonly created_at: string;
+}
+
+export interface LibraryItemRevisionSummary {
+  readonly kind: 'created' | 'updated' | 'restored';
+  readonly title_before: string | null;
+  readonly title_after: string;
+  readonly title_changed: boolean;
+  readonly chars_before: number;
+  readonly chars_after: number;
+  readonly chars_delta: number;
+  readonly lines_before: number;
+  readonly lines_after: number;
+  readonly lines_delta: number;
+  readonly added_lines: number;
+  readonly removed_lines: number;
+  readonly added_chars: number;
+  readonly removed_chars: number;
+  readonly excerpt_before: string;
+  readonly excerpt_after: string;
+  readonly restored_from_rev?: number | undefined;
+}
+
+export interface LibraryItemRevisionRecord {
+  readonly item_id: string;
+  readonly rev: number;
+  readonly title: string;
+  readonly content_hash: string;
+  readonly bytes: number;
+  readonly chars: number;
+  readonly lines: number;
+  readonly created_at: string;
+  readonly summary: LibraryItemRevisionSummary;
+  readonly human_summary: string;
+}
+
+export interface LibraryItemRevisionDetailRecord extends LibraryItemRevisionRecord {
+  readonly content_text: string;
+}
+
+export interface LibraryItemRevisionListPayload {
+  readonly item_id: string;
+  readonly revisions: readonly LibraryItemRevisionRecord[];
+  readonly items?: readonly LibraryItemRevisionRecord[] | undefined;
+  readonly count: number;
+  readonly latest_rev: number;
+}
+
+export interface LibraryItemRevisionRestoreResult {
+  readonly ok: boolean;
+  readonly changed: boolean;
+  readonly unchanged?: boolean | undefined;
+  readonly item: LibraryItemRecord;
+  readonly revision: LibraryItemRevisionRecord | null;
+  readonly revision_count: number;
 }
 
 export interface TrashLibraryItemRecord extends LibraryItemRecord {
@@ -1319,6 +1387,27 @@ export interface SearchResultPayload {
     readonly tags_json?: string | null | undefined;
     readonly created_at: string;
     readonly snippet?: string | undefined;
+    readonly source?: 'collection' | undefined;
+    readonly match_kind?: 'title' | 'tags' | 'content' | undefined;
+    readonly open?: { readonly kind: 'collection_item'; readonly item_id: string } | undefined;
+  }>;
+  readonly workspace_documents?: ReadonlyArray<{
+    readonly goal_id: string;
+    readonly goal_title: string;
+    readonly path: string;
+    readonly name: string;
+    readonly rev: number;
+    readonly source?: 'workspace' | undefined;
+    readonly match_kind?: 'content' | 'path' | undefined;
+    readonly snippet?: string | undefined;
+    readonly open?:
+      | {
+          readonly kind: 'workspace_file';
+          readonly goal_id: string;
+          readonly path: string;
+          readonly rev: number;
+        }
+      | undefined;
   }>;
   readonly boards?: ReadonlyArray<{
     readonly id: string;
@@ -1345,6 +1434,9 @@ export interface SearchResultPayload {
     readonly size: number;
     readonly modified_at: string;
     readonly mime_type: string;
+    readonly source?: 'device' | undefined;
+    readonly match_kind?: 'name' | 'content' | undefined;
+    readonly snippet?: string | undefined;
   }>;
 }
 

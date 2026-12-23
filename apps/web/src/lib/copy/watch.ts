@@ -105,6 +105,7 @@ export interface WatchCopy {
   readonly diffChangeAdded: string;
   readonly diffChangeRemoved: string;
   readonly diffChangeModified: string;
+  readonly managedReadmeBadge: string;
 }
 
 export const WATCH_ZH: WatchCopy = {
@@ -219,6 +220,7 @@ export const WATCH_ZH: WatchCopy = {
   diffChangeAdded: '新增',
   diffChangeRemoved: '删除',
   diffChangeModified: '修改',
+  managedReadmeBadge: '自动整理',
 };
 
 export const WATCH_EN: WatchCopy = {
@@ -334,4 +336,5 @@ export const WATCH_EN: WatchCopy = {
   diffChangeAdded: 'Added',
   diffChangeRemoved: 'Removed',
   diffChangeModified: 'Modified',
+  managedReadmeBadge: 'Auto-maintained',
 };

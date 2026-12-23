@@ -38,6 +38,9 @@ import type {
   GoalWorkspaceDiff,
   GoalWorkspaceFileContent,
   GoalWorkspaceSnapshot,
+  LibraryItemRevisionDetailRecord,
+  LibraryItemRevisionListPayload,
+  LibraryItemRevisionRestoreResult,
   HousekeepingReport,
   IdentityDocRecord,
   LibraryItemRecord,
@@ -772,6 +775,29 @@ export const ailoraApi = {
       method: 'PUT',
       body: JSON.stringify(input),
     });
+  },
+
+  listLibraryRevisions(id: string): Promise<LibraryItemRevisionListPayload> {
+    return requestJson(`/api/library/${encodeURIComponent(id)}/revisions`);
+  },
+
+  getLibraryRevision(
+    id: string,
+    rev: number,
+  ): Promise<{
+    readonly item_id: string;
+    readonly revision: LibraryItemRevisionDetailRecord;
+  }> {
+    return requestJson(
+      `/api/library/${encodeURIComponent(id)}/revisions/${encodeURIComponent(String(rev))}`,
+    );
+  },
+
+  restoreLibraryRevision(id: string, rev: number): Promise<LibraryItemRevisionRestoreResult> {
+    return requestJson(
+      `/api/library/${encodeURIComponent(id)}/revisions/${encodeURIComponent(String(rev))}/restore`,
+      { method: 'POST', body: '{}' },
+    );
   },
 
   deleteLibraryItem(
