@@ -388,7 +388,14 @@ export function updateRunBrief(input: UpdateRunBriefInput): UpdateRunBriefResult
                 details: { issues: parsed.error.issues },
               });
             }
-            return parsed.data;
+            const provided: Record<string, unknown> = {};
+            for (const [key, value] of Object.entries(parsed.data)) {
+              if (value !== undefined) provided[key] = value;
+            }
+            // Patch semantics: fields explicitly provided in the new brief override prior
+            // values, while every omitted field (criteria, checkpoints, artifact kind, flags,
+            // external commitment, ...) is retained from the previous revision.
+            return { ...previousBrief, ...provided } as VerificationBrief;
           })()
         : previousBrief;
     const nextCriteria =

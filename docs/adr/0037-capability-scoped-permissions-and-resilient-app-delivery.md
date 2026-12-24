@@ -1,6 +1,7 @@
 # ADR-0037: Capability-Scoped Permissions, Own-Workspace Auto-Allow & Resilient App Delivery
 
 - **Status**: Accepted (2026-12-16)
+- **Amended by**: ADR-0083 (capability switches replaced by unified `autonomy_grants` + `PermissionEngine`; removed dead read_docs/read_feed and fake local-auto preference; own-workspace default-allow retained)
 - **Date**: 2026-12-16
 - **Domain**: Approval / Interaction / Agent Core / Worker / Web UI / Protocol / DB / Testing
 - **Amends**: ADR-0029 (permission boundaries), ADR-0031 (scoped preauthorization), ADR-0033/0034 (app verification & delivery), ADR-0036 (real-model acceptance flow)

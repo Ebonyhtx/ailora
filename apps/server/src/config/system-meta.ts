@@ -52,30 +52,37 @@ export function updateSystemMeta(
   writeSystemMeta(db, key, updater(readSystemMeta(db, key)), nowIso);
 }
 
-/**
- * Checkpoint kinds that have zero external side effects when the owning run is not an
- * external commitment and carries no spend/payment payload. `spend`, `direction`
- * (genuine branching choice), and `custom` always require explicit human confirmation.
- */
-export const AUTO_APPROVE_LOCAL_CHECKPOINT_KINDS = new Set<string>([
-  'plan',
-  'aesthetic',
-  'delivery',
-]);
+export interface LocalHumanGatePolicy {
+  readonly human_required: boolean;
+  readonly auto_deliver_allowed: boolean;
+  readonly reason: 'local_no_human_judgment' | 'human_judgment_required';
+}
 
 /**
- * Opt-in user preference (`ui_prefs_v1.auto_approve_local_checkpoints`, default `false`).
- * Fails closed to `false` when unset or unparseable.
+ * Separates local safety/approval convenience from genuine human judgment (ADR-0083).
+ * A pure local delivery with no external commitment, spend, declared human checkpoint,
+ * human judgment criterion, human-only artifact kind, or human route reason is delivered
+ * directly (`local_no_human_judgment`). Any human-judgment signal always keeps the human
+ * gate and is never auto-approved by a preference.
  */
-export function isLocalAutoCheckpointEnabled(db: DatabaseSync): boolean {
-  try {
-    const raw = readSystemMeta(db, SYSTEM_META_KEYS.uiPrefs);
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    return parsed['auto_approve_local_checkpoints'] === true;
-  } catch {
-    return false;
-  }
+export function resolveLocalHumanGatePolicy(input: {
+  readonly hasExternalCommitment: boolean;
+  readonly hasSpend: boolean;
+  readonly declaredCheckpointCount: number;
+  readonly humanJudgmentCriteriaCount: number;
+  readonly hasHumanOnlyArtifactKind: boolean;
+  readonly routeNeedsHuman: boolean;
+}): LocalHumanGatePolicy {
+  const humanRequired =
+    input.hasExternalCommitment ||
+    input.hasSpend ||
+    input.declaredCheckpointCount > 0 ||
+    input.humanJudgmentCriteriaCount > 0 ||
+    input.hasHumanOnlyArtifactKind ||
+    input.routeNeedsHuman;
+  return humanRequired
+    ? { human_required: true, auto_deliver_allowed: false, reason: 'human_judgment_required' }
+    : { human_required: false, auto_deliver_allowed: true, reason: 'local_no_human_judgment' };
 }
 
 /**

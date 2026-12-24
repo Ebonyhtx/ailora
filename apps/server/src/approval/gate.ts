@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   AiloraError,
+  ApprovalContextSchema,
   ApprovalDecisionInputSchema,
   isApprovalGrantActiveForRequest,
   isScopePermittedForRisk,
@@ -9,9 +10,13 @@ import {
   type ApprovalRecord,
   type ApprovalScope,
   type ApprovalStatus,
+  type AutonomyGrantSpec,
+  type AutonomyOffer,
   type RiskTier,
 } from '@ailora/protocol';
 import { appendAuditLog, appendEventLog, withImmediateTxIfNeeded } from '../db/index.js';
+import { AutonomyGrantStore } from './autonomy-grants.js';
+import { findOfferById } from './autonomy-offers.js';
 
 const DEFAULT_PENDING_TTL_MS = 15 * 60 * 1000;
 
@@ -39,9 +44,22 @@ interface ApprovalRow {
   dismissed_at?: string | null | undefined;
   dismissed_by_device_id?: string | null | undefined;
   reissued_from_approval_id?: string | null | undefined;
+  context_json?: string | null | undefined;
+}
+
+export function parseApprovalOffers(raw: string | null | undefined): AutonomyOffer[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = ApprovalContextSchema.safeParse(JSON.parse(raw));
+    if (!parsed.success) return undefined;
+    return parsed.data.autonomy_offers.length > 0 ? parsed.data.autonomy_offers : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function rowToRecord(row: ApprovalRow): ApprovalRecord {
+  const autonomyOffers = parseApprovalOffers(row.context_json);
   return {
     id: row.id,
     run_id: row.run_id,
@@ -64,6 +82,7 @@ function rowToRecord(row: ApprovalRow): ApprovalRecord {
     dismissed_at: row.dismissed_at ?? null,
     dismissed_by_device_id: row.dismissed_by_device_id ?? null,
     reissued_from_approval_id: row.reissued_from_approval_id ?? null,
+    ...(autonomyOffers ? { autonomy_offers: autonomyOffers } : {}),
   };
 }
 
@@ -83,6 +102,8 @@ export interface CreateApprovalInput {
   readonly checkpointId?: string | null | undefined;
   readonly spendFingerprint?: string | null | undefined;
   readonly reissuedFromApprovalId?: string | null | undefined;
+  readonly autonomyOffers?: readonly AutonomyOffer[] | undefined;
+  readonly actionContext?: Record<string, unknown> | undefined;
 }
 
 export interface VerifyGrantRequest {
@@ -97,6 +118,14 @@ export interface VerifyGrantRequest {
 
 export interface DecideApprovalOptions {
   readonly nowMs?: number | undefined;
+  /** Server-mapped legacy remember grant created inside the same transaction as the decision. */
+  readonly legacyGrant?:
+    | {
+        readonly spec: AutonomyGrantSpec;
+        readonly expiresAt: string | null;
+        readonly maxActions: number | null;
+      }
+    | undefined;
   /** Runs inside the decision's BEGIN IMMEDIATE transaction after status/audit/events update. */
   readonly afterDecisionInTx?:
     | ((
@@ -184,24 +213,21 @@ export class ApprovalGate {
       ) as unknown as ApprovalRow[];
     for (const row of rows) {
       const record = rowToRecord(row);
+      if (request.risk_tier === 'high' && record.risk_tier !== 'high') continue;
+      // Old run/always approvals are history only (ADR-0083): future actions are authorized
+      // by autonomy grants, never by reusing a standing approval row.
       if (
-        request.risk_tier === 'high' &&
-        (record.risk_tier !== 'high' || record.scope !== 'once')
+        !isApprovalGrantActiveForRequest(record, {
+          connector: request.connector,
+          destination: request.destination,
+          use_case: request.use_case,
+          run_id: request.run_id,
+          nowMs,
+        })
       ) {
         continue;
       }
-      if (record.expires_at !== null && nowMs >= Date.parse(record.expires_at)) continue;
-      if (record.scope === 'once' && record.consumed_at !== null) continue;
-      if (
-        record.scope === 'run' &&
-        record.connector === request.connector &&
-        record.destination === request.destination &&
-        record.use_case === request.use_case &&
-        record.run_id === request.run_id
-      ) {
-        return record;
-      }
-      if (record.scope === 'once' || record.scope === 'always') return record;
+      return record;
     }
     return null;
   }
@@ -216,13 +242,34 @@ export class ApprovalGate {
   }
 
   createPendingApproval(input: CreateApprovalInput): ApprovalRecord {
-    const scope: ApprovalScope = input.scope ?? 'once';
+    const scope: ApprovalScope = 'once';
+    if (input.scope !== undefined && input.scope !== 'once') {
+      throw new AiloraError(
+        'ERR_APPROVAL_HIGH_RISK_SCOPE',
+        'New approval records are single-use; future scope is granted only through server offers',
+      );
+    }
     if (!isScopePermittedForRisk(input.riskTier, scope)) {
       throw new AiloraError(
         'ERR_APPROVAL_HIGH_RISK_SCOPE',
         'High-risk actions strictly permit "once" approval scope only',
       );
     }
+    const offers = input.autonomyOffers ?? [];
+    if (input.riskTier === 'high' && offers.length > 0) {
+      throw new AiloraError(
+        'ERR_APPROVAL_HIGH_RISK_SCOPE',
+        'High-risk approvals cannot offer long-lived autonomy grants',
+      );
+    }
+    const context =
+      offers.length > 0 || input.actionContext
+        ? ApprovalContextSchema.parse({
+            schema_version: 1,
+            autonomy_offers: [...offers],
+            ...(input.actionContext ? { action_context: input.actionContext } : {}),
+          })
+        : null;
 
     if (input.destination.includes('*')) {
       throw new AiloraError(
@@ -255,8 +302,8 @@ export class ApprovalGate {
              id, run_id, card_message_id, idempotency_key,
              connector, destination, use_case, impact_summary, script_preview,
              scope, risk_tier, biometric_verified, status, expires_at, created_at,
-             checkpoint_id, spend_fingerprint, reissued_from_approval_id
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?, ?, ?, ?, ?)`,
+             checkpoint_id, spend_fingerprint, reissued_from_approval_id, context_json
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -275,6 +322,7 @@ export class ApprovalGate {
           input.checkpointId ?? null,
           input.spendFingerprint ?? null,
           input.reissuedFromApprovalId ?? null,
+          context ? JSON.stringify(context) : null,
         );
 
       appendAuditLog(this.db, {
@@ -292,6 +340,9 @@ export class ApprovalGate {
           ...(input.checkpointId ? { checkpoint_id: input.checkpointId } : {}),
           ...(input.reissuedFromApprovalId
             ? { reissued_from_approval_id: input.reissuedFromApprovalId }
+            : {}),
+          ...(offers.length > 0
+            ? { autonomy_offer_ids: offers.map((offer) => offer.offer_id) }
             : {}),
         },
         timestamp: createdAt,
@@ -332,6 +383,22 @@ export class ApprovalGate {
     const input = parsedInput.data;
     const nowMs = options.nowMs ?? Date.now();
     const nowIso = new Date(nowMs).toISOString();
+    const requestedOfferId = input.remember_offer_id;
+    if ((requestedOfferId || options.legacyGrant) && input.decision !== 'approve') {
+      throw new AiloraError('ERR_VALIDATION', 'A remember option requires an approve decision');
+    }
+    if (requestedOfferId && options.legacyGrant) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'Only one remember option may be combined in a single approval decision',
+      );
+    }
+    if (input.scope !== undefined && input.scope !== 'once') {
+      throw new AiloraError(
+        'ERR_APPROVAL_HIGH_RISK_SCOPE',
+        'New approval decisions are single-use; use a server offer for future permissions',
+      );
+    }
 
     const outcome = withImmediateTxIfNeeded(
       this.db,
@@ -384,7 +451,33 @@ export class ApprovalGate {
           return { expired: true, record: rowToRecord(this.requireRowById(approvalId)) };
         }
 
-        const effectiveScope = input.scope ?? existing.scope;
+        const effectiveScope: ApprovalScope = 'once';
+        let selectedOffer: AutonomyOffer | null = null;
+        if (requestedOfferId) {
+          if (existing.risk_tier === 'high') {
+            throw new AiloraError(
+              'ERR_APPROVAL_HIGH_RISK_SCOPE',
+              'High-risk actions always require a fresh once confirmation',
+            );
+          }
+          const offers = parseApprovalOffers(existing.context_json) ?? [];
+          selectedOffer = findOfferById(offers, requestedOfferId);
+          if (!selectedOffer) {
+            throw new AiloraError(
+              'ERR_VALIDATION',
+              'The selected offer does not belong to this approval',
+            );
+          }
+          if (selectedOffer.expires_at !== null && nowMs >= Date.parse(selectedOffer.expires_at)) {
+            throw new AiloraError('ERR_APPROVAL_EXPIRED', 'The selected offer has expired');
+          }
+        }
+        if (options.legacyGrant && existing.risk_tier === 'high') {
+          throw new AiloraError(
+            'ERR_APPROVAL_HIGH_RISK_SCOPE',
+            'High-risk actions always require a fresh once confirmation',
+          );
+        }
         if (input.decision === 'approve') {
           if (!isScopePermittedForRisk(existing.risk_tier, effectiveScope)) {
             throw new AiloraError(
@@ -436,6 +529,25 @@ export class ApprovalGate {
           createdAt: nowIso,
         });
 
+        if (selectedOffer) {
+          new AutonomyGrantStore(this.db).createGrantFromOffer({
+            offer: selectedOffer,
+            sourceKind: 'approval_remember',
+            sourceRef: approvalId,
+            actorDeviceId: input.decided_by_device_id,
+            nowMs,
+          });
+        } else if (options.legacyGrant) {
+          new AutonomyGrantStore(this.db).createGrant({
+            spec: options.legacyGrant.spec,
+            sourceKind: 'approval_remember',
+            sourceRef: approvalId,
+            actorDeviceId: input.decided_by_device_id,
+            nowMs,
+            expiresAt: options.legacyGrant.expiresAt,
+            maxActions: options.legacyGrant.maxActions,
+          });
+        }
         const record = rowToRecord(this.requireRowById(approvalId));
         options.afterDecisionInTx?.(record, {
           nowIso,
@@ -511,22 +623,25 @@ export class ApprovalGate {
         if (record.status === 'denied') {
           throw new AiloraError('ERR_APPROVAL_DENIED', `Approval "${approvalId}" was denied`);
         }
+        if (record.scope !== 'once') {
+          throw new AiloraError(
+            'ERR_APPROVAL_MISMATCH',
+            'Legacy run/always approvals are history only; use a server-offered autonomy grant',
+          );
+        }
 
         if (
           record.connector !== request.connector ||
           record.destination !== request.destination ||
           record.use_case !== request.use_case ||
-          (record.scope === 'run' && record.run_id !== request.run_id)
+          record.run_id !== request.run_id
         ) {
           throw new AiloraError(
             'ERR_APPROVAL_MISMATCH',
             'Approval 4-tuple does not match requested capability action',
           );
         }
-        if (
-          request.risk_tier === 'high' &&
-          (record.risk_tier !== 'high' || record.scope !== 'once')
-        ) {
+        if (request.risk_tier === 'high' && record.risk_tier !== 'high') {
           throw new AiloraError(
             'ERR_APPROVAL_MISMATCH',
             'High-risk actions require a high-risk once-only approval',
@@ -548,26 +663,24 @@ export class ApprovalGate {
           );
         }
 
-        if (record.scope === 'once') {
-          const updateRes = this.db
-            .prepare(
-              `UPDATE approvals
-               SET consumed_at = ?
-               WHERE id = ? AND status = 'approved' AND consumed_at IS NULL`,
-            )
-            .run(nowIso, approvalId);
-          if (updateRes.changes !== 1) {
-            throw new AiloraError(
-              'ERR_APPROVAL_DENIED',
-              `Single-use approval "${approvalId}" already consumed`,
-            );
-          }
+        const updateRes = this.db
+          .prepare(
+            `UPDATE approvals
+             SET consumed_at = ?
+             WHERE id = ? AND status = 'approved' AND consumed_at IS NULL AND scope = 'once'`,
+          )
+          .run(nowIso, approvalId);
+        if (updateRes.changes !== 1) {
+          throw new AiloraError(
+            'ERR_APPROVAL_DENIED',
+            `Single-use approval "${approvalId}" already consumed`,
+          );
         }
 
         appendAuditLog(this.db, {
           actor: request.actor ?? 'system:capability',
           plane: 'approval',
-          action: record.scope === 'once' ? 'approval.consumed' : 'approval.verified',
+          action: 'approval.consumed',
           targetRef: approvalId,
           metadata: {
             run_id: request.run_id,
@@ -587,6 +700,61 @@ export class ApprovalGate {
       throw new AiloraError(result.code, result.message);
     }
     return result.record;
+  }
+
+  /**
+   * Legacy `run`/`always` approvals are history only (ADR-0083). Expire any active rows in
+   * place, with one audit row each, so they can never be reused through an explicit approval_id.
+   */
+  expireLegacyScopedApprovals(
+    actor: string,
+    nowMs = Date.now(),
+    reason = 'legacy_scope_history_only',
+  ): number {
+    const nowIso = new Date(nowMs).toISOString();
+    return withImmediateTxIfNeeded(this.db, () => {
+      const rows = this.db
+        .prepare(
+          `SELECT id, connector, destination, use_case, scope, status
+           FROM approvals
+           WHERE scope IN ('run', 'always') AND status IN ('pending', 'approved')
+           ORDER BY created_at ASC`,
+        )
+        .all() as Array<{
+        id: string;
+        connector: string;
+        destination: string;
+        use_case: string;
+        scope: string;
+        status: string;
+      }>;
+      if (rows.length === 0) return 0;
+      this.db
+        .prepare(
+          `UPDATE approvals
+           SET status = 'expired', decided_at = COALESCE(decided_at, ?)
+           WHERE scope IN ('run', 'always') AND status IN ('pending', 'approved')`,
+        )
+        .run(nowIso);
+      for (const row of rows) {
+        appendAuditLog(this.db, {
+          actor,
+          plane: 'approval',
+          action: 'approval.legacy_scope_expired',
+          targetRef: row.id,
+          metadata: {
+            connector: row.connector,
+            destination: row.destination,
+            use_case: row.use_case,
+            scope: row.scope,
+            previous_status: row.status,
+            reason,
+          },
+          timestamp: nowIso,
+        });
+      }
+      return rows.length;
+    });
   }
 
   /**

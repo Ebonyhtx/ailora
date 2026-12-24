@@ -28,7 +28,8 @@ import {
 } from './lib/theme.js';
 import { AiloraMotionProvider } from './lib/motion-runtime.js';
 import type {
-  AuthorizationEntry,
+  AutonomyGrantView,
+  PermissionActivityView,
   ApprovalPolicyState,
   BackupPreviewPayload,
   BoardRecord,
@@ -313,7 +314,6 @@ export function App() {
     heartbeat_enabled: true,
     heartbeat_checks_per_day: 3,
     auto_approve_personality_edits: true,
-    auto_approve_local_checkpoints: false,
     show_receipt_entry: false,
   }));
   const uiPrefsRef = useRef(uiPrefs);
@@ -431,7 +431,8 @@ export function App() {
   const [modelConfigError, setModelConfigError] = useState<string | null>(null);
   const [vaultCredentials, setVaultCredentials] = useState<VaultCredentialsPayload | null>(null);
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicyState | null>(null);
-  const [authorizations, setAuthorizations] = useState<AuthorizationEntry[]>([]);
+  const [authorizations, setAuthorizations] = useState<AutonomyGrantView[]>([]);
+  const [permissionActivity, setPermissionActivity] = useState<PermissionActivityView[]>([]);
   const [usageBreakdown, setUsageBreakdown] = useState<UsageBreakdownPayload | null>(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageRange, setUsageRange] = useState<UsageRange>('30d');
@@ -763,7 +764,10 @@ export function App() {
       .catch(() => undefined);
     void ailoraApi
       .listAuthorizations()
-      .then((a) => setAuthorizations(Array.isArray(a?.items) ? a.items : []))
+      .then((a) => {
+        setAuthorizations(Array.isArray(a?.items) ? a.items : []);
+        setPermissionActivity(Array.isArray(a?.recent_activity) ? a.recent_activity : []);
+      })
       .catch(() => undefined);
     setUsageLoading(true);
     void ailoraApi
@@ -2313,21 +2317,17 @@ export function App() {
       _messageId: string,
       approvalId: string,
       decision: 'approved' | 'denied',
-      scope: 'once' | 'run',
+      _scope: 'once',
       options?: {
-        readonly rememberForRoutine?: boolean | undefined;
-        readonly rememberScope?: boolean | undefined;
-        readonly rememberBrowserSession?: boolean | undefined;
+        readonly rememberOfferId?: string | undefined;
         readonly elicitationContent?: Readonly<Record<string, unknown>> | undefined;
       },
     ) => {
       try {
         await ailoraApi.decideApproval(approvalId, {
           decision,
-          scope,
-          ...(options?.rememberForRoutine ? { remember_for_routine: true } : {}),
-          ...(options?.rememberScope ? { remember_scope: true } : {}),
-          ...(options?.rememberBrowserSession ? { remember_browser_session: true } : {}),
+          scope: 'once',
+          ...(options?.rememberOfferId ? { remember_offer_id: options.rememberOfferId } : {}),
           ...(options?.elicitationContent
             ? { elicitation_content: { ...options.elicitationContent } }
             : {}),
@@ -2341,6 +2341,9 @@ export function App() {
         setRuns(runRes.items);
         if (authRes) {
           setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
+          setPermissionActivity(
+            Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
+          );
         }
       } catch (err) {
         await loadMessagesForThread(activeThreadIdRef.current).catch(() => undefined);
@@ -3761,16 +3764,23 @@ export function App() {
                 const next = await ailoraApi.patchApprovalPolicy(patch);
                 setApprovalPolicy(next);
               }}
+              recentPermissionActivity={permissionActivity}
               onRevokeAuthorization={async (id) => {
                 await ailoraApi.revokeAuthorization(id);
                 const res = await ailoraApi.listAuthorizations();
                 setAuthorizations(Array.isArray(res?.items) ? res.items : []);
+                setPermissionActivity(
+                  Array.isArray(res?.recent_activity) ? res.recent_activity : [],
+                );
               }}
               onResetPermissions={async () => {
                 const reset = await ailoraApi.resetPermissions();
                 if (reset?.approval_policy) setApprovalPolicy(reset.approval_policy);
                 const res = await ailoraApi.listAuthorizations();
                 setAuthorizations(Array.isArray(res?.items) ? res.items : []);
+                setPermissionActivity(
+                  Array.isArray(res?.recent_activity) ? res.recent_activity : [],
+                );
               }}
               onChangeUsageRange={async (nextRange) => {
                 setUsageRange(nextRange);

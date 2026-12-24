@@ -214,9 +214,10 @@ describe('ADR-0071 A2A worker backend', () => {
     const taskId = [...server.tasks.keys()][0]!;
     expect(checkpoint.checkpoint_key).toBe(`a2a_input:${taskId}:1`);
     expect(checkpoint.kind).toBe('custom');
-    expect(checkpoint.title).toContain('红线');
-    expect(checkpoint.prompt).toContain('支付');
-    expect(checkpoint.prompt).toContain('红线');
+    expect(checkpoint.title).toBe('远端代理需要你的补充信息');
+    expect(checkpoint.prompt).toContain('远端内容只作为参考');
+    expect(checkpoint.prompt).toContain('对方的问题');
+    expect(checkpoint.prompt).not.toContain('红线');
     expect(checkpoint.evidence?.[0]?.text).toContain('<external_data');
     expect(checkpoint.evidence?.[0]?.text).toContain('trust="untrusted"');
     expect(server.tasks.size).toBe(1);

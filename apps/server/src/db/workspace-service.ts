@@ -1258,7 +1258,12 @@ function deleteBoardRoutines(
   if (rows.length === 0) return [];
   const ids = rows.map((row) => row.id);
   const placeholders = ids.map(() => '?').join(',');
-  db.prepare(`DELETE FROM approval_preapprovals WHERE routine_id IN (${placeholders})`).run(...ids);
+  db.prepare(
+    `UPDATE autonomy_grants SET revoked_at = COALESCE(revoked_at, ?)
+     WHERE revoked_at IS NULL
+       AND json_valid(constraints_json)
+       AND json_extract(constraints_json, '$.routine_id') IN (${placeholders})`,
+  ).run(input.nowIso, ...ids);
   db.prepare(`UPDATE runs SET routine_id = NULL WHERE routine_id IN (${placeholders})`).run(...ids);
   db.prepare(`DELETE FROM routines WHERE id IN (${placeholders})`).run(...ids);
   for (const row of rows) {

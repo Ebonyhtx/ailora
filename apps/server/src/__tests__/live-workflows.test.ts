@@ -636,7 +636,6 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
           max_proactive_per_day: 6,
           heartbeat_enabled: false,
           heartbeat_checks_per_day: 2,
-          auto_approve_local_checkpoints: true,
           show_receipt_entry: true,
         }),
       });
@@ -651,7 +650,6 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
           max_proactive_per_day: number;
           heartbeat_enabled: boolean;
           heartbeat_checks_per_day: number;
-          auto_approve_local_checkpoints: boolean;
           show_receipt_entry: boolean;
         };
         runtime: { sandbox_ready: boolean };
@@ -662,7 +660,9 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(prefState.ui_prefs.max_proactive_per_day).toBe(6);
       expect(prefState.ui_prefs.heartbeat_enabled).toBe(false);
       expect(prefState.ui_prefs.heartbeat_checks_per_day).toBe(2);
-      expect(prefState.ui_prefs.auto_approve_local_checkpoints).toBe(true);
+      expect(
+        (prefState.ui_prefs as Record<string, unknown>)['auto_approve_local_checkpoints'],
+      ).toBeUndefined();
       expect(prefState.ui_prefs.show_receipt_entry).toBe(true);
       expect(prefState.runtime.sandbox_ready).toBe(false);
 
@@ -1414,13 +1414,6 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         dataDir: h.dir,
         traceId: 'tr_ws_tools',
         capabilityBridge: {
-          fetchWebPage: async ({ url }) => ({
-            ok: true,
-            status: 200,
-            finalUrl: url,
-            title: 'Desk Reference',
-            content: '<untrusted_external_content>clean page</untrusted_external_content>',
-          }),
           runSandboxCommand: async ({ command }) => ({
             ok: true,
             exitCode: 0,
@@ -1518,12 +1511,6 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(readFileSync(join(h.dir, 'notes/plan.md'), 'utf8')).toContain('ALPHA');
 
       // Capability bridge & unconfigured fallback
-      const webRes = (await runTool(tools.fetch_web_page!, {
-        url: 'https://example.com',
-      })) as { ok: boolean; content: string };
-      expect(webRes.ok).toBe(true);
-      expect(webRes.content).toContain('clean page');
-
       const cmdRes = (await runTool(tools.run_workspace_command!, {
         command: 'echo hi',
       })) as { ok: boolean; stdout: string };
@@ -2782,15 +2769,21 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       ctx.cleanup();
     }
   });
-  it('persists motion intensity and local auto-checkpoints through settings backup export and restore with legacy defaults', async () => {
+  it('persists motion intensity through settings backup export and restore and strips the removed local auto preference from legacy backups', async () => {
     const ctx = setupLiveHarness();
     try {
       const setRes = await ctx.app.request('/api/settings', {
         method: 'PATCH',
         headers: ctx.headers,
-        body: JSON.stringify({ motion_intensity: 'off', auto_approve_local_checkpoints: true }),
+        body: JSON.stringify({ motion_intensity: 'off' }),
       });
       expect(setRes.status).toBe(200);
+      const removedPrefPatch = await ctx.app.request('/api/settings', {
+        method: 'PATCH',
+        headers: ctx.headers,
+        body: JSON.stringify({ motion_intensity: 'soft', auto_approve_local_checkpoints: true }),
+      });
+      expect(removedPrefPatch.status).toBe(400);
       const exportRes = await ctx.app.request('/api/backup/export', {
         method: 'POST',
         headers: ctx.headers,
@@ -2802,7 +2795,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       await ctx.app.request('/api/settings', {
         method: 'PATCH',
         headers: ctx.headers,
-        body: JSON.stringify({ motion_intensity: 'full', auto_approve_local_checkpoints: false }),
+        body: JSON.stringify({ motion_intensity: 'full' }),
       });
       const restoreRes = await ctx.app.request('/api/backup/restore', {
         method: 'POST',
@@ -2817,17 +2810,20 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       const restoredSettings = (await (
         await ctx.app.request('/api/settings', { headers: ctx.headers })
       ).json()) as {
-        ui_prefs: { motion_intensity: string; auto_approve_local_checkpoints: boolean };
+        ui_prefs: Record<string, unknown>;
       };
-      expect(restoredSettings.ui_prefs.motion_intensity).toBe('off');
-      expect(restoredSettings.ui_prefs.auto_approve_local_checkpoints).toBe(true);
+      expect(restoredSettings.ui_prefs['motion_intensity']).toBe('off');
+      expect(restoredSettings.ui_prefs['auto_approve_local_checkpoints']).toBeUndefined();
 
       const legacyRestore = await ctx.app.request('/api/backup/restore', {
         method: 'POST',
         headers: ctx.headers,
         body: JSON.stringify({
           format: 'json',
-          data: { theme_id: 'cotton-paper', ui_prefs: { font_scale: 'large' } },
+          data: {
+            theme_id: 'cotton-paper',
+            ui_prefs: { font_scale: 'large', auto_approve_local_checkpoints: true },
+          },
           scopes: ['settings'],
         }),
       });
@@ -2835,15 +2831,11 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       const legacySettings = (await (
         await ctx.app.request('/api/settings', { headers: ctx.headers })
       ).json()) as {
-        ui_prefs: {
-          font_scale: string;
-          motion_intensity: string;
-          auto_approve_local_checkpoints: boolean;
-        };
+        ui_prefs: Record<string, unknown>;
       };
-      expect(legacySettings.ui_prefs.font_scale).toBe('large');
-      expect(legacySettings.ui_prefs.motion_intensity).toBe('full');
-      expect(legacySettings.ui_prefs.auto_approve_local_checkpoints).toBe(false);
+      expect(legacySettings.ui_prefs['font_scale']).toBe('large');
+      expect(legacySettings.ui_prefs['motion_intensity']).toBe('full');
+      expect(legacySettings.ui_prefs['auto_approve_local_checkpoints']).toBeUndefined();
     } finally {
       ctx.cleanup();
     }

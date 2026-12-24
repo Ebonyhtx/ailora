@@ -326,7 +326,11 @@ describe('ADR-0052 run brief versioning and steer acceptance sync', () => {
         db: h.db,
         runId: imageRun,
         createdBy: 'main',
-        verificationBrief: { deliverable_count: 0, artifact_kinds: [] },
+        verificationBrief: {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+        },
       });
       expect(imageDowngrade.route_downgrade_prevented).toBe(true);
       expect(imageDowngrade.routeDecision.route).toBe('independent_eval');

@@ -70,7 +70,6 @@ function makeDefaultApiFixtures() {
         heartbeat_enabled: true,
         heartbeat_checks_per_day: 3,
         auto_approve_personality_edits: true,
-        auto_approve_local_checkpoints: false,
         show_receipt_entry: false,
       },
     },
@@ -1133,13 +1132,13 @@ describe('Ailora v9.0 Web App', () => {
 
   it('maps settings search terms for heartbeat, model pricing, authorizations, and backup accurately', () => {
     expect(filterSettingsTabs('心跳', 'zh-CN').matchedTabs.has('memory')).toBe(true);
-    expect(filterSettingsTabs('自动放行', 'zh-CN').matchedTabs.has('memory')).toBe(true);
-    expect(filterSettingsTabs('auto approve', 'en-US').matchedTabs.has('memory')).toBe(true);
+    expect(filterSettingsTabs('自动放行', 'zh-CN').matchedTabs.size).toBe(0);
+    expect(filterSettingsTabs('auto approve', 'en-US').matchedTabs.size).toBe(0);
     expect(filterSettingsTabs('巡检', 'zh-CN').matchedTabs.has('memory')).toBe(true);
     expect(filterSettingsTabs('计费', 'zh-CN').matchedTabs.has('models')).toBe(true);
-    expect(filterSettingsTabs('能力', 'zh-CN').matchedTabs.has('security')).toBe(true);
+    expect(filterSettingsTabs('托付', 'zh-CN').matchedTabs.has('security')).toBe(true);
     expect(filterSettingsTabs('保留模型', 'zh-CN').matchedTabs.has('devices')).toBe(true);
-    expect(filterSettingsTabs('capability', 'en-US').matchedTabs.has('security')).toBe(true);
+    expect(filterSettingsTabs('handover', 'en-US').matchedTabs.has('security')).toBe(true);
     expect(filterSettingsTabs('插件', 'zh-CN').matchedTabs.has('plugins')).toBe(true);
     expect(filterSettingsTabs('mcp', 'en-US').matchedTabs.has('plugins')).toBe(true);
   });
@@ -1487,7 +1486,6 @@ describe('Ailora v9.0 Web App', () => {
     const settingsPatchBodies: Array<Record<string, unknown>> = [];
     let failReceiptPatch = true;
     let failMotionPatch = true;
-    let failAutoCheckPatch = true;
     vi.spyOn(AiloraWsMultiplexer.prototype, 'connect').mockImplementation(() => undefined);
     vi.spyOn(AiloraWsMultiplexer.prototype, 'disconnect').mockImplementation(() => undefined);
 
@@ -1502,45 +1500,32 @@ describe('Ailora v9.0 Web App', () => {
         return jsonResponse({
           items: [
             {
-              id: 'pre_1',
-              kind: 'preapproval',
-              connector: 'http',
-              destination: 'example.com',
-              destination_label_zh: 'example.com',
-              destination_label_en: 'example.com',
-              use_case: 'worker_web_fetch',
+              id: 'ag_1',
+              kind: 'read_source',
+              title_zh: '只读 · example.com',
+              title_en: 'Read-only · example.com',
+              detail_zh: '只读取这些来源：example.com',
+              detail_en: 'Only reads these sources: example.com',
+              scope: { connector: 'http', destinations: ['example.com'] },
+              constraints: {},
               expires_at: '2027-01-01T00:00:00.000Z',
               max_actions: 200,
               used_count: 2,
               remaining_actions: 198,
               routine_id: 'rt_1',
+              task_id: null,
               run_id: null,
-              site: null,
-              action_class: null,
               created_at: '2026-12-12T08:00:00.000Z',
+              last_used_at: null,
             },
           ],
-        });
-      }
-      if (url === '/api/preapprovals') {
-        return jsonResponse({
-          items: [
+          recent_activity: [
             {
-              id: 'pre_1',
-              connector: 'http',
-              destination: 'example.com',
-              use_case: 'worker_web_fetch',
-              merchant: null,
-              max_amount_usd: null,
-              currency: 'USD',
-              constraints: {},
-              expires_at: '2027-01-01T00:00:00.000Z',
-              granted_by_device_id: 'dev_1',
-              revoked_at: null,
-              created_at: '2026-12-12T08:00:00.000Z',
-              routine_id: 'rt_1',
-              max_actions: 200,
-              used_count: 2,
+              id: 'act_1',
+              event_kind: 'auto',
+              summary_zh: '自己读取了 example.com',
+              summary_en: 'Read example.com on its own',
+              created_at: '2026-12-12T08:05:00.000Z',
             },
           ],
         });
@@ -1557,12 +1542,6 @@ describe('Ailora v9.0 Web App', () => {
             );
           }
           if (patch.motion_intensity !== undefined && failMotionPatch) {
-            return jsonResponse(
-              { error: { code: 'ERR_TEST_PATCH_FAIL', message: 'save failed' } },
-              500,
-            );
-          }
-          if (patch.auto_approve_local_checkpoints !== undefined && failAutoCheckPatch) {
             return jsonResponse(
               { error: { code: 'ERR_TEST_PATCH_FAIL', message: 'save failed' } },
               500,
@@ -1898,32 +1877,19 @@ describe('Ailora v9.0 Web App', () => {
       settingsPatchBodies.some((p) => 'quiet_hours_start' in p || 'max_proactive_per_day' in p),
     ).toBe(false);
 
-    // Auto-approve local checks: second confirmation, failed save rollback, and success persist.
-    const autoCheckSwitch = within(dlg).getByRole('switch', { name: '自动放行本地确认' });
-    expect(autoCheckSwitch.getAttribute('aria-checked')).toBe('false');
-    fireEvent.click(autoCheckSwitch);
-    expect(settingsPatchBodies.some((p) => p.auto_approve_local_checkpoints === true)).toBe(false);
-    fireEvent.click(await screen.findByRole('button', { name: '确认开启' }));
-    await waitFor(() => {
-      expect(settingsPatchBodies.some((p) => p.auto_approve_local_checkpoints === true)).toBe(true);
-    });
-    await waitFor(() => {
-      expect(autoCheckSwitch.getAttribute('aria-checked')).toBe('false');
-    });
-    failAutoCheckPatch = false;
-    fireEvent.click(autoCheckSwitch);
-    fireEvent.click(await screen.findByRole('button', { name: '确认开启' }));
-    await waitFor(() => {
-      expect(autoCheckSwitch.getAttribute('aria-checked')).toBe('true');
-    });
+    // The old local auto-approve switch is removed; no preference request is sent.
+    expect(within(dlg).queryByRole('switch', { name: '自动放行本地确认' })).toBeNull();
+    expect(settingsPatchBodies.some((p) => 'auto_approve_local_checkpoints' in p)).toBe(false);
 
     // Security & isolated Safe Storage list + sub-view (never shows cred://custom model key)
     fireEvent.click(within(dlg).getByRole('tab', { name: '权限与凭据' }));
     await waitFor(() => {
       expect(within(dlg).getByText('安全存储')).toBeTruthy();
       expect(within(dlg).getByText('My GitHub Account')).toBeTruthy();
-      expect(within(dlg).getByText('已允许的能力')).toBeTruthy();
-      expect(within(dlg).getByText(/读取网页 · example\.com/)).toBeTruthy();
+      expect(within(dlg).getByText('Ailora 自己会做的事')).toBeTruthy();
+      expect(within(dlg).getByText(/只读 · example\.com/)).toBeTruthy();
+      expect(within(dlg).getAllByText(/已用 2\/200 次 · 剩余 198 次/).length).toBeGreaterThan(0);
+      expect(within(dlg).getByText('最近自己做过的事')).toBeTruthy();
       expect(within(dlg).queryByText('长期放行')).toBeNull();
       expect(within(dlg).queryByText('已记住的放行')).toBeNull();
     });
@@ -1997,12 +1963,12 @@ describe('Ailora v9.0 Web App', () => {
     expect(within(dlg).getByRole('button', { name: '彻底重置' })).toBeTruthy();
   });
 
-  it('renders the unified authorization list with type, remaining uses, expiry, and revoke', async () => {
+  it('renders autonomy grants with plain-language detail, activity fold, revoke confirmation, and reset', async () => {
     const emptyView = render(
       <SecuritySection locale="zh-CN" authorizations={[]} onNotify={() => undefined} />,
     );
-    expect(screen.getByText('已允许的能力')).toBeTruthy();
-    expect(screen.getByText('还没有额外授权。')).toBeTruthy();
+    expect(screen.getByText('Ailora 自己会做的事')).toBeTruthy();
+    expect(screen.getByText(/还没有长期托付。遇到需要你点头的事，我会先问/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: '收回' })).toBeNull();
     expect(screen.queryByText(/还没有额外记住的能力范围/)).toBeNull();
     expect(screen.queryByRole('button', { name: '恢复默认权限' })).toBeNull();
@@ -2024,145 +1990,137 @@ describe('Ailora v9.0 Web App', () => {
 
     const onResetPermissions = vi.fn(async () => undefined);
     const onRevokeAuthorization = vi.fn(async () => undefined);
+    const onNotify = vi.fn();
     const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
+    const nowIso = new Date().toISOString();
     render(
       <SecuritySection
         locale="zh-CN"
         authorizations={[
           {
-            id: 'pre_1',
-            kind: 'preapproval',
-            connector: 'http',
-            destination: 'example.com',
-            destination_label_zh: 'example.com',
-            destination_label_en: 'example.com',
-            use_case: 'worker_web_fetch',
+            id: 'ag_read',
+            kind: 'read_source',
+            title_zh: '只读 · example.com',
+            title_en: 'Read-only · example.com',
+            detail_zh: '只读取这些来源：example.com',
+            detail_en: 'Only reads these sources: example.com',
+            scope: { connector: 'http', destinations: ['example.com'] },
+            constraints: { routine_id: 'rtn_1' },
             expires_at: expiresAt,
             max_actions: 200,
             used_count: 1,
             remaining_actions: 199,
             routine_id: 'rtn_1',
+            task_id: null,
             run_id: null,
-            site: null,
-            action_class: null,
-            created_at: new Date().toISOString(),
+            created_at: nowIso,
+            last_used_at: null,
           },
           {
-            id: 'pre_global',
-            kind: 'preapproval',
-            connector: 'http',
-            destination: 'docs.example',
-            destination_label_zh: 'docs.example',
-            destination_label_en: 'docs.example',
-            use_case: 'worker_web_fetch',
+            id: 'ag_pkg',
+            kind: 'package_set',
+            title_zh: '依赖 · 这个项目里声明的包',
+            title_en: 'Dependencies · packages declared in this project',
+            detail_zh: '只允许安装当前项目声明的依赖；依赖清单变化后会重新问。',
+            detail_en:
+              'Allows only dependencies declared by this project; changed manifests ask again.',
+            scope: {
+              project_key: '',
+              package_identity: 'package:pnpm:left-pad@0123456789abcdef0123456789abcdef',
+            },
+            constraints: {},
+            expires_at: null,
+            max_actions: null,
+            used_count: 0,
+            remaining_actions: null,
+            routine_id: null,
+            task_id: null,
+            run_id: null,
+            created_at: nowIso,
+            last_used_at: null,
+          },
+          {
+            id: 'ag_site',
+            kind: 'site',
+            title_zh: '网站 · shop.example.com（查看页面）',
+            title_en: 'Site · shop.example.com (view pages)',
+            detail_zh: '只在这次任务里有效',
+            detail_en: 'Only for this task',
+            scope: { connector: 'browser', origin: 'https://shop.example.com' },
+            constraints: { run_id: 'run_1' },
             expires_at: expiresAt,
             max_actions: null,
             used_count: 0,
             remaining_actions: null,
             routine_id: null,
-            run_id: null,
-            site: null,
-            action_class: null,
-            created_at: new Date().toISOString(),
-          },
-          {
-            id: 'cap_1',
-            kind: 'capability_grant',
-            connector: 'http',
-            destination: 'example.com',
-            destination_label_zh: 'example.com',
-            destination_label_en: 'example.com',
-            use_case: 'worker_web_fetch',
-            expires_at: null,
-            max_actions: null,
-            used_count: 0,
-            remaining_actions: null,
-            routine_id: null,
-            run_id: null,
-            site: null,
-            action_class: null,
-            created_at: new Date().toISOString(),
-          },
-          {
-            id: 'cap_pkg',
-            kind: 'capability_grant',
-            connector: 'sandbox',
-            destination: 'package:pnpm:left-pad@0123456789abcdef0123456789abcdef',
-            destination_label_zh: 'left-pad · pnpm（依赖集 01234567）',
-            destination_label_en: 'left-pad · pnpm (deps 01234567)',
-            use_case: 'worker_package_install',
-            expires_at: null,
-            max_actions: null,
-            used_count: 0,
-            remaining_actions: null,
-            routine_id: null,
-            run_id: null,
-            site: null,
-            action_class: null,
-            created_at: new Date().toISOString(),
-          },
-          {
-            id: 'bsg_1',
-            kind: 'browser_session_grant',
-            connector: 'browser',
-            destination: 'shop.example.com',
-            destination_label_zh: 'shop.example.com',
-            destination_label_en: 'shop.example.com',
-            use_case: 'browser_click',
-            expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-            max_actions: null,
-            used_count: null,
-            remaining_actions: null,
-            routine_id: null,
+            task_id: null,
             run_id: 'run_1',
-            site: 'shop.example.com',
-            action_class: 'click',
-            created_at: new Date().toISOString(),
+            created_at: nowIso,
+            last_used_at: null,
           },
           {
-            id: 'cap_reversible',
-            kind: 'capability_grant',
-            connector: 'sandbox',
-            destination: 'goal:gol_1:docs',
-            destination_label_zh: '关注目标工作区 gol_1 · docs',
-            destination_label_en: 'Goal workspace gol_1 · docs',
-            use_case: 'worker_test_run',
+            id: 'ag_project',
+            kind: 'project',
+            title_zh: '项目 · 阅读应用（读写、测试、提交）',
+            title_en: 'Project · Reading app (read, edit, test, commit)',
+            detail_zh: '项目：阅读应用',
+            detail_en: 'Project: Reading app',
+            scope: { target_kind: 'goal_workspace', goal_id: 'gol_1' },
+            constraints: {},
             expires_at: null,
             max_actions: null,
             used_count: 0,
             remaining_actions: null,
             routine_id: null,
+            task_id: null,
             run_id: null,
-            site: null,
-            action_class: null,
-            created_at: new Date().toISOString(),
+            created_at: nowIso,
+            last_used_at: null,
+          },
+        ]}
+        recentPermissionActivity={[
+          {
+            id: 'act_1',
+            event_kind: 'auto',
+            summary_zh: '自己读取了 example.com',
+            summary_en: 'Read example.com on its own',
+            created_at: nowIso,
           },
         ]}
         onRevokeAuthorization={onRevokeAuthorization}
         onResetPermissions={onResetPermissions}
-        onNotify={() => undefined}
+        onNotify={onNotify}
       />,
     );
-    // Unified server list is rendered directly (no client union/dedupe): same scope from a
-    // capability grant and a routine pre-approval appears as two typed rows.
-    expect(screen.getAllByText(/读取网页 · example\.com/)).toHaveLength(2);
-    expect(screen.getAllByText(/读取网页 · docs\.example/)).toHaveLength(1);
-    expect(
-      screen.getByText(/定时任务授权 · 已用 1\/200 次 · 剩余 199 次 · 到期 \d+\/\d+ \d{2}:\d{2}/),
-    ).toBeTruthy();
-    expect(screen.getByText(/范围预授权 · 不限次数/)).toBeTruthy();
-    expect(screen.getByText(/浏览器会话授权 · 点击 · 到期/)).toBeTruthy();
-    expect(screen.getByText(/可逆写授权/)).toBeTruthy();
-    expect(screen.getByText(/运行项目测试 · 关注目标工作区 gol_1 · docs/)).toBeTruthy();
-    expect(screen.queryByText(/运行任务命令/)).toBeNull();
-    expect(screen.queryByText(/网页支付/)).toBeNull();
-    expect(screen.queryByText(/^tester$/)).toBeNull();
-    expect(screen.getByText(/安装项目依赖 · left-pad · pnpm（依赖集 01234567）/)).toBeTruthy();
+    const rows = screen.getAllByTestId('autonomy-grant-row');
+    expect(rows).toHaveLength(4);
+    expect(rows[0]?.getAttribute('data-grant-kind')).toBe('project');
+    expect(screen.getByText('只读 · example.com')).toBeTruthy();
+    expect(screen.getByText(/只读取这些来源：example\.com/)).toBeTruthy();
+    expect(screen.getAllByText(/已用 1\/200 次 · 剩余 199 次/).length).toBeGreaterThan(0);
+    expect(screen.getByText('依赖 · 这个项目里声明的包')).toBeTruthy();
     expect(screen.queryByText(/package:pnpm/)).toBeNull();
+    expect(screen.getByText('网站 · shop.example.com（查看页面）')).toBeTruthy();
+    expect(screen.getByText('项目 · 阅读应用（读写、测试、提交）')).toBeTruthy();
+    const activityTrigger = screen.getByRole('button', { name: '最近自己做过的事' });
+    expect(activityTrigger.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('自己读取了 example.com')).toBeNull();
+    fireEvent.click(activityTrigger);
+    expect(await screen.findByText('自己读取了 example.com')).toBeTruthy();
+
     const revokeButtons = screen.getAllByRole('button', { name: '收回' });
-    expect(revokeButtons).toHaveLength(6);
+    expect(revokeButtons).toHaveLength(4);
     fireEvent.click(revokeButtons[0]!);
-    await waitFor(() => expect(onRevokeAuthorization).toHaveBeenCalledTimes(1));
+    expect(onRevokeAuthorization).not.toHaveBeenCalled();
+    expect(screen.getByText('不再让 Ailora 自己做这件事？')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '先留着' }));
+    expect(onRevokeAuthorization).not.toHaveBeenCalled();
+    fireEvent.click(revokeButtons[0]!);
+    const confirmRevokeButtons = await screen.findAllByRole('button', { name: '收回' });
+    fireEvent.click(confirmRevokeButtons[confirmRevokeButtons.length - 1]!);
+    await waitFor(() => expect(onRevokeAuthorization).toHaveBeenCalledWith('ag_project'));
+    await waitFor(() => expect(onNotify).toHaveBeenCalledWith('已收回。', 'info'));
+
     const resetBtn = screen.getByRole('button', { name: '恢复默认权限' });
     fireEvent.click(resetBtn);
     const confirmReset = await screen.findByRole('button', { name: '确认恢复' });
@@ -6078,10 +6036,29 @@ describe('Wave 2 UI — delivery groups, plan checklist footprint & request deta
 });
 
 describe('ADR-0037 UI guardrails — scope-grant slip, watch acceptance label, approval copy', () => {
-  it('offers scope grant on approval slip and sends rememberScope when accepted', () => {
+  it('offers server autonomy grants on approval slips and sends only the selected offer id', () => {
     const copy = getCopy('zh-CN');
     const onApproveSlip = vi.fn();
     const nowIso = '2026-12-16T08:00:00.000Z';
+    const readOffer = {
+      offer_id: 'off_read',
+      kind: 'read_source',
+      title_zh: '以后读取 example.com',
+      title_en: 'Read example.com',
+      description_zh: '以后读取 example.com 的页面不再问我；其他网站仍会先问。',
+      description_en: 'Reading pages from example.com will not ask again.',
+      details_zh: ['来源：example.com', '只读，不会提交或修改内容'],
+      details_en: ['Source: example.com', 'Read-only; nothing is submitted or changed'],
+      risk_note_zh: '随时可在 设置 → 权限与凭据 收回',
+      risk_note_en: 'Withdraw anytime in Settings',
+      grant: {
+        kind: 'read_source',
+        scope: { connector: 'http', destinations: ['example.com'] },
+        constraints: {},
+      },
+      expires_at: null,
+      max_actions: null,
+    };
     const message = {
       id: 'msg_scope',
       thread_id: 'thread_main',
@@ -6097,7 +6074,8 @@ describe('ADR-0037 UI guardrails — scope-grant slip, watch acceptance label, a
         connector: 'http',
         destination: 'example.com',
         use_case: 'worker_web_fetch',
-        allow_scope_grant: true,
+        risk_tier: 'medium',
+        autonomy_offers: [readOffer],
         status: 'pending',
       }),
       client_mutation_id: null,
@@ -6105,204 +6083,204 @@ describe('ADR-0037 UI guardrails — scope-grant slip, watch acceptance label, a
       unread: 0,
       created_at: nowIso,
     };
+    const renderCard = (card = message) =>
+      render(
+        <ChatStream
+          threadId="thread_main"
+          messages={[card]}
+          streamingText={null}
+          copy={copy}
+          locale="zh-CN"
+          timezone="Asia/Shanghai"
+          chapterDate="十二月十六日"
+          onResolveChoice={() => undefined}
+          onApproveSlip={onApproveSlip}
+          onSelectThemeFromSlip={() => undefined}
+          onReplyToMessage={() => undefined}
+        />,
+      );
+
+    renderCard();
+    expect(
+      document.querySelector('.ephemeral-slip')?.getAttribute('data-questionnaire'),
+    ).toBeNull();
+    expect(document.querySelector('.ephemeral-slip')?.getAttribute('data-offer-slip')).toBe('true');
+    const toggle = screen.getByRole('button', { name: copy.chat.approvalOfferToggle });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('以后读取 example.com')).toBeNull();
+    fireEvent.click(toggle);
+    const radio = screen.getByRole('radio', { name: /以后读取 example\.com/ });
+    fireEvent.click(radio);
+    expect(screen.getByText('只读，不会提交或修改内容')).toBeTruthy();
+    expect(screen.getByText('随时可在 设置 → 权限与凭据 收回')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '这一次准行' }));
+    expect(onApproveSlip).toHaveBeenCalledWith('msg_scope', 'apr_scope', 'approved', 'once', {
+      rememberOfferId: 'off_read',
+    });
+
+    cleanup();
+    onApproveSlip.mockClear();
+    renderCard();
+    fireEvent.click(screen.getByRole('button', { name: '这一次准行' }));
+    expect(onApproveSlip).toHaveBeenCalledWith(
+      'msg_scope',
+      'apr_scope',
+      'approved',
+      'once',
+      undefined,
+    );
+
+    cleanup();
+    onApproveSlip.mockClear();
+    const highRiskMessage = {
+      ...message,
+      id: 'msg_high',
+      content_json: JSON.stringify({
+        id: 'msg_high',
+        card_id: 'crd_high',
+        kind: 'approval',
+        card_kind: 'approval',
+        approval_id: 'apr_high',
+        title: '确认支付 $12.5 给 Bookshop',
+        prompt: '确认支付 $12.5 给 Bookshop',
+        connector: 'browser',
+        destination: 'shop.example.com',
+        use_case: 'browser_purchase',
+        risk_tier: 'high',
+        payment_reconfirm: true,
+        autonomy_offers: [readOffer],
+        status: 'pending',
+      }),
+    };
+    renderCard(highRiskMessage);
+    expect(
+      document.querySelector('.ephemeral-slip')?.getAttribute('data-questionnaire'),
+    ).toBeNull();
+    expect(document.querySelector('.ephemeral-slip')?.getAttribute('data-offer-slip')).toBeNull();
+    expect(screen.queryByRole('button', { name: copy.chat.approvalOfferToggle })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: copy.chat.confirmAndPay }));
+    expect(onApproveSlip).toHaveBeenCalledWith(
+      'msg_high',
+      'apr_high',
+      'approved',
+      'once',
+      undefined,
+    );
+
+    cleanup();
+    const enCopy = getCopy('en-US');
     render(
       <ChatStream
         threadId="thread_main"
         messages={[message]}
         streamingText={null}
-        copy={copy}
-        locale="zh-CN"
+        copy={enCopy}
+        locale="en-US"
         timezone="Asia/Shanghai"
-        chapterDate="十二月十六日"
+        chapterDate="December 16"
         onResolveChoice={() => undefined}
         onApproveSlip={onApproveSlip}
         onSelectThemeFromSlip={() => undefined}
         onReplyToMessage={() => undefined}
       />,
     );
-    const scopeBtn = screen.getByRole('button', { name: '以后同范围都准许' });
-    fireEvent.click(scopeBtn);
-    expect(onApproveSlip).toHaveBeenCalledWith('msg_scope', 'apr_scope', 'approved', 'once', {
-      rememberScope: true,
-    });
+    fireEvent.click(screen.getByRole('button', { name: enCopy.chat.approvalOfferToggle }));
+    fireEvent.click(screen.getByRole('radio', { name: /Read example\.com/ }));
+    expect(screen.getByText('Read-only; nothing is submitted or changed')).toBeTruthy();
+    expect(screen.getByText('Withdraw anytime in Settings')).toBeTruthy();
+    expect(screen.queryByText('以后读取 example.com')).toBeNull();
+    expect(screen.queryByText('只读，不会提交或修改内容')).toBeNull();
+  });
 
-    cleanup();
-    onApproveSlip.mockClear();
-    const routineMessage = {
-      ...message,
-      id: 'msg_routine_scope',
+  it('renders the routine setup trust card with project scope details and explicit handover choices', () => {
+    const copy = getCopy('zh-CN');
+    const onDecideRoutineSetup = vi.fn();
+    const message = {
+      id: 'msg_trust',
+      thread_id: 'thread_main',
+      role: 'card' as const,
       content_json: JSON.stringify({
-        id: 'msg_routine_scope',
-        card_id: 'crd_routine_scope',
-        kind: 'approval',
-        card_kind: 'approval',
-        approval_id: 'apr_routine_scope',
-        title: '按约定读取 example.com',
-        prompt: '按约定读取 example.com',
-        connector: 'http',
-        destination: 'example.com',
-        use_case: 'worker_web_fetch',
-        routine_id: 'rtn_scope',
-        allow_remember: true,
+        id: 'msg_trust',
+        card_id: 'crd_routine_trust',
+        kind: 'routine_setup',
+        title: '每日晨间简报',
+        prompt: '按「每天 08:00」自动办理「每日晨间简报」吗？',
+        risk_tier: 'medium',
+        autonomy_offers: [
+          {
+            offer_id: 'off_project',
+            kind: 'project',
+            title_zh: '在这个项目里自己来',
+            title_en: 'Take care of this project',
+            description_zh: '在这个项目里读写、运行测试或提交改动时，不再问我。',
+            description_en: 'Read, edit, test, or commit inside this project without asking.',
+            details_zh: ['项目：每日晨间简报', '只在这个项目的工作区里'],
+            details_en: ['Project: Morning brief', 'Only inside this project workspace'],
+            risk_note_zh: '随时可在 设置 → 权限与凭据 收回',
+            risk_note_en: 'Withdraw anytime in Settings',
+            grant: {
+              kind: 'project',
+              scope: { target_kind: 'goal_workspace', goal_id: 'gol_brief' },
+              constraints: {},
+            },
+            expires_at: null,
+            max_actions: null,
+          },
+        ],
         status: 'pending',
       }),
+      client_mutation_id: null,
+      run_id: null,
+      unread: 0,
+      created_at: '2026-12-16T08:00:00.000Z',
     };
-    render(
-      <ChatStream
-        threadId="thread_main"
-        messages={[routineMessage]}
-        streamingText={null}
-        copy={copy}
-        locale="zh-CN"
-        timezone="Asia/Shanghai"
-        chapterDate="十二月十六日"
-        onResolveChoice={() => undefined}
-        onApproveSlip={onApproveSlip}
-        onSelectThemeFromSlip={() => undefined}
-        onReplyToMessage={() => undefined}
-      />,
+    const renderCard = () =>
+      render(
+        <ChatStream
+          threadId="thread_main"
+          messages={[message]}
+          streamingText={null}
+          copy={copy}
+          locale="zh-CN"
+          timezone="Asia/Shanghai"
+          chapterDate="十二月十六日"
+          onResolveChoice={() => undefined}
+          onApproveSlip={vi.fn()}
+          onDecideRoutineSetup={onDecideRoutineSetup}
+          onSelectThemeFromSlip={() => undefined}
+          onReplyToMessage={() => undefined}
+        />,
+      );
+    renderCard();
+    expect(
+      document.querySelector('.ephemeral-slip')?.getAttribute('data-questionnaire'),
+    ).toBeNull();
+    expect(document.querySelector('.ephemeral-slip')?.getAttribute('data-offer-slip')).toBe('true');
+    expect(screen.getByText(copy.chat.trustEyebrow)).toBeTruthy();
+    expect(screen.getByText('要不要把「每日晨间简报」这件事交给 Ailora 自己照看？')).toBeTruthy();
+    expect(screen.getByText(copy.chat.trustScopeHeading)).toBeTruthy();
+    expect(screen.getByText(copy.chat.trustProjectScope)).toBeTruthy();
+    expect(screen.getByText(copy.chat.trustWhatStillAsks)).toBeTruthy();
+    const detailsToggle = screen.getByRole('button', { name: copy.chat.trustSeeDetails });
+    expect(detailsToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('项目：每日晨间简报')).toBeNull();
+    fireEvent.click(detailsToggle);
+    expect(screen.getByText('项目：每日晨间简报')).toBeTruthy();
+    expect(screen.getAllByText(copy.chat.trustWithdrawHint).length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(screen.getByRole('button', { name: copy.chat.trustHandOver }));
+    expect(onDecideRoutineSetup).toHaveBeenCalledWith(
+      'msg_trust',
+      'crd_routine_trust',
+      'allow_auto',
     );
-    fireEvent.click(screen.getByRole('button', { name: '以后同范围都准许' }));
-    expect(onApproveSlip).toHaveBeenCalledWith(
-      'msg_routine_scope',
-      'apr_routine_scope',
-      'approved',
-      'run',
-      { rememberForRoutine: true },
-    );
-
     cleanup();
-    onApproveSlip.mockClear();
-    const browserSessionMessage = {
-      ...message,
-      id: 'msg_browser_session',
-      content_json: JSON.stringify({
-        id: 'msg_browser_session',
-        card_id: 'crd_browser_session',
-        kind: 'approval',
-        card_kind: 'approval',
-        approval_id: 'apr_browser_session',
-        title: '在 example.com 点击下一页',
-        prompt: '在 example.com 点击下一页',
-        connector: 'browser',
-        destination: 'example.com',
-        use_case: 'browser_click',
-        run_id: 'run_browser',
-        allow_browser_session: true,
-        status: 'pending',
-      }),
-    };
-    render(
-      <ChatStream
-        threadId="thread_main"
-        messages={[browserSessionMessage]}
-        streamingText={null}
-        copy={copy}
-        locale="zh-CN"
-        timezone="Asia/Shanghai"
-        chapterDate="十二月十六日"
-        onResolveChoice={() => undefined}
-        onApproveSlip={onApproveSlip}
-        onSelectThemeFromSlip={() => undefined}
-        onReplyToMessage={() => undefined}
-      />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: '本次任务内同类操作都准许' }));
-    expect(onApproveSlip).toHaveBeenCalledWith(
-      'msg_browser_session',
-      'apr_browser_session',
-      'approved',
-      'once',
-      { rememberBrowserSession: true },
-    );
-
-    cleanup();
-    onApproveSlip.mockClear();
-    const packageMessage = {
-      ...message,
-      id: 'msg_package_scope',
-      content_json: JSON.stringify({
-        id: 'msg_package_scope',
-        card_id: 'crd_package_scope',
-        kind: 'approval',
-        card_kind: 'approval',
-        approval_id: 'apr_package_scope',
-        title: '安装依赖包 foo',
-        prompt: '安装依赖包 foo',
-        connector: 'sandbox',
-        destination: 'package:pnpm:foo@0123456789abcdef0123456789abcdef',
-        use_case: 'worker_package_install',
-        allow_scope_grant: true,
-        status: 'pending',
-      }),
-    };
-    render(
-      <ChatStream
-        threadId="thread_main"
-        messages={[packageMessage]}
-        streamingText={null}
-        copy={copy}
-        locale="zh-CN"
-        timezone="Asia/Shanghai"
-        chapterDate="十二月十六日"
-        onResolveChoice={() => undefined}
-        onApproveSlip={onApproveSlip}
-        onSelectThemeFromSlip={() => undefined}
-        onReplyToMessage={() => undefined}
-      />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: '以后同包名都准许' }));
-    expect(onApproveSlip).toHaveBeenCalledWith(
-      'msg_package_scope',
-      'apr_package_scope',
-      'approved',
-      'once',
-      { rememberScope: true },
-    );
-
-    cleanup();
-    onApproveSlip.mockClear();
-    const reversibleMessage = {
-      ...message,
-      id: 'msg_reversible_scope',
-      content_json: JSON.stringify({
-        id: 'msg_reversible_scope',
-        card_id: 'crd_reversible_scope',
-        kind: 'approval',
-        card_kind: 'approval',
-        approval_id: 'apr_reversible_scope',
-        title: '在关注目标工作区 gol_1 · src 运行任务命令',
-        prompt: '在关注目标工作区 gol_1 · src 运行任务命令',
-        connector: 'sandbox',
-        destination: 'goal:gol_1:src',
-        destination_label: '关注目标工作区 gol_1 · src',
-        use_case: 'worker_shell_exec',
-        allow_reversible_write_grant: true,
-        status: 'pending',
-      }),
-    };
-    render(
-      <ChatStream
-        threadId="thread_main"
-        messages={[reversibleMessage]}
-        streamingText={null}
-        copy={copy}
-        locale="zh-CN"
-        timezone="Asia/Shanghai"
-        chapterDate="十二月十六日"
-        onResolveChoice={() => undefined}
-        onApproveSlip={onApproveSlip}
-        onSelectThemeFromSlip={() => undefined}
-        onReplyToMessage={() => undefined}
-      />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: '以后同范围都准许' }));
-    expect(onApproveSlip).toHaveBeenCalledWith(
-      'msg_reversible_scope',
-      'apr_reversible_scope',
-      'approved',
-      'once',
-      { rememberScope: true },
+    onDecideRoutineSetup.mockClear();
+    renderCard();
+    fireEvent.click(screen.getByRole('button', { name: copy.chat.trustAskEveryTime }));
+    expect(onDecideRoutineSetup).toHaveBeenCalledWith(
+      'msg_trust',
+      'crd_routine_trust',
+      'ask_first',
     );
   });
 

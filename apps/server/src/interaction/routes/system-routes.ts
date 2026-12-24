@@ -260,7 +260,7 @@ export function registerSystemRoutes(
         kind: 'permissions',
         label: '已记住的授权',
         count:
-          count('SELECT COUNT(*) AS cnt FROM capability_grants WHERE revoked_at IS NULL') +
+          count('SELECT COUNT(*) AS cnt FROM autonomy_grants WHERE revoked_at IS NULL') +
           count('SELECT COUNT(*) AS cnt FROM approval_preapprovals WHERE revoked_at IS NULL'),
       },
       {
@@ -368,7 +368,7 @@ export function registerSystemRoutes(
       DELETE FROM run_steps;
       DELETE FROM runs;
       DELETE FROM approvals;
-      DELETE FROM capability_grants;
+      DELETE FROM autonomy_grants;
       DELETE FROM approval_preapprovals;
       DELETE FROM approval_elicitation_context;
       DELETE FROM connector_policies;

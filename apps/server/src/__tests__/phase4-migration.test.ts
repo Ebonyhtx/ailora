@@ -31,7 +31,8 @@ describe('ADR-0072 Phase 4 migration 0040_goal_workspaces', () => {
         name.startsWith('0042_') ||
         name.startsWith('0043_') ||
         name.startsWith('0044_') ||
-        name.startsWith('0045_')
+        name.startsWith('0045_') ||
+        name.startsWith('0046_')
       )
         continue;
       copyFileSync(join(migrationsSource, name), join(migrationsDir, name));

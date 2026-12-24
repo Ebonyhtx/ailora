@@ -27,7 +27,14 @@ import {
   wrapUntrustedExternalContent,
 } from '@ailora/protocol';
 import { getThemeColors } from '@ailora/design-tokens';
-import { CheckpointStore, isWebFetchAllowed } from '../approval/index.js';
+import {
+  ApprovalGate,
+  CheckpointStore,
+  PermissionEngine,
+  buildProjectOffer,
+  isWebFetchAllowed,
+  normalizeReadDestination,
+} from '../approval/index.js';
 import { projectModelText } from '../llm/index.js';
 import {
   appendAuditLog,
@@ -2774,7 +2781,34 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               'Direct webpage reader unavailable; use delegate_worker with a research goal instead.',
           };
         }
-        if (!isWebFetchAllowed(ctx.db)) {
+        const host = normalizeReadDestination('http', url);
+        if (host === null) {
+          return {
+            ok: false,
+            error: 'Only public http(s) webpage URLs without credentials can be read.',
+          };
+        }
+        const decision = new PermissionEngine({ approvalGate: new ApprovalGate(ctx.db) }).evaluate({
+          connector: 'http',
+          destination: host,
+          use_case: 'interaction_web_read',
+          risk_tier: 'low',
+          run_id: ctx.threadId,
+          thread_id: ctx.threadId,
+          detail: {
+            destinations: [host],
+            allow_default_read: isWebFetchAllowed(ctx.db),
+          },
+          actor: 'interaction:read_webpage',
+        });
+        if (decision.outcome !== 'allow') {
+          if (decision.outcome === 'deny') {
+            return {
+              ok: false,
+              error:
+                decision.agent_feedback ?? 'Webpage reading is not allowed by the current scope.',
+            };
+          }
           return {
             ok: false,
             requires_confirmation: true,
@@ -3472,6 +3506,37 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             input.mode === 'once'
               ? `到点后由 Ailora 自动办理「${cleanTitle}」吗？`
               : `按「${describeCronScheduleZh(input.cron_expr)}」自动办理「${cleanTitle}」吗？`;
+          let pendingGoalId: string | null = null;
+          let offerGoalTitle: string | null = null;
+          let offerGoalId: string | null = null;
+          if (goal_id) {
+            const goalRow = ctx.db
+              .prepare('SELECT id, title FROM goals WHERE id = ? AND thread_id = ?')
+              .get(goal_id, ctx.threadId) as { id: string; title: string } | undefined;
+            if (goalRow) {
+              offerGoalId = goalRow.id;
+              offerGoalTitle = goalRow.title;
+            }
+          } else if (willCreatePendingGoal) {
+            const existingGoal = ctx.db
+              .prepare(
+                `SELECT id, title FROM goals
+                 WHERE thread_id = ? AND status = 'active' AND parent_id IS NULL AND title = ?
+                 ORDER BY updated_at DESC, created_at DESC LIMIT 1`,
+              )
+              .get(ctx.threadId, resolvedGoalTitle) as { id: string; title: string } | undefined;
+            pendingGoalId = existingGoal?.id ?? `gol_${randomUUID()}`;
+            offerGoalId = pendingGoalId;
+            offerGoalTitle = existingGoal?.title ?? resolvedGoalTitle;
+          }
+          const autonomyOffers = offerGoalId
+            ? [
+                buildProjectOffer({
+                  goalId: offerGoalId,
+                  ...[offerGoalTitle ? { goalTitle: offerGoalTitle } : {}],
+                }),
+              ]
+            : [];
           const contentPayload = {
             id: msgId,
             card_id: cardId,
@@ -3483,6 +3548,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             expires_at: expiresAt,
             routine_kind: resolvedKind,
             cron_expr: input.cron_expr,
+            ...(autonomyOffers.length > 0 ? { autonomy_offers: autonomyOffers } : {}),
           };
           const setupParams = {
             title: cleanTitle,
@@ -3497,6 +3563,8 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             track_in_watch: autoTrackGoal,
             goal_title: willCreatePendingGoal ? resolvedGoalTitle : null,
             goal_subtitle: willCreatePendingGoal ? resolvedGoalSubtitle : null,
+            pending_goal_id: pendingGoalId,
+            autonomy_offers: autonomyOffers,
             ...(input.next_run_at ? { next_run_at: input.next_run_at } : {}),
             ...(input.remind_at ? { remind_at: input.remind_at } : {}),
           };

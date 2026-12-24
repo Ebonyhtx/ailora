@@ -82,6 +82,17 @@ export interface ChatCopy {
   readonly routineSlipFallbackPrompt: string;
   readonly decisionAllowAuto: string;
   readonly decisionAskFirst: string;
+  readonly trustEyebrow: string;
+  readonly trustTitleTemplate: string;
+  readonly trustScopeHeading: string;
+  readonly trustProjectScope: string;
+  readonly trustWhatStillAsks: string;
+  readonly trustHandOver: string;
+  readonly trustAskEveryTime: string;
+  readonly trustSeeDetails: string;
+  readonly trustWithdrawHint: string;
+  readonly approvalOfferToggle: string;
+  readonly approvalOfferOnce: string;
   readonly eyebrowPlugins: string;
   readonly pluginActionFallbackTitle: string;
   readonly labelPlugin: string;
@@ -211,6 +222,8 @@ export interface ChatCopy {
   readonly keepGoing: string;
   readonly yesContinue: string;
   readonly checkpointHint: string;
+  readonly checkpointStandardsExpand: string;
+  readonly checkpointStandardsCollapse: string;
   readonly checkpointKindSpend: string;
   readonly checkpointKindLook: string;
   readonly checkpointKindDirection: string;
@@ -450,6 +463,17 @@ export const CHAT_ZH: ChatCopy = {
   routineSlipFallbackPrompt: '要允许它按时自己办，还是每次先问你？',
   decisionAllowAuto: '允许并创建',
   decisionAskFirst: '只创建，每次先问我',
+  trustEyebrow: '托付',
+  trustTitleTemplate: '要不要把「{task}」这件事交给 Ailora 自己照看？',
+  trustScopeHeading: 'Ailora 可以自己做的范围',
+  trustProjectScope: '在这个项目里读写文件、跑测试、提交改动',
+  trustWhatStillAsks: '其余的事仍会先问你：付款、删除、换权限、发给别人',
+  trustHandOver: '就这样托付',
+  trustAskEveryTime: '还是每次问我',
+  trustSeeDetails: '具体会允许什么？',
+  trustWithdrawHint: '随时可在 设置 → 权限与凭据 收回',
+  approvalOfferToggle: '以后这类不用再问我？',
+  approvalOfferOnce: '只做这一次',
   eyebrowPlugins: '插件',
   pluginActionFallbackTitle: '插件操作',
   labelPlugin: '插件',
@@ -611,6 +635,8 @@ export const CHAT_ZH: ChatCopy = {
   keepGoing: '再想想',
   yesContinue: '可以，继续',
   checkpointHint: '点一下就好。你的决定会直接告诉正在等的事。',
+  checkpointStandardsExpand: '看看完整标准',
+  checkpointStandardsCollapse: '收起完整标准',
   checkpointKindSpend: '花费',
   checkpointKindLook: '审美',
   checkpointKindDirection: '方向',
@@ -832,6 +858,18 @@ export const CHAT_EN: ChatCopy = {
   routineSlipFallbackPrompt: 'Allow this task to run quietly on schedule, or ask first?',
   decisionAllowAuto: 'Allow and create',
   decisionAskFirst: 'Create, ask me first',
+  trustEyebrow: 'Hand it over',
+  trustTitleTemplate: 'Let Ailora take care of "{task}"?',
+  trustScopeHeading: 'What Ailora can do on its own',
+  trustProjectScope: 'Read, edit, test, and commit inside this project',
+  trustWhatStillAsks:
+    'Anything else still asks first: payments, deletion, permissions, or sending to someone new',
+  trustHandOver: 'Hand it over',
+  trustAskEveryTime: 'Ask me every time',
+  trustSeeDetails: 'See exactly what this allows',
+  trustWithdrawHint: 'You can withdraw this anytime in Settings → Permissions & Credentials',
+  approvalOfferToggle: 'Ask me again next time?',
+  approvalOfferOnce: 'Just this once',
   eyebrowPlugins: 'Plugins',
   pluginActionFallbackTitle: 'Plugin action',
   labelPlugin: 'Plugin',
@@ -995,6 +1033,8 @@ export const CHAT_EN: ChatCopy = {
   keepGoing: 'Keep going',
   yesContinue: 'Yes, continue',
   checkpointHint: 'One tap is enough. Your decision goes straight to the waiting task.',
+  checkpointStandardsExpand: 'See full standards',
+  checkpointStandardsCollapse: 'Hide full standards',
   checkpointKindSpend: 'Spend',
   checkpointKindLook: 'Look',
   checkpointKindDirection: 'Direction',

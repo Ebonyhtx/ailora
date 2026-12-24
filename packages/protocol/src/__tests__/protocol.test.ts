@@ -296,6 +296,7 @@ describe('@ailora/protocol approvals', () => {
         connector: 'email',
         destination: 'team@example.com',
         use_case: 'send_digest',
+        run_id: 'run-1',
         nowMs: activeAt,
       }),
     ).toBe(true);
@@ -306,6 +307,18 @@ describe('@ailora/protocol approvals', () => {
         connector: 'email',
         destination: 'other@example.com',
         use_case: 'send_digest',
+        run_id: 'run-1',
+        nowMs: activeAt,
+      }),
+    ).toBe(false);
+
+    // Mismatched run fails closed
+    expect(
+      isApprovalGrantActiveForRequest(baseGrant, {
+        connector: 'email',
+        destination: 'team@example.com',
+        use_case: 'send_digest',
+        run_id: 'run-2',
         nowMs: activeAt,
       }),
     ).toBe(false);
@@ -316,6 +329,7 @@ describe('@ailora/protocol approvals', () => {
         connector: 'email',
         destination: 'team@example.com',
         use_case: 'send_digest',
+        run_id: 'run-1',
         nowMs: Date.parse('2026-12-12T13:00:00Z'),
       }),
     ).toBe(false);
@@ -328,10 +342,41 @@ describe('@ailora/protocol approvals', () => {
           connector: 'email',
           destination: 'team@example.com',
           use_case: 'send_digest',
+          run_id: 'run-1',
           nowMs: activeAt,
         },
       ),
     ).toBe(false);
+
+    // Once approvals without an explicit expiry fail closed.
+    expect(
+      isApprovalGrantActiveForRequest(
+        { ...baseGrant, expires_at: null },
+        {
+          connector: 'email',
+          destination: 'team@example.com',
+          use_case: 'send_digest',
+          run_id: 'run-1',
+          nowMs: activeAt,
+        },
+      ),
+    ).toBe(false);
+
+    // Legacy run/always approvals are history only, even at low/medium risk
+    for (const scope of ['run', 'always'] as const) {
+      expect(
+        isApprovalGrantActiveForRequest(
+          { ...baseGrant, risk_tier: 'medium', scope },
+          {
+            connector: 'email',
+            destination: 'team@example.com',
+            use_case: 'send_digest',
+            run_id: 'run-1',
+            nowMs: activeAt,
+          },
+        ),
+      ).toBe(false);
+    }
 
     // Forged high-risk 'always' fails closed
     expect(
@@ -341,6 +386,7 @@ describe('@ailora/protocol approvals', () => {
           connector: 'email',
           destination: 'team@example.com',
           use_case: 'send_digest',
+          run_id: 'run-1',
           nowMs: activeAt,
         },
       ),

@@ -18,7 +18,7 @@ import {
 import {
   ActionAuthorizer,
   ApprovalGate,
-  PreapprovalStore,
+  AutonomyGrantStore,
   buildApprovalCardPayload,
   createGoalReversibleWriteTargetResolver as exportedResolver,
   listActiveAuthorizations,
@@ -504,12 +504,14 @@ describe('ADR-0072 zero-scatter routines, workspace-thread execution, and lifecy
        ) VALUES ('rtn_root', '目标约定', '0 9 * * *', NULL, '{"kind":"agent"}', 'run_once', 1, ?, 'thread_main', 'gol_root', ?)`,
     ).run(NOW, NOW);
     db.prepare(
-      `INSERT INTO approval_preapprovals (
-         id, connector, destination, use_case, constraints_json, expires_at,
-         granted_by_device_id, created_at, routine_id, max_actions, used_count
-       ) VALUES ('pre_root', 'sandbox', 'tasks/run_x', 'worker_shell_exec', '{}', ?,
-                 NULL, ?, 'rtn_root', 3, 0)`,
-    ).run('2026-12-21T00:00:00.000Z', NOW);
+      `INSERT INTO autonomy_grants (
+         id, kind, scope_json, constraints_json, source_kind, created_at, used_count
+       ) VALUES ('ag_root', 'read_source', ?, ?, 'routine_setup', ?, 0)`,
+    ).run(
+      JSON.stringify({ connector: 'http', destinations: ['example.com'] }),
+      JSON.stringify({ routine_id: 'rtn_root' }),
+      NOW,
+    );
     const rootBlobDir = join(dir, 'data', 'goals', 'gol_root', 'blobs');
     expect(existsSync(rootBlobDir)).toBe(true);
 
@@ -533,9 +535,9 @@ describe('ADR-0072 zero-scatter routines, workspace-thread execution, and lifecy
     expect(db.prepare("SELECT COUNT(*) AS cnt FROM routines WHERE id = 'rtn_root'").get()).toEqual({
       cnt: 0,
     });
-    expect(db.prepare('SELECT COUNT(*) AS cnt FROM approval_preapprovals').get()).toEqual({
-      cnt: 0,
-    });
+    expect(db.prepare("SELECT revoked_at FROM autonomy_grants WHERE id = 'ag_root'").get()).toEqual(
+      { revoked_at: NOW },
+    );
     expect(
       db.prepare("SELECT COUNT(*) AS cnt FROM threads WHERE kind = 'workspace'").get(),
     ).toEqual({ cnt: 0 });
@@ -944,31 +946,31 @@ describe('ADR-0072 C9 reversible-write exact Goal workspace resolver', () => {
       `INSERT INTO devices (id, name, platform, public_key, token_hash, last_seen_at, created_at)
        VALUES ('dev', 'Test Device', 'web', 'pub', 'hash_dev', ?, ?)`,
     ).run(NOW, NOW);
-    const store = new PreapprovalStore(db);
+    const store = new AutonomyGrantStore(db);
     const gate = new ApprovalGate(db);
-    const authorizer = new ActionAuthorizer({ approvalGate: gate, preapprovalStore: store });
-    expect(store.isGrantableCapabilityAction(exact)).toBe(true);
-    expect(
-      store.isGrantableCapabilityAction({ ...exact, destination: 'goal:gol_child:docs/site' }),
-    ).toBe(false);
-    expect(store.isGrantableCapabilityAction({ ...exact, use_case: 'worker_payment' })).toBe(false);
-    const created = store.createCapabilityGrant({
-      ...exact,
+    const authorizer = new ActionAuthorizer({ approvalGate: gate });
+    const created = store.createGrant({
+      spec: {
+        kind: 'project',
+        scope: { target_kind: 'goal_workspace', goal_id: 'gol_root', base_rel_path: 'docs/site' },
+        constraints: { allowed_subpaths: ['docs/site'] },
+      },
+      sourceKind: 'approval_remember',
+      sourceRef: 'apr_c9',
       actorDeviceId: 'dev',
       nowMs: Date.parse(NOW),
-    });
-    expect(created.reversibleWriteTarget).toMatchObject({
-      goal_id: 'gol_root',
-      relative_path: 'docs/site',
     });
     const auth = authorizer.authorize({
       ...exact,
       run_id: 'run_1',
       nowMs: Date.parse(NOW),
+      capability_hint: 'project',
+      detail: { goal_id: 'gol_root', relative_path: 'docs/site' },
     });
-    expect(auth.mode).toBe('capability_grant');
-    if (auth.mode === 'capability_grant') {
-      expect(auth.reversible_write_target?.goal_id).toBe('gol_root');
+    expect(auth.mode).toBe('autonomy_grant');
+    if (auth.mode === 'autonomy_grant') {
+      expect(auth.grant.kind).toBe('project');
+      expect(auth.grant.id).toBe(created.grant.id);
     }
     expect(listActiveAuthorizations(db).some((entry) => entry.id === created.grant.id)).toBe(true);
     const card = buildApprovalCardPayload({
@@ -984,13 +986,34 @@ describe('ADR-0072 C9 reversible-write exact Goal workspace resolver', () => {
       riskTier: 'medium',
       expiresAt: NOW,
       useCase: 'worker_shell_exec',
-      allowReversibleWriteGrant: true,
+      autonomyOffers: [
+        {
+          offer_id: 'off_c9',
+          kind: 'project',
+          title_zh: '在这个项目里自己来',
+          title_en: 'Take care of this project',
+          description_zh: '在这个项目里读写、运行测试或提交改动时，不再问我。',
+          description_en: 'Read, edit, test, or commit inside this project without asking.',
+          details_zh: ['项目：根目标'],
+          details_en: ['Project: root goal'],
+          grant: {
+            kind: 'project',
+            scope: { target_kind: 'goal_workspace', goal_id: 'gol_root' },
+            constraints: {},
+          },
+          expires_at: null,
+          max_actions: null,
+        },
+      ],
     });
-    expect(card['allow_reversible_write_grant']).toBe(true);
+    expect(card['autonomy_offers']).toEqual(
+      expect.arrayContaining([expect.objectContaining({ offer_id: 'off_c9' })]),
+    );
+    expect(card['allow_reversible_write_grant']).toBeUndefined();
     expect(
       revokeAuthorization({ db, id: created.grant.id, actor: 'dev', nowMs: Date.parse(NOW) + 1 })
         .kind,
-    ).toBe('capability_grant');
+    ).toBe('autonomy_grant');
 
     // Closed Goals are rejected even if metadata rows remain.
     db.prepare("UPDATE goals SET status = 'done' WHERE id = 'gol_root'").run();

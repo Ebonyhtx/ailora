@@ -30,22 +30,19 @@ import {
   sandboxShellCommand,
 } from '../config/workspace-fs.js';
 import {
-  AUTO_APPROVE_LOCAL_CHECKPOINT_KINDS,
-  isLocalAutoCheckpointEnabled,
-  runHasExternalCommitment,
-} from '../config/system-meta.js';
-import {
   ActionAuthorizer,
-  CheckpointStore,
   authorizeGoalReversibleWrite,
+  authorizeGoalWorkspaceCommit,
   commitGoalReversibleWrite,
+  commitGoalWorkspaceChanges,
   isWebFetchAllowed,
+  normalizeReadDestination,
+  type PermissionDetail,
 } from '../approval/index.js';
 import { projectModelText } from '../llm/projection.js';
 import {
   appendAuditLog,
   applyWorkerPlanUpdate,
-  commitGoalChanges,
   getBriefRevisionStatus,
   withImmediateTx,
 } from '../db/index.js';
@@ -484,6 +481,7 @@ export function createBuiltinWorkerTools(
     readonly use_case: string;
     readonly impact_summary: string;
     readonly risk_tier: 'low' | 'medium' | 'high';
+    readonly detail?: PermissionDetail | undefined;
   }): Record<string, unknown> | null => {
     try {
       authorizer.authorize({
@@ -495,6 +493,7 @@ export function createBuiltinWorkerTools(
         ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
         risk_tier: request.risk_tier,
         impact_summary: request.impact_summary,
+        ...(request.detail ? { detail: request.detail } : {}),
         actor: 'worker:builtin',
       });
       return null;
@@ -632,6 +631,7 @@ export function createBuiltinWorkerTools(
     readonly stepName: string;
     readonly approval_id?: string | undefined;
     readonly approval_destination?: string | undefined;
+    readonly package_resolved?: boolean | undefined;
     readonly env_safe?: Record<string, string> | undefined;
     readonly network_profile?: 'none' | 'package' | undefined;
     readonly package_cache?: boolean | undefined;
@@ -675,6 +675,9 @@ export function createBuiltinWorkerTools(
           ...(input.approval_id ? { approval_id: input.approval_id } : {}),
           ...(input.approval_destination
             ? { approval_destination: input.approval_destination }
+            : {}),
+          ...(input.package_resolved !== undefined
+            ? { package_resolved: input.package_resolved }
             : {}),
           ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
           ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
@@ -2885,14 +2888,13 @@ export function createBuiltinWorkerTools(
 
     package_install: tool({
       description:
-        'Install project dependencies with the detected package manager (npm/pnpm/yarn/bun/pip/uv/cargo/go) via the isolated sandbox broker using the controlled package cache. Requires explicit worker_package_install approval (or a remembered package-scoped grant for the identical dependency set); broker package-network profile may be disabled and then fails closed.',
+        'Install declared project dependencies through the isolated sandbox broker using the deterministic manifest/lockfile dependency identity. Requires an approval unless the project has a handover covering it (or an exact declared dependency-set grant); unrecognized, missing, or unparseable manifests fail closed and never default to npm.',
       inputSchema: z.object({
-        manager: z.enum(['npm', 'pnpm', 'yarn', 'bun', 'pip', 'uv', 'cargo', 'go']).optional(),
         workspace_path: z.string().max(200).optional(),
         timeout_sec: z.number().int().min(10).max(600).default(300),
         approval_id: z.string().optional(),
       }),
-      execute: async ({ manager, workspace_path, timeout_sec, approval_id }) => {
+      execute: async ({ workspace_path, timeout_sec, approval_id }) => {
         const workspaceRel = workspace_path?.trim().replace(/\\/g, '/').replace(/\/+$/, '');
         if (
           workspaceRel &&
@@ -2904,8 +2906,31 @@ export function createBuiltinWorkerTools(
         }
         const targetDir = workspaceRel ? resolve(workspaceDir, workspaceRel) : workspaceDir;
         const tc = detectWorkspaceToolchain(targetDir);
-        const pm = manager ?? tc.package_manager;
-        const packageIdentity = resolvePackageInstallIdentity(targetDir, pm);
+        const pm = tc.package_manager;
+        if (!pm || !tc.package_manager_declared) {
+          return {
+            ok: false,
+            error_code: 'ERR_VALIDATION',
+            error:
+              'Unable to identify a declared dependency manifest/package manager in this workspace. Ask the user which dependencies to install; do not assume npm.',
+            agent_feedback:
+              'No declared manifest/package manager was recognized; stop and ask the user instead of retrying with a guessed manager.',
+            toolchain: tc,
+          };
+        }
+        let packageIdentity;
+        try {
+          packageIdentity = resolvePackageInstallIdentity(targetDir, pm);
+        } catch (err) {
+          return {
+            ok: false,
+            error_code: err instanceof AiloraError ? err.code : 'ERR_VALIDATION',
+            error: err instanceof Error ? err.message : 'Unable to resolve declared dependencies.',
+            agent_feedback:
+              'The declared dependency identity could not be resolved deterministically; ask the user instead of installing.',
+            toolchain: tc,
+          };
+        }
         const commands: Record<typeof pm, string> = {
           npm: 'npm install --no-audit --no-fund',
           pnpm: 'pnpm install',
@@ -2924,6 +2949,7 @@ export function createBuiltinWorkerTools(
           capability: 'worker.package_install',
           use_case: 'worker_package_install',
           approval_destination: packageIdentity.destination,
+          package_resolved: true,
           command: cmd,
           timeoutMs: timeout_sec * 1000,
           impactSummary: `安装项目依赖（${pm} · ${packageIdentity.project_name}）`,
@@ -2947,7 +2973,7 @@ export function createBuiltinWorkerTools(
 
     run_tests: tool({
       description:
-        'Run project tests inside the isolated sandbox with the detected toolchain (npm/pnpm/yarn/bun/pytest/cargo/go), optional test filter and sub-workspace path; returns structured exit code/output/timeout fields. Requires worker_test_run approval.',
+        'Run project tests inside the isolated task sandbox with the detected toolchain (npm/pnpm/yarn/bun/pytest/cargo/go), optional test filter and sub-workspace path; returns structured exit code/output/timeout fields.',
       inputSchema: z.object({
         filter: z.string().max(160).optional(),
         workspace_path: z.string().max(200).optional(),
@@ -2973,6 +2999,13 @@ export function createBuiltinWorkerTools(
         }
         const targetDir = workspaceRel ? resolve(workspaceDir, workspaceRel) : workspaceDir;
         const tc = detectWorkspaceToolchain(targetDir);
+        if (!tc.package_manager) {
+          return {
+            ok: false,
+            error: 'Unable to detect a supported project package manager.',
+            toolchain: tc,
+          };
+        }
         let cmd: string;
         if (tc.language === 'node') {
           if (!tc.has_test_script) {
@@ -3027,7 +3060,7 @@ export function createBuiltinWorkerTools(
 
     run_build: tool({
       description:
-        'Run the project build inside the isolated sandbox with the detected toolchain, optional sub-workspace path and timeout; returns structured exit code/output/timeout fields. Requires worker_build_run approval.',
+        'Run the project build inside the isolated task sandbox with the detected toolchain, optional sub-workspace path and timeout; returns structured exit code/output/timeout fields.',
       inputSchema: z.object({
         workspace_path: z.string().max(200).optional(),
         timeout_sec: z.number().int().min(5).max(600).default(600),
@@ -3045,6 +3078,13 @@ export function createBuiltinWorkerTools(
         }
         const targetDir = workspaceRel ? resolve(workspaceDir, workspaceRel) : workspaceDir;
         const tc = detectWorkspaceToolchain(targetDir);
+        if (!tc.package_manager) {
+          return {
+            ok: false,
+            error: 'Unable to detect a supported project package manager.',
+            toolchain: tc,
+          };
+        }
         let cmd: string;
         if (tc.language === 'node') {
           if (!tc.has_build_script) {
@@ -3099,10 +3139,11 @@ export function createBuiltinWorkerTools(
         max_chars: z.number().int().min(500).max(50_000).default(12_000),
       }),
       execute: async ({ url, max_chars }) => {
-        const targetHost = new URL(url).hostname.toLowerCase();
+        const targetHost =
+          normalizeReadDestination('http', url) ?? new URL(url).hostname.toLowerCase();
         const skillDenied = checkActiveSkill('web_fetch', targetHost);
         if (skillDenied) return { ok: false, skill_scope_denied: true, error: skillDenied };
-        if (!isWebFetchAllowed(ctx.db)) {
+        {
           const host = targetHost;
           const suspended = authorizeOrSetApproval({
             connector: 'http',
@@ -3110,6 +3151,10 @@ export function createBuiltinWorkerTools(
             use_case: 'worker_web_fetch',
             impact_summary: `读取网页 ${host}`,
             risk_tier: 'low',
+            detail: {
+              destinations: [host],
+              allow_default_read: isWebFetchAllowed(ctx.db),
+            },
           });
           if (suspended) return suspended;
         }
@@ -3167,13 +3212,17 @@ export function createBuiltinWorkerTools(
       execute: async ({ query, limit }) => {
         const skillDenied = checkActiveSkill('web_search', 'html.duckduckgo.com');
         if (skillDenied) return { ok: false, skill_scope_denied: true, error: skillDenied };
-        if (!isWebFetchAllowed(ctx.db)) {
+        {
           const suspended = authorizeOrSetApproval({
             connector: 'http',
             destination: 'html.duckduckgo.com',
             use_case: 'worker_web_search',
             impact_summary: '搜索公开网页',
             risk_tier: 'low',
+            detail: {
+              destinations: ['html.duckduckgo.com'],
+              allow_default_read: isWebFetchAllowed(ctx.db),
+            },
           });
           if (suspended) return suspended;
         }
@@ -4010,7 +4059,7 @@ export function createBuiltinWorkerTools(
 
     request_human_checkpoint: tool({
       description:
-        'Pause this task and ask the user for a genuine decision (plan, direction, aesthetic choice, delivery approval, or spend intent) with concrete evidence. Returns awaiting_checkpoint and suspends the run until the user decides; never use it for routine confirmations, approvals, or to chat directly with the user.',
+        'Pause this task and ask the user for a genuine human decision (plan, direction, aesthetic choice, delivery approval, or spend intent) with concrete evidence. Always suspends the run until the user decides; never use it for routine confirmations, approvals, or to chat directly with the user.',
       inputSchema: z.object({
         checkpoint_key: z.string().min(1).max(80).optional(),
         kind: z.enum(['plan', 'direction', 'aesthetic', 'spend', 'delivery', 'custom']),
@@ -4056,63 +4105,6 @@ export function createBuiltinWorkerTools(
         if (!normalized.ok) {
           return { ok: false, error: normalized.error };
         }
-        const checkpointKey = normalized.request.checkpoint_key ?? null;
-        const priorRows = new CheckpointStore(ctx.db).listRowsByRun(spec.runId);
-        const latestPrior = (
-          checkpointKey
-            ? priorRows.filter((row) => row.checkpoint_key === checkpointKey)
-            : priorRows.filter(
-                (row) => row.checkpoint_key === null && row.kind === normalized.request.kind,
-              )
-        ).at(-1);
-        const canAutoPassLocal =
-          isLocalAutoCheckpointEnabled(ctx.db) &&
-          !normalized.request.spend &&
-          AUTO_APPROVE_LOCAL_CHECKPOINT_KINDS.has(normalized.request.kind) &&
-          !runHasExternalCommitment(ctx.db, spec.runId) &&
-          (!latestPrior || latestPrior.status === 'cancelled');
-        if (canAutoPassLocal) {
-          const requestFingerprint = sha256Hex(JSON.stringify(normalized.request));
-          const latestAutoAudit = ctx.db
-            .prepare(
-              `SELECT timestamp FROM audit_logs
-               WHERE action = 'checkpoint.auto_passed' AND target_ref = ?
-                 AND json_extract(metadata_json, '$.kind') = ?
-                 AND json_extract(metadata_json, '$.checkpoint_key') IS ?
-                 AND json_extract(metadata_json, '$.request_fingerprint') = ?
-               ORDER BY timestamp DESC, rowid DESC
-               LIMIT 1`,
-            )
-            .get(spec.runId, normalized.request.kind, checkpointKey, requestFingerprint) as
-            { timestamp: string } | undefined;
-          const alreadyAudited =
-            latestAutoAudit !== undefined &&
-            (latestPrior === undefined ||
-              (latestPrior.status === 'cancelled' &&
-                latestAutoAudit.timestamp >= latestPrior.updated_at));
-          if (!alreadyAudited) {
-            withImmediateTx(ctx.db, () => {
-              appendAuditLog(ctx.db, {
-                actor: 'policy:ui_prefs_v1',
-                plane: 'capabilities',
-                action: 'checkpoint.auto_passed',
-                targetRef: spec.runId,
-                metadata: {
-                  kind: normalized.request.kind,
-                  checkpoint_key: checkpointKey,
-                  request_fingerprint: requestFingerprint,
-                  reason: 'auto_approve_local_checkpoints',
-                },
-              });
-            });
-          }
-          return {
-            ok: true,
-            auto_approved: true,
-            status: 'auto_approved',
-            note: 'User enabled auto mode for non-side-effect local checkpoints; continue directly.',
-          };
-        }
         ctx.deskBridge?.flushEvents();
         return suspendForCheckpoint({ request: normalized.request });
       },
@@ -4120,7 +4112,7 @@ export function createBuiltinWorkerTools(
 
     commit_goal_changes: tool({
       description:
-        'Commit file changes to the owning Goal versioned workspace through the atomic compare-and-swap boundary. Only exposed when this Run was bound to a Goal workspace. Commits to the bound Goal use its snapshot base_rev. Committing to another active Goal requires a single write plus an exact approval or remembered capability grant for `goal:<goal-id>:<relative-path>`; payments, hard deletes, and external sends are never allowed. On conflict nothing is overwritten and a structured diff is returned.',
+        'Commit file changes to the owning Goal versioned workspace through the atomic compare-and-swap boundary. Only exposed when this Run was bound to a Goal workspace. Commits to the bound Goal use its snapshot base_rev and require an active project handover or an exact approval for the target path. Committing to another active Goal requires a single write plus an exact approval or project handover covering `goal:<goal-id>:<relative-path>`; payments, hard deletes, and external sends are never allowed. On conflict nothing is overwritten and a structured diff is returned.',
       inputSchema: z.object({
         goal_id: z.string().min(1).max(128),
         base_rev: z.number().int().min(0),
@@ -4228,20 +4220,55 @@ export function createBuiltinWorkerTools(
             base_rev,
           };
         }
-        const result = commitGoalChanges(ctx.db, ctx.dataDir, {
-          goalId: goal_id,
-          baseRev: boundGoalBaseRev,
-          changes: changes.map((change) => ({
-            path: change.path,
-            op: change.op,
-            ...(change.content !== undefined ? { content: change.content } : {}),
-          })),
-          ...(message_md !== undefined ? { messageMd: message_md } : {}),
-          ...(idempotency_key !== undefined ? { idempotencyKey: idempotency_key } : {}),
-          runId: spec.runId,
-          actor: 'worker:builtin',
-        });
-        return result;
+        try {
+          const authorized = authorizeGoalWorkspaceCommit({
+            db: ctx.db,
+            authorizer,
+            goalId: goal_id,
+            changes: changes.map((change) => ({
+              path: change.path,
+              op: change.op,
+              ...(change.content !== undefined ? { content: change.content } : {}),
+            })),
+            useCase: 'worker_shell_exec',
+            runId: spec.runId,
+            ...(ctx.routineId ? { routineId: ctx.routineId } : {}),
+            ...(ctx.permissionMode ? { permissionMode: ctx.permissionMode } : {}),
+            impactSummary: `提交关注目标工作区改动：${changes
+              .slice(0, 3)
+              .map((change) => change.path)
+              .join('、')}${changes.length > 3 ? ` 等 ${changes.length} 个文件` : ''}`,
+            scriptPreview: changes[0]?.content?.slice(0, 800),
+            actor: 'worker:builtin',
+          });
+          return commitGoalWorkspaceChanges({
+            db: ctx.db,
+            dataDir: ctx.dataDir,
+            authorized,
+            baseRev: boundGoalBaseRev,
+            changes: changes.map((change) => ({
+              path: change.path,
+              op: change.op,
+              ...(change.content !== undefined ? { content: change.content } : {}),
+            })),
+            ...(message_md !== undefined ? { messageMd: message_md } : {}),
+            ...(idempotency_key !== undefined ? { idempotencyKey: idempotency_key } : {}),
+            runId: spec.runId,
+            actor: 'worker:builtin',
+          });
+        } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
+            const approvalRequest = err.details?.['approval_request'];
+            if (approvalRequest && typeof approvalRequest === 'object') {
+              return suspendForApproval(approvalRequest as WorkerApprovalRequest);
+            }
+          }
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Goal workspace commit failed',
+            ...(err instanceof AiloraError ? { error_code: err.code } : {}),
+          };
+        }
       },
     }),
 

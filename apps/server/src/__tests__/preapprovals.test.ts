@@ -3,7 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
-import { ActionAuthorizer, ApprovalGate, PreapprovalStore } from '../approval/index.js';
+import {
+  ActionAuthorizer,
+  ApprovalGate,
+  AutonomyGrantStore,
+  PreapprovalStore,
+  buildApprovalAutonomyOffers,
+} from '../approval/index.js';
 import type { HostHttpConnector } from '../capabilities/index.js';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
@@ -49,11 +55,12 @@ function toolResponse(toolName: string, input: unknown, id = `tc_${toolName}`): 
 }
 
 describe('ADR-0031 scoped routine pre-approvals', () => {
-  it('consumes routine-bound pre-approvals atomically, caps actions, and respects ask/revoke', () => {
+  it('consumes routine-bound read-source grants atomically, caps actions, and respects ask/revoke', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
-      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
       db.prepare(
         `INSERT INTO devices (id, name, platform, public_key, token_hash, last_seen_at, created_at)
          VALUES ('dev_test', 'Test Device', 'web', 'pub', 'hash_dev_test', ?, ?)`,
@@ -62,24 +69,25 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
         `INSERT INTO routines (id, title, cron_expr, sop_id, config_json, misfire_policy, enabled, next_run_at, created_at)
          VALUES ('rtn_scope', 'Daily read', '@daily', NULL, '{}', 'run_once', 1, ?, ?)`,
       ).run(nowIso, nowIso);
-      const store = new PreapprovalStore(db);
+      const store = new AutonomyGrantStore(db);
       const gate = new ApprovalGate(db);
-      const authorizer = new ActionAuthorizer({ approvalGate: gate, preapprovalStore: store });
-      const expires = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-      const pre = store.create(
-        {
-          connector: 'http',
-          destination: 'example.com',
-          use_case: 'worker_web_fetch',
-          expires_at: expires,
-          currency: 'USD',
-          constraints: {},
-          routine_id: 'rtn_scope',
-          max_actions: 2,
+      const authorizer = new ActionAuthorizer({ approvalGate: gate });
+      const expires = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
+      const pre = store.createGrant({
+        spec: {
+          kind: 'read_source',
+          scope: { connector: 'http', destinations: ['example.com'] },
+          constraints: { routine_id: 'rtn_scope' },
         },
-        'dev_test',
-      );
-      expect(pre.routine_id).toBe('rtn_scope');
+        sourceKind: 'routine_setup',
+        sourceRef: 'rtn_scope',
+        actorDeviceId: 'dev_test',
+        nowMs,
+        expiresAt: expires,
+        maxActions: 2,
+      }).grant;
+      expect(pre.kind).toBe('read_source');
+      expect(pre.constraints).toMatchObject({ routine_id: 'rtn_scope' });
       expect(pre.max_actions).toBe(2);
       expect(pre.used_count).toBe(0);
 
@@ -90,8 +98,9 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
         run_id: 'run_1',
         routine_id: 'rtn_scope',
         permission_mode: 'auto',
+        nowMs,
       });
-      expect(first.mode).toBe('preapproval');
+      expect(first.mode).toBe('autonomy_grant');
       const second = authorizer.authorize({
         connector: 'http',
         destination: 'example.com',
@@ -99,8 +108,9 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
         run_id: 'run_2',
         routine_id: 'rtn_scope',
         permission_mode: 'auto',
+        nowMs: nowMs + 1000,
       });
-      expect(second.mode).toBe('preapproval');
+      expect(second.mode).toBe('autonomy_grant');
       expect(store.getById(pre.id)?.used_count).toBe(2);
 
       // Action cap reached -> fails closed with a structured approval request.
@@ -112,22 +122,23 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
           run_id: 'run_3',
           routine_id: 'rtn_scope',
           permission_mode: 'auto',
+          nowMs: nowMs + 2000,
         }),
       ).toThrowError(/Approval is required/);
 
       // Permission mode "ask" never auto-consumes even when a grant exists.
-      const fresh = store.create(
-        {
-          connector: 'http',
-          destination: 'example.org',
-          use_case: 'worker_web_fetch',
-          expires_at: expires,
-          currency: 'USD',
-          constraints: {},
-          routine_id: 'rtn_scope',
+      const fresh = store.createGrant({
+        spec: {
+          kind: 'read_source',
+          scope: { connector: 'http', destinations: ['example.org'] },
+          constraints: { routine_id: 'rtn_scope' },
         },
-        'dev_test',
-      );
+        sourceKind: 'routine_setup',
+        sourceRef: 'rtn_scope',
+        actorDeviceId: 'dev_test',
+        nowMs,
+        expiresAt: expires,
+      }).grant;
       expect(() =>
         authorizer.authorize({
           connector: 'http',
@@ -136,12 +147,13 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
           run_id: 'run_ask',
           routine_id: 'rtn_scope',
           permission_mode: 'ask',
+          nowMs: nowMs + 3000,
         }),
       ).toThrowError(/Approval is required/);
       expect(store.getById(fresh.id)?.used_count).toBe(0);
 
       // Revocation stops future use immediately.
-      store.revoke(fresh.id, 'dev_test');
+      store.revoke(fresh.id, 'dev_test', nowMs + 4000);
       expect(() =>
         authorizer.authorize({
           connector: 'http',
@@ -150,54 +162,51 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
           run_id: 'run_revoked',
           routine_id: 'rtn_scope',
           permission_mode: 'auto',
+          nowMs: nowMs + 5000,
         }),
       ).toThrowError(/Approval is required/);
 
-      // Safety red lines and payments are never grantable to unattended routines.
-      expect(() =>
-        store.create(
-          {
-            connector: 'browser',
-            destination: 'shop.example',
-            use_case: 'browser_purchase',
-            merchant: 'Shop',
-            max_amount_usd: 20,
-            expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
-            currency: 'USD',
-            constraints: {},
+      // Safety red lines and payments never match grants or produce offers; they always ask.
+      const engine = authorizer.getEngine();
+      for (const request of [
+        {
+          connector: 'browser',
+          destination: 'https://shop.example.com',
+          use_case: 'browser_purchase',
+          risk_tier: 'high' as const,
+        },
+        {
+          connector: 'email',
+          destination: 'friend@example.com',
+          use_case: 'send_email',
+          risk_tier: 'high' as const,
+        },
+        {
+          connector: 'browser',
+          destination: 'https://example.com',
+          use_case: 'browser_delete',
+          risk_tier: 'high' as const,
+        },
+      ]) {
+        const decision = engine.evaluate({
+          ...request,
+          run_id: 'run_red',
+          routine_id: 'rtn_scope',
+          permission_mode: 'auto',
+          nowMs: nowMs + 6000,
+        });
+        expect(decision.outcome, request.use_case).toBe('ask_user');
+        expect(decision.source, request.use_case).toBeUndefined();
+        expect(
+          buildApprovalAutonomyOffers(db, {
+            ...request,
+            run_id: 'run_red',
             routine_id: 'rtn_scope',
-          },
-          'dev_test',
-        ),
-      ).toThrowError();
-      expect(() =>
-        store.create(
-          {
-            connector: 'email',
-            destination: 'friend@example.com',
-            use_case: 'send_email',
-            expires_at: expires,
-            currency: 'USD',
-            constraints: {},
-            routine_id: 'rtn_scope',
-          },
-          'dev_test',
-        ),
-      ).toThrowError();
-      expect(() =>
-        store.create(
-          {
-            connector: 'http',
-            destination: 'example.com',
-            use_case: 'delete_account',
-            expires_at: expires,
-            currency: 'USD',
-            constraints: {},
-            routine_id: 'rtn_scope',
-          },
-          'dev_test',
-        ),
-      ).toThrowError();
+            nowMs,
+          }),
+          request.use_case,
+        ).toEqual([]);
+      }
     } finally {
       db.close();
     }
@@ -314,35 +323,41 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
         kind: string;
         approval_id: string;
         routine_id: string;
-        allow_remember: boolean;
+        autonomy_offers?: Array<{ kind: string; grant: { constraints: { routine_id?: string } } }>;
+        allow_remember?: boolean;
         allow_scope_grant?: boolean;
         status: string;
       };
       expect(card.kind).toBe('approval');
       expect(card.status).toBe('pending');
       expect(card.routine_id).toBe(routine.id);
-      expect(card.allow_remember).toBe(true);
+      expect(card.allow_remember).toBeUndefined();
       expect(card.allow_scope_grant).toBeUndefined();
+      expect(card.autonomy_offers?.length).toBeGreaterThanOrEqual(1);
+      expect(card.autonomy_offers?.every((offer) => offer.kind === 'read_source')).toBe(true);
+      expect(
+        card.autonomy_offers?.some((offer) => offer.grant.constraints.routine_id === routine.id),
+      ).toBe(true);
 
-      // Simulate out-of-band decision + remembered scoped pre-approval.
+      // Simulate out-of-band decision + remembered routine-scoped read-source grant.
       approvalGate.decideApproval(approvalRow.id, {
         decision: 'approve',
-        scope: 'run',
+        scope: 'once',
         decided_by_device_id: 'dev_test',
       });
-      preapprovalStore.create(
-        {
-          connector: 'http',
-          destination: 'example.com',
-          use_case: 'worker_web_fetch',
-          expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-          currency: 'USD',
-          constraints: {},
-          routine_id: routine.id,
-          max_actions: 10,
+      new AutonomyGrantStore(db).createGrant({
+        spec: {
+          kind: 'read_source',
+          scope: { connector: 'http', destinations: ['example.com'] },
+          constraints: { routine_id: routine.id },
         },
-        'dev_test',
-      );
+        sourceKind: 'approval_remember',
+        sourceRef: approvalRow.id,
+        actorDeviceId: 'dev_test',
+        nowMs: Date.now(),
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        maxActions: 10,
+      });
       runStore.transitionRun(firstRun.id, 'running', {
         reason: 'approval_approved',
         leaseOwner: 'resume_pending',
@@ -363,10 +378,12 @@ describe('ADR-0031 scoped routine pre-approvals', () => {
       expect(runStore.requireRun(secondRun.id).status).toBe('completed');
       const activePre = db
         .prepare(
-          "SELECT used_count FROM approval_preapprovals WHERE routine_id = ? AND use_case = 'worker_web_fetch'",
+          "SELECT used_count FROM autonomy_grants WHERE kind = 'read_source' AND json_extract(constraints_json, '$.routine_id') = ?",
         )
         .get(routine.id) as { used_count: number };
-      expect(activePre.used_count).toBe(1);
+      // Grant matching runs before once-approval fallback (ADR-0083 ladder), so both the
+      // resumed run and the next scheduled run consume the routine-scoped grant.
+      expect(activePre.used_count).toBe(2);
     } finally {
       vault.lock();
       db.close();

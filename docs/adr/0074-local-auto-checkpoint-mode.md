@@ -1,9 +1,11 @@
 # ADR-0074: Opt-in Auto Mode for Local Non-Side-Effect Checkpoints
 
-- **Status**: Accepted and implemented (2026-12-22)
+- **Status**: Superseded in part by ADR-0083 (2026-12-24); historical record of the retired opt-in preference
 - **Date**: 2026-12-22
 - **Domains**: Config / Orchestrator / Worker / Interaction / Backup / Web UI / Docs / Testing
 - **Amends**: ADR-0050 (optional opt-in auto-pass for local non-side-effect checkpoints), ADR-0051 (delivery gate honors `auto_approve_local_checkpoints` when `!externalCommitment`; guidance avoids duplicate `aesthetic` checkpoint declarations)
+- **Amended by**: ADR-0083 (superseded in part: `auto_approve_local_checkpoints` preference/field/UI/runtime read removed; pure local no-human-judgment delivery auto-delivers unconditionally while criteria/declared/subjective/artifact human gates stay manual)
+
 - **Related**: ADR-0025, ADR-0060, ADR-0069
 
 ## Context

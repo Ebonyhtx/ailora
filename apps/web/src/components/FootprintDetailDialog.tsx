@@ -16,6 +16,11 @@ import { Badge } from './ui/badge.js';
 import { StatusMark } from './reactbits/StatusMark.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
 import { CheckpointDetailSection, type CheckpointDecision } from './CheckpointCard.js';
+import {
+  Disclosure,
+  DisclosureContent,
+  DisclosureTrigger,
+} from './motion-primitives/disclosure.js';
 import { formatLongPendingHint } from '../lib/request-queue.js';
 import type {
   LocaleCode,
@@ -27,6 +32,7 @@ import type {
   RunStepRecord,
   ThreadContextStatus,
 } from '../lib/types.js';
+import { pickLocaleText } from '../lib/i18n.js';
 
 export interface FootprintDetailDialogProps {
   readonly open: boolean;
@@ -373,6 +379,21 @@ export function FootprintDetailDialog({
   const hasPlan = Boolean(footprint?.has_plan && footprint.steps.length > 0);
   const briefVersion = detail?.brief?.version ?? run?.brief_version ?? 1;
   const briefPending = Boolean(detail?.brief?.pending_ack ?? run?.brief_pending_ack);
+  const hideBriefPending = run?.status === 'interrupted';
+  const permissionSummary = detail?.permission_summary ?? null;
+  const permissionSummaryParts = permissionSummary
+    ? [
+        permissionSummary.auto > 0
+          ? copy.footprint.permissionSummaryAuto(permissionSummary.auto)
+          : null,
+        permissionSummary.asked > 0
+          ? copy.footprint.permissionSummaryAsked(permissionSummary.asked)
+          : null,
+        permissionSummary.granted > 0
+          ? copy.footprint.permissionSummaryGranted(permissionSummary.granted)
+          : null,
+      ].filter((part): part is string => Boolean(part))
+    : [];
 
   const entries = useMemo(() => {
     const list: SelectedEntry[] = [];
@@ -740,11 +761,13 @@ export function FootprintDetailDialog({
                   <Badge
                     variant="outline"
                     data-testid="footprint-brief-version"
-                    data-brief-pending={briefPending ? 'true' : 'false'}
+                    data-brief-pending={briefPending && !hideBriefPending ? 'true' : 'false'}
                   >
                     {copy.footprint.briefVersion(briefVersion)}
                     {briefPending
-                      ? copy.footprint.briefPendingSuffix
+                      ? hideBriefPending
+                        ? ''
+                        : copy.footprint.briefPendingSuffix
                       : copy.footprint.briefConfirmedSuffix}
                   </Badge>
                 ) : null}
@@ -1184,6 +1207,61 @@ export function FootprintDetailDialog({
               >
                 {renderLiteraryMarkdown(rightMarkdown)}
               </div>
+
+              {selectedKey === 'summary' && permissionSummaryParts.length > 0 ? (
+                <section
+                  aria-label={copy.footprint.permissionsLabel}
+                  className="footprint-permission-summary rounded-2xl p-3.5 space-y-2"
+                  data-testid="footprint-permission-summary"
+                  style={{
+                    background: 'var(--ailora-surface-elevated)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                  }}
+                >
+                  <div
+                    className="text-xs leading-relaxed"
+                    style={{ color: 'var(--ailora-text-secondary)' }}
+                  >
+                    {copy.footprint.permissionSummaryPrefix}
+                    {permissionSummaryParts.join(' · ')}
+                  </div>
+                  {permissionSummary && permissionSummary.events.length > 0 ? (
+                    <Disclosure className="footprint-permission-fold">
+                      <DisclosureTrigger className="footprint-permission-trigger">
+                        {({ open }) => (
+                          <>
+                            <span>{copy.footprint.permissionSummaryDetailsToggle}</span>
+                            <ChevronDown
+                              size={16}
+                              aria-hidden="true"
+                              style={{ transform: open ? 'rotate(180deg)' : undefined }}
+                            />
+                          </>
+                        )}
+                      </DisclosureTrigger>
+                      <DisclosureContent>
+                        <ul className="footprint-permission-list">
+                          {permissionSummary.events.slice(0, 12).map((event) => (
+                            <li key={event.id} className="footprint-permission-item">
+                              <span>
+                                {pickLocaleText(locale, event.summary_zh, event.summary_en)}
+                              </span>
+                              <time dateTime={event.created_at}>
+                                {new Intl.DateTimeFormat(locale, {
+                                  month: 'numeric',
+                                  day: 'numeric',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                }).format(new Date(event.created_at))}
+                              </time>
+                            </li>
+                          ))}
+                        </ul>
+                      </DisclosureContent>
+                    </Disclosure>
+                  ) : null}
+                </section>
+              ) : null}
 
               {selectedKey === 'summary' &&
               ((detail?.watch_findings?.length ?? 0) > 0 ||

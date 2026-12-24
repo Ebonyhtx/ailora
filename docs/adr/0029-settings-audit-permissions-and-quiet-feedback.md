@@ -1,6 +1,7 @@
 # ADR-0029 · Settings Audit, Effective Permission Boundaries & Quiet Click Feedback
 
 - **Status**: Accepted (2026-12-15)
+- **Amended by**: ADR-0083 (unified autonomy grants/PermissionEngine; four plain-language switches; `read_webpage` consumes `read_source`; legacy capability allowlist retired)
 - **Domains**: Interaction / Approval / Worker / Steward / Web UI / Protocol / Testing
 - **Related**: ADR-0005, ADR-0021, ADR-0024, ADR-0025, ADR-0028
 - **Schema changes**: None (no migration required)

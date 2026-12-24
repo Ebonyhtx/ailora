@@ -26,8 +26,14 @@ import {
   AnimatedCornerUpLeft as Reply,
   AnimatedVolume as Volume2,
   AnimatedBadgeAlert as AlertCircle,
+  AnimatedChevronDown as ChevronDown,
   AnimatedX as X,
 } from './motion/icons/index.js';
+import {
+  Disclosure,
+  DisclosureContent,
+  DisclosureTrigger,
+} from './motion-primitives/disclosure.js';
 import { Tooltip } from './ui/Tooltip.js';
 import { AnimatePresence, m } from 'motion/react';
 import {
@@ -75,7 +81,7 @@ import {
 } from '../lib/artifact-download.js';
 import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
 import { capabilityLabel } from '../lib/capability-labels.js';
-import { getCopy, type CopyBundle } from '../lib/i18n.js';
+import { getCopy, pickLocaleList, pickLocaleText, type CopyBundle } from '../lib/i18n.js';
 import { formatChatCopy, formatElicitationPolicy, formatRiskTier } from '../lib/copy/chat.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { prefersReducedMotion, THEME_OPTIONS } from '../lib/theme.js';
@@ -137,11 +143,9 @@ export interface ChatStreamProps {
     messageId: string,
     approvalId: string,
     decision: 'approved' | 'denied',
-    scope: 'once' | 'run',
+    scope: 'once',
     options?: {
-      readonly rememberForRoutine?: boolean | undefined;
-      readonly rememberScope?: boolean | undefined;
-      readonly rememberBrowserSession?: boolean | undefined;
+      readonly rememberOfferId?: string | undefined;
       readonly elicitationContent?: Readonly<Record<string, unknown>> | undefined;
     },
   ) => void | Promise<void>;
@@ -907,6 +911,39 @@ export function ChatStream({
 }: ChatStreamProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const offerFoldRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const offerFoldTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (offerFoldTimerRef.current !== null) {
+        window.clearTimeout(offerFoldTimerRef.current);
+        offerFoldTimerRef.current = null;
+      }
+    },
+    [],
+  );
+  const revealOfferFold = useCallback((messageId: string, open: boolean) => {
+    if (!open) return;
+    if (offerFoldTimerRef.current !== null) {
+      window.clearTimeout(offerFoldTimerRef.current);
+    }
+    offerFoldTimerRef.current = window.setTimeout(() => {
+      offerFoldTimerRef.current = null;
+      const fold = offerFoldRefs.current.get(messageId);
+      const scroller = fold?.closest<HTMLElement>('.soft-scroll');
+      if (!fold || !scroller) return;
+      const foldRect = fold.getBoundingClientRect();
+      const scrollRect = scroller.getBoundingClientRect();
+      if (foldRect.height <= scroller.clientHeight) {
+        const bottomOverflow = foldRect.bottom - scrollRect.bottom + 8;
+        const topOverflow = scrollRect.top - foldRect.top + 8;
+        if (bottomOverflow > 0) scroller.scrollTop += bottomOverflow;
+        else if (topOverflow > 0) scroller.scrollTop -= topOverflow;
+      } else {
+        scroller.scrollTop += foldRect.top - scrollRect.top - 4;
+      }
+    }, 280);
+  }, []);
   const nearBottomRef = useRef(true);
   const prevScrollTopRef = useRef(0);
   const prevScrollHeightRef = useRef(0);
@@ -925,6 +962,7 @@ export function ChatStream({
   const [slipBusyId, setSlipBusyId] = useState<string | null>(null);
   const [slipErrors, setSlipErrors] = useState<Record<string, string>>({});
   const [slipEndedIds, setSlipEndedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [selectedOfferByMsg, setSelectedOfferByMsg] = useState<Record<string, string>>({});
   const [elicitationDrafts, setElicitationDrafts] = useState<Record<string, ElicitationValues>>({});
   const [lightbox, setLightbox] = useState<LightboxGalleryState | null>(null);
   const [deliveryOverlay, setDeliveryOverlay] = useState<{
@@ -2141,11 +2179,9 @@ export function ChatStream({
     msgId: string,
     approvalId: string,
     decision: 'approved' | 'denied',
-    scope: 'once' | 'run',
+    scope: 'once',
     options?: {
-      readonly rememberForRoutine?: boolean | undefined;
-      readonly rememberScope?: boolean | undefined;
-      readonly rememberBrowserSession?: boolean | undefined;
+      readonly rememberOfferId?: string | undefined;
       readonly elicitationContent?: Readonly<Record<string, unknown>> | undefined;
     },
   ) => {
@@ -2242,11 +2278,13 @@ export function ChatStream({
         readonly footer?: React.ReactNode | undefined;
         readonly headerAction?: React.ReactNode | undefined;
         readonly isQuestionnaire?: boolean | undefined;
+        readonly isOfferSlip?: boolean | undefined;
       }) => (
         <div
           className="ephemeral-slip slip-card"
           data-slip-kind={slip.kind}
           data-questionnaire={opts.isQuestionnaire ? 'true' : undefined}
+          data-offer-slip={opts.isOfferSlip ? 'true' : undefined}
           style={highlightStyle}
         >
           <div className="slip-card-header">
@@ -2403,6 +2441,122 @@ export function ChatStream({
       }
 
       if (slip.kind === 'routine_setup') {
+        const offers = slip.autonomy_offers ?? [];
+        if (offers.length > 0) {
+          return wrapSlipRow(
+            renderSlip({
+              eyebrow: copy.chat.trustEyebrow,
+              title: formatChatCopy(copy.chat.trustTitleTemplate, {
+                task: slip.title || copy.chat.routineSlipFallbackTitle,
+              }),
+              isOfferSlip: true,
+              body: (
+                <div className="slip-trust-body" data-trust-offers="true">
+                  <div className="slip-trust-section">
+                    <div className="slip-detail-label">{copy.chat.trustScopeHeading}</div>
+                    <ul className="slip-trust-list">
+                      {offers.map((offer) => (
+                        <li key={offer.offer_id}>
+                          {offer.kind === 'project'
+                            ? copy.chat.trustProjectScope
+                            : pickLocaleText(locale, offer.title_zh, offer.title_en)}
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="slip-lead-text">{copy.chat.trustWhatStillAsks}</p>
+                  </div>
+                  <Disclosure
+                    className="slip-scope-fold"
+                    rootRef={(node) => {
+                      if (node) offerFoldRefs.current.set(msg.id, node);
+                      else offerFoldRefs.current.delete(msg.id);
+                    }}
+                    onOpenChange={(open) => revealOfferFold(msg.id, open)}
+                  >
+                    <DisclosureTrigger className="slip-scope-trigger">
+                      {({ open }) => (
+                        <>
+                          <span>{copy.chat.trustSeeDetails}</span>
+                          <ChevronDown
+                            size={16}
+                            aria-hidden="true"
+                            className={open ? 'slip-scope-chevron is-open' : 'slip-scope-chevron'}
+                          />
+                        </>
+                      )}
+                    </DisclosureTrigger>
+                    <DisclosureContent>
+                      <div className="slip-scope-panel">
+                        {offers.map((offer) => {
+                          const details = pickLocaleList(
+                            locale,
+                            offer.details_zh,
+                            offer.details_en,
+                          );
+                          const riskNote = pickLocaleText(
+                            locale,
+                            offer.risk_note_zh ?? '',
+                            offer.risk_note_en ?? '',
+                          );
+                          return (
+                            <div key={offer.offer_id} className="slip-scope-offer-detail">
+                              <div className="slip-detail-label">
+                                {pickLocaleText(locale, offer.title_zh, offer.title_en)}
+                              </div>
+                              {details.length > 0 ? (
+                                <ul className="slip-scope-details">
+                                  {details.map((detail) => (
+                                    <li key={detail}>{detail}</li>
+                                  ))}
+                                </ul>
+                              ) : null}
+                              {riskNote ? <p className="slip-lead-text">{riskNote}</p> : null}
+                            </div>
+                          );
+                        })}
+                        <p className="slip-detail-label">{copy.chat.trustWithdrawHint}</p>
+                      </div>
+                    </DisclosureContent>
+                  </Disclosure>
+                </div>
+              ),
+              footer: (
+                <>
+                  <button
+                    type="button"
+                    className="slip-btn slip-btn-primary"
+                    onClick={() => {
+                      dismissSoon(msg.id);
+                      void onDecideRoutineSetup?.(msg.id, slip.card_id!, 'allow_auto');
+                    }}
+                  >
+                    {copy.chat.trustHandOver}
+                  </button>
+                  <button
+                    type="button"
+                    className="slip-btn slip-btn-secondary"
+                    onClick={() => {
+                      dismissSoon(msg.id);
+                      void onDecideRoutineSetup?.(msg.id, slip.card_id!, 'ask_first');
+                    }}
+                  >
+                    {copy.chat.trustAskEveryTime}
+                  </button>
+                  <button
+                    type="button"
+                    className="slip-btn slip-btn-quiet"
+                    onClick={() => {
+                      dismissSoon(msg.id);
+                      void onDecideRoutineSetup?.(msg.id, slip.card_id!, 'cancel');
+                    }}
+                  >
+                    {copy.cancelAction}
+                  </button>
+                </>
+              ),
+            }),
+          );
+        }
         return wrapSlipRow(
           renderSlip({
             eyebrow: copy.chat.eyebrowScheduledTask,
@@ -2936,8 +3090,10 @@ export function ChatStream({
       }
 
       if (isApproval) {
-        const scopeGrantLabel = copy.chat.scopeGrantAlways;
-        const packageGrantLabel = copy.chat.packageGrantAlways;
+        const approvalOffers =
+          slip.risk_tier === 'high' || isPaymentReconfirm ? [] : (slip.autonomy_offers ?? []);
+        const selectedOfferId = selectedOfferByMsg[msg.id] ?? '';
+        const selectedOffer = approvalOffers.find((offer) => offer.offer_id === selectedOfferId);
         const primaryLabel = approvalBusy
           ? copy.chat.sendingResponding
           : isPaymentReconfirm || isMergedApproval
@@ -2947,6 +3103,7 @@ export function ChatStream({
           renderSlip({
             eyebrow,
             title: fallbackTitle,
+            isOfferSlip: approvalOffers.length > 0,
             headerAction: approvalWaitHint ? (
               <span className="cp-wait-hint">{approvalWaitHint}</span>
             ) : undefined,
@@ -2961,6 +3118,103 @@ export function ChatStream({
                 slip.prompt &&
                 slip.prompt !== slip.action_summary ? (
                   <p className="slip-lead-text">{slip.prompt}</p>
+                ) : null}
+                {approvalOffers.length > 0 ? (
+                  <Disclosure
+                    className="slip-scope-fold"
+                    rootRef={(node) => {
+                      if (node) offerFoldRefs.current.set(msg.id, node);
+                      else offerFoldRefs.current.delete(msg.id);
+                    }}
+                    onOpenChange={(open) => revealOfferFold(msg.id, open)}
+                  >
+                    <DisclosureTrigger className="slip-scope-trigger">
+                      {({ open }) => (
+                        <>
+                          <span>{copy.chat.approvalOfferToggle}</span>
+                          <ChevronDown
+                            size={16}
+                            aria-hidden="true"
+                            className={open ? 'slip-scope-chevron is-open' : 'slip-scope-chevron'}
+                          />
+                        </>
+                      )}
+                    </DisclosureTrigger>
+                    <DisclosureContent>
+                      <div className="slip-scope-panel">
+                        <QuestionnaireChoices
+                          role="radiogroup"
+                          aria-label={copy.chat.approvalOfferToggle}
+                        >
+                          {approvalOffers.map((offer) => (
+                            <QuestionnaireChoice
+                              key={offer.offer_id}
+                              type="radio"
+                              name={`approval-offer-${msg.id}`}
+                              value={offer.offer_id}
+                              checked={selectedOfferId === offer.offer_id}
+                              onCheckedChange={(checked) =>
+                                setSelectedOfferByMsg((prev) => ({
+                                  ...prev,
+                                  [msg.id]: checked ? offer.offer_id : '',
+                                }))
+                              }
+                              description={pickLocaleText(
+                                locale,
+                                offer.description_zh,
+                                offer.description_en,
+                              )}
+                            >
+                              {pickLocaleText(locale, offer.title_zh, offer.title_en)}
+                            </QuestionnaireChoice>
+                          ))}
+                          <QuestionnaireChoice
+                            type="radio"
+                            name={`approval-offer-${msg.id}`}
+                            value=""
+                            checked={selectedOfferId === ''}
+                            onCheckedChange={() =>
+                              setSelectedOfferByMsg((prev) => ({ ...prev, [msg.id]: '' }))
+                            }
+                          >
+                            {copy.chat.approvalOfferOnce}
+                          </QuestionnaireChoice>
+                        </QuestionnaireChoices>
+                        {selectedOffer ? (
+                          <div className="slip-scope-offer-detail">
+                            {pickLocaleList(
+                              locale,
+                              selectedOffer.details_zh,
+                              selectedOffer.details_en,
+                            ).length > 0 ? (
+                              <ul className="slip-scope-details">
+                                {pickLocaleList(
+                                  locale,
+                                  selectedOffer.details_zh,
+                                  selectedOffer.details_en,
+                                ).map((detail) => (
+                                  <li key={detail}>{detail}</li>
+                                ))}
+                              </ul>
+                            ) : null}
+                            {pickLocaleText(
+                              locale,
+                              selectedOffer.risk_note_zh ?? '',
+                              selectedOffer.risk_note_en ?? '',
+                            ) ? (
+                              <p className="slip-lead-text">
+                                {pickLocaleText(
+                                  locale,
+                                  selectedOffer.risk_note_zh ?? '',
+                                  selectedOffer.risk_note_en ?? '',
+                                )}
+                              </p>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                    </DisclosureContent>
+                  </Disclosure>
                 ) : null}
                 {slip.connector || slip.destination ? (
                   <div className="slip-detail-list">
@@ -3005,7 +3259,15 @@ export function ChatStream({
                   type="button"
                   className="slip-btn slip-btn-primary"
                   disabled={approvalBusy}
-                  onClick={() => handleApprovalSlip(msg.id, slip.approval_id!, 'approved', 'once')}
+                  onClick={() =>
+                    handleApprovalSlip(
+                      msg.id,
+                      slip.approval_id!,
+                      'approved',
+                      'once',
+                      selectedOffer ? { rememberOfferId: selectedOffer.offer_id } : undefined,
+                    )
+                  }
                 >
                   {primaryLabel}
                 </button>
@@ -3017,44 +3279,6 @@ export function ChatStream({
                     onClick={() => handleApprovalSlip(msg.id, slip.approval_id!, 'denied', 'once')}
                   >
                     {copy.chat.changeSomething}
-                  </button>
-                ) : slip.allow_browser_session ||
-                  ((slip.allow_scope_grant || slip.allow_reversible_write_grant) &&
-                    !slip.allow_remember) ? (
-                  <button
-                    type="button"
-                    className="slip-btn slip-btn-secondary"
-                    disabled={approvalBusy}
-                    onClick={() =>
-                      handleApprovalSlip(
-                        msg.id,
-                        slip.approval_id!,
-                        'approved',
-                        'once',
-                        slip.allow_browser_session
-                          ? { rememberBrowserSession: true }
-                          : { rememberScope: true },
-                      )
-                    }
-                  >
-                    {slip.allow_browser_session
-                      ? copy.chat.allowSimilarHere
-                      : slip.use_case === 'worker_package_install'
-                        ? packageGrantLabel
-                        : scopeGrantLabel}
-                  </button>
-                ) : slip.allow_remember ? (
-                  <button
-                    type="button"
-                    className="slip-btn slip-btn-secondary"
-                    disabled={approvalBusy}
-                    onClick={() =>
-                      handleApprovalSlip(msg.id, slip.approval_id!, 'approved', 'run', {
-                        rememberForRoutine: true,
-                      })
-                    }
-                  >
-                    {scopeGrantLabel}
                   </button>
                 ) : null}
                 <button

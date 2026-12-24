@@ -1,0 +1,379 @@
+import { z } from 'zod';
+
+/**
+ * Scoped autonomy ledger contracts (ADR-0083). Kinds are a closed capability ontology;
+ * paths, recipients, origins, sources and package identities are user-chosen data, never
+ * code allowlists.
+ */
+export const AUTONOMY_GRANT_KINDS = [
+  'project',
+  'email_recipient',
+  'site',
+  'read_source',
+  'package_set',
+] as const;
+export const AutonomyGrantKindSchema = z.enum(AUTONOMY_GRANT_KINDS);
+export type AutonomyGrantKind = z.infer<typeof AutonomyGrantKindSchema>;
+
+export const AUTONOMY_GRANT_SOURCE_KINDS = [
+  'routine_setup',
+  'approval_remember',
+  'legacy_migration',
+] as const;
+export const AutonomyGrantSourceKindSchema = z.enum(AUTONOMY_GRANT_SOURCE_KINDS);
+export type AutonomyGrantSourceKind = z.infer<typeof AutonomyGrantSourceKindSchema>;
+
+function hasControlChars(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function isCleanRelativePath(value: string): boolean {
+  if (!value) return true;
+  if (value.length > 400 || hasControlChars(value)) return false;
+  if (value.startsWith('/') || value.endsWith('/') || value.includes('\\')) return false;
+  return value.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+}
+
+export const GoalWorkspaceTargetSchema = z
+  .object({
+    target_kind: z.literal('goal_workspace'),
+    goal_id: z.string().min(1).max(128),
+    base_rel_path: z.string().max(400).optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.base_rel_path !== undefined && !isCleanRelativePath(value.base_rel_path)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['base_rel_path'],
+        message: 'base_rel_path must be a clean workspace-relative path',
+      });
+    }
+  });
+
+export const RunnerWorkspaceTargetSchema = z
+  .object({
+    target_kind: z.literal('runner_workspace'),
+    runner_device_id: z.string().min(1).max(128),
+    workspace_path: z.string().min(1).max(1000),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (hasControlChars(value.workspace_path) || value.workspace_path.includes('*')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['workspace_path'],
+        message: 'workspace_path must be a clean canonical path',
+      });
+    }
+  });
+
+export const ProjectScopeSchema = z.union([GoalWorkspaceTargetSchema, RunnerWorkspaceTargetSchema]);
+export type ProjectScope = z.infer<typeof ProjectScopeSchema>;
+
+export const EmailRecipientScopeSchema = z
+  .object({
+    connector: z.literal('email'),
+    account_id: z.string().min(1).max(128),
+    recipients: z
+      .array(
+        z
+          .string()
+          .min(3)
+          .max(254)
+          .regex(/^[^@\s]+@[^@\s]+\.[^@\s]+$/, 'recipient must be a plain email address'),
+      )
+      .min(1)
+      .max(50),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    const normalized = value.recipients.map((recipient) => recipient.toLowerCase());
+    if (new Set(normalized).size !== normalized.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['recipients'],
+        message: 'recipients must be unique',
+      });
+    }
+    if (value.recipients.some((recipient) => /[*?]/.test(recipient))) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['recipients'],
+        message: 'recipient wildcards are not allowed',
+      });
+    }
+  });
+
+export const SiteScopeSchema = z
+  .object({
+    connector: z.literal('browser'),
+    origin: z.string().min(1).max(300),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.origin.includes('*') || /\s/.test(value.origin)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['origin'],
+        message: 'origin must be exact without wildcards',
+      });
+      return;
+    }
+    try {
+      const parsed = new URL(value.origin);
+      if (
+        (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+        parsed.origin !== value.origin.replace(/\/$/, '')
+      ) {
+        throw new Error('not an origin');
+      }
+    } catch {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['origin'],
+        message: 'origin must be an exact http(s) origin',
+      });
+    }
+  });
+
+export const READS_DESTINATION_MAX = 256;
+
+export const ReadSourceScopeSchema = z
+  .object({
+    connector: z.enum(['http', 'web', 'mcp']),
+    destinations: z.array(z.string().min(1).max(READS_DESTINATION_MAX)).min(1).max(50),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (
+      value.destinations.some(
+        (destination) =>
+          destination.includes('*') || /\s/.test(destination) || hasControlChars(destination),
+      )
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['destinations'],
+        message: 'destinations must be exact without wildcards or whitespace',
+      });
+    }
+  });
+
+export const PackageIdentitySchema = z
+  .string()
+  .regex(
+    /^package:[a-z0-9.+-]+:[A-Za-z0-9._-]+@[0-9a-f]{16,64}$/,
+    'expected a deterministic package:<manager>:<name>@<digest> identity',
+  );
+
+export const PackageSetScopeSchema = z
+  .object({
+    project_key: z.string().max(256),
+    package_identity: PackageIdentitySchema,
+  })
+  .strict();
+
+export const ProjectConstraintsSchema = z
+  .object({
+    task_id: z.string().min(1).max(128).optional(),
+    routine_id: z.string().min(1).max(128).optional(),
+    allowed_subpaths: z.array(z.string().max(400)).max(32).optional(),
+    /** Optional dependency-set baseline captured when the handover was created. */
+    package_identity: PackageIdentitySchema.optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (
+      value.allowed_subpaths?.some(
+        (path) =>
+          path.trim() !== path || (path.length > 0 && !isCleanRelativePath(path)) || path === '',
+      )
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['allowed_subpaths'],
+        message: 'allowed_subpaths must be clean relative paths',
+      });
+    }
+  });
+
+export const EmailRecipientConstraintsSchema = z
+  .object({
+    task_id: z.string().min(1).max(128).optional(),
+    routine_id: z.string().min(1).max(128).optional(),
+    allow_attachments: z.literal(false).optional(),
+    allow_cc_bcc_expansion: z.literal(false).optional(),
+    subject_max_bytes: z.number().int().min(1).max(100_000).optional(),
+    max_body_bytes: z.number().int().min(1).max(10_000_000).optional(),
+  })
+  .strict();
+
+export const SiteConstraintsSchema = z
+  .object({
+    run_id: z.string().min(1).max(128).optional(),
+    task_id: z.string().min(1).max(128).optional(),
+    routine_id: z.string().min(1).max(128).optional(),
+    legacy_action_class: z.enum(['click', 'type']).optional(),
+  })
+  .strict();
+
+export const ReadSourceConstraintsSchema = z
+  .object({
+    routine_id: z.string().min(1).max(128).optional(),
+    task_id: z.string().min(1).max(128).optional(),
+  })
+  .strict();
+
+export const PackageSetConstraintsSchema = z.object({}).strict();
+
+export const ProjectGrantSpecSchema = z
+  .object({
+    kind: z.literal('project'),
+    scope: ProjectScopeSchema,
+    constraints: ProjectConstraintsSchema.default({}),
+  })
+  .strict();
+export const EmailRecipientGrantSpecSchema = z
+  .object({
+    kind: z.literal('email_recipient'),
+    scope: EmailRecipientScopeSchema,
+    constraints: EmailRecipientConstraintsSchema.default({}),
+  })
+  .strict();
+export const SiteGrantSpecSchema = z
+  .object({
+    kind: z.literal('site'),
+    scope: SiteScopeSchema,
+    constraints: SiteConstraintsSchema.default({}),
+  })
+  .strict();
+export const ReadSourceGrantSpecSchema = z
+  .object({
+    kind: z.literal('read_source'),
+    scope: ReadSourceScopeSchema,
+    constraints: ReadSourceConstraintsSchema.default({}),
+  })
+  .strict();
+export const PackageSetGrantSpecSchema = z
+  .object({
+    kind: z.literal('package_set'),
+    scope: PackageSetScopeSchema,
+    constraints: PackageSetConstraintsSchema.default({}),
+  })
+  .strict();
+
+export const AutonomyGrantSpecSchema = z.discriminatedUnion('kind', [
+  ProjectGrantSpecSchema,
+  EmailRecipientGrantSpecSchema,
+  SiteGrantSpecSchema,
+  ReadSourceGrantSpecSchema,
+  PackageSetGrantSpecSchema,
+]);
+export type AutonomyGrantSpec = z.infer<typeof AutonomyGrantSpecSchema>;
+
+const AutonomyScopeSchema = z.union([
+  ProjectScopeSchema,
+  EmailRecipientScopeSchema,
+  SiteScopeSchema,
+  ReadSourceScopeSchema,
+  PackageSetScopeSchema,
+]);
+
+const AutonomyConstraintsSchema = z.union([
+  ProjectConstraintsSchema,
+  EmailRecipientConstraintsSchema,
+  SiteConstraintsSchema,
+  ReadSourceConstraintsSchema,
+  PackageSetConstraintsSchema,
+]);
+
+export const AutonomyGrantSchema = z
+  .object({
+    id: z.string().min(1).max(128),
+    kind: AutonomyGrantKindSchema,
+    scope: AutonomyScopeSchema,
+    constraints: AutonomyConstraintsSchema,
+    source_kind: AutonomyGrantSourceKindSchema,
+    source_ref: z.string().min(1).max(180).nullable(),
+    created_by_device_id: z.string().min(1).max(128).nullable(),
+    created_at: z.string().datetime({ offset: true }),
+    expires_at: z.string().datetime({ offset: true }).nullable(),
+    max_actions: z.number().int().positive().nullable(),
+    used_count: z.number().int().nonnegative(),
+    last_used_at: z.string().datetime({ offset: true }).nullable(),
+    revoked_at: z.string().datetime({ offset: true }).nullable(),
+    revoked_by_device_id: z.string().min(1).max(128).nullable(),
+  })
+  .strict();
+export type AutonomyGrant = z.infer<typeof AutonomyGrantSchema>;
+
+export const AutonomyOfferSchema = z
+  .object({
+    offer_id: z.string().min(8).max(128),
+    kind: AutonomyGrantKindSchema,
+    title_zh: z.string().min(1).max(160),
+    title_en: z.string().min(1).max(200),
+    description_zh: z.string().min(1).max(600),
+    description_en: z.string().min(1).max(800),
+    details_zh: z.array(z.string().min(1).max(300)).max(8).default([]),
+    details_en: z.array(z.string().min(1).max(400)).max(8).default([]),
+    risk_note_zh: z.string().max(400).optional(),
+    risk_note_en: z.string().max(500).optional(),
+    grant: AutonomyGrantSpecSchema,
+    expires_at: z.string().datetime({ offset: true }).nullable(),
+    max_actions: z.number().int().positive().nullable(),
+  })
+  .strict();
+export type AutonomyOffer = z.infer<typeof AutonomyOfferSchema>;
+
+export const ApprovalContextSchema = z
+  .object({
+    schema_version: z.literal(1).default(1),
+    autonomy_offers: z.array(AutonomyOfferSchema).max(4).default([]),
+    action_context: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
+export type ApprovalContext = z.infer<typeof ApprovalContextSchema>;
+
+export const AutonomyGrantViewSchema = z
+  .object({
+    id: z.string().min(1).max(128),
+    kind: AutonomyGrantKindSchema,
+    title_zh: z.string().min(1).max(240),
+    title_en: z.string().min(1).max(280),
+    detail_zh: z.string().max(600),
+    detail_en: z.string().max(700),
+    scope: AutonomyScopeSchema,
+    constraints: AutonomyConstraintsSchema,
+    expires_at: z.string().datetime({ offset: true }).nullable(),
+    max_actions: z.number().int().positive().nullable(),
+    used_count: z.number().int().nonnegative(),
+    remaining_actions: z.number().int().nonnegative().nullable(),
+    routine_id: z.string().min(1).max(128).nullable(),
+    task_id: z.string().min(1).max(128).nullable(),
+    run_id: z.string().min(1).max(128).nullable(),
+    created_at: z.string().datetime({ offset: true }),
+    last_used_at: z.string().datetime({ offset: true }).nullable(),
+  })
+  .strict();
+export type AutonomyGrantView = z.infer<typeof AutonomyGrantViewSchema>;
+
+export const PermissionActivityViewSchema = z
+  .object({
+    id: z.string().min(1).max(160),
+    event_kind: z.enum(['auto', 'asked', 'granted']),
+    summary_zh: z.string().min(1).max(300),
+    summary_en: z.string().min(1).max(400),
+    created_at: z.string().datetime({ offset: true }),
+  })
+  .strict();
+export type PermissionActivityView = z.infer<typeof PermissionActivityViewSchema>;
+
+export function isAutonomyGrantKind(value: string): value is AutonomyGrantKind {
+  return (AUTONOMY_GRANT_KINDS as readonly string[]).includes(value);
+}

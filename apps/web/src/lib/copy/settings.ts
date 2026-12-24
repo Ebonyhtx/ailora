@@ -62,17 +62,10 @@ export interface SettingsCopy {
 
   readonly security: {
     readonly destinationLabelKey: 'destination_label_zh' | 'destination_label_en';
-    readonly capabilityReversibleWriteGrant: string;
-    readonly capabilityGrant: string;
-    readonly capabilityBrowserSessionGrant: string;
-    readonly capabilityRoutineAuthorization: string;
-    readonly capabilityScopedPreapproval: string;
     readonly expiresTemplate: string;
     readonly usedOfMaxLeftTemplate: string;
     readonly remainingTemplate: string;
     readonly unlimited: string;
-    readonly actionClick: string;
-    readonly actionType: string;
     readonly nameRequired: string;
     readonly secretRequired: string;
     readonly invalidWebsite: string;
@@ -90,6 +83,12 @@ export interface SettingsCopy {
     readonly allowedCapabilitiesCountTemplate: string;
     readonly allowedCapabilitiesDesc: string;
     readonly allowedCapabilitiesEmpty: string;
+    readonly permissionActivityTitle: string;
+    readonly permissionActivityEmpty: string;
+    readonly revokeGrantConfirmTitle: string;
+    readonly revokeGrantConfirmBody: string;
+    readonly revokeGrantConfirmConfirm: string;
+    readonly revokeGrantConfirmCancel: string;
     readonly revokeBtn: string;
     readonly restoreDefaultPermissionsBtn: string;
     readonly safeStorageTitle: string;
@@ -443,23 +442,16 @@ export const SETTINGS_ZH: SettingsCopy = {
   },
   security: {
     destinationLabelKey: 'destination_label_zh',
-    capabilityReversibleWriteGrant: '可逆写授权',
-    capabilityGrant: '能力授权',
-    capabilityBrowserSessionGrant: '浏览器会话授权',
-    capabilityRoutineAuthorization: '定时任务授权',
-    capabilityScopedPreapproval: '范围预授权',
     expiresTemplate: '到期 {date}',
     usedOfMaxLeftTemplate: '已用 {used}/{max} 次 · 剩余 {remaining} 次',
     remainingTemplate: '剩余 {remaining} 次',
     unlimited: '不限次数',
-    actionClick: '点击',
-    actionType: '输入',
     nameRequired: '请填写名称。',
     secretRequired: '请填写密码或令牌。',
     invalidWebsite: '网站站点需为有效的 http(s) 网址或域名。',
     savedSafely: '已安全存入。',
     updated: '已更新。',
-    capabilityRevokedToast: '已收回这项能力。',
+    capabilityRevokedToast: '已收回。',
     defaultsRestoredToast: '已恢复默认权限。',
     removedToast: '已移除。',
     defaultPolicyTitle: '默认策略',
@@ -467,11 +459,18 @@ export const SETTINGS_ZH: SettingsCopy = {
     webReadingDescOn: '开启后，Ailora 可直接读取和检索公开网页。',
     webReadingDescOff: '关闭后，Ailora 不会自行打开链接或搜索资料。',
     webReadingFootnote: '对外发消息、永久删除与付款，永远会先请你确认。',
-    allowedCapabilitiesTitle: '已允许的能力',
+    allowedCapabilitiesTitle: 'Ailora 自己会做的事',
     allowedCapabilitiesCountTemplate: '{count} 项',
     allowedCapabilitiesDesc:
-      'Ailora 已记住、可直接执行的全部授权范围（类型、剩余次数与到期时间），可逐项收回；任务工作区里的写文件、构建和自检默认放行，不会出现在这里。',
-    allowedCapabilitiesEmpty: '还没有额外授权。',
+      '没有外部影响的本地准备和检查，我会直接做好，不拿它来打扰你；需要你判断审美或方向的，我还是会停下来给你看。只有下面这些长期托付可以直接进行，随时可以逐项收回。',
+    allowedCapabilitiesEmpty:
+      '还没有长期托付。遇到需要你点头的事，我会先问；你也可以选「以后这类不用再问我」。',
+    permissionActivityTitle: '最近自己做过的事',
+    permissionActivityEmpty: '还没有记录。',
+    revokeGrantConfirmTitle: '不再让 Ailora 自己做这件事？',
+    revokeGrantConfirmBody: '已经做完的事会留在足迹里；之后遇到同类操作会重新问你。',
+    revokeGrantConfirmConfirm: '收回',
+    revokeGrantConfirmCancel: '先留着',
     revokeBtn: '收回',
     restoreDefaultPermissionsBtn: '恢复默认权限',
     safeStorageTitle: '安全存储',
@@ -508,7 +507,7 @@ export const SETTINGS_ZH: SettingsCopy = {
     saveBtn: '保存',
     resetConfirmTitle: '恢复默认权限？',
     resetConfirmBody:
-      '所有已记住的授权范围、默认网页策略与连接器策略都会恢复默认，下次需要时会重新询问；对外发消息、永久删除与付款仍会每次先确认。',
+      '所有长期托付和临时许可都会收回，默认网页策略与外部工具策略恢复默认，下次需要时会重新询问；已经完成的文件和邮件不会删除，对外发送、永久删除与付款仍会每次先确认。',
     resetConfirmConfirm: '确认恢复',
     webConfirmOnTitle: '开启自动读网页？',
     webConfirmOffTitle: '关闭自动读网页？',
@@ -864,23 +863,16 @@ export const SETTINGS_EN: SettingsCopy = {
   },
   security: {
     destinationLabelKey: 'destination_label_en',
-    capabilityReversibleWriteGrant: 'Reversible-write grant',
-    capabilityGrant: 'Capability grant',
-    capabilityBrowserSessionGrant: 'Browser session grant',
-    capabilityRoutineAuthorization: 'Routine authorization',
-    capabilityScopedPreapproval: 'Scoped pre-approval',
     expiresTemplate: 'expires {date}',
     usedOfMaxLeftTemplate: '{used}/{max} used · {remaining} left',
     remainingTemplate: '{remaining} left',
     unlimited: 'Unlimited',
-    actionClick: 'click',
-    actionType: 'type',
     nameRequired: 'Please enter a name.',
     secretRequired: 'Please enter the password or token.',
     invalidWebsite: 'Website must be a valid http(s) URL or hostname.',
     savedSafely: 'Saved safely.',
     updated: 'Updated.',
-    capabilityRevokedToast: 'Capability revoked.',
+    capabilityRevokedToast: 'Withdrawn.',
     defaultsRestoredToast: 'Default permissions restored.',
     removedToast: 'Removed.',
     defaultPolicyTitle: 'Default policy',
@@ -889,12 +881,19 @@ export const SETTINGS_EN: SettingsCopy = {
     webReadingDescOff: 'Ailora will not open links or search the web on her own.',
     webReadingFootnote:
       'Outbound messages, permanent deletes, and payments always ask for your confirmation.',
-    allowedCapabilitiesTitle: 'Allowed capabilities',
+    allowedCapabilitiesTitle: "Ailora's own tasks",
     allowedCapabilitiesCountTemplate: '{count}',
     allowedCapabilitiesDesc:
-      'Every remembered scope Ailora may act under, with its type, remaining uses and expiry; revoke any row. Writes and builds in her task workspace stay default-allowed and never appear here.',
-    allowedCapabilitiesEmpty: 'No extra permissions yet.',
-    revokeBtn: 'Revoke',
+      'Quiet local prep and checks with no outside effect are handled directly without bothering you; anything that needs your eye for style or direction still pauses for you. Only the long-term handovers below run on their own, and you can withdraw any of them.',
+    allowedCapabilitiesEmpty:
+      'Nothing handed over yet. When something needs your nod, I will ask first. You can also choose "don\'t ask me again for this".',
+    permissionActivityTitle: 'Recently handled on its own',
+    permissionActivityEmpty: 'Nothing recorded yet.',
+    revokeGrantConfirmTitle: 'Stop letting Ailora do this on its own?',
+    revokeGrantConfirmBody: 'Finished work stays in Footprints; similar actions will ask again.',
+    revokeGrantConfirmConfirm: 'Withdraw',
+    revokeGrantConfirmCancel: 'Keep it',
+    revokeBtn: 'Withdraw',
     restoreDefaultPermissionsBtn: 'Restore default permissions',
     safeStorageTitle: 'Safe storage',
     safeStorageDesc: 'Keep site accounts and passwords encrypted; models never see the plaintext.',
@@ -930,7 +929,7 @@ export const SETTINGS_EN: SettingsCopy = {
     saveBtn: 'Save',
     resetConfirmTitle: 'Restore default permissions?',
     resetConfirmBody:
-      'All remembered permission scopes, default web policy, and connector policies return to defaults; Ailora will ask again next time. Outbound sends, permanent deletes, and payments still ask every time.',
+      'All long-term handovers and temporary permissions are withdrawn, and the default web and external-tool policies return to defaults; Ailora will ask again next time. Finished files and emails are kept. Outbound sends, permanent deletes, and payments still ask every time.',
     resetConfirmConfirm: 'Restore defaults',
     webConfirmOnTitle: 'Turn on automatic web reading?',
     webConfirmOffTitle: 'Turn off automatic web reading?',

@@ -18,9 +18,14 @@ import {
   type BrowserSessionPort,
 } from '@ailora/protocol';
 import { describe, expect, it } from 'vitest';
-import { ApprovalGate } from '../approval/index.js';
+import { ApprovalGate, AutonomyGrantStore } from '../approval/index.js';
 import type { HostHttpConnector, SandboxBrokerClient } from '../capabilities/index.js';
-import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
+import {
+  ensureGoalWorkspace,
+  openAiloraDatabase,
+  runMigrations,
+  withImmediateTx,
+} from '../db/index.js';
 import { storeBundleDirectory } from '../config/bundle-static.js';
 import { PluginService } from '../db/plugin-store.js';
 import { ModelGateway } from '../llm/index.js';
@@ -740,6 +745,17 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
            VALUES ('gol_worker', 'goal', NULL, 'Worker Goal', 'active', 'thread_main', ?, ?)`,
         )
         .run(nowIso, nowIso);
+      withImmediateTx(h.db, () => ensureGoalWorkspace(h.db, { goalId: 'gol_worker', nowIso }));
+      new AutonomyGrantStore(h.db).createGrant({
+        spec: {
+          kind: 'project',
+          scope: { target_kind: 'goal_workspace', goal_id: 'gol_worker' },
+          constraints: {},
+        },
+        sourceKind: 'approval_remember',
+        sourceRef: 'apr_worker_goal',
+        nowMs: Date.parse(nowIso),
+      });
       const createTools = (metadata: Record<string, unknown>) =>
         createBuiltinWorkerTools(
           {

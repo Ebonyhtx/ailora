@@ -1,12 +1,9 @@
 import { Hono } from 'hono';
+import { ApprovalPreapprovalCreateSchema, ConnectorPolicyUpsertSchema } from '@ailora/protocol';
 import {
-  ApprovalPreapprovalCreateSchema,
-  ConnectorPolicyUpsertSchema,
-  formatApprovalDestinationLabel,
-} from '@ailora/protocol';
-import {
-  BrowserSessionGrantStore,
+  AutonomyGrantStore,
   listActiveAuthorizations,
+  listPermissionActivity,
   loadApprovalPolicy,
   revokeAuthorization,
 } from '../../approval/index.js';
@@ -25,7 +22,12 @@ export function registerPermissionsRoutes(app: Hono<HonoEnv>, deps: InteractionR
     return c.json(updated);
   });
 
-  app.get('/api/authorizations', (c) => c.json({ items: listActiveAuthorizations(deps.db) }));
+  app.get('/api/authorizations', (c) =>
+    c.json({
+      items: listActiveAuthorizations(deps.db),
+      recent_activity: listPermissionActivity(deps.db),
+    }),
+  );
 
   app.post('/api/authorizations/:id/revoke', (c) => {
     const result = revokeAuthorization({
@@ -37,6 +39,8 @@ export function registerPermissionsRoutes(app: Hono<HonoEnv>, deps: InteractionR
     return c.json(result);
   });
 
+  // Payment range pre-approvals only (<=15 min + fresh once confirmation); non-payment
+  // scopes are created exclusively from server offers into `autonomy_grants`.
   app.get('/api/preapprovals', (c) => c.json({ items: preapprovalStore.list() }));
 
   app.post('/api/preapprovals', async (c) => {
@@ -52,87 +56,25 @@ export function registerPermissionsRoutes(app: Hono<HonoEnv>, deps: InteractionR
     return c.json(updated);
   });
 
-  app.get('/api/capability-grants', (c) =>
-    c.json({
-      items: preapprovalStore.listCapabilityGrants().map((grant) => ({
-        ...grant,
-        destination_label_zh: formatApprovalDestinationLabel(
-          grant.use_case,
-          grant.destination,
-          'zh',
-        ),
-        destination_label_en: formatApprovalDestinationLabel(
-          grant.use_case,
-          grant.destination,
-          'en',
-        ),
-      })),
-    }),
-  );
-
-  app.post('/api/capability-grants/:id/revoke', (c) => {
-    const updated = preapprovalStore.revokeCapabilityGrant(
-      c.req.param('id'),
-      c.get('session').deviceId,
-    );
-    deps.wsHub.flushPendingEvents();
-    return c.json(updated);
-  });
-
-  app.get('/api/browser-session-grants', (c) =>
-    c.json({ items: new BrowserSessionGrantStore(deps.db).listActive() }),
-  );
-
-  app.post('/api/browser-session-grants/:id/revoke', (c) => {
-    const updated = new BrowserSessionGrantStore(deps.db).revoke(
-      c.req.param('id'),
-      c.get('session').deviceId,
-    );
-    deps.wsHub.flushPendingEvents();
-    return c.json(updated);
-  });
-
   app.post('/api/permissions/reset', (c) => {
     const actor = c.get('session').deviceId;
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const connectorPoliciesReset = connectorPolicy.list().length;
-    let revokedGrants = 0;
+    let revokedAutonomyGrants = 0;
     let revokedPreapprovals = 0;
-    let revokedBrowserSessionGrants = 0;
+    let revokedLegacyApprovals = 0;
     withImmediateTx(deps.db, () => {
-      const activeGrants = deps.db
-        .prepare(
-          'SELECT id, connector, destination, use_case FROM capability_grants WHERE revoked_at IS NULL',
-        )
-        .all() as Array<{
-        id: string;
-        connector: string;
-        destination: string;
-        use_case: string;
-      }>;
-      if (activeGrants.length > 0) {
-        deps.db
-          .prepare(
-            'UPDATE capability_grants SET revoked_at = ?, updated_at = ? WHERE revoked_at IS NULL',
-          )
-          .run(nowIso, nowIso);
-        for (const row of activeGrants) {
-          appendAuditLog(deps.db, {
-            actor,
-            plane: 'approval',
-            action: 'capability_grant.revoked',
-            targetRef: row.id,
-            metadata: {
-              connector: row.connector,
-              destination: row.destination,
-              use_case: row.use_case,
-              reason: 'permissions_reset',
-            },
-            timestamp: nowIso,
-          });
-        }
-        revokedGrants = activeGrants.length;
-      }
+      revokedAutonomyGrants = new AutonomyGrantStore(deps.db).revokeAll(
+        actor,
+        nowMs,
+        'permissions_reset',
+      );
+      revokedLegacyApprovals = deps.approvalGate.expireLegacyScopedApprovals(
+        actor,
+        nowMs,
+        'permissions_reset',
+      );
       const activePreapprovals = deps.db
         .prepare(
           'SELECT id, connector, use_case FROM approval_preapprovals WHERE revoked_at IS NULL',
@@ -158,33 +100,6 @@ export function registerPermissionsRoutes(app: Hono<HonoEnv>, deps: InteractionR
         }
         revokedPreapprovals = activePreapprovals.length;
       }
-      const activeSessionGrants = deps.db
-        .prepare(
-          `SELECT id, run_id, site, action_class FROM browser_session_grants
-         WHERE revoked_at IS NULL`,
-        )
-        .all() as Array<{ id: string; run_id: string; site: string; action_class: string }>;
-      if (activeSessionGrants.length > 0) {
-        deps.db
-          .prepare('UPDATE browser_session_grants SET revoked_at = ? WHERE revoked_at IS NULL')
-          .run(nowIso);
-        for (const row of activeSessionGrants) {
-          appendAuditLog(deps.db, {
-            actor,
-            plane: 'approval',
-            action: 'browser.session_grant.revoked',
-            targetRef: row.id,
-            metadata: {
-              run_id: row.run_id,
-              site: row.site,
-              action_class: row.action_class,
-              reason: 'permissions_reset',
-            },
-            timestamp: nowIso,
-          });
-        }
-        revokedBrowserSessionGrants = activeSessionGrants.length;
-      }
       deps.db.prepare("DELETE FROM system_meta WHERE key = 'approval_policy_v1'").run();
       deps.db.prepare('DELETE FROM connector_policies').run();
       appendAuditLog(deps.db, {
@@ -193,9 +108,9 @@ export function registerPermissionsRoutes(app: Hono<HonoEnv>, deps: InteractionR
         action: 'permissions.reset',
         targetRef: 'permissions',
         metadata: {
-          revoked_capability_grants: revokedGrants,
+          revoked_autonomy_grants: revokedAutonomyGrants,
           revoked_preapprovals: revokedPreapprovals,
-          revoked_browser_session_grants: revokedBrowserSessionGrants,
+          revoked_legacy_approvals: revokedLegacyApprovals,
           reset_connector_policies: connectorPoliciesReset,
         },
         timestamp: nowIso,
@@ -205,9 +120,9 @@ export function registerPermissionsRoutes(app: Hono<HonoEnv>, deps: InteractionR
         entityType: 'permissions',
         entityId: 'reset',
         payload: {
-          revoked_capability_grants: revokedGrants,
+          revoked_autonomy_grants: revokedAutonomyGrants,
           revoked_preapprovals: revokedPreapprovals,
-          revoked_browser_session_grants: revokedBrowserSessionGrants,
+          revoked_legacy_approvals: revokedLegacyApprovals,
           reset_connector_policies: connectorPoliciesReset,
         },
         createdAt: nowIso,
@@ -216,9 +131,8 @@ export function registerPermissionsRoutes(app: Hono<HonoEnv>, deps: InteractionR
     deps.wsHub.flushPendingEvents();
     return c.json({
       ok: true,
-      revoked_capability_grants: revokedGrants,
+      revoked_autonomy_grants: revokedAutonomyGrants,
       revoked_preapprovals: revokedPreapprovals,
-      revoked_browser_session_grants: revokedBrowserSessionGrants,
       reset_connector_policies: connectorPoliciesReset,
       approval_policy: loadApprovalPolicy(deps.db),
     });

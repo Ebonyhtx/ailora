@@ -1044,6 +1044,52 @@
     padding-top: var(--ailora-space-12);
     border-top: 1px solid var(--ailora-border-subtle);
   }
+  .settings-capability-recent {
+    margin-top: var(--ailora-space-12);
+    padding-top: var(--ailora-space-8);
+    border-top: 1px solid var(--ailora-border-subtle);
+  }
+  .settings-capability-recent .request-fold-trigger {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ailora-space-8);
+    width: 100%;
+    min-height: var(--ailora-touch-target-min);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ailora-text-secondary);
+    font-family: inherit;
+    font-size: var(--ailora-text-xs);
+    text-align: left;
+    cursor: pointer;
+  }
+  .settings-capability-recent .request-fold-trigger:hover {
+    color: var(--ailora-text-primary);
+  }
+  .settings-capability-recent .request-fold-trigger:focus-visible {
+    outline: var(--ailora-focus-width) solid var(--ailora-focus-color);
+    outline-offset: var(--ailora-focus-offset);
+    border-radius: var(--ailora-radius-small);
+  }
+  .settings-capability-activity-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ailora-space-6);
+    margin: var(--ailora-space-8) 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .settings-capability-activity-item {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--ailora-space-10);
+    font-size: var(--ailora-text-xs);
+    line-height: 1.6;
+    color: var(--ailora-text-secondary);
+  }
   .settings-empty {
     display: flex;
     flex-direction: column;

@@ -21,6 +21,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
+import { DatabaseSync } from 'node:sqlite';
 import { chromium } from 'playwright-core';
 
 const ROOT = process.cwd();
@@ -1338,24 +1339,29 @@ async function main() {
         ) {
           throw new Error('Plaintext secret or internal handle leaked in Security tab DOM');
         }
-        if (!securityBodyText.includes('已允许的能力')) {
-          throw new Error('Security tab missing capability switches section');
+        if (!securityBodyText.includes('Ailora 自己会做的事')) {
+          throw new Error('Security tab missing Ailora 自己会做的事 section');
+        }
+        if (!securityBodyText.includes('还没有长期托付。')) {
+          throw new Error('Security tab missing plain-language empty state');
         }
         if (
+          securityBodyText.includes('已允许的能力') ||
+          securityBodyText.includes('自动放行本地确认') ||
           securityBodyText.includes('长期放行') ||
           securityBodyText.includes('已记住的放行') ||
           securityBodyText.includes('运行命令')
         ) {
-          throw new Error('Security tab still renders legacy approval history or raw command rows');
+          throw new Error('Security tab still renders legacy permission UI or raw command rows');
         }
         if (opts.mode === 'smoke') {
-          const grantsCheck = await page.evaluate(async () => {
-            const res = await fetch('/api/capability-grants', { credentials: 'include' });
+          const authCheck = await page.evaluate(async () => {
+            const res = await fetch('/api/authorizations', { credentials: 'include' });
             return await res.json();
           });
-          if (!Array.isArray(grantsCheck.items) || grantsCheck.items.length !== 0) {
+          if (!Array.isArray(authCheck.items) || authCheck.items.length !== 0) {
             throw new Error(
-              `Expected empty capability grants in smoke DB, got ${JSON.stringify(grantsCheck)}`,
+              `Expected empty autonomy grants in smoke DB, got ${JSON.stringify(authCheck)}`,
             );
           }
         }
@@ -3179,20 +3185,34 @@ async function main() {
       await deleteConfirm.getByRole('button', { name: /取消|Cancel/ }).click();
       await deleteConfirm.waitFor({ state: 'hidden', timeout: 5000 });
 
-      // Settings -> capability switch row, revoke reset, and default/connector policy reset.
+      // Settings -> unified autonomy grants row, revoke confirm, reset, and default/connector policy reset.
+      const rejectedPre = await page.request.post(`${baseHttpUrl}/api/preapprovals`, {
+        headers: { 'content-type': 'application/json', origin: baseHttpUrl },
+        data: {
+          connector: 'http',
+          destination: 'smoke-perm.example',
+          use_case: 'worker_web_fetch',
+          expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+          max_actions: 5,
+        },
+      });
+      const rejectedBody = await rejectedPre.json().catch(() => null);
       const permSetup = await page.evaluate(async () => {
         const jsonHeaders = { 'content-type': 'application/json' };
-        const expiresAt = new Date(Date.now() + 86_400_000).toISOString();
-        const preRes = await fetch('/api/preapprovals', {
+        const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+        const paymentRes = await fetch('/api/preapprovals', {
           method: 'POST',
           credentials: 'include',
           headers: jsonHeaders,
           body: JSON.stringify({
-            connector: 'http',
-            destination: 'smoke-perm.example',
-            use_case: 'worker_web_fetch',
+            connector: 'browser',
+            destination: 'shop.smoke.example',
+            use_case: 'browser_purchase',
+            merchant: 'Smoke Merchant',
+            max_amount_usd: 12,
+            currency: 'USD',
             expires_at: expiresAt,
-            max_actions: 5,
+            max_actions: 1,
           }),
         });
         const policyRes = await fetch('/api/approval-policy', {
@@ -3208,29 +3228,150 @@ async function main() {
           body: JSON.stringify({ mode: 'deny' }),
         });
         return {
-          preStatus: preRes.status,
+          paymentStatus: paymentRes.status,
+          paymentBody: await paymentRes.json().catch(() => null),
           policyStatus: policyRes.status,
           connectorStatus: connectorRes.status,
-          preBody: await preRes.json().catch(() => null),
         };
       });
-      if (permSetup.preStatus !== 201 || !permSetup.preBody?.id) {
-        throw new Error(`S13 create capability preapproval failed: ${JSON.stringify(permSetup)}`);
+      if (rejectedPre.status() !== 400 || rejectedBody?.error?.code !== 'ERR_VALIDATION') {
+        throw new Error(
+          `S13 non-payment preapproval was not rejected: ${rejectedPre.status()} ${JSON.stringify(rejectedBody)}`,
+        );
+      }
+      if (permSetup.paymentStatus !== 201 || !permSetup.paymentBody?.id) {
+        throw new Error(`S13 create payment preapproval failed: ${JSON.stringify(permSetup)}`);
       }
       if (permSetup.policyStatus !== 200 || permSetup.connectorStatus !== 200) {
         throw new Error(`S13 permission policy setup failed: ${JSON.stringify(permSetup)}`);
       }
+      // The server creates grants only from server-generated offers (no direct HTTP create route),
+      // so seed two ledger fixtures to exercise real Settings projection, revoke confirmation and reset.
+      const e2eDb = new DatabaseSync(join(dataDir, 'data', 'ailora.db'));
+      try {
+        e2eDb.exec('PRAGMA busy_timeout = 5000;');
+        const seededAt = new Date().toISOString();
+        const insertGrant = e2eDb.prepare(
+          `INSERT INTO autonomy_grants (
+             id, kind, scope_json, constraints_json, source_kind, source_ref,
+             created_by_device_id, created_at, expires_at, max_actions, used_count
+           ) VALUES (?, 'read_source', ?, '{}', 'legacy_migration', 'e2e_seed', NULL, ?, NULL, NULL, 0)`,
+        );
+        insertGrant.run(
+          'ag_e2e_keep',
+          JSON.stringify({ connector: 'http', destinations: ['smoke-reset.example'] }),
+          seededAt,
+        );
+        insertGrant.run(
+          'ag_e2e_revoke',
+          JSON.stringify({ connector: 'http', destinations: ['smoke-perm.example'] }),
+          seededAt,
+        );
+        e2eDb
+          .prepare(
+            `INSERT INTO audit_logs (id, timestamp, actor, plane, action, target_ref, metadata_json)
+             VALUES ('aud_e2e_auto_read', ?, 'system:permission', 'approval', 'permission.auto_allowed',
+                     'ag_e2e_revoke', ?)`,
+          )
+          .run(
+            seededAt,
+            JSON.stringify({
+              kind: 'read_source',
+              destination: 'smoke-perm.example',
+              use_case: 'interaction_web_read',
+              reason_code: 'autonomy_grant',
+            }),
+          );
+      } finally {
+        e2eDb.close();
+      }
+
       await page.locator('button[aria-label="设置"]').click();
       const settingsDialog = page.locator('dialog.ailora-dialog-settings[open]');
       await settingsDialog.waitFor({ state: 'visible', timeout: 8_000 });
       await settingsDialog.getByRole('tab', { name: /凭据|Security/ }).click();
       await settingsDialog
-        .getByText('读取网页 · smoke-perm.example', { exact: true })
+        .getByText('只读 · smoke-perm.example', { exact: true })
         .waitFor({ state: 'visible', timeout: 6_000 });
+      await settingsDialog
+        .getByText('只读 · smoke-reset.example', { exact: true })
+        .waitFor({ state: 'visible', timeout: 6_000 });
+      const activityFold = settingsDialog.getByText('最近自己做过的事', { exact: true });
+      await activityFold.waitFor({ state: 'visible', timeout: 5_000 });
+      await activityFold.click();
+      await settingsDialog
+        .getByText('自己读取了 smoke-perm.example', { exact: true })
+        .waitFor({ state: 'visible', timeout: 5_000 });
       await page.waitForTimeout(260);
       await page.screenshot({
         path: join(screenshotsDir, 'S13-04-settings-capability-row.png'),
       });
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.waitForTimeout(320);
+      const mobileSecurityLayout = await settingsDialog.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return {
+          viewport: window.innerWidth,
+          dialogLeft: rect.left,
+          dialogRight: rect.right,
+          contentOverflow: el.scrollWidth - el.clientWidth,
+        };
+      });
+      if (
+        mobileSecurityLayout.dialogLeft < -2 ||
+        mobileSecurityLayout.dialogRight > mobileSecurityLayout.viewport + 2 ||
+        mobileSecurityLayout.contentOverflow > 4
+      ) {
+        throw new Error(
+          `S13 mobile Settings grants overflow: ${JSON.stringify(mobileSecurityLayout)}`,
+        );
+      }
+      await page.screenshot({
+        path: join(screenshotsDir, 'S13-04-mobile-settings-capability-row.png'),
+      });
+      const mobilePermRow = settingsDialog.locator('[data-testid="autonomy-grant-row"]', {
+        hasText: '只读 · smoke-perm.example',
+      });
+      await mobilePermRow.getByRole('button', { name: /^收回$|^Revoke$/ }).click();
+      const mobileRevokeConfirm = page.locator('dialog.ailora-dialog-switch-confirm[open]').last();
+      await mobileRevokeConfirm.waitFor({ state: 'visible', timeout: 5_000 });
+      await page.waitForTimeout(320);
+      await page.screenshot({
+        path: join(screenshotsDir, 'S13-04b-mobile-settings-revoke-confirm.png'),
+      });
+      await mobileRevokeConfirm.getByRole('button', { name: /先留着|Keep it/ }).click();
+      await mobileRevokeConfirm.waitFor({ state: 'hidden', timeout: 5_000 });
+      await page.setViewportSize({ width: 1360, height: 860 });
+      await page.waitForTimeout(320);
+
+      const permRow = settingsDialog.locator('[data-testid="autonomy-grant-row"]', {
+        hasText: '只读 · smoke-perm.example',
+      });
+      await permRow.getByRole('button', { name: /^收回$|^Revoke$/ }).click();
+      const revokeConfirm = page.locator('dialog.ailora-dialog-switch-confirm[open]').last();
+      await revokeConfirm.waitFor({ state: 'visible', timeout: 5_000 });
+      await page.waitForTimeout(320);
+      if (!(await revokeConfirm.innerText()).includes('不再让 Ailora 自己做这件事？')) {
+        throw new Error('S13 revoke confirmation copy missing');
+      }
+      await page.screenshot({
+        path: join(screenshotsDir, 'S13-04b-settings-revoke-confirm.png'),
+      });
+      await revokeConfirm.getByRole('button', { name: /^收回$|^Revoke$/ }).click();
+      let remainingGrants = null;
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        remainingGrants = await page.evaluate(async () => {
+          const res = await fetch('/api/authorizations', { credentials: 'include' });
+          return (await res.json()).items ?? [];
+        });
+        if (remainingGrants.length === 1) break;
+        await page.waitForTimeout(150);
+      }
+      if (!remainingGrants || remainingGrants.length !== 1) {
+        throw new Error(`S13 single grant revoke failed: ${JSON.stringify(remainingGrants)}`);
+      }
+
       const resetButton = settingsDialog.getByRole('button', {
         name: /恢复默认权限|Restore default permissions/,
       });
@@ -3241,7 +3382,7 @@ async function main() {
       for (let attempt = 0; attempt < 20; attempt += 1) {
         permissionAfterReset = await page.evaluate(async () => {
           const [grantsRes, preRes, policyRes, connectorRes] = await Promise.all([
-            fetch('/api/capability-grants', { credentials: 'include' }),
+            fetch('/api/authorizations', { credentials: 'include' }),
             fetch('/api/preapprovals', { credentials: 'include' }),
             fetch('/api/approval-policy', { credentials: 'include' }),
             fetch('/api/connector-policies', { credentials: 'include' }),

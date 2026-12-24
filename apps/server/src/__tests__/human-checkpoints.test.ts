@@ -10,6 +10,7 @@ import {
 import {
   ActionAuthorizer,
   ApprovalGate,
+  AutonomyGrantStore,
   CheckpointStore,
   PreapprovalStore,
   buildPaymentApprovalRequest,
@@ -1114,11 +1115,15 @@ describe('ADR-0050 D4/D11 approval expiry dismissal, reissue, and HTTP routes', 
         scope: 'once',
       });
 
-      // ADR-0053 unified authorization view + unified revoke endpoint.
-      const authGrant = h.preapprovalStore.createCapabilityGrant({
-        connector: 'http',
-        destination: 'authorized.example',
-        use_case: 'worker_web_fetch',
+      // ADR-0083 unified autonomy-grant view + unified revoke endpoint.
+      const authGrant = new AutonomyGrantStore(h.db).createGrant({
+        spec: {
+          kind: 'read_source',
+          scope: { connector: 'http', destinations: ['authorized.example'] },
+          constraints: {},
+        },
+        sourceKind: 'approval_remember',
+        sourceRef: 'apr_auth',
         actorDeviceId: 'dev_test',
       }).grant;
       const authListRes = await app.request('/api/authorizations', { headers });
@@ -1130,10 +1135,8 @@ describe('ADR-0050 D4/D11 approval expiry dismissal, reissue, and HTTP routes', 
         expect.arrayContaining([
           expect.objectContaining({
             id: authGrant.id,
-            kind: 'capability_grant',
-            connector: 'http',
-            destination: 'authorized.example',
-            use_case: 'worker_web_fetch',
+            kind: 'read_source',
+            title_zh: '只读 · authorized.example',
           }),
         ]),
       );
@@ -1145,7 +1148,7 @@ describe('ADR-0050 D4/D11 approval expiry dismissal, reissue, and HTTP routes', 
       expect(await authRevokeRes.json()).toMatchObject({
         ok: true,
         id: authGrant.id,
-        kind: 'capability_grant',
+        kind: 'autonomy_grant',
       });
       const authAfter = (await (await app.request('/api/authorizations', { headers })).json()) as {
         items: Array<Record<string, unknown>>;

@@ -65,6 +65,7 @@ export function ActiveRunsBoard({
       waiting && pending ? formatLongPendingHint(pending.created_at, currentNow, locale) : null;
     const hasExpiredApproval =
       waiting && pendingRequests.length === 0 && expiredWaitingRequests.length > 0;
+    const stopped = run.status === 'interrupted' || stuck;
     const kind = waiting
       ? 'waiting'
       : stuck
@@ -92,6 +93,14 @@ export function ActiveRunsBoard({
       badge: waiting ? (
         <span className="active-run-badge" data-waiting="true">
           {copy.common.activeWaitingForYou}
+        </span>
+      ) : stopped ? (
+        <span
+          className="active-run-badge"
+          data-stopped-here="true"
+          data-testid="active-run-stopped-here"
+        >
+          {copy.common.activeStoppedHere}
         </span>
       ) : run.brief_pending_ack ? (
         <span

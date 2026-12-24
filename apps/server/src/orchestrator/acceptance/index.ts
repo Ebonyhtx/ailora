@@ -999,8 +999,27 @@ async function runWorkerAcceptancePipeline(
         autoKeys: readonly string[],
         approvedIds: readonly string[],
       ): void => {
+        const decisionFingerprint = sha256Hex(
+          [
+            run.id,
+            routeDecision.route,
+            routeDecision.matched_rule_id ?? '',
+            [...autoKeys].sort().join(','),
+            [...approvedIds].sort().join(','),
+          ].join('|'),
+        ).slice(0, 16);
+        const existing = db
+          .prepare(
+            `SELECT 1 AS present FROM audit_logs
+             WHERE action = 'checkpoint.auto_passed' AND target_ref = ?
+               AND json_valid(metadata_json)
+               AND json_extract(metadata_json, '$.decision_fingerprint') = ?
+             LIMIT 1`,
+          )
+          .get(run.id, decisionFingerprint);
+        if (existing) return;
         appendAuditLog(db, {
-          actor: 'policy:ui_prefs_v1',
+          actor: 'policy:local_human_gate',
           plane: 'orchestrator',
           action: 'checkpoint.auto_passed',
           targetRef: run.id,
@@ -1008,7 +1027,8 @@ async function runWorkerAcceptancePipeline(
             checkpoint_keys: autoKeys,
             approved_checkpoint_ids: approvedIds,
             route: routeDecision.route,
-            reason: 'auto_approve_local_checkpoints',
+            reason: 'local_no_human_judgment',
+            decision_fingerprint: decisionFingerprint,
           },
         });
       };
@@ -1039,7 +1059,7 @@ async function runWorkerAcceptancePipeline(
               check_id: 'human.checkpoint',
               kind: 'human',
               status: 'not_applicable',
-              summary_ref: 'auto_approved_by_user_pref',
+              summary_ref: 'local_no_human_judgment',
             },
           ];
         }

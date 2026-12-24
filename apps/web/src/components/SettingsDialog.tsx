@@ -7,7 +7,8 @@ import { handleDialogBackdropDismiss } from '../lib/motion.js';
 import type {
   ApiProtocol,
   ApprovalPolicyState,
-  AuthorizationEntry,
+  AutonomyGrantView,
+  PermissionActivityView,
   BackupPreviewPayload,
   BackupRestoreResult,
   BackupScope,
@@ -82,7 +83,8 @@ export interface SettingsDialogProps {
   readonly plugins?: readonly PluginRecord[] | undefined;
   readonly backupPreview?: BackupPreviewPayload | null | undefined;
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
-  readonly authorizations?: readonly AuthorizationEntry[] | undefined;
+  readonly authorizations?: readonly AutonomyGrantView[] | undefined;
+  readonly recentPermissionActivity?: readonly PermissionActivityView[] | undefined;
   readonly usageBreakdown?: UsageBreakdownPayload | null | undefined;
   readonly usageLoading?: boolean | undefined;
   readonly usageRange?: UsageRange | undefined;
@@ -253,6 +255,7 @@ export function SettingsDialog({
   backupPreview = null,
   approvalPolicy = null,
   authorizations = [],
+  recentPermissionActivity = [],
   usageBreakdown = null,
   usageLoading = false,
   usageRange = '30d',
@@ -454,6 +457,7 @@ export function SettingsDialog({
           locale={locale}
           approvalPolicy={approvalPolicy}
           authorizations={authorizations}
+          recentPermissionActivity={recentPermissionActivity}
           personalVault={personalVault}
           onPatchApprovalPolicy={onPatchApprovalPolicy}
           onRevokeAuthorization={onRevokeAuthorization}

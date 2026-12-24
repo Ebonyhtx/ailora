@@ -196,7 +196,12 @@ export function syncBoardActionRoutines(
       }
       const declared = input.actions.find((action) => action.id === actionId);
       if (!declared) {
-        db.prepare('DELETE FROM approval_preapprovals WHERE routine_id = ?').run(row.id);
+        db.prepare(
+          `UPDATE autonomy_grants SET revoked_at = COALESCE(revoked_at, ?)
+           WHERE revoked_at IS NULL
+             AND json_valid(constraints_json)
+             AND json_extract(constraints_json, '$.routine_id') = ?`,
+        ).run(nowIso, row.id);
         db.prepare('UPDATE runs SET routine_id = NULL WHERE routine_id = ?').run(row.id);
         db.prepare('DELETE FROM routines WHERE id = ?').run(row.id);
         removedRoutineIds.push(row.id);

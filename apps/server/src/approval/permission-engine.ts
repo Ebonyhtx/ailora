@@ -1,0 +1,631 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  AiloraError,
+  isApprovalGrantActiveForRequest,
+  parseReversibleWriteGrantDestination,
+  type ApprovalRecord,
+  type ApprovalScope,
+  type AutonomyGrant,
+  type RiskTier,
+} from '@ailora/protocol';
+import { withImmediateTx } from '../db/index.js';
+import { AutonomyGrantStore } from './autonomy-grants.js';
+import {
+  classifyPermissionRequest,
+  isGrantCapability,
+  type PermissionDetail,
+  type PermissionRequest,
+} from './capability-boundaries.js';
+import { CheckpointStore, type SpendActionFacts } from './checkpoints.js';
+import type { ApprovalGate } from './gate.js';
+import type { PreapprovalStore } from './preapproval.js';
+import {
+  normalizeSpendFacts,
+  spendCheckpointRequiredError,
+  spendPaymentExpiredError,
+  type SpendPaymentContext,
+} from './spend-gate.js';
+
+export type AuthorizedActionSource =
+  | {
+      readonly mode: 'approval';
+      readonly approval: ApprovalRecord;
+      readonly spend_checkpoint_id?: string | undefined;
+    }
+  | {
+      readonly mode: 'autonomy_grant';
+      readonly grant: AutonomyGrant;
+    }
+  | { readonly mode: 'own_workspace'; readonly action_key: string }
+  | {
+      readonly mode: 'policy_allow';
+      readonly policy: string;
+      readonly action_key: string;
+    };
+
+export interface PermissionDecision {
+  readonly outcome: 'allow' | 'ask_user' | 'deny';
+  readonly reason_code: string;
+  readonly policy: string;
+  readonly source?: AuthorizedActionSource | undefined;
+  readonly grant_id?: string | undefined;
+  readonly error?: AiloraError | undefined;
+  readonly agent_feedback?: string | undefined;
+  readonly user_summary?: string | undefined;
+}
+
+export interface PermissionEngineOptions {
+  readonly approvalGate: ApprovalGate;
+  /** Payment-only range pre-approvals remain owned by the browser payment flow. */
+  readonly preapprovalStore?: PreapprovalStore | undefined;
+}
+
+interface RunContext {
+  readonly goalId: string | null;
+  readonly routineId: string | null;
+  readonly runStatus: string | null;
+}
+
+function readRunContext(db: DatabaseSync, runId: string, explicitRoutineId?: string): RunContext {
+  let goalId: string | null = null;
+  let routineId: string | null = explicitRoutineId ?? null;
+  let runStatus: string | null = null;
+  try {
+    const run = db.prepare('SELECT status, goal_id FROM runs WHERE id = ?').get(runId) as
+      { status?: string; goal_id?: string | null } | undefined;
+    if (run) {
+      runStatus = typeof run.status === 'string' ? run.status : null;
+      if (typeof run.goal_id === 'string' && run.goal_id) goalId = run.goal_id;
+    }
+  } catch {
+    // Harness databases may not contain a run row; matching remains constrained by explicit ids.
+  }
+  try {
+    const metaRow = db
+      .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+      .get(runId) as { value_json?: string } | undefined;
+    if (metaRow?.value_json) {
+      const meta = JSON.parse(metaRow.value_json) as Record<string, unknown>;
+      if (!goalId && typeof meta['goal_id'] === 'string' && meta['goal_id']) {
+        goalId = meta['goal_id'];
+      }
+      if (!routineId && typeof meta['routine_id'] === 'string' && meta['routine_id']) {
+        routineId = meta['routine_id'];
+      }
+    }
+  } catch {
+    // Malformed task metadata fails closed (no inferred context).
+  }
+  return { goalId, routineId, runStatus };
+}
+
+export class PermissionEngine {
+  constructor(private readonly options: PermissionEngineOptions) {}
+
+  getDatabase(): DatabaseSync {
+    return this.options.approvalGate.getDatabase();
+  }
+
+  evaluate(request: PermissionRequest): PermissionDecision {
+    const db = this.getDatabase();
+    const nowMs = request.nowMs ?? Date.now();
+    const actor = request.actor ?? 'system:permission-engine';
+    const connector = request.connector.trim().toLowerCase();
+    const useCase = request.use_case.trim();
+    const destination = request.destination.trim();
+    const initialClassification = classifyPermissionRequest({
+      ...request,
+      connector,
+      use_case: useCase,
+      destination,
+      risk_tier: request.risk_tier ?? 'medium',
+    });
+    const spendLike =
+      initialClassification.capability === 'protected_spend' || request.spend !== undefined;
+    const riskTier: RiskTier = spendLike ? 'high' : (request.risk_tier ?? 'medium');
+    const classification = classifyPermissionRequest({
+      ...request,
+      connector,
+      use_case: useCase,
+      destination,
+      risk_tier: riskTier,
+    });
+    const impactSummary =
+      request.impact_summary?.trim() || `${connector} → ${destination} (${useCase})`;
+    const runContext = readRunContext(db, request.run_id, request.routine_id);
+    const effectiveRoutineId = request.routine_id ?? runContext.routineId ?? undefined;
+    const dryRun = request.dry_run === true;
+    const gate = this.options.approvalGate;
+    const paymentContext: SpendPaymentContext = {
+      connector: request.connector,
+      destination,
+      use_case: useCase,
+      impact_summary: impactSummary,
+      ...(request.script_preview ? { script_preview: request.script_preview } : {}),
+    };
+
+    // 1. Protected spend boundary: always a fresh once confirmation tied to a spend checkpoint.
+    let spendCheckpointId: string | undefined;
+    if (spendLike) {
+      const facts = normalizeSpendFacts(request.spend, destination);
+      const store = new CheckpointStore(db);
+      const resolution = store.resolveSpendAction({
+        runId: request.run_id,
+        facts,
+        expectedTuple: {
+          connector: request.connector,
+          destination,
+          use_case: useCase,
+        },
+        nowMs,
+      });
+      if (resolution.status === 'missing') {
+        return {
+          outcome: 'ask_user',
+          reason_code: 'spend_checkpoint_required',
+          policy: 'protected_payment',
+          error: spendCheckpointRequiredError({ facts, context: paymentContext }),
+        };
+      }
+      if (resolution.status === 'payment_expired') {
+        return {
+          outcome: 'ask_user',
+          reason_code: 'payment_confirmation_expired',
+          policy: 'protected_payment',
+          error: spendPaymentExpiredError({ resolution, context: paymentContext }),
+        };
+      }
+      if (resolution.status === 'payment_pending') {
+        return {
+          outcome: 'ask_user',
+          reason_code: 'payment_confirmation_pending',
+          policy: 'protected_payment',
+          error: new AiloraError(
+            'ERR_APPROVAL_REQUIRED',
+            'The payment confirmation for this spend checkpoint is still pending',
+            {
+              details: {
+                approval_pending: true,
+                existing_approval_id: resolution.approvalId,
+                approval_request: {
+                  ...resolution.paymentRequest,
+                  allowed_scopes: ['once'],
+                },
+              },
+            },
+          ),
+        };
+      }
+      if (resolution.status === 'approved_with_payment') {
+        if (dryRun) {
+          if (request.approval_id && request.approval_id !== resolution.approvalId) {
+            return {
+              outcome: 'ask_user',
+              reason_code: 'approval_mismatch',
+              policy: 'protected_payment',
+              error: new AiloraError(
+                'ERR_APPROVAL_MISMATCH',
+                'The supplied approval id is not bound to this spend checkpoint',
+              ),
+            };
+          }
+          const approval = gate.getById(resolution.approvalId);
+          if (
+            approval &&
+            approval.risk_tier === 'high' &&
+            isApprovalGrantActiveForRequest(approval, {
+              connector: request.connector,
+              destination,
+              use_case: useCase,
+              run_id: request.run_id,
+              nowMs,
+            })
+          ) {
+            return {
+              outcome: 'allow',
+              reason_code: 'approval_once',
+              policy: 'protected_payment',
+              source: {
+                mode: 'approval',
+                approval,
+                spend_checkpoint_id: resolution.checkpoint.id,
+              },
+            };
+          }
+          return {
+            outcome: 'ask_user',
+            reason_code: 'approval_invalid',
+            policy: 'protected_payment',
+            error: new AiloraError(
+              'ERR_APPROVAL_REQUIRED',
+              'The payment approval is no longer active for this spend checkpoint',
+            ),
+          };
+        }
+        if (request.approval_id && request.approval_id !== resolution.approvalId) {
+          return {
+            outcome: 'ask_user',
+            reason_code: 'approval_mismatch',
+            policy: 'protected_payment',
+            error: new AiloraError(
+              'ERR_APPROVAL_MISMATCH',
+              'The supplied approval id is not bound to this spend checkpoint',
+            ),
+          };
+        }
+        const approval = withImmediateTx(db, () => {
+          const consumed = gate.verifyAndConsumeGrant(resolution.approvalId, {
+            connector: request.connector,
+            destination,
+            use_case: useCase,
+            run_id: request.run_id,
+            risk_tier: 'high',
+            actor,
+            nowMs,
+          });
+          store.markConsumed(resolution.checkpoint.id, {
+            actor,
+            approvalId: consumed.id,
+            nowMs,
+          });
+          return consumed;
+        });
+        return {
+          outcome: 'allow',
+          reason_code: 'approval_once',
+          policy: 'protected_payment',
+          source: {
+            mode: 'approval',
+            approval,
+            spend_checkpoint_id: resolution.checkpoint.id,
+          },
+        };
+      }
+      spendCheckpointId = resolution.checkpoint.id;
+    }
+
+    // 2. Reversible work inside the run's own sandbox workspace is default-allowed.
+    if (classification.capability === 'own_workspace') {
+      const actionKey = `own_workspace:${useCase}:${request.run_id}`;
+      if (!dryRun) {
+        new AutonomyGrantStore(db).recordPermissionAudit({
+          runId: request.run_id,
+          actor,
+          reasonCode: 'own_workspace_reversible',
+          policy: 'own_workspace',
+          connector,
+          useCase,
+          destination,
+          nowMs,
+        });
+      }
+      return {
+        outcome: 'allow',
+        reason_code: 'own_workspace_reversible',
+        policy: 'own_workspace',
+        source: { mode: 'own_workspace', action_key: actionKey },
+      };
+    }
+
+    // 3. Match the unified autonomy ledger (never protected/unknown capabilities).
+    if (
+      classification.grants_allowed &&
+      isGrantCapability(classification.capability) &&
+      riskTier !== 'high' &&
+      (request.permission_mode ?? 'auto') !== 'ask' &&
+      !request.approval_id
+    ) {
+      const grantCapability = classification.capability;
+      const parsedDestination = destination.startsWith('goal:')
+        ? parseReversibleWriteGrantDestination(destination)
+        : null;
+      const goalId = request.detail?.goal_id ?? runContext.goalId ?? parsedDestination?.goal_id;
+      const relativePath = request.detail?.relative_path ?? parsedDestination?.relative_path;
+      const projectKey =
+        request.detail?.project_key ?? (goalId ? `goal:${goalId}` : `run:${request.run_id}`);
+      const detail: PermissionDetail = {
+        ...request.detail,
+        ...(goalId ? { goal_id: goalId } : {}),
+        ...(relativePath ? { relative_path: relativePath } : {}),
+        ...(request.detail?.package_identity || classification.capability === 'package_set'
+          ? { project_key: projectKey }
+          : {}),
+        ...(classification.capability === 'site'
+          ? {
+              origin: request.detail?.origin ?? destination,
+              action_class:
+                request.detail?.action_class ??
+                (useCase === 'browser_click'
+                  ? 'click'
+                  : useCase === 'browser_type'
+                    ? 'type'
+                    : undefined),
+            }
+          : {}),
+      };
+      const grantStore = new AutonomyGrantStore(db);
+      const grantContext = {
+        capability: grantCapability,
+        connector,
+        use_case: useCase,
+        destination,
+        run_id: request.run_id,
+        routine_id: effectiveRoutineId,
+        task_id: request.task_id ?? request.run_id,
+        detail,
+        nowMs,
+      };
+      const grant = dryRun
+        ? grantStore.findMatch(grantContext)
+        : grantStore.consumeMatch(grantContext, actor);
+      if (grant) {
+        if (!dryRun) {
+          // A grant satisfied this action; retire any matching active once-approval so the
+          // same single-use authorization cannot later allow a second action after a revoke.
+          const matchingApproval = gate.findActiveApprovalForRun({
+            connector: request.connector,
+            destination,
+            use_case: useCase,
+            run_id: request.run_id,
+            risk_tier: riskTier,
+            nowMs,
+          });
+          if (matchingApproval) {
+            try {
+              this.consumeApprovalForRequest({
+                approvalId: matchingApproval.id,
+                request,
+                actor,
+                riskTier,
+                nowMs,
+              });
+            } catch {
+              // The grant remains the authorization source of record; a raced/expired approval
+              // simply stays outside this allow path.
+            }
+          }
+        }
+        return {
+          outcome: 'allow',
+          reason_code: 'autonomy_grant',
+          policy: 'autonomy_grant',
+          grant_id: grant.id,
+          source: { mode: 'autonomy_grant', grant },
+        };
+      }
+    }
+
+    // 4. Read-only default policy fallback (existing "allow web reading" setting). An explicit
+    // approval_id is always validated/consumed in step 5 instead of being masked by policy.
+    if (
+      classification.capability === 'read_source' &&
+      request.detail?.allow_default_read === true &&
+      !request.approval_id
+    ) {
+      if (!dryRun) {
+        new AutonomyGrantStore(db).recordPermissionAudit({
+          runId: request.run_id,
+          actor,
+          reasonCode: 'web_fetch_policy_auto',
+          policy: 'web_fetch_policy',
+          connector,
+          useCase,
+          destination,
+          nowMs,
+        });
+        const matchingApproval = gate.findActiveApprovalForRun({
+          connector: request.connector,
+          destination,
+          use_case: useCase,
+          run_id: request.run_id,
+          risk_tier: riskTier,
+          nowMs,
+        });
+        if (matchingApproval) {
+          try {
+            this.consumeApprovalForRequest({
+              approvalId: matchingApproval.id,
+              request,
+              actor,
+              riskTier,
+              nowMs,
+            });
+          } catch {
+            // Policy allowance remains the authorization source; a raced/expired approval
+            // simply stays outside this allow path.
+          }
+        }
+      }
+      return {
+        outcome: 'allow',
+        reason_code: 'web_fetch_policy_auto',
+        policy: 'web_fetch_policy',
+        source: {
+          mode: 'policy_allow',
+          policy: 'web_fetch_policy',
+          action_key: `web_fetch_policy:${useCase}:${request.run_id}`,
+        },
+      };
+    }
+
+    // 5. Explicit active approval / resumed out-of-band decision.
+    if (dryRun) {
+      if (request.approval_id) {
+        const approval = gate.getById(request.approval_id);
+        if (
+          approval &&
+          isApprovalGrantActiveForRequest(approval, {
+            connector: request.connector,
+            destination: request.destination,
+            use_case: request.use_case,
+            run_id: request.run_id,
+            nowMs,
+          }) &&
+          (riskTier !== 'high' || approval.risk_tier === 'high')
+        ) {
+          return {
+            outcome: 'allow',
+            reason_code: 'approval_once',
+            policy: 'approval',
+            source: { mode: 'approval', approval },
+          };
+        }
+        return {
+          outcome: 'ask_user',
+          reason_code: 'approval_invalid',
+          policy: 'approval',
+          error: new AiloraError(
+            'ERR_APPROVAL_MISMATCH',
+            'The supplied approval id is not active for this exact action',
+          ),
+        };
+      }
+      const existing = gate.findActiveApprovalForRun({
+        connector: request.connector,
+        destination,
+        use_case: useCase,
+        run_id: request.run_id,
+        risk_tier: riskTier,
+        nowMs,
+      });
+      if (existing) {
+        return {
+          outcome: 'allow',
+          reason_code: 'approval_once',
+          policy: 'approval',
+          source: { mode: 'approval', approval: existing },
+        };
+      }
+    } else if (request.approval_id) {
+      try {
+        const approval = this.consumeApprovalForRequest({
+          approvalId: request.approval_id,
+          request,
+          actor,
+          riskTier,
+          nowMs,
+          spendCheckpointId,
+        });
+        return {
+          outcome: 'allow',
+          reason_code: 'approval_once',
+          policy: 'approval',
+          source: {
+            mode: 'approval',
+            approval,
+            ...(spendCheckpointId ? { spend_checkpoint_id: spendCheckpointId } : {}),
+          },
+        };
+      } catch (error) {
+        if (error instanceof AiloraError) {
+          return {
+            outcome: 'ask_user',
+            reason_code: 'approval_invalid',
+            policy: 'approval',
+            error,
+          };
+        }
+        throw error;
+      }
+    }
+
+    if (!dryRun) {
+      const existing = gate.findActiveApprovalForRun({
+        connector: request.connector,
+        destination,
+        use_case: useCase,
+        run_id: request.run_id,
+        risk_tier: riskTier,
+        nowMs,
+      });
+      if (existing) {
+        const approval = this.consumeApprovalForRequest({
+          approvalId: existing.id,
+          request,
+          actor,
+          riskTier,
+          nowMs,
+          spendCheckpointId,
+        });
+        return {
+          outcome: 'allow',
+          reason_code: 'approval_once',
+          policy: 'approval',
+          source: {
+            mode: 'approval',
+            approval,
+            ...(spendCheckpointId ? { spend_checkpoint_id: spendCheckpointId } : {}),
+          },
+        };
+      }
+    }
+
+    // 6. Everything else asks explicitly; protected/unclassified capabilities never auto-allow.
+    const allowedScopes: readonly ApprovalScope[] = ['once'];
+    return {
+      outcome: 'ask_user',
+      reason_code: classification.reason_code,
+      policy: classification.grants_allowed ? 'no_matching_grant' : 'protected_boundary',
+      agent_feedback: classification.grants_allowed
+        ? 'No matching handover scope covers this action; ask the user before continuing.'
+        : 'This action requires the user to confirm it each time.',
+      user_summary: `需要你确认：${impactSummary}`,
+      error: new AiloraError(
+        'ERR_APPROVAL_REQUIRED',
+        `Approval is required for ${request.connector} action "${useCase}" to ${destination}`,
+        {
+          details: {
+            approval_request: {
+              connector: request.connector,
+              destination,
+              use_case: useCase,
+              impact_summary: impactSummary,
+              ...(request.script_preview ? { script_preview: request.script_preview } : {}),
+              risk_tier: riskTier,
+              allowed_scopes: [...allowedScopes],
+            },
+            ...(effectiveRoutineId ? { routine_id: effectiveRoutineId } : {}),
+            ...(spendCheckpointId ? { spend_checkpoint_id: spendCheckpointId } : {}),
+            request_nonce: randomUUID(),
+          },
+        },
+      ),
+    };
+  }
+
+  private consumeApprovalForRequest(input: {
+    readonly approvalId: string;
+    readonly request: PermissionRequest;
+    readonly actor: string;
+    readonly riskTier: RiskTier;
+    readonly nowMs: number;
+    readonly spendCheckpointId?: string | undefined;
+  }): ApprovalRecord {
+    const { request, actor, riskTier, nowMs, spendCheckpointId } = input;
+    const gate = this.options.approvalGate;
+    const verify = (): ApprovalRecord =>
+      gate.verifyAndConsumeGrant(input.approvalId, {
+        connector: request.connector,
+        destination: request.destination,
+        use_case: request.use_case,
+        run_id: request.run_id,
+        risk_tier: riskTier,
+        actor,
+        nowMs,
+      });
+    if (!spendCheckpointId) return verify();
+    const store = new CheckpointStore(gate.getDatabase());
+    return withImmediateTx(gate.getDatabase(), () => {
+      const consumed = verify();
+      store.markConsumed(spendCheckpointId, {
+        actor,
+        approvalId: consumed.id,
+        nowMs,
+      });
+      return consumed;
+    });
+  }
+}
+
+export type { PermissionRequest, PermissionDetail, SpendActionFacts };

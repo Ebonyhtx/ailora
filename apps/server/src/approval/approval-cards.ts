@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   formatApprovalDestinationLabel,
   type ApprovalScope,
+  type AutonomyOffer,
   type CheckpointSpend,
   type RiskTier,
 } from '@ailora/protocol';
@@ -95,7 +96,7 @@ export function projectApprovalActionSummary(input: ApprovalActionSummaryInput):
       risk_reason: '会向外部服务发起网络请求并读取返回内容。',
     };
   }
-  if (connector === 'mcp') {
+  if (connector === 'mcp' || connector.startsWith('mcp:')) {
     return {
       action_summary: `调用外部工具：${label}`,
       risk_reason: '外部工具可能执行你未预期的操作，返回内容按不可信数据处理。',
@@ -133,10 +134,7 @@ export interface ApprovalCardInput {
   readonly scope?: ApprovalScope | undefined;
   readonly expiresAt: string | null;
   readonly routineId?: string | undefined;
-  readonly allowRemember?: boolean | undefined;
-  readonly allowScopeGrant?: boolean | undefined;
-  readonly allowReversibleWriteGrant?: boolean | undefined;
-  readonly allowBrowserSession?: boolean | undefined;
+  readonly autonomyOffers?: readonly AutonomyOffer[] | undefined;
   readonly useCase?: string | undefined;
   readonly scriptPreview?: string | null | undefined;
   readonly actionSummary?: string | undefined;
@@ -201,10 +199,9 @@ export function buildApprovalCardPayload(
   };
   if (useCase) payload['use_case'] = useCase;
   if (input.routineId) payload['routine_id'] = input.routineId;
-  if (input.allowRemember) payload['allow_remember'] = true;
-  if (input.allowScopeGrant) payload['allow_scope_grant'] = true;
-  if (input.allowReversibleWriteGrant) payload['allow_reversible_write_grant'] = true;
-  if (input.allowBrowserSession) payload['allow_browser_session'] = true;
+  if (input.autonomyOffers && input.autonomyOffers.length > 0) {
+    payload['autonomy_offers'] = input.autonomyOffers;
+  }
   if (input.scriptPreview) payload['script_preview'] = input.scriptPreview;
   if (input.checkpointId) {
     payload['checkpoint_id'] = input.checkpointId;

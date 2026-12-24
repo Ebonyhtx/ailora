@@ -1113,6 +1113,19 @@ const EN: CopyBundle = {
   footprint: FOOTPRINT_EN,
 };
 
+/** Chooses a localized server-provided label without an inline locale branch in UI modules. */
+export function pickLocaleText(locale: LocaleCode, zh: string, en: string): string {
+  return locale === 'en-US' ? en : zh;
+}
+
+export function pickLocaleList(
+  locale: LocaleCode,
+  zh: readonly string[],
+  en: readonly string[],
+): readonly string[] {
+  return locale === 'en-US' ? en : zh;
+}
+
 export function getCopy(locale: LocaleCode): CopyBundle {
   return locale === 'en-US' ? EN : ZH;
 }

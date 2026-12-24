@@ -11,7 +11,7 @@ import {
 } from '@ailora/protocol';
 import {
   ApprovalGate,
-  BrowserSessionGrantStore,
+  AutonomyGrantStore,
   ConnectorPolicyStore,
   PreapprovalStore,
 } from '../approval/index.js';
@@ -801,81 +801,74 @@ describe('ADR-0064 personal vault origin model and managed-CDP credential fill',
         }),
       ).rejects.toMatchObject({ code: 'ERR_VAULT_LOCKED' });
 
-      const store = new BrowserSessionGrantStore(h.db);
-      const grant = store.create({
-        runId: 'run_sg_1',
-        site: 'example.com',
-        useCase: 'browser_click',
+      const store = new AutonomyGrantStore(h.db);
+      const siteSpec = {
+        kind: 'site' as const,
+        scope: { connector: 'browser' as const, origin: 'https://example.com' },
+        constraints: { run_id: 'run_sg_1', legacy_action_class: 'click' as const },
+      };
+      const grant = store.createGrant({
+        spec: siteSpec,
+        sourceKind: 'approval_remember',
+        sourceRef: 'apr_site',
+        actorDeviceId: 'dev_test',
         nowMs: T0,
+        expiresAt: new Date(T0 + 24 * 60 * 60 * 1000).toISOString(),
       });
-      expect(grant.site).toBe('https://example.com');
-      expect(grant.expires_at).toBe(new Date(T0 + 24 * 60 * 60 * 1000).toISOString());
-      const preserved = store.create({
-        runId: 'run_sg_1',
-        site: 'https://example.com',
-        useCase: 'browser_click',
+      expect(grant.grant.scope).toEqual({ connector: 'browser', origin: 'https://example.com' });
+      expect(grant.grant.expires_at).toBe(new Date(T0 + 24 * 60 * 60 * 1000).toISOString());
+      const preserved = store.createGrant({
+        spec: siteSpec,
+        sourceKind: 'approval_remember',
+        sourceRef: 'apr_site_again',
+        actorDeviceId: 'dev_test',
         nowMs: T0 + 60 * 60 * 1000,
+        expiresAt: new Date(T0 + 48 * 60 * 60 * 1000).toISOString(),
       });
-      expect(preserved.id).toBe(grant.id);
-      expect(preserved.expires_at).toBe(grant.expires_at);
-      expect(
-        store.findActive({
-          runId: 'run_sg_1',
-          site: 'https://example.com',
-          actionClass: 'click',
-          nowMs: T0 + 1000,
-        }),
-      ).not.toBeNull();
-      expect(
-        store.findActive({
-          runId: 'run_sg_1',
-          site: 'https://example.com',
-          actionClass: 'click',
-          nowMs: T0 + 25 * 60 * 60 * 1000,
-        }),
-      ).toBeNull();
-      expect(store.listActive(T0 + 25 * 60 * 60 * 1000)).toHaveLength(0);
+      expect(preserved.merged).toBe(true);
+      expect(preserved.grant.id).toBe(grant.grant.id);
+      expect(preserved.grant.expires_at).toBe(grant.grant.expires_at);
+      expect(store.listActive(T0 + 1000).map((row) => row.id)).toContain(grant.grant.id);
+      expect(store.listActive(T0 + 25 * 60 * 60 * 1000).map((row) => row.id)).not.toContain(
+        grant.grant.id,
+      );
+      expect(store.listActive(T0 + 25 * 60 * 60 * 1000).some((row) => row.kind === 'site')).toBe(
+        false,
+      );
 
-      const renewed = store.create({
-        runId: 'run_sg_1',
-        site: 'https://example.com',
-        useCase: 'browser_click',
+      const renewed = store.createGrant({
+        spec: siteSpec,
+        sourceKind: 'approval_remember',
+        sourceRef: 'apr_site_renewed',
+        actorDeviceId: 'dev_test',
         nowMs: T0 + 25 * 60 * 60 * 1000,
+        expiresAt: new Date(T0 + 49 * 60 * 60 * 1000).toISOString(),
       });
-      expect(renewed.id).toBe(grant.id);
-      expect(renewed.expires_at).toBe(new Date(T0 + 49 * 60 * 60 * 1000).toISOString());
-      expect(
-        store.findActive({
-          runId: 'run_sg_1',
-          site: 'https://example.com',
-          actionClass: 'click',
-          nowMs: T0 + 26 * 60 * 60 * 1000,
-        }),
-      ).not.toBeNull();
-      expect(store.listActive(T0 + 26 * 60 * 60 * 1000).map((row) => row.id)).toContain(grant.id);
+      expect(renewed.merged).toBe(false);
+      expect(renewed.grant.id).not.toBe(grant.grant.id);
+      expect(renewed.grant.expires_at).toBe(new Date(T0 + 49 * 60 * 60 * 1000).toISOString());
+      expect(store.listActive(T0 + 26 * 60 * 60 * 1000).map((row) => row.id)).toContain(
+        renewed.grant.id,
+      );
 
-      const boundary = store.create({
-        runId: 'run_sg_1',
-        site: 'https://boundary.example.com',
-        useCase: 'browser_click',
+      const boundary = store.createGrant({
+        spec: {
+          kind: 'site',
+          scope: { connector: 'browser', origin: 'https://boundary.example.com' },
+          constraints: { run_id: 'run_sg_1', legacy_action_class: 'click' },
+        },
+        sourceKind: 'approval_remember',
+        sourceRef: 'apr_boundary',
+        actorDeviceId: 'dev_test',
         nowMs: T0,
+        expiresAt: new Date(T0 + 24 * 60 * 60 * 1000).toISOString(),
       });
-      expect(
-        store.findActive({
-          runId: 'run_sg_1',
-          site: 'https://boundary.example.com',
-          actionClass: 'click',
-          nowMs: T0 + 24 * 60 * 60 * 1000,
-        }),
-      ).toBeNull();
-      const boundaryRenewed = store.create({
-        runId: 'run_sg_1',
-        site: 'https://boundary.example.com',
-        useCase: 'browser_click',
-        nowMs: T0 + 24 * 60 * 60 * 1000,
-      });
-      expect(boundaryRenewed.id).toBe(boundary.id);
-      expect(boundaryRenewed.expires_at).toBe(new Date(T0 + 48 * 60 * 60 * 1000).toISOString());
+      expect(store.listActive(T0 + 24 * 60 * 60 * 1000 - 1).map((row) => row.id)).toContain(
+        boundary.grant.id,
+      );
+      expect(store.listActive(T0 + 24 * 60 * 60 * 1000).map((row) => row.id)).not.toContain(
+        boundary.grant.id,
+      );
 
       const runIso = new Date(T0).toISOString();
       const terminalRuns: ReadonlyArray<readonly [string, string]> = [
@@ -894,50 +887,44 @@ describe('ADR-0064 personal vault origin model and managed-CDP credential fill',
                        12, 2.0, 60000, ?, ?, ?, ?)`,
           )
           .run(runId, status, `idem-${runId}`, `tr-${runId}`, runIso, runIso);
-        const grant = store.create({
-          runId,
-          site: `https://${runId}.example.com`,
-          useCase: 'browser_click',
+        const grant = store.createGrant({
+          spec: {
+            kind: 'site',
+            scope: { connector: 'browser', origin: `https://${runId}.example.com` },
+            constraints: { run_id: runId, legacy_action_class: 'click' },
+          },
+          sourceKind: 'approval_remember',
+          sourceRef: `apr_${runId}`,
+          actorDeviceId: 'dev_test',
           nowMs: T0,
+          expiresAt: new Date(T0 + 24 * 60 * 60 * 1000).toISOString(),
         });
+        // Terminal runs never consume their run-scoped site grants.
         expect(
-          store.findActive({
-            runId,
-            site: grant.site,
-            actionClass: 'click',
-            nowMs: T0 + 1000,
-          }),
+          store.consumeMatch(
+            {
+              capability: 'site',
+              connector: 'browser',
+              use_case: 'browser_click',
+              destination: `https://${runId}.example.com`,
+              run_id: runId,
+              detail: { origin: `https://${runId}.example.com`, action_class: 'click' },
+              nowMs: T0 + 1000,
+            },
+            'test',
+          ),
         ).toBeNull();
-        expect(store.listActive(T0 + 1000).map((row) => row.id)).not.toContain(grant.id);
+        expect(store.listActive(T0 + 1000).map((row) => row.id)).toContain(grant.grant.id);
       }
 
-      h.db
+      // A legacy null-expiry site row must not authorize: migration dropped the legacy table
+      // and all typed grants require an explicit canonical scope/expiry semantics.
+      const legacyTable = h.db
         .prepare(
-          `INSERT INTO runs (
-             id, thread_id, mode, title, status, durability,
-             max_rounds, max_cost_usd, timeout_ms, idempotency_key, trace_id, created_at, updated_at
-           ) VALUES ('run_grant_legacy', 'thread_main', 'react', 'Legacy grant run', 'running', 'async',
-                     12, 2.0, 60000, 'idem-run_grant_legacy', 'tr-run_grant_legacy', ?, ?)`,
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'browser_session_grants'",
         )
-        .run(runIso, runIso);
-      h.db
-        .prepare(
-          `INSERT INTO browser_session_grants (
-             id, run_id, site, action_class, source_approval_id, granted_by_device_id,
-             created_at, revoked_at, expires_at
-           ) VALUES ('bsg_legacy_null', 'run_grant_legacy', 'https://legacy.example.com', 'click',
-                     NULL, NULL, ?, NULL, NULL)`,
-        )
-        .run(runIso);
-      expect(
-        store.findActive({
-          runId: 'run_grant_legacy',
-          site: 'https://legacy.example.com',
-          actionClass: 'click',
-          nowMs: T0 + 1000,
-        }),
-      ).toBeNull();
-      expect(store.listActive(T0 + 1000).map((row) => row.id)).not.toContain('bsg_legacy_null');
+        .get();
+      expect(legacyTable).toBeUndefined();
     } finally {
       h.cleanup();
     }

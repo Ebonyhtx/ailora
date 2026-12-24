@@ -28,7 +28,6 @@ import {
 } from '@ailora/protocol';
 import {
   ActionAuthorizer,
-  BrowserSessionGrantStore,
   CheckpointStore,
   PreapprovalStore,
   loadApprovalPolicy,
@@ -269,7 +268,6 @@ export class BrowserSessionManager implements BrowserSessionPort {
   private readonly engine: ManagedBrowserEngine;
   readonly bridge: BrowserExtensionBridge;
   private readonly preapprovalStore: PreapprovalStore;
-  private readonly sessionGrantStore: BrowserSessionGrantStore;
   /** Secrets filled into managed sessions, kept in memory only to redact every later snapshot. */
   private readonly sessionSecrets = new Map<string, Set<string>>();
 
@@ -277,7 +275,6 @@ export class BrowserSessionManager implements BrowserSessionPort {
     this.engine = options.managedEngine ?? new PlaywrightCdpBrowserEngine();
     this.bridge = options.bridge ?? new BrowserExtensionBridge(options.db);
     this.preapprovalStore = options.preapprovalStore ?? new PreapprovalStore(options.db);
-    this.sessionGrantStore = new BrowserSessionGrantStore(options.db);
   }
 
   private nowMs(): number {
@@ -1130,17 +1127,10 @@ export class BrowserSessionManager implements BrowserSessionPort {
       return;
     }
 
-    // Benign click/type: allow policy is default-allowed; ask policy accepts a session grant
-    // for the exact run + site + action class or falls through to per-action approval.
+    // Benign click/type: allow policy is default-allowed; ask policy consumes a matching
+    // run/site grant through PermissionEngine or falls through to per-action approval.
     if (policy === 'allow') return;
-    const sessionGrant = this.sessionGrantStore.useActive({
-      runId,
-      site: destination,
-      actionClass: action,
-      actor: 'orchestrator:browser-session-manager',
-      nowMs,
-    });
-    if (sessionGrant) return;
+    const origin = siteFromUrl(session.url) || destination;
     authorizer.authorize({
       connector: 'browser',
       destination,
@@ -1150,6 +1140,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       ...(input.routine_id ? { routine_id: input.routine_id } : {}),
       ...(input.permission_mode ? { permission_mode: input.permission_mode } : {}),
       risk_tier: 'medium',
+      detail: { origin, action_class: action },
       impact_summary: `在 ${destination} 执行浏览器操作：${
         {
           click: '点击',

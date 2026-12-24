@@ -2850,7 +2850,7 @@ async function main() {
         if (runAfter?.status !== 'cancelled') {
           throw new Error(`Denied run expected cancelled, got ${JSON.stringify(runAfter)}`);
         }
-        const grantsAfterDeny = (await apiGet(page, '/api/capability-grants')).body?.items ?? [];
+        const grantsAfterDeny = (await apiGet(page, '/api/authorizations')).body?.items ?? [];
         if (grantsAfterDeny.length !== 0) {
           throw new Error(
             `Denying approval must not create capability grants: ${JSON.stringify(grantsAfterDeny)}`,
@@ -4049,8 +4049,8 @@ async function main() {
       if (securityText.includes('隔离运行') || securityText.includes('cred://')) {
         throw new Error('Security tab leaked internal sandbox/handle text');
       }
-      if (!securityText.includes('已允许的能力')) {
-        throw new Error('Security tab missing capability switches section');
+      if (!securityText.includes('Ailora 自己会做的事')) {
+        throw new Error('Security tab missing autonomy section');
       }
       if (/长期放行|已记住的放行|运行命令/.test(securityText)) {
         throw new Error('Security tab still renders legacy approval history or raw command rows');
@@ -4341,37 +4341,42 @@ async function main() {
       }
       await shot('A17-01-capability-reply.png');
 
-      // Settings Security: capability switches only; no legacy approval history / command rows.
-      // Populate one real routine preapproval so the switch row, revoke/reset flow and hidden
-      // policy reset are exercised end-to-end instead of only checking an empty list.
-      const permCreate = await apiSend(page, 'POST', '/api/preapprovals', {
-        connector: 'http',
-        destination: 'a17-perm.example',
-        use_case: 'worker_web_fetch',
-        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
-        max_actions: 5,
-      });
-      if (permCreate.status >= 400) {
-        throw new Error(
-          `A17 create capability preapproval failed: ${permCreate.status} ${permCreate.text.slice(0, 200)}`,
-        );
-      }
+      // Settings Security: unified autonomy ledger rows; no legacy approval history / command rows.
+      // The server creates grants only from server-generated offers, so seed one read_source
+      // ledger fixture to exercise the Settings projection, revoke/reset flow and policy reset.
       await apiSend(page, 'PATCH', '/api/approval-policy', { web_fetch: 'ask' });
+      const seedDb = new DatabaseSync(dbPath);
+      try {
+        seedDb
+          .prepare(
+            `INSERT INTO autonomy_grants (
+               id, kind, scope_json, constraints_json, source_kind, source_ref,
+               created_by_device_id, created_at, expires_at, max_actions, used_count
+             ) VALUES (?, 'read_source', ?, '{}', 'legacy_migration', 'a17_seed', NULL, ?, NULL, NULL, 0)`,
+          )
+          .run(
+            'ag_a17_perm',
+            JSON.stringify({ connector: 'http', destinations: ['a17-perm.example'] }),
+            new Date().toISOString(),
+          );
+      } finally {
+        seedDb.close();
+      }
       await page.locator('button[aria-label="设置"]').click();
       const settings = page.locator('dialog.ailora-dialog-settings[open]');
       await settings.waitFor({ state: 'visible', timeout: 8000 });
       await settings.getByRole('tab', { name: /凭据|Security/ }).click();
-      await settings.getByText('已允许的能力').waitFor({ state: 'visible', timeout: 5000 });
+      await settings.getByText('Ailora 自己会做的事').waitFor({ state: 'visible', timeout: 5000 });
       await settings
-        .getByText('读取网页 · a17-perm.example', { exact: true })
+        .getByText('只读 · a17-perm.example', { exact: true })
         .waitFor({ state: 'visible', timeout: 6000 });
       const securityText = await settings.innerText();
       if (/长期放行|已记住的放行|运行命令/.test(securityText)) {
         throw new Error('Security tab rendered legacy approval history or duplicated command rows');
       }
-      const grantsRes = await apiGet(page, '/api/capability-grants');
+      const grantsRes = await apiGet(page, '/api/authorizations');
       if (!Array.isArray(grantsRes.body?.items)) {
-        throw new Error(`Capability grants endpoint malformed: ${grantsRes.text.slice(0, 200)}`);
+        throw new Error(`Authorizations endpoint malformed: ${grantsRes.text.slice(0, 200)}`);
       }
       await shot('A17-02-settings-capability-switches.png');
       await settings
@@ -4380,11 +4385,14 @@ async function main() {
       await settings.getByRole('button', { name: /确认恢复|Restore defaults/ }).click();
       let a17PermResetOk = false;
       for (let attempt = 0; attempt < 20; attempt += 1) {
-        const [preRes, policyRes] = await Promise.all([
+        const [grantsAfterReset, preRes, policyRes] = await Promise.all([
+          apiGet(page, '/api/authorizations'),
           apiGet(page, '/api/preapprovals'),
           apiGet(page, '/api/approval-policy'),
         ]);
         if (
+          Array.isArray(grantsAfterReset.body?.items) &&
+          grantsAfterReset.body.items.length === 0 &&
           Array.isArray(preRes.body?.items) &&
           preRes.body.items.length === 0 &&
           policyRes.body?.web_fetch === 'auto'
@@ -4396,7 +4404,7 @@ async function main() {
       }
       if (!a17PermResetOk) {
         throw new Error(
-          'A17 permission reset did not clear preapprovals and restore auto web policy',
+          'A17 permission reset did not clear grants/preapprovals and restore auto web policy',
         );
       }
       await settings.locator('button[aria-label="收合"]').click();
@@ -4616,7 +4624,7 @@ async function main() {
         'boards',
         'routines',
         'goals',
-        'capability_grants',
+        'autonomy_grants',
         'subagent_handoffs',
         'verification_decisions',
         'acceptance_decisions',

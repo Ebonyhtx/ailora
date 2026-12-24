@@ -1,0 +1,295 @@
+import {
+  REVERSIBLE_WRITE_GRANT_USE_CASES,
+  isReversibleWriteGrantUseCase,
+  type AutonomyGrantKind,
+  type RiskTier,
+} from '@ailora/protocol';
+import type { SpendActionFacts } from './checkpoints.js';
+
+/**
+ * Structural capability boundary vocabulary (ADR-0083). This is a closed ontology of typed
+ * host capabilities, not a command/URL/keyword allowlist: known typed tools map to their
+ * capability class, while anything unclassified fails closed to an explicit user question.
+ */
+export type PermissionCapability =
+  AutonomyGrantKind | 'own_workspace' | 'protected_spend' | 'protected_redline' | 'unknown';
+
+export interface PermissionDetail {
+  readonly goal_id?: string | undefined;
+  readonly relative_path?: string | undefined;
+  /** Compound Goal commit paths; a project grant must cover every one of them. */
+  readonly required_paths?: readonly string[] | undefined;
+  readonly package_identity?: string | undefined;
+  readonly project_key?: string | undefined;
+  /** True only when the deterministic manifest/lockfile resolver produced this identity. */
+  readonly package_resolved?: boolean | undefined;
+  readonly recipients?: readonly string[] | undefined;
+  readonly account_id?: string | undefined;
+  readonly attachments?: boolean | undefined;
+  readonly origin?: string | undefined;
+  readonly action_class?: 'click' | 'type' | undefined;
+  readonly destinations?: readonly string[] | undefined;
+  readonly runner_device_id?: string | undefined;
+  readonly workspace_path?: string | undefined;
+  /** Existing `allow web reading` policy fallback for read-only HTTP tools, not a grant. */
+  readonly allow_default_read?: boolean | undefined;
+}
+
+export interface PermissionRequest {
+  readonly connector: string;
+  readonly use_case: string;
+  readonly destination: string;
+  readonly risk_tier: RiskTier;
+  readonly run_id: string;
+  readonly routine_id?: string | undefined;
+  readonly task_id?: string | undefined;
+  readonly thread_id?: string | undefined;
+  readonly session_id?: string | undefined;
+  readonly capability_hint?: AutonomyGrantKind | undefined;
+  readonly detail?: PermissionDetail | undefined;
+  readonly spend?: SpendActionFacts | undefined;
+  readonly approval_id?: string | undefined;
+  readonly permission_mode?: 'auto' | 'ask' | undefined;
+  /**
+   * Preview authorization without consuming a grant or approval or writing audit rows.
+   * Used by callers that must validate a compound action (for example a multi-path Goal
+   * commit) before committing exactly one consumption.
+   */
+  readonly dry_run?: boolean | undefined;
+  readonly impact_summary?: string | undefined;
+  readonly script_preview?: string | undefined;
+  readonly actor?: string | undefined;
+  readonly nowMs?: number | undefined;
+}
+
+export const OWN_WORKSPACE_REVERSIBLE_SANDBOX_USE_CASES: ReadonlySet<string> = new Set(
+  REVERSIBLE_WRITE_GRANT_USE_CASES,
+);
+
+export const PROJECT_SANDBOX_USE_CASES: ReadonlySet<string> = new Set(
+  REVERSIBLE_WRITE_GRANT_USE_CASES,
+);
+
+export const READ_SOURCE_USE_CASES: ReadonlySet<string> = new Set([
+  'worker_web_fetch',
+  'worker_web_search',
+  'interaction_web_read',
+]);
+
+const PAYMENT_USE_CASES: ReadonlySet<string> = new Set(['browser_purchase']);
+
+const PROTECTED_REDLINE_USE_CASES: ReadonlyMap<string, string> = new Map([
+  ['browser_send', 'external_send'],
+  ['browser_delete', 'hard_delete'],
+  ['browser_fill_credential', 'credentials'],
+  ['github_write', 'remote_repository_write'],
+  ['mcp_elicitation', 'external_interaction'],
+]);
+
+export interface PermissionClassification {
+  readonly capability: PermissionCapability;
+  /** Grants can only match when true; protected/unclassified capabilities never match. */
+  readonly grants_allowed: boolean;
+  readonly reason_code: string;
+}
+
+function normalizeConnector(connector: string): string {
+  return connector.trim().toLowerCase();
+}
+
+export function isPaymentUseCase(useCase: string): boolean {
+  return PAYMENT_USE_CASES.has(useCase.trim());
+}
+
+export function isTypedProtectedRedlineUseCase(useCase: string): boolean {
+  return PROTECTED_REDLINE_USE_CASES.has(useCase.trim());
+}
+
+/**
+ * Reversible sandbox work inside the run's own `tasks/<run-id>/` workspace is allowed by
+ * default (ADR-0037): file writes, build/test commands and acceptance checks never create
+ * approval cards or capability switches. Goal commits and package installs are separate.
+ */
+export function isOwnWorkspaceReversibleSandboxAction(input: {
+  readonly connector: string;
+  readonly destination: string;
+  readonly use_case: string;
+  readonly run_id: string;
+  readonly risk_tier?: string | undefined;
+}): boolean {
+  if (normalizeConnector(input.connector) !== 'sandbox') return false;
+  if (input.risk_tier === 'high') return false;
+  if (!OWN_WORKSPACE_REVERSIBLE_SANDBOX_USE_CASES.has(input.use_case.trim())) return false;
+  const normalizedDestination = input.destination.trim().replace(/\/+$/, '');
+  const runId = input.run_id.trim();
+  if (!runId) return false;
+  return normalizedDestination === `tasks/${runId}`;
+}
+
+export function classifyPermissionRequest(request: PermissionRequest): PermissionClassification {
+  const connector = normalizeConnector(request.connector);
+  const useCase = request.use_case.trim();
+  if (
+    request.spend !== undefined ||
+    isPaymentUseCase(useCase) ||
+    (request.capability_hint === undefined &&
+      connector === 'browser' &&
+      useCase === 'browser_purchase')
+  ) {
+    return {
+      capability: 'protected_spend',
+      grants_allowed: false,
+      reason_code: 'protected_payment',
+    };
+  }
+  if (PROTECTED_REDLINE_USE_CASES.has(useCase)) {
+    return {
+      capability: 'protected_redline',
+      grants_allowed: false,
+      reason_code: PROTECTED_REDLINE_USE_CASES.get(useCase)!,
+    };
+  }
+  if (isOwnWorkspaceReversibleSandboxAction(request)) {
+    return {
+      capability: 'own_workspace',
+      grants_allowed: false,
+      reason_code: 'own_workspace_reversible',
+    };
+  }
+  if (request.capability_hint === 'project' && PROJECT_SANDBOX_USE_CASES.has(useCase)) {
+    const detail = request.detail;
+    const hasGoalTarget =
+      connector === 'sandbox' &&
+      (Boolean(detail?.goal_id) ||
+        request.destination.trim().startsWith('goal:') ||
+        Boolean(detail?.runner_device_id && detail.workspace_path));
+    if (hasGoalTarget) {
+      return { capability: 'project', grants_allowed: true, reason_code: 'project_workspace' };
+    }
+  }
+  if (PROJECT_SANDBOX_USE_CASES.has(useCase)) {
+    const destination = request.destination.trim();
+    if (connector === 'sandbox' && destination.startsWith('goal:')) {
+      return { capability: 'project', grants_allowed: true, reason_code: 'project_workspace' };
+    }
+    if (request.capability_hint === 'project' && request.detail?.goal_id) {
+      return { capability: 'project', grants_allowed: true, reason_code: 'project_workspace' };
+    }
+    return {
+      capability: 'unknown',
+      grants_allowed: false,
+      reason_code: 'unclassified_sandbox_target',
+    };
+  }
+  if (useCase === 'worker_package_install') {
+    const detail = request.detail;
+    if (detail?.package_identity && detail.package_resolved === true) {
+      return { capability: 'package_set', grants_allowed: true, reason_code: 'package_declared' };
+    }
+    return {
+      capability: 'unknown',
+      grants_allowed: false,
+      reason_code: 'package_identity_unresolved',
+    };
+  }
+  if (
+    request.capability_hint === 'package_set' &&
+    request.detail?.package_identity &&
+    request.detail.package_resolved === true
+  ) {
+    return { capability: 'package_set', grants_allowed: true, reason_code: 'package_declared' };
+  }
+  if (READ_SOURCE_USE_CASES.has(useCase) || request.capability_hint === 'read_source') {
+    if (
+      connector === 'http' ||
+      connector === 'web' ||
+      connector === 'mcp' ||
+      connector.startsWith('mcp:')
+    ) {
+      return { capability: 'read_source', grants_allowed: true, reason_code: 'read_source' };
+    }
+    return {
+      capability: 'unknown',
+      grants_allowed: false,
+      reason_code: 'unclassified_read_source',
+    };
+  }
+  if ((useCase === 'browser_click' || useCase === 'browser_type') && connector === 'browser') {
+    return { capability: 'site', grants_allowed: true, reason_code: 'browser_site_action' };
+  }
+  if (request.capability_hint === 'site' && connector === 'browser') {
+    return { capability: 'site', grants_allowed: true, reason_code: 'browser_site_action' };
+  }
+  if (request.capability_hint === 'email_recipient' && connector === 'email') {
+    return { capability: 'email_recipient', grants_allowed: true, reason_code: 'email_recipient' };
+  }
+  if (connector === 'email') {
+    return { capability: 'protected_redline', grants_allowed: false, reason_code: 'external_send' };
+  }
+  if (connector === 'github' || connector.startsWith('github:')) {
+    return {
+      capability: 'protected_redline',
+      grants_allowed: false,
+      reason_code: 'remote_repository_write',
+    };
+  }
+  if (connector === 'browser') {
+    return {
+      capability: 'protected_redline',
+      grants_allowed: false,
+      reason_code: 'browser_interaction_requires_confirmation',
+    };
+  }
+  if (connector === 'mcp' || connector.startsWith('mcp:')) {
+    return {
+      capability: 'protected_redline',
+      grants_allowed: false,
+      reason_code: 'external_tool_requires_confirmation',
+    };
+  }
+  if (isReversibleWriteGrantUseCase(useCase)) {
+    return { capability: 'unknown', grants_allowed: false, reason_code: 'unclassified_capability' };
+  }
+  return { capability: 'unknown', grants_allowed: false, reason_code: 'unclassified_capability' };
+}
+
+export function isGrantCapability(
+  capability: PermissionCapability,
+): capability is AutonomyGrantKind {
+  return (
+    capability === 'project' ||
+    capability === 'email_recipient' ||
+    capability === 'site' ||
+    capability === 'read_source' ||
+    capability === 'package_set'
+  );
+}
+
+export function normalizeReadConnector(connector: string): 'http' | 'web' | 'mcp' | null {
+  const clean = normalizeConnector(connector);
+  if (clean === 'http') return 'http';
+  if (clean === 'web') return 'web';
+  if (clean === 'mcp' || clean.startsWith('mcp:')) return 'mcp';
+  return null;
+}
+
+/** Normalizes a read-source host/origin/mcp target to the stored canonical form. */
+export function normalizeReadDestination(connector: string, raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed) || trimmed.includes('*')) return null;
+  const kind = normalizeReadConnector(connector);
+  if (kind === 'mcp') return trimmed;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      if (parsed.username || parsed.password) return null;
+      return parsed.host.toLowerCase();
+    } catch {
+      return null;
+    }
+  }
+  const host = trimmed.toLowerCase().replace(/\/+$/, '');
+  if (!host || host.includes('/') || host.includes('?') || host.includes('#')) return null;
+  return host;
+}

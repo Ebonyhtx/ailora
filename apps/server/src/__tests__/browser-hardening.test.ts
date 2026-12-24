@@ -937,15 +937,19 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       });
       expect(decideRes.status).toBe(200);
       const grantRow = h.db
-        .prepare('SELECT run_id, site, action_class, revoked_at FROM browser_session_grants')
+        .prepare(
+          "SELECT scope_json, constraints_json, revoked_at FROM autonomy_grants WHERE kind = 'site' ORDER BY created_at DESC LIMIT 1",
+        )
         .get() as
-        | { run_id: string; site: string; action_class: string; revoked_at: string | null }
-        | undefined;
-      expect(grantRow).toMatchObject({
+        { scope_json: string; constraints_json: string; revoked_at: string | null } | undefined;
+      expect(grantRow?.revoked_at).toBeNull();
+      expect(JSON.parse(grantRow!.scope_json)).toEqual({
+        connector: 'browser',
+        origin: 'https://example.com',
+      });
+      expect(JSON.parse(grantRow!.constraints_json)).toEqual({
         run_id: 'run_web_1',
-        site: 'https://example.com',
-        action_class: 'click',
-        revoked_at: null,
+        legacy_action_class: 'click',
       });
 
       const afterGrant = await h.sessionManager.performAction({
@@ -1027,23 +1031,29 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         .run();
 
       // Session grants are listed, revocable per row, and revoked by permissions reset.
-      const listRes = await h.app.request('/api/browser-session-grants', { headers: h.headers });
+      const listRes = await h.app.request('/api/authorizations', { headers: h.headers });
       expect(listRes.status).toBe(200);
-      const listed = (await listRes.json()) as { items: Array<{ id: string }> };
-      expect(listed.items).toHaveLength(1);
-      const grantId = listed.items[0]!.id;
-      const revokeRes = await h.app.request(`/api/browser-session-grants/${grantId}/revoke`, {
+      const listed = (await listRes.json()) as {
+        items: Array<{ id: string; kind: string; run_id: string | null }>;
+      };
+      const siteItems = listed.items.filter(
+        (item) => item.kind === 'site' && item.run_id === 'run_web_1',
+      );
+      expect(siteItems).toHaveLength(1);
+      const grantId = siteItems[0]!.id;
+      const revokeRes = await h.app.request(`/api/authorizations/${grantId}/revoke`, {
         method: 'POST',
         headers: h.headers,
       });
       expect(revokeRes.status).toBe(200);
-      expect(((await revokeRes.json()) as { revoked_at: string | null }).revoked_at).not.toBeNull();
+      const revoked = (await revokeRes.json()) as { kind: string; revoked_at: string | null };
+      expect(revoked.kind).toBe('autonomy_grant');
+      expect(revoked.revoked_at).not.toBeNull();
       await expect(
         h.sessionManager.performAction({
           session_id: session.id,
-          action: 'type',
-          selector: '#query-box',
-          text: 'after revoke',
+          action: 'click',
+          selector: '#profile-tab',
         }),
       ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
 
@@ -1074,8 +1084,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       });
       expect(resetRes.status).toBe(200);
       expect(
-        ((await resetRes.json()) as { revoked_browser_session_grants: number })
-          .revoked_browser_session_grants,
+        ((await resetRes.json()) as { revoked_autonomy_grants: number }).revoked_autonomy_grants,
       ).toBe(1);
 
       await h.sessionManager.closeSession(session.id);
@@ -1357,7 +1366,7 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
         }),
       });
       expect(badPre.status).toBe(400);
-      const okPre = await h.app.request('/api/preapprovals', {
+      const nonPaymentPre = await h.app.request('/api/preapprovals', {
         method: 'POST',
         headers: h.headers,
         body: JSON.stringify({
@@ -1365,6 +1374,21 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
           destination: 'api.example.com',
           use_case: 'read_docs',
           expires_at: new Date(h.clock.now + 2 * 24 * 60 * 60 * 1000).toISOString(),
+        }),
+      });
+      expect(nonPaymentPre.status).toBe(400);
+      const okPre = await h.app.request('/api/preapprovals', {
+        method: 'POST',
+        headers: h.headers,
+        body: JSON.stringify({
+          connector: 'browser',
+          destination: 'https://shop.example.com',
+          use_case: 'browser_purchase',
+          merchant: 'Bookshop',
+          max_amount_usd: 20,
+          currency: 'USD',
+          constraints: {},
+          expires_at: new Date(h.clock.now + 10 * 60 * 1000).toISOString(),
         }),
       });
       expect(okPre.status).toBe(201);

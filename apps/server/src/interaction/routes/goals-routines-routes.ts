@@ -2,10 +2,17 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { AiloraError, MAX_USER_REQUEST_CHARS } from '@ailora/protocol';
+import {
+  AiloraError,
+  AutonomyOfferSchema,
+  MAX_USER_REQUEST_CHARS,
+  type AutonomyOffer,
+} from '@ailora/protocol';
+import { AutonomyGrantStore } from '../../approval/index.js';
 import {
   appendAuditLog,
   appendEventLog,
+  ensureGoalWorkspace,
   refreshGoalWorkspaceReadme,
   withImmediateTx,
 } from '../../db/index.js';
@@ -722,6 +729,8 @@ const RoutineSetupParamsSchema = z
     track_in_watch: z.boolean().optional(),
     goal_title: z.string().min(1).max(160).nullable().optional(),
     goal_subtitle: z.string().max(300).nullable().optional(),
+    pending_goal_id: z.string().min(1).max(128).nullable().optional(),
+    autonomy_offers: z.array(AutonomyOfferSchema).max(4).optional(),
     next_run_at: z.string().datetime({ offset: true }).optional(),
     remind_at: z.string().datetime({ offset: true }).optional(),
   })
@@ -1012,6 +1021,7 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
   app.post('/api/routines/setup/:cardId/decide', async (c) => {
     const cardId = c.req.param('cardId');
     const body = await parseJsonRequest(c, RoutineSetupDecideSchema);
+    const actorDeviceId = c.get('session').deviceId;
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     let createdRoutineId: string | null = null;
@@ -1066,6 +1076,9 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
           nowMs,
           goalId: params.goal_id ?? null,
           trackInWatch: params.track_in_watch === true,
+          ...(params.pending_goal_id && !params.goal_id
+            ? { preferredGoalId: params.pending_goal_id }
+            : {}),
           sourceText: params.source_text ?? params.intent,
           sourceMessageId: params.source_message_id ?? null,
           goalTitle: params.goal_title ?? params.title,
@@ -1084,6 +1097,44 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
         createdRoutineId = created.routine.id;
         resolvedGoalId = created.goalId;
         goalCreated = created.goalCreated;
+        if (body.decision === 'allow_auto' && params.autonomy_offers?.length) {
+          const grantStore = new AutonomyGrantStore(deps.db);
+          for (const offer of params.autonomy_offers as readonly AutonomyOffer[]) {
+            if (offer.kind === 'project' && created.goalId) {
+              ensureGoalWorkspace(deps.db, { goalId: created.goalId, nowIso });
+              const scope = offer.grant.scope as {
+                readonly target_kind: string;
+                readonly goal_id: string;
+                readonly base_rel_path?: string;
+              };
+              const actualOffer: AutonomyOffer =
+                scope.target_kind === 'goal_workspace' && scope.goal_id !== created.goalId
+                  ? AutonomyOfferSchema.parse({
+                      ...offer,
+                      grant: {
+                        ...offer.grant,
+                        scope: { ...scope, goal_id: created.goalId },
+                      },
+                    })
+                  : offer;
+              grantStore.createGrantFromOffer({
+                offer: actualOffer,
+                sourceKind: 'routine_setup',
+                sourceRef: card.id,
+                actorDeviceId,
+                nowMs,
+              });
+            } else if (offer.kind !== 'project') {
+              grantStore.createGrantFromOffer({
+                offer,
+                sourceKind: 'routine_setup',
+                sourceRef: card.id,
+                actorDeviceId,
+                nowMs,
+              });
+            }
+          }
+        }
       }
 
       const cardUpdate = deps.db
@@ -1406,7 +1457,14 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
     const id = c.req.param('id');
     const nowIso = new Date().toISOString();
     withImmediateTx(deps.db, () => {
-      deps.db.prepare('DELETE FROM approval_preapprovals WHERE routine_id = ?').run(id);
+      deps.db
+        .prepare(
+          `UPDATE autonomy_grants SET revoked_at = COALESCE(revoked_at, ?)
+           WHERE revoked_at IS NULL
+             AND json_valid(constraints_json)
+             AND json_extract(constraints_json, '$.routine_id') = ?`,
+        )
+        .run(nowIso, id);
       const res = deps.db.prepare('DELETE FROM routines WHERE id = ?').run(id);
       if (res.changes === 0) {
         throw new AiloraError('ERR_NOT_FOUND', `Routine "${id}" not found`);

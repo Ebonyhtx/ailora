@@ -11,7 +11,15 @@ import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isThemeId } from '@ailora/design-tokens';
-import { AiloraError, AppIconSpecSchema, PluginNameSchema, safeJsonParse } from '@ailora/protocol';
+import {
+  AiloraError,
+  AutonomyGrantSchema,
+  type AutonomyGrant,
+  type AutonomyGrantSpec,
+  AppIconSpecSchema,
+  PluginNameSchema,
+  safeJsonParse,
+} from '@ailora/protocol';
 import { z } from 'zod';
 import {
   APP_KV_SPILL_THRESHOLD_BYTES,
@@ -51,6 +59,7 @@ import {
   type ProvidersConfigV2,
 } from '../llm/index.js';
 import { RoutineConfigSchema } from '../orchestrator/index.js';
+import { normalizeAutonomyGrantSpec } from '../approval/index.js';
 import {
   buildLegacyEpisodeFromSummary,
   computeEpisodeHash,
@@ -91,30 +100,25 @@ function validateBackupOwnerId(label: string, raw: unknown): string {
   }
 }
 
-const RestoredUiPrefsSchema = z
-  .object({
-    font_scale: z
-      .enum(['small', 'compact', 'comfortable', 'large', 'xlarge'])
-      .default('comfortable'),
-    motion_intensity: z.enum(['full', 'soft', 'off']).default('full'),
-    quiet_hours_enabled: z.boolean().default(true),
-    quiet_hours_start: z
-      .string()
-      .regex(/^\d{2}:\d{2}$/)
-      .default('23:00'),
-    quiet_hours_end: z
-      .string()
-      .regex(/^\d{2}:\d{2}$/)
-      .default('07:30'),
-    proactive_reminders_enabled: z.boolean().default(true),
-    max_proactive_per_day: z.number().int().min(0).max(999).default(3),
-    heartbeat_enabled: z.boolean().default(true),
-    heartbeat_checks_per_day: z.number().int().min(1).max(4).default(3),
-    auto_approve_personality_edits: z.boolean().default(true),
-    auto_approve_local_checkpoints: z.boolean().default(false),
-    show_receipt_entry: z.boolean().default(false),
-  })
-  .strict();
+const RestoredUiPrefsSchema = z.object({
+  font_scale: z.enum(['small', 'compact', 'comfortable', 'large', 'xlarge']).default('comfortable'),
+  motion_intensity: z.enum(['full', 'soft', 'off']).default('full'),
+  quiet_hours_enabled: z.boolean().default(true),
+  quiet_hours_start: z
+    .string()
+    .regex(/^\d{2}:\d{2}$/)
+    .default('23:00'),
+  quiet_hours_end: z
+    .string()
+    .regex(/^\d{2}:\d{2}$/)
+    .default('07:30'),
+  proactive_reminders_enabled: z.boolean().default(true),
+  max_proactive_per_day: z.number().int().min(0).max(999).default(3),
+  heartbeat_enabled: z.boolean().default(true),
+  heartbeat_checks_per_day: z.number().int().min(1).max(4).default(3),
+  auto_approve_personality_edits: z.boolean().default(true),
+  show_receipt_entry: z.boolean().default(false),
+});
 
 export interface BackupScopeEstimate {
   readonly scope: BackupScope;
@@ -158,6 +162,7 @@ export interface ScopedSnapshotPayload {
         readonly character: Record<string, unknown>;
         readonly approval_policy: Record<string, unknown> | null;
         readonly model_config?: ProvidersConfigV2 | null | undefined;
+        readonly autonomy_grants?: Array<Record<string, unknown>> | undefined;
       }
     | undefined;
   readonly library_files?:
@@ -246,6 +251,13 @@ export function computeBackupPreview(db: DatabaseSync, dataDir: string): BackupP
        WHERE key IN ('theme_id', 'ui_prefs_v1', 'character_config_v1', 'character_style_note_v1', 'approval_policy_v1', 'llm_providers_v2')`,
     )
     .get() as { cnt: number; bytes: number };
+  const grantsAgg = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt,
+              COALESCE(SUM(LENGTH(scope_json) + LENGTH(constraints_json) + 256), 0) AS bytes
+       FROM autonomy_grants`,
+    )
+    .get() as { cnt: number; bytes: number };
 
   const libAgg = db
     .prepare(
@@ -297,8 +309,8 @@ export function computeBackupPreview(db: DatabaseSync, dataDir: string): BackupP
     },
     {
       scope: 'settings',
-      count: Math.max(1, settingsAgg.cnt),
-      estimated_bytes: Math.max(512, settingsAgg.bytes + 256),
+      count: Math.max(1, settingsAgg.cnt + grantsAgg.cnt),
+      estimated_bytes: Math.max(512, settingsAgg.bytes + grantsAgg.bytes + 256),
     },
     {
       scope: 'library_files',
@@ -414,6 +426,9 @@ export function buildScopedSnapshot(
       character: loadCharacterState(db) as unknown as Record<string, unknown>,
       approval_policy: policyRow ? safeJsonParse<Record<string, unknown>>(policyRow.value) : null,
       model_config: modelConfig,
+      autonomy_grants: db
+        .prepare('SELECT * FROM autonomy_grants ORDER BY created_at ASC, id ASC')
+        .all() as Array<Record<string, unknown>>,
     };
   }
 
@@ -1116,6 +1131,56 @@ export async function planAndRestoreBackup(
   const pinnedFacts = scopeSet.has('conversations')
     ? (bundle.snapshot.conversations?.thread_pinned_facts ?? [])
     : [];
+  const restoredAutonomyGrants: Array<{
+    readonly grant: AutonomyGrant;
+    readonly spec: AutonomyGrantSpec;
+  }> = [];
+  if (scopeSet.has('settings')) {
+    const rawGrants = (bundle.snapshot.settings as { autonomy_grants?: unknown } | undefined)
+      ?.autonomy_grants;
+    if (Array.isArray(rawGrants)) {
+      for (const rawGrant of rawGrants) {
+        if (!rawGrant || typeof rawGrant !== 'object' || Array.isArray(rawGrant)) continue;
+        const row = rawGrant as Record<string, unknown>;
+        const readJsonField = (objectKey: string, textKey: string): unknown => {
+          if (row[objectKey] !== undefined) return row[objectKey];
+          if (typeof row[textKey] !== 'string') return null;
+          try {
+            return JSON.parse(row[textKey] as string) as unknown;
+          } catch {
+            return null;
+          }
+        };
+        const parsed = AutonomyGrantSchema.safeParse({
+          id: row['id'],
+          kind: row['kind'],
+          scope: readJsonField('scope', 'scope_json'),
+          constraints: readJsonField('constraints', 'constraints_json'),
+          source_kind: row['source_kind'],
+          source_ref: row['source_ref'] ?? null,
+          created_by_device_id: row['created_by_device_id'] ?? null,
+          created_at: row['created_at'],
+          expires_at: row['expires_at'] ?? null,
+          max_actions: row['max_actions'] ?? null,
+          used_count: row['used_count'] ?? 0,
+          last_used_at: row['last_used_at'] ?? null,
+          revoked_at: row['revoked_at'] ?? null,
+          revoked_by_device_id: row['revoked_by_device_id'] ?? null,
+        });
+        if (!parsed.success) continue;
+        try {
+          const spec = normalizeAutonomyGrantSpec({
+            kind: parsed.data.kind,
+            scope: parsed.data.scope,
+            constraints: parsed.data.constraints,
+          } as AutonomyGrantSpec);
+          restoredAutonomyGrants.push({ grant: parsed.data, spec });
+        } catch {
+          // Invalid or tampered grants are ignored instead of aborting the whole restore.
+        }
+      }
+    }
+  }
   const goals = scopeSet.has('memories') ? (bundle.snapshot.memories?.goals ?? []) : [];
   const claims = scopeSet.has('memories') ? (bundle.snapshot.memories?.claims ?? []) : [];
   const identityDocs = scopeSet.has('memories')
@@ -1925,6 +1990,7 @@ export async function planAndRestoreBackup(
     goal_files: restoredGoalFiles.length,
     goal_workspace_readme: restoredGoalReadmes.length,
     routines: routines.length,
+    autonomy_grants: restoredAutonomyGrants.length,
     plugins: backupPlugins.length,
     plugin_files: scopeSet.has('plugins')
       ? [...bundle.pluginFiles.values()].reduce((acc, map) => acc + map.size, 0)
@@ -2728,6 +2794,50 @@ export async function planAndRestoreBackup(
             `INSERT INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)
            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
           ).run(JSON.stringify(st.approval_policy), nowIso);
+        }
+        const deviceExists = (deviceId: string | null): string | null => {
+          if (!deviceId) return null;
+          const row = db.prepare('SELECT id FROM devices WHERE id = ?').get(deviceId) as
+            { id: string } | undefined;
+          return row ? deviceId : null;
+        };
+        for (const { grant, spec } of restoredAutonomyGrants) {
+          db.prepare(
+            `INSERT INTO autonomy_grants (
+               id, kind, scope_json, constraints_json, source_kind, source_ref,
+               created_by_device_id, created_at, expires_at, max_actions, used_count,
+               last_used_at, revoked_at, revoked_by_device_id
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               kind = excluded.kind,
+               scope_json = excluded.scope_json,
+               constraints_json = excluded.constraints_json,
+               source_kind = excluded.source_kind,
+               source_ref = excluded.source_ref,
+               created_by_device_id = excluded.created_by_device_id,
+               created_at = excluded.created_at,
+               expires_at = excluded.expires_at,
+               max_actions = excluded.max_actions,
+               used_count = excluded.used_count,
+               last_used_at = excluded.last_used_at,
+               revoked_at = excluded.revoked_at,
+               revoked_by_device_id = excluded.revoked_by_device_id`,
+          ).run(
+            grant.id,
+            grant.kind,
+            JSON.stringify(spec.scope),
+            JSON.stringify(spec.constraints),
+            grant.source_kind,
+            grant.source_ref,
+            deviceExists(grant.created_by_device_id),
+            grant.created_at,
+            grant.expires_at,
+            grant.max_actions,
+            grant.used_count,
+            grant.last_used_at,
+            grant.revoked_at,
+            deviceExists(grant.revoked_by_device_id),
+          );
         }
         if (restoredModelConfig) {
           const serialized = JSON.stringify(restoredModelConfig);

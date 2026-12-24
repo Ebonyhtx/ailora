@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ApprovalScopeSchema, RiskTierSchema, type ApprovalScope, type RiskTier } from './runs.js';
+import { AutonomyOfferSchema } from './autonomy.js';
 
 export const ApprovalStatusSchema = z.enum(['pending', 'approved', 'denied', 'expired']);
 export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
@@ -38,6 +39,7 @@ export const ApprovalRecordSchema = z
     dismissed_at: z.string().datetime({ offset: true }).nullable().optional(),
     dismissed_by_device_id: z.string().min(1).max(128).nullable().optional(),
     reissued_from_approval_id: z.string().min(1).max(120).nullable().optional(),
+    autonomy_offers: z.array(AutonomyOfferSchema).max(4).optional(),
   })
   .strict();
 
@@ -48,11 +50,8 @@ export const ApprovalDecisionInputSchema = z
     decision: z.enum(['approve', 'deny']),
     scope: ApprovalScopeSchema.optional(),
     decided_by_device_id: z.string().min(1).max(128),
-    remember_for_routine: z.boolean().optional(),
-    /** Persist a revocable capability-scope grant for this action tuple (ADR-0037/0046). */
-    remember_scope: z.boolean().optional(),
-    /** Persist a same-run/same-site/same-action browser session grant (ADR-0046). */
-    remember_browser_session: z.boolean().optional(),
+    /** Server-generated offer chosen from the approval card (ADR-0083). */
+    remember_offer_id: z.string().min(1).max(128).optional(),
   })
   .strict();
 
@@ -210,7 +209,9 @@ export function isApprovalGrantActiveForRequest(
   if (record.status !== 'approved') {
     return false;
   }
-  if (!isScopePermittedForRisk(record.risk_tier, record.scope)) {
+  // ADR-0083: legacy run/always approvals are history only. Runtime authorization requires
+  // a single-use once approval or a server-offered autonomy grant.
+  if (record.scope !== 'once') {
     return false;
   }
   if (
@@ -220,26 +221,22 @@ export function isApprovalGrantActiveForRequest(
   ) {
     return false;
   }
+  if (record.run_id !== request.run_id) {
+    return false;
+  }
 
   const nowMs = request.nowMs ?? Date.now();
-  if (record.expires_at !== null) {
-    const expiresMs = Date.parse(record.expires_at);
-    if (!Number.isFinite(expiresMs) || nowMs >= expiresMs) {
-      return false;
-    }
-  } else if (record.scope !== 'always') {
-    // Non-persistent grants without an explicit expiry fail closed.
+  if (record.expires_at === null) {
+    // Single-use approvals without an explicit expiry fail closed.
+    return false;
+  }
+  const expiresMs = Date.parse(record.expires_at);
+  if (!Number.isFinite(expiresMs) || nowMs >= expiresMs) {
     return false;
   }
 
-  if (record.scope === 'once' && record.consumed_at != null) {
+  if (record.consumed_at != null) {
     return false;
-  }
-
-  if (record.scope === 'run') {
-    if (!request.run_id || record.run_id !== request.run_id) {
-      return false;
-    }
   }
 
   return true;

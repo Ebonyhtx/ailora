@@ -68,6 +68,8 @@ export interface ExecSandboxApprovalContext {
   readonly actor?: string | undefined;
   /** ADR-0046: package-scoped approval destination for `worker_package_install` only. */
   readonly approval_destination?: string | undefined;
+  /** True only when the trusted package resolver produced the deterministic identity. */
+  readonly package_resolved?: boolean | undefined;
 }
 
 export interface SandboxAuthorizationReceipt {
@@ -117,6 +119,7 @@ export class SandboxBrokerClient {
     readonly script_preview?: string | undefined;
     readonly actor?: string | undefined;
     readonly approval_destination?: string | undefined;
+    readonly package_resolved?: boolean | undefined;
   }): SandboxAuthorizationReceipt {
     this.options.connectorPolicy?.assertNotDenied('sandbox');
     if (!this.options.approvalGate) {
@@ -155,15 +158,23 @@ export class SandboxBrokerClient {
       ...(request.permission_mode ? { permission_mode: request.permission_mode } : {}),
       ...(request.impact_summary ? { impact_summary: request.impact_summary } : {}),
       ...(request.script_preview ? { script_preview: request.script_preview } : {}),
+      ...(approvalDestination && approvalDestination.length > 0
+        ? {
+            detail: {
+              package_identity: approvalDestination,
+              package_resolved: request.package_resolved === true,
+            },
+          }
+        : {}),
       actor: request.actor ?? 'capabilities:sandbox-client',
     });
     const approvalId =
       source.mode === 'approval'
         ? source.approval.id
-        : source.mode === 'preapproval'
-          ? `pre:${source.preapproval.id}`
-          : source.mode === 'capability_grant'
-            ? `cap:${source.grant.id}`
+        : source.mode === 'autonomy_grant'
+          ? `ag:${source.grant.id}`
+          : source.mode === 'policy_allow'
+            ? `policy:${source.action_key}`
             : `auto:${source.action_key}`;
     return {
       approval_id: approvalId,
@@ -195,6 +206,7 @@ export class SandboxBrokerClient {
       ...(auth.script_preview ? { script_preview: auth.script_preview } : {}),
       ...(auth.actor ? { actor: auth.actor } : {}),
       ...(auth.approval_destination ? { approval_destination: auth.approval_destination } : {}),
+      ...(auth.package_resolved !== undefined ? { package_resolved: auth.package_resolved } : {}),
     });
     return this.execJobWithReceipt(input, receipt, signal);
   }
@@ -248,6 +260,7 @@ export class SandboxBrokerClient {
       ...(auth.impact_summary ? { impact_summary: auth.impact_summary } : {}),
       ...(auth.actor ? { actor: auth.actor } : {}),
       ...(auth.approval_destination ? { approval_destination: auth.approval_destination } : {}),
+      ...(auth.package_resolved !== undefined ? { package_resolved: auth.package_resolved } : {}),
     });
     return this.startJobWithReceipt(input, receipt, signal);
   }

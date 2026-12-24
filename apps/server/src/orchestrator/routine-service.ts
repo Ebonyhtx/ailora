@@ -249,6 +249,7 @@ export function findOrCreateWatchGoal(
     readonly title: string;
     readonly subtitle?: string | null | undefined;
     readonly nowIso: string;
+    readonly preferredGoalId?: string | undefined;
   },
 ): { readonly goal: GoalLinkRow; readonly created: boolean } {
   return withImmediateTxIfNeeded(db, () => {
@@ -284,7 +285,13 @@ export function findOrCreateWatchGoal(
       return { goal: existing, created: false };
     }
 
-    const id = `gol_${randomUUID()}`;
+    const preferred = input.preferredGoalId?.trim();
+    const id =
+      preferred &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(preferred) &&
+      !db.prepare('SELECT 1 FROM goals WHERE id = ?').get(preferred)
+        ? preferred
+        : `gol_${randomUUID()}`;
     db.prepare(
       `INSERT INTO goals (
          id, kind, parent_id, title, subtitle, status, thread_id, created_at, updated_at
@@ -414,6 +421,7 @@ export type CreateRoutineWithGoalInput = RegisterRoutineInput & {
   readonly trackInWatch?: boolean | undefined;
   readonly goalTitle?: string | undefined;
   readonly goalSubtitle?: string | null | undefined;
+  readonly preferredGoalId?: string | undefined;
 };
 
 export type CreateRoutineWithGoalResult =
@@ -464,6 +472,7 @@ export function createRoutineWithWatchGoal(
         title: goalTitle,
         subtitle: input.goalSubtitle ?? null,
         nowIso,
+        ...(input.preferredGoalId ? { preferredGoalId: input.preferredGoalId } : {}),
       });
       resolvedGoalId = found.goal.id;
       goalCreated = found.created;
@@ -770,9 +779,12 @@ export function deleteRoutinesForGoals(
     if (rows.length === 0) return { deletedRoutineIds: [], deletedRoutineTitles: [] };
     const ids = rows.map((row) => row.id);
     const idPlaceholders = ids.map(() => '?').join(',');
-    db.prepare(`DELETE FROM approval_preapprovals WHERE routine_id IN (${idPlaceholders})`).run(
-      ...ids,
-    );
+    db.prepare(
+      `UPDATE autonomy_grants SET revoked_at = COALESCE(revoked_at, ?)
+       WHERE revoked_at IS NULL
+         AND json_valid(constraints_json)
+         AND json_extract(constraints_json, '$.routine_id') IN (${idPlaceholders})`,
+    ).run(input.nowIso, ...ids);
     db.prepare(`UPDATE runs SET routine_id = NULL WHERE routine_id IN (${idPlaceholders})`).run(
       ...ids,
     );

@@ -12,11 +12,7 @@ import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
-import {
-  wrapUntrustedExternalContent,
-  wrapUntrustedWorkspaceFile,
-  wrapUntrustedWorkspaceSearch,
-} from '@ailora/protocol';
+import { wrapUntrustedWorkspaceFile, wrapUntrustedWorkspaceSearch } from '@ailora/protocol';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
 import { guessMimeType, isBlockedFsPath, resolveSafeDataPath } from './library-fs.js';
 
@@ -576,40 +572,6 @@ export function createWorkspaceTools(ctx: WorkspaceToolsContext): ToolSet {
         } catch (err) {
           return { ok: false, error: err instanceof Error ? err.message : 'Write failed' };
         }
-      },
-    }),
-
-    fetch_web_page: tool({
-      description:
-        'Fetch a public HTTP/HTTPS web page or JSON endpoint through the SSRF-guarded host egress bridge and return sanitized readable text wrapped in untrusted data delimiters.',
-      inputSchema: z.object({
-        url: z.string().url().max(2048),
-        max_chars: z.number().int().min(500).max(24_000).optional(),
-      }),
-      execute: async ({ url, max_chars = 12_000 }) => {
-        if (!ctx.capabilityBridge?.fetchWebPage) {
-          return { ok: false, error: 'Host web fetch bridge is not active.' };
-        }
-        const fetched = await ctx.capabilityBridge.fetchWebPage({
-          url,
-          traceId: ctx.traceId,
-          maxChars: max_chars,
-        });
-        if (!fetched.ok) return fetched;
-        const finalUrl = fetched.finalUrl ?? url;
-        return {
-          ...fetched,
-          ...(fetched.title
-            ? {
-                title: wrapUntrustedExternalContent(`${finalUrl}#title`, fetched.title, {
-                  maxContentChars: 300,
-                }),
-              }
-            : {}),
-          content: wrapUntrustedExternalContent(finalUrl, fetched.content ?? '', {
-            maxContentChars: max_chars,
-          }),
-        };
       },
     }),
 

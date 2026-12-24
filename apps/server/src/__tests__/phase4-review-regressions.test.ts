@@ -15,6 +15,7 @@ import { AiloraError, AppDeclaredActionsSchema, type AppDeclaredAction } from '@
 import {
   ActionAuthorizer,
   ApprovalGate,
+  AutonomyGrantStore,
   PreapprovalStore,
   authorizeGoalReversibleWrite,
   commitGoalReversibleWrite,
@@ -120,25 +121,19 @@ describe('ADR-0072 Phase 4 review regressions', () => {
     insertDevice(db);
     insertRun(db, { id: 'run_c9', threadId: 'thread_main', goalId: 'gol_a' });
     const gate = new ApprovalGate(db);
-    const store = new PreapprovalStore(db);
-    const authorizer = new ActionAuthorizer({ approvalGate: gate, preapprovalStore: store });
+    const authorizer = new ActionAuthorizer({ approvalGate: gate });
 
-    // Production resolver is wired by default: uninitialized Goals fail closed.
-    expect(
-      store.isGrantableCapabilityAction({
-        connector: 'sandbox',
-        destination: 'goal:gol_c:docs/a.md',
-        use_case: 'worker_shell_exec',
-      }),
-    ).toBe(false);
+    // An uninitialized Goal cannot receive a real reversible-write authorization.
     expect(() =>
-      store.createCapabilityGrant({
-        connector: 'sandbox',
-        destination: 'goal:gol_c:docs/a.md',
-        use_case: 'worker_shell_exec',
-        actorDeviceId: 'dev_reg',
+      authorizeGoalReversibleWrite({
+        db,
+        authorizer,
+        goalId: 'gol_c',
+        relativePath: 'docs/a.md',
+        useCase: 'worker_shell_exec',
+        runId: 'run_c9',
       }),
-    ).toThrowError(AiloraError);
+    ).toThrowError(/active, canonical Goal workspace/i);
 
     // Red lines never enter reversible-write authorization.
     for (const useCase of [
@@ -157,7 +152,7 @@ describe('ADR-0072 Phase 4 review regressions', () => {
           useCase,
           runId: 'run_c9',
         }),
-      ).toThrowError(/Payments, hard deletes, and external sends/i);
+      ).toThrowError(AiloraError);
     }
 
     // A Goal-bound worker writing to another Goal through commit_goal_changes suspends for an
@@ -188,7 +183,7 @@ describe('ADR-0072 Phase 4 review regressions', () => {
           dataDir: dir,
           gateway: {} as ModelGateway,
           approvalGate: gate,
-          preapprovalStore: store,
+          preapprovalStore: new PreapprovalStore(db),
           abortSignal: new AbortController().signal,
           drainSteers: () => [],
           onApprovalRequired: (request) => {
@@ -268,20 +263,20 @@ describe('ADR-0072 Phase 4 review regressions', () => {
     insertDevice(db);
     insertRun(db, { id: 'run_g', threadId: 'thread_main' });
     const gate = new ApprovalGate(db);
-    const store = new PreapprovalStore(db);
-    const authorizer = new ActionAuthorizer({ approvalGate: gate, preapprovalStore: store });
+    const authorizer = new ActionAuthorizer({ approvalGate: gate });
 
-    const created = store.createCapabilityGrant({
-      connector: 'sandbox',
-      destination: 'goal:gol_b:docs/b.md',
-      use_case: 'worker_shell_exec',
+    const created = new AutonomyGrantStore(db).createGrant({
+      spec: {
+        kind: 'project',
+        scope: { target_kind: 'goal_workspace', goal_id: 'gol_b' },
+        constraints: {},
+      },
+      sourceKind: 'approval_remember',
+      sourceRef: 'apr_g',
       actorDeviceId: 'dev_reg',
       nowMs: Date.parse(NOW),
     });
-    expect(created.reversibleWriteTarget).toMatchObject({
-      goal_id: 'gol_b',
-      relative_path: 'docs/b.md',
-    });
+    expect(created.grant.kind).toBe('project');
     const authorized = authorizeGoalReversibleWrite({
       db,
       authorizer,
@@ -291,7 +286,7 @@ describe('ADR-0072 Phase 4 review regressions', () => {
       runId: 'run_g',
       actor: 'worker:builtin',
     });
-    expect(authorized.source.mode).toBe('capability_grant');
+    expect(authorized.source.mode).toBe('autonomy_grant');
 
     const first = commitGoalReversibleWrite({
       db,
@@ -349,17 +344,13 @@ describe('ADR-0072 Phase 4 review regressions', () => {
       }),
     ).toThrowError(/does not exist for CAS validation/i);
 
-    // Exact-source mismatch is rejected even if an authorizer returns a mismatched binding.
+    // Exact-source mismatch is rejected even if an authorizer returns a mismatched grant scope.
     const mismatchedAuthorizer = {
       authorize: () => ({
-        mode: 'capability_grant' as const,
-        grant: created.grant,
-        reversible_write_target: {
-          connector: 'sandbox',
-          destination: 'goal:gol_b:docs/other.md',
-          use_case: 'worker_shell_exec',
-          goal_id: 'gol_b',
-          relative_path: 'docs/other.md',
+        mode: 'autonomy_grant' as const,
+        grant: {
+          ...created.grant,
+          scope: { target_kind: 'goal_workspace', goal_id: 'gol_other' },
         },
       }),
     } as unknown as ActionAuthorizer;
@@ -372,7 +363,7 @@ describe('ADR-0072 Phase 4 review regressions', () => {
         useCase: 'worker_shell_exec',
         runId: 'run_g',
       }),
-    ).toThrowError(/does not match the exact Goal target/i);
+    ).toThrowError(/does not cover the exact Goal target/i);
 
     // Goal closing before commit is caught at the CAS boundary (re-resolve).
     const activeAuth = authorizeGoalReversibleWrite({

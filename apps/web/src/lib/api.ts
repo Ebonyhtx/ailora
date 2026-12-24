@@ -522,10 +522,8 @@ export const ailoraApi = {
     id: string,
     input: {
       decision: 'approved' | 'denied';
-      scope: 'once' | 'run' | 'always';
-      remember_for_routine?: boolean;
-      remember_scope?: boolean;
-      remember_browser_session?: boolean;
+      scope?: 'once';
+      remember_offer_id?: string;
       elicitation_content?: Record<string, unknown>;
     },
   ): Promise<ApprovalItem> {
@@ -568,14 +566,14 @@ export const ailoraApi = {
     });
   },
 
-  listAuthorizations(): Promise<{ items: import('./types.js').AuthorizationEntry[] }> {
+  listAuthorizations(): Promise<import('./types.js').AuthorizationListResponse> {
     return requestJson('/api/authorizations');
   },
 
   revokeAuthorization(id: string): Promise<{
     ok: boolean;
     id: string;
-    kind: import('./types.js').AuthorizationKind;
+    kind: 'autonomy_grant';
     revoked_at: string;
   }> {
     return requestJson(`/api/authorizations/${encodeURIComponent(id)}/revoke`, {
@@ -583,19 +581,9 @@ export const ailoraApi = {
     });
   },
 
-  listCapabilityGrants(): Promise<{ items: import('./types.js').CapabilityGrantItem[] }> {
-    return requestJson('/api/capability-grants');
-  },
-
-  revokeCapabilityGrant(id: string): Promise<import('./types.js').CapabilityGrantItem> {
-    return requestJson(`/api/capability-grants/${encodeURIComponent(id)}/revoke`, {
-      method: 'POST',
-    });
-  },
-
   resetPermissions(): Promise<{
     ok: boolean;
-    revoked_capability_grants: number;
+    revoked_autonomy_grants: number;
     revoked_preapprovals: number;
     reset_connector_policies: number;
     approval_policy: import('./types.js').ApprovalPolicyState;
@@ -952,7 +940,6 @@ export const ailoraApi = {
     heartbeat_enabled?: boolean | undefined;
     heartbeat_checks_per_day?: number | undefined;
     auto_approve_personality_edits?: boolean | undefined;
-    auto_approve_local_checkpoints?: boolean | undefined;
     show_receipt_entry?: boolean | undefined;
   }): Promise<{ ok: boolean; ui_prefs?: UiPrefs }> {
     return requestJson('/api/settings', {
@@ -1490,10 +1477,7 @@ export const ailoraApi = {
       if (mutation.entity_type === 'card' && mutation.op === 'interact' && mutation.target_id) {
         await ailoraApi.decideApproval(mutation.target_id, {
           decision: mutation.payload.decision === 'denied' ? 'denied' : 'approved',
-          scope:
-            mutation.payload.scope === 'run' || mutation.payload.scope === 'always'
-              ? mutation.payload.scope
-              : 'once',
+          scope: 'once',
         });
         return { ok: true };
       }

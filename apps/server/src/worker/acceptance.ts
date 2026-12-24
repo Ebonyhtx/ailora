@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
+import { AiloraError, DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
 import type { SandboxBrokerClient, SandboxAuthorizationReceipt } from '../capabilities/index.js';
 import { prepareSandboxWorkspaceDir, sandboxShellCommand } from '../config/workspace-fs.js';
 import { writeRunContextJson } from './run-state.js';
@@ -14,30 +14,51 @@ export type WorkspacePackageManager =
   'npm' | 'pnpm' | 'yarn' | 'bun' | 'pip' | 'uv' | 'cargo' | 'go';
 
 export interface WorkspaceToolchain {
-  readonly package_manager: WorkspacePackageManager;
+  /** Null means no manifest/toolchain was recognized at all. */
+  readonly package_manager: WorkspacePackageManager | null;
+  /**
+   * True only when the package manager came from a declared packageManager field or a
+   * matching lockfile. The npm fallback for script execution is never an authorization
+   * identity; package installation fails closed when this is false (ADR-0083 / D15).
+   */
+  readonly package_manager_declared: boolean;
   readonly language: 'node' | 'python' | 'rust' | 'go' | 'unknown';
   readonly has_test_script: boolean;
   readonly has_build_script: boolean;
   readonly lockfile: string | null;
 }
 
-/** Detects the project toolchain/package manager from manifests and lockfiles. */
+const NODE_MANAGERS: readonly WorkspacePackageManager[] = ['npm', 'pnpm', 'yarn', 'bun'];
+
+/** Detects the project toolchain/package manager from declared manifests and lockfiles. */
 export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolchain {
   const pkgPath = join(workspaceAbs, 'package.json');
   if (existsSync(pkgPath)) {
     let packageManagerField: string | undefined;
     let scripts: Record<string, unknown> = {};
+    let validManifest = false;
     try {
       const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
         packageManager?: unknown;
         scripts?: unknown;
       };
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) validManifest = true;
       if (typeof parsed.packageManager === 'string') packageManagerField = parsed.packageManager;
       if (parsed.scripts && typeof parsed.scripts === 'object' && !Array.isArray(parsed.scripts)) {
         scripts = parsed.scripts as Record<string, unknown>;
       }
     } catch {
-      // Fall through to lockfile detection.
+      validManifest = false;
+    }
+    if (!validManifest) {
+      return {
+        package_manager: null,
+        package_manager_declared: false,
+        language: 'node',
+        has_test_script: false,
+        has_build_script: false,
+        lockfile: null,
+      };
     }
     const lockCandidates: Array<{ readonly file: string; readonly pm: WorkspacePackageManager }> = [
       { file: 'pnpm-lock.yaml', pm: 'pnpm' },
@@ -46,11 +67,27 @@ export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolcha
       { file: 'package-lock.json', pm: 'npm' },
     ];
     const lock = lockCandidates.find((candidate) => existsSync(join(workspaceAbs, candidate.file)));
-    const fieldPm = packageManagerField?.split('@')[0] as WorkspacePackageManager | undefined;
-    const pm: WorkspacePackageManager =
-      fieldPm && ['npm', 'pnpm', 'yarn', 'bun'].includes(fieldPm) ? fieldPm : (lock?.pm ?? 'npm');
+    const fieldName = packageManagerField?.split('@')[0];
+    let pm: WorkspacePackageManager | null;
+    let declared = false;
+    if (fieldName !== undefined) {
+      if (NODE_MANAGERS.includes(fieldName as WorkspacePackageManager)) {
+        pm = fieldName as WorkspacePackageManager;
+        declared = true;
+      } else {
+        pm = null;
+      }
+    } else if (lock) {
+      pm = lock.pm;
+      declared = true;
+    } else {
+      // Script execution keeps the historical npm convenience fallback, but this is not a
+      // declared ecosystem identity: package installation rejects it fail-closed (D15).
+      pm = 'npm';
+    }
     return {
       package_manager: pm,
+      package_manager_declared: declared,
       language: 'node',
       has_test_script:
         typeof scripts['test'] === 'string' && Boolean(String(scripts['test']).trim()),
@@ -66,6 +103,7 @@ export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolcha
     const usesUv = existsSync(join(workspaceAbs, 'uv.lock'));
     return {
       package_manager: usesUv ? 'uv' : 'pip',
+      package_manager_declared: true,
       language: 'python',
       has_test_script: existsSync(join(workspaceAbs, 'tests')),
       has_build_script: existsSync(join(workspaceAbs, 'pyproject.toml')),
@@ -75,6 +113,7 @@ export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolcha
   if (existsSync(join(workspaceAbs, 'requirements.txt'))) {
     return {
       package_manager: 'pip',
+      package_manager_declared: true,
       language: 'python',
       has_test_script: existsSync(join(workspaceAbs, 'tests')),
       has_build_script: false,
@@ -84,6 +123,7 @@ export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolcha
   if (existsSync(join(workspaceAbs, 'Cargo.toml'))) {
     return {
       package_manager: 'cargo',
+      package_manager_declared: true,
       language: 'rust',
       has_test_script: true,
       has_build_script: true,
@@ -93,6 +133,7 @@ export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolcha
   if (existsSync(join(workspaceAbs, 'go.mod'))) {
     return {
       package_manager: 'go',
+      package_manager_declared: true,
       language: 'go',
       has_test_script: true,
       has_build_script: true,
@@ -100,7 +141,8 @@ export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolcha
     };
   }
   return {
-    package_manager: 'npm',
+    package_manager: null,
+    package_manager_declared: false,
     language: 'unknown',
     has_test_script: false,
     has_build_script: false,
@@ -135,16 +177,31 @@ function fileDigest(path: string): string {
  */
 export function resolvePackageInstallIdentity(
   workspaceAbs: string,
-  manager: WorkspacePackageManager,
+  manager: WorkspacePackageManager | null,
 ): PackageInstallIdentity {
+  if (!manager) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'Unable to identify a declared dependency manifest/package manager; ask the user which dependencies to install instead of assuming npm.',
+    );
+  }
   let projectName = '';
   let identityMaterial = '';
   const read = (name: string): string => readOptionalText(join(workspaceAbs, name));
-  if (['npm', 'pnpm', 'yarn', 'bun'].includes(manager)) {
+  if (manager === 'npm' || manager === 'pnpm' || manager === 'yarn' || manager === 'bun') {
     const raw = read('package.json');
+    if (!raw.trim()) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'No package.json manifest found; cannot compute a declared dependency identity.',
+      );
+    }
     const deps: Record<string, string> = {};
     try {
       const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('not an object');
+      }
       if (typeof parsed['name'] === 'string') projectName = parsed['name'];
       for (const field of [
         'dependencies',
@@ -162,7 +219,10 @@ export function resolvePackageInstallIdentity(
         }
       }
     } catch {
-      // Invalid/absent package.json still gets a deterministic identity.
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'package.json could not be parsed; cannot compute a declared dependency identity.',
+      );
     }
     const lockDigests = [
       'pnpm-lock.yaml',
@@ -178,6 +238,14 @@ export function resolvePackageInstallIdentity(
     identityMaterial = JSON.stringify({ manager, projectName, deps, lockDigests });
   } else if (manager === 'pip' || manager === 'uv') {
     const pyproject = read('pyproject.toml');
+    const requirements = read('requirements.txt');
+    const uvLock = read('uv.lock');
+    if (!pyproject.trim() && !requirements.trim() && !uvLock.trim()) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'No pyproject.toml, requirements.txt, or uv.lock manifest found; cannot compute a declared dependency identity.',
+      );
+    }
     const nameMatch = /^\s*name\s*=\s*["']([^"']+)["']/m.exec(pyproject);
     if (nameMatch?.[1]) projectName = nameMatch[1];
     identityMaterial = ['pyproject.toml', 'requirements.txt', 'uv.lock']
@@ -186,6 +254,12 @@ export function resolvePackageInstallIdentity(
       .join('|');
   } else if (manager === 'cargo') {
     const cargo = read('Cargo.toml');
+    if (!cargo.trim()) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'No Cargo.toml manifest found; cannot compute a declared dependency identity.',
+      );
+    }
     const nameMatch = /^\s*name\s*=\s*["']([^"']+)["']/m.exec(cargo);
     if (nameMatch?.[1]) projectName = nameMatch[1];
     identityMaterial = ['Cargo.toml', 'Cargo.lock']
@@ -194,6 +268,12 @@ export function resolvePackageInstallIdentity(
       .join('|');
   } else {
     const goMod = read('go.mod');
+    if (!goMod.trim()) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'No go.mod manifest found; cannot compute a declared dependency identity.',
+      );
+    }
     const moduleMatch = /^\s*module\s+(\S+)/m.exec(goMod);
     if (moduleMatch?.[1]) projectName = moduleMatch[1];
     identityMaterial = ['go.mod', 'go.sum']
@@ -201,10 +281,13 @@ export function resolvePackageInstallIdentity(
       .filter(Boolean)
       .join('|');
   }
-  const digest = createHash('sha256')
-    .update(identityMaterial || `${manager}:${projectName || basename(workspaceAbs)}`)
-    .digest('hex')
-    .slice(0, 16);
+  if (!identityMaterial) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'Declared dependency identity could not be computed; failing closed.',
+    );
+  }
+  const digest = createHash('sha256').update(identityMaterial).digest('hex').slice(0, 16);
   const safeName =
     (projectName || basename(workspaceAbs) || 'workspace')
       .replace(/[^A-Za-z0-9._-]/g, '-')
@@ -297,6 +380,7 @@ export function findDeclaredWorkspaceChecks(workspaceAbs: string): DeclaredWorks
   }
   const checks: DeclaredWorkspaceCheck[] = [];
   const pm = detectWorkspaceToolchain(workspaceAbs).package_manager;
+  if (!pm) return [];
   for (const name of CHECK_ORDER) {
     const script = scripts[name];
     if (typeof script !== 'string' || !script.trim()) continue;

@@ -397,16 +397,20 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
       await worker.drainQueuedRuns(1);
       expect(h.runStore.requireRun(runId).status).toBe('awaiting_user');
       const initialRows = h.checkpointStore.listRowsByRun(runId);
+      // Criteria and the declared checkpoint merge into one human card preserving both.
       expect(initialRows).toHaveLength(1);
-      expect(initialRows[0]?.checkpoint_key).toBe('tone-review');
+      expect(initialRows[0]?.checkpoint_key).toMatch(/^delivery:/);
+      expect(initialRows[0]?.prompt).toContain('文风温柔');
+      expect(initialRows[0]?.prompt).toContain('确认文风');
       expect(initialRows[0]?.status).toBe('pending');
+      const approvedId = initialRows[0]!.id;
       const workerCallsAfterFirst = workerCalls;
       const evaluatorCallsAfterFirst = evaluatorCalls;
       expect(workerCallsAfterFirst).toBeGreaterThan(0);
       expect(evaluatorCallsAfterFirst).toBeGreaterThanOrEqual(1);
 
       decideHumanCheckpoint(checkpointDeps(h), {
-        checkpointId: initialRows[0]!.id,
+        checkpointId: approvedId,
         decision: { decision: 'approved' },
         actorDeviceId: 'dev_test',
       });
@@ -414,32 +418,31 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
       // Clean approval replays the finished deliverables: no worker rerun, no duplicate eval.
       expect(workerCalls).toBe(workerCallsAfterFirst);
       expect(evaluatorCalls).toBe(evaluatorCallsAfterFirst);
-      expect(h.runStore.requireRun(runId).status).toBe('awaiting_user');
-      const gatedRows = h.checkpointStore.listRowsByRun(runId);
-      expect(gatedRows).toHaveLength(2);
-      expect(gatedRows[0]?.status).toBe('approved');
-      expect(gatedRows[1]?.kind).toBe('delivery');
-      expect(gatedRows[1]?.status).toBe('pending');
-
-      decideHumanCheckpoint(checkpointDeps(h), {
-        checkpointId: gatedRows[1]!.id,
-        decision: { decision: 'approved' },
-        actorDeviceId: 'dev_test',
-      });
-      await worker.drainQueuedRuns(1);
-      expect(workerCalls).toBe(workerCallsAfterFirst);
-      expect(evaluatorCalls).toBe(evaluatorCallsAfterFirst);
       const done = h.runStore.requireRun(runId);
       expect(done.status).toBe('completed');
       expect(done.acceptance_status).toBe('verified_pass');
       expect(presentations.some((item) => item.action === 'deliver')).toBe(true);
+      const finalRows = h.checkpointStore.listRowsByRun(runId);
+      expect(finalRows).toHaveLength(1);
+      expect(finalRows[0]?.id).toBe(approvedId);
+      expect(finalRows[0]?.status).toBe('approved');
+      const handoffRow = h.db
+        .prepare(
+          'SELECT structured_json FROM subagent_handoffs WHERE run_id = ? ORDER BY created_at DESC LIMIT 1',
+        )
+        .get(runId) as { structured_json: string };
+      const handoff = JSON.parse(handoffRow.structured_json) as Record<string, unknown>;
+      expect(handoff['checkpoint_refs']).toEqual([approvedId]);
+      const acceptanceEvidence = handoff['acceptance_evidence'] as Array<Record<string, unknown>>;
       expect(
-        h.db
-          .prepare(
-            'SELECT COUNT(*) AS cnt FROM human_checkpoints WHERE run_id = ? AND injected_at IS NULL',
-          )
-          .get(runId),
-      ).toEqual({ cnt: 0 });
+        acceptanceEvidence.some(
+          (entry) =>
+            entry['kind'] === 'human' &&
+            entry['check_id'] === 'human.checkpoint' &&
+            entry['status'] === 'passed' &&
+            entry['evidence_ref'] === approvedId,
+        ),
+      ).toBe(true);
       expect(
         h.db
           .prepare(
@@ -1415,14 +1418,14 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
     }
   });
 
-  it('auto-approves local delivery gates with honest audit and not_applicable evidence when ADR-0074 auto mode is enabled', async () => {
+  it('delivers pure local work through local_no_human_judgment with honest audit and no fake human row', async () => {
     let workerCalls = 0;
     let verifierCalls = 0;
     const h = setupRuntime((options) => {
       const raw = JSON.stringify(options);
       if (isEvaluatorPrompt(raw)) {
         verifierCalls += 1;
-        return evaluatorPass(raw, `auto_local_${verifierCalls}`, ['内容准确']);
+        return evaluatorPass(raw, `local_direct_${verifierCalls}`, ['内容准确']);
       }
       workerCalls += 1;
       if (workerCalls % 2 === 1) {
@@ -1438,16 +1441,15 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
       writeSystemMeta(
         h.db,
         SYSTEM_META_KEYS.uiPrefs,
-        JSON.stringify({ auto_approve_local_checkpoints: true }),
+        JSON.stringify({ auto_approve_local_checkpoints: false }),
       );
       const runId = spawnRun(
         h.runStore,
-        'human:text:auto-local-delivery',
+        'human:text:local-direct-delivery',
         {
           deliverable_count: 1,
           artifact_kind: 'markdown_document',
           artifact_kinds: ['markdown_document'],
-          human_judgment_criteria: ['文风克制'],
         },
         { title: '写一篇随笔', criteria: ['内容准确'] },
       );
@@ -1473,9 +1475,11 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
       const metadata = JSON.parse(audits[0]!.metadata_json) as {
         checkpoint_keys?: string[];
         approved_checkpoint_ids?: string[];
+        reason?: string;
       };
-      expect(metadata.checkpoint_keys?.some((key) => key.startsWith('delivery:'))).toBe(true);
+      expect(metadata.checkpoint_keys).toEqual(['local_no_human_judgment']);
       expect(metadata.approved_checkpoint_ids).toEqual([]);
+      expect(metadata.reason).toBe('local_no_human_judgment');
 
       const handoffRow = h.db
         .prepare(
@@ -1492,7 +1496,7 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
             entry['kind'] === 'human' &&
             entry['check_id'] === 'human.checkpoint' &&
             entry['status'] === 'not_applicable' &&
-            entry['summary_ref'] === 'auto_approved_by_user_pref',
+            entry['summary_ref'] === 'local_no_human_judgment',
         ),
       ).toBe(true);
       expect(
@@ -1508,14 +1512,14 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
     }
   });
 
-  it('keeps manual approval refs and passed human evidence when other local gates auto-pass', async () => {
+  it('keeps criteria and declared checkpoints in one merged human card and records the manual decision', async () => {
     let workerCalls = 0;
     let verifierCalls = 0;
     const h = setupRuntime((options) => {
       const raw = JSON.stringify(options);
       if (isEvaluatorPrompt(raw)) {
         verifierCalls += 1;
-        return evaluatorPass(raw, `auto_mixed_${verifierCalls}`, ['内容准确']);
+        return evaluatorPass(raw, `manual_merged_${verifierCalls}`, ['内容准确']);
       }
       workerCalls += 1;
       if (workerCalls % 2 === 1) {
@@ -1528,14 +1532,9 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
       return textResponse('文章已完成。');
     });
     try {
-      writeSystemMeta(
-        h.db,
-        SYSTEM_META_KEYS.uiPrefs,
-        JSON.stringify({ auto_approve_local_checkpoints: true }),
-      );
       const runId = spawnRun(
         h.runStore,
-        'human:text:mixed-manual-auto',
+        'human:text:manual-merged-card',
         {
           deliverable_count: 1,
           artifact_kind: 'markdown_document',
@@ -1556,7 +1555,10 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
       expect(h.runStore.requireRun(runId).status).toBe('awaiting_user');
       const initialRows = h.checkpointStore.listRowsByRun(runId);
       expect(initialRows).toHaveLength(1);
-      expect(initialRows[0]?.checkpoint_key).toBe('pick_direction');
+      expect(initialRows[0]?.checkpoint_key).toMatch(/^delivery:/);
+      expect(initialRows[0]?.prompt).toContain('文风克制');
+      expect(initialRows[0]?.prompt).toContain('确认方向');
+      expect(initialRows[0]?.prompt).toContain('确认观感');
       expect(initialRows[0]?.status).toBe('pending');
       const approvedId = initialRows[0]!.id;
       const workerCallsAfterFirst = workerCalls;
@@ -1612,28 +1614,20 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
           "SELECT metadata_json FROM audit_logs WHERE action = 'checkpoint.auto_passed' AND target_ref = ?",
         )
         .all(runId) as Array<{ metadata_json: string }>;
-      expect(audits).toHaveLength(1);
-      const metadata = JSON.parse(audits[0]!.metadata_json) as {
-        checkpoint_keys?: string[];
-        approved_checkpoint_ids?: string[];
-      };
-      expect(metadata.checkpoint_keys).toEqual(
-        expect.arrayContaining(['look_check', expect.stringMatching(/^delivery:/)]),
-      );
-      expect(metadata.approved_checkpoint_ids).toEqual([approvedId]);
+      expect(audits).toHaveLength(0);
     } finally {
       h.cleanup();
     }
   });
 
-  it('keeps audit evidence when a declared local checkpoint auto-passes and delivery was already manually approved', async () => {
+  it('asks again when a brief revision adds a declared checkpoint instead of auto-passing it', async () => {
     let workerCalls = 0;
     let verifierCalls = 0;
     const h = setupRuntime((options) => {
       const raw = JSON.stringify(options);
       if (isEvaluatorPrompt(raw)) {
         verifierCalls += 1;
-        return evaluatorPass(raw, `auto_satisfied_${verifierCalls}`, ['内容准确']);
+        return evaluatorPass(raw, `revision_human_${verifierCalls}`, ['内容准确']);
       }
       workerCalls += 1;
       if (workerCalls % 2 === 1) {
@@ -1652,7 +1646,7 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
         artifact_kinds: ['markdown_document'],
         human_judgment_criteria: ['文风克制'],
       };
-      const runId = spawnRun(h.runStore, 'human:text:satisfied-auto-audit', baseBrief, {
+      const runId = spawnRun(h.runStore, 'human:text:revision-adds-checkpoint', baseBrief, {
         title: '写一篇随笔',
         criteria: ['内容准确'],
       });
@@ -1664,9 +1658,9 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
       expect(h.runStore.requireRun(runId).status).toBe('awaiting_user');
       const initialRows = h.checkpointStore.listRowsByRun(runId);
       expect(initialRows).toHaveLength(1);
-      const deliveryRow = initialRows[0]!;
-      expect(deliveryRow.checkpoint_key).toMatch(/^delivery:/);
-      expect(deliveryRow.status).toBe('pending');
+      const initialRow = initialRows[0]!;
+      expect(initialRow.checkpoint_key).toMatch(/^delivery:/);
+      expect(initialRow.status).toBe('pending');
 
       updateRunBrief({
         db: h.db,
@@ -1680,66 +1674,39 @@ describe('ADR-0051 human delivery routing, media floor checks, and verifier boun
           ],
         },
       });
-      writeSystemMeta(
-        h.db,
-        SYSTEM_META_KEYS.uiPrefs,
-        JSON.stringify({ auto_approve_local_checkpoints: true }),
-      );
       decideHumanCheckpoint(checkpointDeps(h), {
-        checkpointId: deliveryRow.id,
+        checkpointId: initialRow.id,
         decision: { decision: 'approved' },
         actorDeviceId: 'dev_test',
       });
       await worker.drainQueuedRuns(1);
 
+      expect(h.runStore.requireRun(runId).status).toBe('awaiting_user');
+      const rowsAfterRevision = h.checkpointStore.listRowsByRun(runId);
+      expect(rowsAfterRevision).toHaveLength(2);
+      const revisedRow = rowsAfterRevision[1]!;
+      expect(revisedRow.id).not.toBe(initialRow.id);
+      expect(revisedRow.status).toBe('pending');
+      expect(revisedRow.prompt).toContain('文风克制');
+      expect(revisedRow.prompt).toContain('确认观感');
+
+      decideHumanCheckpoint(checkpointDeps(h), {
+        checkpointId: revisedRow.id,
+        decision: { decision: 'approved' },
+        actorDeviceId: 'dev_test',
+      });
+      await worker.drainQueuedRuns(1);
       const done = h.runStore.requireRun(runId);
       expect(done.status).toBe('completed');
       expect(done.acceptance_status).toBe('verified_pass');
       expect(presentations.some((item) => item.action === 'deliver')).toBe(true);
-      const finalRows = h.checkpointStore.listRowsByRun(runId);
-      expect(finalRows).toHaveLength(1);
-      expect(finalRows[0]?.id).toBe(deliveryRow.id);
-      expect(finalRows[0]?.status).toBe('approved');
-
-      const handoffRow = h.db
-        .prepare(
-          'SELECT structured_json FROM subagent_handoffs WHERE run_id = ? ORDER BY created_at DESC LIMIT 1',
-        )
-        .get(runId) as { structured_json: string };
-      const handoff = JSON.parse(handoffRow.structured_json) as Record<string, unknown>;
-      expect(handoff['status']).toBe('completed');
-      expect(handoff['checkpoint_refs']).toEqual([deliveryRow.id]);
-      const acceptanceEvidence = handoff['acceptance_evidence'] as Array<Record<string, unknown>>;
-      expect(
-        acceptanceEvidence.some(
-          (entry) =>
-            entry['kind'] === 'human' &&
-            entry['check_id'] === 'human.checkpoint' &&
-            entry['status'] === 'passed' &&
-            entry['evidence_ref'] === deliveryRow.id,
-        ),
-      ).toBe(true);
-      expect(
-        acceptanceEvidence.some(
-          (entry) =>
-            entry['kind'] === 'human' &&
-            entry['check_id'] === 'human.checkpoint' &&
-            entry['status'] === 'not_applicable',
-        ),
-      ).toBe(false);
 
       const audits = h.db
         .prepare(
           "SELECT metadata_json FROM audit_logs WHERE action = 'checkpoint.auto_passed' AND target_ref = ?",
         )
         .all(runId) as Array<{ metadata_json: string }>;
-      expect(audits).toHaveLength(1);
-      const metadata = JSON.parse(audits[0]!.metadata_json) as {
-        checkpoint_keys?: string[];
-        approved_checkpoint_ids?: string[];
-      };
-      expect(metadata.checkpoint_keys).toEqual(['look_check']);
-      expect(metadata.approved_checkpoint_ids).toEqual([deliveryRow.id]);
+      expect(audits).toHaveLength(0);
     } finally {
       h.cleanup();
     }

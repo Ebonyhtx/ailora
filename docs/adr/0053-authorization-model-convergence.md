@@ -1,6 +1,7 @@
 # ADR-0053 · Authorization Model Convergence
 
 - **Status**: Accepted and implemented (2026-12-17)
+- **Amended by**: ADR-0083 (single `autonomy_grants` ledger and `PermissionEngine` replace capability grants/non-payment pre-approvals/browser session grants; Settings projects `Ailora 自己会做的事`)
 - **Scope**: Approval / Capability Catalog / Interaction / Protocol / Web UI / Testing
 - **Amends**: ADR-0023 (connector policy), ADR-0031 (scoped pre-approvals), ADR-0046 (browser session / package-install authorization and red lines)
 - **Related**: ADR-0037 (capability switches), ADR-0047 (role boundaries)

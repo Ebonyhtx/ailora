@@ -42,35 +42,29 @@ const SettingsPatchSchema = z
     heartbeat_enabled: z.boolean().optional(),
     heartbeat_checks_per_day: z.number().int().min(1).max(4).optional(),
     auto_approve_personality_edits: z.boolean().optional(),
-    auto_approve_local_checkpoints: z.boolean().optional(),
     show_receipt_entry: z.boolean().optional(),
   })
   .strict();
 
-const UiPrefsSchema = z
-  .object({
-    font_scale: z
-      .enum(['small', 'compact', 'comfortable', 'large', 'xlarge'])
-      .default('comfortable'),
-    motion_intensity: z.enum(['full', 'soft', 'off']).default('full'),
-    quiet_hours_enabled: z.boolean().default(true),
-    quiet_hours_start: z
-      .string()
-      .regex(/^\d{2}:\d{2}$/)
-      .default('23:00'),
-    quiet_hours_end: z
-      .string()
-      .regex(/^\d{2}:\d{2}$/)
-      .default('07:30'),
-    proactive_reminders_enabled: z.boolean().default(true),
-    max_proactive_per_day: z.number().int().min(0).max(999).default(3),
-    heartbeat_enabled: z.boolean().default(true),
-    heartbeat_checks_per_day: z.number().int().min(1).max(4).default(3),
-    auto_approve_personality_edits: z.boolean().default(true),
-    auto_approve_local_checkpoints: z.boolean().default(false),
-    show_receipt_entry: z.boolean().default(false),
-  })
-  .strict();
+const UiPrefsSchema = z.object({
+  font_scale: z.enum(['small', 'compact', 'comfortable', 'large', 'xlarge']).default('comfortable'),
+  motion_intensity: z.enum(['full', 'soft', 'off']).default('full'),
+  quiet_hours_enabled: z.boolean().default(true),
+  quiet_hours_start: z
+    .string()
+    .regex(/^\d{2}:\d{2}$/)
+    .default('23:00'),
+  quiet_hours_end: z
+    .string()
+    .regex(/^\d{2}:\d{2}$/)
+    .default('07:30'),
+  proactive_reminders_enabled: z.boolean().default(true),
+  max_proactive_per_day: z.number().int().min(0).max(999).default(3),
+  heartbeat_enabled: z.boolean().default(true),
+  heartbeat_checks_per_day: z.number().int().min(1).max(4).default(3),
+  auto_approve_personality_edits: z.boolean().default(true),
+  show_receipt_entry: z.boolean().default(false),
+});
 
 export function registerSettingsCharRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
   const workspaceDataDir = deps.workspaceDataDir;
@@ -176,9 +170,6 @@ export function registerSettingsCharRoutes(app: Hono<HonoEnv>, deps: Interaction
       ...(body.auto_approve_personality_edits !== undefined
         ? { auto_approve_personality_edits: body.auto_approve_personality_edits }
         : {}),
-      ...(body.auto_approve_local_checkpoints !== undefined
-        ? { auto_approve_local_checkpoints: body.auto_approve_local_checkpoints }
-        : {}),
       ...(body.show_receipt_entry !== undefined
         ? { show_receipt_entry: body.show_receipt_entry }
         : {}),
@@ -219,7 +210,6 @@ export function registerSettingsCharRoutes(app: Hono<HonoEnv>, deps: Interaction
         body.heartbeat_enabled !== undefined ||
         body.heartbeat_checks_per_day !== undefined ||
         body.auto_approve_personality_edits !== undefined ||
-        body.auto_approve_local_checkpoints !== undefined ||
         body.show_receipt_entry !== undefined
       ) {
         deps.db

@@ -10,11 +10,7 @@ import {
   type RouteDecision,
 } from '@ailora/protocol';
 import { CheckpointStore } from '../../approval/index.js';
-import {
-  AUTO_APPROVE_LOCAL_CHECKPOINT_KINDS,
-  isLocalAutoCheckpointEnabled,
-  runHasExternalCommitment,
-} from '../../config/system-meta.js';
+import { resolveLocalHumanGatePolicy, runHasExternalCommitment } from '../../config/system-meta.js';
 import type { RunRow } from '../checkpointer.js';
 import {
   runtimeSafeTitle,
@@ -23,6 +19,8 @@ import {
   type BriefJson,
   type CollectedArtifact,
 } from './artifacts.js';
+
+export const LOCAL_NO_HUMAN_JUDGMENT_KEY = 'local_no_human_judgment';
 
 export interface HumanDeliveryGateResult {
   readonly kind: 'none' | 'satisfied' | 'auto_approved' | 'suspend';
@@ -122,11 +120,79 @@ export function buildDeliveryCheckpointEvidence(
   return refs.slice(0, 12);
 }
 
+function declaredCheckpoints(brief: BriefJson): HumanCheckpointDeclaration[] {
+  return (brief.human_checkpoints ?? []).filter((cp): cp is HumanCheckpointDeclaration =>
+    Boolean(
+      cp &&
+      typeof cp.id === 'string' &&
+      cp.id.trim().length > 0 &&
+      typeof cp.title === 'string' &&
+      cp.title.trim().length > 0 &&
+      cp.required !== false,
+    ),
+  );
+}
+
+function routeNeedsHumanJudgment(routeDecision: RouteDecision): boolean {
+  if (
+    routeDecision.route === 'human_checkpoint' ||
+    routeDecision.route === 'external_commitment' ||
+    routeDecision.human_checkpoint_required
+  ) {
+    return true;
+  }
+  if (routeDecision.human_checkpoint_reasons.length > 0) return true;
+  return routeDecision.reason_codes.some((code) =>
+    [
+      'human_judgment',
+      'declared_human_criteria',
+      'human_only_artifact_kind',
+      'declared_checkpoint',
+      'external_commitment',
+      'artifact_kind_not_verifiable',
+    ].includes(code),
+  );
+}
+
+function promptWithDeclared(
+  base: string,
+  declared: readonly HumanCheckpointDeclaration[],
+  criteria: readonly string[],
+  options: {
+    readonly externalCommitment: boolean;
+    readonly humanOnlyKind: boolean;
+  },
+): string {
+  const parts: string[] = [base];
+  if (options.humanOnlyKind) {
+    parts.push('这件成品需要你亲自看过再决定。');
+  }
+  if (options.externalCommitment) {
+    parts.push('这一项涉及对外承诺或对外发送，需要你亲自确认后再继续。');
+  }
+  if (criteria.length > 0) {
+    parts.push(
+      `需要你亲自判断：\n${criteria
+        .slice(0, 6)
+        .map((criterion) => `- ${criterion.slice(0, 200)}`)
+        .join('\n')}`,
+    );
+  }
+  if (declared.length > 0) {
+    const sections = declared
+      .slice(0, 6)
+      .map((cp) => `- ${safeText(cp.title, 80, '确认')}：${safeText(cp.prompt ?? '', 180, '')}`);
+    parts.push(`需要你一起确认：\n${sections.join('\n')}`);
+  }
+  return parts.join('\n').slice(0, 1200);
+}
+
 /**
- * Orthogonal human delivery gate (ADR-0051 / ADR-0069 Phase 3): runs after Layer 0 carrier
- * floor and any machine evaluator passed, never overrides a failed carrier/evaluator result.
- * Human judgment criteria are only ever placed in human checkpoint prompts, never evaluator
- * prompts or packets. External commitment always requires a human delivery confirmation.
+ * Orthogonal human delivery gate (ADR-0051 / ADR-0069, amended by ADR-0083): runs after the
+ * carrier floor and machine evaluator passed. Pure local deliveries without any human
+ * judgment signal are delivered directly (`local_no_human_judgment`); every declared human
+ * criterion/checkpoint, subjective artifact kind, spend, or external commitment is merged
+ * into one human card whose standards and evidence are preserved.
  */
 export function resolveHumanDeliveryGate(params: {
   readonly db: DatabaseSync;
@@ -137,17 +203,7 @@ export function resolveHumanDeliveryGate(params: {
   readonly allEvidence: readonly AcceptanceEvidence[];
   readonly workspaceSubdir: string;
 }): HumanDeliveryGateResult {
-  const declaredRequired = (params.brief.human_checkpoints ?? []).filter(
-    (cp): cp is HumanCheckpointDeclaration =>
-      Boolean(
-        cp &&
-        typeof cp.id === 'string' &&
-        cp.id.trim().length > 0 &&
-        typeof cp.title === 'string' &&
-        cp.title.trim().length > 0 &&
-        cp.required !== false,
-      ),
-  );
+  const declaredRequired = declaredCheckpoints(params.brief);
   const briefKinds =
     params.brief.artifact_kinds && params.brief.artifact_kinds.length > 0
       ? params.brief.artifact_kinds
@@ -157,9 +213,9 @@ export function resolveHumanDeliveryGate(params: {
   const briefHasHumanOnlyKind = briefKinds.some(
     (kind) => typeof kind === 'string' && isHumanOnlyArtifactKind(kind.trim()),
   );
-  const briefHasDeclaredHumanCriteria = (params.brief.human_judgment_criteria ?? []).some(
-    (criterion) => String(criterion).trim().length > 0,
-  );
+  const humanCriteriaText = (params.brief.human_judgment_criteria ?? [])
+    .map((criterion) => String(criterion).trim())
+    .filter(Boolean);
   const externalCommitment =
     params.routeDecision.route === 'external_commitment' ||
     params.routeDecision.matched_rule_id === 'R-EVAL-EXT-01' ||
@@ -168,14 +224,23 @@ export function resolveHumanDeliveryGate(params: {
     params.brief.external_commitment === true ||
     params.routeDecision.reason_codes.includes('external_commitment') ||
     runHasExternalCommitment(params.db, params.run.id);
-  const humanRequired =
-    params.routeDecision.human_checkpoint_required ||
-    declaredRequired.length > 0 ||
-    briefHasHumanOnlyKind ||
-    briefHasDeclaredHumanCriteria ||
-    externalCommitment;
-  if (!humanRequired) return { kind: 'none' };
-  if (params.artifacts.length === 0 && !externalCommitment) return { kind: 'none' };
+  const hasSpend = declaredRequired.some((cp) => cp.kind === 'spend');
+  const routeNeedsHuman = routeNeedsHumanJudgment(params.routeDecision);
+  const policy = resolveLocalHumanGatePolicy({
+    hasExternalCommitment: externalCommitment,
+    hasSpend,
+    declaredCheckpointCount: declaredRequired.length,
+    humanJudgmentCriteriaCount: humanCriteriaText.length,
+    hasHumanOnlyArtifactKind: briefHasHumanOnlyKind,
+    routeNeedsHuman,
+  });
+  if (!policy.human_required) {
+    if (params.artifacts.length === 0) return { kind: 'none' };
+    return {
+      kind: 'auto_approved',
+      autoApprovedKeys: [LOCAL_NO_HUMAN_JUDGMENT_KEY],
+    };
+  }
 
   const rows = new CheckpointStore(params.db).listRowsByRun(params.run.id);
   const latestByKey = (key: string) => rows.filter((row) => row.checkpoint_key === key).at(-1);
@@ -185,152 +250,117 @@ export function resolveHumanDeliveryGate(params: {
     params.workspaceSubdir,
   );
 
-  const autoModeEnabled = !externalCommitment && isLocalAutoCheckpointEnabled(params.db);
-  const autoApprovedKeys: string[] = [];
   const approvedCheckpointIds: string[] = [];
   const recordApproved = (id: string): void => {
     if (!approvedCheckpointIds.includes(id)) approvedCheckpointIds.push(id);
   };
-  let lastApprovedDeclaredId: string | undefined;
-
+  const approvedDeclared: string[] = [];
+  const unapprovedDeclared: HumanCheckpointDeclaration[] = [];
   for (const cp of declaredRequired) {
     const latest = latestByKey(cp.id);
     if (latest?.status === 'approved') {
-      lastApprovedDeclaredId = latest.id;
+      approvedDeclared.push(latest.id);
       recordApproved(latest.id);
-      continue;
+    } else {
+      unapprovedDeclared.push(cp);
     }
-    // Auto mode only skips a checkpoint that has no prior human decision (or whose prior
-    // card was explicitly cancelled). Pending, changes_requested, and rejected decisions
-    // must never be overridden by enabling the preference later.
-    const canAutoSkip = autoModeEnabled && (!latest || latest.status === 'cancelled');
-    if (canAutoSkip && AUTO_APPROVE_LOCAL_CHECKPOINT_KINDS.has(cp.kind)) {
-      autoApprovedKeys.push(cp.id);
-      continue;
-    }
-    const title = safeText(cp.title, 120, '确认');
-    const prompt = safeText(
-      cp.prompt ?? '请确认这一项是否可以继续。',
-      1200,
-      '请确认这一项是否可以继续。',
-    );
-    const request = HumanCheckpointRequestSchema.parse({
-      checkpoint_key: cp.id,
-      kind: cp.kind,
-      title,
-      prompt,
-      evidence,
-      allow_comment: true,
-    });
-    return { kind: 'suspend', request };
   }
-
-  const requiresDeliveryApproval =
-    externalCommitment ||
-    params.routeDecision.route === 'human_checkpoint' ||
-    params.routeDecision.human_checkpoint_reasons.some((reason) =>
-      [
-        'declared_human_criteria',
-        'human_only_artifact_kind',
-        'declared_checkpoint',
-        'external_commitment',
-      ].includes(reason),
-    ) ||
-    params.routeDecision.reason_codes.includes('artifact_kind_not_verifiable') ||
-    params.routeDecision.reason_codes.includes('human_judgment') ||
-    briefHasHumanOnlyKind ||
-    briefHasDeclaredHumanCriteria;
   const approvedFields =
     approvedCheckpointIds.length > 0
       ? {
-          ...(lastApprovedDeclaredId ? { checkpointId: lastApprovedDeclaredId } : {}),
+          ...(approvedCheckpointIds[approvedCheckpointIds.length - 1]
+            ? { checkpointId: approvedCheckpointIds[approvedCheckpointIds.length - 1] }
+            : {}),
           approvedCheckpointIds,
         }
       : {};
-  if (!requiresDeliveryApproval) {
-    if (autoApprovedKeys.length > 0) {
-      return { kind: 'auto_approved', autoApprovedKeys, ...approvedFields };
-    }
-    return {
-      kind: 'satisfied',
-      ...(lastApprovedDeclaredId ? { checkpointId: lastApprovedDeclaredId } : {}),
-      ...(approvedCheckpointIds.length > 0 ? { approvedCheckpointIds } : {}),
-    };
+
+  // Single declared checkpoint without combined standards keeps its original key.
+  const singleDeclaredOnly =
+    declaredRequired.length === 1 &&
+    unapprovedDeclared.length === 1 &&
+    humanCriteriaText.length === 0 &&
+    !briefHasHumanOnlyKind &&
+    !externalCommitment;
+  if (singleDeclaredOnly) {
+    const cp = declaredRequired[0]!;
+    const request = HumanCheckpointRequestSchema.parse({
+      checkpoint_key: cp.id,
+      kind: cp.kind,
+      title: safeText(cp.title, 120, '确认'),
+      prompt: safeText(
+        cp.prompt ?? '请确认这一项是否可以继续。',
+        1200,
+        '请确认这一项是否可以继续。',
+      ),
+      evidence,
+      allow_comment: true,
+    });
+    return { kind: 'suspend', request, ...approvedFields };
+  }
+
+  // Every declared human checkpoint is already approved and nothing else requires judgment.
+  if (
+    declaredRequired.length > 0 &&
+    unapprovedDeclared.length === 0 &&
+    humanCriteriaText.length === 0 &&
+    !briefHasHumanOnlyKind &&
+    !externalCommitment
+  ) {
+    return { kind: 'satisfied', ...approvedFields };
   }
 
   const fingerprint = sha256Hex(
-    params.artifacts
-      .map(
-        (artifact) =>
-          `${artifact.libraryItemId ?? artifact.artifactId}:${artifact.sha256 ?? ''}:${artifact.bytes}:${artifact.kind}`,
-      )
-      .sort()
-      .join('|') || `${params.run.id}:external_commitment`,
+    [
+      params.artifacts
+        .map(
+          (artifact) =>
+            `${artifact.libraryItemId ?? artifact.artifactId}:${artifact.sha256 ?? ''}:${artifact.bytes}:${artifact.kind}`,
+        )
+        .sort()
+        .join('|'),
+      declaredRequired.map((cp) => `${cp.id}:${cp.kind}:${cp.title}`).join('|'),
+      humanCriteriaText.join('|'),
+      externalCommitment ? 'external' : '',
+    ].join('||') || `${params.run.id}:human`,
   ).slice(0, 16);
-  const deliveryKey = `delivery:${fingerprint}`;
-  const latestDelivery = latestByKey(deliveryKey);
-  if (latestDelivery?.status === 'approved') {
-    recordApproved(latestDelivery.id);
+  const combinedKey = `delivery:${fingerprint}`;
+  const latestCombined = latestByKey(combinedKey);
+  if (latestCombined?.status === 'approved') {
+    recordApproved(latestCombined.id);
     return {
       kind: 'satisfied',
-      checkpointId: latestDelivery.id,
+      checkpointId: latestCombined.id,
       ...(approvedCheckpointIds.length > 0 ? { approvedCheckpointIds } : {}),
-      ...(autoApprovedKeys.length > 0 ? { autoApprovedKeys } : {}),
-    };
-  }
-  const humanCriteriaText = (params.brief.human_judgment_criteria ?? [])
-    .map((criterion) => String(criterion).trim())
-    .filter(Boolean);
-  const approvedDeclaredDelivery = rows
-    .filter(
-      (row) =>
-        row.status === 'approved' &&
-        row.kind === 'delivery' &&
-        declaredRequired.some((cp) => cp.id === row.checkpoint_key),
-    )
-    .at(-1);
-  if (approvedDeclaredDelivery && humanCriteriaText.length === 0) {
-    recordApproved(approvedDeclaredDelivery.id);
-    return {
-      kind: 'satisfied',
-      checkpointId: approvedDeclaredDelivery.id,
-      ...(approvedCheckpointIds.length > 0 ? { approvedCheckpointIds } : {}),
-      ...(autoApprovedKeys.length > 0 ? { autoApprovedKeys } : {}),
-    };
-  }
-  const canAutoApproveDelivery =
-    autoModeEnabled && (!latestDelivery || latestDelivery.status === 'cancelled');
-  if (canAutoApproveDelivery) {
-    autoApprovedKeys.push(deliveryKey);
-    return {
-      kind: 'auto_approved',
-      autoApprovedKeys,
-      ...(approvedCheckpointIds.length > 0
-        ? {
-            checkpointId: approvedCheckpointIds[approvedCheckpointIds.length - 1],
-            approvedCheckpointIds,
-          }
-        : {}),
     };
   }
 
-  let prompt = '请确认是否按当前版本交付；如需调整，请写修改意见。';
-  if (externalCommitment) {
-    prompt += '\n这一项涉及对外承诺或对外发送，需要你亲自确认后再继续。';
-  }
-  if (humanCriteriaText.length > 0) {
-    prompt += `\n需要你亲自判断：\n${humanCriteriaText
-      .slice(0, 6)
-      .map((criterion) => `- ${criterion.slice(0, 200)}`)
-      .join('\n')}`;
-  }
+  const distinctKinds = [...new Set(declaredRequired.map((cp) => cp.kind))];
+  const kind =
+    distinctKinds.length === 1 && declaredRequired.length > 0
+      ? distinctKinds[0]!
+      : declaredRequired.some((cp) => cp.kind === 'aesthetic')
+        ? 'aesthetic'
+        : 'delivery';
+  const title =
+    declaredRequired.length === 1
+      ? safeText(declaredRequired[0]!.title, 120, '确认')
+      : declaredRequired.length > 1
+        ? `需要你确认：${runtimeSafeTitle(params.run)}`.slice(0, 120)
+        : `确认交付：${runtimeSafeTitle(params.run)}`.slice(0, 120);
+  const prompt = promptWithDeclared(
+    '请确认是否按当前版本交付；如需调整，请写修改意见。',
+    declaredRequired.filter((cp) => unapprovedDeclared.includes(cp)),
+    humanCriteriaText,
+    { externalCommitment, humanOnlyKind: briefHasHumanOnlyKind },
+  );
   const request = HumanCheckpointRequestSchema.parse({
-    checkpoint_key: deliveryKey,
-    kind: 'delivery',
-    title: `确认交付：${runtimeSafeTitle(params.run)}`.slice(0, 120),
-    prompt: prompt.slice(0, 1200),
+    checkpoint_key: combinedKey,
+    kind,
+    title,
+    prompt,
     evidence,
     allow_comment: true,
   });
-  return { kind: 'suspend', request };
+  return { kind: 'suspend', request, ...approvedFields };
 }

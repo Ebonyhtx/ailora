@@ -3,6 +3,7 @@ import { AiloraError } from '@ailora/protocol';
 import type {
   AppIconSpec,
   ApprovalScope,
+  AutonomyOffer,
   BrowserSessionPort,
   CheckpointSpend,
   HumanCheckpointRequest,
@@ -139,10 +140,7 @@ export interface WorkerDeskBridge {
     readonly riskTier: RiskTier;
     readonly expiresAt: string | null;
     readonly routineId?: string | undefined;
-    readonly allowRemember?: boolean | undefined;
-    readonly allowScopeGrant?: boolean | undefined;
-    readonly allowReversibleWriteGrant?: boolean | undefined;
-    readonly allowBrowserSession?: boolean | undefined;
+    readonly autonomyOffers?: readonly AutonomyOffer[] | undefined;
     readonly useCase?: string | undefined;
   }) => void;
 

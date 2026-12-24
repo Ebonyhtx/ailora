@@ -113,6 +113,11 @@ export interface FootprintCopy {
   readonly permissionsLabel: string;
   readonly permissionAuto: string;
   readonly permissionAsk: string;
+  readonly permissionSummaryPrefix: string;
+  readonly permissionSummaryAuto: (count: number) => string;
+  readonly permissionSummaryAsked: (count: number) => string;
+  readonly permissionSummaryGranted: (count: number) => string;
+  readonly permissionSummaryDetailsToggle: string;
   readonly runHistoryHeading: string;
   readonly noRunsRecorded: string;
   readonly historyShowFewer: string;
@@ -232,6 +237,11 @@ export const FOOTPRINT_ZH: FootprintCopy = {
   permissionsLabel: '权限',
   permissionAuto: '按时自动执行',
   permissionAsk: '涉及动作先请示',
+  permissionSummaryPrefix: '这件事里：',
+  permissionSummaryAuto: (count) => `自己处理 ${count} 项`,
+  permissionSummaryAsked: (count) => `问过你 ${count} 次`,
+  permissionSummaryGranted: (count) => `你允许过 ${count} 项`,
+  permissionSummaryDetailsToggle: '看看细节',
   runHistoryHeading: '运行记录',
   noRunsRecorded: '还没有触发记录。',
   historyShowFewer: '收起记录',
@@ -353,6 +363,11 @@ export const FOOTPRINT_EN: FootprintCopy = {
   permissionsLabel: 'Permissions',
   permissionAuto: 'Run quietly',
   permissionAsk: 'Ask first',
+  permissionSummaryPrefix: 'In this task: ',
+  permissionSummaryAuto: (count) => `handled ${count} on its own`,
+  permissionSummaryAsked: (count) => `asked you ${count} times`,
+  permissionSummaryGranted: (count) => `you allowed ${count}`,
+  permissionSummaryDetailsToggle: 'See details',
   runHistoryHeading: 'Run history',
   noRunsRecorded: 'No runs recorded yet.',
   historyShowFewer: 'Show fewer',

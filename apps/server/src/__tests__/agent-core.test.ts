@@ -2475,6 +2475,10 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
         'explicit `{ type: "board_preview", board_id, slug, title }` block',
       );
       expect(AILORA_SELF_HANDBOOK).toContain('app_bundle');
+      expect(AILORA_SELF_HANDBOOK).toContain('local_no_human_judgment');
+      expect(AILORA_SELF_HANDBOOK).toContain('read-source handover');
+      expect(AILORA_SELF_HANDBOOK).toContain('Ailora 自己会做的事');
+      expect(AILORA_SELF_HANDBOOK).not.toContain('auto_approve_local_checkpoints');
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
@@ -2504,6 +2508,10 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('explicit `file` block');
     expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('app_bundle');
     expect(handbookDoc).toContain(`current version \`${AILORA_HANDBOOK_VERSION}\``);
+    expect(handbookDoc).toContain('Ailora 自己会做的事');
+    expect(handbookDoc).toContain('local_no_human_judgment');
+    expect(handbookDoc).toContain('requires_confirmation');
+    expect(handbookDoc).not.toContain('auto_approve_local_checkpoints');
     expect(handbookDoc).toContain('HTML app items');
     expect(handbookDoc).toContain('explicit `file` block');
     expect(handbookDoc).toContain('explicit `board_preview` block');
@@ -2645,13 +2653,14 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       const defaultSettings = (await defaultRes.json()) as {
         ui_prefs: {
           auto_approve_personality_edits: boolean;
-          auto_approve_local_checkpoints: boolean;
           show_receipt_entry: boolean;
           motion_intensity: string;
         };
       };
       expect(defaultSettings.ui_prefs.auto_approve_personality_edits).toBe(true);
-      expect(defaultSettings.ui_prefs.auto_approve_local_checkpoints).toBe(false);
+      expect(
+        (defaultSettings.ui_prefs as Record<string, unknown>)['auto_approve_local_checkpoints'],
+      ).toBeUndefined();
       expect(defaultSettings.ui_prefs.show_receipt_entry).toBe(false);
       expect(defaultSettings.ui_prefs.motion_intensity).toBe('full');
       const pausedBefore = ctx.db

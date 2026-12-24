@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { isReversibleWriteGrantUseCase, normalizeOrigin } from '@ailora/protocol';
+import { normalizeOrigin } from '@ailora/protocol';
 import { Globe } from 'lucide-react';
 import {
   AnimatedEye,
   AnimatedArrowLeft as ArrowLeft,
+  AnimatedChevronDown as ChevronDown,
   AnimatedChevronRight as ChevronRight,
   AnimatedEyeOff as EyeOff,
   AnimatedPlus as Plus,
@@ -11,24 +12,30 @@ import {
 } from '../motion/icons/index.js';
 import { Switch } from '../ui/Switch.js';
 import { ConfirmDialog } from '../ui/ConfirmDialog.js';
+import {
+  Disclosure,
+  DisclosureContent,
+  DisclosureTrigger,
+} from '../motion-primitives/disclosure.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import { getSettingsCopy } from '../../lib/copy/settings-bundle.js';
 import { formatSettingsCopy, type SettingsCopy } from '../../lib/copy/settings.js';
-import { capabilityLabel } from '../../lib/capability-labels.js';
 import type {
   ApprovalPolicyState,
-  AuthorizationEntry,
+  AutonomyGrantView,
   LocaleCode,
+  PermissionActivityView,
   PersonalVaultItem,
   PersonalVaultPayload,
 } from '../../lib/types.js';
-import { ProviderLogo } from '../ProviderLogo.js';
 import { SettingsConfirmDialog } from './SettingsConfirmDialog.js';
+import { pickLocaleText } from '../../lib/i18n.js';
 
 export interface SecuritySectionProps {
   readonly locale: LocaleCode;
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
-  readonly authorizations?: readonly AuthorizationEntry[] | undefined;
+  readonly authorizations?: readonly AutonomyGrantView[] | undefined;
+  readonly recentPermissionActivity?: readonly PermissionActivityView[] | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
   readonly onPatchApprovalPolicy?:
     ((patch: { web_fetch?: 'auto' | 'ask' | undefined }) => Promise<void>) | undefined;
@@ -74,82 +81,51 @@ function maskAccount(value: string): string {
   return `${clean.slice(0, 1)}***${clean.slice(-1)}`;
 }
 
-function describeCapability(
-  row: Pick<
-    AuthorizationEntry,
-    'connector' | 'destination' | 'use_case' | 'destination_label_zh' | 'destination_label_en'
-  >,
-  settings: SettingsCopy,
-  locale: LocaleCode,
-): string {
-  const label = capabilityLabel(row.connector, row.use_case, locale);
-  const dest = row.destination.trim();
-  if (!dest || dest === row.connector || /^tasks\//.test(dest)) return label;
-  const readable =
-    row.use_case === 'worker_package_install' || isReversibleWriteGrantUseCase(row.use_case)
-      ? (row[settings.security.destinationLabelKey] ?? dest)
-      : dest;
-  return `${label} · ${readable}`;
-}
+const GRANT_KIND_ORDER: Readonly<Record<string, number>> = {
+  project: 0,
+  email_recipient: 1,
+  site: 2,
+  read_source: 3,
+  package_set: 4,
+};
 
-function describeAuthorizationMeta(
-  row: AuthorizationEntry,
+function describeGrantDetail(
+  row: AutonomyGrantView,
   locale: LocaleCode,
   settings: SettingsCopy,
-): { readonly typeLabel: string; readonly details: string } {
-  const scopeLabel =
-    row.kind === 'capability_grant'
-      ? isReversibleWriteGrantUseCase(row.use_case)
-        ? settings.security.capabilityReversibleWriteGrant
-        : settings.security.capabilityGrant
-      : row.kind === 'browser_session_grant'
-        ? settings.security.capabilityBrowserSessionGrant
-        : row.routine_id
-          ? settings.security.capabilityRoutineAuthorization
-          : settings.security.capabilityScopedPreapproval;
-  const details: string[] = [scopeLabel];
-  const expiryText = (() => {
-    if (!row.expires_at) return null;
+): string {
+  const detail = pickLocaleText(locale, row.detail_zh, row.detail_en);
+  const parts: string[] = [detail];
+  if (row.expires_at) {
     const expiresMs = Date.parse(row.expires_at);
-    if (!Number.isFinite(expiresMs)) return null;
-    const formatted = new Intl.DateTimeFormat(locale, {
-      month: 'numeric',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(expiresMs));
-    return formatSettingsCopy(settings.security.expiresTemplate, { date: formatted });
-  })();
-  if (row.kind === 'preapproval') {
-    if (row.max_actions !== null) {
-      const used = row.used_count ?? 0;
-      const remaining = row.remaining_actions ?? Math.max(0, row.max_actions - used);
-      details.push(
-        row.routine_id
-          ? formatSettingsCopy(settings.security.usedOfMaxLeftTemplate, {
-              used,
-              max: row.max_actions,
-              remaining,
-            })
-          : formatSettingsCopy(settings.security.remainingTemplate, { remaining }),
-      );
-    } else {
-      details.push(settings.security.unlimited);
+    if (Number.isFinite(expiresMs)) {
+      const formatted = new Intl.DateTimeFormat(locale, {
+        month: 'numeric',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(new Date(expiresMs));
+      parts.push(formatSettingsCopy(settings.security.expiresTemplate, { date: formatted }));
     }
-    if (expiryText) details.push(expiryText);
-  } else if (row.kind === 'browser_session_grant') {
-    details.push(
-      row.action_class === 'click' ? settings.security.actionClick : settings.security.actionType,
-    );
-    if (expiryText) details.push(expiryText);
   }
-  return { typeLabel: scopeLabel, details: details.join(' · ') };
+  if (row.max_actions !== null) {
+    const remaining = row.remaining_actions ?? Math.max(0, row.max_actions - row.used_count);
+    parts.push(
+      formatSettingsCopy(settings.security.usedOfMaxLeftTemplate, {
+        used: row.used_count,
+        max: row.max_actions,
+        remaining,
+      }),
+    );
+  }
+  return parts.filter(Boolean).join(' · ');
 }
 
 export function SecuritySection({
   locale,
   approvalPolicy,
   authorizations = [],
+  recentPermissionActivity = [],
   personalVault,
   onPatchApprovalPolicy,
   onRevokeAuthorization,
@@ -177,9 +153,15 @@ export function SecuritySection({
   const [pendingWeb, setPendingWeb] = useState(false);
   const [webConfirmNext, setWebConfirmNext] = useState<boolean | null>(null);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [pendingRevoke, setPendingRevoke] = useState<AutonomyGrantView | null>(null);
 
   const webEnabled = approvalPolicy?.web_fetch !== 'ask';
-  const authorizationRows = authorizations;
+  const authorizationRows = [...authorizations].sort(
+    (left, right) =>
+      (GRANT_KIND_ORDER[left.kind] ?? 9) - (GRANT_KIND_ORDER[right.kind] ?? 9) ||
+      right.created_at.localeCompare(left.created_at),
+  );
+  const recentActivity = recentPermissionActivity.slice(0, 5);
   const vaultItems = personalVault?.items ?? [];
   const normalizedSitePreview = siteUrlInput.trim()
     ? normalizeOrigin(siteUrlInput, { assumeHttps: true })
@@ -329,35 +311,65 @@ export function SecuritySection({
           </p>
         ) : (
           <ul className="settings-list">
-            {authorizationRows.map((row) => {
-              const meta = describeAuthorizationMeta(row, locale, copy.settings);
-              return (
-                <li key={`${row.kind}:${row.id}`} className="settings-list-row">
-                  <span className="settings-list-label">
-                    <span className="settings-capability-label">
-                      <ProviderLogo id={row.connector} size={15} />
-                      <span>{describeCapability(row, copy.settings, locale)}</span>
-                    </span>
-                    <span className="settings-row-desc" style={{ display: 'block' }}>
-                      {meta.details}
-                    </span>
+            {authorizationRows.map((row) => (
+              <li
+                key={row.id}
+                className="settings-list-row"
+                data-grant-kind={row.kind}
+                data-testid="autonomy-grant-row"
+              >
+                <span className="settings-list-label">
+                  <span className="settings-capability-label">
+                    <span>{pickLocaleText(locale, row.title_zh, row.title_en)}</span>
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void onRevokeAuthorization(row.id)
-                        .then(() => onNotify(copy.settings.security.capabilityRevokedToast, 'info'))
-                        .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
-                    }}
-                    className="settings-link-danger"
-                  >
-                    {copy.settings.security.revokeBtn}
-                  </button>
-                </li>
-              );
-            })}
+                  <span className="settings-row-desc" style={{ display: 'block' }}>
+                    {describeGrantDetail(row, locale, copy.settings)}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPendingRevoke(row)}
+                  className="settings-link-danger"
+                >
+                  {copy.settings.security.revokeBtn}
+                </button>
+              </li>
+            ))}
           </ul>
         )}
+        {recentActivity.length > 0 ? (
+          <Disclosure className="settings-capability-recent">
+            <DisclosureTrigger className="request-fold-trigger">
+              {({ open }) => (
+                <>
+                  <span>{copy.settings.security.permissionActivityTitle}</span>
+                  <ChevronDown
+                    size={16}
+                    aria-hidden="true"
+                    style={{ transform: open ? 'rotate(180deg)' : undefined }}
+                  />
+                </>
+              )}
+            </DisclosureTrigger>
+            <DisclosureContent>
+              <ul className="settings-capability-activity-list">
+                {recentActivity.map((item) => (
+                  <li key={item.id} className="settings-capability-activity-item">
+                    <span>{pickLocaleText(locale, item.summary_zh, item.summary_en)}</span>
+                    <time dateTime={item.created_at} className="settings-row-desc">
+                      {new Intl.DateTimeFormat(locale, {
+                        month: 'numeric',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      }).format(new Date(item.created_at))}
+                    </time>
+                  </li>
+                ))}
+              </ul>
+            </DisclosureContent>
+          </Disclosure>
+        ) : null}
         {onResetPermissions ? (
           <div className="settings-capability-footer">
             <button
@@ -651,6 +663,22 @@ export function SecuritySection({
         cancelLabel={copy.cancelAction}
         onCancel={() => setWebConfirmNext(null)}
         onConfirm={confirmWebToggle}
+      />
+      <SettingsConfirmDialog
+        open={pendingRevoke !== null}
+        title={copy.settings.security.revokeGrantConfirmTitle}
+        body={copy.settings.security.revokeGrantConfirmBody}
+        confirmLabel={copy.settings.security.revokeGrantConfirmConfirm}
+        cancelLabel={copy.settings.security.revokeGrantConfirmCancel}
+        onCancel={() => setPendingRevoke(null)}
+        onConfirm={() => {
+          const target = pendingRevoke;
+          setPendingRevoke(null);
+          if (!target || !onRevokeAuthorization) return;
+          void onRevokeAuthorization(target.id)
+            .then(() => onNotify(copy.settings.security.capabilityRevokedToast, 'info'))
+            .catch((err) => onNotify(formatLocalizedError(err, locale), 'error'));
+        }}
       />
       <ConfirmDialog
         open={pendingDelete !== null}

@@ -1,11 +1,14 @@
 import type {
   AppDeclaredAction,
   AppIconSpec,
+  AutonomyGrantView,
+  AutonomyOffer,
   ContentBlock,
   DecisionPortConfig,
   DeliveryIntent,
   InteractionQuestion,
   MessageReceipt,
+  PermissionActivityView,
   PresenceState,
   WorkerAdapterKind,
 } from '@ailora/protocol';
@@ -13,11 +16,14 @@ import type {
 export type { AppDeclaredAction, AppIconSpec };
 
 export type {
+  AutonomyGrantView,
+  AutonomyOffer,
   ContentBlock,
   DecisionPortConfig,
   DeliveryIntent,
   InteractionQuestion,
   MessageReceipt,
+  PermissionActivityView,
   WorkerAdapterKind,
 };
 
@@ -135,6 +141,7 @@ export interface RunApprovalSummary {
   readonly checkpoint_id?: string | null | undefined;
   readonly spend_fingerprint?: string | null | undefined;
   readonly reissued_from_approval_id?: string | null | undefined;
+  readonly autonomy_offers?: readonly AutonomyOffer[] | undefined;
   readonly created_at: string;
 }
 
@@ -169,10 +176,7 @@ export interface EphemeralSlipPayload {
   readonly connector?: string | undefined;
   readonly destination?: string | undefined;
   readonly routine_id?: string | null | undefined;
-  readonly allow_remember?: boolean | undefined;
-  readonly allow_scope_grant?: boolean | undefined;
-  readonly allow_reversible_write_grant?: boolean | undefined;
-  readonly allow_browser_session?: boolean | undefined;
+  readonly autonomy_offers?: readonly AutonomyOffer[] | undefined;
   readonly use_case?: string | undefined;
   readonly cron_expr?: string | undefined;
   readonly routine_kind?: string | undefined;
@@ -394,41 +398,16 @@ export interface PreapprovalItem {
   readonly used_count?: number | undefined;
 }
 
-export type AuthorizationKind = 'capability_grant' | 'preapproval' | 'browser_session_grant';
-
-export interface AuthorizationEntry {
-  readonly id: string;
-  readonly kind: AuthorizationKind;
-  readonly connector: string;
-  readonly destination: string;
-  readonly destination_label_zh: string;
-  readonly destination_label_en: string;
-  readonly use_case: string;
-  readonly expires_at: string | null;
-  readonly max_actions: number | null;
-  readonly used_count: number | null;
-  readonly remaining_actions: number | null;
-  readonly routine_id: string | null;
-  readonly run_id: string | null;
-  readonly site: string | null;
-  readonly action_class: 'click' | 'type' | null;
-  readonly created_at: string;
+export interface AuthorizationListResponse {
+  readonly items: readonly AutonomyGrantView[];
+  readonly recent_activity?: readonly PermissionActivityView[] | undefined;
 }
 
-export interface CapabilityGrantItem {
-  readonly id: string;
-  readonly connector: string;
-  readonly destination: string;
-  readonly destination_label_zh?: string | undefined;
-  readonly destination_label_en?: string | undefined;
-  readonly use_case: string;
-  readonly source_approval_id: string | null;
-  readonly granted_by_device_id: string | null;
-  readonly created_at: string;
-  readonly updated_at: string;
-  readonly revoked_at: string | null;
-  readonly use_count: number;
-  readonly last_used_at: string | null;
+export interface RunPermissionSummary {
+  readonly auto: number;
+  readonly asked: number;
+  readonly granted: number;
+  readonly events: readonly PermissionActivityView[];
 }
 
 export interface ApprovalItem {
@@ -654,6 +633,7 @@ export interface RunDetailPayload {
   readonly checkpoints?: readonly HumanCheckpointRecord[] | undefined;
   readonly pending_checkpoint?: HumanCheckpointRecord | null | undefined;
   readonly approvals?: readonly RunApprovalSummary[] | undefined;
+  readonly permission_summary?: RunPermissionSummary | undefined;
   readonly watch_findings?: readonly WatchFindingRecord[] | undefined;
   readonly watch_signals?:
     | readonly {
@@ -1522,7 +1502,6 @@ export interface UiPrefs {
   readonly heartbeat_enabled: boolean;
   readonly heartbeat_checks_per_day: number;
   readonly auto_approve_personality_edits: boolean;
-  readonly auto_approve_local_checkpoints: boolean;
   readonly show_receipt_entry: boolean;
 }
 

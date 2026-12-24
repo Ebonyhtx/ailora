@@ -32,6 +32,7 @@ export interface CommonCopy {
   readonly runStatusLabels: Readonly<Record<string, string>>;
   readonly activeBoardInProgress: string;
   readonly activeWaitingForYou: string;
+  readonly activeStoppedHere: string;
   readonly activeChangePending: string;
   readonly activeNoStepSummary: string;
   readonly activeStartedTemplate: string;
@@ -185,6 +186,7 @@ export const COMMON_ZH: CommonCopy = {
   },
   activeBoardInProgress: '进行中',
   activeWaitingForYou: '等你确认',
+  activeStoppedHere: '上次停在这里',
   activeChangePending: '变更待确认',
   activeNoStepSummary: '还在准备第一步。',
   activeStartedTemplate: '已开始 {elapsed}',
@@ -356,6 +358,7 @@ export const COMMON_EN: CommonCopy = {
   },
   activeBoardInProgress: 'In progress',
   activeWaitingForYou: 'Waiting for you',
+  activeStoppedHere: 'Last stopped here',
   activeChangePending: 'Change pending',
   activeNoStepSummary: 'No step summary yet.',
   activeStartedTemplate: 'started {elapsed} ago',

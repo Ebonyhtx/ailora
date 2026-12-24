@@ -2,14 +2,15 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { AiloraError, formatApprovalDestinationLabel, safeJsonParse } from '@ailora/protocol';
 import {
-  BrowserSessionGrantStore,
-  PreapprovalStore,
+  buildLegacyRememberGrant,
   enrichCheckpointRecordForDisplay,
   loadApprovalPolicy,
+  parseApprovalOffers,
   parsePaymentRequestJson,
   projectApprovalActionSummary,
   rowToCheckpointRecord,
   type ApprovalPolicyState,
+  type LegacyRememberMode,
 } from '../../approval/index.js';
 import {
   elicitationContentHandle,
@@ -40,8 +41,10 @@ import {
 const ApprovalDecideRouteSchema = z
   .object({
     decision: z.enum(['approve', 'deny', 'approved', 'denied']),
-    scope: z.enum(['once', 'run', 'always']).optional(),
+    scope: z.enum(['once']).optional(),
     decided_by_device_id: z.string().min(1).max(128).optional(),
+    remember_offer_id: z.string().min(1).max(128).optional(),
+    /** Legacy compatibility flags; mapped server-side to typed grants, never client scope. */
     remember_for_routine: z.boolean().optional(),
     remember_scope: z.boolean().optional(),
     remember_browser_session: z.boolean().optional(),
@@ -67,18 +70,21 @@ const ApprovalPolicyPatchSchema = z
   .strict();
 
 export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
-  const preapprovalStore = deps.preapprovalStore;
   app.get('/api/approvals', (c) => {
     const rows = deps.db
       .prepare(
         `SELECT id, run_id, card_message_id, idempotency_key, connector, destination, use_case,
                 impact_summary, script_preview, scope, risk_tier, status, expires_at, consumed_at,
                 granted_by_device_id, decided_at, created_at, checkpoint_id, spend_fingerprint,
-                dismissed_at, dismissed_by_device_id, reissued_from_approval_id
+                dismissed_at, dismissed_by_device_id, reissued_from_approval_id, context_json
          FROM approvals ORDER BY created_at DESC LIMIT 100`,
       )
-      .all();
-    return c.json({ items: rows });
+      .all() as Array<Record<string, unknown>>;
+    const items = rows.map(({ context_json, ...row }) => {
+      const offers = parseApprovalOffers(typeof context_json === 'string' ? context_json : null);
+      return { ...row, ...(offers ? { autonomy_offers: offers } : {}) };
+    });
+    return c.json({ items });
   });
 
   app.get('/api/requests', (c) => {
@@ -108,6 +114,7 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
       dismissed_at?: string | null;
       checkpoint_id?: string | null;
       reissued_from_approval_id?: string | null;
+      context_json?: string | null;
     }>;
 
     const structuredCards = deps.db
@@ -171,6 +178,7 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
         scope: a.scope,
         expires_at: a.expires_at,
       });
+      const approvalOffers = parseApprovalOffers(a.context_json ?? null);
       return {
         id: a.id,
         source_kind: 'approval',
@@ -192,6 +200,7 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
         dismissed_at: a.dismissed_at ?? null,
         checkpoint_id: a.checkpoint_id ?? null,
         reissued_from_approval_id: a.reissued_from_approval_id ?? null,
+        ...(approvalOffers ? { autonomy_offers: approvalOffers } : {}),
         is_jumpable: effectiveStatus === 'pending' && !a.dismissed_at && Boolean(a.thread_id),
         created_at: a.created_at,
       };
@@ -814,124 +823,22 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
       throw new AiloraError('ERR_CONFLICT', `Approval "${approvalId}" is already ${before.status}`);
     }
 
-    if (
-      [body.remember_scope, body.remember_for_routine, body.remember_browser_session].filter(
-        Boolean,
-      ).length > 1
-    ) {
+    const legacyModes: LegacyRememberMode[] = [];
+    if (body.remember_scope) legacyModes.push('scope');
+    if (body.remember_for_routine) legacyModes.push('routine');
+    if (body.remember_browser_session) legacyModes.push('browser_session');
+    if ((body.remember_offer_id ? 1 : 0) + legacyModes.length > 1) {
       throw new AiloraError(
         'ERR_VALIDATION',
         'Only one remember option may be combined in a single approval decision',
       );
     }
-
-    if (body.remember_scope) {
+    let legacyGrant: ReturnType<typeof buildLegacyRememberGrant> | undefined;
+    if (legacyModes.length === 1) {
       if (normalizedDecision !== 'approve') {
-        throw new AiloraError('ERR_VALIDATION', 'remember_scope requires an approval');
+        throw new AiloraError('ERR_VALIDATION', 'A remember option requires an approval');
       }
-      if (before.risk_tier === 'high') {
-        throw new AiloraError(
-          'ERR_APPROVAL_HIGH_RISK_SCOPE',
-          'High-risk actions always require a fresh once confirmation',
-        );
-      }
-      const capabilityGrantRequest = {
-        connector: before.connector,
-        destination: before.destination,
-        use_case: before.use_case,
-      };
-      if (!preapprovalStore.isGrantableCapabilityAction(capabilityGrantRequest)) {
-        throw new AiloraError(
-          'ERR_APPROVAL_HIGH_RISK_SCOPE',
-          'Payments, permanent deletes, and external sends cannot be remembered as a long-lived grant',
-        );
-      }
-      PreapprovalStore.validateCapabilityGrantTarget(capabilityGrantRequest, {
-        reversibleWriteTargets: preapprovalStore.reversibleWriteTargets,
-      });
-    }
-
-    if (body.remember_browser_session) {
-      if (normalizedDecision !== 'approve') {
-        throw new AiloraError('ERR_VALIDATION', 'remember_browser_session requires an approval');
-      }
-      if (before.risk_tier === 'high') {
-        throw new AiloraError(
-          'ERR_APPROVAL_HIGH_RISK_SCOPE',
-          'High-risk browser actions always require a fresh once confirmation',
-        );
-      }
-      const metaRowForSession = before.run_id
-        ? (deps.db
-            .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
-            .get(before.run_id) as { value_json: string } | undefined)
-        : undefined;
-      let routineBoundForSession = false;
-      if (metaRowForSession) {
-        try {
-          const meta = JSON.parse(metaRowForSession.value_json) as { routine_id?: unknown };
-          routineBoundForSession = typeof meta.routine_id === 'string' && Boolean(meta.routine_id);
-        } catch {
-          routineBoundForSession = false;
-        }
-      }
-      if (
-        before.connector.trim().toLowerCase() !== 'browser' ||
-        !PreapprovalStore.isBrowserSessionGrantableUseCase(before.use_case) ||
-        !before.run_id ||
-        before.run_id === 'browser' ||
-        routineBoundForSession
-      ) {
-        throw new AiloraError(
-          'ERR_VALIDATION',
-          'remember_browser_session requires a benign browser click/type approval in a task run',
-        );
-      }
-    }
-
-    let routineIdForRemember: string | undefined;
-    if (body.remember_for_routine) {
-      if (normalizedDecision !== 'approve') {
-        throw new AiloraError('ERR_VALIDATION', 'remember_for_routine requires an approval');
-      }
-      if (before.risk_tier === 'high') {
-        throw new AiloraError(
-          'ERR_APPROVAL_HIGH_RISK_SCOPE',
-          'High-risk actions always require a fresh once confirmation',
-        );
-      }
-      if (PreapprovalStore.isNonDelegableUseCase(before.use_case)) {
-        throw new AiloraError(
-          'ERR_VALIDATION',
-          'Payments, deletes, and external sends cannot be granted to an unattended routine',
-        );
-      }
-      if (!before.run_id) {
-        throw new AiloraError(
-          'ERR_VALIDATION',
-          'remember_for_routine requires a scheduled routine run',
-        );
-      }
-      const approvedRunId = before.run_id;
-      const metaRow = deps.db
-        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
-        .get(approvedRunId) as { value_json: string } | undefined;
-      let routineId: string | undefined;
-      if (metaRow) {
-        try {
-          const meta = JSON.parse(metaRow.value_json) as { routine_id?: unknown };
-          if (typeof meta.routine_id === 'string' && meta.routine_id) routineId = meta.routine_id;
-        } catch {
-          routineId = undefined;
-        }
-      }
-      if (!routineId) {
-        throw new AiloraError(
-          'ERR_VALIDATION',
-          'remember_for_routine requires a scheduled routine run',
-        );
-      }
-      routineIdForRemember = routineId;
+      legacyGrant = buildLegacyRememberGrant(deps.db, before, legacyModes[0]!, Date.now());
     }
 
     let pendingElicitationHandle: string | null = null;
@@ -973,9 +880,11 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
       {
         decision: normalizedDecision,
         ...(body.scope ? { scope: body.scope } : {}),
+        ...(body.remember_offer_id ? { remember_offer_id: body.remember_offer_id } : {}),
         decided_by_device_id: actorDeviceId,
       },
       {
+        ...(legacyGrant ? { legacyGrant } : {}),
         afterDecisionInTx: (record) => {
           if (
             record.status !== 'approved' ||
@@ -1035,55 +944,6 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
           timestamp: nowIso,
         });
       });
-    }
-
-    if (body.remember_scope && updated.status === 'approved') {
-      // Dedupe/merge by capability tuple inside PreapprovalStore. Never store safety red lines.
-      preapprovalStore.createCapabilityGrant({
-        connector: updated.connector,
-        destination: updated.destination,
-        use_case: updated.use_case,
-        source_approval_id: updated.id,
-        actorDeviceId,
-      });
-    }
-
-    if (body.remember_browser_session && updated.status === 'approved' && updated.run_id) {
-      new BrowserSessionGrantStore(deps.db).create({
-        runId: updated.run_id,
-        site: updated.destination,
-        useCase: updated.use_case,
-        sourceApprovalId: updated.id,
-        actorDeviceId,
-      });
-    }
-
-    if (routineIdForRemember && updated.status === 'approved') {
-      const activeExisting = preapprovalStore
-        .list(false)
-        .some(
-          (item) =>
-            item.routine_id === routineIdForRemember &&
-            item.connector === updated.connector &&
-            item.destination === updated.destination &&
-            item.use_case === updated.use_case &&
-            Date.parse(item.expires_at) > Date.now(),
-        );
-      if (!activeExisting) {
-        preapprovalStore.create(
-          {
-            connector: updated.connector,
-            destination: updated.destination,
-            use_case: updated.use_case,
-            currency: 'USD',
-            constraints: { source_approval_id: updated.id },
-            expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-            routine_id: routineIdForRemember,
-            max_actions: 200,
-          },
-          actorDeviceId,
-        );
-      }
     }
 
     if (updated.run_id) {

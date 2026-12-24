@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AiloraError } from '@ailora/protocol';
 import {
-  BrowserSessionGrantStore,
+  AutonomyGrantStore,
   ConnectorPolicyStore,
   PreapprovalStore,
   listActiveAuthorizations,
@@ -55,64 +55,51 @@ describe('ADR-0053 connector policy honesty and unified authorization view', () 
     }
   });
 
-  it('lists active capability/preapproval/browser-session authorizations and revokes each kind by id', () => {
+  it('lists active unified autonomy grants, excludes payment pre-approvals, and revokes grants by id', () => {
     const db = setup();
     try {
-      const store = new PreapprovalStore(db);
-      const capability = store.createCapabilityGrant({
-        connector: 'http',
-        destination: 'example.com',
-        use_case: 'worker_web_fetch',
+      const grants = new AutonomyGrantStore(db);
+      const paymentStore = new PreapprovalStore(db);
+      const readGrant = grants.createGrant({
+        spec: {
+          kind: 'read_source',
+          scope: { connector: 'http', destinations: ['example.com'] },
+          constraints: {},
+        },
+        sourceKind: 'approval_remember',
+        sourceRef: 'apr_read',
         actorDeviceId: 'dev_test',
         nowMs: T0,
       }).grant;
-      const packageGrant = store.createCapabilityGrant({
-        connector: 'sandbox',
-        destination: 'package:pnpm:left-pad@0123456789abcdef0123456789abcdef',
-        use_case: 'worker_package_install',
+      const packageGrant = grants.createGrant({
+        spec: {
+          kind: 'package_set',
+          scope: {
+            project_key: '',
+            package_identity: 'package:pnpm:left-pad@0123456789abcdef0123456789abcdef',
+          },
+          constraints: {},
+        },
+        sourceKind: 'approval_remember',
+        sourceRef: 'apr_pkg',
         actorDeviceId: 'dev_test',
         nowMs: T0,
       }).grant;
-      db.prepare(
-        `INSERT INTO capability_grants (
-           id, connector, destination, use_case, source_approval_id,
-           granted_by_device_id, created_at, updated_at, revoked_at, use_count, last_used_at
-         ) VALUES ('cap_legacy_own', 'sandbox', 'tasks/run_1', 'worker_shell_exec', NULL,
-           'dev_test', ?, ?, NULL, 0, NULL)`,
-      ).run(NOW_ISO, NOW_ISO);
-
-      db.prepare(
-        `INSERT INTO routines (id, title, cron_expr, sop_id, config_json, next_run_at, created_at)
-         VALUES ('rtn_1', '每日整理', '@daily', NULL, '{}', ?, ?)`,
-      ).run(FUTURE_ISO, NOW_ISO);
-      const routinePre = store.create(
-        {
-          connector: 'http',
-          destination: 'routine.example',
-          use_case: 'worker_web_fetch',
-          currency: 'USD',
-          constraints: {},
-          expires_at: FUTURE_ISO,
-          routine_id: 'rtn_1',
-          max_actions: 5,
-        },
-        'dev_test',
-        T0,
-      );
-      db.prepare('UPDATE approval_preapprovals SET used_count = 1 WHERE id = ?').run(routinePre.id);
-      const globalPre = store.create(
-        {
-          connector: 'http',
-          destination: 'docs.example',
-          use_case: 'worker_web_fetch',
-          currency: 'USD',
-          constraints: {},
-          expires_at: FUTURE_ISO,
-        },
-        'dev_test',
-        T0,
-      );
-      store.create(
+      expect(() =>
+        paymentStore.create(
+          {
+            connector: 'http',
+            destination: 'routine.example',
+            use_case: 'worker_web_fetch',
+            currency: 'USD',
+            constraints: {},
+            expires_at: FUTURE_ISO,
+          },
+          'dev_test',
+          T0,
+        ),
+      ).toThrowError(/Only payment range pre-approvals/);
+      paymentStore.create(
         {
           connector: 'browser',
           destination: 'shop.example.com',
@@ -126,20 +113,6 @@ describe('ADR-0053 connector policy honesty and unified authorization view', () 
         'dev_test',
         T0,
       );
-      db.prepare(
-        `INSERT INTO approval_preapprovals (
-           id, connector, destination, use_case, constraints_json, expires_at, granted_by_device_id,
-           revoked_at, created_at, routine_id, max_actions, used_count
-         ) VALUES ('pre_expired', 'http', 'old.example', 'worker_web_fetch', '{}', ?, 'dev_test',
-           NULL, ?, NULL, NULL, 0)`,
-      ).run(new Date(T0 - 1000).toISOString(), NOW_ISO);
-      db.prepare(
-        `INSERT INTO approval_preapprovals (
-           id, connector, destination, use_case, constraints_json, expires_at, granted_by_device_id,
-           revoked_at, created_at, routine_id, max_actions, used_count
-         ) VALUES ('pre_exhausted', 'http', 'used.example', 'worker_web_fetch', '{}', ?, 'dev_test',
-           NULL, ?, NULL, 1, 1)`,
-      ).run(FUTURE_ISO, NOW_ISO);
 
       const run = new RunStore(db).spawnRun(
         {
@@ -163,88 +136,84 @@ describe('ADR-0053 connector policy honesty and unified authorization view', () 
         },
         NOW_ISO,
       ).run;
-      const sessionGrant = new BrowserSessionGrantStore(db).create({
-        runId: run.id,
-        site: 'shop.example.com',
-        useCase: 'browser_click',
+      const siteGrant = grants.createGrant({
+        spec: {
+          kind: 'site',
+          scope: { connector: 'browser', origin: 'https://shop.example.com' },
+          constraints: { run_id: run.id, legacy_action_class: 'click' },
+        },
+        sourceKind: 'approval_remember',
+        sourceRef: 'apr_site',
         actorDeviceId: 'dev_test',
         nowMs: T0,
-      });
-
-      const items = listActiveAuthorizations(db, { nowMs: T0 });
-      expect(items.map((item) => item.id)).toEqual(
-        expect.arrayContaining([
-          capability.id,
-          packageGrant.id,
-          routinePre.id,
-          globalPre.id,
-          sessionGrant.id,
-        ]),
-      );
-      expect(items.some((item) => item.id === 'cap_legacy_own')).toBe(false);
-      expect(items.some((item) => item.id === 'pre_expired')).toBe(false);
-      expect(items.some((item) => item.id === 'pre_exhausted')).toBe(false);
-      expect(
-        items.some(
-          (item) => item.destination === 'shop.example.com' && item.kind === 'preapproval',
-        ),
-      ).toBe(false);
-      const routineEntry = items.find((item) => item.id === routinePre.id)!;
-      expect(routineEntry).toMatchObject({
-        kind: 'preapproval',
-        max_actions: 5,
-        used_count: 1,
-        remaining_actions: 4,
-        routine_id: 'rtn_1',
-        expires_at: FUTURE_ISO,
-      });
-      const globalEntry = items.find((item) => item.id === globalPre.id)!;
-      expect(globalEntry).toMatchObject({
-        kind: 'preapproval',
-        max_actions: null,
-        remaining_actions: null,
-        routine_id: null,
-      });
-      const packageEntry = items.find((item) => item.id === packageGrant.id)!;
-      expect(packageEntry.destination_label_zh).toContain('left-pad · pnpm');
-      expect(packageEntry.destination_label_en).toContain('left-pad · pnpm');
-      const sessionEntry = items.find((item) => item.id === sessionGrant.id)!;
-      expect(sessionEntry).toMatchObject({
-        kind: 'browser_session_grant',
-        connector: 'browser',
-        destination: 'https://shop.example.com',
-        use_case: 'browser_click',
-        site: 'https://shop.example.com',
-        action_class: 'click',
-        run_id: run.id,
-      });
-
-      const revokedCapability = revokeAuthorization({
-        db,
-        id: capability.id,
-        actor: 'dev_test',
+        expiresAt: new Date(T0 + 24 * 60 * 60 * 1000).toISOString(),
+      }).grant;
+      const limitedGrant = grants.createGrant({
+        spec: {
+          kind: 'read_source',
+          scope: { connector: 'http', destinations: ['limited.example'] },
+          constraints: {},
+        },
+        sourceKind: 'approval_remember',
+        sourceRef: 'apr_limited',
+        actorDeviceId: 'dev_test',
+        nowMs: T0,
+        expiresAt: new Date(T0 + 60_000).toISOString(),
+        maxActions: 1,
+      }).grant;
+      const exhausted = grants.consumeMatch({
+        capability: 'read_source',
+        connector: 'http',
+        use_case: 'worker_web_fetch',
+        destination: 'limited.example',
+        run_id: 'run_consume',
+        task_id: 'run_consume',
+        detail: { destinations: ['limited.example'] },
         nowMs: T0 + 1000,
       });
-      expect(revokedCapability).toMatchObject({ ok: true, kind: 'capability_grant' });
-      const revokedPreapproval = revokeAuthorization({
-        db,
-        id: routinePre.id,
-        actor: 'dev_test',
-        nowMs: T0 + 2000,
+      expect(exhausted?.id).toBe(limitedGrant.id);
+
+      const items = listActiveAuthorizations(db, { nowMs: T0 + 2000 });
+      expect(items.map((item) => item.id)).toEqual(
+        expect.arrayContaining([readGrant.id, packageGrant.id, siteGrant.id]),
+      );
+      expect(items.some((item) => (item as { kind: string }).kind === 'preapproval')).toBe(false);
+      expect(items.some((item) => item.id === limitedGrant.id)).toBe(false);
+      expect(items.some((item) => item.id === exhausted!.id)).toBe(false);
+      const readEntry = items.find((item) => item.id === readGrant.id)!;
+      expect(readEntry).toMatchObject({
+        kind: 'read_source',
+        title_zh: '只读 · example.com',
+        routine_id: null,
+        expires_at: null,
       });
-      expect(revokedPreapproval).toMatchObject({ ok: true, kind: 'preapproval' });
-      const revokedSession = revokeAuthorization({
-        db,
-        id: sessionGrant.id,
-        actor: 'dev_test',
-        nowMs: T0 + 3000,
+      const packageEntry = items.find((item) => item.id === packageGrant.id)!;
+      expect(packageEntry.kind).toBe('package_set');
+      expect(packageEntry.title_zh).toContain('依赖');
+      const siteEntry = items.find((item) => item.id === siteGrant.id)!;
+      expect(siteEntry).toMatchObject({
+        kind: 'site',
+        run_id: run.id,
+        detail_zh: '只在这次任务里有效',
       });
-      expect(revokedSession).toMatchObject({ ok: true, kind: 'browser_session_grant' });
-      const remaining = listActiveAuthorizations(db, { nowMs: T0 + 4000 }).map((item) => item.id);
-      expect(remaining).not.toContain(capability.id);
-      expect(remaining).not.toContain(routinePre.id);
-      expect(remaining).not.toContain(sessionGrant.id);
-      expect(remaining).toContain(globalPre.id);
+      expect(siteEntry.title_zh).toBe('网站 · shop.example.com（操作页面）');
+
+      // A run-scoped site grant disappears once its task reaches a terminal state.
+      db.prepare("UPDATE runs SET status = 'completed' WHERE id = ?").run(run.id);
+      const afterRunDone = listActiveAuthorizations(db, { nowMs: T0 + 3000 });
+      expect(afterRunDone.map((item) => item.id)).not.toContain(siteGrant.id);
+      expect(afterRunDone.map((item) => item.id)).toContain(readGrant.id);
+
+      const revoked = revokeAuthorization({
+        db,
+        id: readGrant.id,
+        actor: 'dev_test',
+        nowMs: T0 + 4000,
+      });
+      expect(revoked).toMatchObject({ ok: true, id: readGrant.id, kind: 'autonomy_grant' });
+      const remaining = listActiveAuthorizations(db, { nowMs: T0 + 5000 }).map((item) => item.id);
+      expect(remaining).not.toContain(readGrant.id);
+      expect(remaining).toContain(packageGrant.id);
 
       let missing: AiloraError | null = null;
       try {

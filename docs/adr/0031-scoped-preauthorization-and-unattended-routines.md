@@ -1,6 +1,7 @@
 # ADR-0031 · Scoped Preauthorization & Unattended Routine Permissions
 
 - **Status**: Accepted (2026-12-15)
+- **Amended by**: ADR-0083 (routine scopes now become typed `autonomy_grants` from server-generated `routine_setup`/approval offers; non-payment `approval_preapprovals` retired)
 - **Domains**: Approval / Interaction / Orchestrator / Worker / Web UI / Protocol / DB
 - **Related**: ADR-0005, ADR-0023, ADR-0029, ADR-0030
 - **Schema changes**: Migration `0011_scoped_preapprovals.sql` adds `routine_id`, `max_actions`, `used_count` to `approval_preapprovals` and admits `routine_setup` cards in `interaction_cards`. Follow-up migration `0013_watch_routine_links.sql` adds `routines.goal_id` and `runs.routine_id` / `runs.goal_id` (FKs `ON DELETE SET NULL`) with backfill for legacy goal/config/idempotency links.

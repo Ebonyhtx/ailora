@@ -12,7 +12,7 @@ import {
   type BrokerExecRequest,
   type BrowserSessionPort,
 } from '@ailora/protocol';
-import { ApprovalGate, PreapprovalStore } from '../approval/index.js';
+import { ApprovalGate, AutonomyGrantStore, PreapprovalStore } from '../approval/index.js';
 import { SandboxBrokerClient } from '../capabilities/index.js';
 import { formatApprovalCardDestination } from '../orchestrator/run-worker.js';
 import { openAiloraDatabase, PluginService, runMigrations, withImmediateTx } from '../db/index.js';
@@ -349,15 +349,12 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
         workerTools.filter((name) => name !== 'commit_goal_changes'),
       );
       expect(CORE_WORKER_TOOL_CONTRACTS.shell?.requiresApproval).toBe(true);
-      for (const name of [
-        'shell',
-        'shell_job_start',
-        'package_install',
-        'run_tests',
-        'run_build',
-        'mcp_call',
-      ]) {
+      for (const name of ['shell', 'shell_job_start', 'package_install', 'mcp_call']) {
         expect(getToolDefinition(name)?.approval).toBeTruthy();
+      }
+      // Own-workspace tests/builds are default-allowed and carry no approval metadata.
+      for (const name of ['run_tests', 'run_build']) {
+        expect(getToolDefinition(name)?.approval).toBeUndefined();
       }
     } finally {
       h.cleanup();
@@ -574,7 +571,8 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
 
       // ADR-0046: a package-scoped remembered grant covers the same package identity in a
       // fresh run without another approval card, but not a changed dependency manifest.
-      const store = new PreapprovalStore(h.db);
+      const store = new AutonomyGrantStore(h.db);
+      const preapprovalStore = new PreapprovalStore(h.db);
       const run2 = h.spawnRun({ title: 'Package Grant Run' });
       const workspace2 = join(h.dir, `tasks/${run2}`);
       mkdirSync(workspace2, { recursive: true });
@@ -587,42 +585,61 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       const identity = resolvePackageInstallIdentity(workspace2, 'pnpm');
       expect(identity.destination).toBe(pkgReq.destination);
       expect(() =>
-        store.createCapabilityGrant({
-          connector: 'sandbox',
-          destination: '*.example.com',
-          use_case: 'worker_package_install',
+        store.createGrant({
+          spec: {
+            kind: 'site',
+            scope: { connector: 'browser', origin: '*.example.com' },
+            constraints: {},
+          },
+          sourceKind: 'legacy_migration',
           actorDeviceId: 'dev-1',
         }),
       ).toThrowError(AiloraError);
       expect(() =>
-        store.createCapabilityGrant({
-          connector: 'sandbox',
-          destination: 'package:pnpm:audit-app@not-a-digest',
-          use_case: 'worker_package_install',
+        store.createGrant({
+          spec: {
+            kind: 'package_set',
+            scope: {
+              project_key: '',
+              package_identity: 'package:pnpm:audit-app@not-a-digest',
+            },
+            constraints: {},
+          },
+          sourceKind: 'legacy_migration',
           actorDeviceId: 'dev-1',
         }),
       ).toThrowError(AiloraError);
       expect(() =>
-        store.createCapabilityGrant({
-          connector: 'http',
-          destination: identity.destination,
-          use_case: 'worker_package_install',
+        store.createGrant({
+          spec: {
+            kind: 'project',
+            scope: {
+              target_kind: 'goal_workspace',
+              goal_id: 'gol_test',
+              base_rel_path: '../escape',
+            },
+            constraints: {},
+          },
+          sourceKind: 'legacy_migration',
           actorDeviceId: 'dev-1',
         }),
       ).toThrowError(AiloraError);
-      store.createCapabilityGrant({
-        connector: 'sandbox',
-        destination: identity.destination,
-        use_case: 'worker_package_install',
+      store.createGrant({
+        spec: {
+          kind: 'package_set',
+          scope: { project_key: '', package_identity: identity.destination },
+          constraints: {},
+        },
+        sourceKind: 'legacy_migration',
         actorDeviceId: 'dev-1',
       });
       const grantTools = makeWorkerTools(h, run2, {
         sandboxClient: rig.client,
-        preapprovalStore: store,
+        preapprovalStore,
       });
       const grantRes = await exec(grantTools.tools.package_install!, { timeout_sec: 30 });
       expect(grantRes['ok']).toBe(true);
-      expect(rig.execRequests.at(-1)?.approval_id).toMatch(/^cap:/);
+      expect(rig.execRequests.at(-1)?.approval_id).toMatch(/^ag:/);
 
       const run3 = h.spawnRun({ title: 'Changed Package Run' });
       const workspace3 = join(h.dir, `tasks/${run3}`);
@@ -639,7 +656,7 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       );
       const changedTools = makeWorkerTools(h, run3, {
         sandboxClient: rig.client,
-        preapprovalStore: store,
+        preapprovalStore,
       });
       const changedRes = await exec(changedTools.tools.package_install!, { timeout_sec: 30 });
       expect(changedRes['ok']).toBe(false);
@@ -998,6 +1015,73 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(rows[1]!.owner_run_id).toBe(childRunId);
       expect(JSON.parse(rows[1]!.artifact_refs_json)).toEqual(['library://lib_1']);
       expect(rows[1]!.parallel_group).toBe('lane-1');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('fails closed on package_install for undeclared, malformed, and unknown-ecosystem workspaces', async () => {
+    const h = createHarness();
+    try {
+      const runId = h.spawnRun({ title: 'D15 Package Toolchain Task' });
+      const workspace = join(h.dir, `tasks/${runId}`);
+      mkdirSync(workspace, { recursive: true });
+      let execCalls = 0;
+      const fakeSandbox = {
+        async execJob() {
+          execCalls += 1;
+          throw new Error('sandbox must not be called when toolchain identity is unresolved');
+        },
+      } as unknown as SandboxBrokerClient;
+
+      // 1. Valid package.json with scripts but no packageManager field and no lockfile:
+      // script execution may keep the npm convenience default, but installation is ambiguous.
+      writeFileSync(
+        join(workspace, 'package.json'),
+        JSON.stringify({ name: 'ambiguous-app', scripts: { test: 'node --test' } }),
+        'utf8',
+      );
+      const ambiguousTools = makeWorkerTools(h, runId, { sandboxClient: fakeSandbox });
+      const ambiguousRes = await exec(ambiguousTools.tools.package_install!, { timeout_sec: 30 });
+      expect(ambiguousRes['ok']).toBe(false);
+      expect(ambiguousRes['error_code']).toBe('ERR_VALIDATION');
+      expect(String(ambiguousRes['agent_feedback'] ?? '')).toContain('ask the user');
+      expect(execCalls).toBe(0);
+
+      // 2. Malformed package.json fails closed rather than guessing npm.
+      writeFileSync(join(workspace, 'package.json'), '{ not-json', 'utf8');
+      const malformedRes = await exec(
+        makeWorkerTools(h, runId, { sandboxClient: fakeSandbox }).tools.package_install!,
+        { timeout_sec: 30 },
+      );
+      expect(malformedRes['ok']).toBe(false);
+      expect(malformedRes['error_code']).toBe('ERR_VALIDATION');
+      expect(execCalls).toBe(0);
+
+      // 3. Unrecognized ecosystem manifest (no manifest understood by the resolver).
+      rmSync(join(workspace, 'package.json'));
+      writeFileSync(join(workspace, 'deno.json'), JSON.stringify({ tasks: { test: 'deno test' } }));
+      const unknownRes = await exec(
+        makeWorkerTools(h, runId, { sandboxClient: fakeSandbox }).tools.package_install!,
+        { timeout_sec: 30 },
+      );
+      expect(unknownRes['ok']).toBe(false);
+      expect(unknownRes['error_code']).toBe('ERR_VALIDATION');
+      expect(execCalls).toBe(0);
+
+      // 4. Declared manager with an unknown value also fails closed.
+      writeFileSync(
+        join(workspace, 'package.json'),
+        JSON.stringify({ packageManager: 'deno@2.0.0', scripts: { test: 'deno test' } }),
+        'utf8',
+      );
+      const badManagerRes = await exec(
+        makeWorkerTools(h, runId, { sandboxClient: fakeSandbox }).tools.package_install!,
+        { timeout_sec: 30 },
+      );
+      expect(badManagerRes['ok']).toBe(false);
+      expect(badManagerRes['error_code']).toBe('ERR_VALIDATION');
+      expect(execCalls).toBe(0);
     } finally {
       h.cleanup();
     }

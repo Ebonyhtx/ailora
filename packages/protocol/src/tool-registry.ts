@@ -675,7 +675,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   commit_goal_changes: workerTool({
     name: 'commit_goal_changes',
     description:
-      'Commit file changes to the owning Goal versioned workspace through the atomic compare-and-swap boundary. Only available when this Run is bound to a Goal workspace. Commits to the bound Goal use its snapshot base_rev; committing to another active Goal requires an exact approval or remembered grant for `goal:<goal-id>:<relative-path>` (single write only; payments, hard deletes, and external sends are never allowed). On conflict no files are overwritten and a structured diff is returned.',
+      'Commit file changes to the owning Goal versioned workspace through the atomic compare-and-swap boundary. Only available when this Run is bound to a Goal workspace. Commits to the bound Goal use its snapshot base_rev and require an active project handover or an exact approval for the target path; multi-file commits require a project handover covering every path. Committing to another active Goal requires a single write plus an exact approval or project handover covering `goal:<goal-id>:<relative-path>`; payments, hard deletes, and external sends are never allowed. On conflict no files are overwritten and a structured diff is returned.',
     inputSchema: z.object({
       goal_id: z.string().min(1).max(128),
       base_rev: z.number().int().min(0),
@@ -1090,9 +1090,8 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   package_install: workerTool({
     name: 'package_install',
     description:
-      'Install project dependencies with the detected package manager (npm/pnpm/yarn/bun/pip/uv/cargo/go) via the isolated sandbox broker using the controlled package cache. Requires explicit worker_package_install approval (or a remembered package-scoped grant for the identical dependency set); broker package-network profile may be disabled and then fails closed.',
+      'Install project dependencies declared by the workspace manifest through its detected package manager inside the isolated sandbox broker using the controlled package cache. Fails closed when no declared manifest or package manager is recognized (never falls back to npm). Requires an explicit approval or a matching package-scoped grant for the identical resolved dependency set; broker package-network profile may be disabled and then fails closed.',
     inputSchema: z.object({
-      manager: z.enum(['npm', 'pnpm', 'yarn', 'bun', 'pip', 'uv', 'cargo', 'go']).optional(),
       workspace_path: z.string().max(200).optional(),
       timeout_sec: z.number().int().min(10).max(600).default(300),
       approval_id: z.string().optional(),
@@ -1112,7 +1111,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   run_tests: workerTool({
     name: 'run_tests',
     description:
-      'Run project tests inside the isolated sandbox with the detected toolchain (npm/pnpm/yarn/bun/pytest/cargo/go), optional test filter and sub-workspace path; returns structured exit code/output/timeout fields. Requires worker_test_run approval.',
+      'Run project tests inside the isolated sandbox with the declared project toolchain, optional test filter and sub-workspace path; returns structured exit code/output/timeout fields. Reversible test runs inside the task workspace are allowed by default without an approval card.',
     inputSchema: z.object({
       filter: z.string().max(160).optional(),
       workspace_path: z.string().max(200).optional(),
@@ -1121,20 +1120,15 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     }),
     read_only: false,
     mutating: true,
-    requires_approval: true,
+    requires_approval: false,
     risk_tier: 'medium',
     side_effect_scope: 'workspace',
-    approval: {
-      connector: 'sandbox',
-      use_case: 'worker_test_run',
-      risk_tier: 'medium',
-    },
   }),
 
   run_build: workerTool({
     name: 'run_build',
     description:
-      'Run the project build inside the isolated sandbox with the detected toolchain, optional sub-workspace path and timeout; returns structured exit code/output/timeout fields. Requires worker_build_run approval.',
+      'Run the project build inside the isolated sandbox with the declared project toolchain, optional sub-workspace path and timeout; returns structured exit code/output/timeout fields. Reversible builds inside the task workspace are allowed by default without an approval card.',
     inputSchema: z.object({
       workspace_path: z.string().max(200).optional(),
       timeout_sec: z.number().int().min(5).max(600).default(600),
@@ -1142,14 +1136,9 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     }),
     read_only: false,
     mutating: true,
-    requires_approval: true,
+    requires_approval: false,
     risk_tier: 'medium',
     side_effect_scope: 'workspace',
-    approval: {
-      connector: 'sandbox',
-      use_case: 'worker_build_run',
-      risk_tier: 'medium',
-    },
   }),
 
   // ---------------------------------------------------------------------------

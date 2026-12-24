@@ -42,6 +42,7 @@ export type InteractionRouteDeps = CreateInteractionAppDeps & {
 
 export function friendlyConnectorLabel(connector: string): string {
   const key = connector.trim().toLowerCase();
+  if (key === 'mcp' || key.startsWith('mcp:')) return '外部工具';
   const labels: Record<string, string> = {
     http: '网页',
     email: '邮件',

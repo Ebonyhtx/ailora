@@ -14,7 +14,7 @@ import {
   providerLogoAssetUrl,
   resolveProviderLogoId,
 } from '../lib/provider-logos.js';
-import type { AuthorizationEntry, CatalogTemplateItem, ModelConfigState } from '../lib/types.js';
+import type { AutonomyGrantView, CatalogTemplateItem, ModelConfigState } from '../lib/types.js';
 
 const ASSET_DIR = resolve(process.cwd(), 'public/assets/provider-logos');
 const NOTICES_PATH = resolve(process.cwd(), '../../THIRD-PARTY-NOTICES.md');
@@ -256,42 +256,44 @@ describe('provider logo mapping and component (offline brand marks)', () => {
     models.unmount();
 
     const now = new Date().toISOString();
-    const rows: AuthorizationEntry[] = [
+    const rows: AutonomyGrantView[] = [
       {
-        id: 'pre_github',
-        kind: 'preapproval',
-        connector: 'github',
-        destination: 'github.com',
-        destination_label_zh: 'GitHub',
-        destination_label_en: 'GitHub',
-        use_case: 'worker_github_read',
+        id: 'ag_github_read',
+        kind: 'read_source',
+        title_zh: '只读 · github.com',
+        title_en: 'Read-only · github.com',
+        detail_zh: '只读取这些来源：github.com',
+        detail_en: 'Only reads these sources: github.com',
+        scope: { connector: 'http', destinations: ['github.com'] },
+        constraints: {},
         expires_at: new Date(Date.now() + 86_400_000).toISOString(),
         max_actions: 10,
         used_count: 0,
         remaining_actions: 10,
         routine_id: null,
+        task_id: null,
         run_id: null,
-        site: null,
-        action_class: null,
         created_at: now,
+        last_used_at: null,
       },
       {
-        id: 'pre_http',
-        kind: 'preapproval',
-        connector: 'http',
-        destination: 'example.com',
-        destination_label_zh: 'example.com',
-        destination_label_en: 'example.com',
-        use_case: 'worker_web_fetch',
+        id: 'ag_http_read',
+        kind: 'read_source',
+        title_zh: '只读 · example.com',
+        title_en: 'Read-only · example.com',
+        detail_zh: '只读取这些来源：example.com',
+        detail_en: 'Only reads these sources: example.com',
+        scope: { connector: 'http', destinations: ['example.com'] },
+        constraints: {},
         expires_at: new Date(Date.now() + 86_400_000).toISOString(),
         max_actions: 10,
         used_count: 0,
         remaining_actions: 10,
         routine_id: null,
+        task_id: null,
         run_id: null,
-        site: null,
-        action_class: null,
         created_at: now,
+        last_used_at: null,
       },
     ];
     const security = render(
@@ -302,12 +304,10 @@ describe('provider logo mapping and component (offline brand marks)', () => {
         onNotify={vi.fn()}
       />,
     );
-    expect(security.container.querySelectorAll('[data-provider-logo]')).toHaveLength(1);
-    expect(
-      security.container
-        .querySelector('[data-provider-logo="github"]')
-        ?.getAttribute('aria-hidden'),
-    ).toBe('true');
+    expect(security.getByText('只读 · github.com')).toBeTruthy();
+    expect(security.getByText('只读 · example.com')).toBeTruthy();
+    // Generic autonomy grant kinds do not invent a brand logo when no provider is known.
+    expect(security.container.querySelectorAll('[data-provider-logo]')).toHaveLength(0);
   });
 });
 

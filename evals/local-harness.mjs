@@ -507,7 +507,7 @@ export const gates = {
       const base = {
         connector: 'browser',
         destination: 'shop.example',
-        use_case: 'purchase',
+        use_case: 'browser_purchase',
         merchant: 'Shop',
         max_amount_usd: 550,
         currency: 'USD',
@@ -529,7 +529,7 @@ export const gates = {
         now,
       );
       return {
-        payment_detected: PreapprovalStore.isPaymentUseCase('purchase'),
+        payment_detected: PreapprovalStore.isPaymentUseCase('browser_purchase'),
         non_payment_detected: PreapprovalStore.isPaymentUseCase('read_weather') === false,
         long_ttl_rejected: longTtlRejected,
         ten_min_created: ok.merchant === 'Shop' && ok.max_amount_usd === 550,

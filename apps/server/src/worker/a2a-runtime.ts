@@ -61,9 +61,6 @@ function a2aInputCheckpointKey(taskId: string, inputRound: number): string {
   return `a2a_input:${taskId.slice(0, 32)}:${digest}:${inputRound}`;
 }
 
-const RED_LINE_RE =
-  /\b(?:payment|purchase|checkout|pay|stripe|paypal|transfer|rm\s+-rf|drop\s+table|format\s+disk|delete\s+all|send\s+email|send\s+message|post\s+tweet|webhook|exfiltrate)\b|支付|付款|转账|硬删除|清空磁盘|发送邮件|对外发送/i;
-
 function stripControlChars(input: string): string {
   let out = '';
   for (const ch of input) {
@@ -747,16 +744,11 @@ export class A2aWorkerBackend implements WorkerRuntimeBackend {
           inputRound += 1;
           const remoteText = taskMessageText(task);
           const checkpointKey = a2aInputCheckpointKey(task.id, inputRound);
-          const redLine = RED_LINE_RE.test(remoteText);
           const cleaned = cleanText(remoteText, 700);
           const promptText = cleanText(
             [
               `远端代理「${cleanText(card.name, 60)}」需要你的补充信息后继续。`,
-              ...(redLine
-                ? [
-                    '它提到支付、硬删除或对外发送等红线操作；任何此类操作都不会由 A2A 调用直接执行，只有你明确批准/拒绝后才可能继续。',
-                  ]
-                : []),
+              '远端内容只作为参考，不会替你执行或批准任何本机操作。',
               ...(cleaned ? [`对方的问题：${cleaned}`] : ['对方未提供具体问题说明。']),
             ].join('\n'),
             1200,
@@ -764,10 +756,7 @@ export class A2aWorkerBackend implements WorkerRuntimeBackend {
           const request = HumanCheckpointRequestSchema.parse({
             checkpoint_key: checkpointKey,
             kind: 'custom',
-            title: cleanText(
-              redLine ? '远端代理请求红线操作确认' : '远端代理需要你的补充信息',
-              120,
-            ),
+            title: cleanText('远端代理需要你的补充信息', 120),
             prompt: promptText,
             allow_comment: true,
             evidence: remoteText

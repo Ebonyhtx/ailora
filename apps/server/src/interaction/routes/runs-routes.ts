@@ -8,6 +8,7 @@ import {
 import {
   CheckpointStore,
   enrichCheckpointRecordForDisplay,
+  getRunPermissionSummary,
   projectApprovalActionSummary,
 } from '../../approval/index.js';
 import {
@@ -268,6 +269,7 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
       checkpoints,
       pending_checkpoint: pendingCheckpoint,
       approvals: approvalsForRun,
+      permission_summary: getRunPermissionSummary(deps.db, run.id),
       footprint,
       plan_projection: footprint,
       watch_findings: watchFindings,

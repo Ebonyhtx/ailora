@@ -10,7 +10,7 @@ import { serve } from '@hono/node-server';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { ApprovalGate, PreapprovalStore } from '../approval/index.js';
+import { ApprovalGate, AutonomyGrantStore } from '../approval/index.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import { SubagentHandoffSchema } from '@ailora/protocol';
 import {
@@ -1079,10 +1079,10 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         const permFuture = '2026-12-20T00:00:00.000Z';
         ctx.db
           .prepare(
-            `INSERT INTO capability_grants (id, connector, destination, use_case, source_approval_id, granted_by_device_id, created_at, updated_at, revoked_at, use_count, last_used_at)
-             VALUES ('cap_reset_1', 'http', 'example.com', 'worker_web_fetch', NULL, NULL, ?, ?, NULL, 0, NULL)`,
+            `INSERT INTO autonomy_grants (id, kind, scope_json, constraints_json, source_kind, created_at, used_count)
+             VALUES ('ag_reset_1', 'read_source', ?, '{}', 'legacy_migration', ?, 0)`,
           )
-          .run(permNow, permNow);
+          .run(JSON.stringify({ connector: 'http', destinations: ['example.com'] }), permNow);
         ctx.db
           .prepare(
             `INSERT INTO approval_preapprovals (id, connector, destination, use_case, merchant, max_amount_usd, currency, constraints_json, expires_at, granted_by_device_id, revoked_at, created_at, routine_id, max_actions, used_count)
@@ -1129,7 +1129,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(
         ctx.db.prepare("SELECT key FROM system_meta WHERE key = 'approval_policy_v1'").all(),
       ).toHaveLength(0);
-      for (const table of ['capability_grants', 'approval_preapprovals', 'connector_policies']) {
+      for (const table of ['autonomy_grants', 'approval_preapprovals', 'connector_policies']) {
         expect(
           (
             ctx.db.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get() as {
@@ -2014,6 +2014,84 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(pageOut.ok).toBe(true);
       expect(fetchedUrls).toEqual(['https://ui.shadcn.com/']);
 
+      // ADR-0083: main read_webpage consumes read_source through PermissionEngine.
+      // With the default read policy off and no grant it asks instead of fetching.
+      const nowIsoPolicy = new Date().toISOString();
+      ctx.db
+        .prepare(
+          `INSERT INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        )
+        .run(
+          JSON.stringify({
+            web_fetch: 'ask',
+            external_message: 'always_ask',
+            payment_and_delete: 'always_once',
+          }),
+          nowIsoPolicy,
+        );
+      const blockedPage = (await (tools.read_webpage as ExecTool).execute!(
+        { url: 'https://ui.shadcn.com/' },
+        {},
+      )) as { ok: boolean; requires_confirmation?: boolean };
+      expect(blockedPage.ok).toBe(false);
+      expect(blockedPage.requires_confirmation).toBe(true);
+      expect(fetchedUrls).toEqual(['https://ui.shadcn.com/']);
+
+      const readGrant = new AutonomyGrantStore(ctx.db).createGrant({
+        spec: {
+          kind: 'read_source',
+          scope: { connector: 'http', destinations: ['ui.shadcn.com'] },
+          constraints: {},
+        },
+        sourceKind: 'legacy_migration',
+        actorDeviceId: creds.deviceId,
+      }).grant;
+      const grantedPage = (await (tools.read_webpage as ExecTool).execute!(
+        { url: 'https://ui.shadcn.com/' },
+        {},
+      )) as { ok: boolean; title: string };
+      expect(grantedPage.ok).toBe(true);
+      expect(fetchedUrls).toEqual(['https://ui.shadcn.com/', 'https://ui.shadcn.com/']);
+      const consumedGrant = new AutonomyGrantStore(ctx.db).getById(readGrant.id);
+      expect(consumedGrant?.used_count).toBe(1);
+      const readAudit = ctx.db
+        .prepare(
+          `SELECT metadata_json FROM audit_logs
+           WHERE action = 'permission.auto_allowed' AND target_ref = ?
+           ORDER BY rowid DESC LIMIT 1`,
+        )
+        .get(readGrant.id) as { metadata_json: string } | undefined;
+      expect(readAudit).toBeTruthy();
+      expect(JSON.parse(readAudit!.metadata_json)).toMatchObject({
+        reason_code: 'autonomy_grant',
+        use_case: 'interaction_web_read',
+        destination: 'ui.shadcn.com',
+      });
+
+      // Another host is not covered by the exact-source grant and still asks.
+      const otherHost = (await (tools.read_webpage as ExecTool).execute!(
+        { url: 'https://docs.example.com/' },
+        {},
+      )) as { ok: boolean; requires_confirmation?: boolean };
+      expect(otherHost.ok).toBe(false);
+      expect(otherHost.requires_confirmation).toBe(true);
+      expect(fetchedUrls).toHaveLength(2);
+
+      // Restore the default read policy for the remaining scenarios in this test.
+      ctx.db
+        .prepare(
+          `UPDATE system_meta SET value = ?, updated_at = ? WHERE key = 'approval_policy_v1'`,
+        )
+        .run(
+          JSON.stringify({
+            web_fetch: 'auto',
+            external_message: 'always_ask',
+            payment_and_delete: 'always_once',
+          }),
+          new Date().toISOString(),
+        );
+
       // The /run control path still creates an explicit durable Worker task.
       const docRes = await ctx.app.request('/api/threads/thread_main/messages', {
         method: 'POST',
@@ -2316,7 +2394,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         headers: authHeaders,
         body: JSON.stringify({
           decision: 'approved',
-          scope: 'run',
+          scope: 'once',
           remember_for_routine: true,
         }),
       });
@@ -2329,33 +2407,33 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(resumedRun?.status).toBe('running');
       expect(resumedRun?.lease_owner).toBe('resume_pending');
 
-      const preListRes = await ctx.app.request('/api/preapprovals', { headers: authHeaders });
+      const preListRes = await ctx.app.request('/api/authorizations', { headers: authHeaders });
       expect(preListRes.status).toBe(200);
       const preList = (await preListRes.json()) as {
         items: Array<{
           id: string;
+          kind: string;
           routine_id: string | null;
-          connector: string;
-          destination: string;
-          use_case: string;
+          scope: { connector?: string; destinations?: string[] };
           max_actions: number | null;
           used_count: number;
         }>;
       };
       const grant = preList.items.find((item) => item.routine_id === 'rtn_route');
       expect(grant).toBeTruthy();
-      expect(grant?.connector).toBe('http');
-      expect(grant?.destination).toBe('example.com');
-      expect(grant?.use_case).toBe('worker_web_fetch');
+      expect(grant?.kind).toBe('read_source');
+      expect(grant?.scope.connector).toBe('http');
+      expect(grant?.scope.destinations).toEqual(['example.com']);
       expect(grant?.max_actions).toBe(200);
       expect(grant?.used_count).toBe(0);
 
       const revokeRes = await ctx.app.request(
-        `/api/preapprovals/${encodeURIComponent(grant!.id)}/revoke`,
+        `/api/authorizations/${encodeURIComponent(grant!.id)}/revoke`,
         { method: 'POST', headers: authHeaders },
       );
       expect(revokeRes.status).toBe(200);
-      const revoked = (await revokeRes.json()) as { revoked_at: string | null };
+      const revoked = (await revokeRes.json()) as { kind: string; revoked_at?: string | null };
+      expect(revoked.kind).toBe('autonomy_grant');
       expect(revoked.revoked_at).toBeTruthy();
     } finally {
       ctx.cleanup();
@@ -2520,6 +2598,28 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(routineRow.sop_id).toBeNull();
       expect(routineRow.goal_id).toBe(allowed.goal_id);
       expect(routineRow.thread_id).toBe('thread_main');
+      const grantsAfterAllow = ctx.db
+        .prepare(
+          `SELECT id, kind, scope_json, source_kind, source_ref
+           FROM autonomy_grants WHERE revoked_at IS NULL ORDER BY created_at ASC`,
+        )
+        .all() as Array<{
+        id: string;
+        kind: string;
+        scope_json: string;
+        source_kind: string;
+        source_ref: string | null;
+      }>;
+      expect(grantsAfterAllow).toHaveLength(1);
+      expect(grantsAfterAllow[0]).toMatchObject({
+        kind: 'project',
+        source_kind: 'routine_setup',
+        source_ref: pending.card_id,
+      });
+      expect(JSON.parse(grantsAfterAllow[0]!.scope_json)).toMatchObject({
+        target_kind: 'goal_workspace',
+        goal_id: allowed.goal_id,
+      });
       const createdGoal = ctx.db
         .prepare('SELECT id, title, subtitle, thread_id FROM goals WHERE id = ?')
         .get(allowed.goal_id!) as {
@@ -2593,6 +2693,22 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(
         (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt,
       ).toBe(2);
+      expect(
+        (
+          ctx.db
+            .prepare(
+              'SELECT COUNT(*) AS cnt FROM autonomy_grants WHERE source_ref = ? AND revoked_at IS NULL',
+            )
+            .get(askPending.card_id) as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+      expect(
+        (
+          ctx.db
+            .prepare('SELECT COUNT(*) AS cnt FROM autonomy_grants WHERE revoked_at IS NULL')
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(1);
 
       // Cancel creates neither routine nor goal.
       const cancelPending = (await (tools.manage_commitment as ExecTool).execute!(
@@ -2624,6 +2740,13 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(
         (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt,
       ).toBe(2);
+      expect(
+        (
+          ctx.db
+            .prepare('SELECT COUNT(*) AS cnt FROM autonomy_grants WHERE revoked_at IS NULL')
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(1);
 
       // Legacy pending setup cards (created before ADR-0056) and legacy API callers that still
       // carry the retired pseudo id normalize to sop_id = NULL instead of writing it back.
@@ -5009,12 +5132,15 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
           .run(delR1.id, deleteParent.id, historicalRun.run.id);
         ctx.db
           .prepare(
-            `INSERT INTO approval_preapprovals (
-               id, connector, destination, use_case, expires_at, created_at, routine_id
-             ) VALUES ('pre_del_routine', 'web_fetch', 'https://example.com', 'worker_web_fetch',
-                       '2099-01-01T00:00:00.000Z', ?, ?)`,
+            `INSERT INTO autonomy_grants (
+               id, kind, scope_json, constraints_json, source_kind, created_at, used_count
+             ) VALUES ('ag_del_routine', 'read_source', ?, ?, 'routine_setup', ?, 0)`,
           )
-          .run(legacyNow, delR1.id);
+          .run(
+            JSON.stringify({ connector: 'http', destinations: ['example.com'] }),
+            JSON.stringify({ routine_id: delR1.id }),
+            legacyNow,
+          );
       });
       const impactRes = await ctx.app.request(`/api/goals/${deleteParent.id}/delete-impact`, {
         headers,
@@ -5054,9 +5180,10 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       );
       expect(ctx.db.prepare('SELECT id FROM routines WHERE id = ?').get(delR1.id)).toBeUndefined();
       expect(ctx.db.prepare('SELECT id FROM routines WHERE id = ?').get(delR2.id)).toBeUndefined();
-      expect(
-        ctx.db.prepare("SELECT id FROM approval_preapprovals WHERE id = 'pre_del_routine'").get(),
-      ).toBeUndefined();
+      const revokedRoutineGrant = ctx.db
+        .prepare("SELECT revoked_at FROM autonomy_grants WHERE id = 'ag_del_routine'")
+        .get() as { revoked_at: string | null } | undefined;
+      expect(revokedRoutineGrant?.revoked_at).toBeTruthy();
       expect(
         ctx.db.prepare('SELECT id, goal_id FROM routines WHERE id = ?').get(independent.id),
       ).toEqual({ id: independent.id, goal_id: null });
@@ -5422,7 +5549,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         authorization: `Bearer ${creds.deviceToken}`,
         'content-type': 'application/json',
       };
-      const store = new PreapprovalStore(ctx.db);
+      const store = new AutonomyGrantStore(ctx.db);
       let runSeq = 0;
       const spawnAwaitingRun = () => {
         runSeq += 1;
@@ -5485,7 +5612,8 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
           body: JSON.stringify(body),
         });
 
-      // First approval remembered as a capability grant.
+      // First approval remembered through the server-side legacy flag mapping creates a typed
+      // read_source grant in the unified ledger.
       insertApproval('apr_cap_1', spawnAwaitingRun(), {
         connector: 'http',
         destination: 'example.com',
@@ -5498,24 +5626,22 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         remember_scope: true,
       });
       expect(firstDecide.status).toBe(200);
-      const list1 = (await (
-        await ctx.app.request('/api/capability-grants', { headers })
-      ).json()) as {
+      const list1 = (await (await ctx.app.request('/api/authorizations', { headers })).json()) as {
         items: Array<{
           id: string;
-          connector: string;
-          destination: string;
-          use_case: string;
-          granted_by_device_id: string;
+          kind: string;
+          title_zh: string;
+          scope: { connector?: string; destinations?: string[] };
         }>;
+        recent_activity: Array<{ id: string; event_kind: string; summary_zh: string }>;
       };
       expect(list1.items).toHaveLength(1);
       expect(list1.items[0]).toMatchObject({
-        connector: 'http',
-        destination: 'example.com',
-        use_case: 'worker_web_fetch',
-        granted_by_device_id: creds.deviceId,
+        kind: 'read_source',
+        title_zh: '只读 · example.com',
+        scope: { connector: 'http', destinations: ['example.com'] },
       });
+      expect(list1.recent_activity.some((item) => item.event_kind === 'granted')).toBe(true);
       const grantId = list1.items[0]!.id;
 
       // A second approval for the same capability tuple merges into the same grant.
@@ -5531,9 +5657,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         remember_scope: true,
       });
       expect(secondDecide.status).toBe(200);
-      const list2 = (await (
-        await ctx.app.request('/api/capability-grants', { headers })
-      ).json()) as {
+      const list2 = (await (await ctx.app.request('/api/authorizations', { headers })).json()) as {
         items: Array<{ id: string }>;
       };
       expect(list2.items).toHaveLength(1);
@@ -5554,21 +5678,23 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       });
       expect(pkgDecide.status).toBe(200);
       const listAfterPackage = (await (
-        await ctx.app.request('/api/capability-grants', { headers })
+        await ctx.app.request('/api/authorizations', { headers })
       ).json()) as {
-        items: Array<{ id: string; connector: string; destination: string; use_case: string }>;
+        items: Array<{
+          id: string;
+          kind: string;
+          title_zh: string;
+          scope: { project_key?: string; package_identity?: string };
+        }>;
       };
       expect(listAfterPackage.items).toHaveLength(2);
-      const packageGrant = listAfterPackage.items.find(
-        (item) => item.use_case === 'worker_package_install',
-      );
+      const packageGrant = listAfterPackage.items.find((item) => item.kind === 'package_set');
       expect(packageGrant).toMatchObject({
-        connector: 'sandbox',
-        destination: 'package:pnpm:left-pad@0123456789abcdef0123456789abcdef',
-        use_case: 'worker_package_install',
+        kind: 'package_set',
+        scope: {
+          package_identity: 'package:pnpm:left-pad@0123456789abcdef0123456789abcdef',
+        },
       });
-      expect(PreapprovalStore.isGrantableCapabilityUseCase('worker_package_install')).toBe(true);
-      expect(PreapprovalStore.isRoutineGrantableUseCase('worker_package_install')).toBe(false);
 
       // Requests ledger projects the readable dependency-set label instead of raw package ids.
       const pkgDetailRes = await ctx.app.request('/api/requests/apr_pkg_1', { headers });
@@ -5601,29 +5727,47 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         .prepare('SELECT status FROM approvals WHERE id = ?')
         .get('apr_pkg_bad') as { status: string };
       expect(badPkgRow.status).toBe('pending');
+
+      // Revoking one grant removes it from active views and writes audit.
       const revokePackage = await ctx.app.request(
-        `/api/capability-grants/${packageGrant!.id}/revoke`,
+        `/api/authorizations/${packageGrant!.id}/revoke`,
         { method: 'POST', headers },
       );
       expect(revokePackage.status).toBe(200);
-      const mergeAudit = ctx.db
-        .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'capability_grant.merged'")
-        .get() as { cnt: number };
-      expect(mergeAudit.cnt).toBe(1);
+      const revokePackageBody = (await revokePackage.json()) as {
+        ok: boolean;
+        kind: string;
+        id: string;
+      };
+      expect(revokePackageBody).toMatchObject({ ok: true, kind: 'autonomy_grant' });
       expect(
-        store.consumeCapabilityGrant({
-          connector: 'http',
-          destination: 'example.com',
-          use_case: 'worker_web_fetch',
-          runId: 'run_cap_consume',
-        })?.use_count,
+        (
+          ctx.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'autonomy_grant.revoked'",
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+      expect(
+        store.consumeMatch(
+          {
+            capability: 'read_source',
+            connector: 'http',
+            use_case: 'worker_web_fetch',
+            destination: 'example.com',
+            run_id: 'run_cap_consume',
+            detail: { destinations: ['example.com'] },
+          },
+          'test:actor',
+        )?.used_count,
       ).toBe(1);
 
       // High-risk approvals and non-delegable actions never create long-lived grants.
       insertApproval('apr_cap_high', spawnAwaitingRun(), {
         connector: 'browser',
         destination: 'shop.example',
-        useCase: 'browser_payment',
+        useCase: 'browser_purchase',
         riskTier: 'high',
       });
       const highDecide = await decide('apr_cap_high', {
@@ -5656,72 +5800,6 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         remember_scope: true,
       });
       expect(reversibleDecide.status).toBeGreaterThanOrEqual(400);
-      const reversibleBody = (await reversibleDecide.json()) as { error?: { code?: string } };
-      expect(reversibleBody.error?.code).toBe('ERR_APPROVAL_HIGH_RISK_SCOPE');
-      expect(() =>
-        store.createCapabilityGrant({
-          connector: 'email',
-          destination: 'friend@example.com',
-          use_case: 'external_send',
-        }),
-      ).toThrow(/always require a fresh per-action confirmation/i);
-      // Explicit allowlist: interactive browser actions, external agents and arbitrary MCP
-      // tool names can never become standing grants or routine pre-approvals.
-      expect(PreapprovalStore.isGrantableCapabilityUseCase('worker_web_fetch')).toBe(true);
-      for (const forbiddenUseCase of [
-        'browser_click',
-        'browser_type',
-        'browser_navigate',
-        'external_http_agent',
-        'transfer_funds',
-        'charge_card',
-        'create_order',
-        'calendar_delete_event',
-      ]) {
-        expect(PreapprovalStore.isNonDelegableUseCase(forbiddenUseCase)).toBe(true);
-        expect(() =>
-          store.createCapabilityGrant({
-            connector: 'mcp:ext_1',
-            destination: 'calendar.example',
-            use_case: forbiddenUseCase,
-          }),
-        ).toThrow(/always require a fresh per-action confirmation/i);
-        expect(() =>
-          store.create(
-            {
-              connector: 'http',
-              destination: 'calendar.example',
-              use_case: forbiddenUseCase,
-              expires_at: futureIso,
-              currency: 'USD',
-              constraints: {},
-              routine_id: 'rtn_forbidden_scope',
-            },
-            'dev_test',
-          ),
-        ).toThrow(/cannot be granted to an unattended routine/i);
-        expect(() =>
-          store.create(
-            {
-              connector: 'http',
-              destination: 'calendar.example',
-              use_case: forbiddenUseCase,
-              expires_at: futureIso,
-              currency: 'USD',
-              constraints: {},
-            },
-            'dev_test',
-          ),
-        ).toThrow(/read-only allowlisted capability scopes/i);
-        expect(
-          store.consumeCapabilityGrant({
-            connector: 'browser',
-            destination: 'site.example',
-            use_case: forbiddenUseCase,
-            runId: 'run_forbidden_scope',
-          }),
-        ).toBeNull();
-      }
       insertApproval('apr_cap_click', spawnAwaitingRun(), {
         connector: 'browser',
         destination: 'site.example',
@@ -5750,40 +5828,57 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       const bothBody = (await bothDecide.json()) as { error?: { code?: string } };
       expect(bothBody.error?.code).toBe('ERR_VALIDATION');
       const listAfterRejections = (await (
-        await ctx.app.request('/api/capability-grants', { headers })
-      ).json()) as { items: Array<{ id: string }> };
+        await ctx.app.request('/api/authorizations', { headers })
+      ).json()) as { items: Array<{ id: string; kind: string }> };
       expect(listAfterRejections.items).toHaveLength(1);
+      expect(listAfterRejections.items[0]!.kind).toBe('read_source');
 
-      // Revoke then reset all active grants + routine pre-approvals.
-      const revokeRes = await ctx.app.request(`/api/capability-grants/${grantId}/revoke`, {
+      // Revoke then reset all active grants + payment pre-approvals; only payment pre-approvals
+      // may still be created through the payment preapproval endpoint.
+      const revokeRes = await ctx.app.request(`/api/authorizations/${grantId}/revoke`, {
         method: 'POST',
         headers,
       });
       expect(revokeRes.status).toBe(200);
       expect(
-        (await (await ctx.app.request('/api/capability-grants', { headers })).json()) as {
+        (await (await ctx.app.request('/api/authorizations', { headers })).json()) as {
           items: unknown[];
         },
       ).toMatchObject({ items: [] });
-
-      store.createCapabilityGrant({
-        connector: 'http',
-        destination: 'reset.example',
-        use_case: 'worker_web_fetch',
-        actorDeviceId: creds.deviceId,
-      });
-      const preRes = await ctx.app.request('/api/preapprovals', {
+      const nonPaymentPreRes = await ctx.app.request('/api/preapprovals', {
         method: 'POST',
         headers,
         body: JSON.stringify({
           connector: 'http',
           destination: 'routine.example',
           use_case: 'worker_web_fetch',
-          expires_at: futureIso,
-          max_actions: 5,
+          expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
         }),
       });
-      expect(preRes.status).toBe(201);
+      expect(nonPaymentPreRes.status).toBe(400);
+
+      store.createGrant({
+        spec: {
+          kind: 'read_source',
+          scope: { connector: 'http', destinations: ['reset.example'] },
+          constraints: {},
+        },
+        sourceKind: 'legacy_migration',
+        actorDeviceId: creds.deviceId,
+      });
+      const paymentPreRes = await ctx.app.request('/api/preapprovals', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          connector: 'browser',
+          destination: 'shop.example',
+          use_case: 'browser_purchase',
+          merchant: 'Example Shop',
+          max_amount_usd: 25,
+          expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+        }),
+      });
+      expect(paymentPreRes.status).toBe(201);
       const policyPatch = await ctx.app.request('/api/approval-policy', {
         method: 'PATCH',
         headers,
@@ -5796,6 +5891,26 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         body: JSON.stringify({ mode: 'deny' }),
       });
       expect(connectorPatch.status).toBe(200);
+      const legacyNowIso = new Date().toISOString();
+      const legacyFutureIso = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+      ctx.db
+        .prepare(
+          `INSERT INTO runs (
+             id, thread_id, idempotency_key, trace_id, title, mode, status, created_at, updated_at
+           ) VALUES ('run_reset_legacy', 'thread_main', 'idem_reset_legacy', 'tr_reset_legacy',
+                     'Legacy reset run', 'react', 'running', ?, ?)`,
+        )
+        .run(legacyNowIso, legacyNowIso);
+      ctx.db
+        .prepare(
+          `INSERT INTO approvals (
+             id, run_id, card_message_id, connector, destination, use_case, impact_summary,
+             scope, risk_tier, status, expires_at, created_at, decided_at
+           ) VALUES ('apr_legacy_reset', 'run_reset_legacy', 'msg_legacy_reset', 'http',
+                     'legacy-reset.example', 'worker_web_fetch', 'Legacy reset approval',
+                     'run', 'medium', 'approved', ?, ?, ?)`,
+        )
+        .run(legacyFutureIso, legacyNowIso, legacyNowIso);
       const resetRes = await ctx.app.request('/api/permissions/reset', {
         method: 'POST',
         headers,
@@ -5803,9 +5918,8 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       expect(resetRes.status).toBe(200);
       expect(await resetRes.json()).toEqual({
         ok: true,
-        revoked_capability_grants: 1,
+        revoked_autonomy_grants: 1,
         revoked_preapprovals: 1,
-        revoked_browser_session_grants: 0,
         reset_connector_policies: 1,
         approval_policy: {
           web_fetch: 'auto',
@@ -5828,7 +5942,22 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         .get() as { cnt: number };
       expect(resetAudit.cnt).toBe(1);
       expect(
-        (await (await ctx.app.request('/api/capability-grants', { headers })).json()) as {
+        ctx.db
+          .prepare('SELECT status, decided_at FROM approvals WHERE id = ?')
+          .get('apr_legacy_reset'),
+      ).toMatchObject({ status: 'expired' });
+      expect(
+        (
+          ctx.db
+            .prepare(
+              `SELECT COUNT(*) AS cnt FROM audit_logs
+               WHERE action = 'approval.legacy_scope_expired' AND target_ref = 'apr_legacy_reset'`,
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+      expect(
+        (await (await ctx.app.request('/api/authorizations', { headers })).json()) as {
           items: unknown[];
         },
       ).toMatchObject({ items: [] });
@@ -5838,36 +5967,46 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         },
       ).toMatchObject({ items: [] });
       expect(
-        store.consumeCapabilityGrant({
-          connector: 'http',
-          destination: 'reset.example',
-          use_case: 'worker_web_fetch',
-          runId: 'run_after_reset',
-        }),
+        store.consumeMatch(
+          {
+            capability: 'read_source',
+            connector: 'http',
+            use_case: 'worker_web_fetch',
+            destination: 'reset.example',
+            run_id: 'run_after_reset',
+            detail: { destinations: ['reset.example'] },
+          },
+          'test:actor',
+        ),
       ).toBeNull();
 
       // Reset must revoke every active row, not just the first page (LIMIT 200).
       const bulkNow = new Date().toISOString();
-      const bulkExpires = new Date(Date.now() + 86_400_000).toISOString();
+      const bulkExpires = new Date(Date.now() + 10 * 60_000).toISOString();
       withImmediateTx(ctx.db, () => {
         const insertGrant = ctx.db.prepare(
-          `INSERT INTO capability_grants (id, connector, destination, use_case, source_approval_id, granted_by_device_id, created_at, updated_at, revoked_at, use_count, last_used_at)
-           VALUES (?, 'http', ?, 'worker_web_fetch', NULL, NULL, ?, ?, NULL, 0, NULL)`,
+          `INSERT INTO autonomy_grants (
+             id, kind, scope_json, constraints_json, source_kind, source_ref,
+             created_by_device_id, created_at, expires_at, max_actions, used_count,
+             last_used_at, revoked_at, revoked_by_device_id
+           ) VALUES (?, 'read_source', ?, '{}', 'legacy_migration', NULL, NULL, ?, NULL, NULL, 0, NULL, NULL, NULL)`,
         );
         const insertPre = ctx.db.prepare(
           `INSERT INTO approval_preapprovals (id, connector, destination, use_case, merchant, max_amount_usd, currency, constraints_json, expires_at, granted_by_device_id, revoked_at, created_at, routine_id, max_actions, used_count)
-           VALUES (?, 'http', ?, 'worker_web_fetch', NULL, NULL, 'USD', '{}', ?, NULL, NULL, ?, NULL, NULL, 0)`,
+           VALUES (?, 'browser', ?, 'browser_purchase', 'Shop', 10, 'USD', '{}', ?, NULL, NULL, ?, NULL, NULL, 0)`,
         );
         for (let i = 0; i < 205; i += 1) {
-          insertGrant.run(`cap_bulk_${i}`, `bulk-${i}.example`, bulkNow, bulkNow);
+          insertGrant.run(
+            `ag_bulk_${i}`,
+            JSON.stringify({ connector: 'http', destinations: [`bulk-${i}.example`] }),
+            bulkNow,
+          );
           insertPre.run(`pre_bulk_${i}`, `bulk-${i}.example`, bulkExpires, bulkNow);
         }
       });
       const revokedGrantAuditsBefore = (
         ctx.db
-          .prepare(
-            "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'capability_grant.revoked'",
-          )
+          .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'autonomy_grant.revoked'")
           .get() as { cnt: number }
       ).cnt;
       const revokedPreAuditsBefore = (
@@ -5882,13 +6021,13 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       expect(bulkReset.status).toBe(200);
       expect(await bulkReset.json()).toMatchObject({
         ok: true,
-        revoked_capability_grants: 205,
+        revoked_autonomy_grants: 205,
         revoked_preapprovals: 205,
       });
       expect(
         (
           ctx.db
-            .prepare('SELECT COUNT(*) AS cnt FROM capability_grants WHERE revoked_at IS NULL')
+            .prepare('SELECT COUNT(*) AS cnt FROM autonomy_grants WHERE revoked_at IS NULL')
             .get() as { cnt: number }
         ).cnt,
       ).toBe(0);
@@ -5903,7 +6042,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         (
           ctx.db
             .prepare(
-              "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'capability_grant.revoked'",
+              "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'autonomy_grant.revoked'",
             )
             .get() as { cnt: number }
         ).cnt - revokedGrantAuditsBefore,
@@ -5917,21 +6056,25 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       ).toBe(205);
 
       // A failure part-way through reset rolls back every revoke/policy change atomically.
-      store.createCapabilityGrant({
-        connector: 'http',
-        destination: 'rollback.example',
-        use_case: 'worker_web_fetch',
+      store.createGrant({
+        spec: {
+          kind: 'read_source',
+          scope: { connector: 'http', destinations: ['rollback.example'] },
+          constraints: {},
+        },
+        sourceKind: 'legacy_migration',
         actorDeviceId: creds.deviceId,
       });
       const rollbackPreRes = await ctx.app.request('/api/preapprovals', {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          connector: 'http',
-          destination: 'rollback.example',
-          use_case: 'worker_web_fetch',
+          connector: 'browser',
+          destination: 'rollback-shop.example',
+          use_case: 'browser_purchase',
+          merchant: 'Rollback Shop',
+          max_amount_usd: 5,
           expires_at: bulkExpires,
-          max_actions: 2,
         }),
       });
       expect(rollbackPreRes.status).toBe(201);
@@ -5959,7 +6102,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       expect(
         (
           ctx.db
-            .prepare('SELECT COUNT(*) AS cnt FROM capability_grants WHERE revoked_at IS NULL')
+            .prepare('SELECT COUNT(*) AS cnt FROM autonomy_grants WHERE revoked_at IS NULL')
             .get() as { cnt: number }
         ).cnt,
       ).toBe(1);

@@ -1,6 +1,6 @@
 // Adapted from Motion Primitives (`motion-primitives.com/c/disclosure.json`).
 // Silky spring expand/collapse accordion using LazyMotion `m`.
-import { createContext, useContext, useId, useState, type ReactNode } from 'react';
+import { createContext, useContext, useId, useState, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, m, type Transition } from 'motion/react';
 import { useAiloraMotion } from '@/lib/motion-runtime.js';
 import { cn } from '@/lib/utils.js';
@@ -25,6 +25,7 @@ export interface DisclosureProps {
   readonly onOpenChange?: ((open: boolean) => void) | undefined;
   readonly children: ReactNode;
   readonly className?: string | undefined;
+  readonly rootRef?: Ref<HTMLDivElement> | undefined;
 }
 
 export function Disclosure({
@@ -33,6 +34,7 @@ export function Disclosure({
   onOpenChange,
   children,
   className,
+  rootRef,
 }: DisclosureProps) {
   const [internalOpen, setInternalOpen] = useState(defaultOpen);
   const panelId = useId();
@@ -45,7 +47,9 @@ export function Disclosure({
 
   return (
     <DisclosureContext.Provider value={{ open: isOpen, toggle, panelId }}>
-      <div className={cn(className)}>{children}</div>
+      <div ref={rootRef} className={cn(className)}>
+        {children}
+      </div>
     </DisclosureContext.Provider>
   );
 }

@@ -1434,3 +1434,73 @@ describe('请示 reminders: merged, deduplicated, dismissible, and opt-in visibl
     expect(screen.getByText('案头清净，没有待你过目的请示')).toBeTruthy();
   });
 });
+
+describe('ADR-0083 stopped-here badge priority', () => {
+  it('shows 上次停在这里 instead of 变更待确认 for interrupted/stuck runs with brief_pending_ack', () => {
+    const copy = getCopy('zh-CN');
+    const view = render(
+      <ActiveRunsBoard
+        runs={[
+          runRecord({
+            id: 'run_interrupted',
+            status: 'interrupted',
+            title: '中断任务',
+            brief_pending_ack: true,
+          }),
+          runRecord({
+            id: 'run_paused',
+            status: 'paused',
+            title: '暂停任务',
+            brief_pending_ack: true,
+          }),
+          runRecord({
+            id: 'run_running',
+            status: 'running',
+            title: '运行任务',
+            brief_pending_ack: true,
+          }),
+        ]}
+        requests={[]}
+        copy={copy}
+        locale="zh-CN"
+        timezone="Asia/Shanghai"
+        onInspectRun={() => undefined}
+        nowMs={NOW}
+      />,
+    );
+    const board = view.container.querySelector('[data-section="active"]') as HTMLElement;
+    expect(board).toBeTruthy();
+    const stoppedBadges = within(board).getAllByTestId('active-run-stopped-here');
+    expect(stoppedBadges).toHaveLength(2);
+    expect(stoppedBadges.every((badge) => badge.textContent === '上次停在这里')).toBe(true);
+    expect(within(board).getAllByTestId('active-run-brief-pending')).toHaveLength(1);
+    const pendingBadge = within(board).getByTestId('active-run-brief-pending');
+    expect(pendingBadge.textContent).toBe('变更待确认');
+    expect(pendingBadge.closest('button')?.textContent).toContain('运行任务');
+    expect(within(board).queryByText('变更待确认')).toBeTruthy();
+
+    cleanup();
+    const en = render(
+      <ActiveRunsBoard
+        runs={[
+          runRecord({
+            id: 'run_interrupted_en',
+            status: 'interrupted',
+            title: 'Stopped task',
+            brief_pending_ack: true,
+          }),
+        ]}
+        requests={[]}
+        copy={getCopy('en-US')}
+        locale="en-US"
+        timezone="UTC"
+        onInspectRun={() => undefined}
+        nowMs={NOW}
+      />,
+    );
+    expect(within(en.container).getByTestId('active-run-stopped-here').textContent).toBe(
+      'Last stopped here',
+    );
+    expect(within(en.container).queryByText('Change pending')).toBeNull();
+  });
+});

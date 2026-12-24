@@ -18,8 +18,8 @@ import {
 import {
   CheckpointStore,
   PreapprovalStore,
+  buildApprovalAutonomyOffers,
   buildSpendCheckpointRequest,
-  isOwnWorkspaceReversibleSandboxAction,
   writeApprovalCardInTx,
   type ApprovalGate,
 } from '../approval/index.js';
@@ -1054,10 +1054,7 @@ export function createSqliteFallbackDeskBridge(
         riskTier: input.riskTier,
         expiresAt: input.expiresAt,
         ...(input.routineId ? { routineId: input.routineId } : {}),
-        ...(input.allowRemember ? { allowRemember: true } : {}),
-        ...(input.allowScopeGrant ? { allowScopeGrant: true } : {}),
-        ...(input.allowReversibleWriteGrant ? { allowReversibleWriteGrant: true } : {}),
-        ...(input.allowBrowserSession ? { allowBrowserSession: true } : {}),
+        ...(input.autonomyOffers ? { autonomyOffers: input.autonomyOffers } : {}),
         ...(input.useCase ? { useCase: input.useCase } : {}),
       });
     },
@@ -1947,10 +1944,11 @@ export class RunWorker {
       resumedApprovals: this.db
         .prepare(
           `SELECT connector, destination, use_case, scope FROM approvals
-           WHERE run_id = ? AND status = 'approved'
+           WHERE run_id = ? AND status = 'approved' AND scope = 'once'
+             AND consumed_at IS NULL AND expires_at IS NOT NULL AND expires_at > ?
            ORDER BY decided_at DESC LIMIT 5`,
         )
-        .all(run.id) as Array<{
+        .all(run.id, new Date().toISOString()) as Array<{
         connector: string;
         destination: string;
         use_case: string;
@@ -2145,6 +2143,13 @@ export class RunWorker {
         let cardMessageId = `msg_${randomUUID()}`;
         let precreated = false;
         let created: ReturnType<typeof gate.createPendingApproval> | undefined;
+        const routineId =
+          typeof taskMeta['routine_id'] === 'string' ? taskMeta['routine_id'] : undefined;
+        const runGoalRow = this.db.prepare('SELECT goal_id FROM runs WHERE id = ?').get(run.id) as
+          { goal_id: string | null } | undefined;
+        const runGoalId =
+          runGoalRow?.goal_id ??
+          (typeof taskMeta['goal_id'] === 'string' ? taskMeta['goal_id'] : null);
         if (req.precreated_approval_id) {
           const existing = gate.getById(req.precreated_approval_id);
           if (existing) {
@@ -2159,6 +2164,28 @@ export class RunWorker {
           }
         }
         if (!created) {
+          const packageIdentity =
+            req.use_case === 'worker_package_install' &&
+            /^package:[a-z0-9.+-]+:[A-Za-z0-9._-]+@[0-9a-f]{16,64}$/.test(req.destination)
+              ? req.destination
+              : undefined;
+          const offers = buildApprovalAutonomyOffers(this.db, {
+            connector: req.connector,
+            destination: req.destination,
+            use_case: req.use_case,
+            risk_tier: req.risk_tier,
+            run_id: run.id,
+            ...(routineId ? { routine_id: routineId } : {}),
+            ...(packageIdentity
+              ? {
+                  detail: {
+                    package_identity: packageIdentity,
+                    package_resolved: true,
+                    ...(runGoalId ? { goal_id: runGoalId } : {}),
+                  },
+                }
+              : {}),
+          });
           created = gate.createPendingApproval({
             runId: run.id,
             cardMessageId,
@@ -2168,32 +2195,11 @@ export class RunWorker {
             impactSummary: req.impact_summary,
             scriptPreview: req.script_preview ?? null,
             riskTier: req.risk_tier,
-            scope: req.allowed_scopes[0] ?? 'once',
+            scope: 'once',
+            autonomyOffers: offers,
           });
         }
-        const routineId =
-          typeof taskMeta['routine_id'] === 'string' ? taskMeta['routine_id'] : undefined;
-        const routineBoundApproval = Boolean(routineId);
         const cardDestination = formatApprovalCardDestination(req.use_case, req.destination);
-        const capabilityGrantRequest = {
-          connector: req.connector,
-          destination: req.destination,
-          use_case: req.use_case,
-        };
-        const canGrantCapability =
-          req.risk_tier !== 'high' &&
-          (this.options?.preapprovalStore
-            ? this.options.preapprovalStore.isGrantableCapabilityAction(capabilityGrantRequest)
-            : PreapprovalStore.isGrantableCapabilityUseCase(req.use_case));
-        const reversibleWriteGrant =
-          canGrantCapability && PreapprovalStore.isReversibleWriteGrantCandidate(req.use_case);
-        const ownWorkspaceAction = isOwnWorkspaceReversibleSandboxAction({
-          connector: req.connector,
-          destination: req.destination,
-          use_case: req.use_case,
-          run_id: run.id,
-          risk_tier: req.risk_tier,
-        });
         const approvalCardInput: Parameters<WorkerDeskBridge['emitApprovalCard']>[0] = {
           threadId: deliveryThreadId,
           runId: run.id,
@@ -2206,22 +2212,9 @@ export class RunWorker {
           riskTier: req.risk_tier,
           expiresAt: created.expires_at,
           ...(routineId ? { routineId } : {}),
-          allowRemember:
-            routineBoundApproval &&
-            req.risk_tier !== 'high' &&
-            PreapprovalStore.isRoutineGrantableUseCase(req.use_case),
-          allowScopeGrant:
-            !routineBoundApproval &&
-            canGrantCapability &&
-            !reversibleWriteGrant &&
-            !ownWorkspaceAction,
-          allowReversibleWriteGrant:
-            !routineBoundApproval && reversibleWriteGrant && !ownWorkspaceAction,
-          allowBrowserSession:
-            !routineBoundApproval &&
-            req.connector.trim().toLowerCase() === 'browser' &&
-            req.risk_tier !== 'high' &&
-            PreapprovalStore.isBrowserSessionGrantableUseCase(req.use_case),
+          ...(created.autonomy_offers && created.autonomy_offers.length > 0
+            ? { autonomyOffers: created.autonomy_offers }
+            : {}),
           useCase: req.use_case,
         };
         persistApprovalBlockedHandoff(this.db, activeRun);

@@ -5,7 +5,13 @@ import {
   AnimatedLink as LinkSimple,
   AnimatedVolume as SpeakerHigh,
   AnimatedBadgeAlert as AlertCircle,
+  AnimatedChevronDown as ChevronDown,
 } from './motion/icons/index.js';
+import {
+  Disclosure,
+  DisclosureContent,
+  DisclosureTrigger,
+} from './motion-primitives/disclosure.js';
 import type {
   CheckpointEvidenceRef,
   CheckpointPaymentApproval,
@@ -51,6 +57,47 @@ function safeLinkHref(raw: string | undefined): string | null {
     return null;
   }
   return null;
+}
+
+function CheckpointPromptBlock({
+  prompt,
+  locale,
+}: {
+  readonly prompt: string;
+  readonly locale: LocaleCode;
+}) {
+  const copy = getCopy(locale);
+  const lines = prompt.split('\n');
+  const collapsible = lines.length > 4 || prompt.length > 320;
+  if (!collapsible) {
+    return <p className="slip-lead-text whitespace-pre-wrap">{prompt}</p>;
+  }
+  const summary =
+    lines.length > 4 ? `${lines.slice(0, 2).join('\n')}\n…` : `${prompt.slice(0, 240).trimEnd()}…`;
+  return (
+    <div className="cp-standards-block">
+      <p className="slip-lead-text whitespace-pre-wrap">{summary}</p>
+      <Disclosure className="slip-scope-fold">
+        <DisclosureTrigger className="slip-scope-trigger">
+          {({ open }) => (
+            <>
+              <span>
+                {open ? copy.chat.checkpointStandardsCollapse : copy.chat.checkpointStandardsExpand}
+              </span>
+              <ChevronDown
+                size={16}
+                aria-hidden="true"
+                style={{ transform: open ? 'rotate(180deg)' : undefined }}
+              />
+            </>
+          )}
+        </DisclosureTrigger>
+        <DisclosureContent>
+          <p className="slip-lead-text whitespace-pre-wrap cp-standards-full">{prompt}</p>
+        </DisclosureContent>
+      </Disclosure>
+    </div>
+  );
 }
 
 function InvalidEvidence({ locale }: { readonly locale: LocaleCode }) {
@@ -495,7 +542,7 @@ export function CheckpointDetailSection({
         ) : null}
         {pending && waitHint ? <span className="cp-wait-hint">{waitHint}</span> : null}
       </div>
-      <p className="slip-lead-text whitespace-pre-wrap">{checkpoint.prompt}</p>
+      <CheckpointPromptBlock prompt={checkpoint.prompt} locale={locale} />
       <SpendSummaryBlock
         spend={checkpoint.spend}
         locale={locale}
@@ -583,7 +630,7 @@ export function CheckpointCard({
       </div>
       <SoftScrollArea shellClassName="slip-card-body-shell" className="slip-card-body">
         <div className="space-y-3">
-          {slip.prompt ? <p className="slip-lead-text whitespace-pre-wrap">{slip.prompt}</p> : null}
+          {slip.prompt ? <CheckpointPromptBlock prompt={slip.prompt} locale={locale} /> : null}
           <SpendSummaryBlock
             spend={slip.spend}
             locale={locale}
