@@ -316,7 +316,12 @@ export function SpendSummaryBlock({
         {hasSpend ? (
           <div className="slip-detail-row">
             <span className="slip-detail-label">{copy.chat.labelThisTime}</span>
-            <span className="slip-detail-value">{amountLabel}</span>
+            <span className="slip-detail-value">
+              {amountLabel}
+              {merged && !spend?.balance_text ? (
+                <span className="cp-spend-source">{copy.chat.spendPageSourceSuffix}</span>
+              ) : null}
+            </span>
           </div>
         ) : null}
         {spend?.balance_text ? (
@@ -609,7 +614,9 @@ export function CheckpointCard({
           ? copy.chat.checkpointCardKindDirection
           : slip.checkpoint_kind === 'plan'
             ? copy.chat.checkpointCardKindPlan
-            : copy.chat.checkpointCardKindDefault;
+            : slip.checkpoint_kind === 'delivery'
+              ? copy.chat.checkpointCardKindDelivery
+              : copy.chat.checkpointCardKindDefault;
   return (
     <div
       className="ephemeral-slip slip-card cp-card"

@@ -591,6 +591,72 @@ async function assertCandidateEndpointSafe(
 export interface CreateLanguageModelRuntimeOptions {
   readonly promptCacheKey?: string | undefined;
   readonly stripBodyFields?: ReadonlySet<string> | undefined;
+  readonly responseHeaderTimeoutMs?: number | undefined;
+}
+
+const DEFAULT_LLM_RESPONSE_HEADER_TIMEOUT_MS = 90_000;
+const MIN_LLM_RESPONSE_HEADER_TIMEOUT_MS = 1_000;
+const MAX_LLM_RESPONSE_HEADER_TIMEOUT_MS = 600_000;
+
+export function resolveResponseHeaderTimeoutMs(override?: number): number {
+  if (override !== undefined && Number.isFinite(override) && override > 0) {
+    return Math.min(Math.floor(override), MAX_LLM_RESPONSE_HEADER_TIMEOUT_MS);
+  }
+  const raw = process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'];
+  if (raw !== undefined && raw.trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.min(
+        Math.max(Math.floor(parsed), MIN_LLM_RESPONSE_HEADER_TIMEOUT_MS),
+        MAX_LLM_RESPONSE_HEADER_TIMEOUT_MS,
+      );
+    }
+  }
+  return DEFAULT_LLM_RESPONSE_HEADER_TIMEOUT_MS;
+}
+
+/**
+ * Node's fetch has a 300s headers timeout. A hung provider connection would otherwise leave an
+ * agent run silent for minutes. Abort only while waiting for response headers; once headers
+ * arrive the timer is cleared and the caller's abort signal keeps controlling the stream.
+ */
+export function createResponseHeaderTimeoutFetch(
+  timeoutMs: number,
+  baseFetch: typeof globalThis.fetch = globalThis.fetch,
+): typeof globalThis.fetch {
+  return (async (
+    input: Parameters<typeof globalThis.fetch>[0],
+    init?: Parameters<typeof globalThis.fetch>[1],
+  ) => {
+    const externalSignal = init?.signal;
+    if (externalSignal?.aborted) {
+      throw externalSignal.reason ?? new DOMException('Aborted', 'AbortError');
+    }
+    const timeoutController = new AbortController();
+    let timedOut = false;
+    const timeoutError = new Error(
+      `Model provider response headers timed out after ${timeoutMs}ms`,
+    );
+    timeoutError.name = 'TimeoutError';
+    // AbortSignal.any keeps caller cancellation linked for the response body without
+    // permanently attaching a listener to a long-lived run abort signal for every step.
+    const signal = externalSignal
+      ? AbortSignal.any([externalSignal, timeoutController.signal])
+      : timeoutController.signal;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      timeoutController.abort(timeoutError);
+    }, timeoutMs);
+    timer.unref?.();
+    try {
+      return await baseFetch(input, { ...init, signal });
+    } catch (error) {
+      if (timedOut) throw timeoutError;
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }) as typeof globalThis.fetch;
 }
 
 // Oversized payloads (>12KB serialized, e.g. full HTML app writes) are compacted. Normal small
@@ -780,10 +846,15 @@ export async function createLanguageModelWithSecret(
       : {}),
   } as const;
 
+  const providerFetch = createResponseHeaderTimeoutFetch(
+    resolveResponseHeaderTimeoutMs(runtimeOptions.responseHeaderTimeoutMs),
+  );
+
   switch (protocol) {
     case 'openai_responses': {
       const provider = createOpenAI({
         apiKey,
+        fetch: providerFetch,
         ...(route.baseUrl !== undefined ? { baseURL: route.baseUrl } : {}),
       });
       return wrapProviderReasoningReplay(provider.responses(route.modelId), replayOptions);
@@ -792,6 +863,7 @@ export async function createLanguageModelWithSecret(
       if (route.provider === 'openai') {
         const provider = createOpenAI({
           apiKey,
+          fetch: providerFetch,
           ...(route.baseUrl !== undefined ? { baseURL: route.baseUrl } : {}),
         });
         return wrapProviderReasoningReplay(provider.chat(route.modelId), replayOptions);
@@ -808,6 +880,7 @@ export async function createLanguageModelWithSecret(
         name: 'ailoraCompatible',
         baseURL: route.baseUrl,
         apiKey,
+        fetch: providerFetch,
         ...(cacheKey || (strip && strip.size > 0)
           ? {
               transformRequestBody: (args: Record<string, unknown>) => {
@@ -830,6 +903,7 @@ export async function createLanguageModelWithSecret(
     case 'anthropic_messages': {
       const provider = createAnthropic({
         apiKey,
+        fetch: providerFetch,
         ...(route.baseUrl !== undefined ? { baseURL: route.baseUrl } : {}),
       });
       return wrapProviderReasoningReplay(provider(route.modelId), replayOptions);
@@ -837,6 +911,7 @@ export async function createLanguageModelWithSecret(
     case 'google_genai': {
       const provider = createGoogleGenerativeAI({
         apiKey,
+        fetch: providerFetch,
         ...(route.baseUrl !== undefined ? { baseURL: route.baseUrl } : {}),
       });
       return wrapProviderReasoningReplay(provider(route.modelId), replayOptions);
@@ -862,11 +937,13 @@ export async function createEmbeddingModelForRoute(
 ): Promise<EmbeddingModel> {
   await assertCandidateEndpointSafe(route, allowPrivateEgressHosts);
   const apiKey = vault.getSecret(route.credentialHandle);
+  const providerFetch = createResponseHeaderTimeoutFetch(resolveResponseHeaderTimeoutMs());
 
   switch (route.provider) {
     case 'openai': {
       const provider = createOpenAI({
         apiKey,
+        fetch: providerFetch,
         ...(route.baseUrl !== undefined ? { baseURL: route.baseUrl } : {}),
       });
       return provider.embedding(route.modelId);
@@ -874,6 +951,7 @@ export async function createEmbeddingModelForRoute(
     case 'google': {
       const provider = createGoogleGenerativeAI({
         apiKey,
+        fetch: providerFetch,
         ...(route.baseUrl !== undefined ? { baseURL: route.baseUrl } : {}),
       });
       return provider.embedding(route.modelId);
@@ -889,6 +967,7 @@ export async function createEmbeddingModelForRoute(
         name: 'ailoraCompatible',
         baseURL: route.baseUrl,
         apiKey,
+        fetch: providerFetch,
       });
       return provider.embeddingModel(route.modelId);
     }

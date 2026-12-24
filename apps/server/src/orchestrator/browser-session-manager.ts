@@ -36,6 +36,7 @@ import {
   spendCheckpointRequiredError,
   spendPaymentExpiredError,
   type ApprovalGate,
+  type AuthorizedActionRequest,
   type AuthorizedActionSource,
   type ConnectorPolicyStore,
   type SpendPaymentContext,
@@ -869,7 +870,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
     });
   }
 
-  private async authorizeSiteBrowserAction(input: {
+  private buildSiteBrowserAuthorizationRequest(input: {
     readonly session: BrowserSessionRow;
     readonly request: BrowserActionRequest;
     readonly useCase:
@@ -885,7 +886,8 @@ export class BrowserSessionManager implements BrowserSessionPort {
     readonly impactSummary: string;
     /** Prefer a fresh once approval for this exact action over a reusable grant. */
     readonly preferActiveApproval?: boolean | undefined;
-  }): Promise<AuthorizedActionSource | undefined> {
+    readonly deferConsumption?: boolean | undefined;
+  }): AuthorizedActionRequest | undefined {
     const origin = normalizeOrigin(input.origin, { assumeHttps: true });
     if (!origin) {
       if (input.action) {
@@ -917,7 +919,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       });
       if (active) approvalId = active.id;
     }
-    return this.requireAuthorizer().authorize({
+    return {
       connector: 'browser',
       destination: origin,
       use_case: input.useCase,
@@ -935,7 +937,64 @@ export class BrowserSessionManager implements BrowserSessionPort {
       impact_summary: input.impactSummary,
       actor: 'orchestrator:browser-session-manager',
       nowMs: this.nowMs(),
-    });
+      ...(input.deferConsumption ? { defer_consumption: true } : {}),
+    };
+  }
+
+  private async authorizeSiteBrowserAction(input: {
+    readonly session: BrowserSessionRow;
+    readonly request: BrowserActionRequest;
+    readonly useCase:
+      | 'browser_navigate'
+      | 'browser_snapshot'
+      | 'browser_scroll'
+      | 'browser_screenshot'
+      | 'browser_click'
+      | 'browser_type';
+    readonly origin: string;
+    readonly effects: readonly BrowserStructuredEffect[];
+    readonly action?: 'click' | 'type' | undefined;
+    readonly impactSummary: string;
+    readonly preferActiveApproval?: boolean | undefined;
+    readonly deferConsumption?: boolean | undefined;
+  }): Promise<AuthorizedActionSource | undefined> {
+    const request = this.buildSiteBrowserAuthorizationRequest(input);
+    if (!request) return undefined;
+    return this.requireAuthorizer().authorize(request);
+  }
+
+  private finalizeDeferredSiteAuthorization(
+    source: AuthorizedActionSource | undefined,
+    request: AuthorizedActionRequest | undefined,
+    session: BrowserSessionRow,
+  ): ReturnType<ActionAuthorizer['finalizeDeferred']> | undefined {
+    if (!source || !request) return undefined;
+    if (
+      !(source.mode === 'approval' || source.mode === 'autonomy_grant') ||
+      source.deferred !== true
+    ) {
+      return undefined;
+    }
+    const finalized = this.requireAuthorizer().finalizeDeferred(
+      source,
+      request,
+      'orchestrator:browser-session-manager',
+      this.nowMs(),
+    );
+    if (!finalized.consumed) {
+      appendAuditLog(this.options.db, {
+        actor: 'orchestrator:browser-session-manager',
+        plane: 'approval',
+        action: 'browser.consumption_missed',
+        targetRef: session.id,
+        metadata: {
+          run_id: session.run_id,
+          reason: finalized.error?.message ?? 'scope_unavailable_after_action',
+        },
+        timestamp: new Date(this.nowMs()).toISOString(),
+      });
+    }
+    return finalized;
   }
 
   private describeSiteImpact(
@@ -1918,12 +1977,13 @@ export class BrowserSessionManager implements BrowserSessionPort {
     ) {
       const origin = this.currentSiteOrigin(row) || destination;
       const effectOrigin = normalizeOrigin(origin, { assumeHttps: true }) ?? origin;
-      const action = input.action;
-      const useCase = action === 'click' ? 'browser_click' : 'browser_type';
+      const action: 'click' | 'type' = input.action;
+      const useCase: 'browser_click' | 'browser_type' =
+        action === 'click' ? 'browser_click' : 'browser_type';
       if (row.provider === 'extension-tab') {
         // Bridge tabs cannot report structured effects: fail closed and ask once unless a
         // site grant/approval explicitly covers this action.
-        await this.authorizeSiteBrowserAction({
+        const extensionRequest = this.buildSiteBrowserAuthorizationRequest({
           session: row,
           request: input,
           useCase,
@@ -1931,8 +1991,19 @@ export class BrowserSessionManager implements BrowserSessionPort {
           effects: ['unknown'],
           action,
           impactSummary: this.describeSiteImpact(effectOrigin, action, ['unknown']),
+          deferConsumption: true,
         });
+        if (!extensionRequest) {
+          throw new AiloraError(
+            'ERR_POLICY_DENIED',
+            'Browser interaction origin could not be determined safely',
+          );
+        }
+        const extensionAuthorization = await this.requireAuthorizer().authorize(extensionRequest);
         const result = await this.runExtensionAction(row, input, nowIso);
+        if (result.ok) {
+          this.finalizeDeferredSiteAuthorization(extensionAuthorization, extensionRequest, row);
+        }
         return result;
       }
       // Interaction capabilities are authorized BEFORE any click/type is dispatched. A
@@ -1943,17 +2014,30 @@ export class BrowserSessionManager implements BrowserSessionPort {
       // escalates to a fresh once confirmation. Read-only site grants cover
       // navigation/snapshot/scroll/screenshot, not arbitrary DOM actions.
       const requestedEffects = SITE_GRANT_INTERACTION_EFFECTS;
-      const authorization = await this.authorizeSiteBrowserAction({
+      const interactionAuthorizationInput = {
         session: row,
         request: input,
         useCase,
         origin: effectOrigin,
-        effects: requestedEffects,
         action,
-        impactSummary: this.describeSiteImpact(effectOrigin, action, SITE_ATTEMPT_EFFECTS),
         preferActiveApproval: true,
+        deferConsumption: true,
+      };
+      const authorizationRequest = this.buildSiteBrowserAuthorizationRequest({
+        ...interactionAuthorizationInput,
+        effects: requestedEffects,
+        impactSummary: this.describeSiteImpact(effectOrigin, action, SITE_ATTEMPT_EFFECTS),
       });
-      const allowAllObserved = authorization?.mode === 'approval';
+      if (!authorizationRequest) {
+        throw new AiloraError(
+          'ERR_POLICY_DENIED',
+          'Browser interaction origin could not be determined safely',
+        );
+      }
+      // Defer grant/approval consumption until the guarded action actually succeeds. A
+      // blocked payment-capable attempt must never burn a reusable scope or a once approval.
+      const authorization = await this.requireAuthorizer().authorize(authorizationRequest);
+      const allowAllObserved = authorization.mode === 'approval';
       const execution = await this.performManagedAction(row, input, nowIso, {
         allowedEffects: allowAllObserved ? ['unknown'] : requestedEffects,
       });
@@ -1962,16 +2046,18 @@ export class BrowserSessionManager implements BrowserSessionPort {
         // An unexpected/unknown effect (including popups and WebSockets) was blocked at the
         // host boundary. Never report the blocked attempt as success; authorize the observed
         // capability (normally a fresh once confirmation) before any retry.
-        await this.authorizeSiteBrowserAction({
-          session: row,
-          request: input,
-          useCase,
-          origin: effectOrigin,
+        const observedRequest = this.buildSiteBrowserAuthorizationRequest({
+          ...interactionAuthorizationInput,
           effects: observed,
-          action,
           impactSummary: this.describeSiteImpact(effectOrigin, action, observed),
-          preferActiveApproval: true,
         });
+        if (!observedRequest) {
+          throw new AiloraError(
+            'ERR_POLICY_DENIED',
+            'Browser interaction origin could not be determined safely',
+          );
+        }
+        const retryAuthorization = await this.requireAuthorizer().authorize(observedRequest);
         const retry = await this.performManagedAction(row, input, nowIso, {
           allowedEffects: observed,
         });
@@ -1989,9 +2075,11 @@ export class BrowserSessionManager implements BrowserSessionPort {
             },
           );
         }
+        this.finalizeDeferredSiteAuthorization(retryAuthorization, observedRequest, row);
         this.recordActionResult(row.id, actor, input.action, retry.result, nowIso);
         return retry.result;
       }
+      this.finalizeDeferredSiteAuthorization(authorization, authorizationRequest, row);
       this.recordActionResult(row.id, actor, input.action, execution.result, nowIso);
       return execution.result;
     }

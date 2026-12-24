@@ -90,6 +90,68 @@ function runRecord(overrides: Partial<RunRecord>): RunRecord {
 }
 
 describe('ADR-0050 checkpoint card and evidence rendering', () => {
+  it('labels a delivery checkpoint without duplicating the confirmation prefix', () => {
+    const slip: EphemeralSlipPayload = {
+      id: 'msg_cp_delivery',
+      kind: 'checkpoint',
+      checkpoint_id: 'chk_delivery',
+      checkpoint_kind: 'delivery',
+      title: '三篇文章',
+      prompt: '确认交付这三篇文章吗？',
+      allow_comment: true,
+      status: 'pending',
+      created_at: '2026-12-17T10:00:00.000Z',
+    };
+    const view = render(
+      <CheckpointCard
+        slip={slip}
+        locale="zh-CN"
+        nowMs={NOW}
+        busy={false}
+        error={null}
+        onDecide={() => undefined}
+      />,
+    );
+    const eyebrow = view.container.querySelector('.slip-card-eyebrow');
+    expect(eyebrow?.textContent).toBe('请你确认交付');
+    expect(eyebrow?.textContent).not.toContain('·');
+  });
+
+  it('marks a merged browser payment amount as copied from page text when no balance note is present', () => {
+    const slip: EphemeralSlipPayload = {
+      id: 'msg_cp_amount',
+      kind: 'checkpoint',
+      checkpoint_id: 'chk_amount',
+      checkpoint_kind: 'spend',
+      title: '确认支付',
+      allow_comment: true,
+      status: 'pending',
+      spend: { amount: 12.5, currency: 'USD', target: 'Bookshop' },
+      merged_payment: true,
+      payment_approval: {
+        connector: 'browser',
+        destination: 'https://shop.example.com',
+        use_case: 'browser_purchase',
+        impact_summary: '确认支付 $12.5 给 Bookshop',
+        risk_tier: 'high',
+        scope: 'once',
+        ttl_minutes: 15,
+      },
+      created_at: '2026-10-17T10:00:00.000Z',
+    };
+    render(
+      <CheckpointCard
+        slip={slip}
+        locale="zh-CN"
+        nowMs={NOW}
+        busy={false}
+        error={null}
+        onDecide={() => undefined}
+      />,
+    );
+    expect(screen.getByText(/来自页面文本，仅供参考/)).toBeTruthy();
+  });
+
   it('renders spend/evidence sections, invalid evidence, and all decision flows', () => {
     const onDecide = vi.fn();
     const slip: EphemeralSlipPayload = {
@@ -141,7 +203,7 @@ describe('ADR-0050 checkpoint card and evidence rendering', () => {
     const card = view.container.querySelector('[data-slip-kind="checkpoint"]') as HTMLElement;
     expect(card).toBeTruthy();
     expect(card.dataset['mergedPayment']).toBe('true');
-    expect(within(card).getByText(/请你确认/)).toBeTruthy();
+    expect(within(card).getByText('花费确认')).toBeTruthy();
     expect(within(card).getByText('确认支付方案')).toBeTruthy();
     expect(within(card).getByText('确认购买这本书吗？')).toBeTruthy();
     expect(within(card).getByText(/USD 12.5/)).toBeTruthy();

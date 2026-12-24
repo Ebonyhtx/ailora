@@ -2115,6 +2115,55 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(duplicateBlocksRes.issues).toContain('duplicate_library_presentation:lib_media_micro');
       expect(emittedGalleryBlocks).toHaveLength(emittedBeforeAmbiguous + 1);
 
+      // Duplicate library_item_ids and mixed explicit-block + library_item_ids presentations
+      // report the exact issue kind: same block type is duplicate, different type is conflict.
+      ctx.db
+        .prepare(
+          `INSERT INTO library_items (id, title, artifact_kind, mime_type, storage_path, content_hash, bytes, created_at, presentation_surface)
+           VALUES ('lib_media_image', '河岸照片', 'media', 'image/png', 'library/river.png', 'hash-river', 10, ?, 'micro_card')`,
+        )
+        .run('2026-12-23T00:00:00.000Z');
+      const duplicateIdListRes = (await runTool(tools.present_media!, {
+        library_item_ids: ['lib_media_image', 'lib_media_image'],
+      })) as { ok: boolean; rendered_count?: number; issues?: string[] };
+      expect(duplicateIdListRes.ok).toBe(false);
+      expect(duplicateIdListRes.rendered_count).toBe(0);
+      expect(duplicateIdListRes.issues).toContain('duplicate_library_presentation:lib_media_image');
+      const duplicateExplicitFileRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'file',
+            title: '微卡应用.html',
+            mime_type: 'text/html',
+            bytes: 10,
+            library_item_id: 'lib_media_micro',
+          },
+        ],
+        library_item_ids: ['lib_media_micro'],
+      })) as { ok: boolean; rendered_count?: number; issues?: string[] };
+      expect(duplicateExplicitFileRes.ok).toBe(false);
+      expect(duplicateExplicitFileRes.rendered_count).toBe(0);
+      expect(duplicateExplicitFileRes.issues).toContain(
+        'duplicate_library_presentation:lib_media_micro',
+      );
+      const conflictingExplicitBoardRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'board_preview',
+            board_id: 'brd_media_micro',
+            slug: 'media-micro',
+            title: '微卡应用',
+          },
+        ],
+        library_item_ids: ['lib_media_micro'],
+      })) as { ok: boolean; rendered_count?: number; issues?: string[] };
+      expect(conflictingExplicitBoardRes.ok).toBe(false);
+      expect(conflictingExplicitBoardRes.rendered_count).toBe(0);
+      expect(conflictingExplicitBoardRes.issues).toContain(
+        'conflicting_library_presentation:lib_media_micro',
+      );
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeAmbiguous + 1);
+
       // Multi-file / backend-dependent app bundles cannot be exported as a single runnable HTML
       // file: library_item_ids returns only show_app, and an explicit file block is rejected.
       const emittedBeforeBundleChecks = emittedGalleryBlocks.length;

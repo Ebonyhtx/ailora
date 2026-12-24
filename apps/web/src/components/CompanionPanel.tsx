@@ -837,7 +837,7 @@ export function CompanionPanel({
         ) : null}
 
         {activeTab === 'requests' ? (
-          <section className="space-y-3">
+          <section className="space-y-4">
             {threadAlerts.length > 0 ? (
               <div className="space-y-1.5" data-testid="companion-thread-alerts">
                 <div
@@ -994,7 +994,13 @@ export function CompanionPanel({
                 <span>{copy.common.companionRequestsEmpty}</span>
               </div>
             ) : requests.length > 0 ? (
-              <ul className="space-y-1.5 list-none p-0 m-0">
+              <ul
+                className={
+                  threadAlerts.length > 0 || displayedReminders.length > 0
+                    ? 'space-y-1.5 list-none p-0 m-0 pt-4 border-t border-[color:var(--ailora-border-subtle)]'
+                    : 'space-y-1.5 list-none p-0 m-0'
+                }
+              >
                 {requests.map((req) => {
                   const isPositive = req.status === 'approved' || req.status === 'answered';
                   const isNegative =

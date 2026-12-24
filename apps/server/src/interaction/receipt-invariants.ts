@@ -110,11 +110,13 @@ export function validateMainTurnResponse(
 export function buildStructuredTurnCorrectionPrompt(
   issues: readonly string[],
   receipts: readonly ActionReceipt[] = [],
+  options: { readonly toolsAvailable?: boolean | undefined } = {},
 ): string {
   const receiptLines = receipts.map(
     (receipt) =>
       `- receipt_id=${receipt.receipt_id} status=${receipt.status} effect_kind=${receipt.effect_kind} safe_summary_key=${receipt.safe_summary_key} tool=${receipt.tool_name}`,
   );
+  const toolsAvailable = options.toolsAvailable !== false;
   return [
     '<turn_response_correction>',
     'Your previous output did not satisfy the required strict JSON MainTurnResponse contract.',
@@ -122,6 +124,9 @@ export function buildStructuredTurnCorrectionPrompt(
     'Return one raw JSON object only, with no markdown fences or prose outside it:',
     '{"action_claims":[{"receipt_id":"<same-turn action_receipt.receipt_id>","claim_kind":"<action_receipt.effect_kind>"}],"reply_text":"<conversational text only>"}',
     'Use action_claims only to reference same-turn receipts with status ok. Never claim a failed or awaiting action succeeded. Write reply_text yourself from the structured tool facts: state failures and waiting-for-confirmation outcomes honestly, and never invent unexecuted actions.',
+    toolsAvailable
+      ? 'Your tools are still available for this correction step. If the user needs a structured choice/form/media card, call the matching tool first, then return the final JSON. Never say a card, file, or action was handed over unless a same-turn successful tool result or receipt exists.'
+      : 'No tools are available in this correction step because the turn already executed something. Never claim a new tool action or card was shown; only describe actions backed by the same-turn receipts listed below.',
     ...(receiptLines.length > 0
       ? ['Same-turn receipts available (runtime-generated, never invent others):', ...receiptLines]
       : []),

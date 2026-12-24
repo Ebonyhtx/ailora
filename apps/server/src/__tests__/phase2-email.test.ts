@@ -1480,6 +1480,19 @@ describe('Phase 2 email account routes, backup/restore and reset coverage', () =
         .run('cred://email_local_victim', targetAccount.id);
       target.vault.setSecret('cred://email_local_victim', AUTH_SECRET);
 
+      // A same-connection restore keeps the local handle and its vault secret.
+      const sameConnectionExport = exportBackupZip(source.db, source.dir, ['settings']);
+      const restoredSame = await planAndRestoreBackup(
+        target.db,
+        targetDir,
+        { format: 'zip', zipBuffer: sameConnectionExport.buffer, scopes: ['settings'] },
+        false,
+        { deleteSecret: (handle) => target.vault.deleteSecret(handle) },
+      );
+      expect(restoredSame.ok).toBe(true);
+      expect(target.store.getRow(targetAccount.id)?.vault_handle).toBe('cred://email_local_victim');
+      expect(target.vault.listHandles()).toContain('cred://email_local_victim');
+
       // Backup row uses the SAME account id but different connection metadata.
       source.db
         .prepare(
@@ -1503,6 +1516,7 @@ describe('Phase 2 email account routes, backup/restore and reset coverage', () =
         targetDir,
         { format: 'zip', zipBuffer: changedExport.buffer, scopes: ['settings'] },
         false,
+        { deleteSecret: (handle) => target.vault.deleteSecret(handle) },
       );
       expect(restoredChanged.ok).toBe(true);
       const rebound = target.store.getRow(targetAccount.id);
@@ -1514,6 +1528,7 @@ describe('Phase 2 email account routes, backup/restore and reset coverage', () =
       });
       expect(rebound?.vault_handle).toMatch(/^cred:\/\/email_/);
       expect(rebound?.vault_handle).not.toBe('cred://email_local_victim');
+      expect(target.vault.listHandles()).not.toContain('cred://email_local_victim');
       expect(
         target.store.getView(
           targetAccount.id,

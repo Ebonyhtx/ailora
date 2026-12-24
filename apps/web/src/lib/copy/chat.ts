@@ -248,6 +248,7 @@ export interface ChatCopy {
   readonly checkpointCardKindLook: string;
   readonly checkpointCardKindDirection: string;
   readonly checkpointCardKindPlan: string;
+  readonly checkpointCardKindDelivery: string;
   readonly checkpointCardKindDefault: string;
   readonly checkpointEyebrow: string;
   readonly paymentReconfirmNotice: string;
@@ -667,8 +668,9 @@ export const CHAT_ZH: ChatCopy = {
   checkpointCardKindLook: '请你确认风格',
   checkpointCardKindDirection: '请你确认方向',
   checkpointCardKindPlan: '请你确认方案',
+  checkpointCardKindDelivery: '请你确认交付',
   checkpointCardKindDefault: '请你确认',
-  checkpointEyebrow: '请你确认 · {kind}',
+  checkpointEyebrow: '{kind}',
   paymentReconfirmNotice:
     '支付确认已过期，请重新确认本次支付：同一目标、金额与币种，15 分钟内有效；花费检查点仍然有效。',
 
@@ -1072,8 +1074,9 @@ export const CHAT_EN: ChatCopy = {
   checkpointCardKindLook: 'Look checkpoint',
   checkpointCardKindDirection: 'Direction checkpoint',
   checkpointCardKindPlan: 'Plan checkpoint',
+  checkpointCardKindDelivery: 'Delivery checkpoint',
   checkpointCardKindDefault: 'Checkpoint',
-  checkpointEyebrow: 'Checkpoint · {kind}',
+  checkpointEyebrow: '{kind}',
   paymentReconfirmNotice:
     'The payment confirmation expired. Confirm this payment again for the same target, amount and currency; the spend checkpoint stays approved.',
 

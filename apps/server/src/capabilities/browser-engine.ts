@@ -426,13 +426,54 @@ const PAYMENT_TEXT_RE =
 const CAPTCHA_SELECTOR =
   'iframe[src*="captcha" i], .captcha, #captcha, [data-captcha], [class*="captcha" i], [id*="captcha" i]';
 
-function extractPaymentAmountUsd(text: string): number | undefined {
-  const usd = /(?:\$|USD\s*)(\d+(?:,\d{3})*(?:\.\d{1,2})?)/i.exec(text);
-  if (usd?.[1]) {
-    const value = Number(usd[1].replaceAll(',', ''));
-    if (Number.isFinite(value) && value >= 0) return value;
+const PAYMENT_AMOUNT_CONTEXT_RE =
+  /(?:total|subtotal|amount\s+due|amount|due|pay(?:ment)?|grand\s+total|合计|总计|总额|应付|实付|订单金额|支付金额|金额)/i;
+const PAYMENT_AMOUNT_NUMBER = String.raw`(?<![\d.,])(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?!\d)(?!,\d)(?!\.\d)`;
+const USD_AMOUNT_PATTERNS: readonly RegExp[] = [
+  new RegExp(String.raw`(?<![A-Za-z])(?:US\$|\$)\s*${PAYMENT_AMOUNT_NUMBER}`, 'gi'),
+  new RegExp(String.raw`\bUSD\s*${PAYMENT_AMOUNT_NUMBER}`, 'gi'),
+  new RegExp(String.raw`${PAYMENT_AMOUNT_NUMBER}\s*(?:USD\b|美元)`, 'gi'),
+];
+
+/**
+ * Best-effort USD amount hint copied from visible page text for the human payment card.
+ * Never a security boundary: structured effects + payment pre-approval + a fresh once spend
+ * checkpoint/payment confirmation enforce the red line. Ambiguous or non-USD amounts return
+ * undefined so range checks fail closed instead of guessing a potentially smaller number.
+ */
+export function extractPaymentAmountUsd(text: string): number | undefined {
+  const candidates: Array<{
+    readonly value: number;
+    readonly index: number;
+    readonly length: number;
+  }> = [];
+  for (const pattern of USD_AMOUNT_PATTERNS) {
+    pattern.lastIndex = 0;
+    for (const match of text.matchAll(pattern)) {
+      const raw = match[1];
+      if (!raw || match.index === undefined) continue;
+      const value = Number(raw.replaceAll(',', ''));
+      if (!Number.isFinite(value) || value < 0) continue;
+      candidates.push({ value, index: match.index, length: match[0].length });
+    }
   }
-  return undefined;
+  if (candidates.length === 0) return undefined;
+  const scored = candidates.map((candidate) => {
+    const before = text.slice(Math.max(0, candidate.index - 36), candidate.index);
+    return {
+      ...candidate,
+      score: PAYMENT_AMOUNT_CONTEXT_RE.test(before) ? 1 : 0,
+    };
+  });
+  const topScore = Math.max(...scored.map((candidate) => candidate.score));
+  const values = [
+    ...new Set(
+      scored
+        .filter((candidate) => candidate.score === topScore)
+        .map((candidate) => candidate.value),
+    ),
+  ];
+  return values.length === 1 ? values[0] : undefined;
 }
 
 /**

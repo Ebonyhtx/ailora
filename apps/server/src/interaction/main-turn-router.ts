@@ -1152,6 +1152,16 @@ export class MainTurnRouter {
         let validationRetried = false;
         if (!validation.ok) {
           validationRetried = true;
+          // A malformed final envelope must not silently strip the tools the model still
+          // needs to finish this turn (for example asking the user a structured question).
+          // Only recover with tools when nothing was executed or emitted yet: side-effect
+          // tools/cards that already ran are referenced by receipts and must never be
+          // replayed by a correction retry.
+          const canRetryWithTools =
+            receiptLedger.list().length === 0 &&
+            pendingTurnCards.length === 0 &&
+            emittedBlocks.length === 0 &&
+            !actionTurn;
           try {
             const correctionMessages: ModelMessage[] = [
               ...context.modelMessages,
@@ -1163,6 +1173,7 @@ export class MainTurnRouter {
                 content: buildStructuredTurnCorrectionPrompt(
                   validation.issues,
                   receiptLedger.list(),
+                  { toolsAvailable: canRetryWithTools },
                 ),
               },
             ];
@@ -1176,7 +1187,24 @@ export class MainTurnRouter {
               system: systemPrompt,
               messages: correctionMessages,
               outputSchema: MainTurnResponseSchema,
-              maxSteps: 1,
+              ...(canRetryWithTools
+                ? {
+                    tools,
+                    maxSteps: 6,
+                    onStepFinish: ({ toolNames }) => {
+                      if (toolNames.length > 0) {
+                        for (const tn of toolNames) executedTools.push(tn);
+                        this.wsHub?.emitPresence('working', new Date().toISOString());
+                      }
+                    },
+                    onToolExecutionStart: ({ toolName, input }) => {
+                      const meta = toolMetadataFor(toolName);
+                      if (meta && !meta.read_only && !isNoEffectToolCall(toolName, input)) {
+                        actionTurn = true;
+                      }
+                    },
+                  }
+                : { maxSteps: 1 }),
               abortSignal: abortController.signal,
             });
             let retryRawText = '';

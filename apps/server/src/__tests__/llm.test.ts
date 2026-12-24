@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -32,6 +33,8 @@ import {
   compileProvidersV2ToStudio,
   createLanguageModelForRoute,
   createLanguageModelWithSecret,
+  createResponseHeaderTimeoutFetch,
+  resolveResponseHeaderTimeoutMs,
   estimateCostUsd,
   extractThinkBlocks,
   inferModelCapabilities,
@@ -1085,6 +1088,111 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
     } finally {
       tv.cleanup();
       db.close();
+    }
+  });
+
+  it('aborts a provider wait for response headers after the configured timeout without cutting normal responses', async () => {
+    let requestAborted = false;
+    const server = http.createServer((req, res) => {
+      req.on('close', () => {
+        if (!res.writableEnded) requestAborted = true;
+      });
+      if (req.url === '/slow') {
+        setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(200, { 'content-type': 'text/plain' });
+            res.end('late');
+          }
+        }, 500).unref();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('ok');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('expected port');
+    const base = `http://127.0.0.1:${address.port}`;
+    try {
+      const fastFetch = createResponseHeaderTimeoutFetch(25);
+      const normal = await fastFetch(`${base}/ok`);
+      expect(await normal.text()).toBe('ok');
+
+      const started = Date.now();
+      await expect(fastFetch(`${base}/slow`)).rejects.toMatchObject({
+        name: 'TimeoutError',
+      });
+      expect(Date.now() - started).toBeLessThan(400);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(requestAborted).toBe(true);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('wires the response-header timeout into language model provider calls and honors overrides', async () => {
+    expect(resolveResponseHeaderTimeoutMs()).toBe(90_000);
+    expect(resolveResponseHeaderTimeoutMs(40)).toBe(40);
+    const previous = process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'];
+    try {
+      process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'] = '50';
+      expect(resolveResponseHeaderTimeoutMs()).toBe(1_000);
+      process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'] = '9999999';
+      expect(resolveResponseHeaderTimeoutMs()).toBe(600_000);
+    } finally {
+      if (previous === undefined) delete process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'];
+      else process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'] = previous;
+    }
+
+    let seenRequest = false;
+    const server = http.createServer((req, res) => {
+      seenRequest = true;
+      req.resume();
+      setTimeout(() => {
+        if (!res.writableEnded) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('{}');
+        }
+      }, 500).unref();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('expected port');
+    try {
+      const model = await createLanguageModelWithSecret(
+        {
+          provider: 'openai_compatible',
+          modelId: 'timeout-test-model',
+          credentialHandle: 'cred://timeout-test',
+          baseUrl: `http://127.0.0.1:${address.port}/v1`,
+          allowPrivateHost: true,
+          inputCostPer1M: 0,
+          outputCostPer1M: 0,
+        },
+        'sk-timeout-test',
+        [],
+        { responseHeaderTimeoutMs: 30 },
+      );
+      const started = Date.now();
+      const invokable = model as unknown as {
+        doGenerate(input: {
+          readonly prompt: readonly {
+            readonly role: 'user';
+            readonly content: readonly { readonly type: 'text'; readonly text: string }[];
+          }[];
+        }): Promise<unknown>;
+      };
+      await expect(
+        invokable.doGenerate({
+          prompt: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+        }),
+      ).rejects.toMatchObject({ name: 'TimeoutError' });
+      expect(Date.now() - started).toBeLessThan(400);
+      expect(seenRequest).toBe(true);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 

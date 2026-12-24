@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,7 +11,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import * as ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_MANAGED_BROWSER_IMAGE, DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
 
@@ -308,9 +310,65 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
     const core = read('deploy/docker/Dockerfile.core');
     expect(core).toContain('COPY docs/skills docs/skills');
     expect(core).toContain('test -d /out/server/dist/docs/skills');
-    expect(read('apps/server/src/config/builtin-skills.ts')).toContain(
-      "resolve(moduleDir, '..', 'docs', 'skills')",
-    );
+
+    // Execute the real resolver from a simulated deployed dist layout (docs/skills copied next
+    // to dist/config, cwd without docs/skills) instead of only asserting source strings.
+    const source = read('apps/server/src/config/builtin-skills.ts');
+    const transpiled = ts.transpileModule(source, {
+      fileName: 'builtin-skills.ts',
+      compilerOptions: {
+        module: ts.ModuleKind.ESNext,
+        target: ts.ScriptTarget.ES2022,
+      },
+    });
+    expect(transpiled.diagnostics ?? []).toHaveLength(0);
+    const tempRoot = mkdtempSync(join(tmpdir(), 'ailora-skill-dist-'));
+    try {
+      const deployedDist = join(tempRoot, 'deployed', 'dist');
+      mkdirSync(join(deployedDist, 'config'), { recursive: true });
+      const modulePath = join(deployedDist, 'config', 'builtin-skills.mjs');
+      writeFileSync(modulePath, transpiled.outputText, 'utf8');
+      cpSync(resolve(ROOT, 'docs', 'skills'), join(deployedDist, 'docs', 'skills'), {
+        recursive: true,
+      });
+      const workDir = join(tempRoot, 'work');
+      mkdirSync(workDir, { recursive: true });
+      const probe = `
+        const m = await import(${JSON.stringify(pathToFileURL(modulePath).href)});
+        const interactive = m.readSystemSkillFile('interactive-app');
+        const avatar = m.readSystemSkillFile('companion-avatar');
+        console.log(JSON.stringify({
+          slugs: m.scanSystemSkillSlugs(),
+          interactivePath: interactive?.filePath ?? null,
+          interactiveContent: interactive?.content.slice(0, 80) ?? null,
+          avatarPath: avatar?.filePath ?? null,
+          scopeSlugs: [...m.SYSTEM_SKILL_ACCESS_SCOPES.keys()].sort(),
+        }));
+      `;
+      const raw = execFileSync(process.execPath, ['--input-type=module', '-e', probe], {
+        cwd: workDir,
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      const result = JSON.parse(raw) as {
+        slugs: string[];
+        interactivePath: string | null;
+        interactiveContent: string | null;
+        avatarPath: string | null;
+        scopeSlugs: string[];
+      };
+      expect(result.slugs).toEqual(['companion-avatar', 'interactive-app']);
+      expect(result.scopeSlugs).toEqual(['companion-avatar', 'interactive-app']);
+      expect(result.interactivePath).toBe(
+        join(deployedDist, 'docs', 'skills', 'interactive-app', 'SKILL.md'),
+      );
+      expect(result.interactiveContent).toContain('Interactive App Craft');
+      expect(result.avatarPath).toBe(
+        join(deployedDist, 'docs', 'skills', 'companion-avatar', 'SKILL.md'),
+      );
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 
   it('fixes Dockerfiles and unifies release image paths and tags', () => {

@@ -98,6 +98,7 @@ export const AILORA_DIRECT_TURN_RESPONSE_CONTRACT = [
   '- After any side-effect tool call, its result includes an `action_receipt` object with `receipt_id`, `status`, `effect_kind`, and `safe_summary_key` (or a structured failed result with `ok:false`, `error_code`, `error`, `retryable`, and its receipt). Put each successful action in `action_claims` using exactly that `receipt_id` as `receipt_id` and its `effect_kind` as `claim_kind`.',
   '- Never invent, guess, modify, or reuse receipt ids from another turn. `failed` and `awaiting_approval` receipts cannot support a success claim. If no side-effect action ran, use `action_claims: []`.',
   '- Never assert that an action succeeded without a same-turn ok `action_receipt`; when a tool failed or awaits confirmation, tell the user plainly that it did not succeed or needs confirmation, and never invent unexecuted actions.',
+  '- Structured cards/forms/media are shown only by calling `present_question` or `present_media` in this turn. Never say or imply that a card, slip, file, or choice list is already below/attached/handed over unless that call succeeded this turn; if you want the user to pick a direction or fill a form, call `present_question` instead of writing the options only in prose.',
   '- Put `action_claims` before `reply_text` in the JSON object so the runtime knows the turn is pure chat before streaming any `reply_text`; pure chat streams `reply_text` immediately and keeps it concise and natural.',
 ].join('\n');
 

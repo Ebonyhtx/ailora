@@ -21,6 +21,7 @@ import {
 import {
   HostHttpConnector,
   McpRuntimeManager,
+  extractPaymentAmountUsd,
   saveQuarantinedDownload,
   type ManagedBrowserEngine,
   type SandboxBrokerClient,
@@ -377,6 +378,23 @@ function grantSite(
     nowMs: h.clock.now,
   }).grant.id;
 }
+
+describe('Browser payment USD hint extraction', () => {
+  it('extracts explicit USD amounts, prefers total context, and fails closed on ambiguity or non-USD', () => {
+    expect(extractPaymentAmountUsd('Bookshop Checkout Total $12.50 — place order now')).toBe(12.5);
+    expect(extractPaymentAmountUsd('余额 $80 总计 $12.50.')).toBe(12.5);
+    expect(extractPaymentAmountUsd('Order total: 1,234.50 USD')).toBe(1234.5);
+    expect(extractPaymentAmountUsd('US$ 7.99 due now')).toBe(7.99);
+    expect(extractPaymentAmountUsd('应付 12.50美元')).toBe(12.5);
+    // Non-USD dollar currencies and other currencies are never mislabeled as USD.
+    expect(extractPaymentAmountUsd('Total HK$12.50')).toBeUndefined();
+    expect(extractPaymentAmountUsd('合计 ￥12.50')).toBeUndefined();
+    // Multiple unrelated USD amounts without a total/amount context fail closed.
+    expect(extractPaymentAmountUsd('Was $99, now $12.50')).toBeUndefined();
+    // Multiple conflicting amounts at the same contextual score fail closed.
+    expect(extractPaymentAmountUsd('Total $12.50 or total $15.00')).toBeUndefined();
+  });
+});
 
 describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purchase safety', () => {
   it('opens a managed session with live card, quarantine screenshot, and closes only on explicit stop with Footprint evidence', async () => {

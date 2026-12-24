@@ -155,7 +155,13 @@ export const ProjectAppSpecSchema = z
       .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/)
       .describe('Stable deliverable key for this app (unique within the batch).'),
     title: z.string().min(1).max(60),
-    goal: z.string().min(1).max(2000),
+    goal: z
+      .string()
+      .min(1)
+      .max(2000)
+      .describe(
+        "Self-contained brief for THIS app only: its subject, content, and any design/aesthetic direction that applies to this app. Never copy a sibling app's content or first-app styling into it; repeat any shared project direction in each app that needs it.",
+      ),
     acceptance_criteria: z.array(z.string().min(1).max(300)).max(8).optional(),
   })
   .strict();
@@ -169,7 +175,13 @@ export type ProjectAppSpec = z.infer<typeof ProjectAppSpecSchema>;
  */
 export const DelegateWorkerInputSchema = z
   .object({
-    goal: z.string().min(1).max(4000),
+    goal: z
+      .string()
+      .min(1)
+      .max(4000)
+      .describe(
+        'Full task brief for a single task. When project_apps[] is present, this is only a project summary and is not copied into the app Tasks; each project_apps[].goal must stand alone.',
+      ),
     project_apps: z.array(ProjectAppSpecSchema).min(1).max(8).optional(),
     constraints: z
       .array(z.string().min(1).max(300))

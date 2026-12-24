@@ -1310,7 +1310,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     present_question: tool({
       description:
-        'Present one calm, cohesive structured slip in chat containing 1 to 4 questions (single_select, multi_select, text, or theme picker). Each choice question MUST supply at least 2 concrete options. Never call twice in the same turn; batch related questions into one card.',
+        'Present one calm, cohesive structured slip in chat containing 1 to 4 questions (single_select, multi_select, text, or theme picker). Each choice question MUST supply at least 2 concrete options. Never call twice in the same turn; batch related questions into one card. Use this tool whenever you want structured choices or input from the user—never merely promise a card or list the options only in prose without calling it.',
       inputSchema: z.object({
         card_kind: z.enum(['question', 'form', 'theme']).default('question'),
         title: z.string().min(1).max(120).optional(),
@@ -1596,10 +1596,10 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         }
 
         if (library_item_ids && library_item_ids.length > 0) {
-          const presentedLibraryItemIds = new Set<string>();
+          const presentedLibraryBlockTypes = new Map<string, string>();
           for (const block of rendered) {
             if ('library_item_id' in block && typeof block.library_item_id === 'string') {
-              presentedLibraryItemIds.add(block.library_item_id);
+              presentedLibraryBlockTypes.set(block.library_item_id, block.type);
             }
           }
           for (const id of library_item_ids) {
@@ -1614,12 +1614,16 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               blocking = true;
               continue;
             }
-            if (presentedLibraryItemIds.has(row.id)) {
-              issues.push(`conflicting_library_presentation:${row.id}`);
+            const autoBlock = buildLibraryItemBlock(row);
+            const previousType = presentedLibraryBlockTypes.get(row.id);
+            if (previousType !== undefined) {
+              issues.push(
+                `${previousType === autoBlock.type ? 'duplicate' : 'conflicting'}_library_presentation:${row.id}`,
+              );
               blocking = true;
               continue;
             }
-            presentedLibraryItemIds.add(row.id);
+            presentedLibraryBlockTypes.set(row.id, autoBlock.type);
             const isBundle = row.presentation_surface === 'app_bundle';
             const board = findHtmlAppBoard(ctx.db, row);
             if (board || isBundle) {
@@ -1666,7 +1670,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               });
               continue;
             }
-            rendered.push(buildLibraryItemBlock(row));
+            rendered.push(autoBlock);
           }
         }
 
@@ -1862,7 +1866,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     delegate_worker: tool({
       description:
-        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Always use `agent_role: "worker"` (coordinator was retired by ADR-0047). Never dispatch a standalone `verifier`: the acceptance pipeline spawns bounded read-only verifiers automatically against a task manifest. The brief must stand alone because the Task does not inherit this conversation. Name only worker tools in the brief (`web_fetch` for webpage reading, not the main-only `read_webpage`). Put objective machine/semantic checks in `acceptance_criteria`; put subjective aesthetics/taste/direction/price-willingness criteria in `human_judgment_criteria` (never judged by the verifier) and declare `human_checkpoints` only for distinct genuine mid-run decisions (`id` matches a worker checkpoint_key — do not duplicate the same aesthetic review in both fields). Media/PDF/image deliverables use exact kinds (`image_png`, `pdf_document`, `audio_file`, `video_file`, etc.) and route through deterministic floor checks then a human delivery checkpoint. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called.',
+        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Always use `agent_role: "worker"` (coordinator was retired by ADR-0047). Never dispatch a standalone `verifier`: the acceptance pipeline spawns bounded read-only verifiers automatically against a task manifest. The brief must stand alone because the Task does not inherit this conversation. Name only worker tools in the brief (`web_fetch` for webpage reading, not the main-only `read_webpage`). Put objective machine/semantic checks in `acceptance_criteria`; put subjective aesthetics/taste/direction/price-willingness criteria in `human_judgment_criteria` (never judged by the verifier) and declare `human_checkpoints` only for distinct genuine mid-run decisions (`id` matches a worker checkpoint_key — do not duplicate the same aesthetic review in both fields). Media/PDF/image deliverables use exact kinds (`image_png`, `pdf_document`, `audio_file`, `video_file`, etc.) and route through deterministic floor checks then a human delivery checkpoint. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called. When using `project_apps[]`, each entry is an isolated Task brief: put that app\'s own content and design direction in its `goal`, never copy a sibling app or first-app styling into another; the top-level `goal` is only a project summary and is not appended to app Tasks, so repeat any shared requirement in every entry that needs it.',
       inputSchema: DelegateWorkerInputSchema,
       execute: async (input) => {
         const nowIso = new Date().toISOString();
@@ -2227,8 +2231,19 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             }
             seenKeys.add(key);
           }
+          const sharedUserRequest = cleanDelegateText(
+            softenUnsupportedLengthBounds(userText, userText),
+          )
+            .slice(0, 1_200)
+            .trim();
           const spawnedApps = projectApps.map((app) => {
-            const appGoal = `${app.goal.trim()}\n\nOverall project request:\n${goal}`;
+            const appOwnGoal =
+              cleanDelegateText(softenUnsupportedLengthBounds(app.goal.trim(), userText)) ||
+              '完成任务';
+            const appGoal =
+              sharedUserRequest && !appOwnGoal.includes(sharedUserRequest)
+                ? `${appOwnGoal}\n\nOriginal user request (shared context):\n${sharedUserRequest}`
+                : appOwnGoal;
             return spawnOne({
               goalText: appGoal,
               runTitle: app.title.trim().slice(0, 64),

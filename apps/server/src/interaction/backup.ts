@@ -2976,7 +2976,10 @@ export async function planAndRestoreBackup(
           vault_handle: string;
         }>;
         const existingEmailById = new Map(existingEmailAccounts.map((row) => [row.id, row]));
-        const usedEmailHandles = new Set(existingEmailAccounts.map((row) => row.vault_handle));
+        const existingEmailHandles = [
+          ...new Set(existingEmailAccounts.map((row) => row.vault_handle)),
+        ];
+        const usedEmailHandles = new Set(existingEmailHandles);
         const freshEmailRestoreHandle = (): string => {
           let candidate = '';
           do {
@@ -3029,6 +3032,31 @@ export async function planAndRestoreBackup(
             account.created_at,
             account.updated_at,
           );
+        }
+        // Rebound or replaced email rows abandon their former local vault handle. Delete those
+        // secrets only after the restore transaction commits, and never while another email
+        // row still references the handle.
+        const finalEmailHandles = new Set(
+          (
+            db.prepare('SELECT vault_handle FROM email_accounts').all() as Array<{
+              vault_handle: string;
+            }>
+          ).map((row) => row.vault_handle),
+        );
+        const staleEmailHandles = existingEmailHandles.filter(
+          (handle) => handle.startsWith('cred://email_') && !finalEmailHandles.has(handle),
+        );
+        if (staleEmailHandles.length > 0 && options.deleteSecret) {
+          const removeSecret = options.deleteSecret;
+          onImmediateTxCommit(db, () => {
+            for (const handle of staleEmailHandles) {
+              try {
+                removeSecret(handle);
+              } catch {
+                // A locked or already-removed vault secret needs no cleanup.
+              }
+            }
+          });
         }
         if (restoredModelConfig) {
           const serialized = JSON.stringify(restoredModelConfig);

@@ -452,6 +452,15 @@ export function listPermissionActivity(
     const createdAt = parseIsoOrNull(row.timestamp);
     if (!createdAt) continue;
     const metadata = safeMetadata(row.metadata_json);
+    // Local workspace preparation and reversible project edits are routine steps inside
+    // a task, not something the user needs to review as an autonomous external action.
+    // They stay in the run footprint; this list is for actions with an outward effect.
+    if (
+      row.action === 'permission.auto_allowed' &&
+      (metadata['kind'] === 'project' || metadata['reason_code'] === 'own_workspace_reversible')
+    ) {
+      continue;
+    }
     // A successful automatic email records both its grant consumption and the real send;
     // the sent event is the user-facing action, so avoid showing the same email twice.
     if (

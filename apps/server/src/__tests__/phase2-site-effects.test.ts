@@ -239,6 +239,19 @@ describe('Phase 2 structured browser effects and site scopes', () => {
         .catch((error: unknown) => error);
       expect(paymentLike).toBeInstanceOf(AiloraError);
       expect((paymentLike as AiloraError).code).toBe('ERR_APPROVAL_REQUIRED');
+      const grants = new AutonomyGrantStore(h.db);
+      // The blocked payment-capable attempt was pre-authorized under a deferred site grant;
+      // because the host guard blocked it, the scope must not be consumed.
+      expect(grants.getById(grantId)?.used_count).toBe(1);
+      expect(
+        (
+          h.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'permission.auto_allowed'",
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(1);
       const paymentLikeRequest = (paymentLike as AiloraError).details?.['approval_request'] as
         { detail?: { effects?: BrowserStructuredEffect[] }; impact_summary?: string } | undefined;
       expect(paymentLikeRequest?.detail?.effects).toEqual(['form_submit']);
@@ -285,6 +298,7 @@ describe('Phase 2 structured browser effects and site scopes', () => {
         approval_id: once.id,
       });
       expect(approvedSubmit.ok).toBe(true);
+      expect(h.gate.getById(once.id)?.consumed_at).not.toBeNull();
 
       // Non-payment external effects (upload/download) and read-only interactions still
       // auto-run inside the explicit task scope.
@@ -295,10 +309,9 @@ describe('Phase 2 structured browser effects and site scopes', () => {
       });
       expect(uploaded.ok).toBe(true);
       expect(h.engine.clicked).toContain('#upload-file');
-      const grants = new AutonomyGrantStore(h.db);
-      // Opening the session navigates (read-only), the blocked payment-like attempt and
-      // the successful upload each consumed the task scope.
-      expect(grants.getById(grantId)?.used_count).toBe(3);
+      // Opening the session navigates (read-only) and the successful upload each consumed
+      // the task scope; the blocked payment-like attempt consumed nothing.
+      expect(grants.getById(grantId)?.used_count).toBe(2);
 
       // Selector text/button labels are never classified by keyword: a read-only click on a
       // scary-sounding selector is authorized purely by the explicit task scope.
@@ -309,7 +322,7 @@ describe('Phase 2 structured browser effects and site scopes', () => {
       });
       expect(harmless.ok).toBe(true);
       expect(h.engine.clicked).toContain('#delete-account');
-      expect(grants.getById(grantId)?.used_count).toBe(4);
+      expect(grants.getById(grantId)?.used_count).toBe(3);
       expect(
         (
           h.db
@@ -318,7 +331,7 @@ describe('Phase 2 structured browser effects and site scopes', () => {
             )
             .get() as { cnt: number }
         ).cnt,
-      ).toBeGreaterThanOrEqual(4);
+      ).toBe(3);
 
       // Unknown effects fail closed at the host guard: the task grant authorizes the
       // interaction attempt, the host blocks the unknown effect, and the manager never records
@@ -418,6 +431,7 @@ describe('Phase 2 structured browser effects and site scopes', () => {
       await expect(
         h.manager.performAction({ session_id: session.id, action: 'click', selector: '#form' }),
       ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      expect(grants.getById(taskGrantId)?.used_count).toBe(0);
       h.engine.plannedEffects['#upload'] = ['upload'];
       const uploaded = await h.manager.performAction({
         session_id: session.id,
@@ -426,8 +440,8 @@ describe('Phase 2 structured browser effects and site scopes', () => {
       });
       expect(uploaded.ok).toBe(true);
       expect(h.engine.clicked).toContain('#upload');
-      // The blocked payment-like attempt consumed the task scope once, and the upload once.
-      expect(grants.getById(taskGrantId)?.used_count).toBe(2);
+      // The blocked payment-like attempt consumed nothing; only the successful upload did.
+      expect(grants.getById(taskGrantId)?.used_count).toBe(1);
       await h.manager.closeSession(session.id);
     } finally {
       h.cleanup();
@@ -464,6 +478,7 @@ describe('Phase 2 structured browser effects and site scopes', () => {
           text: 'submit',
         }),
       ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      expect(new AutonomyGrantStore(h.db).getById(grantId)?.used_count).toBe(0);
       const uploaded = await h.manager.performAction({
         session_id: session.id,
         action: 'type',
@@ -471,7 +486,7 @@ describe('Phase 2 structured browser effects and site scopes', () => {
         text: 'hello',
       });
       expect(uploaded.ok).toBe(true);
-      expect(new AutonomyGrantStore(h.db).getById(grantId)?.used_count).toBeGreaterThanOrEqual(2);
+      expect(new AutonomyGrantStore(h.db).getById(grantId)?.used_count).toBe(1);
       await h.manager.closeSession(session.id);
     } finally {
       h.cleanup();

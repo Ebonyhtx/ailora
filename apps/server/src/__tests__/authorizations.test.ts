@@ -322,6 +322,34 @@ describe('ADR-0053 connector policy honesty and unified authorization view', () 
         timestamp: at(13000),
       });
 
+      // Routine local workspace/project steps are not outward autonomous actions and must not
+      // fill the settings list (footprint keeps them separately).
+      appendAuditLog(db, {
+        actor: 'system:permission-engine',
+        plane: 'approval',
+        action: 'permission.auto_allowed',
+        targetRef: 'run_local_work',
+        metadata: {
+          reason_code: 'own_workspace_reversible',
+          kind: 'project',
+          use_case: 'worker_file_write',
+          destination: 'draft.md',
+        },
+        timestamp: at(500),
+      });
+      appendAuditLog(db, {
+        actor: 'system:permission-engine',
+        plane: 'approval',
+        action: 'permission.auto_allowed',
+        targetRef: 'run_local_shell',
+        metadata: {
+          reason_code: 'own_workspace_reversible',
+          kind: 'project',
+          use_case: 'worker_shell_exec',
+          destination: 'pnpm test',
+        },
+        timestamp: at(600),
+      });
       appendAuditLog(db, {
         actor: 'system:permission-engine',
         plane: 'approval',
@@ -389,6 +417,8 @@ describe('ADR-0053 connector policy honesty and unified authorization view', () 
         '自己读取了 example.com',
       ]);
       expect(items.every((item) => item.event_kind === 'auto')).toBe(true);
+      expect(JSON.stringify(items)).not.toContain('自己在项目里处理了一步');
+      expect(JSON.stringify(items)).not.toContain('自己处理了一步');
       expect(JSON.stringify(items)).not.toContain('私密周报主题');
       expect(JSON.stringify(items)).not.toContain('once@example.com');
       expect(JSON.stringify(items)).not.toContain('你允许');

@@ -139,7 +139,8 @@ export class PermissionEngine {
     const effectiveRoutineId = request.routine_id ?? runContext.routineId ?? undefined;
     const dryRun = request.dry_run === true;
     const deferConsumption =
-      request.defer_consumption === true && classification.capability === 'email_recipient';
+      request.defer_consumption === true &&
+      (classification.capability === 'email_recipient' || classification.capability === 'site');
     const gate = this.options.approvalGate;
     const runnerPermissionBinding = request.detail?.runner_permission_request_id
       ? { runner_permission_request_id: request.detail.runner_permission_request_id }
@@ -385,7 +386,7 @@ export class PermissionEngine {
           ? grantStore.findMatch(grantContext)
           : grantStore.consumeMatch(grantContext, actor);
       if (grant) {
-        if (!dryRun) {
+        if (!dryRun && !deferConsumption) {
           // A grant satisfied this action; retire any matching active once-approval so the
           // same single-use authorization cannot later allow a second action after a revoke.
           const matchingApproval = gate.findActiveApprovalForRun({
@@ -633,32 +634,79 @@ export class PermissionEngine {
     } else if (request.approval_id) {
       if (deferConsumption) {
         const approval = gate.getById(request.approval_id);
+        const invalid = (error: AiloraError): PermissionDecision => ({
+          outcome: 'ask_user',
+          reason_code: 'approval_invalid',
+          policy: 'approval',
+          error,
+        });
+        if (!approval) {
+          return invalid(
+            new AiloraError('ERR_APPROVAL_REQUIRED', `Approval "${request.approval_id}" not found`),
+          );
+        }
+        if (approval.status === 'pending') {
+          return invalid(
+            new AiloraError(
+              'ERR_APPROVAL_REQUIRED',
+              `Approval "${request.approval_id}" is still pending`,
+            ),
+          );
+        }
         if (
-          approval &&
-          isApprovalGrantActiveForRequest(approval, {
+          approval.scope !== 'once' ||
+          approval.connector !== request.connector ||
+          approval.destination !== request.destination ||
+          approval.use_case !== request.use_case ||
+          approval.run_id !== request.run_id ||
+          (riskTier === 'high' && approval.risk_tier !== 'high')
+        ) {
+          return invalid(
+            new AiloraError(
+              'ERR_APPROVAL_MISMATCH',
+              'The supplied approval id is not active for this exact action',
+            ),
+          );
+        }
+        if (
+          approval.status === 'expired' ||
+          (approval.expires_at !== null && nowMs >= Date.parse(approval.expires_at))
+        ) {
+          return invalid(
+            new AiloraError(
+              'ERR_APPROVAL_EXPIRED',
+              `Approval "${request.approval_id}" has expired`,
+            ),
+          );
+        }
+        if (
+          approval.status === 'denied' ||
+          !isApprovalGrantActiveForRequest(approval, {
             connector: request.connector,
             destination: request.destination,
             use_case: request.use_case,
             run_id: request.run_id,
             nowMs,
-          }) &&
-          (riskTier !== 'high' || approval.risk_tier === 'high')
+          })
         ) {
-          return {
-            outcome: 'allow',
-            reason_code: 'approval_once',
-            policy: 'approval',
-            source: { mode: 'approval', approval, deferred: true },
-          };
+          return invalid(
+            new AiloraError(
+              'ERR_APPROVAL_DENIED',
+              `Approval "${request.approval_id}" is no longer valid (consumed or inactive)`,
+              {
+                details: {
+                  reason_code: 'approval_invalid',
+                  approval_id: request.approval_id,
+                },
+              },
+            ),
+          );
         }
         return {
-          outcome: 'ask_user',
-          reason_code: 'approval_invalid',
+          outcome: 'allow',
+          reason_code: 'approval_once',
           policy: 'approval',
-          error: new AiloraError(
-            'ERR_APPROVAL_MISMATCH',
-            'The supplied approval id is not active for this exact action',
-          ),
+          source: { mode: 'approval', approval, deferred: true },
         };
       }
       try {
@@ -768,8 +816,9 @@ export class PermissionEngine {
   }
 
   /**
-   * Consumes the deferred authorization after the external action succeeds. Only email sends
-   * use deferred consumption today; dry-run previews never reach this path.
+   * Consumes the deferred authorization after the external action succeeds. Email sends and
+   * browser site interactions use deferred consumption so a blocked or failed action never
+   * burns a grant/approval; dry-run previews never reach this path.
    */
   finalizeDeferredAuthorization(input: {
     readonly source: AuthorizedActionSource;
@@ -791,12 +840,41 @@ export class PermissionEngine {
         const grantStore = new AutonomyGrantStore(db);
         const runContext = readRunContext(db, request.run_id, request.routine_id);
         const effectiveRoutineId = request.routine_id ?? runContext.routineId ?? undefined;
+        const connector = request.connector.trim().toLowerCase();
+        const useCase = request.use_case.trim();
+        const destination = request.destination.trim();
+        const initialClassification = classifyPermissionRequest({
+          ...request,
+          connector,
+          use_case: useCase,
+          destination,
+          risk_tier: request.risk_tier ?? 'medium',
+        });
+        const spendLike =
+          initialClassification.capability === 'protected_spend' || request.spend !== undefined;
+        const riskTier: RiskTier = spendLike ? 'high' : (request.risk_tier ?? 'medium');
+        const classification = classifyPermissionRequest({
+          ...request,
+          connector,
+          use_case: useCase,
+          destination,
+          risk_tier: riskTier,
+        });
+        if (!isGrantCapability(classification.capability)) {
+          return {
+            consumed: false,
+            error: new AiloraError(
+              'ERR_POLICY_DENIED',
+              'Deferred authorization capability is not grant-backed',
+            ),
+          };
+        }
         const consumed = grantStore.consumeMatch(
           {
-            capability: 'email_recipient',
-            connector: request.connector.trim().toLowerCase(),
-            use_case: request.use_case.trim(),
-            destination: request.destination.trim(),
+            capability: classification.capability,
+            connector,
+            use_case: useCase,
+            destination,
             run_id: request.run_id,
             routine_id: effectiveRoutineId,
             task_id: request.task_id ?? request.run_id,
@@ -811,7 +889,7 @@ export class PermissionEngine {
             consumed: false,
             error: new AiloraError(
               'ERR_POLICY_DENIED',
-              'The matched email grant is no longer active',
+              'The matched autonomy grant is no longer active',
             ),
           };
         }

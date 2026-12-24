@@ -435,6 +435,65 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
+  it('isolates project_apps briefs from the main-authored project summary so one app style cannot leak into siblings', async () => {
+    const apps = [
+      {
+        key: 'corridor-light',
+        title: '楼道里的灯',
+        goal: '创建应用「楼道里的灯」：夜晚楼道感应灯的小故事与开关互动。',
+      },
+      {
+        key: 'river-letter',
+        title: '河边的信',
+        goal: '创建应用「河边的信」：把河岸四季写成可翻阅的信笺。',
+      },
+      {
+        key: 'clock-shop',
+        title: '修表铺',
+        goal: '创建应用「修表铺」：给旧钟表上弦、调时的安静小工具。',
+      },
+    ] as const;
+    const userRequest =
+      '帮我把这三篇文章分别做成三个小应用，每篇保持自己的气质，不要都做成一样的风格。';
+    const ctx = createAgentTestCtx({
+      streams: [
+        toolCallStream('delegate_worker', {
+          goal: '把《楼道里的灯》做成应用，建议整体使用暗调底色和冷峻的黑夜氛围。',
+          project_apps: apps,
+        }),
+        textStream('好，三个应用我分别交下去了，每篇会按自己的气质来做。'),
+      ],
+    });
+    try {
+      const outcome = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: userRequest,
+      });
+      expect(outcome.kind).toBe('direct_reply');
+      const runs = ctx.db.prepare('SELECT id, title FROM runs ORDER BY rowid').all() as Array<{
+        id: string;
+        title: string;
+      }>;
+      expect(runs).toHaveLength(3);
+      for (const [index, run] of runs.entries()) {
+        const metaRow = ctx.db
+          .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+          .get(run.id) as { value_json: string };
+        const meta = JSON.parse(metaRow.value_json) as { delegate: { goal: string } };
+        expect(meta.delegate.goal).toContain(apps[index]!.goal);
+        expect(meta.delegate.goal).toContain(userRequest);
+        expect(meta.delegate.goal).not.toContain('暗调底色');
+        expect(meta.delegate.goal).not.toContain('楼道里的灯》做成应用');
+        for (const sibling of apps) {
+          if (sibling.key === apps[index]!.key) continue;
+          expect(meta.delegate.goal).not.toContain(sibling.title);
+        }
+      }
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it('keeps steer_worker runtime input schema in parity with the protocol registry including redo', () => {
     const ctx = createAgentTestCtx({ streams: [] });
     try {
@@ -1265,6 +1324,61 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       const deltas = broadcastFrames.filter((frame) => frame['kind'] === 'chat.delta');
       expect(deltas.every((frame) => frame['replace'] !== true)).toBe(true);
       expect(JSON.stringify(deltas)).not.toContain('三份文档已经存入收藏');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('keeps tools available in a tool-less-prior correction retry so the model can still emit the promised question card', async () => {
+    const ctx = createAgentTestCtx({
+      streams: [
+        rawTextStream('当然可以。我先把拿主意的部分递给你。'),
+        toolCallStream('present_question', {
+          card_kind: 'form',
+          title: '三篇小文，先定个方向',
+          questions: [
+            {
+              id: 'q1',
+              prompt: '三篇想往哪个方向写？',
+              kind: 'multi_select',
+              required: true,
+              options: [
+                { id: 'essay', label: '日常随笔' },
+                { id: 'story', label: '短故事' },
+              ],
+            },
+          ],
+        }),
+        textStream('当然可以，方向先由你来定。'),
+      ],
+    });
+    try {
+      const outcome = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '写三篇文章给我可以吗？',
+      });
+      expect(ctx.llmCalls()).toBe(3);
+      expect(outcome.kind).toBe('direct_reply');
+      const reply = JSON.parse(outcome.replyMessage!.content_json) as { text: string };
+      expect(reply.text).toBe('当然可以，方向先由你来定。');
+      expect(JSON.stringify(ctx.streamRequests[1])).toContain('Your tools are still available');
+      expect(JSON.stringify(ctx.streamRequests[1])).toContain('present_question');
+      const cards = ctx.db
+        .prepare('SELECT card_kind, title, status FROM interaction_cards')
+        .all() as Array<{ card_kind: string; title: string; status: string }>;
+      expect(cards).toEqual([
+        { card_kind: 'form', title: '三篇小文，先定个方向', status: 'pending' },
+      ]);
+      const cardMessages = ctx.db
+        .prepare("SELECT COUNT(*) AS cnt FROM messages WHERE role = 'card'")
+        .get() as { cnt: number };
+      expect(cardMessages.cnt).toBe(1);
+      const receipts = ctx.db
+        .prepare('SELECT tool_name, status, effect_kind FROM action_receipts')
+        .all() as Array<{ tool_name: string; status: string; effect_kind: string }>;
+      expect(receipts).toEqual([
+        { tool_name: 'present_question', status: 'ok', effect_kind: 'other' },
+      ]);
     } finally {
       ctx.cleanup();
     }
