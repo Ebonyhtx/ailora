@@ -29,6 +29,7 @@ import {
   type StagedEvaluatorArtifacts,
 } from '../../worker/evaluator/index.js';
 import type { RunRow, RunStore } from '../checkpointer.js';
+import { setRunAcceptancePhase } from '../watchdog.js';
 import {
   parseRunContextJson,
   runtimeSafeTitle,
@@ -275,6 +276,7 @@ export async function runCleanRoomEvaluator(params: {
       `Criteria: ${params.criteria.length}`,
       'Use only verifier tools and finish with submit_verdict.',
     ].join(' ');
+    const verifierTimeoutMs = tier === 'deep' ? 900_000 : tier === 'standard' ? 480_000 : 180_000;
     const spawned = params.store.spawnRun({
       schema_version: '1.0',
       idempotency_key: `verifier:${params.subjectRun.id}:${params.handoffId}:${params.attempt}:${randomUUID().slice(0, 8)}`,
@@ -289,7 +291,7 @@ export async function runCleanRoomEvaluator(params: {
       constraints: {
         max_rounds: 50,
         max_cost_usd: Math.max(0.01, Math.min(25, Number.isFinite(remaining) ? remaining : 1.0)),
-        timeout_ms: tier === 'deep' ? 900_000 : tier === 'standard' ? 480_000 : 180_000,
+        timeout_ms: verifierTimeoutMs,
         durability: 'async',
       },
       input_refs: [],
@@ -299,6 +301,14 @@ export async function runCleanRoomEvaluator(params: {
       verification_brief: { deliverable_count: 0 },
     });
     verifierRunId = spawned.run.id;
+    // ADR-0086: give the verifier stage its own lifecycle budget in watchdog so a worker run
+    // that legitimately finished near its worker timeout is not killed mid-verification.
+    setRunAcceptancePhase(params.db, params.subjectRun.id, {
+      phase: 'verifier',
+      started_at: new Date().toISOString(),
+      budget_ms: verifierTimeoutMs + 60_000,
+      verifier_run_id: verifierRunId,
+    });
     const snapshotMetadata = {
       snapshot_id: staged.snapshotId,
       artifact_subdir: staged.artifactSubdir,

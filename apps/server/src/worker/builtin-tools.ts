@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
-import { relative, resolve } from 'node:path';
+import { relative } from 'node:path';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import {
@@ -179,6 +179,7 @@ export interface WorkerToolsSessionState {
   pendingPaymentReconfirm: PendingPaymentReconfirmState | null;
   activeSkillScope: SkillAccessScope | null;
   toolCalls: number;
+  readonly capabilityBlockedEvents: Array<{ readonly code: string; readonly detail: string }>;
 }
 
 /**
@@ -309,16 +310,25 @@ function buildWorkerPolicyDenialResult(input: {
   };
 }
 
+const NON_RETRYABLE_SANDBOX_CAPABILITY_ERROR_CODES = new Set<string>([
+  'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
+  'ERR_SANDBOX_PACKAGE_REGISTRY_MISSING',
+  'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID',
+  'ERR_SANDBOX_PACKAGE_CACHE_MISSING',
+  'ERR_SANDBOX_IMAGE_MISSING',
+  'ERR_SANDBOX_BROKER_UNAVAILABLE',
+]);
+
 function friendlySandboxError(err: unknown): string {
   if (err instanceof AiloraError) {
     switch (err.code) {
       case 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED':
-        return '此部署未开启沙盒包安装网络，无法联网安装依赖；请让管理员在部署配置中显式开启，或改用本地已有的依赖/文件工具完成任务。';
+        return '此部署未开启沙盒受控包安装网络，当前环境无法下载第三方依赖；不要重试 package_install，也不要改用 CDN 外链或伪造第三方库，请明确向用户说明阻塞并给出可行替代方案。';
       case 'ERR_SANDBOX_PACKAGE_REGISTRY_MISSING':
       case 'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID':
-        return '沙盒包安装网络的镜像源未正确配置，暂时无法安装依赖；这不是你的命令写错了，不要反复重试。';
+        return '沙盒受控包源镜像未正确配置，当前环境无法安装依赖；这不是你的命令写错了，不要反复重试，请明确向用户报告环境阻塞。';
       case 'ERR_SANDBOX_PACKAGE_CACHE_MISSING':
-        return '沙盒包缓存未挂载，暂时无法安装依赖；不要反复重试。';
+        return '沙盒包缓存未挂载，暂时无法安装依赖；不要反复重试，请明确向用户报告环境阻塞。';
       case 'ERR_SANDBOX_IMAGE_MISSING':
         return '沙盒镜像尚未就绪，暂时无法运行沙盒命令；请让管理员先构建或拉取沙盒镜像，不要反复重试。';
       default:
@@ -328,9 +338,25 @@ function friendlySandboxError(err: unknown): string {
   return err instanceof Error ? err.message : 'Sandbox command failed';
 }
 
+function sandboxCapabilityFeedback(code: string, toolName?: string): string {
+  if (code.startsWith('ERR_SANDBOX_PACKAGE_') || toolName === 'package_install') {
+    return 'Package installation is structurally unavailable in this deployment (non-retryable). Do not retry package_install, do not probe network/DNS via shell, do not fall back to external CDN URLs, and do not fake an uninstalled third-party library; report the blocker honestly or offer an alternative that needs no external packages.';
+  }
+  return 'The isolated sandbox capability is unavailable in this deployment (non-retryable). Do not retry sandbox commands; continue with workspace file tools or report the blocker honestly.';
+}
+
+export interface BuiltinWorkerToolsOptions {
+  readonly onCapabilityBlocked?: (event: {
+    readonly toolName: string;
+    readonly code?: string | undefined;
+    readonly detail?: string | undefined;
+  }) => void;
+}
+
 export function createBuiltinWorkerTools(
   spec: WorkerTaskSpec,
   ctx: WorkerExecutionContext,
+  options?: BuiltinWorkerToolsOptions,
 ): {
   readonly tools: ToolSet;
   readonly state: WorkerToolsSessionState;
@@ -354,6 +380,7 @@ export function createBuiltinWorkerTools(
     pendingPaymentReconfirm: null,
     activeSkillScope: null,
     toolCalls: 0,
+    capabilityBlockedEvents: [],
   };
 
   const ensurePreMutationSnapshot = (): void => {
@@ -1012,13 +1039,101 @@ export function createBuiltinWorkerTools(
         return denial;
       }
       const msg = friendlySandboxError(err);
-      endStep(sid, input.stepName, input.capability, false, `执行异常：${msg}`, {}, {});
+      const capabilityBlocked =
+        err instanceof AiloraError && NON_RETRYABLE_SANDBOX_CAPABILITY_ERROR_CODES.has(err.code);
+      if (capabilityBlocked) {
+        state.capabilityBlockedEvents.push({ code: err.code, detail: msg });
+      }
+      endStep(
+        sid,
+        input.stepName,
+        input.capability,
+        false,
+        `执行异常：${msg}`,
+        capabilityBlocked ? { capability_blocked: true, error_code: err.code } : {},
+        {},
+      );
       return {
         ok: false,
         ...(err instanceof AiloraError ? { error_code: err.code } : {}),
+        ...(capabilityBlocked
+          ? {
+              unavailable: true,
+              retryable: false,
+              capability_blocked: true,
+              agent_feedback: sandboxCapabilityFeedback(err.code, input.toolName),
+            }
+          : {}),
         error: msg,
       };
     }
+  };
+
+  const resolveWorkspaceSubdirForToolchain = (
+    toolName: 'package_install' | 'run_tests' | 'run_build',
+    rawPath: string | undefined,
+  ):
+    | { readonly ok: true; readonly workspaceRel: string; readonly targetDir: string }
+    | { readonly ok: false; readonly denial: Record<string, unknown> } => {
+    const normalized = (rawPath ?? '')
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/^\.\/+/, '')
+      .replace(/\/+$/, '');
+    const workspaceRel = normalized === '.' ? '' : normalized;
+    if (!workspaceRel) {
+      return { ok: true, workspaceRel: '', targetDir: workspaceDir };
+    }
+    if (
+      workspaceRel.includes('..') ||
+      workspaceRel.startsWith('/') ||
+      !/^[A-Za-z0-9_./-]+$/.test(workspaceRel)
+    ) {
+      return {
+        ok: false,
+        denial: localPolicyDenial(toolName, 'workspace_path_outside', {
+          path: workspaceRel,
+          message: 'workspace_path must be a clean workspace-relative path.',
+        }),
+      };
+    }
+    let targetDir: string;
+    try {
+      const resolvedTarget = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, workspaceRel);
+      targetDir = resolvedTarget.absPath;
+    } catch (err) {
+      if (err instanceof AiloraError && err.code === 'ERR_AUTH_FORBIDDEN') {
+        return { ok: false, denial: localPathPolicyDenial(toolName, err, workspaceRel) };
+      }
+      return {
+        ok: false,
+        denial: localPolicyDenial(toolName, 'workspace_path_outside', {
+          path: workspaceRel,
+          message: 'workspace_path must stay inside the current task workspace.',
+        }),
+      };
+    }
+    try {
+      const stat = lstatSync(targetDir);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        return {
+          ok: false,
+          denial: localPolicyDenial(toolName, 'workspace_path_outside', {
+            path: workspaceRel,
+            message: 'workspace_path must be a non-symlink directory inside the task workspace.',
+          }),
+        };
+      }
+    } catch {
+      return {
+        ok: false,
+        denial: localPolicyDenial(toolName, 'workspace_path_outside', {
+          path: workspaceRel,
+          message: 'workspace_path directory does not exist inside the task workspace.',
+        }),
+      };
+    }
+    return { ok: true, workspaceRel, targetDir };
   };
 
   const tools: ToolSet = {
@@ -3285,26 +3400,54 @@ export function createBuiltinWorkerTools(
 
     package_install: tool({
       description:
-        'Install declared project dependencies through the isolated sandbox broker using the deterministic manifest/lockfile dependency identity. Requires an approval unless the project has a handover covering it (or an exact declared dependency-set grant); unrecognized, missing, or unparseable manifests fail closed and never default to npm.',
+        'Install declared project dependencies through the isolated sandbox broker using the controlled package registry and deterministic manifest/lockfile identity. Runs automatically inside the task workspace without an approval card when controlled package installation is enabled; fails closed when disabled/unconfigured or when the manifest/package manager is missing, unrecognized, or unparseable (never defaults to npm).',
       inputSchema: z.object({
         workspace_path: z.string().max(200).optional(),
         timeout_sec: z.number().int().min(10).max(600).default(300),
         approval_id: z.string().optional(),
       }),
       execute: async ({ workspace_path, timeout_sec, approval_id }) => {
-        const workspaceRel = workspace_path?.trim().replace(/\\/g, '/').replace(/\/+$/, '');
-        if (
-          workspaceRel &&
-          (workspaceRel.includes('..') ||
-            workspaceRel.startsWith('/') ||
-            !/^[A-Za-z0-9_./-]+$/.test(workspaceRel))
-        ) {
-          return localPolicyDenial('package_install', 'workspace_path_outside', {
-            path: workspaceRel,
-            message: 'workspace_path must be a clean workspace-relative path.',
-          });
+        if (!ctx.sandboxClient) {
+          const code = 'ERR_SANDBOX_BROKER_UNAVAILABLE';
+          const msg =
+            'No isolated sandbox is attached on this desk; package_install is unavailable. Do not retry.';
+          state.capabilityBlockedEvents.push({ code, detail: msg });
+          return {
+            ok: false,
+            unavailable: true,
+            retryable: false,
+            capability_blocked: true,
+            error_code: code,
+            error: msg,
+            agent_feedback: sandboxCapabilityFeedback(code, 'package_install'),
+          };
         }
-        const targetDir = workspaceRel ? resolve(workspaceDir, workspaceRel) : workspaceDir;
+        if (ctx.packageProfileAvailable === false) {
+          const code = (ctx.packageProfileUnavailableCode ??
+            'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED') as
+            | 'ERR_SANDBOX_BROKER_UNAVAILABLE'
+            | 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED'
+            | 'ERR_SANDBOX_PACKAGE_REGISTRY_MISSING'
+            | 'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID'
+            | 'ERR_SANDBOX_PACKAGE_CACHE_MISSING';
+          const msg = friendlySandboxError(new AiloraError(code, 'Package network unavailable'));
+          state.capabilityBlockedEvents.push({ code, detail: msg });
+          return {
+            ok: false,
+            unavailable: true,
+            retryable: false,
+            capability_blocked: true,
+            error_code: code,
+            error: msg,
+            agent_feedback: sandboxCapabilityFeedback(code, 'package_install'),
+          };
+        }
+        const resolvedSubdir = resolveWorkspaceSubdirForToolchain(
+          'package_install',
+          workspace_path,
+        );
+        if (!resolvedSubdir.ok) return resolvedSubdir.denial;
+        const { workspaceRel, targetDir } = resolvedSubdir;
         const tc = detectWorkspaceToolchain(targetDir);
         const pm = tc.package_manager;
         if (!pm || !tc.package_manager_declared) {
@@ -3335,9 +3478,10 @@ export function createBuiltinWorkerTools(
           pnpm: 'pnpm install',
           yarn: 'yarn install',
           bun: 'bun install',
-          pip: existsSync(`${targetDir}/requirements.txt`)
-            ? 'pip install -r requirements.txt'
-            : 'pip install .',
+          pip:
+            tc.lockfile === 'requirements.txt'
+              ? 'pip install -r requirements.txt'
+              : 'pip install .',
           uv: 'uv sync',
           cargo: 'cargo fetch',
           go: 'go mod download',
@@ -3380,18 +3524,9 @@ export function createBuiltinWorkerTools(
         approval_id: z.string().optional(),
       }),
       execute: async ({ filter, workspace_path, timeout_sec, approval_id }) => {
-        const workspaceRel = workspace_path?.trim().replace(/\\/g, '/').replace(/\/+$/, '');
-        if (
-          workspaceRel &&
-          (workspaceRel.includes('..') ||
-            workspaceRel.startsWith('/') ||
-            !/^[A-Za-z0-9_./-]+$/.test(workspaceRel))
-        ) {
-          return localPolicyDenial('run_tests', 'workspace_path_outside', {
-            path: workspaceRel,
-            message: 'workspace_path must be a clean workspace-relative path.',
-          });
-        }
+        const resolvedSubdir = resolveWorkspaceSubdirForToolchain('run_tests', workspace_path);
+        if (!resolvedSubdir.ok) return resolvedSubdir.denial;
+        const { workspaceRel, targetDir } = resolvedSubdir;
         const cleanFilter = filter?.trim();
         if (cleanFilter && !/^[A-Za-z0-9_.@/:=-]+(?: [A-Za-z0-9_.@/:=-]+)*$/.test(cleanFilter)) {
           return {
@@ -3399,7 +3534,6 @@ export function createBuiltinWorkerTools(
             error: 'filter contains unsupported shell characters or whitespace patterns.',
           };
         }
-        const targetDir = workspaceRel ? resolve(workspaceDir, workspaceRel) : workspaceDir;
         const tc = detectWorkspaceToolchain(targetDir);
         if (!tc.package_manager) {
           return {
@@ -3469,19 +3603,9 @@ export function createBuiltinWorkerTools(
         approval_id: z.string().optional(),
       }),
       execute: async ({ workspace_path, timeout_sec, approval_id }) => {
-        const workspaceRel = workspace_path?.trim().replace(/\\/g, '/').replace(/\/+$/, '');
-        if (
-          workspaceRel &&
-          (workspaceRel.includes('..') ||
-            workspaceRel.startsWith('/') ||
-            !/^[A-Za-z0-9_./-]+$/.test(workspaceRel))
-        ) {
-          return localPolicyDenial('run_build', 'workspace_path_outside', {
-            path: workspaceRel,
-            message: 'workspace_path must be a clean workspace-relative path.',
-          });
-        }
-        const targetDir = workspaceRel ? resolve(workspaceDir, workspaceRel) : workspaceDir;
+        const resolvedSubdir = resolveWorkspaceSubdirForToolchain('run_build', workspace_path);
+        if (!resolvedSubdir.ok) return resolvedSubdir.denial;
+        const { workspaceRel, targetDir } = resolvedSubdir;
         const tc = detectWorkspaceToolchain(targetDir);
         if (!tc.package_manager) {
           return {
@@ -3538,7 +3662,8 @@ export function createBuiltinWorkerTools(
     }),
 
     web_fetch: tool({
-      description: 'Fetch a public web page safely with SSRF guard and untrusted data wrapping.',
+      description:
+        'Fetch a public web page safely with SSRF guard and untrusted data wrapping (read-only text preview capped at 50,000 characters; not a workspace file or package downloader).',
       inputSchema: z.object({
         url: z.string().url(),
         max_chars: z.number().int().min(500).max(50_000).default(12_000),
@@ -5632,6 +5757,12 @@ export function createBuiltinWorkerTools(
     ) {
       continue;
     }
+    // ADR-0086: when the frozen package profile reports controlled package installation is
+    // disabled or unconfigured, hide `package_install` from the worker tool schema so the model
+    // sees the true capability boundary upfront (direct handler calls still fail closed).
+    if (name === 'package_install' && role === 'worker' && ctx.packageProfileAvailable === false) {
+      continue;
+    }
     const toolEntry = entry as {
       readonly execute?: (...args: unknown[]) => Promise<unknown>;
     };
@@ -5663,10 +5794,25 @@ export function createBuiltinWorkerTools(
             };
           }
         }
+        const observeCapabilityBlocked = (result: unknown): unknown => {
+          if (
+            result &&
+            typeof result === 'object' &&
+            (result as Record<string, unknown>)['capability_blocked'] === true
+          ) {
+            const obj = result as Record<string, unknown>;
+            options?.onCapabilityBlocked?.({
+              toolName: name,
+              ...(typeof obj['error_code'] === 'string' ? { code: obj['error_code'] } : {}),
+              ...(typeof obj['error'] === 'string' ? { detail: obj['error'] } : {}),
+            });
+          }
+          return result;
+        };
         if (repairIdempotencyKey && repairReplayToolNames.has(name)) {
           const idemKey = toolIdemKey(name, undefined, {});
           const replayed = cachedIdempotentResult(idemKey);
-          if (replayed) return replayed;
+          if (replayed) return observeCapabilityBlocked(replayed);
           const result = await originalExecute(...args);
           if (
             result &&
@@ -5675,9 +5821,9 @@ export function createBuiltinWorkerTools(
           ) {
             rememberIdempotentResult(idemKey, name, result as Record<string, unknown>);
           }
-          return result;
+          return observeCapabilityBlocked(result);
         }
-        return originalExecute(...args);
+        return observeCapabilityBlocked(await originalExecute(...args));
       },
     };
   }

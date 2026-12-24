@@ -216,3 +216,4 @@ compose ps
 echo "Ailora is ready. Open http://localhost (or https://${AILORA_DOMAIN:-localhost} per your AILORA_DOMAIN) and pair your first device."
 echo "sandbox-broker starts automatically with the core stack; no Settings switch is needed."
 echo "If Docker or the sandbox image becomes unavailable, core stays usable and hides sandbox-only worker tools."
+echo "Package installation stays disabled by default (fail-closed); set AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=true and AILORA_SANDBOX_PACKAGE_REGISTRY=<controlled-mirror-url> in $ENV_FILE to enable controlled build-time dependency installation."

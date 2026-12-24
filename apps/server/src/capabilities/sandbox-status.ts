@@ -22,9 +22,87 @@ export const NOT_CONFIGURED_SANDBOX_STATUS: SandboxRuntimeStatus = {
   last_checked_at: null,
 };
 
+export interface PackageProfileCapability {
+  readonly available: boolean;
+  readonly enabled: boolean;
+  readonly registry_configured: boolean;
+  readonly cache_configured: boolean;
+  readonly unavailable_code?:
+    | 'ERR_SANDBOX_BROKER_UNAVAILABLE'
+    | 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED'
+    | 'ERR_SANDBOX_PACKAGE_REGISTRY_MISSING'
+    | 'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID'
+    | 'ERR_SANDBOX_PACKAGE_CACHE_MISSING'
+    | undefined;
+}
+
+/**
+ * Derives non-secret package-install availability and exact fail-closed error code from the
+ * broker runtime snapshot (ADR-0086). Never exposes registry URLs or secrets.
+ */
+export function derivePackageProfileCapability(
+  status: SandboxRuntimeStatus | null | undefined,
+): PackageProfileCapability {
+  if (!status || !status.sandbox_ready) {
+    return {
+      available: false,
+      enabled: status?.package_profile?.enabled === true,
+      registry_configured: status?.package_profile?.registry_configured === true,
+      cache_configured: Boolean(status?.package_profile?.cache_dir),
+      unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
+    };
+  }
+  const profile = status.package_profile;
+  if (!profile || profile.enabled !== true) {
+    return {
+      available: false,
+      enabled: false,
+      registry_configured: profile?.registry_configured === true,
+      cache_configured: Boolean(profile?.cache_dir),
+      unavailable_code: 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
+    };
+  }
+  if (profile.registry_configured !== true) {
+    const invalid = status.degraded_reasons.includes('package_registry_invalid');
+    return {
+      available: false,
+      enabled: true,
+      registry_configured: false,
+      cache_configured: Boolean(profile.cache_dir),
+      unavailable_code: invalid
+        ? 'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID'
+        : 'ERR_SANDBOX_PACKAGE_REGISTRY_MISSING',
+    };
+  }
+  if (!profile.cache_dir) {
+    return {
+      available: false,
+      enabled: true,
+      registry_configured: true,
+      cache_configured: false,
+      unavailable_code: 'ERR_SANDBOX_PACKAGE_CACHE_MISSING',
+    };
+  }
+  if (status.degraded_reasons.includes('egress_proxy_unavailable')) {
+    return {
+      available: false,
+      enabled: true,
+      registry_configured: true,
+      cache_configured: true,
+      unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
+    };
+  }
+  return {
+    available: true,
+    enabled: true,
+    registry_configured: true,
+    cache_configured: true,
+  };
+}
+
 /**
  * Asynchronously probes sandbox-broker `/v1/health` and caches the result for runtime
- * diagnostics and worker tool availability (ADR-0066). Never blocks server startup.
+ * diagnostics and worker tool availability (ADR-0066/ADR-0086). Never blocks server startup.
  */
 export class SandboxStatusProbe {
   private snapshotValue: SandboxRuntimeStatus;
@@ -73,15 +151,13 @@ export class SandboxStatusProbe {
   }
 
   /**
-   * Resolves availability for a brand-new Run without freezing a cold-start `unchecked`
-   * snapshot: waits for the initial in-flight probe, and retries a transient `unavailable`
-   * once so a broker that is still coming up does not permanently lock the Run to the
-   * sandbox-less prompt/tool schema (ADR-0036/ADR-0066).
+   * Resolves the full sandbox/package runtime snapshot for a brand-new Run without freezing a
+   * cold-start `unchecked` snapshot (ADR-0036/ADR-0066/ADR-0086).
    */
-  async awaitDecision(
+  async awaitStatus(
     options: { readonly timeoutMs?: number; readonly retryTimeoutMs?: number } = {},
-  ): Promise<boolean> {
-    if (!this.client) return false;
+  ): Promise<SandboxRuntimeStatus> {
+    if (!this.client) return this.snapshotValue;
     const timeoutMs = options.timeoutMs ?? 2_500;
     const retryTimeoutMs = options.retryTimeoutMs ?? 1_600;
     const raced = async (promise: Promise<SandboxRuntimeStatus>, ms: number): Promise<void> => {
@@ -105,7 +181,20 @@ export class SandboxStatusProbe {
       // One immediate retry distinguishes a transient startup failure from a real outage.
       await raced(this.refresh(), retryTimeoutMs);
     }
-    return this.snapshotValue.sandbox_ready;
+    return this.snapshotValue;
+  }
+
+  /**
+   * Resolves availability for a brand-new Run without freezing a cold-start `unchecked`
+   * snapshot: waits for the initial in-flight probe, and retries a transient `unavailable`
+   * once so a broker that is still coming up does not permanently lock the Run to the
+   * sandbox-less prompt/tool schema (ADR-0036/ADR-0066).
+   */
+  async awaitDecision(
+    options: { readonly timeoutMs?: number; readonly retryTimeoutMs?: number } = {},
+  ): Promise<boolean> {
+    const status = await this.awaitStatus(options);
+    return status.sandbox_ready;
   }
 
   async refresh(): Promise<SandboxRuntimeStatus> {
@@ -116,11 +205,17 @@ export class SandboxStatusProbe {
     this.refreshing = (async (): Promise<SandboxRuntimeStatus> => {
       try {
         const health = await client.health(AbortSignal.timeout(timeoutMs));
-        // Egress proxy degradation only affects optional network jobs; Docker + sandbox image are
-        // enough for read-only / `--network=none` sandbox tools, so keep it as a surfaced warning
-        // instead of hiding the whole sandbox (and falling back to a no-sandbox worker prompt).
+        // Optional network/package degradations only affect network/package jobs; Docker +
+        // sandbox image are enough for read-only / `--network=none` sandbox tools, so keep
+        // them as surfaced warnings in `degraded_reasons` instead of hiding the whole sandbox
+        // (and let `derivePackageProfileCapability` report the exact package error code).
+        const OPTIONAL_PACKAGE_OR_EGRESS_DEGRADED = new Set([
+          'egress_proxy_unavailable',
+          'package_registry_missing',
+          'package_registry_invalid',
+        ]);
         const blockingReasons = health.degraded_reasons.filter(
-          (reason) => reason !== 'egress_proxy_unavailable',
+          (reason) => !OPTIONAL_PACKAGE_OR_EGRESS_DEGRADED.has(reason),
         );
         const ready =
           health.docker_ready === true &&

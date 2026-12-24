@@ -14,6 +14,7 @@ import { AutonomyGrantStore, recordPermissionDeniedAudit } from './autonomy-gran
 import {
   classifyPermissionRequest,
   isGrantCapability,
+  parsePackageInstallIdentityParts,
   type PermissionDetail,
   type PermissionRequest,
 } from './capability-boundaries.js';
@@ -295,24 +296,46 @@ export class PermissionEngine {
       spendCheckpointId = resolution.checkpoint.id;
     }
 
-    // 2. Reversible work inside the run's own sandbox workspace is default-allowed.
+    // 2. Reversible work inside the run's own sandbox workspace is default-allowed
+    // (including ADR-0086 task-workspace dependency installation with a validated manifest).
     if (classification.capability === 'own_workspace') {
       const actionKey = `own_workspace:${useCase}:${request.run_id}`;
+      const reasonCode =
+        classification.reason_code === 'task_workspace_package_registry'
+          ? 'task_workspace_package_registry'
+          : 'own_workspace_reversible';
+      const packageParts =
+        reasonCode === 'task_workspace_package_registry'
+          ? parsePackageInstallIdentityParts(request.detail?.package_identity)
+          : null;
       if (!dryRun) {
         new AutonomyGrantStore(db).recordPermissionAudit({
           runId: request.run_id,
           actor,
-          reasonCode: 'own_workspace_reversible',
+          reasonCode,
           policy: 'own_workspace',
           connector,
           useCase,
           destination,
+          ...(reasonCode === 'task_workspace_package_registry' && request.detail?.package_identity
+            ? {
+                extraMetadata: {
+                  package_identity: request.detail.package_identity,
+                  ...(packageParts
+                    ? {
+                        package_manager: packageParts.manager,
+                        package_digest: packageParts.digest,
+                      }
+                    : {}),
+                },
+              }
+            : {}),
           nowMs,
         });
       }
       return {
         outcome: 'allow',
-        reason_code: 'own_workspace_reversible',
+        reason_code: reasonCode,
         policy: 'own_workspace',
         source: { mode: 'own_workspace', action_key: actionKey },
       };
@@ -344,20 +367,10 @@ export class PermissionEngine {
         ? null
         : (request.detail?.goal_id ?? runContext.goalId ?? parsedDestination?.goal_id);
       const relativePath = request.detail?.relative_path ?? parsedDestination?.relative_path;
-      const projectKey =
-        request.detail?.project_key ??
-        (runnerTarget
-          ? `runner:${request.detail?.runner_device_id ?? 'unknown'}`
-          : goalId
-            ? `goal:${goalId}`
-            : `run:${request.run_id}`);
       const detail: PermissionDetail = {
         ...request.detail,
         ...(goalId ? { goal_id: goalId } : {}),
         ...(relativePath ? { relative_path: relativePath } : {}),
-        ...(request.detail?.package_identity || classification.capability === 'package_set'
-          ? { project_key: projectKey }
-          : {}),
         ...(classification.capability === 'site'
           ? {
               origin: request.detail?.origin ?? destination,

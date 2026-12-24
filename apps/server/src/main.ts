@@ -610,6 +610,7 @@ export function startAiloraServer(
       sandboxClient,
       sandboxImage: config.sandboxImage,
       sandboxAvailable: () => sandboxStatusProbe.awaitDecision(),
+      sandboxStatus: () => sandboxStatusProbe.awaitStatus(),
       mcpManager,
       browserSessionManager,
       emailConnector,
@@ -1015,6 +1016,7 @@ export function startAiloraServer(
     runControl,
     progress,
     runtimeProfiles: () => workerRuntimeRegistry.listProfiles(),
+    sandboxStatus: () => sandboxStatusProbe.snapshot,
     pluginFetchArchive: (input) =>
       fetchPluginArchiveFromUrl(input, { allowPrivateHosts: config.allowPrivateEgressHosts }),
   });
@@ -1116,7 +1118,11 @@ export function startAiloraServer(
     }
     try {
       const findings = inspectActiveRunsReadOnly(db);
-      transitioned = enforceWatchdogFindings(runStore, findings);
+      transitioned = enforceWatchdogFindings(runStore, findings, undefined, {
+        onRunTransitioned: ({ run, failureSummary, nowIso }) => {
+          runWorker?.notifyWatchdogFailure({ run, failureSummary, nowIso });
+        },
+      });
     } catch (err) {
       logger.warn({ err }, 'watchdog.enforce_failed');
     }

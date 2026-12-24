@@ -261,3 +261,4 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host 'Ailora is ready. Open http://localhost (or your configured AILORA_DOMAIN) and pair your first device.'
 Write-Host 'sandbox-broker starts automatically with the core stack; no Settings switch is needed.'
 Write-Host 'If Docker or the sandbox image becomes unavailable, core stays usable and hides sandbox-only worker tools.'
+Write-Host "Package installation stays disabled by default (fail-closed); set AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=true and AILORA_SANDBOX_PACKAGE_REGISTRY=<controlled-mirror-url> in $EnvFile to enable controlled build-time dependency installation."

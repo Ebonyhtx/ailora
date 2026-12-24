@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, join, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError, DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
 import type { SandboxBrokerClient, SandboxAuthorizationReceipt } from '../capabilities/index.js';
@@ -30,10 +30,55 @@ export interface WorkspaceToolchain {
 
 const NODE_MANAGERS: readonly WorkspacePackageManager[] = ['npm', 'pnpm', 'yarn', 'bun'];
 
+function isSafeNonSymlinkDir(dirPath: string): boolean {
+  try {
+    const stat = lstatSync(dirPath);
+    return !stat.isSymbolicLink() && stat.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves a direct regular file inside `workspaceAbs` without following symlinks so a
+ * symlinked manifest/lockfile inside `tasks/<run-id>/` can never read an out-of-workspace
+ * host file during toolchain detection or package identity hashing (ADR-0086).
+ */
+function resolveSafeWorkspaceRegularFile(workspaceAbs: string, filename: string): string | null {
+  try {
+    const dirStat = lstatSync(workspaceAbs);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
+    const candidate = join(workspaceAbs, filename);
+    const stat = lstatSync(candidate);
+    if (stat.isSymbolicLink() || !stat.isFile()) return null;
+    const rootReal = realpathSync(workspaceAbs);
+    const fileReal = realpathSync(candidate);
+    const prefix = rootReal.endsWith(sep) ? rootReal : `${rootReal}${sep}`;
+    if (!fileReal.startsWith(prefix)) return null;
+    return fileReal;
+  } catch {
+    return null;
+  }
+}
+
+function hasSafeRegularFile(workspaceAbs: string, filename: string): boolean {
+  return resolveSafeWorkspaceRegularFile(workspaceAbs, filename) !== null;
+}
+
 /** Detects the project toolchain/package manager from declared manifests and lockfiles. */
 export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolchain {
-  const pkgPath = join(workspaceAbs, 'package.json');
-  if (existsSync(pkgPath)) {
+  if (!isSafeNonSymlinkDir(workspaceAbs)) {
+    return {
+      package_manager: null,
+      package_manager_declared: false,
+      language: 'unknown',
+      has_test_script: false,
+      has_build_script: false,
+      lockfile: null,
+    };
+  }
+  const pkgPath = resolveSafeWorkspaceRegularFile(workspaceAbs, 'package.json');
+  if (pkgPath) {
     let packageManagerField: string | undefined;
     let scripts: Record<string, unknown> = {};
     let validManifest = false;
@@ -66,7 +111,9 @@ export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolcha
       { file: 'bun.lockb', pm: 'bun' },
       { file: 'package-lock.json', pm: 'npm' },
     ];
-    const lock = lockCandidates.find((candidate) => existsSync(join(workspaceAbs, candidate.file)));
+    const lock = lockCandidates.find((candidate) =>
+      hasSafeRegularFile(workspaceAbs, candidate.file),
+    );
     const fieldName = packageManagerField?.split('@')[0];
     let pm: WorkspacePackageManager | null;
     let declared = false;
@@ -97,40 +144,40 @@ export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolcha
     };
   }
   if (
-    existsSync(join(workspaceAbs, 'uv.lock')) ||
-    existsSync(join(workspaceAbs, 'pyproject.toml'))
+    hasSafeRegularFile(workspaceAbs, 'uv.lock') ||
+    hasSafeRegularFile(workspaceAbs, 'pyproject.toml')
   ) {
-    const usesUv = existsSync(join(workspaceAbs, 'uv.lock'));
+    const usesUv = hasSafeRegularFile(workspaceAbs, 'uv.lock');
     return {
       package_manager: usesUv ? 'uv' : 'pip',
       package_manager_declared: true,
       language: 'python',
-      has_test_script: existsSync(join(workspaceAbs, 'tests')),
-      has_build_script: existsSync(join(workspaceAbs, 'pyproject.toml')),
+      has_test_script: isSafeNonSymlinkDir(join(workspaceAbs, 'tests')),
+      has_build_script: hasSafeRegularFile(workspaceAbs, 'pyproject.toml'),
       lockfile: usesUv ? 'uv.lock' : null,
     };
   }
-  if (existsSync(join(workspaceAbs, 'requirements.txt'))) {
+  if (hasSafeRegularFile(workspaceAbs, 'requirements.txt')) {
     return {
       package_manager: 'pip',
       package_manager_declared: true,
       language: 'python',
-      has_test_script: existsSync(join(workspaceAbs, 'tests')),
+      has_test_script: isSafeNonSymlinkDir(join(workspaceAbs, 'tests')),
       has_build_script: false,
       lockfile: 'requirements.txt',
     };
   }
-  if (existsSync(join(workspaceAbs, 'Cargo.toml'))) {
+  if (hasSafeRegularFile(workspaceAbs, 'Cargo.toml')) {
     return {
       package_manager: 'cargo',
       package_manager_declared: true,
       language: 'rust',
       has_test_script: true,
       has_build_script: true,
-      lockfile: existsSync(join(workspaceAbs, 'Cargo.lock')) ? 'Cargo.lock' : null,
+      lockfile: hasSafeRegularFile(workspaceAbs, 'Cargo.lock') ? 'Cargo.lock' : null,
     };
   }
-  if (existsSync(join(workspaceAbs, 'go.mod'))) {
+  if (hasSafeRegularFile(workspaceAbs, 'go.mod')) {
     return {
       package_manager: 'go',
       package_manager_declared: true,
@@ -157,28 +204,37 @@ export interface PackageInstallIdentity {
   readonly digest: string;
 }
 
-function readOptionalText(path: string): string {
+function readOptionalText(workspaceAbs: string, filename: string): string {
+  const safePath = resolveSafeWorkspaceRegularFile(workspaceAbs, filename);
+  if (!safePath) return '';
   try {
-    return existsSync(path) ? readFileSync(path, 'utf8') : '';
+    return readFileSync(safePath, 'utf8');
   } catch {
     return '';
   }
 }
 
-function fileDigest(path: string): string {
-  const content = readOptionalText(path);
-  return content ? `${basename(path)}:${createHash('sha256').update(content).digest('hex')}` : '';
+function fileDigest(workspaceAbs: string, filename: string): string {
+  const content = readOptionalText(workspaceAbs, filename);
+  return content
+    ? `${basename(filename)}:${createHash('sha256').update(content).digest('hex')}`
+    : '';
 }
 
 /**
- * ADR-0046: deterministic package authorization identity. The digest covers the project
- * manifest/dependency declarations and lockfiles, so a changed dependency set cannot reuse an
- * earlier package-scoped grant even if the project name is unchanged.
+ * ADR-0046/ADR-0086: deterministic package authorization identity. The digest covers the project
+ * manifest/dependency declarations and lockfiles (regular files only, zero symlink traversal).
  */
 export function resolvePackageInstallIdentity(
   workspaceAbs: string,
   manager: WorkspacePackageManager | null,
 ): PackageInstallIdentity {
+  if (!isSafeNonSymlinkDir(workspaceAbs)) {
+    throw new AiloraError(
+      'ERR_AUTH_FORBIDDEN',
+      'Package installation target directory must be a non-symlink directory inside the task workspace.',
+    );
+  }
   if (!manager) {
     throw new AiloraError(
       'ERR_VALIDATION',
@@ -187,7 +243,7 @@ export function resolvePackageInstallIdentity(
   }
   let projectName = '';
   let identityMaterial = '';
-  const read = (name: string): string => readOptionalText(join(workspaceAbs, name));
+  const read = (name: string): string => readOptionalText(workspaceAbs, name);
   if (manager === 'npm' || manager === 'pnpm' || manager === 'yarn' || manager === 'bun') {
     const raw = read('package.json');
     if (!raw.trim()) {
@@ -231,7 +287,7 @@ export function resolvePackageInstallIdentity(
       'bun.lock',
       'package-lock.json',
     ]
-      .map((name) => fileDigest(join(workspaceAbs, name)))
+      .map((name) => fileDigest(workspaceAbs, name))
       .filter(Boolean)
       .sort()
       .join('|');
@@ -249,7 +305,7 @@ export function resolvePackageInstallIdentity(
     const nameMatch = /^\s*name\s*=\s*["']([^"']+)["']/m.exec(pyproject);
     if (nameMatch?.[1]) projectName = nameMatch[1];
     identityMaterial = ['pyproject.toml', 'requirements.txt', 'uv.lock']
-      .map((name) => fileDigest(join(workspaceAbs, name)))
+      .map((name) => fileDigest(workspaceAbs, name))
       .filter(Boolean)
       .join('|');
   } else if (manager === 'cargo') {
@@ -263,7 +319,7 @@ export function resolvePackageInstallIdentity(
     const nameMatch = /^\s*name\s*=\s*["']([^"']+)["']/m.exec(cargo);
     if (nameMatch?.[1]) projectName = nameMatch[1];
     identityMaterial = ['Cargo.toml', 'Cargo.lock']
-      .map((name) => fileDigest(join(workspaceAbs, name)))
+      .map((name) => fileDigest(workspaceAbs, name))
       .filter(Boolean)
       .join('|');
   } else {
@@ -277,7 +333,7 @@ export function resolvePackageInstallIdentity(
     const moduleMatch = /^\s*module\s+(\S+)/m.exec(goMod);
     if (moduleMatch?.[1]) projectName = moduleMatch[1];
     identityMaterial = ['go.mod', 'go.sum']
-      .map((name) => fileDigest(join(workspaceAbs, name)))
+      .map((name) => fileDigest(workspaceAbs, name))
       .filter(Boolean)
       .join('|');
   }
@@ -366,8 +422,8 @@ function resolveCheckTimeoutMs(
  * Only canonical script names (`test`, `typecheck`, `lint`, `build`) are executed.
  */
 export function findDeclaredWorkspaceChecks(workspaceAbs: string): DeclaredWorkspaceCheck[] {
-  const pkgPath = join(workspaceAbs, 'package.json');
-  if (!existsSync(pkgPath)) return [];
+  const pkgPath = resolveSafeWorkspaceRegularFile(workspaceAbs, 'package.json');
+  if (!pkgPath) return [];
   let scripts: Record<string, unknown>;
   try {
     const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { scripts?: unknown };

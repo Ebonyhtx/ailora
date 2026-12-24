@@ -349,11 +349,11 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
         workerTools.filter((name) => name !== 'commit_goal_changes'),
       );
       expect(CORE_WORKER_TOOL_CONTRACTS.shell?.requiresApproval).toBe(true);
-      for (const name of ['shell', 'shell_job_start', 'package_install', 'mcp_call']) {
+      for (const name of ['shell', 'shell_job_start', 'mcp_call']) {
         expect(getToolDefinition(name)?.approval).toBeTruthy();
       }
-      // Own-workspace tests/builds are default-allowed and carry no approval metadata.
-      for (const name of ['run_tests', 'run_build']) {
+      // Own-workspace tests/builds/package_install are default-allowed and carry no approval metadata (ADR-0086).
+      for (const name of ['run_tests', 'run_build', 'package_install']) {
         expect(getToolDefinition(name)?.approval).toBeUndefined();
       }
     } finally {
@@ -514,47 +514,19 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(buildReq.cpus).toBeUndefined();
       expect(buildReq.pids_limit).toBeUndefined();
 
-      // ADR-0046: package install is no longer own-workspace default-allow; it suspends with
-      // a package-scoped approval request, then executes after out-of-band approval.
-      const execCountBeforeInstall = rig.execRequests.length;
+      // ADR-0086: task-workspace package install with a valid declared manifest is a
+      // reversible build capability governed by the controlled sandbox package registry.
+      // It auto-allows without approval cards or rows, while still signing broker HMAC tokens
+      // and auditing the dependency-set identity.
       const approvalRequests: WorkerApprovalRequest[] = [];
       const installTools = makeWorkerTools(h, runId, {
         sandboxClient: rig.client,
         onApprovalRequired: (req: WorkerApprovalRequest) => approvalRequests.push(req),
       });
-      const installRes = await exec(installTools.tools.package_install!, { timeout_sec: 30 });
-      expect(installRes['ok']).toBe(false);
-      expect(installRes['needs_approval']).toBe(true);
-      expect(rig.execRequests).toHaveLength(execCountBeforeInstall);
-      expect(approvalRequests).toHaveLength(1);
-      const pkgReq = approvalRequests[0]!;
-      expect(pkgReq.use_case).toBe('worker_package_install');
-      expect(pkgReq.destination).toMatch(/^package:pnpm:audit-app@[0-9a-f]{16}$/);
-      expect(formatApprovalCardDestination(pkgReq.use_case, pkgReq.destination)).toMatch(
-        /^audit-app · pnpm（依赖集 [0-9a-f]{8}）$/,
-      );
-      expect(formatApprovalCardDestination('worker_web_fetch', 'example.com')).toBe('example.com');
-      const pkgPending = h.approvalGate.createPendingApproval({
-        runId,
-        cardMessageId: 'msg_pkg_install',
-        connector: pkgReq.connector,
-        destination: pkgReq.destination,
-        useCase: pkgReq.use_case,
-        impactSummary: pkgReq.impact_summary,
-        scope: 'once',
-        riskTier: pkgReq.risk_tier,
-      });
-      h.approvalGate.decideApproval(pkgPending.id, {
-        decision: 'approve',
-        decided_by_device_id: 'dev-1',
-      });
-      const resumedInstallTools = makeWorkerTools(h, runId, { sandboxClient: rig.client });
-      const installed = await exec(resumedInstallTools.tools.package_install!, {
-        timeout_sec: 30,
-        approval_id: pkgPending.id,
-      });
+      const installed = await exec(installTools.tools.package_install!, { timeout_sec: 30 });
       expect(installed['ok']).toBe(true);
       expect(installed['needs_approval']).toBeUndefined();
+      expect(approvalRequests).toHaveLength(0);
       const installReq = rig.execRequests.at(-1)!;
       expect(installReq.use_case).toBe('worker_package_install');
       expect(installReq.sandbox_profile).toBe('build');
@@ -562,28 +534,37 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(installReq.network_profile).toBe('package');
       expect(installReq.package_cache).toBe(true);
       expect(installReq.env_safe['NPM_CONFIG_CACHE']).toBe('/cache/npm');
-      expect(installReq.approval_id).toBe(pkgPending.id);
+      expect(installReq.approval_id).toMatch(/^auto:own_workspace:worker_package_install:/);
       expect(verifyExecToken(installReq)).toBe(true);
+
+      const expectedIdentity = resolvePackageInstallIdentity(workspace, 'pnpm');
+      expect(expectedIdentity.destination).toMatch(/^package:pnpm:audit-app@[0-9a-f]{16}$/);
+      expect(
+        formatApprovalCardDestination('worker_package_install', expectedIdentity.destination),
+      ).toMatch(/^audit-app · pnpm（依赖集 [0-9a-f]{8}）$/);
+      expect(formatApprovalCardDestination('worker_web_fetch', 'example.com')).toBe('example.com');
+
       const approvals = h.db.prepare('SELECT COUNT(*) AS cnt FROM approvals').get() as {
         cnt: number;
       };
-      expect(approvals.cnt).toBe(1);
+      expect(approvals.cnt).toBe(0);
+      const pkgAudit = h.db
+        .prepare(
+          `SELECT metadata_json FROM audit_logs
+           WHERE action = 'permission.auto_allowed'
+           ORDER BY timestamp DESC LIMIT 1`,
+        )
+        .get() as { metadata_json: string } | undefined;
+      expect(pkgAudit).toBeTruthy();
+      const pkgAuditMeta = JSON.parse(pkgAudit!.metadata_json) as Record<string, unknown>;
+      expect(pkgAuditMeta['reason_code']).toBe('task_workspace_package_registry');
+      expect(pkgAuditMeta['package_identity']).toBe(expectedIdentity.destination);
+      expect(pkgAuditMeta['package_manager']).toBe('pnpm');
+      expect(pkgAuditMeta['package_digest']).toMatch(/^[0-9a-f]{16}$/);
 
-      // ADR-0046: a package-scoped remembered grant covers the same package identity in a
-      // fresh run without another approval card, but not a changed dependency manifest.
+      // ADR-0086: package_set grants are retired; creating one fails closed while existing
+      // validation for site/project grants remains enforced.
       const store = new AutonomyGrantStore(h.db);
-      const preapprovalStore = new PreapprovalStore(h.db);
-      const run2 = h.spawnRun({ title: 'Package Grant Run' });
-      const workspace2 = join(h.dir, `tasks/${run2}`);
-      mkdirSync(workspace2, { recursive: true });
-      const manifest = JSON.stringify({
-        name: 'audit-app',
-        packageManager: 'pnpm@9.0.0',
-        scripts: { test: 'node test.js', build: 'node build.js' },
-      });
-      writeFileSync(join(workspace2, 'package.json'), manifest, 'utf8');
-      const identity = resolvePackageInstallIdentity(workspace2, 'pnpm');
-      expect(identity.destination).toBe(pkgReq.destination);
       expect(() =>
         store.createGrant({
           spec: {
@@ -601,7 +582,7 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
             kind: 'package_set',
             scope: {
               project_key: '',
-              package_identity: 'package:pnpm:audit-app@not-a-digest',
+              package_identity: expectedIdentity.destination,
             },
             constraints: {},
           },
@@ -624,23 +605,9 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
           actorDeviceId: 'dev-1',
         }),
       ).toThrowError(AiloraError);
-      store.createGrant({
-        spec: {
-          kind: 'package_set',
-          scope: { project_key: '', package_identity: identity.destination },
-          constraints: {},
-        },
-        sourceKind: 'legacy_migration',
-        actorDeviceId: 'dev-1',
-      });
-      const grantTools = makeWorkerTools(h, run2, {
-        sandboxClient: rig.client,
-        preapprovalStore,
-      });
-      const grantRes = await exec(grantTools.tools.package_install!, { timeout_sec: 30 });
-      expect(grantRes['ok']).toBe(true);
-      expect(rig.execRequests.at(-1)?.approval_id).toMatch(/^ag:/);
 
+      // Changed manifests in a fresh run also auto-allow inside the task workspace when
+      // package capability is available, with zero approval cards and a fresh identity hash.
       const run3 = h.spawnRun({ title: 'Changed Package Run' });
       const workspace3 = join(h.dir, `tasks/${run3}`);
       mkdirSync(workspace3, { recursive: true });
@@ -656,11 +623,30 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       );
       const changedTools = makeWorkerTools(h, run3, {
         sandboxClient: rig.client,
-        preapprovalStore,
+        onApprovalRequired: (req: WorkerApprovalRequest) => approvalRequests.push(req),
       });
       const changedRes = await exec(changedTools.tools.package_install!, { timeout_sec: 30 });
-      expect(changedRes['ok']).toBe(false);
-      expect(changedRes['needs_approval']).toBe(true);
+      expect(changedRes['ok']).toBe(true);
+      expect(changedRes['needs_approval']).toBeUndefined();
+      expect(approvalRequests).toHaveLength(0);
+      expect(rig.execRequests.at(-1)?.approval_id).toMatch(
+        /^auto:own_workspace:worker_package_install:/,
+      );
+
+      // Missing manifest still fails closed before invoking the broker or issuing approvals.
+      const run4 = h.spawnRun({ title: 'Missing Manifest Run' });
+      const workspace4 = join(h.dir, `tasks/${run4}`);
+      mkdirSync(workspace4, { recursive: true });
+      const execCountBeforeMissing = rig.execRequests.length;
+      const missingTools = makeWorkerTools(h, run4, {
+        sandboxClient: rig.client,
+        onApprovalRequired: (req: WorkerApprovalRequest) => approvalRequests.push(req),
+      });
+      const missingRes = await exec(missingTools.tools.package_install!, { timeout_sec: 30 });
+      expect(missingRes['ok']).toBe(false);
+      expect(missingRes['needs_approval']).toBeUndefined();
+      expect(rig.execRequests).toHaveLength(execCountBeforeMissing);
+      expect(approvalRequests).toHaveLength(0);
     } finally {
       h.cleanup();
     }

@@ -316,22 +316,33 @@ describe('ADR-0083 unified autonomy grant permission matrix', () => {
 
       const identityA = `package:pnpm:demo@${'a'.repeat(16)}`;
       const identityB = `package:pnpm:demo@${'b'.repeat(16)}`;
-      const pkgGrant = store.createGrant({
-        spec: {
-          kind: 'package_set',
-          scope: { project_key: '', package_identity: identityA },
-          constraints: {},
-        },
-        sourceKind: 'legacy_migration',
-        actorDeviceId: 'dev_matrix',
-        nowMs: now,
-      }).grant;
-      expect(pkgGrant.kind).toBe('package_set');
+      // ADR-0086: package_set grants are retired; creating one is rejected, historical rows
+      // never participate in matching, and validated task-workspace package installs auto-allow
+      // as own_workspace reversible build actions while invalid/unresolved requests fail closed.
+      expect(() =>
+        store.createGrant({
+          spec: {
+            kind: 'package_set',
+            scope: { project_key: '', package_identity: identityA },
+            constraints: {},
+          },
+          sourceKind: 'legacy_migration',
+          actorDeviceId: 'dev_matrix',
+          nowMs: now,
+        }),
+      ).toThrowError(/retired|package_set/i);
+      const nowIso = new Date(now).toISOString();
+      db.prepare(
+        `INSERT INTO autonomy_grants (
+           id, kind, scope_json, constraints_json, source_kind, source_ref,
+           created_by_device_id, created_at, expires_at, max_actions, used_count
+         ) VALUES ('ag_legacy_pkg', 'package_set', ?, '{}', 'legacy_migration', NULL, 'dev_matrix', ?, NULL, NULL, 0)`,
+      ).run(JSON.stringify({ project_key: '', package_identity: identityA }), nowIso);
       const pkgBase = {
         connector: 'sandbox',
-        destination: identityA,
+        destination: 'tasks/run_pkg',
         use_case: 'worker_package_install',
-        risk_tier: 'medium' as const,
+        risk_tier: 'low' as const,
         run_id: 'run_pkg',
         nowMs: now,
         detail: {
@@ -339,43 +350,56 @@ describe('ADR-0083 unified autonomy grant permission matrix', () => {
           package_resolved: true,
         },
       };
-      expect(engine.evaluate(pkgBase).outcome).toBe('allow');
-      expect(
-        engine.evaluate({
-          ...pkgBase,
-          destination: identityB,
-          detail: { package_identity: identityB, package_resolved: true },
-        }).outcome,
-      ).toBe('ask_user');
+      const pkgAllowed = engine.evaluate(pkgBase);
+      expect(pkgAllowed.outcome).toBe('allow');
+      expect(pkgAllowed.reason_code).toBe('task_workspace_package_registry');
+      expect(pkgAllowed.grant_id).toBeUndefined();
+      // Changed manifest in the run's own workspace also auto-allows under the controlled registry.
+      const pkgChanged = engine.evaluate({
+        ...pkgBase,
+        detail: { package_identity: identityB, package_resolved: true },
+      });
+      expect(pkgChanged.outcome).toBe('allow');
+      expect(pkgChanged.reason_code).toBe('task_workspace_package_registry');
+      // Unresolved manifest or cross-workspace target fails closed (never matched by historical package_set).
       expect(
         engine.evaluate({
           ...pkgBase,
           detail: { package_identity: identityA, package_resolved: false },
         }).outcome,
       ).toBe('ask_user');
+      expect(
+        engine.evaluate({
+          ...pkgBase,
+          destination: 'tasks/other_run',
+          detail: { package_identity: identityA, package_resolved: true },
+        }).outcome,
+      ).toBe('ask_user');
+      expect(
+        engine.evaluate({
+          ...pkgBase,
+          destination: identityA,
+          detail: { package_identity: identityA, package_resolved: true },
+        }).outcome,
+      ).toBe('ask_user');
+      expect(
+        engine.evaluate({
+          ...pkgBase,
+          detail: { package_identity: 'package:pnpm:demo@notdigest', package_resolved: true },
+        }).outcome,
+      ).toBe('ask_user');
+      const historicalPkgRow = db
+        .prepare('SELECT used_count FROM autonomy_grants WHERE id = ?')
+        .get('ag_legacy_pkg') as { used_count: number };
+      expect(historicalPkgRow.used_count).toBe(0);
 
       const baselineProject = store.createGrant({
-        spec: buildProjectOffer({ goalId: 'gol_1', packageIdentity: identityA }).grant,
+        spec: buildProjectOffer({ goalId: 'gol_1' }).grant,
         sourceKind: 'routine_setup',
         actorDeviceId: 'dev_matrix',
         nowMs: now,
       }).grant;
       expect(baselineProject.kind).toBe('project');
-      expect(
-        engine.evaluate({
-          ...pkgBase,
-          run_id: 'run_pkg2',
-          detail: { package_identity: identityA, package_resolved: true, goal_id: 'gol_1' },
-        }).outcome,
-      ).toBe('allow');
-      expect(
-        engine.evaluate({
-          ...pkgBase,
-          run_id: 'run_pkg3',
-          destination: identityB,
-          detail: { package_identity: identityB, package_resolved: true, goal_id: 'gol_1' },
-        }).outcome,
-      ).toBe('ask_user');
 
       store.createGrant({
         spec: {

@@ -348,7 +348,8 @@ export function classifyWorkerFailure(res: WorkerRunResult): FailureClass {
     res.errorCode === 'ERR_EVALUATOR_NO_VERDICT' ||
     res.errorCode === 'ERR_CHECK_UNAVAILABLE' ||
     res.errorCode === 'ERR_SANDBOX_UNAVAILABLE' ||
-    res.errorCode === 'ERR_BROWSER_UNAVAILABLE'
+    res.errorCode === 'ERR_BROWSER_UNAVAILABLE' ||
+    res.errorCode === 'ERR_WORKER_CAPABILITY_BLOCKED'
   ) {
     return 'env_unavailable';
   }

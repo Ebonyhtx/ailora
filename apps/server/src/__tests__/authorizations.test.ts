@@ -72,20 +72,48 @@ describe('ADR-0053 connector policy honesty and unified authorization view', () 
         actorDeviceId: 'dev_test',
         nowMs: T0,
       }).grant;
-      const packageGrant = grants.createGrant({
+      const otherReadGrant = grants.createGrant({
         spec: {
-          kind: 'package_set',
-          scope: {
-            project_key: '',
-            package_identity: 'package:pnpm:left-pad@0123456789abcdef0123456789abcdef',
-          },
+          kind: 'read_source',
+          scope: { connector: 'http', destinations: ['docs.example.com'] },
           constraints: {},
         },
         sourceKind: 'approval_remember',
-        sourceRef: 'apr_pkg',
+        sourceRef: 'apr_read_2',
         actorDeviceId: 'dev_test',
         nowMs: T0,
       }).grant;
+      // ADR-0086: new package_set grants are rejected, and historical package_set rows in SQLite
+      // are excluded from active Settings authorizations.
+      expect(() =>
+        grants.createGrant({
+          spec: {
+            kind: 'package_set',
+            scope: {
+              project_key: '',
+              package_identity: 'package:pnpm:left-pad@0123456789abcdef0123456789abcdef',
+            },
+            constraints: {},
+          },
+          sourceKind: 'approval_remember',
+          sourceRef: 'apr_pkg',
+          actorDeviceId: 'dev_test',
+          nowMs: T0,
+        }),
+      ).toThrowError(AiloraError);
+      db.prepare(
+        `INSERT INTO autonomy_grants (
+           id, kind, scope_json, constraints_json, source_kind, source_ref,
+           created_by_device_id, created_at, expires_at, max_actions, used_count
+         ) VALUES (?, 'package_set', ?, '{}', 'approval_remember', 'apr_pkg_hist', 'dev_test', ?, NULL, NULL, 0)`,
+      ).run(
+        'ag_hist_pkg',
+        JSON.stringify({
+          project_key: '',
+          package_identity: 'package:pnpm:left-pad@0123456789abcdef0123456789abcdef',
+        }),
+        NOW_ISO,
+      );
       expect(() =>
         paymentStore.create(
           {
@@ -176,8 +204,10 @@ describe('ADR-0053 connector policy honesty and unified authorization view', () 
 
       const items = listActiveAuthorizations(db, { nowMs: T0 + 2000 });
       expect(items.map((item) => item.id)).toEqual(
-        expect.arrayContaining([readGrant.id, packageGrant.id, siteGrant.id]),
+        expect.arrayContaining([readGrant.id, otherReadGrant.id, siteGrant.id]),
       );
+      expect(items.some((item) => item.id === 'ag_hist_pkg')).toBe(false);
+      expect(items.some((item) => item.kind === 'package_set')).toBe(false);
       expect(items.some((item) => (item as { kind: string }).kind === 'preapproval')).toBe(false);
       expect(items.some((item) => item.id === limitedGrant.id)).toBe(false);
       expect(items.some((item) => item.id === exhausted!.id)).toBe(false);
@@ -188,9 +218,6 @@ describe('ADR-0053 connector policy honesty and unified authorization view', () 
         routine_id: null,
         expires_at: null,
       });
-      const packageEntry = items.find((item) => item.id === packageGrant.id)!;
-      expect(packageEntry.kind).toBe('package_set');
-      expect(packageEntry.title_zh).toContain('依赖');
       const siteEntry = items.find((item) => item.id === siteGrant.id)!;
       expect(siteEntry).toMatchObject({
         kind: 'site',
@@ -214,7 +241,7 @@ describe('ADR-0053 connector policy honesty and unified authorization view', () 
       expect(revoked).toMatchObject({ ok: true, id: readGrant.id, kind: 'autonomy_grant' });
       const remaining = listActiveAuthorizations(db, { nowMs: T0 + 5000 }).map((item) => item.id);
       expect(remaining).not.toContain(readGrant.id);
-      expect(remaining).toContain(packageGrant.id);
+      expect(remaining).toContain(otherReadGrant.id);
 
       let missing: AiloraError | null = null;
       try {

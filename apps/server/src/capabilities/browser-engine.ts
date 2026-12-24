@@ -1789,6 +1789,47 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       if (interactiveCount === 0) {
         findings.push('No interactive button/input elements detected in DOM.');
       }
+      const rawWebglProbe = await tolerateNonDeadline(
+        () =>
+          page!.evaluate(() => {
+            const g = globalThis as unknown as {
+              document?: {
+                querySelector?: (sel: string) => unknown;
+                createElement?: (tag: string) => {
+                  getContext?: (kind: string) => unknown;
+                };
+              };
+            };
+            const hasCanvas = Boolean(g.document?.querySelector?.('canvas'));
+            let webglAvailable = false;
+            try {
+              const probeCanvas = g.document?.createElement?.('canvas');
+              const gl =
+                probeCanvas?.getContext?.('webgl2') ??
+                probeCanvas?.getContext?.('webgl') ??
+                probeCanvas?.getContext?.('experimental-webgl');
+              webglAvailable = Boolean(gl);
+            } catch {
+              webglAvailable = false;
+            }
+            return { hasCanvas, webglAvailable };
+          }),
+        undefined,
+      );
+      const webglProbe =
+        rawWebglProbe &&
+        typeof rawWebglProbe === 'object' &&
+        typeof rawWebglProbe.webglAvailable === 'boolean'
+          ? rawWebglProbe
+          : undefined;
+      if (webglProbe && !webglProbe.webglAvailable) {
+        const mentionsWebgl = [...consoleErrors, ...pageErrors].some((line) => /webgl/i.test(line));
+        if (webglProbe.hasCanvas || mentionsWebgl) {
+          findings.push(
+            'Verification browser lacks WebGL support (webgl_available=false); 3D/WebGL rendering cannot be verified in this browser environment.',
+          );
+        }
+      }
       if (layout?.horizontal_overflow) {
         findings.push(
           `Horizontal overflow detected: scrollWidth ${layout.scroll_width}px > viewport ${layout.viewport_width}px.`,
@@ -1817,6 +1858,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
         failed_requests: dedupedFailed,
         screenshots,
         findings,
+        ...(webglProbe !== undefined ? { webgl_available: webglProbe.webglAvailable } : {}),
         ...(stepResults.length > 0 ? { step_results: stepResults } : {}),
         ...(pageExcerpt ? { page_excerpt: pageExcerpt } : {}),
         ...(layout ? { layout } : {}),

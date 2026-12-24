@@ -102,6 +102,22 @@ export const OWN_WORKSPACE_REVERSIBLE_SANDBOX_USE_CASES: ReadonlySet<string> = n
   REVERSIBLE_WRITE_GRANT_USE_CASES,
 );
 
+export const PACKAGE_INSTALL_IDENTITY_RE =
+  /^package:([a-z0-9.+-]+):[A-Za-z0-9._-]+@([0-9a-f]{16,64})$/;
+
+export function isValidPackageInstallIdentity(identity: string | undefined): boolean {
+  return typeof identity === 'string' && PACKAGE_INSTALL_IDENTITY_RE.test(identity.trim());
+}
+
+export function parsePackageInstallIdentityParts(
+  identity: string | undefined,
+): { readonly manager: string; readonly digest: string } | null {
+  if (!identity) return null;
+  const match = PACKAGE_INSTALL_IDENTITY_RE.exec(identity.trim());
+  if (!match?.[1] || !match[2]) return null;
+  return { manager: match[1], digest: match[2] };
+}
+
 /** ADR-0084: typed ACP runner project actions; never own-workspace default-allowed. */
 export const RUNNER_PROJECT_USE_CASES: ReadonlySet<string> = new Set([
   'runner_file_read',
@@ -158,7 +174,7 @@ export function isTypedProtectedRedlineUseCase(useCase: string): boolean {
 /**
  * Reversible sandbox work inside the run's own `tasks/<run-id>/` workspace is allowed by
  * default (ADR-0037): file writes, build/test commands and acceptance checks never create
- * approval cards or capability switches. Goal commits and package installs are separate.
+ * approval cards or capability switches. Goal commits are separate.
  */
 export function isOwnWorkspaceReversibleSandboxAction(input: {
   readonly connector: string;
@@ -174,6 +190,30 @@ export function isOwnWorkspaceReversibleSandboxAction(input: {
   const runId = input.run_id.trim();
   if (!runId) return false;
   return normalizedDestination === `tasks/${runId}`;
+}
+
+/**
+ * ADR-0086: task-workspace dependency installation behind the broker's controlled package
+ * registry is a reversible build capability inside `tasks/<run-id>/`. Both exact workspace
+ * containment and a deterministically validated manifest/lockfile identity are required;
+ * undeclared/malformed manifests or out-of-workspace targets still fail closed.
+ */
+export function isOwnWorkspacePackageInstallAction(input: {
+  readonly connector: string;
+  readonly destination: string;
+  readonly use_case: string;
+  readonly run_id: string;
+  readonly risk_tier?: string | undefined;
+  readonly detail?: PermissionDetail | undefined;
+}): boolean {
+  if (normalizeConnector(input.connector) !== 'sandbox') return false;
+  if (input.risk_tier === 'high') return false;
+  if (input.use_case.trim() !== 'worker_package_install') return false;
+  const normalizedDestination = input.destination.trim().replace(/\/+$/, '');
+  const runId = input.run_id.trim();
+  if (!runId || normalizedDestination !== `tasks/${runId}`) return false;
+  if (input.detail?.package_resolved !== true) return false;
+  return isValidPackageInstallIdentity(input.detail.package_identity);
 }
 
 export function classifyPermissionRequest(request: PermissionRequest): PermissionClassification {
@@ -248,22 +288,36 @@ export function classifyPermissionRequest(request: PermissionRequest): Permissio
     };
   }
   if (useCase === 'worker_package_install') {
+    if (isOwnWorkspacePackageInstallAction(request)) {
+      return {
+        capability: 'own_workspace',
+        grants_allowed: false,
+        reason_code: 'task_workspace_package_registry',
+      };
+    }
     const detail = request.detail;
-    if (detail?.package_identity && detail.package_resolved === true) {
-      return { capability: 'package_set', grants_allowed: true, reason_code: 'package_declared' };
+    if (
+      detail?.package_resolved !== true ||
+      !isValidPackageInstallIdentity(detail.package_identity)
+    ) {
+      return {
+        capability: 'unknown',
+        grants_allowed: false,
+        reason_code: 'package_identity_unresolved',
+      };
     }
     return {
       capability: 'unknown',
       grants_allowed: false,
-      reason_code: 'package_identity_unresolved',
+      reason_code: 'unclassified_sandbox_target',
     };
   }
-  if (
-    request.capability_hint === 'package_set' &&
-    request.detail?.package_identity &&
-    request.detail.package_resolved === true
-  ) {
-    return { capability: 'package_set', grants_allowed: true, reason_code: 'package_declared' };
+  if (request.capability_hint === 'package_set') {
+    return {
+      capability: 'unknown',
+      grants_allowed: false,
+      reason_code: 'package_set_retired',
+    };
   }
   if (READ_SOURCE_USE_CASES.has(useCase) || request.capability_hint === 'read_source') {
     if (
@@ -375,8 +429,7 @@ export function isGrantCapability(
     capability === 'project' ||
     capability === 'email_recipient' ||
     capability === 'site' ||
-    capability === 'read_source' ||
-    capability === 'package_set'
+    capability === 'read_source'
   );
 }
 

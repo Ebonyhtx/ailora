@@ -28,7 +28,6 @@ import { createGoalReversibleWriteTargetResolver } from './reversible-write-gran
 
 const SITE_RUN_OFFER_TTL_MS = 24 * 60 * 60 * 1000;
 const ROUTINE_READ_OFFER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const PACKAGE_IDENTITY_RE = /^package:[a-z0-9.+-]+:[A-Za-z0-9._-]+@[0-9a-f]{16,64}$/;
 
 function offerId(): string {
   return `off_${randomBytes(12).toString('hex')}`;
@@ -137,7 +136,6 @@ export function buildProjectOffer(input: {
   readonly goalId: string;
   readonly goalTitle?: string | null | undefined;
   readonly baseRelPath?: string | undefined;
-  readonly packageIdentity?: string | undefined;
 }): AutonomyOffer {
   const name = input.goalTitle?.trim() || '这个项目';
   const nameEn = input.goalTitle?.trim() || 'this project';
@@ -148,11 +146,7 @@ export function buildProjectOffer(input: {
       goal_id: input.goalId,
       ...(input.baseRelPath ? { base_rel_path: input.baseRelPath } : {}),
     },
-    constraints: {
-      ...(input.packageIdentity && PACKAGE_IDENTITY_RE.test(input.packageIdentity)
-        ? { package_identity: input.packageIdentity }
-        : {}),
-    },
+    constraints: {},
   });
   return AutonomyOfferSchema.parse({
     offer_id: offerId(),
@@ -256,40 +250,6 @@ function buildReadSourceOffers(input: {
     }),
   );
   return offers;
-}
-
-function buildPackageOffer(input: {
-  readonly packageIdentity: string;
-  readonly projectKey: string;
-}): AutonomyOffer[] {
-  if (!PACKAGE_IDENTITY_RE.test(input.packageIdentity.trim())) return [];
-  const spec = AutonomyGrantSpecSchema.parse({
-    kind: 'package_set',
-    scope: {
-      project_key: input.projectKey,
-      package_identity: input.packageIdentity.trim(),
-    },
-    constraints: {},
-  });
-  return [
-    AutonomyOfferSchema.parse({
-      offer_id: offerId(),
-      kind: 'package_set',
-      title_zh: '安装这个项目声明的依赖',
-      title_en: 'Install dependencies declared by this project',
-      description_zh: '以后安装这组声明的依赖不再问我；依赖清单变化后会重新问。',
-      description_en:
-        'Installing this exact declared dependency set will not ask again; changed manifests ask first.',
-      details_zh: ['只允许当前清单里声明的依赖', '依赖清单或锁文件变化后会重新问'],
-      details_en: [
-        'Allows only dependencies declared by the current manifest',
-        'Changed manifests or lockfiles ask first',
-      ],
-      grant: spec,
-      expires_at: null,
-      max_actions: null,
-    }),
-  ];
 }
 
 export const ROUTINE_SETUP_PENDING_ROUTINE_ID = '__routine_pending__';
@@ -712,24 +672,8 @@ export function buildApprovalAutonomyOffers(
     });
   }
   if (useCase === 'worker_package_install') {
-    const goalId = input.detail?.goal_id ?? resolveRunGoalId(db, input.run_id);
-    if (goalId) {
-      return [
-        buildProjectOffer({
-          goalId,
-          goalTitle: resolveGoalTitle(db, goalId),
-          ...(input.detail?.package_identity
-            ? { packageIdentity: input.detail.package_identity }
-            : {}),
-        }),
-      ];
-    }
-    if (input.detail?.package_identity) {
-      return buildPackageOffer({
-        packageIdentity: input.detail.package_identity,
-        projectKey: input.detail.project_key ?? '',
-      });
-    }
+    // ADR-0086: task-workspace dependency installation is governed by the controlled package
+    // registry and never creates approval offers or package_set grants.
     return [];
   }
   if (classification.capability === 'project') {
@@ -899,17 +843,6 @@ export function buildLegacyRememberGrant(
       spec: AutonomyGrantSpecSchema.parse({
         kind: 'read_source',
         scope: { connector: readConnector, destinations: [readDestination] },
-        constraints: {},
-      }),
-      expiresAt: null,
-      maxActions: null,
-    };
-  }
-  if (useCase === 'worker_package_install' && PACKAGE_IDENTITY_RE.test(destination)) {
-    return {
-      spec: AutonomyGrantSpecSchema.parse({
-        kind: 'package_set',
-        scope: { project_key: '', package_identity: destination },
         constraints: {},
       }),
       expiresAt: null,

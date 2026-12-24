@@ -821,6 +821,20 @@ export function reopenLastPlanStepForAcceptance(
   nowIso = new Date().toISOString(),
 ): void {
   withImmediateTx(db, () => {
+    // ADR-0086: terminal runs (e.g. failed/cancelled/escalated/completed/interrupted)
+    // must never have their plan steps reopened back to `running`.
+    const runRow = db.prepare('SELECT status FROM runs WHERE id = ?').get(runId) as
+      { status: string } | undefined;
+    if (
+      !runRow ||
+      runRow.status === 'failed' ||
+      runRow.status === 'cancelled' ||
+      runRow.status === 'escalated' ||
+      runRow.status === 'completed' ||
+      runRow.status === 'interrupted'
+    ) {
+      return;
+    }
     const steps = listRunPlanSteps(db, runId);
     const lastDone = [...steps].reverse().find((s) => s.status === 'done');
     if (!lastDone) return;

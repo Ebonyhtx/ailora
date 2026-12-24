@@ -468,6 +468,26 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
     expect(result.stderr).toContain('AILORA_BROWSER_CDP_TOKEN');
   });
 
+  it('enables SwiftShader software WebGL in browser sidecar and keeps controlled package registry fail-closed by default (ADR-0086)', () => {
+    const sidecar = read('deploy/browser-sidecar/server.mjs');
+    expect(sidecar).toContain('--use-gl=angle');
+    expect(sidecar).toContain('--use-angle=swiftshader-webgl');
+    expect(sidecar).toContain('--enable-unsafe-swiftshader');
+    expect(sidecar).toContain("'--ignore-gpu-blocklist'");
+    expect(sidecar).not.toContain("'--disable-gpu'");
+
+    const envExample = read('.env.example');
+    expect(envExample).toMatch(/^AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=false$/m);
+    expect(envExample).toMatch(/^AILORA_SANDBOX_PACKAGE_REGISTRY=$/m);
+    expect(envExample).not.toMatch(/^AILORA_SANDBOX_PACKAGE_REGISTRY=https?:\/\//m);
+
+    const compose = read('deploy/compose.yaml');
+    expect(compose).toContain('AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK:-false');
+    expect(compose).toContain('AILORA_SANDBOX_PACKAGE_REGISTRY:-');
+    expect(compose).not.toContain('registry.npmjs.org');
+    expect(compose).not.toContain('pypi.org');
+  });
+
   (POWERSHELL_RUNTIME ? it : it.skip)(
     'bootstrap.ps1 parses cleanly with the system PowerShell parser',
     () => {

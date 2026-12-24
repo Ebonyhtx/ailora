@@ -10,6 +10,7 @@ import {
   WORKER_ADAPTER_LABELS,
   type ContentBlock,
   type DeliveryIntent,
+  type SandboxRuntimeStatus,
   type SystemNotice,
   type TurnErrorState,
   type WorkerAdapterKind,
@@ -389,6 +390,7 @@ export class MainTurnRouter {
   private readonly progress?: ThreadProgressCoordinator | undefined;
   private readonly runtimeProfiles?:
     (() => Promise<readonly AgentProfileCard[]> | readonly AgentProfileCard[]) | undefined;
+  private readonly sandboxStatus?: (() => SandboxRuntimeStatus | null | undefined) | undefined;
   private readonly compactor: ThreadCompactor;
   private donePresenceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -410,6 +412,7 @@ export class MainTurnRouter {
         ((input: { readonly url: string; readonly sha256: string }) => Promise<Buffer>) | undefined;
       readonly runtimeProfiles?:
         (() => Promise<readonly AgentProfileCard[]> | readonly AgentProfileCard[]) | undefined;
+      readonly sandboxStatus?: (() => SandboxRuntimeStatus | null | undefined) | undefined;
     },
   ) {
     this.runtimeDataDir = options?.dataDir ?? mkdtempSync(join(tmpdir(), 'ailora-router-data-'));
@@ -419,6 +422,7 @@ export class MainTurnRouter {
     this.progress = options?.progress;
     this.pluginFetchArchive = options?.pluginFetchArchive;
     this.runtimeProfiles = options?.runtimeProfiles;
+    this.sandboxStatus = options?.sandboxStatus;
     this.compactor = options?.compactor ?? new ThreadCompactor(db, gateway);
   }
 
@@ -1005,6 +1009,7 @@ export class MainTurnRouter {
           userMsg.id,
           routeMeta.inferred.contextWindow,
           toolDefinitionsText,
+          this.sandboxStatus?.() ?? undefined,
         );
       let context = loadCurrentContext();
       let compactionAttempts = 0;

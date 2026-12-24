@@ -144,12 +144,13 @@ export class SandboxBrokerClient {
       approvalGate: this.options.approvalGate,
       preapprovalStore: this.options.preapprovalStore,
     });
+    // ADR-0086: task-workspace `worker_package_install` authorizes against the real
+    // `tasks/<run-id>` workspace alongside its deterministically validated package identity,
+    // allowing reversible builds under the controlled package registry without approval cards
+    // while still failing closed on undeclared/out-of-workspace targets.
     const source = authorizer.authorize({
       connector: 'sandbox',
-      destination:
-        approvalDestination && approvalDestination.length > 0
-          ? approvalDestination
-          : request.workspace_subdir,
+      destination: request.workspace_subdir,
       use_case: request.use_case,
       run_id: request.run_id,
       risk_tier: request.risk_tier ?? 'medium',

@@ -649,6 +649,291 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     }
   });
 
+  it('preflights network_profile=package in strict order before egress token issuance on execJob and startJob (ADR-0086)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-broker-pkg-preflight-'));
+    const cacheDir = join(dir, 'cache/packages');
+    mkdirSync(cacheDir, { recursive: true });
+    const dockerReadyProbe = async () => ({ dockerReady: true, sandboxImagePresent: true });
+    let execCalls = 0;
+    let lastExecArgs: readonly string[] = [];
+    const runner: SandboxProcessRunner = {
+      async runContainer(input) {
+        execCalls += 1;
+        lastExecArgs = input.dockerArgs;
+        return {
+          exitCode: 0,
+          timedOut: false,
+          oomKilled: false,
+          stdout: 'installed ok',
+          stderr: '',
+          truncated: false,
+        };
+      },
+      async killContainer() {},
+    };
+    const issuedTokens: Array<{
+      readonly jobId: string;
+      readonly runId: string;
+      readonly allowlist: readonly string[];
+      readonly allowedPorts?: readonly number[] | undefined;
+    }> = [];
+    const revokedTokens: string[] = [];
+    const makeTrackingDisabledEgress = () => ({
+      enabled: false,
+      async ensureReady() {},
+      getNetworkName() {
+        return '';
+      },
+      async issueToken(input: {
+        readonly jobId: string;
+        readonly runId: string;
+        readonly allowlist: readonly string[];
+        readonly allowedPorts?: readonly number[] | undefined;
+        readonly ttlMs: number;
+      }) {
+        issuedTokens.push(input);
+        throw new AiloraError(
+          'ERR_SANDBOX_BROKER_UNAVAILABLE',
+          'Egress proxy is not configured on this broker',
+        );
+      },
+      async revokeToken(tokenId: string) {
+        revokedTokens.push(tokenId);
+      },
+      activeTokenCount() {
+        return 0;
+      },
+      async health() {
+        return {
+          enabled: false,
+          network_name: null,
+          proxy_container: null,
+          proxy_running: false,
+          active_tokens: 0,
+        };
+      },
+      async shutdown() {},
+    });
+
+    const pkgExecReq = (jobId: string, packageCache = true) =>
+      makeExecRequest({
+        overrides: {
+          job_id: jobId,
+          use_case: 'worker_package_install',
+          sandbox_profile: 'build',
+          network_profile: 'package',
+          package_cache: packageCache,
+        },
+      });
+    const pkgStartReq = (jobId: string, packageCache = true) =>
+      makeJobStartRequest({
+        overrides: {
+          job_id: jobId,
+          use_case: 'worker_package_install',
+          sandbox_profile: 'build',
+          network_profile: 'package',
+          package_cache: packageCache,
+        },
+      });
+
+    try {
+      // 1. Package network disabled -> ERR_SANDBOX_PACKAGE_NETWORK_DISABLED (never masked by egress/registry)
+      const disabledRuntime = new SandboxBrokerRuntime({
+        dataHostDir: dir,
+        allowPackageNetwork: false,
+        runner,
+        persistentRunner: new FakePersistentRunner(),
+        egressManager: makeTrackingDisabledEgress(),
+        dockerHealthProbe: dockerReadyProbe,
+      });
+      await captureRejection(
+        disabledRuntime.execJob(pkgExecReq('job_pkg_disabled')),
+        'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
+      );
+      await captureRejection(
+        disabledRuntime.startJob(pkgStartReq('job_pkg_disabled_start')),
+        'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
+      );
+      expect(issuedTokens).toHaveLength(0);
+      expect(execCalls).toBe(0);
+
+      // 2. Enabled but registry missing -> ERR_SANDBOX_PACKAGE_REGISTRY_MISSING (before egress)
+      const missingRegistryRuntime = new SandboxBrokerRuntime({
+        dataHostDir: dir,
+        allowPackageNetwork: true,
+        runner,
+        persistentRunner: new FakePersistentRunner(),
+        egressManager: makeTrackingDisabledEgress(),
+        dockerHealthProbe: dockerReadyProbe,
+      });
+      await captureRejection(
+        missingRegistryRuntime.execJob(pkgExecReq('job_pkg_missing_reg')),
+        'ERR_SANDBOX_PACKAGE_REGISTRY_MISSING',
+      );
+      await captureRejection(
+        missingRegistryRuntime.startJob(pkgStartReq('job_pkg_missing_reg_start')),
+        'ERR_SANDBOX_PACKAGE_REGISTRY_MISSING',
+      );
+      expect(issuedTokens).toHaveLength(0);
+
+      // 3. Enabled but registry invalid (localhost / malformed / bracketed IPv6) -> ERR_SANDBOX_PACKAGE_REGISTRY_INVALID
+      for (const badRegistry of [
+        'http://localhost:4873',
+        'https://mirror.localhost/npm',
+        'ftp://mirror.example.internal/npm',
+        'https://[::1]:4873/npm',
+        'not-a-url',
+      ]) {
+        const invalidRegistryRuntime = new SandboxBrokerRuntime({
+          dataHostDir: dir,
+          allowPackageNetwork: true,
+          packageRegistryUrl: badRegistry,
+          packageCacheHostDir: cacheDir,
+          runner,
+          persistentRunner: new FakePersistentRunner(),
+          egressManager: makeTrackingDisabledEgress(),
+          dockerHealthProbe: dockerReadyProbe,
+        });
+        await captureRejection(
+          invalidRegistryRuntime.execJob(pkgExecReq(`job_pkg_bad_${badRegistry.length}`)),
+          'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID',
+        );
+        await captureRejection(
+          invalidRegistryRuntime.startJob(pkgStartReq(`job_pkg_bad_s_${badRegistry.length}`)),
+          'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID',
+        );
+      }
+      expect(issuedTokens).toHaveLength(0);
+
+      // 4. Enabled + valid registry + package_cache=true + missing cache dir -> ERR_SANDBOX_PACKAGE_CACHE_MISSING
+      const missingCacheRuntime = new SandboxBrokerRuntime({
+        dataHostDir: dir,
+        allowPackageNetwork: true,
+        packageRegistryUrl: 'https://mirror.example.internal:8443/npm',
+        runner,
+        persistentRunner: new FakePersistentRunner(),
+        egressManager: makeTrackingDisabledEgress(),
+        dockerHealthProbe: dockerReadyProbe,
+      });
+      await captureRejection(
+        missingCacheRuntime.execJob(pkgExecReq('job_pkg_no_cache', true)),
+        'ERR_SANDBOX_PACKAGE_CACHE_MISSING',
+      );
+      await captureRejection(
+        missingCacheRuntime.startJob(pkgStartReq('job_pkg_no_cache_start', true)),
+        'ERR_SANDBOX_PACKAGE_CACHE_MISSING',
+      );
+      expect(issuedTokens).toHaveLength(0);
+
+      // 5. Enabled + valid registry + cache dir + egress unavailable -> ERR_SANDBOX_BROKER_UNAVAILABLE
+      const noEgressRuntime = new SandboxBrokerRuntime({
+        dataHostDir: dir,
+        allowPackageNetwork: true,
+        packageRegistryUrl: 'https://mirror.example.internal:8443/npm',
+        packageCacheHostDir: cacheDir,
+        runner,
+        persistentRunner: new FakePersistentRunner(),
+        egressManager: makeTrackingDisabledEgress(),
+        dockerHealthProbe: dockerReadyProbe,
+      });
+      const noEgressHealth = await noEgressRuntime.health();
+      expect(noEgressHealth.degraded_reasons).toContain('egress_proxy_unavailable');
+      await captureRejection(
+        noEgressRuntime.execJob(pkgExecReq('job_pkg_no_egress', true)),
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+      );
+      await captureRejection(
+        noEgressRuntime.startJob(pkgStartReq('job_pkg_no_egress_start', true)),
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+      );
+      expect(issuedTokens).toHaveLength(0);
+      expect(execCalls).toBe(0);
+
+      // 6. Enabled + valid registry + cache dir + ready egress -> issues token for registry host+port, runs & revokes
+      const fakePersistent = new FakePersistentRunner();
+      const readyEgress = {
+        enabled: true,
+        async ensureReady() {},
+        getNetworkName() {
+          return 'ailora-egress-net';
+        },
+        async issueToken(input: {
+          readonly jobId: string;
+          readonly runId: string;
+          readonly allowlist: readonly string[];
+          readonly allowedPorts?: readonly number[] | undefined;
+          readonly ttlMs: number;
+        }) {
+          issuedTokens.push(input);
+          return {
+            tokenId: `tok_${input.jobId}`,
+            proxyUrl: 'http://jobuser:secretpass@egress-proxy:3128',
+            expiresAtMs: Date.now() + input.ttlMs,
+          };
+        },
+        async revokeToken(tokenId: string) {
+          revokedTokens.push(tokenId);
+        },
+        activeTokenCount() {
+          return 0;
+        },
+        async health() {
+          return {
+            enabled: true,
+            network_name: 'ailora-egress-net',
+            proxy_container: 'ailora-egress-proxy',
+            proxy_running: true,
+            active_tokens: 0,
+          };
+        },
+        async shutdown() {},
+      };
+      const readyRuntime = new SandboxBrokerRuntime({
+        dataHostDir: dir,
+        allowPackageNetwork: true,
+        packageRegistryUrl: 'https://mirror.example.internal:8443/npm',
+        packageCacheHostDir: cacheDir,
+        runner,
+        persistentRunner: fakePersistent,
+        egressManager: readyEgress,
+        dockerHealthProbe: dockerReadyProbe,
+      });
+      const health = await readyRuntime.health();
+      expect(health.status).toBe('ok');
+      expect(health.degraded_reasons).toEqual([]);
+      expect(health.package_profile).toEqual({
+        enabled: true,
+        registry_configured: true,
+        cache_dir: cacheDir,
+      });
+      expect(health.egress_profile).toMatchObject({
+        enabled: true,
+        proxy_running: true,
+      });
+      expect(JSON.stringify(health)).not.toContain('mirror.example.internal');
+
+      const execResult = await readyRuntime.execJob(pkgExecReq('job_pkg_ready', true));
+      expect(execResult.exit_code).toBe(0);
+      expect(execCalls).toBe(1);
+      expect(issuedTokens).toHaveLength(1);
+      expect(issuedTokens[0]).toMatchObject({
+        jobId: 'job_pkg_ready',
+        allowlist: ['mirror.example.internal'],
+        allowedPorts: [8443],
+      });
+      expect(lastExecArgs).toContain('--network=ailora-egress-net');
+      expect(lastExecArgs).toContain(
+        'NPM_CONFIG_REGISTRY=https://mirror.example.internal:8443/npm',
+      );
+      expect(lastExecArgs).toContain('PIP_INDEX_URL=https://mirror.example.internal:8443/npm');
+      expect(lastExecArgs).toContain('UV_INDEX_URL=https://mirror.example.internal:8443/npm');
+      expect(lastExecArgs).toContain('HTTPS_PROXY=http://jobuser:secretpass@egress-proxy:3128');
+      expect(revokedTokens).toContain('tok_job_pkg_ready');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('classifies Docker exit code 125 failures instead of returning raw output', () => {
     expect(classifyDockerRunFailure(0, '')).toBeNull();
     expect(classifyDockerRunFailure(125, "Unable to find image 'x' locally")).toMatchObject({

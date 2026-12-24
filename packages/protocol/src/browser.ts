@@ -463,6 +463,12 @@ export interface BrowserArtifactVerificationResult {
     | undefined;
   readonly unavailable_reason?: string | undefined;
   readonly error?: string | undefined;
+  /**
+   * Honest browser-environment WebGL probe result (ADR-0086). When false, 3D/WebGL apps
+   * cannot be rendered by this verification browser and evaluators must report an environment
+   * limitation rather than misclassifying it as an app defect.
+   */
+  readonly webgl_available?: boolean | undefined;
 }
 
 /**

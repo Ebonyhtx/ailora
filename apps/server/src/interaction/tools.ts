@@ -23,6 +23,7 @@ import {
   SteerBriefFieldsSchema,
   MAX_USER_REQUEST_CHARS,
   PlainEmailAddressSchema,
+  TOOL_REGISTRY,
   WORKER_ADAPTER_LABELS,
   buildVerificationBrief,
   normalizeEmailRecipientList,
@@ -1865,8 +1866,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
     }),
 
     delegate_worker: tool({
-      description:
-        'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Always use `agent_role: "worker"` (coordinator was retired by ADR-0047). Never dispatch a standalone `verifier`: the acceptance pipeline spawns bounded read-only verifiers automatically against a task manifest. The brief must stand alone because the Task does not inherit this conversation. Name only worker tools in the brief (`web_fetch` for webpage reading, not the main-only `read_webpage`). Put objective machine/semantic checks in `acceptance_criteria`; put subjective aesthetics/taste/direction/price-willingness criteria in `human_judgment_criteria` (never judged by the verifier) and declare `human_checkpoints` only for distinct genuine mid-run decisions (`id` matches a worker checkpoint_key — do not duplicate the same aesthetic review in both fields). Media/PDF/image deliverables use exact kinds (`image_png`, `pdf_document`, `audio_file`, `video_file`, etc.) and route through deterministic floor checks then a human delivery checkpoint. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called. When using `project_apps[]`, each entry is an isolated Task brief: put that app\'s own content and design direction in its `goal`, never copy a sibling app or first-app styling into another; the top-level `goal` is only a project summary and is not appended to app Tasks, so repeat any shared requirement in every entry that needs it.',
+      description: TOOL_REGISTRY['delegate_worker']!.description,
       inputSchema: DelegateWorkerInputSchema,
       execute: async (input) => {
         const nowIso = new Date().toISOString();

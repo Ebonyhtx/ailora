@@ -124,6 +124,7 @@ services:
       - AILORA_BROKER_IMAGE=${AILORA_BROKER_IMAGE:-ghcr.io/ebonyhtx/ailora-sandbox-broker:${AILORA_IMAGE_TAG:-latest}}
       - AILORA_DATA_HOST_DIR=${AILORA_DATA_HOST_DIR:?set AILORA_DATA_HOST_DIR to an absolute host path}
       - AILORA_DATA_CONTAINER_DIR=/var/lib/ailora
+      # Controlled package-install egress (ADR-0086; default false/fail-closed, no built-in public URL).
       - AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=${AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK:-false}
       - AILORA_SANDBOX_PACKAGE_CACHE_DIR=${AILORA_SANDBOX_PACKAGE_CACHE_DIR:-/var/lib/ailora/cache/packages}
       - AILORA_SANDBOX_PACKAGE_REGISTRY=${AILORA_SANDBOX_PACKAGE_REGISTRY:-}

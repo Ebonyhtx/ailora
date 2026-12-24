@@ -5711,20 +5711,25 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       expect(list2.items).toHaveLength(1);
       expect(list2.items[0]!.id).toBe(grantId);
 
-      // Package installs can be remembered by deterministic package identity (ADR-0046),
-      // while routine pre-approvals never cover package installs.
+      // ADR-0086: package_set grants are retired, so remember_scope on worker_package_install
+      // is rejected and creates no grant, while historical request-ledger labels remain readable.
       insertApproval('apr_pkg_1', spawnAwaitingRun(), {
         connector: 'sandbox',
         destination: 'package:pnpm:left-pad@0123456789abcdef0123456789abcdef',
         useCase: 'worker_package_install',
         riskTier: 'low',
       });
-      const pkgDecide = await decide('apr_pkg_1', {
+      const pkgRememberDecide = await decide('apr_pkg_1', {
         decision: 'approved',
         scope: 'once',
         remember_scope: true,
       });
-      expect(pkgDecide.status).toBe(200);
+      expect(pkgRememberDecide.status).toBe(400);
+      const pkgOnceDecide = await decide('apr_pkg_1', {
+        decision: 'approved',
+        scope: 'once',
+      });
+      expect(pkgOnceDecide.status).toBe(200);
       const listAfterPackage = (await (
         await ctx.app.request('/api/authorizations', { headers })
       ).json()) as {
@@ -5732,19 +5737,12 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
           id: string;
           kind: string;
           title_zh: string;
-          scope: { project_key?: string; package_identity?: string };
         }>;
       };
-      expect(listAfterPackage.items).toHaveLength(2);
-      const packageGrant = listAfterPackage.items.find((item) => item.kind === 'package_set');
-      expect(packageGrant).toMatchObject({
-        kind: 'package_set',
-        scope: {
-          package_identity: 'package:pnpm:left-pad@0123456789abcdef0123456789abcdef',
-        },
-      });
+      expect(listAfterPackage.items).toHaveLength(1);
+      expect(listAfterPackage.items.some((item) => item.kind === 'package_set')).toBe(false);
 
-      // Requests ledger projects the readable dependency-set label instead of raw package ids.
+      // Requests ledger still projects the readable dependency-set label for historical records.
       const pkgDetailRes = await ctx.app.request('/api/requests/apr_pkg_1', { headers });
       expect(pkgDetailRes.status).toBe(200);
       const pkgDetailBody = (await pkgDetailRes.json()) as {
@@ -5758,7 +5756,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       expect(pkgListText).toContain('left-pad · pnpm（依赖集 01234567）');
       expect(pkgListText).not.toContain('package:pnpm');
 
-      // Malformed package identities fail validation before the approval row is decided.
+      // Malformed package identities with remember_scope also fail validation before deciding.
       insertApproval('apr_pkg_bad', spawnAwaitingRun(), {
         connector: 'sandbox',
         destination: 'package:pnpm:bad@notdigest',
@@ -5776,18 +5774,41 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         .get('apr_pkg_bad') as { status: string };
       expect(badPkgRow.status).toBe('pending');
 
-      // Revoking one grant removes it from active views and writes audit.
-      const revokePackage = await ctx.app.request(
-        `/api/authorizations/${packageGrant!.id}/revoke`,
-        { method: 'POST', headers },
+      // Create a second valid read_source grant so revoking one leaves the first intact.
+      insertApproval('apr_cap_revoke', spawnAwaitingRun(), {
+        connector: 'http',
+        destination: 'docs.example.com',
+        useCase: 'worker_web_fetch',
+        riskTier: 'low',
+      });
+      const revokeSeedDecide = await decide('apr_cap_revoke', {
+        decision: 'approved',
+        scope: 'once',
+        remember_scope: true,
+      });
+      expect(revokeSeedDecide.status).toBe(200);
+      const listBeforeRevoke = (await (
+        await ctx.app.request('/api/authorizations', { headers })
+      ).json()) as {
+        items: Array<{ id: string; kind: string; scope?: { destinations?: string[] } }>;
+      };
+      const docsGrant = listBeforeRevoke.items.find((item) =>
+        item.scope?.destinations?.includes('docs.example.com'),
       );
-      expect(revokePackage.status).toBe(200);
-      const revokePackageBody = (await revokePackage.json()) as {
+      expect(docsGrant).toBeTruthy();
+
+      // Revoking one grant removes it from active views and writes audit.
+      const revokeGrant = await ctx.app.request(`/api/authorizations/${docsGrant!.id}/revoke`, {
+        method: 'POST',
+        headers,
+      });
+      expect(revokeGrant.status).toBe(200);
+      const revokeGrantBody = (await revokeGrant.json()) as {
         ok: boolean;
         kind: string;
         id: string;
       };
-      expect(revokePackageBody).toMatchObject({ ok: true, kind: 'autonomy_grant' });
+      expect(revokeGrantBody).toMatchObject({ ok: true, kind: 'autonomy_grant' });
       expect(
         (
           ctx.db

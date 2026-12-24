@@ -156,7 +156,8 @@ export interface DefectRepairOutcome {
   readonly reserved: boolean;
   readonly oscillating?: boolean | undefined;
   readonly oscillationReason?: string | undefined;
-  readonly reason?: 'budget_exhausted' | 'non_builtin' | 'oscillation' | undefined;
+  readonly reason?:
+    'budget_exhausted' | 'non_builtin' | 'oscillation' | 'run_not_running' | undefined;
   readonly repairRes?: WorkerRunResult | undefined;
   readonly taskState: TaskAcceptanceStateRow;
 }
@@ -178,6 +179,7 @@ export async function runReservedDefectRepair(params: {
   readonly fingerprints: readonly string[];
   readonly inspection?: NormalizedInspection | undefined;
   readonly verification?: VerificationDecision | null | undefined;
+  readonly abortSignal?: AbortSignal | undefined;
   readonly executeAttempt: (options?: {
     readonly idempotencyKey?: string | undefined;
   }) => Promise<WorkerRunResult>;
@@ -198,6 +200,12 @@ export async function runReservedDefectRepair(params: {
   ) => unknown;
 }): Promise<DefectRepairOutcome> {
   return withTaskRepairLock(params.rootRunId, async () => {
+    // ADR-0086: never reopen plan steps or dispatch repair for a run that has already
+    // transitioned to failed/cancelled/escalated or been aborted.
+    const latestRun = params.store.getRunById(params.run.id);
+    if (!latestRun || latestRun.status !== 'running' || params.abortSignal?.aborted) {
+      return { reserved: false, reason: 'run_not_running', taskState: params.taskState };
+    }
     if (params.adapterKind !== 'builtin') {
       return { reserved: false, reason: 'non_builtin', taskState: params.taskState };
     }

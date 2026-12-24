@@ -138,8 +138,13 @@ try {
     // The Playwright image ships no SUID sandbox helper and Docker blocks Chromium's user
     // namespace sandbox; the container still runs non-root, read-only, cap_drop=ALL, and
     // no-new-privileges with no published host port, and CDP requires the shared token.
+    // ADR-0086: use ANGLE SwiftShader software WebGL instead of `--disable-gpu` so headless
+    // clean-room verification can render legitimate Three.js / WebGL 3D apps.
     '--no-sandbox',
-    '--disable-gpu',
+    '--use-gl=angle',
+    '--use-angle=swiftshader-webgl',
+    '--enable-unsafe-swiftshader',
+    '--ignore-gpu-blocklist',
     '--disable-dev-shm-usage',
     '--disable-background-networking',
     '--disable-crash-reporter',

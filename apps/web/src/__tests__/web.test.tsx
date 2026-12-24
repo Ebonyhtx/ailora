@@ -2093,12 +2093,13 @@ describe('Ailora v9.0 Web App', () => {
       />,
     );
     const rows = screen.getAllByTestId('autonomy-grant-row');
-    expect(rows).toHaveLength(4);
+    // ADR-0086: retired package_set grants are hidden from Settings authorizations even if present in legacy payloads.
+    expect(rows).toHaveLength(3);
     expect(rows[0]?.getAttribute('data-grant-kind')).toBe('project');
     expect(screen.getByText('只读 · example.com')).toBeTruthy();
     expect(screen.getByText(/只读取这些来源：example\.com/)).toBeTruthy();
     expect(screen.getAllByText(/已用 1\/200 次 · 剩余 199 次/).length).toBeGreaterThan(0);
-    expect(screen.getByText('依赖 · 这个项目里声明的包')).toBeTruthy();
+    expect(screen.queryByText('依赖 · 这个项目里声明的包')).toBeNull();
     expect(screen.queryByText(/package:pnpm/)).toBeNull();
     expect(screen.getByText('网站 · shop.example.com（查看页面）')).toBeTruthy();
     expect(screen.getByText('项目 · 阅读应用（读写、测试、提交）')).toBeTruthy();
@@ -2109,7 +2110,7 @@ describe('Ailora v9.0 Web App', () => {
     expect(await screen.findByText('自己读取了 example.com')).toBeTruthy();
 
     const revokeButtons = screen.getAllByRole('button', { name: '收回' });
-    expect(revokeButtons).toHaveLength(4);
+    expect(revokeButtons).toHaveLength(3);
     fireEvent.click(revokeButtons[0]!);
     expect(onRevokeAuthorization).not.toHaveBeenCalled();
     expect(screen.getByText('不再让 Ailora 自己做这件事？')).toBeTruthy();

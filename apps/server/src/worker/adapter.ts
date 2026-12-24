@@ -208,6 +208,13 @@ export interface WorkerExecutionContext {
    * sandbox-dependent tools are hidden; omitted preserves direct-call/test-harness behavior.
    */
   readonly sandboxAvailable?: boolean | undefined;
+  /**
+   * Frozen controlled package-registry availability for this Run (ADR-0086). When explicitly
+   * false, `package_install` is hidden from the worker tool schema and direct calls fail closed
+   * without generating approval cards.
+   */
+  readonly packageProfileAvailable?: boolean | undefined;
+  readonly packageProfileUnavailableCode?: string | undefined;
   readonly mcpManager?: WorkerMcpBridge | undefined;
   readonly browserSessionManager?: BrowserSessionPort | undefined;
   readonly emailConnector?: EmailConnector | undefined;

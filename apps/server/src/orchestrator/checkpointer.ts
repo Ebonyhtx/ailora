@@ -108,6 +108,10 @@ const TERMINAL_STATUSES = new Set<RunStatus>(['completed', 'cancelled', 'escalat
 export class RunStore {
   constructor(private readonly db: DatabaseSync) {}
 
+  getDatabase(): DatabaseSync {
+    return this.db;
+  }
+
   getRunById(runId: string): RunRow | null {
     const row = this.db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as RunRow | undefined;
     return row ?? null;

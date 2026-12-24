@@ -17,6 +17,7 @@ import { ManagePluginInputSchema } from './plugins.js';
 import { GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS } from './workspace.js';
 import { RECALL_RUN_LOGS_MAX_OUTPUT_BYTES, RecallRunLogsInputSchema } from './recall.js';
 import { EmailSendInputSchema, PlainEmailAddressSchema } from './email.js';
+import { formatAppDeliveryContractForMain } from './board-html.js';
 
 /**
  * Unified tool registry (`docs/adr/0034-toolchain-hardening-unified-registry-and-long-horizon-runtime.md`
@@ -234,7 +235,8 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   delegate_worker: conversationTool({
     name: 'delegate_worker',
     description:
-      'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Always use `agent_role: "worker"` (coordinator was retired by ADR-0047). Never dispatch a standalone `verifier`: the acceptance pipeline spawns bounded read-only verifiers automatically against a task manifest. The brief must stand alone because the Task does not inherit this conversation. Name only worker tools in the brief (`web_fetch` for webpage reading, not the main-only `read_webpage`). Put objective machine/semantic checks in `acceptance_criteria`; put subjective aesthetics/taste/direction/price-willingness criteria in `human_judgment_criteria` (never judged by the verifier) and declare `human_checkpoints` only for distinct genuine mid-run decisions (`id` matches a worker checkpoint_key — do not duplicate the same aesthetic review in both fields). Media/PDF/image deliverables use exact kinds (`image_png`, `pdf_document`, `audio_file`, `video_file`, etc.) and route through deterministic floor checks then a human delivery checkpoint. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called. When using `project_apps[]`, each entry is an isolated Task brief: put that app\'s own content and design direction in its `goal`, never copy a sibling app or first-app styling into another; the top-level `goal` is only a project summary and is not appended to app Tasks, so repeat any shared requirement in every entry that needs it.',
+      'Hand off one self-contained Task: writing documents, building an explicitly requested app, research, code changes, or any multi-step work that needs files, commands, or browsing. One call creates one Task; for two or more separate apps either pass `project_apps[]` (each entry fans out an independent durable app Task with its own workspace, deliverable_key, verification and delivery) or call this tool once per app. Never pack multiple apps into one goal or merge multiple apps into one HTML file. Always use `agent_role: "worker"` (coordinator was retired by ADR-0047). Never dispatch a standalone `verifier`: the acceptance pipeline spawns bounded read-only verifiers automatically against a task manifest. The brief must stand alone because the Task does not inherit this conversation. Name only worker tools in the brief (`web_fetch` for webpage reading, not the main-only `read_webpage`). Put objective machine/semantic checks in `acceptance_criteria`; put subjective aesthetics/taste/direction/price-willingness criteria in `human_judgment_criteria` (never judged by the verifier) and declare `human_checkpoints` only for distinct genuine mid-run decisions (`id` matches a worker checkpoint_key — do not duplicate the same aesthetic review in both fields). Media/PDF/image deliverables use exact kinds (`image_png`, `pdf_document`, `audio_file`, `video_file`, etc.) and route through deterministic floor checks then a human delivery checkpoint. `acceptance_criteria` are checks only — never ask the worker to add word counts, self-scores, or process notes to the deliverable. Never claim work was done unless this tool was actually called. When using `project_apps[]`, each entry is an isolated Task brief: put that app\'s own content and design direction in its `goal`, never copy a sibling app or first-app styling into another; the top-level `goal` is only a project summary and is not appended to app Tasks, so repeat any shared requirement in every entry that needs it. ' +
+      formatAppDeliveryContractForMain(),
     inputSchema: DelegateWorkerInputSchema,
     execution: 'inline',
     read_only: false,
@@ -1105,7 +1107,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   package_install: workerTool({
     name: 'package_install',
     description:
-      'Install project dependencies declared by the workspace manifest through its detected package manager inside the isolated sandbox broker using the controlled package cache. Fails closed when no declared manifest or package manager is recognized (never falls back to npm). Requires an explicit approval or a matching package-scoped grant for the identical resolved dependency set; broker package-network profile may be disabled and then fails closed.',
+      'Install project dependencies declared by the workspace manifest through its detected package manager inside the isolated sandbox broker using the controlled package registry and cache. Reversible installs inside the task workspace run automatically without an approval card when the deployment has a controlled package registry enabled; fails closed when no declared manifest or package manager is recognized (never defaults to npm) or when the broker package network is disabled or unconfigured.',
     inputSchema: z.object({
       workspace_path: z.string().max(200).optional(),
       timeout_sec: z.number().int().min(10).max(600).default(300),
@@ -1113,14 +1115,9 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     }),
     read_only: false,
     mutating: true,
-    requires_approval: true,
+    requires_approval: false,
     risk_tier: 'medium',
     side_effect_scope: 'workspace',
-    approval: {
-      connector: 'sandbox',
-      use_case: 'worker_package_install',
-      risk_tier: 'medium',
-    },
   }),
 
   run_tests: workerTool({
@@ -1161,7 +1158,8 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   // ---------------------------------------------------------------------------
   web_fetch: workerTool({
     name: 'web_fetch',
-    description: 'Fetch a public web page safely with SSRF guard and untrusted data wrapping.',
+    description:
+      'Fetch a public web page safely with SSRF guard and untrusted data wrapping (read-only text preview capped at 50,000 characters; not a workspace file or package downloader).',
     inputSchema: z.object({
       url: z.string().url(),
       max_chars: z.number().int().min(500).max(50_000).default(12_000),

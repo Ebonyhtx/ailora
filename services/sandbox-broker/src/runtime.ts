@@ -36,8 +36,8 @@ import {
   directoryBytes,
   directorySafetyViolation,
   isValidPackageRegistryUrl,
+  preflightNetworkProfile,
   prepareSandboxWritableDir,
-  validatePackageRegistryUrl,
 } from './policy.js';
 import { DisabledEgressManager, type EgressProxyManager } from './egress-manager.js';
 
@@ -639,7 +639,8 @@ export class SandboxBrokerRuntime {
     readonly jobId: string;
     readonly runId: string;
     readonly networkProfile: 'none' | 'package' | 'egress';
-    readonly egressAllowlist?: readonly string[] | undefined;
+    readonly allowlist: readonly string[];
+    readonly allowedPorts?: readonly number[] | undefined;
     readonly ttlMs: number;
   }): Promise<{ readonly tokenId: string; readonly proxyUrl: string } | null> {
     if (input.networkProfile === 'none') return null;
@@ -651,29 +652,7 @@ export class SandboxBrokerRuntime {
       );
     }
     await egress.ensureReady();
-    let allowlist: string[];
-    let allowedPorts: number[] | undefined;
-    if (input.networkProfile === 'package') {
-      const registryUrl = validatePackageRegistryUrl(this.options.packageRegistryUrl);
-      const parsed = new URL(registryUrl);
-      const host = parsed.hostname.toLowerCase();
-      if (!host || host.startsWith('[') || host === 'localhost' || host.endsWith('.localhost')) {
-        throw new AiloraError(
-          'ERR_SANDBOX_BROKER_UNAVAILABLE',
-          'Package registry hostname is not eligible for controlled egress',
-        );
-      }
-      allowlist = [host];
-      const port = parsed.port
-        ? Number.parseInt(parsed.port, 10)
-        : parsed.protocol === 'http:'
-          ? 80
-          : 443;
-      allowedPorts = [port];
-    } else {
-      allowlist = [...(input.egressAllowlist ?? [])];
-    }
-    if (allowlist.length === 0) {
+    if (input.allowlist.length === 0) {
       throw new AiloraError(
         'ERR_VALIDATION',
         'network_profile "egress" requires a non-empty egress_allowlist',
@@ -682,8 +661,8 @@ export class SandboxBrokerRuntime {
     const token = await egress.issueToken({
       jobId: input.jobId,
       runId: input.runId,
-      allowlist,
-      ...(allowedPorts ? { allowedPorts } : {}),
+      allowlist: [...input.allowlist],
+      ...(input.allowedPorts ? { allowedPorts: [...input.allowedPorts] } : {}),
       ttlMs: input.ttlMs,
     });
     return { tokenId: token.tokenId, proxyUrl: token.proxyUrl };
@@ -876,8 +855,15 @@ export class SandboxBrokerRuntime {
     if (packageProfile.enabled) {
       if (!registryRaw) degradedReasons.push('package_registry_missing');
       else if (!registryConfigured) degradedReasons.push('package_registry_invalid');
+      else if (!egressProfile.enabled || !egressProfile.proxy_running) {
+        degradedReasons.push('egress_proxy_unavailable');
+      }
     }
-    if (egressProfile.enabled && !egressProfile.proxy_running) {
+    if (
+      egressProfile.enabled &&
+      !egressProfile.proxy_running &&
+      !degradedReasons.includes('egress_proxy_unavailable')
+    ) {
       degradedReasons.push('egress_proxy_unavailable');
     }
     const browserProfile: BrokerHealthResponse['browser_profile'] = {
@@ -932,6 +918,16 @@ export class SandboxBrokerRuntime {
       );
     }
 
+    // ADR-0086: unified network-profile preflight before egress token issuance or Docker args.
+    const netPreflight = preflightNetworkProfile({
+      networkProfile: preflight.network_profile,
+      packageCache: preflight.package_cache,
+      egressAllowlist: preflight.egress_allowlist,
+      allowPackageNetwork: this.options.allowPackageNetwork === true,
+      packageRegistryUrl: this.options.packageRegistryUrl,
+      packageCacheHostDir: this.options.packageCacheHostDir,
+    });
+
     let egressToken: { readonly tokenId: string; readonly proxyUrl: string } | null = null;
     let built: ReturnType<typeof buildHardenedDockerArgs>;
     try {
@@ -939,7 +935,8 @@ export class SandboxBrokerRuntime {
         jobId: preflight.job_id,
         runId: preflight.run_id,
         networkProfile: preflight.network_profile,
-        ...(preflight.egress_allowlist ? { egressAllowlist: preflight.egress_allowlist } : {}),
+        allowlist: netPreflight.allowlist,
+        ...(netPreflight.allowedPorts ? { allowedPorts: netPreflight.allowedPorts } : {}),
         ttlMs: preflight.timeout_ms,
       });
       built = buildHardenedDockerArgs(parsed.data, this.policyOptions(egressToken?.proxyUrl));
@@ -1115,6 +1112,16 @@ export class SandboxBrokerRuntime {
       );
     }
 
+    // ADR-0086: unified network-profile preflight before egress token issuance or Docker args.
+    const netPreflight = preflightNetworkProfile({
+      networkProfile: preflight.network_profile,
+      packageCache: preflight.package_cache,
+      egressAllowlist: preflight.egress_allowlist,
+      allowPackageNetwork: this.options.allowPackageNetwork === true,
+      packageRegistryUrl: this.options.packageRegistryUrl,
+      packageCacheHostDir: this.options.packageCacheHostDir,
+    });
+
     let egressToken: { readonly tokenId: string; readonly proxyUrl: string } | null = null;
     let built: ReturnType<typeof buildHardenedPersistentDockerArgs>;
     try {
@@ -1122,7 +1129,8 @@ export class SandboxBrokerRuntime {
         jobId: preflight.job_id,
         runId: preflight.run_id,
         networkProfile: preflight.network_profile,
-        ...(preflight.egress_allowlist ? { egressAllowlist: preflight.egress_allowlist } : {}),
+        allowlist: netPreflight.allowlist,
+        ...(netPreflight.allowedPorts ? { allowedPorts: netPreflight.allowedPorts } : {}),
         ttlMs: preflight.ttl_ms,
       });
       built = buildHardenedPersistentDockerArgs(

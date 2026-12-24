@@ -335,7 +335,7 @@ function grantMatches(grant: AutonomyGrant, ctx: GrantMatchContext): boolean {
   if (!constraintScopeMatches(grant, ctx, taskId)) return false;
   switch (grant.kind) {
     case 'project': {
-      if (ctx.capability !== 'project' && ctx.capability !== 'package_set') return false;
+      if (ctx.capability !== 'project') return false;
       const scope = ProjectScopeSchema.parse(grant.scope);
       if (scope.target_kind === 'runner_workspace') {
         if (ctx.capability !== 'project') return false;
@@ -425,22 +425,11 @@ function grantMatches(grant: AutonomyGrant, ctx: GrantMatchContext): boolean {
           return false;
         }
       }
-      if (ctx.capability === 'package_set') {
-        const identity = ctx.detail?.package_identity;
-        if (!identity) return false;
-        if (constraints.package_identity && constraints.package_identity !== identity) return false;
-      }
       return true;
     }
     case 'package_set': {
-      if (ctx.capability !== 'package_set') return false;
-      const scope = PackageSetScopeSchema.parse(grant.scope);
-      const detail = ctx.detail;
-      if (!detail?.package_identity || detail.package_identity !== scope.package_identity) {
-        return false;
-      }
-      if (scope.project_key && detail.project_key !== scope.project_key) return false;
-      return true;
+      // ADR-0086: package_set grants are retired; historical rows never participate in matching.
+      return false;
     }
     case 'read_source': {
       if (ctx.capability !== 'read_source') return false;
@@ -583,6 +572,12 @@ export class AutonomyGrantStore {
 
   createGrant(input: CreateAutonomyGrantInput): CreateAutonomyGrantResult {
     const spec = normalizeAutonomyGrantSpec(input.spec);
+    if (spec.kind === 'package_set') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'package_set grants are retired; task dependency installation is governed by the controlled sandbox package registry',
+      );
+    }
     const nowMs = input.nowMs ?? Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const expiresAt = input.expiresAt ?? null;
@@ -888,9 +883,9 @@ export class AutonomyGrantStore {
   }
 
   private matchingCandidates(ctx: GrantMatchContext, nowMs: number): AutonomyGrant[] {
+    if (ctx.capability === 'package_set') return [];
     const nowIsoForQuery = new Date(nowMs).toISOString();
-    const candidateKinds: AutonomyGrantKind[] =
-      ctx.capability === 'package_set' ? ['package_set', 'project'] : [ctx.capability];
+    const candidateKinds: AutonomyGrantKind[] = [ctx.capability];
     const candidates: AutonomyGrant[] = [];
     for (const kind of candidateKinds) {
       const rows = this.db
@@ -1097,6 +1092,7 @@ export class AutonomyGrantStore {
     readonly useCase: string;
     readonly destination: string;
     readonly grantId?: string | undefined;
+    readonly extraMetadata?: Readonly<Record<string, unknown>> | undefined;
     readonly nowMs?: number | undefined;
   }): void {
     appendAuditLog(this.db, {
@@ -1105,6 +1101,7 @@ export class AutonomyGrantStore {
       action: 'permission.auto_allowed',
       targetRef: input.grantId ?? input.runId,
       metadata: {
+        ...(input.extraMetadata ?? {}),
         reason_code: input.reasonCode,
         policy: input.policy,
         ...(input.grantId ? { grant_id: input.grantId } : {}),
@@ -1130,7 +1127,6 @@ function requestedGrantPaths(ctx: GrantMatchContext): readonly string[] {
 
 function grantSpecificity(grant: AutonomyGrant, ctx: GrantMatchContext): number {
   let score = 0;
-  if (grant.kind === 'package_set') score += 20;
   if (grant.kind === 'project') {
     const scope = ProjectScopeSchema.parse(grant.scope);
     const constraints = grant.constraints as { readonly allowed_subpaths?: readonly string[] };

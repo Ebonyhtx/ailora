@@ -153,7 +153,12 @@ export function isValidPackageRegistryUrl(raw: string | undefined): boolean {
   if (!raw || raw.trim().length === 0) return false;
   try {
     const parsed = new URL(raw.trim());
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host.startsWith('[') || host === 'localhost' || host.endsWith('.localhost')) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -166,18 +171,96 @@ export function validatePackageRegistryUrl(raw: string | undefined): string {
       'Package network profile requires AILORA_SANDBOX_PACKAGE_REGISTRY to be configured',
     );
   }
+  let parsed: URL;
   try {
-    const parsed = new URL(raw.trim());
+    parsed = new URL(raw.trim());
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       throw new Error('unsupported protocol');
     }
-    return parsed.toString();
   } catch {
     throw new AiloraError(
       'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID',
       'Package registry mirror URL is invalid',
     );
   }
+  const host = parsed.hostname.toLowerCase();
+  if (!host || host.startsWith('[') || host === 'localhost' || host.endsWith('.localhost')) {
+    throw new AiloraError(
+      'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID',
+      'Package registry hostname is not eligible for controlled egress',
+    );
+  }
+  return parsed.toString();
+}
+
+export interface NetworkProfilePreflightInput {
+  readonly networkProfile: 'none' | 'package' | 'egress';
+  readonly packageCache?: boolean | undefined;
+  readonly egressAllowlist?: readonly string[] | undefined;
+  readonly allowPackageNetwork: boolean;
+  readonly packageRegistryUrl?: string | undefined;
+  readonly packageCacheHostDir?: string | undefined;
+}
+
+export interface NetworkProfilePreflightResult {
+  readonly allowlist: readonly string[];
+  readonly allowedPorts?: readonly number[] | undefined;
+  readonly packageRegistryUrl?: string | undefined;
+}
+
+/**
+ * Single ordered network-profile preflight (ADR-0086): runs before egress token issuance and
+ * Docker arg assembly so a disabled package network or misconfigured registry/cache is never
+ * masked by egress-proxy unavailability or downstream errors.
+ */
+export function preflightNetworkProfile(
+  input: NetworkProfilePreflightInput,
+): NetworkProfilePreflightResult {
+  let allowlist: string[] = [];
+  let allowedPorts: number[] | undefined;
+  let packageRegistryUrl: string | undefined;
+
+  if (input.networkProfile === 'package') {
+    if (input.allowPackageNetwork !== true) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
+        'Package network profile is disabled by broker configuration',
+      );
+    }
+    packageRegistryUrl = validatePackageRegistryUrl(input.packageRegistryUrl);
+    const parsed = new URL(packageRegistryUrl);
+    const host = parsed.hostname.toLowerCase();
+    const port = parsed.port
+      ? Number.parseInt(parsed.port, 10)
+      : parsed.protocol === 'http:'
+        ? 80
+        : 443;
+    allowlist = [host];
+    allowedPorts = [port];
+  } else if (input.networkProfile === 'egress') {
+    allowlist = [...(input.egressAllowlist ?? [])];
+    if (allowlist.length === 0) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'network_profile "egress" requires a non-empty egress_allowlist',
+      );
+    }
+  }
+
+  if (input.packageCache === true) {
+    if (!input.packageCacheHostDir || input.packageCacheHostDir.trim().length === 0) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PACKAGE_CACHE_MISSING',
+        'Package cache volume is not configured on this broker',
+      );
+    }
+  }
+
+  return {
+    allowlist,
+    ...(allowedPorts ? { allowedPorts } : {}),
+    ...(packageRegistryUrl ? { packageRegistryUrl } : {}),
+  };
 }
 
 const MAX_DIRECTORY_BYTES_ENTRIES = 20_000;

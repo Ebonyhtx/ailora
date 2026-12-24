@@ -1,6 +1,6 @@
 # ADR-0083: Scoped Autonomy Grants, Unified Permission Engine & Plain-Language Permissions
 
-- **Status**: Accepted and implemented — Phases 1–2 (2026-12-24)
+- **Status**: Accepted and implemented — Phases 1–2 (2026-12-24); **amended by ADR-0086 (2026-12-25)** — retires `package_set` grant creation, runtime matching, offers, and Settings display (historical `package_set` rows kept read/backup-compatible only); task-workspace `worker_package_install` with validated deterministic manifest identity auto-allows as own-workspace reversible behind the controlled sandbox package registry
 - **Date**: 2026-12-24
 - **Domains**: Protocol / DB / Approval / Capabilities / Orchestrator / Worker / Interaction / Web UI / Copy / Backup / Docs / Testing
 - **Amends**: ADR-0029 (approval policy and Settings controls), ADR-0031 (routine pre-approvals), ADR-0037 (capability-scoped grants and Settings switches), ADR-0046 (browser tiering/session grants and package install), ADR-0053 (authorization convergence), ADR-0069 (human gate/verifier boundaries), ADR-0072 (project reversible-write authorization), ADR-0074 (local auto checkpoint preference)

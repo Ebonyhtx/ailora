@@ -3156,6 +3156,7 @@ export class EvaluatorSession {
       ...(!browserOk && result.page_excerpt
         ? { page_excerpt: wrapBrowserText('page_excerpt', result.page_excerpt, 80) }
         : {}),
+      ...(result.webgl_available === false ? { webgl_available: false } : {}),
       ...(result.layout
         ? {
             layout: {

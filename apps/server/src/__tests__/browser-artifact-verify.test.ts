@@ -76,6 +76,7 @@ function createEngine(
     readonly onTimeout?: (timeout: number | undefined) => void;
     readonly layoutOverflow?: boolean;
     readonly evaluateHangs?: boolean;
+    readonly webglProbe?: { readonly hasCanvas: boolean; readonly webglAvailable: boolean };
     readonly onSetContent?: (
       html: string,
       options?: { readonly waitUntil?: string; readonly timeout?: number },
@@ -136,6 +137,9 @@ function createEngine(
       }
       if (source.includes('innerText')) {
         return '可见正文'.repeat(200) as R;
+      }
+      if (source.includes('webgl2') && options.webglProbe) {
+        return options.webglProbe as R;
       }
       void arg;
       return undefined as R;
@@ -468,5 +472,33 @@ describe('Playwright artifact verification assertions', () => {
     expect(Date.now() - abortStartedAt).toBeLessThan(1500);
     expect(abortResult.ok).toBe(false);
     expect(abortResult.page_errors.join(' ')).toMatch(/cancelled/i);
+  });
+
+  it('reports webgl_available accurately and adds an explicit finding when a canvas app cannot obtain WebGL (ADR-0086)', async () => {
+    const noWebglEngine = createEngine(
+      { body: '3D 场景' },
+      { webglProbe: { hasCanvas: true, webglAvailable: false } },
+    );
+    const missingRes = await noWebglEngine.verifyArtifact('s1', {
+      runId: 'run_webgl_1',
+      bundleId: 'bundle_webgl_1',
+      entry: 'index.html',
+      files: FILES,
+    });
+    expect(missingRes.webgl_available).toBe(false);
+    expect(missingRes.findings.join(' ')).toContain('webgl_available=false');
+
+    const webglEngine = createEngine(
+      { body: '3D 场景' },
+      { webglProbe: { hasCanvas: true, webglAvailable: true } },
+    );
+    const okRes = await webglEngine.verifyArtifact('s1', {
+      runId: 'run_webgl_2',
+      bundleId: 'bundle_webgl_2',
+      entry: 'index.html',
+      files: FILES,
+    });
+    expect(okRes.webgl_available).toBe(true);
+    expect(okRes.findings.join(' ')).not.toContain('webgl_available=false');
   });
 });

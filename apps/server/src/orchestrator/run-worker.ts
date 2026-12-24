@@ -14,6 +14,7 @@ import {
   WORKER_HEARTBEAT_INTERVAL_MS,
   type BrowserSessionPort,
   type ProgressState,
+  type SandboxRuntimeStatus,
   type WorkerAdapterKind,
 } from '@ailora/protocol';
 import {
@@ -24,11 +25,13 @@ import {
   writeApprovalCardInTx,
   type ApprovalGate,
 } from '../approval/index.js';
-import type {
-  EmailConnector,
-  GitHubConnector,
-  HostHttpConnector,
-  SandboxBrokerClient,
+import {
+  derivePackageProfileCapability,
+  type EmailConnector,
+  type GitHubConnector,
+  type HostHttpConnector,
+  type PackageProfileCapability,
+  type SandboxBrokerClient,
 } from '../capabilities/index.js';
 import { resolveSafeDataPath } from '../config/workspace-fs.js';
 import {
@@ -347,6 +350,11 @@ function getRunSpentUsd(db: DatabaseSync, runId: string): number {
 }
 
 export const RUN_SANDBOX_AVAILABLE_CONTEXT_KEY = 'worker.sandbox_available.v1';
+export const RUN_PACKAGE_PROFILE_CONTEXT_KEY = 'worker.package_profile.v1';
+
+export interface FrozenRunPackageProfile extends PackageProfileCapability {
+  readonly frozen_at?: string | undefined;
+}
 
 function readRunContextValue(db: DatabaseSync, runId: string, key: string): string | null {
   try {
@@ -450,6 +458,100 @@ export async function resolveFrozenRunSandboxAvailableAsync(
   return resolveFrozenRunSandboxAvailable(db, runId, () => live);
 }
 
+function parseFrozenPackageProfile(raw: string | null): FrozenRunPackageProfile | null {
+  if (raw === null) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed['available'] !== 'boolean') {
+      return null;
+    }
+    const code =
+      typeof parsed['unavailable_code'] === 'string'
+        ? (parsed['unavailable_code'] as FrozenRunPackageProfile['unavailable_code'])
+        : undefined;
+    return {
+      available: parsed['available'],
+      enabled: parsed['enabled'] === true,
+      registry_configured: parsed['registry_configured'] === true,
+      cache_configured: parsed['cache_configured'] === true,
+      ...(code ? { unavailable_code: code } : {}),
+      ...(typeof parsed['frozen_at'] === 'string' ? { frozen_at: parsed['frozen_at'] } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistFrozenPackageProfile(
+  db: DatabaseSync,
+  runId: string,
+  profile: PackageProfileCapability,
+): void {
+  try {
+    db.prepare(
+      `INSERT INTO run_context (run_id, key, value_json, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(run_id, key) DO NOTHING`,
+    ).run(
+      runId,
+      RUN_PACKAGE_PROFILE_CONTEXT_KEY,
+      JSON.stringify({
+        ...profile,
+        frozen_at: new Date().toISOString(),
+      }),
+      new Date().toISOString(),
+    );
+  } catch {
+    // Missing run_context table in minimal migration fixtures falls back to live value.
+  }
+}
+
+/**
+ * Freezes a Run's controlled package-install capability once on first worker execution
+ * (ADR-0086). Repairs, resumes, and recovery re-entry reuse the persisted capability so the
+ * worker system prompt, cache key, and exposed tool schema stay immutable across rounds.
+ */
+export function resolveFrozenRunPackageProfile(
+  db: DatabaseSync,
+  runId: string,
+  computeLive: () => PackageProfileCapability,
+): FrozenRunPackageProfile {
+  const stored = parseFrozenPackageProfile(
+    readRunContextValue(db, runId, RUN_PACKAGE_PROFILE_CONTEXT_KEY),
+  );
+  if (stored !== null) return stored;
+  const live = computeLive();
+  persistFrozenPackageProfile(db, runId, live);
+  return (
+    parseFrozenPackageProfile(readRunContextValue(db, runId, RUN_PACKAGE_PROFILE_CONTEXT_KEY)) ??
+    live
+  );
+}
+
+export async function resolveFrozenRunPackageProfileAsync(
+  db: DatabaseSync,
+  runId: string,
+  computeLive: () => PackageProfileCapability | Promise<PackageProfileCapability>,
+): Promise<FrozenRunPackageProfile> {
+  const stored = parseFrozenPackageProfile(
+    readRunContextValue(db, runId, RUN_PACKAGE_PROFILE_CONTEXT_KEY),
+  );
+  if (stored !== null) return stored;
+  let live: PackageProfileCapability = {
+    available: false,
+    enabled: false,
+    registry_configured: false,
+    cache_configured: false,
+    unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
+  };
+  try {
+    live = await computeLive();
+  } catch {
+    // keep fail-closed default
+  }
+  return resolveFrozenRunPackageProfile(db, runId, () => live);
+}
+
 export interface GoalCommitAttentionCandidate {
   readonly kind: 'run_alert';
   readonly refId: string;
@@ -480,6 +582,11 @@ export interface RunWorkerOptions {
    * keep the same prompt, cache key and tool schema (ADR-0036/ADR-0066).
    */
   readonly sandboxAvailable?: (() => boolean | Promise<boolean>) | undefined;
+  /**
+   * Full live sandbox/package status getter (ADR-0086); when supplied, both sandbox readiness
+   * and controlled package-registry availability are frozen once per Run from the same snapshot.
+   */
+  readonly sandboxStatus?: (() => SandboxRuntimeStatus | Promise<SandboxRuntimeStatus>) | undefined;
   readonly mcpManager?: WorkerMcpBridge | undefined;
   readonly browserSessionManager?: BrowserSessionPort | undefined;
   readonly emailConnector?: EmailConnector | undefined;
@@ -1216,6 +1323,58 @@ export class RunWorker {
     return this.signalBus;
   }
 
+  /**
+   * Reconciles a root worker Run terminated by the watchdog: aborts any lingering worker
+   * pool slot and posts one concise, user-visible failure explanation into the delivery thread
+   * (idempotent per run_id; never duplicates an already-posted reply) so timeouts/failures
+   * never leave only an unread attention capsule (ADR-0086).
+   */
+  notifyWatchdogFailure(input: {
+    readonly run: RunRow;
+    readonly failureSummary: string;
+    readonly nowIso: string;
+  }): void {
+    this.pool.cancelRun(input.run.id);
+    const role = normalizeRunAgentRole(input.run.agent_role);
+    if (input.run.parent_run_id || role !== 'worker') return;
+    if (input.run.sop_id === 'sop.reminder.deliver') return;
+    const existingReply = this.db
+      .prepare("SELECT 1 FROM messages WHERE run_id = ? AND role = 'ailora' LIMIT 1")
+      .get(input.run.id);
+    if (!existingReply) {
+      let deliveryThreadId = input.run.thread_id;
+      try {
+        const metaRow = this.db
+          .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+          .get(input.run.id) as { value_json?: unknown } | undefined;
+        if (typeof metaRow?.value_json === 'string') {
+          const parsed = JSON.parse(metaRow.value_json) as { delivery_thread_id?: unknown };
+          if (typeof parsed.delivery_thread_id === 'string' && parsed.delivery_thread_id) {
+            const validThread = this.db
+              .prepare("SELECT id FROM threads WHERE id = ? AND kind IN ('main','branch')")
+              .get(parsed.delivery_thread_id) as { id: string } | undefined;
+            if (validThread?.id) deliveryThreadId = validThread.id;
+          }
+        }
+      } catch {
+        // fall back to run.thread_id
+      }
+      this.postRunReplyToThread(
+        deliveryThreadId,
+        input.run.id,
+        input.failureSummary,
+        input.nowIso,
+        {
+          includeDeliverables: false,
+          messageRunId: input.run.id,
+          acceptanceStatus: 'failed',
+        },
+      );
+    }
+    this.emitRunProgress(input.run, 'needs_attention', 'watchdog_failed');
+    this.onEventsFlushed?.();
+  }
+
   private emitRunProgress(
     run: Pick<RunRow, 'id' | 'thread_id' | 'agent_role' | 'parent_run_id'>,
     state: ProgressState,
@@ -1919,122 +2078,174 @@ export class RunWorker {
       workerId: run.worker_id ?? run.id,
       deskBridge: this.deskBridge,
     };
-    const buildContext = async () => ({
-      db: this.db,
-      dataDir: this.dataDir,
-      gateway: this.gateway,
-      approvalGate:
-        this.options?.approvalGate ??
-        ({
-          verifyAndConsumeGrant: () => {
-            throw new Error('ApprovalGate unavailable');
-          },
-        } as unknown as ApprovalGate),
-      httpConnector: this.options?.httpConnector,
-      githubConnector: this.options?.githubConnector,
-      sandboxClient: this.options?.sandboxClient ?? undefined,
-      sandboxImage: this.options?.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
-      sandboxAvailable: await resolveFrozenRunSandboxAvailableAsync(this.db, run.id, () =>
-        this.options?.sandboxAvailable
-          ? this.options.sandboxAvailable()
-          : Boolean(this.options?.sandboxClient),
-      ),
-      mcpManager: this.options?.mcpManager,
-      browserSessionManager: this.options?.browserSessionManager,
-      emailConnector: this.options?.emailConnector,
-      expectedRecipients: (() => {
-        const raw = taskMeta['expected_recipients'];
-        if (!Array.isArray(raw)) return [];
-        const out: string[] = [];
-        for (const item of raw) {
-          if (typeof item !== 'string') continue;
-          const normalized = normalizeEmailAddress(item);
-          if (normalized && !out.includes(normalized)) out.push(normalized);
+    const buildContext = async () => {
+      let cachedLiveStatus: SandboxRuntimeStatus | null | undefined;
+      const resolveLiveStatus = async (): Promise<SandboxRuntimeStatus | null> => {
+        if (cachedLiveStatus !== undefined) return cachedLiveStatus;
+        if (!this.options?.sandboxStatus) {
+          cachedLiveStatus = null;
+          return null;
         }
-        return out;
-      })(),
-      deskBridge: this.deskBridge,
-      preapprovalStore: this.options?.preapprovalStore,
-      ...(typeof taskMeta['routine_id'] === 'string' ? { routineId: taskMeta['routine_id'] } : {}),
-      permissionMode: taskMeta['permission_mode'] === 'ask' ? ('ask' as const) : ('auto' as const),
-      resumedApprovals: this.db
-        .prepare(
-          `SELECT connector, destination, use_case, scope FROM approvals
+        try {
+          cachedLiveStatus = await this.options.sandboxStatus();
+        } catch {
+          cachedLiveStatus = null;
+        }
+        return cachedLiveStatus;
+      };
+      const sandboxAvailable = await resolveFrozenRunSandboxAvailableAsync(
+        this.db,
+        run.id,
+        async () => {
+          if (this.options?.sandboxStatus) {
+            const status = await resolveLiveStatus();
+            return status?.sandbox_ready === true;
+          }
+          if (this.options?.sandboxAvailable) {
+            return this.options.sandboxAvailable();
+          }
+          return Boolean(this.options?.sandboxClient);
+        },
+      );
+      const frozenPackageProfile = this.options?.sandboxStatus
+        ? await resolveFrozenRunPackageProfileAsync(this.db, run.id, async () => {
+            const status = await resolveLiveStatus();
+            return derivePackageProfileCapability(status);
+          })
+        : parseFrozenPackageProfile(
+            readRunContextValue(this.db, run.id, RUN_PACKAGE_PROFILE_CONTEXT_KEY),
+          );
+      return {
+        db: this.db,
+        dataDir: this.dataDir,
+        gateway: this.gateway,
+        approvalGate:
+          this.options?.approvalGate ??
+          ({
+            verifyAndConsumeGrant: () => {
+              throw new Error('ApprovalGate unavailable');
+            },
+          } as unknown as ApprovalGate),
+        httpConnector: this.options?.httpConnector,
+        githubConnector: this.options?.githubConnector,
+        sandboxClient: this.options?.sandboxClient ?? undefined,
+        sandboxImage: this.options?.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
+        sandboxAvailable,
+        ...(frozenPackageProfile
+          ? {
+              packageProfileAvailable: sandboxAvailable && frozenPackageProfile.available,
+              ...(frozenPackageProfile.unavailable_code
+                ? { packageProfileUnavailableCode: frozenPackageProfile.unavailable_code }
+                : {}),
+            }
+          : !sandboxAvailable
+            ? {
+                packageProfileAvailable: false,
+                packageProfileUnavailableCode: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
+              }
+            : {}),
+        mcpManager: this.options?.mcpManager,
+        browserSessionManager: this.options?.browserSessionManager,
+        emailConnector: this.options?.emailConnector,
+        expectedRecipients: (() => {
+          const raw = taskMeta['expected_recipients'];
+          if (!Array.isArray(raw)) return [];
+          const out: string[] = [];
+          for (const item of raw) {
+            if (typeof item !== 'string') continue;
+            const normalized = normalizeEmailAddress(item);
+            if (normalized && !out.includes(normalized)) out.push(normalized);
+          }
+          return out;
+        })(),
+        deskBridge: this.deskBridge,
+        preapprovalStore: this.options?.preapprovalStore,
+        ...(typeof taskMeta['routine_id'] === 'string'
+          ? { routineId: taskMeta['routine_id'] }
+          : {}),
+        permissionMode:
+          taskMeta['permission_mode'] === 'ask' ? ('ask' as const) : ('auto' as const),
+        resumedApprovals: this.db
+          .prepare(
+            `SELECT connector, destination, use_case, scope FROM approvals
            WHERE run_id = ? AND status = 'approved' AND scope = 'once'
              AND consumed_at IS NULL AND expires_at IS NOT NULL AND expires_at > ?
            ORDER BY decided_at DESC LIMIT 5`,
-        )
-        .all(run.id, new Date().toISOString()) as Array<{
-        connector: string;
-        destination: string;
-        use_case: string;
-        scope: 'once' | 'run' | 'always';
-      }>,
-      resumedCheckpoints: this.db
-        .prepare(
-          `SELECT id, title, kind, checkpoint_key, status, decision_comment, decided_at
+          )
+          .all(run.id, new Date().toISOString()) as Array<{
+          connector: string;
+          destination: string;
+          use_case: string;
+          scope: 'once' | 'run' | 'always';
+        }>,
+        resumedCheckpoints: this.db
+          .prepare(
+            `SELECT id, title, kind, checkpoint_key, status, decision_comment, decided_at
            FROM human_checkpoints
            WHERE run_id = ? AND status IN ('approved', 'changes_requested')
              AND injected_at IS NULL
            ORDER BY decided_at ASC, rowid ASC LIMIT 5`,
-        )
-        .all(run.id) as Array<{
-        id: string;
-        title: string;
-        kind: 'plan' | 'direction' | 'aesthetic' | 'spend' | 'delivery' | 'custom';
-        checkpoint_key: string | null;
-        status: 'approved' | 'changes_requested';
-        decision_comment: string | null;
-        decided_at: string | null;
-      }>,
-      markCheckpointInjected: (ids: readonly string[]) => {
-        new CheckpointStore(this.db).markInjected(ids);
-      },
-      workerId: run.worker_id ?? run.id,
-      briefVersion: getRunBriefVersion(this.db, run.id),
-      ...(this.options?.onSkillOutcome ? { onSkillOutcome: this.options.onSkillOutcome } : {}),
-      abortSignal,
-      onProgress: (state: ProgressState, reason: string) => {
-        this.emitRunProgress(run, state, reason);
-      },
-      drainSteers: () =>
-        helpers?.drainSteers ? helpers.drainSteers() : this.signalBus.drainRunSteers(run.id),
-      onRuntimeEvent: (event: import('@ailora/protocol').WorkerRuntimeEvent) => {
-        if (event.kind === 'failed') {
-          this.emitRunProgress(run, 'working', `runtime_event:${event.code}`);
-        }
-      },
-      ...(adapterKind === 'builtin'
-        ? {}
-        : {
-            onStepProgress: (step: {
-              readonly name: string;
-              readonly capability: string;
-              readonly ok: boolean;
-              readonly detailMd?: string | undefined;
-              readonly meta?: Record<string, unknown> | undefined;
-              readonly toolHash?: string | undefined;
-            }) => {
-              const idx = getNextStepIndex(this.db, run.id);
-              recordWorkerStepRow(
-                workerStepContext,
-                run.id,
-                idx,
-                step.name,
-                step.capability,
-                step.ok,
-                step.toolHash,
-                step.detailMd,
-                step.meta,
-              );
-              this.emitRunProgress(run, 'working', `step:${step.capability}`);
-            },
-          }),
-    });
+          )
+          .all(run.id) as Array<{
+          id: string;
+          title: string;
+          kind: 'plan' | 'direction' | 'aesthetic' | 'spend' | 'delivery' | 'custom';
+          checkpoint_key: string | null;
+          status: 'approved' | 'changes_requested';
+          decision_comment: string | null;
+          decided_at: string | null;
+        }>,
+        markCheckpointInjected: (ids: readonly string[]) => {
+          new CheckpointStore(this.db).markInjected(ids);
+        },
+        workerId: run.worker_id ?? run.id,
+        briefVersion: getRunBriefVersion(this.db, run.id),
+        ...(this.options?.onSkillOutcome ? { onSkillOutcome: this.options.onSkillOutcome } : {}),
+        abortSignal,
+        onProgress: (state: ProgressState, reason: string) => {
+          this.emitRunProgress(run, state, reason);
+        },
+        drainSteers: () =>
+          helpers?.drainSteers ? helpers.drainSteers() : this.signalBus.drainRunSteers(run.id),
+        onRuntimeEvent: (event: import('@ailora/protocol').WorkerRuntimeEvent) => {
+          if (event.kind === 'failed') {
+            this.emitRunProgress(run, 'working', `runtime_event:${event.code}`);
+          }
+        },
+        ...(adapterKind === 'builtin'
+          ? {}
+          : {
+              onStepProgress: (step: {
+                readonly name: string;
+                readonly capability: string;
+                readonly ok: boolean;
+                readonly detailMd?: string | undefined;
+                readonly meta?: Record<string, unknown> | undefined;
+                readonly toolHash?: string | undefined;
+              }) => {
+                const idx = getNextStepIndex(this.db, run.id);
+                recordWorkerStepRow(
+                  workerStepContext,
+                  run.id,
+                  idx,
+                  step.name,
+                  step.capability,
+                  step.ok,
+                  step.toolHash,
+                  step.detailMd,
+                  step.meta,
+                );
+                this.emitRunProgress(run, 'working', `step:${step.capability}`);
+              },
+            }),
+      };
+    };
     const persistSummary = (text: string): void => {
       withImmediateTx(this.db, () => {
         this.db
-          .prepare('UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ?')
+          .prepare(
+            "UPDATE runs SET summary_md = ?, updated_at = ? WHERE id = ? AND status = 'running'",
+          )
           .run(projectModelText(text), new Date().toISOString(), run.id);
       });
     };
@@ -2099,18 +2310,33 @@ export class RunWorker {
       } else {
         res = await adapter.execute(buildSpec(), firstContext);
       }
-      if (abortSignal.aborted) {
-        this.emitRunProgress(run, 'idle', 'run_aborted', { terminal: true });
+      const emitTerminalNonRunningExit = (
+        target: Pick<RunRow, 'id' | 'thread_id' | 'agent_role' | 'parent_run_id'>,
+        fallbackReason: string,
+      ): void => {
+        const current = this.store.getRunById(run.id);
+        const terminalFailed =
+          current &&
+          !current.parent_run_id &&
+          agentRole === 'worker' &&
+          (current.status === 'failed' || current.status === 'escalated');
+        if (terminalFailed) {
+          this.emitRunProgress(target, 'needs_attention', 'run_failed');
+        } else {
+          this.emitRunProgress(target, 'idle', fallbackReason, { terminal: true });
+        }
         this.onEventsFlushed?.();
+      };
+      if (abortSignal.aborted) {
+        emitTerminalNonRunningExit(run, 'run_aborted');
+        return;
+      }
+      let latestRun = this.store.getRunById(run.id);
+      if (!latestRun || latestRun.status !== 'running') {
+        emitTerminalNonRunningExit(run, 'run_no_longer_running');
         return;
       }
       persistSummary(res.summary);
-      let latestRun = this.store.getRunById(run.id);
-      if (!latestRun || latestRun.status !== 'running') {
-        this.emitRunProgress(run, 'idle', 'run_no_longer_running', { terminal: true });
-        this.onEventsFlushed?.();
-        return;
-      }
       const activeRun = latestRun;
       criteria = parseAcceptanceCriteriaJson(activeRun.acceptance_criteria_json);
 
@@ -2161,11 +2387,6 @@ export class RunWorker {
         let created: ReturnType<typeof gate.createPendingApproval> | undefined;
         const routineId =
           typeof taskMeta['routine_id'] === 'string' ? taskMeta['routine_id'] : undefined;
-        const runGoalRow = this.db.prepare('SELECT goal_id FROM runs WHERE id = ?').get(run.id) as
-          { goal_id: string | null } | undefined;
-        const runGoalId =
-          runGoalRow?.goal_id ??
-          (typeof taskMeta['goal_id'] === 'string' ? taskMeta['goal_id'] : null);
         if (req.precreated_approval_id) {
           const existing = gate.getById(req.precreated_approval_id);
           if (existing) {
@@ -2180,20 +2401,7 @@ export class RunWorker {
           }
         }
         if (!created) {
-          const packageIdentity =
-            req.use_case === 'worker_package_install' &&
-            /^package:[a-z0-9.+-]+:[A-Za-z0-9._-]+@[0-9a-f]{16,64}$/.test(req.destination)
-              ? req.destination
-              : undefined;
-          const approvalDetail =
-            req.detail ??
-            (packageIdentity
-              ? {
-                  package_identity: packageIdentity,
-                  package_resolved: true,
-                  ...(runGoalId ? { goal_id: runGoalId } : {}),
-                }
-              : undefined);
+          const approvalDetail = req.detail;
           const offers = buildApprovalAutonomyOffers(this.db, {
             connector: req.connector,
             destination: req.destination,
@@ -2611,7 +2819,8 @@ export class RunWorker {
         agentRole === 'worker' &&
         pipelineResult.runStatus === 'completed' &&
         pipelineResult.acceptanceStatus === 'verified_pass' &&
-        !abortSignal.aborted
+        !abortSignal.aborted &&
+        this.store.getRunById(run.id)?.status === 'running'
       ) {
         const alreadyCommitted = this.db
           .prepare(
@@ -2633,14 +2842,17 @@ export class RunWorker {
         }
       }
       if (abortSignal.aborted) {
-        this.emitRunProgress(activeRun, 'idle', 'run_aborted', { terminal: true });
-        this.onEventsFlushed?.();
+        emitTerminalNonRunningExit(activeRun, 'run_aborted');
         return;
       }
       if (pipelineResult.interruption) {
         res = pipelineResult.interruption;
         latestRun = this.store.getRunById(run.id);
-        if (latestRun && (await handleHumanInterruption())) return;
+        if (!latestRun || latestRun.status !== 'running') {
+          emitTerminalNonRunningExit(activeRun, 'run_no_longer_running');
+          return;
+        }
+        if (await handleHumanInterruption()) return;
         res = {
           ...res,
           status: 'failed' as const,
@@ -2651,8 +2863,7 @@ export class RunWorker {
       }
       latestRun = this.store.getRunById(run.id);
       if (!latestRun || latestRun.status !== 'running') {
-        this.emitRunProgress(activeRun, 'idle', 'run_no_longer_running', { terminal: true });
-        this.onEventsFlushed?.();
+        emitTerminalNonRunningExit(activeRun, 'run_no_longer_running');
         return;
       }
       const nowIso = new Date().toISOString();
@@ -2761,14 +2972,52 @@ export class RunWorker {
     } catch (err) {
       const message = err instanceof Error ? err.message : '任务执行异常';
       let cancelledOrAborted = abortSignal.aborted;
+      const failNowIso = new Date().toISOString();
+      const safeFailTitle =
+        projectModelText(run.title || '这项任务')
+          .trim()
+          .slice(0, 80) || '这项任务';
+      const userFailSummary = `「${safeFailTitle}」执行时遇到异常，已经先停在这里。你可以让我重试，或调整要求后再试。`;
+      let transitionedByCatch = false;
       try {
         const current = this.store.getRunById(run.id);
-        if (current?.status === 'cancelled') cancelledOrAborted = true;
+        if (
+          current?.status === 'cancelled' ||
+          current?.status === 'paused' ||
+          current?.status === 'interrupted' ||
+          current?.status === 'completed'
+        ) {
+          cancelledOrAborted = true;
+        } else if (current?.status === 'failed' || current?.status === 'escalated') {
+          // Watchdog or another terminal failure path already transitioned this run and may
+          // have aborted the pool slot; preserve needs_attention instead of clobbering to idle.
+          cancelledOrAborted = false;
+        }
         if (current && current.status === 'running') {
+          persistSummary(userFailSummary);
           this.store.transitionRun(run.id, 'failed', {
             reason: message.slice(0, 300),
             acceptanceStatus: 'failed',
           });
+          transitionedByCatch = true;
+        }
+        if (
+          transitionedByCatch &&
+          !cancelledOrAborted &&
+          !run.parent_run_id &&
+          normalizeRunAgentRole(run.agent_role) === 'worker' &&
+          run.sop_id !== 'sop.reminder.deliver'
+        ) {
+          const existingReply = this.db
+            .prepare("SELECT 1 FROM messages WHERE run_id = ? AND role = 'ailora' LIMIT 1")
+            .get(run.id);
+          if (!existingReply) {
+            this.postRunReplyToThread(deliveryThreadId, run.id, userFailSummary, failNowIso, {
+              includeDeliverables: false,
+              messageRunId: run.id,
+              acceptanceStatus: 'failed',
+            });
+          }
         }
       } catch {
         // best-effort terminal transition; never mask the original failure

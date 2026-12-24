@@ -160,7 +160,6 @@ const GRANT_KIND_ORDER: Readonly<Record<string, number>> = {
   email_recipient: 1,
   site: 2,
   read_source: 3,
-  package_set: 4,
 };
 
 function describeGrantDetail(
@@ -506,11 +505,13 @@ export function SecuritySection({
   };
 
   const webEnabled = approvalPolicy?.web_fetch !== 'ask';
-  const authorizationRows = [...authorizations].sort(
-    (left, right) =>
-      (GRANT_KIND_ORDER[left.kind] ?? 9) - (GRANT_KIND_ORDER[right.kind] ?? 9) ||
-      right.created_at.localeCompare(left.created_at),
-  );
+  const authorizationRows = [...authorizations]
+    .filter((row) => row.kind !== 'package_set')
+    .sort(
+      (left, right) =>
+        (GRANT_KIND_ORDER[left.kind] ?? 9) - (GRANT_KIND_ORDER[right.kind] ?? 9) ||
+        right.created_at.localeCompare(left.created_at),
+    );
   const recentActivity = recentPermissionActivity.slice(0, 5);
   const emailPresetReady =
     !emailAdvancedTouched && presetForEmailAddress(emailAddressInput) !== null;

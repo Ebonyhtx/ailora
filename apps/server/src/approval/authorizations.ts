@@ -258,11 +258,6 @@ function viewForGrant(
       : routineId
         ? 'Only for the linked task'
         : `Only reads these sources: ${detailDestinations}`;
-  } else if (grant.kind === 'package_set') {
-    titleZh = '依赖 · 这个项目里声明的包';
-    titleEn = 'Dependencies · packages declared in this project';
-    detailZh = '只允许安装当前项目声明的依赖；依赖清单变化后会重新问。';
-    detailEn = 'Allows only dependencies declared by this project; changed manifests ask again.';
   }
 
   const expiresAt = parseIsoOrNull(grant.expires_at);
@@ -319,6 +314,8 @@ export function listActiveAuthorizations(
   const store = new AutonomyGrantStore(db);
   const entries: AutonomyGrantView[] = [];
   for (const grant of store.listActive(nowMs)) {
+    // ADR-0086: historical package_set grants are retired and never projected in Settings.
+    if (grant.kind === 'package_set') continue;
     if (grant.kind === 'site' || grant.kind === 'read_source' || grant.kind === 'email_recipient') {
       const constraints = readConstraints(grant);
       if (constraints.run_id && !isActiveRunRow(db, constraints.run_id)) continue;
@@ -365,11 +362,15 @@ function auditActionSummary(input: {
         summaryEn: `Read ${label} on its own`,
       };
     }
-    if (kind === 'package_set' || useCase === 'worker_package_install') {
+    if (
+      reasonCode === 'task_workspace_package_registry' ||
+      kind === 'package_set' ||
+      useCase === 'worker_package_install'
+    ) {
       return {
         eventKind: 'auto',
-        summaryZh: '自己安装了项目里声明的依赖',
-        summaryEn: 'Installed declared project dependencies on its own',
+        summaryZh: '自己在任务环境里安装了声明的依赖',
+        summaryEn: 'Installed declared dependencies inside the task sandbox',
       };
     }
     if (kind === 'project' || reasonCode === 'own_workspace_reversible') {

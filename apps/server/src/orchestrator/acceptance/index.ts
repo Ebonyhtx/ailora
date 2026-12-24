@@ -18,6 +18,7 @@ import {
 } from '../../worker/evaluator/index.js';
 import type { RunRow } from '../checkpointer.js';
 import { normalizeRunAgentRole } from '../agent-roles.js';
+import { clearRunAcceptancePhase, setRunAcceptancePhase } from '../watchdog.js';
 import {
   ACCEPTANCE_BUDGET_RESUME_DELIVERABLES_KEY,
   ACCEPTANCE_PENDING_GATE_DELIVERABLES_KEY,
@@ -143,7 +144,18 @@ function isBillingReasonText(text: string): boolean {
 export async function runAcceptancePipeline(
   input: RunAcceptancePipelineInput,
 ): Promise<RunAcceptancePipelineResult> {
-  return runWorkerAcceptancePipeline(input);
+  if (!input.abortSignal.aborted && input.store.getRunById(input.run.id)?.status === 'running') {
+    setRunAcceptancePhase(input.db, input.run.id, {
+      phase: 'acceptance',
+      started_at: new Date().toISOString(),
+      budget_ms: 180_000,
+    });
+  }
+  try {
+    return await runWorkerAcceptancePipeline(input);
+  } finally {
+    clearRunAcceptancePhase(input.db, input.run.id);
+  }
 }
 
 async function runWorkerAcceptancePipeline(
@@ -373,10 +385,19 @@ async function runWorkerAcceptancePipeline(
     };
   };
 
+  const isRunTerminatedOrAborted = (): boolean =>
+    input.abortSignal.aborted || store.getRunById(run.id)?.status !== 'running';
+
   refreshLatestBrief();
+  if (isRunTerminatedOrAborted()) {
+    return makeCancelledResult();
+  }
   if (res.status === 'completed') {
     collectAndReconcile();
     inspection = await inspectCurrent();
+    if (isRunTerminatedOrAborted()) {
+      return makeCancelledResult();
+    }
 
     const finishUnrepaired = async (params: {
       readonly failureClass: FailureClass;
@@ -484,7 +505,7 @@ async function runWorkerAcceptancePipeline(
     const finishRepairFailure = async (repairRes: WorkerRunResult): Promise<boolean> => {
       // Returns true when the pipeline should stop with this state (early return handled).
       res = repairRes;
-      if (input.abortSignal.aborted) {
+      if (isRunTerminatedOrAborted()) {
         res = { ...res, status: 'cancelled' };
         repairAbortedResult = makeCancelledResult();
         return true;
@@ -580,6 +601,11 @@ async function runWorkerAcceptancePipeline(
       refreshLatestBrief();
       collectAndReconcile();
       inspection = await inspectCurrent();
+      if (isRunTerminatedOrAborted()) {
+        res = { ...res, status: 'cancelled' };
+        repairAbortedResult = makeCancelledResult();
+        return true;
+      }
       return false;
     };
 
@@ -614,6 +640,7 @@ async function runWorkerAcceptancePipeline(
             ? 'missing_artifact'
             : 'deliverable_defect';
         allEvidence = evidenceFromInspection(inspection.acceptance_evidence, allEvidence);
+        clearRunAcceptancePhase(db, run.id);
         const repairOutcome = await runReservedDefectRepair({
           db,
           store,
@@ -625,11 +652,22 @@ async function runWorkerAcceptancePipeline(
           failureClass,
           fingerprints: failureFingerprintSet({ inspection }),
           inspection,
+          abortSignal: input.abortSignal,
           executeAttempt: runOneAttempt,
           ...(input.onProgress ? { onProgress: input.onProgress } : {}),
           persistAcceptanceDecision,
         });
         taskState = repairOutcome.taskState;
+        if (isRunTerminatedOrAborted() || repairOutcome.reason === 'run_not_running') {
+          repairAbortedResult = makeCancelledResult();
+          done = true;
+          break;
+        }
+        setRunAcceptancePhase(db, run.id, {
+          phase: 'acceptance',
+          started_at: new Date().toISOString(),
+          budget_ms: 180_000,
+        });
         if (!repairOutcome.reserved) {
           if (repairOutcome.oscillating) {
             await finishUnrepaired({
@@ -762,6 +800,13 @@ async function runWorkerAcceptancePipeline(
         ...(input.browserPort ? { browserPort: input.browserPort } : {}),
         ...(input.approvalGate ? { approvalGate: input.approvalGate } : {}),
       });
+      // If the subject run was terminated externally (e.g. cancelled/watchdog) while the
+      // evaluator was running, bail out cleanly before mutating acceptance state or presenting.
+      if (isRunTerminatedOrAborted()) {
+        repairAbortedResult = makeCancelledResult();
+        done = true;
+        break;
+      }
       verification = evalOutcome.decision;
       verificationRefs = [verification.verification_id];
       allEvidence = mergeVerificationEvidence(allEvidence, verification);
@@ -875,6 +920,7 @@ async function runWorkerAcceptancePipeline(
 
       // needs_fix / reject → defect repair under cost hard gate + fuses.
       failureClass = 'deliverable_defect';
+      clearRunAcceptancePhase(db, run.id);
       const repairOutcome = await runReservedDefectRepair({
         db,
         store,
@@ -886,11 +932,22 @@ async function runWorkerAcceptancePipeline(
         failureClass,
         fingerprints: failureFingerprintSet({ verification }),
         verification,
+        abortSignal: input.abortSignal,
         executeAttempt: runOneAttempt,
         ...(input.onProgress ? { onProgress: input.onProgress } : {}),
         persistAcceptanceDecision,
       });
       taskState = repairOutcome.taskState;
+      if (isRunTerminatedOrAborted() || repairOutcome.reason === 'run_not_running') {
+        repairAbortedResult = makeCancelledResult();
+        done = true;
+        break;
+      }
+      setRunAcceptancePhase(db, run.id, {
+        phase: 'acceptance',
+        started_at: new Date().toISOString(),
+        budget_ms: 180_000,
+      });
       if (!repairOutcome.reserved) {
         if (repairOutcome.oscillating) {
           setTaskPausedReason(db, rootRunId, 'oscillation_detected', 'oscillation_detected');
@@ -955,6 +1012,7 @@ async function runWorkerAcceptancePipeline(
     }
 
     if (repairAbortedResult) return repairAbortedResult;
+    if (isRunTerminatedOrAborted()) return makeCancelledResult();
 
     if (res.status === 'completed' && machineAccepted) {
       // Orthogonal human gate only after Layer 0 + machine evaluator succeeded.
@@ -1356,7 +1414,7 @@ async function runWorkerAcceptancePipeline(
   }
 
   // Initial result was failed/cancelled/interrupted (non-completed path).
-  if (res.status === 'cancelled') {
+  if (res.status === 'cancelled' || isRunTerminatedOrAborted()) {
     return makeCancelledResult();
   }
   if (res.status === 'interrupted') {
@@ -1375,7 +1433,16 @@ async function runWorkerAcceptancePipeline(
   if (workerRetryReservation) {
     taskState = workerRetryReservation.state;
     input.onProgress?.({ state: 'working', reason: 'worker_retry' });
+    clearRunAcceptancePhase(db, run.id);
     const retryRes = await runOneAttempt({ idempotencyKey: workerRetryReservation.key });
+    if (isRunTerminatedOrAborted()) {
+      return makeCancelledResult();
+    }
+    setRunAcceptancePhase(db, run.id, {
+      phase: 'acceptance',
+      started_at: new Date().toISOString(),
+      budget_ms: 180_000,
+    });
     if (retryRes.status === 'interrupted') {
       return makeBlockedInterruptionResult(
         retryRes,
@@ -1464,7 +1531,9 @@ async function runWorkerAcceptancePipeline(
     unresolved:
       failureClass === 'worker_failed'
         ? [res.errorMessage ?? res.summary].filter(Boolean).slice(0, 4)
-        : [],
+        : failureClass === 'env_unavailable'
+          ? [res.errorMessage ?? res.summary].filter(Boolean).slice(0, 2)
+          : [],
     taskState,
     presentationContext: {
       title: runtimeSafeTitle(run),
