@@ -3192,7 +3192,9 @@ export function ChatStream({
                               setSelectedOfferByMsg((prev) => ({ ...prev, [msg.id]: '' }))
                             }
                           >
-                            {copy.chat.approvalOfferOnce}
+                            {slip.use_case === 'email_send' || slip.use_case === 'send_email'
+                              ? copy.chat.approvalOfferSendOnce
+                              : copy.chat.approvalOfferOnce}
                           </QuestionnaireChoice>
                         </QuestionnaireChoices>
                         {selectedOffer ? (

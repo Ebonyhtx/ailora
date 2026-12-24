@@ -4119,9 +4119,7 @@ async function main() {
           }),
         );
         await settings.getByRole('tab', { name: /插件|Plugins/ }).click();
-        await settings
-          .getByText('Ailora 内置工作手则')
-          .waitFor({ state: 'visible', timeout: 5000 });
+        await settings.getByText('Ailora 内置技能').waitFor({ state: 'visible', timeout: 5000 });
         await settings.getByRole('button', { name: '添加插件' }).click();
         await settings.getByRole('combobox', { name: '安装来源' }).click();
         await page.getByRole('option', { name: '本地目录', exact: true }).click();

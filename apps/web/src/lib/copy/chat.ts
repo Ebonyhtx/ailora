@@ -93,6 +93,7 @@ export interface ChatCopy {
   readonly trustWithdrawHint: string;
   readonly approvalOfferToggle: string;
   readonly approvalOfferOnce: string;
+  readonly approvalOfferSendOnce: string;
   readonly eyebrowPlugins: string;
   readonly pluginActionFallbackTitle: string;
   readonly labelPlugin: string;
@@ -479,6 +480,7 @@ export const CHAT_ZH: ChatCopy = {
   trustWithdrawHint: '随时可在 设置 → 权限与凭据 收回',
   approvalOfferToggle: '以后这类不用再问我？',
   approvalOfferOnce: '只做这一次',
+  approvalOfferSendOnce: '只发这一次',
   eyebrowPlugins: '插件',
   pluginActionFallbackTitle: '插件操作',
   labelPlugin: '插件',
@@ -880,6 +882,7 @@ export const CHAT_EN: ChatCopy = {
   trustWithdrawHint: 'You can withdraw this anytime in Settings → Permissions & Credentials',
   approvalOfferToggle: 'Ask me again next time?',
   approvalOfferOnce: 'Just this once',
+  approvalOfferSendOnce: 'Send just this once',
   eyebrowPlugins: 'Plugins',
   pluginActionFallbackTitle: 'Plugin action',
   labelPlugin: 'Plugin',

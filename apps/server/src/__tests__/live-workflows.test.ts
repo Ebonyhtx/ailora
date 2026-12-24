@@ -2069,6 +2069,52 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         }),
       );
 
+      // Conflicting explicit presentations of the same item in one call are rejected atomically
+      // (no display-layer merge/deduplication).
+      const conflictingRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'file',
+            title: '微卡应用.html',
+            mime_type: 'text/html',
+            bytes: 10,
+            library_item_id: 'lib_media_micro',
+          },
+          {
+            type: 'board_preview',
+            board_id: 'brd_media_micro',
+            slug: 'media-micro',
+            title: '微卡应用',
+          },
+        ],
+      })) as { ok: boolean; rendered_count?: number; issues?: string[] };
+      expect(conflictingRes.ok).toBe(false);
+      expect(conflictingRes.rendered_count).toBe(0);
+      expect(conflictingRes.issues).toContain('conflicting_library_presentation:lib_media_micro');
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeAmbiguous + 1);
+      const duplicateBlocksRes = (await runTool(tools.present_media!, {
+        blocks: [
+          {
+            type: 'file',
+            title: '微卡应用.html',
+            mime_type: 'text/html',
+            bytes: 10,
+            library_item_id: 'lib_media_micro',
+          },
+          {
+            type: 'file',
+            title: '微卡应用.html',
+            mime_type: 'text/html',
+            bytes: 10,
+            library_item_id: 'lib_media_micro',
+          },
+        ],
+      })) as { ok: boolean; rendered_count?: number; issues?: string[] };
+      expect(duplicateBlocksRes.ok).toBe(false);
+      expect(duplicateBlocksRes.rendered_count).toBe(0);
+      expect(duplicateBlocksRes.issues).toContain('duplicate_library_presentation:lib_media_micro');
+      expect(emittedGalleryBlocks).toHaveLength(emittedBeforeAmbiguous + 1);
+
       // Multi-file / backend-dependent app bundles cannot be exported as a single runnable HTML
       // file: library_item_ids returns only show_app, and an explicit file block is rejected.
       const emittedBeforeBundleChecks = emittedGalleryBlocks.length;

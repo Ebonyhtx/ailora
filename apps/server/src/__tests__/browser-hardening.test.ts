@@ -988,10 +988,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
       h.engine.plannedEffects['#send-message'] = ['form_submit'];
       h.engine.plannedEffects['#delete-account'] = ['unsafe_http_method'];
       h.engine.plannedEffects['#open-menu'] = ['form_submit'];
-      for (const [selector, expectedEffect] of [
-        ['#send-message', 'form_submit'],
-        ['#delete-account', 'unsafe_http_method'],
-      ] as const) {
+      for (const selector of ['#send-message', '#delete-account'] as const) {
         const denied = await h.sessionManager
           .performAction({ session_id: session.id, action: 'click', selector })
           .catch((err: unknown) => err);
@@ -1002,13 +999,17 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
               use_case?: string;
               risk_tier?: string;
               allowed_scopes?: string[];
+              impact_summary?: string;
               detail?: { effects?: string[] };
             }
           | undefined;
         expect(request?.use_case).toBe('browser_click');
         expect(request?.risk_tier).toBe('medium');
         expect(request?.allowed_scopes).toEqual(['once']);
-        expect(request?.detail?.effects).toContain(expectedEffect);
+        // The card wording covers potential submits; the fresh once approval itself covers
+        // every observed effect channel, while site grants stay limited to upload/download.
+        expect(request?.impact_summary).toContain('提交表单');
+        expect(request?.detail?.effects).toEqual(['upload', 'download']);
       }
       // Human-direct actions via the authenticated user endpoint are the user's own
       // decision; external-effect clicks are not double-gated (payment still is).

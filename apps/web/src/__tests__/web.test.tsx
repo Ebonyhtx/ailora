@@ -6465,8 +6465,8 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
   };
   const builtinPlugin: PluginRecord = {
     name: 'ailora-builtin',
-    display_name: 'Ailora 内置',
-    description: '内置工作手则',
+    display_name: 'Ailora 内置技能',
+    description: '内置技能',
     version: '1.0.0',
     source_type: 'builtin',
     manifest_sha256: 'e'.repeat(64),
@@ -6536,7 +6536,7 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
     );
 
     expect(screen.getByText('系统内置')).toBeTruthy();
-    expect(screen.getAllByText('Ailora 内置').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Ailora 内置技能').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('Demo 插件')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '检查' }));

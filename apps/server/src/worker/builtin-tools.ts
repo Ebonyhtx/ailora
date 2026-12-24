@@ -1594,18 +1594,18 @@ export function createBuiltinWorkerTools(
           return { ok: false, error: saved.error ?? 'Failed to save skill playbook.' };
         }
         const sid = startStep(
-          `沉淀工作手则：${saved.entry.slug}`,
+          `沉淀工作手册：${saved.entry.slug}`,
           'worker.save_skill',
           `保存至插件 \`${saved.pluginName ?? 'plugin'}\`（skills/${saved.entry.slug}/SKILL.md）`,
         );
         endStep(
           sid,
-          `沉淀工作手则：${saved.entry.slug}`,
+          `沉淀工作手册：${saved.entry.slug}`,
           'worker.save_skill',
           true,
           saved.pendingApproval
-            ? `已存入工作手则 \`${saved.entry.slug}\`，需在插件页批准作用域后生效。`
-            : `已存入工作手则 \`${saved.entry.slug}\`。`,
+            ? `已存入工作手册 \`${saved.entry.slug}\`，需在插件页批准作用域后生效。`
+            : `已存入工作手册 \`${saved.entry.slug}\`。`,
         );
         return {
           ok: true,

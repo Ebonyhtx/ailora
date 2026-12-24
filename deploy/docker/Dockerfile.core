@@ -20,6 +20,7 @@ RUN pnpm install --frozen-lockfile --prod=false
 COPY packages packages
 COPY apps/server apps/server
 COPY apps/web apps/web
+COPY docs/skills docs/skills
 COPY scripts/generate-theme-css.mjs scripts/
 RUN pnpm --filter @ailora/protocol build \
   && pnpm --filter @ailora/design-tokens build \
@@ -28,7 +29,8 @@ RUN pnpm --filter @ailora/protocol build \
   && pnpm --filter @ailora/web build
 RUN pnpm --filter @ailora/server --prod --legacy deploy /out/server \
   && test -f /out/server/dist/main.js \
-  && test -d /out/server/dist/db/migrations
+  && test -d /out/server/dist/db/migrations \
+  && test -d /out/server/dist/docs/skills
 
 FROM gcr.io/distroless/nodejs24-debian12:nonroot AS runtime
 WORKDIR /app

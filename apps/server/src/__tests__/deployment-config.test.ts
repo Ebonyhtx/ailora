@@ -300,6 +300,19 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
     expect(agentE2e).not.toContain('以后同范围都准许');
   });
 
+  it('packages built-in system skills into the production server bundle', () => {
+    const pkg = JSON.parse(read('apps/server/package.json')) as {
+      readonly scripts?: { readonly build?: string };
+    };
+    expect(pkg.scripts?.build).toContain("fs.cpSync('../../docs/skills','dist/docs/skills'");
+    const core = read('deploy/docker/Dockerfile.core');
+    expect(core).toContain('COPY docs/skills docs/skills');
+    expect(core).toContain('test -d /out/server/dist/docs/skills');
+    expect(read('apps/server/src/config/builtin-skills.ts')).toContain(
+      "resolve(moduleDir, '..', 'docs', 'skills')",
+    );
+  });
+
   it('fixes Dockerfiles and unifies release image paths and tags', () => {
     const core = read('deploy/docker/Dockerfile.core');
     const broker = read('deploy/docker/Dockerfile.broker');

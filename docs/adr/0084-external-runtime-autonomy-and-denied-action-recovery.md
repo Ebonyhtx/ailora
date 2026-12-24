@@ -224,7 +224,7 @@ This ADR adds Phase 3 without introducing any external/extra LLM reviewer, class
 - §3.7 review: main/worker prompts and tool descriptions stay concise and consistent; the
   worker tool contract explicitly documents the `ERR_POLICY_DENIED` shape and safe
   replanning; the read-only verifier/evaluator prompt and packet receive no permission,
-  grant, approval or checkpoint policy. `AILORA_HANDBOOK_VERSION` is bumped to `1.14.0` and
+  grant, approval or checkpoint policy. `AILORA_HANDBOOK_VERSION` is bumped to `1.14.0` (later `1.15.0` by the ADR-0083 follow-up) and
   `docs/18-ailora-self-handbook.md`, `docs/core/03-security-privacy.md`, `docs/17` and the
   manual index are synchronized.
 

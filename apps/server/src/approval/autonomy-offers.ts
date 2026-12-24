@@ -14,6 +14,7 @@ import {
 } from '@ailora/protocol';
 import {
   classifyPermissionRequest,
+  hasPaymentSensitiveBrowserEffect,
   normalizeReadConnector,
   normalizeReadDestination,
   type PermissionDetail,
@@ -431,6 +432,10 @@ function buildSiteOffer(input: {
   if (!input.routineId && (!input.runId || input.runId === 'browser')) return [];
   const host = hostLabel(origin);
   if (input.effects.includes('unknown')) return [];
+  // Site grants never auto-approve payment-capable effects (form submits / unsafe HTTP
+  // methods); offering a long-lived scope for them would be a dead promise. They stay
+  // fresh-once only, and no grant/offer is created.
+  if (hasPaymentSensitiveBrowserEffect(input.effects)) return [];
   const externalEffects = input.effects.filter((effect) => effect !== 'read_only');
   const isExternal = externalEffects.length > 0;
   const routineScoped = Boolean(input.routineId);
@@ -457,12 +462,12 @@ function buildSiteOffer(input: {
         details_zh: [
           `网站：${origin}`,
           `允许：${labels.zh}`,
-          '付款、删除、发送和凭据填充仍会先问你',
+          '提交表单、付款、删除、发送和凭据填充仍会先问你',
         ],
         details_en: [
           `Site: ${origin}`,
           `Allows: ${labels.en}`,
-          'Payments, deletion, sending, and credentials still ask first',
+          'Form submits, payments, deletion, sending, and credentials still ask first',
         ],
         risk_note_zh: '随时可在 设置 → 权限与凭据 收回。',
         risk_note_en: 'You can withdraw this anytime in Settings → Permissions & Credentials.',

@@ -273,7 +273,7 @@ export function registerSystemRoutes(
         label: '发件邮箱',
         count: count('SELECT COUNT(*) AS cnt FROM email_accounts'),
       },
-      { kind: 'skills', label: '自定义插件与工作手则', count: customSkills },
+      { kind: 'skills', label: '自定义插件与工作手册', count: customSkills },
       {
         kind: 'runner',
         label: '外部 Runner 设备',

@@ -842,8 +842,8 @@ export class PluginService {
       const existingByKey = new Map(existingCompRows.map((r) => [r.component_key, r]));
       this.upsertPluginRow({
         name: BUILTIN_PLUGIN_NAME,
-        displayName: 'Ailora 内置工作手则',
-        description: '随应用提供的只读系统技能（内置插件）',
+        displayName: 'Ailora 内置技能',
+        description: '随应用提供的只读技能（内置插件）',
         version: '1.0.0',
         sourceType: 'builtin',
         sourceRef: null,

@@ -57,9 +57,11 @@ describe('Phase 2 sender email settings card', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '添加发件邮箱' }));
     expect(screen.getByText('添加发件邮箱')).toBeTruthy();
+    expect(screen.queryByText(copy.settings.security.emailPresetNote)).toBeNull();
 
     const addressInput = screen.getByLabelText('邮箱地址') as HTMLInputElement;
     fireEvent.change(addressInput, { target: { value: 'friend@example.com' } });
+    expect(screen.getByText(copy.settings.security.emailPresetNote)).toBeTruthy();
 
     const advancedTrigger = screen.getByRole('button', { name: '高级设置' });
     expect(advancedTrigger.getAttribute('aria-expanded')).toBe('false');
@@ -170,6 +172,14 @@ describe('Phase 2 sender email settings card', () => {
       }),
     );
     expect(onUpdateEmailAccount.mock.calls[0]?.[1]).not.toHaveProperty('auth_code');
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑发件邮箱' }));
+    fireEvent.click(screen.getByRole('button', { name: '高级设置' }));
+    fireEvent.change(screen.getByLabelText('发信服务器'), { target: { value: 'evil.example' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(onNotify).toHaveBeenCalledWith(copy.settings.security.emailReauthRequired, 'error');
+    expect(onUpdateEmailAccount).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
 
     fireEvent.click(screen.getByRole('button', { name: '删除发件邮箱' }));
     expect(screen.getByText(copy.settings.security.emailDeleteConfirmTitle)).toBeTruthy();
@@ -343,7 +353,7 @@ describe('Phase 2 email approval card provenance and taint warnings', () => {
     const toggle = screen.getByRole('button', { name: '以后这类不用再问我？' });
     fireEvent.click(toggle);
     expect(screen.getByRole('radio', { name: /以后发给 friend@example\.com/ })).toBeTruthy();
-    expect(screen.getByRole('radio', { name: '只做这一次' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: '只发这一次' })).toBeTruthy();
   });
 
   it('shows the external-content warning and no long-term offers for a tainted recipient', () => {

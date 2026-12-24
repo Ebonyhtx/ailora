@@ -213,15 +213,18 @@ function viewForGrant(
     const hostDetail = clipText(host, 400);
     const rawConstraints = grant.constraints as { readonly allow_external_change?: unknown };
     const externalChange = rawConstraints.allow_external_change === true;
+    // Site grants only auto-approve non-payment effects (read-only interactions, uploads,
+    // downloads); form submits/unsafe HTTP methods always ask fresh once, so the label must
+    // never promise submitted changes.
     const browserAction = externalChange
-      ? '提交或更改页面内容'
+      ? '上传或下载页面内容'
       : constraints.legacy_action_class
-        ? '操作页面'
+        ? '操作页面，不含提交表单'
         : '查看页面';
     const browserActionEn = externalChange
-      ? 'submit or change page content'
+      ? 'upload or download page content'
       : constraints.legacy_action_class
-        ? 'interact with pages'
+        ? 'interact with pages; no form submits'
         : 'view pages';
     titleZh = `网站 · ${hostZh}（${browserAction}）`;
     titleEn = `Site · ${hostEn} (${browserActionEn})`;
@@ -347,8 +350,7 @@ export function revokeAuthorization(input: {
 function auditActionSummary(input: {
   readonly action: string;
   readonly metadata: Record<string, unknown>;
-  readonly targetRef: string | null;
-}): { eventKind: 'auto' | 'asked' | 'granted'; summaryZh: string; summaryEn: string } | null {
+}): { eventKind: 'auto'; summaryZh: string; summaryEn: string } | null {
   const metadata = input.metadata;
   const destination = typeof metadata['destination'] === 'string' ? metadata['destination'] : '';
   const useCase = typeof metadata['use_case'] === 'string' ? metadata['use_case'] : '';
@@ -398,15 +400,10 @@ function auditActionSummary(input: {
     };
   }
   if (input.action === 'email.sent') {
-    const subject = typeof metadata['subject'] === 'string' ? metadata['subject'].trim() : '';
     return {
       eventKind: 'auto',
-      summaryZh: subject
-        ? `把《${subject}》发给了 ${destination || '收件人'}`
-        : `把整理好的内容发给了 ${destination || '收件人'}`,
-      summaryEn: subject
-        ? `Sent "${subject}" to ${destination || 'the recipient'}`
-        : `Sent prepared content to ${destination || 'the recipient'}`,
+      summaryZh: `把整理好的内容发给了 ${destination || '收件人'}`,
+      summaryEn: `Sent prepared content to ${destination || 'the recipient'}`,
     };
   }
   if (input.action === 'checkpoint.auto_passed') {
@@ -414,27 +411,6 @@ function auditActionSummary(input: {
       eventKind: 'auto',
       summaryZh: '自己检查并交付了本地结果',
       summaryEn: 'Checked and delivered a local result on its own',
-    };
-  }
-  if (input.action === 'autonomy_grant.created') {
-    return {
-      eventKind: 'granted',
-      summaryZh: '你允许了一件可以自己做的事',
-      summaryEn: 'You allowed Ailora to handle something on its own',
-    };
-  }
-  if (input.action === 'approval.created' || input.action === 'checkpoint.created') {
-    return {
-      eventKind: 'asked',
-      summaryZh: '遇到需要你点头的事，先问了你',
-      summaryEn: 'Asked you before continuing',
-    };
-  }
-  if (input.action === 'approval.approved' || input.action === 'checkpoint.approved') {
-    return {
-      eventKind: 'granted',
-      summaryZh: destination ? `你允许了：${destination}` : '你允许了一次操作',
-      summaryEn: destination ? `You approved: ${destination}` : 'You approved an action',
     };
   }
   return null;
@@ -458,13 +434,9 @@ export function listPermissionActivity(
 ): readonly PermissionActivityView[] {
   const rows = db
     .prepare(
-      `SELECT id, timestamp, action, target_ref, metadata_json
+      `SELECT id, timestamp, action, metadata_json
        FROM audit_logs
-       WHERE action IN (
-         'permission.auto_allowed', 'email.sent', 'checkpoint.auto_passed',
-         'autonomy_grant.created', 'approval.created', 'approval.approved',
-         'checkpoint.created', 'checkpoint.approved'
-       )
+       WHERE action IN ('permission.auto_allowed', 'email.sent', 'checkpoint.auto_passed')
        ORDER BY timestamp DESC, rowid DESC
        LIMIT 120`,
     )
@@ -472,7 +444,6 @@ export function listPermissionActivity(
     id: string;
     timestamp: string;
     action: string;
-    target_ref: string | null;
     metadata_json: string | null;
   }>;
   const out: PermissionActivityView[] = [];
@@ -480,11 +451,23 @@ export function listPermissionActivity(
     if (out.length >= limit) break;
     const createdAt = parseIsoOrNull(row.timestamp);
     if (!createdAt) continue;
-    const summary = auditActionSummary({
-      action: row.action,
-      metadata: safeMetadata(row.metadata_json),
-      targetRef: row.target_ref,
-    });
+    const metadata = safeMetadata(row.metadata_json);
+    // A successful automatic email records both its grant consumption and the real send;
+    // the sent event is the user-facing action, so avoid showing the same email twice.
+    if (
+      row.action === 'permission.auto_allowed' &&
+      (metadata['kind'] === 'email_recipient' ||
+        metadata['use_case'] === 'email_send' ||
+        metadata['use_case'] === 'send_email')
+    ) {
+      continue;
+    }
+    // A one-off human-approved send is not something Ailora did on its own; that history
+    // belongs in Footprints and the approval itself, not in this autonomous actions list.
+    if (row.action === 'email.sent' && typeof metadata['approval_id'] === 'string') {
+      continue;
+    }
+    const summary = auditActionSummary({ action: row.action, metadata });
     if (!summary) continue;
     const parsed = PermissionActivityViewSchema.safeParse({
       id: row.id,
@@ -592,7 +575,6 @@ export function getRunPermissionSummary(db: DatabaseSync, runId: string): RunPer
     const summary = auditActionSummary({
       action: row.action,
       metadata: safeMetadata(row.metadata_json),
-      targetRef: row.target_ref,
     });
     if (!summary) continue;
     const parsed = PermissionActivityViewSchema.safeParse({

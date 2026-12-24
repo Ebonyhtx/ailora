@@ -5646,7 +5646,7 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
         title_zh: '只读 · example.com',
         scope: { connector: 'http', destinations: ['example.com'] },
       });
-      expect(list1.recent_activity.some((item) => item.event_kind === 'granted')).toBe(true);
+      expect(list1.recent_activity).toEqual([]);
       const grantId = list1.items[0]!.id;
 
       // A second approval for the same capability tuple merges into the same grant.

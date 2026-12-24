@@ -5,9 +5,10 @@ import {
   ConnectorPolicyStore,
   PreapprovalStore,
   listActiveAuthorizations,
+  listPermissionActivity,
   revokeAuthorization,
 } from '../approval/index.js';
-import { openAiloraDatabase, runMigrations } from '../db/index.js';
+import { appendAuditLog, openAiloraDatabase, runMigrations } from '../db/index.js';
 import { RunStore } from '../orchestrator/index.js';
 
 const T0 = Date.parse('2026-12-17T10:00:00.000Z');
@@ -196,7 +197,7 @@ describe('ADR-0053 connector policy honesty and unified authorization view', () 
         run_id: run.id,
         detail_zh: '只在这次任务里有效',
       });
-      expect(siteEntry.title_zh).toBe('网站 · shop.example.com（操作页面）');
+      expect(siteEntry.title_zh).toBe('网站 · shop.example.com（操作页面，不含提交表单）');
 
       // A run-scoped site grant disappears once its task reaches a terminal state.
       db.prepare("UPDATE runs SET status = 'completed' WHERE id = ?").run(run.id);
@@ -263,6 +264,140 @@ describe('ADR-0053 connector policy honesty and unified authorization view', () 
       expect(
         `${entry.title_zh} ${entry.title_en} ${entry.detail_zh} ${entry.detail_en}`,
       ).not.toContain('rnr_book');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('lists only recent automatic actions in permission activity, never approval or checkpoint history', () => {
+    const db = setup();
+    try {
+      const at = (offsetMs: number): string => new Date(T0 + offsetMs).toISOString();
+      // Ordinary delivery checkpoints, approval history and grant creation are not things
+      // Ailora did on its own; they must never surface under 最近自己做过的事.
+      appendAuditLog(db, {
+        actor: 'system:human-checkpoint',
+        plane: 'approval',
+        action: 'checkpoint.created',
+        targetRef: 'chk_delivery_1',
+        metadata: { run_id: 'run_delivery', kind: 'delivery', checkpoint_key: 'delivery:abc' },
+        timestamp: at(9000),
+      });
+      appendAuditLog(db, {
+        actor: 'dev_test',
+        plane: 'approval',
+        action: 'checkpoint.approved',
+        targetRef: 'chk_delivery_1',
+        metadata: { run_id: 'run_delivery', kind: 'delivery', checkpoint_key: 'delivery:abc' },
+        timestamp: at(10000),
+      });
+      appendAuditLog(db, {
+        actor: 'system:approval-gate',
+        plane: 'approval',
+        action: 'approval.created',
+        targetRef: 'apr_history',
+        metadata: {
+          run_id: 'run_history',
+          connector: 'browser',
+          destination: 'example.com',
+          use_case: 'browser_policy',
+          risk_tier: 'medium',
+        },
+        timestamp: at(11000),
+      });
+      appendAuditLog(db, {
+        actor: 'dev_test',
+        plane: 'approval',
+        action: 'approval.approved',
+        targetRef: 'apr_history',
+        metadata: { run_id: 'run_history', scope: 'once', risk_tier: 'medium' },
+        timestamp: at(12000),
+      });
+      appendAuditLog(db, {
+        actor: 'dev_test',
+        plane: 'approval',
+        action: 'autonomy_grant.created',
+        targetRef: 'ag_history',
+        metadata: { grant_id: 'ag_history', kind: 'read_source' },
+        timestamp: at(13000),
+      });
+
+      appendAuditLog(db, {
+        actor: 'system:permission-engine',
+        plane: 'approval',
+        action: 'permission.auto_allowed',
+        targetRef: 'ag_read',
+        metadata: {
+          reason_code: 'autonomy_grant',
+          kind: 'read_source',
+          use_case: 'worker_web_fetch',
+          destination: 'example.com',
+        },
+        timestamp: at(1000),
+      });
+      // A successful automatic email emits both grant consumption and email.sent; only the
+      // actual send is shown, without exposing the subject.
+      appendAuditLog(db, {
+        actor: 'system:permission-engine',
+        plane: 'approval',
+        action: 'permission.auto_allowed',
+        targetRef: 'ag_email',
+        metadata: {
+          reason_code: 'autonomy_grant',
+          kind: 'email_recipient',
+          use_case: 'email_send',
+          destination: 'friend@example.com',
+        },
+        timestamp: at(2000),
+      });
+      appendAuditLog(db, {
+        actor: 'worker:builtin',
+        plane: 'capabilities',
+        action: 'email.sent',
+        targetRef: 'run_email',
+        metadata: {
+          destination: 'friend@example.com',
+          subject: '私密周报主题',
+          recipients: ['friend@example.com'],
+        },
+        timestamp: at(3000),
+      });
+      appendAuditLog(db, {
+        actor: 'worker:builtin',
+        plane: 'capabilities',
+        action: 'email.sent',
+        targetRef: 'run_email',
+        metadata: {
+          destination: 'once@example.com',
+          approval_id: 'apr_once',
+        },
+        timestamp: at(3500),
+      });
+      appendAuditLog(db, {
+        actor: 'policy:local_human_gate',
+        plane: 'orchestrator',
+        action: 'checkpoint.auto_passed',
+        targetRef: 'run_local',
+        metadata: { reason: 'local_no_human_judgment' },
+        timestamp: at(4000),
+      });
+
+      const items = listPermissionActivity(db, 8);
+      expect(items.map((item) => item.summary_zh)).toEqual([
+        '自己检查并交付了本地结果',
+        '把整理好的内容发给了 friend@example.com',
+        '自己读取了 example.com',
+      ]);
+      expect(items.every((item) => item.event_kind === 'auto')).toBe(true);
+      expect(JSON.stringify(items)).not.toContain('私密周报主题');
+      expect(JSON.stringify(items)).not.toContain('once@example.com');
+      expect(JSON.stringify(items)).not.toContain('你允许');
+      expect(JSON.stringify(items)).not.toContain('先问了你');
+      expect(JSON.stringify(items)).not.toContain('ag_history');
+      expect(listPermissionActivity(db, 2).map((item) => item.summary_zh)).toEqual([
+        '自己检查并交付了本地结果',
+        '把整理好的内容发给了 friend@example.com',
+      ]);
     } finally {
       db.close();
     }

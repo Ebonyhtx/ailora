@@ -26,6 +26,7 @@ import {
   withImmediateTxIfNeeded,
 } from '../db/index.js';
 import {
+  hasPaymentSensitiveBrowserEffect,
   normalizeReadConnector,
   normalizeReadDestination,
   type PermissionDetail,
@@ -480,6 +481,10 @@ function grantMatches(grant: AutonomyGrant, ctx: GrantMatchContext): boolean {
       }
       const effects = ctx.detail?.effects;
       if (!effects || effects.length === 0 || effects.includes('unknown')) return false;
+      // Payment-capable structured effects (form submits / unsafe HTTP methods) cannot be
+      // proven non-payment on arbitrary pages, so they are fail-closed and never match a
+      // site grant; they always need a fresh once confirmation (ADR-0083).
+      if (hasPaymentSensitiveBrowserEffect(effects)) return false;
       const externalChange = effects.some((effect) => effect !== 'read_only');
       const actionClass =
         ctx.detail?.action ??
@@ -498,10 +503,12 @@ function grantMatches(grant: AutonomyGrant, ctx: GrantMatchContext): boolean {
       }
       // ADR-0083 Phase 2: structured effects decide interaction authority. A plain site
       // grant covers read-only browsing (navigation/snapshot/scroll/screenshot); click/type
-      // interactions require allow_external_change within a task/run/routine or a fresh once
-      // approval. Legacy migrated click/type session grants keep their exact action-class
-      // meaning within their bound run, never gain new offers/constraints, and still block
-      // unknown effects (popups/WebSockets/etc.) at the host guard.
+      // interactions require allow_external_change within a task/run/routine (or a legacy
+      // action-class migration) and are limited to non-payment effects (read_only/upload/
+      // download). Payment-capable effects (form_submit/unsafe_http_method) and unknown
+      // effects never match here and stay on the fresh once path. Legacy migrated click/type
+      // session grants keep their action-class meaning within their bound run, never gain
+      // new offers/constraints, and still block unknown effects at the host guard.
       if (constraints.legacy_action_class !== undefined) {
         if (actionClass !== constraints.legacy_action_class) return false;
       }
@@ -793,6 +800,53 @@ export class AutonomyGrantStore {
       const grant = rowToGrant(updated);
       if (!grant) throw new AiloraError('ERR_TX_INVARIANT', 'Revoked grant failed validation');
       return grant;
+    });
+  }
+
+  /** Revokes every active email-recipient grant bound to a sender account being deleted. */
+  revokeForEmailAccount(
+    accountId: string,
+    actor: string,
+    nowMs = Date.now(),
+    reason = 'email_account_deleted',
+  ): number {
+    const nowIso = new Date(nowMs).toISOString();
+    return withImmediateTxIfNeeded(this.db, () => {
+      const rows = this.db
+        .prepare(
+          `SELECT id, kind FROM autonomy_grants
+           WHERE kind = 'email_recipient' AND revoked_at IS NULL
+             AND json_valid(scope_json)
+             AND json_extract(scope_json, '$.account_id') = ?
+           ORDER BY created_at ASC`,
+        )
+        .all(accountId) as Array<{ id: string; kind: string }>;
+      if (rows.length === 0) return 0;
+      for (const row of rows) {
+        this.db
+          .prepare(
+            `UPDATE autonomy_grants
+             SET revoked_at = ?, revoked_by_device_id = ?
+             WHERE id = ? AND revoked_at IS NULL`,
+          )
+          .run(nowIso, actor, row.id);
+        appendAuditLog(this.db, {
+          actor,
+          plane: 'approval',
+          action: 'autonomy_grant.revoked',
+          targetRef: row.id,
+          metadata: { grant_id: row.id, kind: row.kind, reason, account_id: accountId },
+          timestamp: nowIso,
+        });
+      }
+      appendEventLog(this.db, {
+        eventType: 'settings.updated',
+        entityType: 'autonomy_grant',
+        entityId: 'revoked_email_account',
+        payload: { account_id: accountId, revoked_count: rows.length, reason },
+        createdAt: nowIso,
+      });
+      return rows.length;
     });
   }
 

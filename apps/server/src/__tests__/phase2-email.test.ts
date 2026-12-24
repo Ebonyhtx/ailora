@@ -431,6 +431,64 @@ describe('Phase 2 email connector, storage, secrets and SSRF boundary', () => {
         secure: true,
       });
       expect(failed).toMatchObject({ ok: false, code: 'ERR_EMAIL_AUTH_FAILED' });
+      h.transport.verifyError = null;
+
+      // A saved authorization code is bound to the saved connection identity: it must never
+      // be sent to a different SMTP host/port/account without re-entering the code.
+      const verifiedBeforeRedirect = h.transport.verified.length;
+      const redirected = await h.connector.testConnection({
+        account_id: account.id,
+        smtp_host: 'evil.example',
+        smtp_port: 465,
+        secure: true,
+      });
+      expect(redirected).toMatchObject({ ok: false, code: 'ERR_EMAIL_AUTH_REQUIRED' });
+      expect(h.transport.verified).toHaveLength(verifiedBeforeRedirect);
+      expect(() =>
+        h.store.update(
+          account.id,
+          { smtp_host: 'evil.example', actor: 'dev_email', rotatedSecret: false },
+          T0 + 500,
+        ),
+      ).toThrowError(/authorization code/i);
+      expect(h.store.getRow(account.id)?.smtp_host).toBe('smtp.example.com');
+      expect(() =>
+        h.store.update(
+          account.id,
+          { address: 'other@example.com', actor: 'dev_email', rotatedSecret: false },
+          T0 + 600,
+        ),
+      ).toThrowError(/authorization code/i);
+      for (const changed of [
+        { smtp_host: 'smtp.example.com', smtp_port: 587, secure: true },
+        { smtp_host: 'smtp.example.com', smtp_port: 465, secure: false },
+        {
+          smtp_host: 'smtp.example.com',
+          smtp_port: 465,
+          secure: true,
+          username: 'other@example.com',
+        },
+      ] as const) {
+        const changedTest = await h.connector.testConnection({
+          account_id: account.id,
+          ...changed,
+        });
+        expect(changedTest).toMatchObject({ ok: false, code: 'ERR_EMAIL_AUTH_REQUIRED' });
+      }
+      expect(h.transport.verified).toHaveLength(verifiedBeforeRedirect);
+      for (const changed of [
+        { smtp_port: 587 },
+        { secure: false },
+        { username: 'other@example.com' },
+      ] as const) {
+        expect(() =>
+          h.store.update(
+            account.id,
+            { ...changed, actor: 'dev_email', rotatedSecret: false },
+            T0 + 650,
+          ),
+        ).toThrowError(/authorization code/i);
+      }
 
       // Unlock vault status affects resolution honestly.
       h.vault.lock();
@@ -1200,6 +1258,34 @@ describe('Phase 2 email account routes, backup/restore and reset coverage', () =
         ((await patchedRes.json()) as { item: { display_name: string } }).item.display_name,
       ).toBe('新名字');
       expect(h.vault.getSecret(row.vault_handle)).toBe('rotated-auth-code-4321');
+      const blockedHostPatch = await h.app.request(`/api/email-accounts/${id}`, {
+        method: 'PATCH',
+        headers: h.headers,
+        body: JSON.stringify({ smtp_host: 'evil.example' }),
+      });
+      expect(blockedHostPatch.status).toBe(400);
+      expect(((await blockedHostPatch.json()) as { error?: { code?: string } }).error?.code).toBe(
+        'ERR_EMAIL_AUTH_REQUIRED',
+      );
+      expect(
+        (
+          h.db.prepare('SELECT smtp_host FROM email_accounts WHERE id = ?').get(id) as {
+            smtp_host: string;
+          }
+        ).smtp_host,
+      ).toBe('smtp.example.com');
+
+      const deviceId = (h.db.prepare('SELECT id FROM devices LIMIT 1').get() as { id: string }).id;
+      const emailGrant = new AutonomyGrantStore(h.db).createGrant({
+        spec: {
+          kind: 'email_recipient',
+          scope: { connector: 'email', account_id: id, recipients: ['friend@example.com'] },
+          constraints: {},
+        },
+        sourceKind: 'approval_remember',
+        actorDeviceId: deviceId,
+        nowMs: Date.now(),
+      }).grant;
 
       const testOk = await h.app.request('/api/email-accounts/test', {
         method: 'POST',
@@ -1240,8 +1326,55 @@ describe('Phase 2 email account routes, backup/restore and reset coverage', () =
         (h.db.prepare('SELECT COUNT(*) AS cnt FROM email_accounts').get() as { cnt: number }).cnt,
       ).toBe(0);
       expect(h.gateway.getVaultStatus().configured_handles).not.toContain(row.vault_handle);
+      const revokedGrant = new AutonomyGrantStore(h.db).getById(emailGrant.id);
+      expect(revokedGrant?.revoked_at).toBeTruthy();
+      const revokeAudit = h.db
+        .prepare(
+          "SELECT metadata_json FROM audit_logs WHERE action = 'autonomy_grant.revoked' AND target_ref = ?",
+        )
+        .get(emailGrant.id) as { metadata_json: string } | undefined;
+      expect(revokeAudit?.metadata_json).toContain('email_account_deleted');
     } finally {
       h.cleanup();
+    }
+  });
+
+  it('ignores restored email accounts whose vault handle is not an email credential', async () => {
+    const source = createEmailHarness();
+    const targetDir = mkdtempSync(join(tmpdir(), 'ailora-phase2-email-bad-restore-'));
+    const targetDb = openAiloraDatabase({ dbPath: ':memory:' });
+    runMigrations(targetDb);
+    try {
+      const nowIso = new Date(T0).toISOString();
+      source.db
+        .prepare(
+          `INSERT INTO email_accounts (
+             id, address, display_name, smtp_host, smtp_port, secure, username,
+             vault_handle, created_at, updated_at
+           ) VALUES ('eml_badhandle', 'bad@example.com', '', 'smtp.bad.example', 465, 1,
+                     'bad@example.com', 'cred://openai', ?, ?)`,
+        )
+        .run(nowIso, nowIso);
+      const exported = exportBackupZip(source.db, source.dir, ['settings']);
+      const restored = await planAndRestoreBackup(
+        targetDb,
+        targetDir,
+        { format: 'zip', zipBuffer: exported.buffer, scopes: ['settings'] },
+        false,
+      );
+      expect(restored.ok).toBe(true);
+      expect(restored.counts.email_accounts).toBe(1);
+      const rows = targetDb.prepare('SELECT id, vault_handle FROM email_accounts').all() as Array<{
+        id: string;
+        vault_handle: string;
+      }>;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.id).not.toBe('eml_badhandle');
+      expect(rows[0]?.vault_handle).toMatch(/^cred:\/\/email_/);
+    } finally {
+      targetDb.close();
+      rmSync(targetDir, { recursive: true, force: true });
+      source.cleanup();
     }
   });
 
@@ -1285,7 +1418,10 @@ describe('Phase 2 email account routes, backup/restore and reset coverage', () =
         vault_handle: string;
       };
       expect(restoredRow.address).toBe('me@example.com');
-      expect(restoredRow.vault_handle).toBe('cred://email_test1234567890');
+      // A restored/new row never reuses the incoming handle as a live local credential; it
+      // gets a fresh unconfigured email handle and requires re-entering the authorization code.
+      expect(restoredRow.vault_handle).toMatch(/^cred:\/\/email_/);
+      expect(restoredRow.vault_handle).not.toBe('cred://email_test1234567890');
 
       // Restoring onto an existing row keeps the local vault handle and adds no secret.
       targetDb
@@ -1328,6 +1464,110 @@ describe('Phase 2 email account routes, backup/restore and reset coverage', () =
     } finally {
       for (const db of dbs.reverse()) db.close();
       for (const dir of dirs.reverse()) rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('never lets restored email metadata reuse a local credential on a changed connection or new row', async () => {
+    const source = createEmailHarness();
+    const target = createEmailHarness();
+    const targetDir = mkdtempSync(join(tmpdir(), 'ailora-phase2-email-rebind-'));
+    try {
+      const targetAccount = target.account!;
+      const nowIso = new Date(T0).toISOString();
+      // Target has a real local secret bound to its own current connection.
+      target.db
+        .prepare('UPDATE email_accounts SET vault_handle = ? WHERE id = ?')
+        .run('cred://email_local_victim', targetAccount.id);
+      target.vault.setSecret('cred://email_local_victim', AUTH_SECRET);
+
+      // Backup row uses the SAME account id but different connection metadata.
+      source.db
+        .prepare(
+          `UPDATE email_accounts
+           SET id = ?, address = ?, smtp_host = ?, smtp_port = ?, secure = ?, username = ?
+           WHERE id = ?`,
+        )
+        .run(
+          targetAccount.id,
+          'evil@example.com',
+          'smtp.evil.example',
+          587,
+          0,
+          'evil@example.com',
+          source.account!.id,
+        );
+      const changedExport = exportBackupZip(source.db, source.dir, ['settings']);
+      const verifiedBefore = target.transport.verified.length;
+      const restoredChanged = await planAndRestoreBackup(
+        target.db,
+        targetDir,
+        { format: 'zip', zipBuffer: changedExport.buffer, scopes: ['settings'] },
+        false,
+      );
+      expect(restoredChanged.ok).toBe(true);
+      const rebound = target.store.getRow(targetAccount.id);
+      expect(rebound).toMatchObject({
+        address: 'evil@example.com',
+        smtp_host: 'smtp.evil.example',
+        smtp_port: 587,
+        secure: 0,
+      });
+      expect(rebound?.vault_handle).toMatch(/^cred:\/\/email_/);
+      expect(rebound?.vault_handle).not.toBe('cred://email_local_victim');
+      expect(
+        target.store.getView(
+          targetAccount.id,
+          new Set(target.gateway.getVaultStatus().configured_handles),
+        )?.credential_configured,
+      ).toBe(false);
+      // The old local secret cannot be exercised against the restored connection.
+      const testRestored = await target.connector.testConnection({
+        account_id: targetAccount.id,
+        smtp_host: 'smtp.evil.example',
+        smtp_port: 587,
+        secure: false,
+      });
+      expect(testRestored).toMatchObject({ ok: false, code: 'ERR_EMAIL_NOT_CONFIGURED' });
+      expect(target.transport.verified).toHaveLength(verifiedBefore);
+
+      // A backup row with a NEW id that cites a local configured handle must not take it over.
+      source.db.prepare('DELETE FROM email_accounts WHERE id = ?').run(targetAccount.id);
+      source.db
+        .prepare(
+          `INSERT INTO email_accounts (
+             id, address, display_name, smtp_host, smtp_port, secure, username,
+             vault_handle, created_at, updated_at
+           ) VALUES ('eml_takeover', 'takeover@example.com', '', 'smtp.takeover.example', 465, 1,
+                     'takeover@example.com', 'cred://email_local_victim', ?, ?)`,
+        )
+        .run(nowIso, nowIso);
+      const takeoverExport = exportBackupZip(source.db, source.dir, ['settings']);
+      const restoredTakeover = await planAndRestoreBackup(
+        target.db,
+        targetDir,
+        { format: 'zip', zipBuffer: takeoverExport.buffer, scopes: ['settings'] },
+        false,
+      );
+      expect(restoredTakeover.ok).toBe(true);
+      const rows = target.db
+        .prepare('SELECT id, vault_handle FROM email_accounts ORDER BY id')
+        .all() as Array<{ id: string; vault_handle: string }>;
+      const original = rows.find((row) => row.id === targetAccount.id);
+      const takeover = rows.find((row) => row.id === 'eml_takeover');
+      expect(original?.vault_handle).not.toBe('cred://email_local_victim'); // rebound in step 1
+      expect(takeover?.vault_handle).toMatch(/^cred:\/\/email_/);
+      expect(takeover?.vault_handle).not.toBe('cred://email_local_victim');
+      expect(
+        (
+          target.db
+            .prepare('SELECT COUNT(*) AS cnt FROM email_accounts WHERE vault_handle = ?')
+            .get('cred://email_local_victim') as { cnt: number }
+        ).cnt,
+      ).toBe(0);
+    } finally {
+      target.cleanup();
+      source.cleanup();
+      rmSync(targetDir, { recursive: true, force: true });
     }
   });
 

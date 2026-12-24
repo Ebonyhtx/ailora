@@ -186,6 +186,7 @@ function validatePresentMediaBlocks(
   const issues: string[] = [];
   let blocking = false;
   const declarativeBlockIds = new Set<string>();
+  const presentedLibraryBlocks = new Map<string, string>();
   const getLibraryRow = (id: string): LibraryBlockRow | undefined =>
     db
       .prepare(
@@ -312,6 +313,20 @@ function validatePresentMediaBlocks(
       issues.push(`library_item_not_found:${libraryItemId}`);
       blocking = true;
       continue;
+    }
+    if (libraryItemId) {
+      // A single call must state one presentation per library item; explicit duplicate or
+      // conflicting blocks (for example file + board_preview for the same HTML app) are a
+      // contract error, never merged or deduplicated in the presentation layer.
+      const previousType = presentedLibraryBlocks.get(libraryItemId);
+      if (previousType !== undefined) {
+        issues.push(
+          `${previousType === sanitizedBlock.type ? 'duplicate' : 'conflicting'}_library_presentation:${libraryItemId}`,
+        );
+        blocking = true;
+        continue;
+      }
+      presentedLibraryBlocks.set(libraryItemId, sanitizedBlock.type);
     }
     if (sanitizedBlock.type === 'file' && linkedLibraryRow?.presentation_surface === 'app_bundle') {
       issues.push(`app_bundle_cannot_be_sent_as_file:${libraryItemId}`);
@@ -1581,6 +1596,12 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         }
 
         if (library_item_ids && library_item_ids.length > 0) {
+          const presentedLibraryItemIds = new Set<string>();
+          for (const block of rendered) {
+            if ('library_item_id' in block && typeof block.library_item_id === 'string') {
+              presentedLibraryItemIds.add(block.library_item_id);
+            }
+          }
           for (const id of library_item_ids) {
             const row = ctx.db
               .prepare(
@@ -1593,6 +1614,12 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               blocking = true;
               continue;
             }
+            if (presentedLibraryItemIds.has(row.id)) {
+              issues.push(`conflicting_library_presentation:${row.id}`);
+              blocking = true;
+              continue;
+            }
+            presentedLibraryItemIds.add(row.id);
             const isBundle = row.presentation_surface === 'app_bundle';
             const board = findHtmlAppBoard(ctx.db, row);
             if (board || isBundle) {

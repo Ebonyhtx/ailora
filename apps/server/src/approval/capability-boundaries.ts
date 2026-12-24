@@ -15,6 +15,22 @@ import type { SpendActionFacts } from './checkpoints.js';
 export type PermissionCapability =
   AutonomyGrantKind | 'own_workspace' | 'protected_spend' | 'protected_redline' | 'unknown';
 
+/**
+ * Structured browser effects that can complete a payment or other spend-like submission.
+ * Arbitrary pages carry no structural payment marker, so these effects are a fail-closed
+ * gray area (ADR-0083): they never match a `site` grant and always require a fresh `once`
+ * confirmation. Payment-specific snapshot hints (ADR-0046) remain only an auxiliary stricter
+ * trigger for the spend checkpoint/high-risk path, never the enforcement boundary.
+ */
+export const PAYMENT_SENSITIVE_BROWSER_EFFECTS: ReadonlySet<string> = new Set([
+  'form_submit',
+  'unsafe_http_method',
+]);
+
+export function hasPaymentSensitiveBrowserEffect(effects: readonly string[] | undefined): boolean {
+  return Boolean(effects?.some((effect) => PAYMENT_SENSITIVE_BROWSER_EFFECTS.has(effect)));
+}
+
 export interface PermissionDetail {
   readonly goal_id?: string | undefined;
   readonly relative_path?: string | undefined;

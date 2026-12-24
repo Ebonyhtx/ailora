@@ -155,6 +155,7 @@ export interface SettingsCopy {
     readonly emailTestBtn: string;
     readonly emailTestingBtn: string;
     readonly emailTestOk: string;
+    readonly emailReauthRequired: string;
     readonly emailTestAuthFailed: string;
     readonly emailTestEncryptionFailed: string;
     readonly emailTestRejected: string;
@@ -581,7 +582,7 @@ export const SETTINGS_ZH: SettingsCopy = {
     emailAuthCodePlaceholderEdit: '留空保持原授权码',
     emailAuthCodeAria: '授权码或密码',
     emailAdvancedTitle: '高级设置',
-    emailAdvancedHint: '一般不用改；已按邮箱服务填好默认值，可自行调整。',
+    emailAdvancedHint: '一般不用改；填写邮箱地址后会自动带出常用邮箱服务的默认值，也可自行调整。',
     emailHostLabel: '发信服务器',
     emailHostAria: '发信服务器',
     emailPortLabel: '端口',
@@ -590,6 +591,7 @@ export const SETTINGS_ZH: SettingsCopy = {
     emailPresetNote: '已按邮箱服务自动填好，可在高级设置里修改。',
     emailTestBtn: '试一试连接',
     emailTestingBtn: '正在连接…',
+    emailReauthRequired: '修改邮箱地址或发信服务器时，请重新填写授权码或密码。',
     emailTestOk: '连接成功，可以发信了。',
     emailTestAuthFailed: '没有登录成功，请检查邮箱地址和授权码。',
     emailTestEncryptionFailed: '加密连接没有建立，请检查端口和加密设置。',
@@ -727,7 +729,7 @@ export const SETTINGS_ZH: SettingsCopy = {
     pluginFallbackName: '',
     enablePluginTitleTemplate: '启用「{name}」？',
     disablePluginTitleTemplate: '禁用「{name}」？',
-    enablePluginBody: '它已批准的工作手则与外部工具会从下一个新任务开始可用。',
+    enablePluginBody: '它已批准的工作手册与外部工具会从下一个新任务开始可用。',
     disablePluginBody: '正在进行的调用会被立刻拦住；已有审批会保留。',
     confirmEnableBtn: '确认启用',
     confirmDisableBtn: '确认禁用',
@@ -795,7 +797,7 @@ export const SETTINGS_ZH: SettingsCopy = {
     componentCountTemplate: '{count} 个组件',
     removePluginAria: '移除插件',
     builtinTitle: '系统内置',
-    builtinDesc: '随 Ailora 一同提供的只读工作手则。',
+    builtinDesc: '随 Ailora 一同提供的只读技能。',
     readOnlyComponentCountTemplate: '{count} 个只读组件',
     reviewAuditFindings: '请查看上方的检查结果。',
   },
@@ -854,7 +856,7 @@ export const SETTINGS_ZH: SettingsCopy = {
       library_files: '收藏文档与附件原件',
       boards_apps: '自定义应用',
       routines: '关注约定与计划',
-      plugins: '插件与工作手则',
+      plugins: '插件与工作手册',
       settings: '主题与使用分寸偏好',
     },
     backupItemCountTemplate: '{count} 项',
@@ -1058,7 +1060,7 @@ export const SETTINGS_EN: SettingsCopy = {
     emailAuthCodeAria: 'Authorization code or password',
     emailAdvancedTitle: 'Advanced settings',
     emailAdvancedHint:
-      'Usually nothing to change; defaults are filled for common providers and you can adjust them.',
+      'Usually nothing to change; common provider defaults appear after you enter the email address, and you can adjust them.',
     emailHostLabel: 'Outgoing mail server',
     emailHostAria: 'Outgoing mail server',
     emailPortLabel: 'Port',
@@ -1067,6 +1069,8 @@ export const SETTINGS_EN: SettingsCopy = {
     emailPresetNote: 'Filled from your email provider; adjust in advanced settings if needed.',
     emailTestBtn: 'Test connection',
     emailTestingBtn: 'Connecting…',
+    emailReauthRequired:
+      'Enter the authorization code again when changing the sender address or mail server.',
     emailTestOk: 'Connected. Ready to send.',
     emailTestAuthFailed: 'Sign-in did not work. Check the email address and authorization code.',
     emailTestEncryptionFailed:
@@ -1283,7 +1287,7 @@ export const SETTINGS_EN: SettingsCopy = {
     componentCountTemplate: '{count} component(s)',
     removePluginAria: 'Remove plugin',
     builtinTitle: 'Built-in',
-    builtinDesc: 'Read-only playbooks shipped with Ailora.',
+    builtinDesc: 'Read-only skills shipped with Ailora.',
     readOnlyComponentCountTemplate: '{count} read-only component(s)',
     reviewAuditFindings: 'Review the audit findings above.',
   },

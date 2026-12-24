@@ -321,6 +321,11 @@ describe('ADR-0062 Agent Plugins lifecycle, approvals and chat management', () =
     const h = createServiceHarness();
     try {
       const builtin = h.service.getPlugin('ailora-builtin')!;
+      expect(builtin.display_name).toBe('Ailora 内置技能');
+      expect(builtin.components.map((c) => c.component_key).sort()).toEqual([
+        'companion-avatar',
+        'interactive-app',
+      ]);
       const builtinSkill = builtin.components.find((c) => c.component_type === 'skill')!;
       expect(() =>
         h.service.setComponentEnabled(

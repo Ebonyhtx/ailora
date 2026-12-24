@@ -264,6 +264,8 @@ export function SecuritySection({
   const emailItems = emailAccounts?.items ?? [];
   const mapEmailTestError = (code: string | undefined): string => {
     switch (code) {
+      case 'ERR_EMAIL_AUTH_REQUIRED':
+        return copy.settings.security.emailReauthRequired;
       case 'ERR_EMAIL_AUTH_FAILED':
         return copy.settings.security.emailTestAuthFailed;
       case 'ERR_EMAIL_TLS_FAILED':
@@ -373,6 +375,20 @@ export function SecuritySection({
       onNotify(copy.settings.security.emailPortInvalid, 'error');
       return null;
     }
+    if (typeof emailView === 'object' && !emailAuthCodeInput.trim()) {
+      const editing = emailItems.find((item) => item.id === emailView.editId);
+      const connectionChanged =
+        editing !== undefined &&
+        (normalizedAddress !== editing.address ||
+          host.replace(/\.$/, '') !== editing.smtp_host ||
+          port !== editing.smtp_port ||
+          emailSecureInput !== editing.secure);
+      if (connectionChanged) {
+        setEmailInvalidField('auth');
+        onNotify(copy.settings.security.emailReauthRequired, 'error');
+        return null;
+      }
+    }
     setEmailInvalidField(null);
     return { address: normalizedAddress, host, port };
   };
@@ -414,7 +430,9 @@ export function SecuritySection({
       onNotify(
         code === 'ERR_VAULT_LOCKED'
           ? copy.settings.security.emailVaultLocked
-          : formatLocalizedError(err, locale),
+          : code === 'ERR_EMAIL_AUTH_REQUIRED'
+            ? copy.settings.security.emailReauthRequired
+            : formatLocalizedError(err, locale),
         'error',
       );
     } finally {
@@ -494,6 +512,8 @@ export function SecuritySection({
       right.created_at.localeCompare(left.created_at),
   );
   const recentActivity = recentPermissionActivity.slice(0, 5);
+  const emailPresetReady =
+    !emailAdvancedTouched && presetForEmailAddress(emailAddressInput) !== null;
   const vaultItems = personalVault?.items ?? [];
   const normalizedSitePreview = siteUrlInput.trim()
     ? normalizeOrigin(siteUrlInput, { assumeHttps: true })
@@ -895,9 +915,11 @@ export function SecuritySection({
               </label>
             </div>
 
-            <p className="settings-footnote settings-email-preset-note">
-              {copy.settings.security.emailPresetNote}
-            </p>
+            {emailPresetReady ? (
+              <p className="settings-footnote settings-email-preset-note">
+                {copy.settings.security.emailPresetNote}
+              </p>
+            ) : null}
 
             <Disclosure
               className="settings-email-advanced"

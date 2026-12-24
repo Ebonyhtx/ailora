@@ -100,9 +100,9 @@ export function DisclosureContent({
       <AnimatePresence initial={false}>
         {open ? (
           <m.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
+            initial={{ opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
             transition={
               transition ?? {
                 duration: soft ? 0.16 : 0.24,

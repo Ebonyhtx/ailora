@@ -7,7 +7,7 @@ import {
   EmailTestConnectionInputSchema,
   EmailTestConnectionResultSchema,
 } from '@ailora/protocol';
-import { EmailAccountStore } from '../../approval/index.js';
+import { AutonomyGrantStore, EmailAccountStore } from '../../approval/index.js';
 import { appendAuditLog, withImmediateTx } from '../../db/index.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
@@ -89,9 +89,16 @@ export function registerEmailAccountRoutes(app: Hono<HonoEnv>, deps: Interaction
     const existing = store.getRow(id);
     if (!existing) throw new AiloraError('ERR_NOT_FOUND', `Email account "${id}" not found`);
     ensureVaultUnlocked();
+    const actor = c.get('session')?.deviceId ?? 'user';
     deps.gateway.deleteCredential(existing.vault_handle);
     withImmediateTx(deps.db, () => {
-      store.delete(id, c.get('session')?.deviceId ?? 'user');
+      new AutonomyGrantStore(deps.db).revokeForEmailAccount(
+        id,
+        actor,
+        Date.now(),
+        'email_account_deleted',
+      );
+      store.delete(id, actor);
     });
     return c.json({ ok: true, id });
   });

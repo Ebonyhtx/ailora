@@ -209,7 +209,7 @@ function grantSite(
 }
 
 describe('Phase 2 structured browser effects and site scopes', () => {
-  it('auto-allows interactions only inside a task-scoped explicit site grant and consumes scope', async () => {
+  it('auto-allows non-payment interactions only inside a task-scoped explicit site grant and consumes scope', async () => {
     const h = createSiteHarness();
     try {
       const grantId = grantSite(h, 'https://example.com', {
@@ -217,6 +217,7 @@ describe('Phase 2 structured browser effects and site scopes', () => {
         allow_external_change: true,
       });
       h.engine.plannedEffects['#submit-order'] = ['form_submit'];
+      h.engine.plannedEffects['#upload-file'] = ['upload'];
       h.engine.plannedEffects['#delete-account'] = ['read_only'];
       h.engine.plannedEffects['#mystery'] = ['unknown'];
       const session = await h.manager.openSession({
@@ -227,17 +228,77 @@ describe('Phase 2 structured browser effects and site scopes', () => {
       });
       expect(session.state).toBe('agent_control');
 
-      const submitted = await h.manager.performAction({
+      // Payment-capable effects never auto-execute under a site grant even when the page has
+      // no payment hint (the URL/text hint is only an auxiliary stricter spend-gate trigger).
+      const paymentLike = await h.manager
+        .performAction({
+          session_id: session.id,
+          action: 'click',
+          selector: '#submit-order',
+        })
+        .catch((error: unknown) => error);
+      expect(paymentLike).toBeInstanceOf(AiloraError);
+      expect((paymentLike as AiloraError).code).toBe('ERR_APPROVAL_REQUIRED');
+      const paymentLikeRequest = (paymentLike as AiloraError).details?.['approval_request'] as
+        { detail?: { effects?: BrowserStructuredEffect[] }; impact_summary?: string } | undefined;
+      expect(paymentLikeRequest?.detail?.effects).toEqual(['form_submit']);
+      expect(paymentLikeRequest?.impact_summary).toContain('提交表单');
+      // The exact approval request asks once with no long-lived site offer.
+      expect(
+        buildApprovalAutonomyOffers(h.db, {
+          connector: 'browser',
+          destination: 'https://example.com',
+          use_case: 'browser_click',
+          risk_tier: 'medium',
+          run_id: 'run_site_a',
+          nowMs: T0,
+          detail: {
+            origin: 'https://example.com',
+            ...paymentLikeRequest?.detail,
+            action: 'click',
+          },
+        }),
+      ).toEqual([]);
+
+      // A fresh once confirmation for this exact action can still execute the submitted
+      // effect (the user explicitly approved this click once, without creating a scope).
+      const once = h.gate.createPendingApproval({
+        runId: 'run_site_a',
+        cardMessageId: 'msg_site_once',
+        connector: 'browser',
+        destination: 'https://example.com',
+        useCase: 'browser_click',
+        impactSummary: '在 example.com 操作网页（提交表单）',
+        scope: 'once',
+        riskTier: 'medium',
+        nowMs: T0,
+      });
+      h.gate.decideApproval(
+        once.id,
+        { decision: 'approve', scope: 'once', decided_by_device_id: 'dev_site' },
+        { nowMs: T0 },
+      );
+      const approvedSubmit = await h.manager.performAction({
         session_id: session.id,
         action: 'click',
         selector: '#submit-order',
+        approval_id: once.id,
       });
-      expect(submitted.ok).toBe(true);
-      expect(h.engine.clicked).toContain('#submit-order');
+      expect(approvedSubmit.ok).toBe(true);
+
+      // Non-payment external effects (upload/download) and read-only interactions still
+      // auto-run inside the explicit task scope.
+      const uploaded = await h.manager.performAction({
+        session_id: session.id,
+        action: 'click',
+        selector: '#upload-file',
+      });
+      expect(uploaded.ok).toBe(true);
+      expect(h.engine.clicked).toContain('#upload-file');
       const grants = new AutonomyGrantStore(h.db);
-      // Opening the session navigates (read-only) and consumes the first use; the
-      // pre-authorized interaction consumes the next one before execution.
-      expect(grants.getById(grantId)?.used_count).toBe(2);
+      // Opening the session navigates (read-only), the blocked payment-like attempt and
+      // the successful upload each consumed the task scope.
+      expect(grants.getById(grantId)?.used_count).toBe(3);
 
       // Selector text/button labels are never classified by keyword: a read-only click on a
       // scary-sounding selector is authorized purely by the explicit task scope.
@@ -248,7 +309,7 @@ describe('Phase 2 structured browser effects and site scopes', () => {
       });
       expect(harmless.ok).toBe(true);
       expect(h.engine.clicked).toContain('#delete-account');
-      expect(grants.getById(grantId)?.used_count).toBe(3);
+      expect(grants.getById(grantId)?.used_count).toBe(4);
       expect(
         (
           h.db
@@ -257,11 +318,11 @@ describe('Phase 2 structured browser effects and site scopes', () => {
             )
             .get() as { cnt: number }
         ).cnt,
-      ).toBeGreaterThanOrEqual(3);
+      ).toBeGreaterThanOrEqual(4);
 
       // Unknown effects fail closed at the host guard: the task grant authorizes the
-      // interaction, the host blocks the unknown effect, and the manager never records it
-      // as success; it surfaces a fresh confirmation with no long-lived offer.
+      // interaction attempt, the host blocks the unknown effect, and the manager never records
+      // it as success; it surfaces a fresh confirmation with no long-lived offer.
       const unknown = await h.manager
         .performAction({
           session_id: session.id,
@@ -318,12 +379,7 @@ describe('Phase 2 structured browser effects and site scopes', () => {
       expect(h.engine.clicked).not.toContain('#next');
       const clickRequest = (clickAsk as AiloraError).details?.['approval_request'] as
         { detail?: { effects?: BrowserStructuredEffect[] }; destination?: string } | undefined;
-      expect(clickRequest?.detail?.effects).toEqual([
-        'form_submit',
-        'upload',
-        'download',
-        'unsafe_http_method',
-      ]);
+      expect(clickRequest?.detail?.effects).toEqual(['upload', 'download']);
       const offers = buildApprovalAutonomyOffers(h.db, {
         connector: 'browser',
         destination: 'https://example.com',
@@ -353,20 +409,69 @@ describe('Phase 2 structured browser effects and site scopes', () => {
       ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
       expect(h.engine.clicked).not.toContain('#form');
 
-      // Once this run has its own explicit interaction scope, structured external effects
-      // execute under the host guard and consume that scope.
+      // Even this run's own explicit scope never auto-approves payment-capable submitted
+      // effects; it covers non-payment structured changes such as uploads/downloads.
       const taskGrantId = grantSite(h, 'https://example.com', {
         task_id: 'run_site_b',
         allow_external_change: true,
       });
-      const submitted = await h.manager.performAction({
+      await expect(
+        h.manager.performAction({ session_id: session.id, action: 'click', selector: '#form' }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      h.engine.plannedEffects['#upload'] = ['upload'];
+      const uploaded = await h.manager.performAction({
         session_id: session.id,
         action: 'click',
-        selector: '#form',
+        selector: '#upload',
       });
-      expect(submitted.ok).toBe(true);
-      expect(h.engine.clicked).toContain('#form');
-      expect(grants.getById(taskGrantId)?.used_count).toBe(1);
+      expect(uploaded.ok).toBe(true);
+      expect(h.engine.clicked).toContain('#upload');
+      // The blocked payment-like attempt consumed the task scope once, and the upload once.
+      expect(grants.getById(taskGrantId)?.used_count).toBe(2);
+      await h.manager.closeSession(session.id);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('never auto-submits through type or legacy action grants when payment-capable effects occur', async () => {
+    const h = createSiteHarness();
+    try {
+      grantSite(h, 'https://example.com', { task_id: 'run_site_a' });
+      const session = await h.manager.openSession({
+        runId: 'run_site_a',
+        provider: 'server-headless',
+        url: 'https://example.com/app',
+        allowedDomains: ['example.com'],
+      });
+      const grantId = new AutonomyGrantStore(h.db).createGrant({
+        spec: {
+          kind: 'site',
+          scope: { connector: 'browser', origin: 'https://example.com' },
+          constraints: { run_id: 'run_site_a', legacy_action_class: 'type' },
+        },
+        sourceKind: 'legacy_migration',
+        actorDeviceId: 'dev_site',
+        nowMs: T0,
+      }).grant.id;
+      h.engine.plannedEffects['#type-submit'] = ['form_submit'];
+      h.engine.plannedEffects['#type-upload'] = ['upload'];
+      await expect(
+        h.manager.performAction({
+          session_id: session.id,
+          action: 'type',
+          selector: '#type-submit',
+          text: 'submit',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      const uploaded = await h.manager.performAction({
+        session_id: session.id,
+        action: 'type',
+        selector: '#type-upload',
+        text: 'hello',
+      });
+      expect(uploaded.ok).toBe(true);
+      expect(new AutonomyGrantStore(h.db).getById(grantId)?.used_count).toBeGreaterThanOrEqual(2);
       await h.manager.closeSession(session.id);
     } finally {
       h.cleanup();
@@ -415,7 +520,8 @@ describe('Phase 2 structured browser effects and site scopes', () => {
         scope: { connector: 'browser', origin: 'https://example.com' },
         constraints: { run_id: 'run_site_a' },
       });
-      const routineExternal = buildApprovalAutonomyOffers(h.db, {
+      // Payment-capable submitted effects never produce a long-lived site offer.
+      const routineSubmitted = buildApprovalAutonomyOffers(h.db, {
         connector: 'browser',
         destination: 'https://example.com',
         use_case: 'browser_click',
@@ -424,6 +530,17 @@ describe('Phase 2 structured browser effects and site scopes', () => {
         routine_id: 'rtn_site',
         nowMs: T0,
         detail: { origin: 'https://example.com', effects: ['form_submit'], action: 'click' },
+      });
+      expect(routineSubmitted).toEqual([]);
+      const routineExternal = buildApprovalAutonomyOffers(h.db, {
+        connector: 'browser',
+        destination: 'https://example.com',
+        use_case: 'browser_click',
+        risk_tier: 'medium',
+        run_id: 'run_site_a',
+        routine_id: 'rtn_site',
+        nowMs: T0,
+        detail: { origin: 'https://example.com', effects: ['upload'], action: 'click' },
       });
       expect(routineExternal).toHaveLength(1);
       expect(routineExternal[0]!.grant).toMatchObject({

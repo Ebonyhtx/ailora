@@ -3740,8 +3740,17 @@ export function App() {
               }}
               onDeleteEmailAccount={async (id) => {
                 await ailoraApi.deleteEmailAccount(id);
-                const next = await ailoraApi.listEmailAccounts().catch(() => null);
+                const [next, authRes] = await Promise.all([
+                  ailoraApi.listEmailAccounts().catch(() => null),
+                  ailoraApi.listAuthorizations().catch(() => null),
+                ]);
                 if (next) setEmailAccounts(next);
+                if (authRes) {
+                  setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
+                  setPermissionActivity(
+                    Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
+                  );
+                }
               }}
               onTestEmailAccount={(input) => ailoraApi.testEmailAccount(input)}
               onImportPlugin={async (input) => {

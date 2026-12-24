@@ -25,7 +25,9 @@ export interface EmailAccountRow {
   readonly updated_at: string;
 }
 
-function normalizeSmtpHost(raw: string): string {
+const EMAIL_CREDENTIAL_HANDLE_RE = /^cred:\/\/email_[A-Za-z0-9._-]{1,120}$/;
+
+export function normalizeSmtpHost(raw: string): string {
   const trimmed = raw.trim().toLowerCase().replace(/\.$/, '');
   if (
     !trimmed ||
@@ -115,6 +117,9 @@ export class EmailAccountStore {
     });
     const smtpHost = normalizeSmtpHost(parsed.smtp_host);
     const username = parsed.username || parsed.address;
+    if (!EMAIL_CREDENTIAL_HANDLE_RE.test(input.vaultHandle)) {
+      throw new AiloraError('ERR_VALIDATION', 'Email accounts require an email vault handle');
+    }
     const nowIso = new Date(nowMs).toISOString();
     const id = `eml_${randomUUID().slice(0, 12)}`;
     return withImmediateTxIfNeeded(this.db, () => {
@@ -193,6 +198,21 @@ export class EmailAccountStore {
     let username = parsed.username ?? existing.username;
     if (parsed.username === '' || (parsed.address !== undefined && username === existing.address)) {
       username = address;
+    }
+    const connectionChanged =
+      address !== existing.address ||
+      smtpHost !== existing.smtp_host ||
+      smtpPort !== existing.smtp_port ||
+      secure !== (existing.secure === 1) ||
+      username !== existing.username;
+    // A saved authorization code stays bound to its exact address and mail server. Any
+    // change to the connection identity must rotate the vault secret first, otherwise a
+    // stored code could be redirected to a different SMTP host.
+    if (connectionChanged && input.rotatedSecret !== true) {
+      throw new AiloraError(
+        'ERR_EMAIL_AUTH_REQUIRED',
+        'Re-enter the authorization code to change the sender address or mail server',
+      );
     }
     const nowIso = new Date(nowMs).toISOString();
     return withImmediateTxIfNeeded(this.db, () => {

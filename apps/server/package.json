@@ -13,7 +13,7 @@
     }
   },
   "scripts": {
-    "build": "node -e \"const fs=require('node:fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('tsconfig.tsbuildinfo',{force:true})\" && tsc -b && node -e \"import('node:fs').then(fs=>{fs.mkdirSync('dist/db/migrations',{recursive:true});for(const f of fs.readdirSync('src/db/migrations'))if(f.endsWith('.sql'))fs.copyFileSync('src/db/migrations/'+f,'dist/db/migrations/'+f);})\"",
+    "build": "node -e \"const fs=require('node:fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('tsconfig.tsbuildinfo',{force:true})\" && tsc -b && node -e \"import('node:fs').then(fs=>{fs.mkdirSync('dist/db/migrations',{recursive:true});for(const f of fs.readdirSync('src/db/migrations'))if(f.endsWith('.sql'))fs.copyFileSync('src/db/migrations/'+f,'dist/db/migrations/'+f);fs.mkdirSync('dist/docs',{recursive:true});fs.cpSync('../../docs/skills','dist/docs/skills',{recursive:true});})\"",
     "dev": "node --watch --watch-path=dist dist/main.js",
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",

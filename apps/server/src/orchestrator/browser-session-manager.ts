@@ -111,8 +111,16 @@ export interface BrowserSessionManagerOptions {
   readonly registerSecret?: ((secret: string) => void) | undefined;
 }
 
-/** Structured external capabilities a click/type interaction may exercise. */
-const SITE_INTERACTION_EFFECTS: readonly BrowserStructuredEffect[] = [
+/**
+ * Non-payment external capabilities a task/routine site grant may pre-authorize for a
+ * click/type interaction. Payment-capable effects (`form_submit` / `unsafe_http_method`)
+ * are intentionally absent: arbitrary pages have no structural payment marker, so those
+ * effects fail closed at the host guard and always require a fresh once confirmation.
+ */
+const SITE_GRANT_INTERACTION_EFFECTS: readonly BrowserStructuredEffect[] = ['upload', 'download'];
+
+/** All external effects a single click/type attempt may exercise (used for card wording). */
+const SITE_ATTEMPT_EFFECTS: readonly BrowserStructuredEffect[] = [
   'form_submit',
   'upload',
   'download',
@@ -1929,9 +1937,12 @@ export class BrowserSessionManager implements BrowserSessionPort {
       }
       // Interaction capabilities are authorized BEFORE any click/type is dispatched. A
       // fresh once approval or an explicit task/run/routine site grant with
-      // allow_external_change matches the structured interaction capability set. Read-only
-      // site grants cover navigation/snapshot/scroll/screenshot, not arbitrary DOM actions.
-      const requestedEffects = SITE_INTERACTION_EFFECTS;
+      // allow_external_change covers non-payment interaction effects. Payment-capable
+      // effects (form submits / unsafe HTTP methods) never match a site grant: the host
+      // guard blocks them under a grant, reports the observed effect, and the flow below
+      // escalates to a fresh once confirmation. Read-only site grants cover
+      // navigation/snapshot/scroll/screenshot, not arbitrary DOM actions.
+      const requestedEffects = SITE_GRANT_INTERACTION_EFFECTS;
       const authorization = await this.authorizeSiteBrowserAction({
         session: row,
         request: input,
@@ -1939,7 +1950,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
         origin: effectOrigin,
         effects: requestedEffects,
         action,
-        impactSummary: this.describeSiteImpact(effectOrigin, action, requestedEffects),
+        impactSummary: this.describeSiteImpact(effectOrigin, action, SITE_ATTEMPT_EFFECTS),
         preferActiveApproval: true,
       });
       const allowAllObserved = authorization?.mode === 'approval';

@@ -1233,7 +1233,7 @@ export async function planAndRestoreBackup(
         const createdAt = typeof row['created_at'] === 'string' ? row['created_at'] : '';
         const updatedAt = typeof row['updated_at'] === 'string' ? row['updated_at'] : createdAt;
         if (!/^eml_[A-Za-z0-9_-]{1,120}$/.test(id)) continue;
-        if (!/^cred:\/\/[A-Za-z0-9._-]{1,120}$/.test(vaultHandle)) continue;
+        if (!/^cred:\/\/email_[A-Za-z0-9._-]{1,120}$/.test(vaultHandle)) continue;
         if (!createdAt || !updatedAt) continue;
         if (Number.isNaN(Date.parse(createdAt)) || Number.isNaN(Date.parse(updatedAt))) continue;
         const parsed = EmailAccountCreateSchema.safeParse({
@@ -2957,7 +2957,52 @@ export async function planAndRestoreBackup(
             deviceExists(grant.revoked_by_device_id),
           );
         }
+        // Restore must never let restored connection metadata reuse a local vault secret
+        // that is not bound to it: only an existing target row with the exact same
+        // connection identity may keep its local handle; every other restored/new row gets
+        // a fresh unconfigured `cred://email_…` handle and requires re-entering the code.
+        const existingEmailAccounts = db
+          .prepare(
+            `SELECT id, address, smtp_host, smtp_port, secure, username, vault_handle
+             FROM email_accounts`,
+          )
+          .all() as Array<{
+          id: string;
+          address: string;
+          smtp_host: string;
+          smtp_port: number;
+          secure: number;
+          username: string;
+          vault_handle: string;
+        }>;
+        const existingEmailById = new Map(existingEmailAccounts.map((row) => [row.id, row]));
+        const usedEmailHandles = new Set(existingEmailAccounts.map((row) => row.vault_handle));
+        const freshEmailRestoreHandle = (): string => {
+          let candidate = '';
+          do {
+            candidate = `cred://email_restore_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+          } while (usedEmailHandles.has(candidate));
+          usedEmailHandles.add(candidate);
+          return candidate;
+        };
         for (const { row: account } of restoredEmailAccounts) {
+          const existing = existingEmailById.get(account.id);
+          const sameConnection =
+            existing !== undefined &&
+            existing.address === account.address &&
+            existing.smtp_host === account.smtp_host &&
+            existing.smtp_port === account.smtp_port &&
+            existing.secure === account.secure &&
+            existing.username === account.username;
+          const localHandleSharedWithOtherRow =
+            existing !== undefined &&
+            existingEmailAccounts.some(
+              (row) => row.id !== existing.id && row.vault_handle === existing.vault_handle,
+            );
+          const vaultHandle =
+            sameConnection && !localHandleSharedWithOtherRow
+              ? existing.vault_handle
+              : freshEmailRestoreHandle();
           db.prepare(
             `INSERT INTO email_accounts (
                id, address, display_name, smtp_host, smtp_port, secure, username,
@@ -2970,6 +3015,7 @@ export async function planAndRestoreBackup(
                smtp_port = excluded.smtp_port,
                secure = excluded.secure,
                username = excluded.username,
+               vault_handle = excluded.vault_handle,
                updated_at = excluded.updated_at`,
           ).run(
             account.id,
@@ -2979,7 +3025,7 @@ export async function planAndRestoreBackup(
             account.smtp_port,
             account.secure,
             account.username,
-            account.vault_handle,
+            vaultHandle,
             account.created_at,
             account.updated_at,
           );

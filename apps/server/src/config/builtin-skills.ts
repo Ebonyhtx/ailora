@@ -83,6 +83,7 @@ export function resolveSystemSkillsRoots(): string[] {
   for (const rel of [
     resolve(process.cwd(), 'docs', 'skills'),
     resolve(moduleDir, '..', '..', '..', '..', 'docs', 'skills'),
+    resolve(moduleDir, '..', 'docs', 'skills'),
     resolve(moduleDir, '..', '..', 'docs', 'skills'),
   ]) {
     if (existsSync(rel) && !candidates.includes(rel)) {

@@ -10,7 +10,7 @@ import {
   type EmailSendInput,
   type EmailTestConnectionResult,
 } from '@ailora/protocol';
-import { EmailAccountStore, type EmailAccountRow } from '../approval/index.js';
+import { EmailAccountStore, normalizeSmtpHost, type EmailAccountRow } from '../approval/index.js';
 import { SecretRedactor, isBlockedIpAddress, type DnsLookupFn } from '../vault/index.js';
 
 const SAFE_DEFAULT_TIMEOUT_MS = 20_000;
@@ -536,6 +536,26 @@ export class EmailConnector {
           message: 'The sender settings are incomplete.',
         });
       }
+      const desiredHost = normalizeSmtpHost(parsed.data.smtp_host);
+      const desiredUsername = parsed.data.username || parsed.data.address;
+      if (
+        saved &&
+        !input.auth_code &&
+        (parsed.data.address !== saved.address ||
+          desiredHost !== saved.smtp_host ||
+          parsed.data.smtp_port !== saved.smtp_port ||
+          parsed.data.secure !== (saved.secure === 1) ||
+          desiredUsername !== saved.username)
+      ) {
+        // Never present a stored authorization code to a request-supplied different host,
+        // port, account address or SMTP username; a changed connection needs a fresh code.
+        return EmailTestConnectionResultSchema.parse({
+          ok: false,
+          code: 'ERR_EMAIL_AUTH_REQUIRED',
+          message:
+            'Enter the authorization code again to test a changed sender address or mail server.',
+        });
+      }
       let secret = input.auth_code;
       if (!secret && saved) {
         try {
@@ -556,10 +576,10 @@ export class EmailConnector {
         id: saved?.id ?? 'unsaved',
         address: parsed.data.address,
         display_name: parsed.data.display_name,
-        smtp_host: parsed.data.smtp_host.toLowerCase(),
+        smtp_host: desiredHost,
         smtp_port: parsed.data.smtp_port,
         secure: parsed.data.secure,
-        username: parsed.data.username || parsed.data.address,
+        username: desiredUsername,
         vault_handle: saved?.vault_handle ?? 'cred://email_unsaved',
       };
       await this.transport.verify(account, secret);
