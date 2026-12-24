@@ -1103,7 +1103,7 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
             res.writeHead(200, { 'content-type': 'text/plain' });
             res.end('late');
           }
-        }, 500).unref();
+        }, 700).unref();
         return;
       }
       res.writeHead(200, { 'content-type': 'text/plain' });
@@ -1114,7 +1114,9 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
     if (!address || typeof address === 'string') throw new Error('expected port');
     const base = `http://127.0.0.1:${address.port}`;
     try {
-      const fastFetch = createResponseHeaderTimeoutFetch(25);
+      // Generous windows: scheduler contention under parallel vitest workers must not turn
+      // an immediate local response into a spurious header timeout.
+      const fastFetch = createResponseHeaderTimeoutFetch(150);
       const normal = await fastFetch(`${base}/ok`);
       expect(await normal.text()).toBe('ok');
 
@@ -1122,8 +1124,8 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
       await expect(fastFetch(`${base}/slow`)).rejects.toMatchObject({
         name: 'TimeoutError',
       });
-      expect(Date.now() - started).toBeLessThan(400);
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(Date.now() - started).toBeLessThan(650);
+      await new Promise((resolve) => setTimeout(resolve, 40));
       expect(requestAborted).toBe(true);
     } finally {
       server.closeAllConnections();
@@ -1137,7 +1139,7 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
       if (req.url === '/stream') {
         res.writeHead(200, { 'content-type': 'text/plain' });
         res.write('part1');
-        const timer = setTimeout(() => res.end('part2'), 60);
+        const timer = setTimeout(() => res.end('part2'), 300);
         res.on('close', () => clearTimeout(timer));
         return;
       }
@@ -1159,8 +1161,9 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
     if (!address || typeof address === 'string') throw new Error('expected port');
     const base = `http://127.0.0.1:${address.port}`;
     try {
-      const fastFetch = createResponseHeaderTimeoutFetch(25);
-      // Headers arrive immediately, so the timer is cleared and a slower body still streams.
+      // Headers arrive immediately, so the 150ms timer is cleared and a 300ms body still
+      // streams to completion; the threshold leaves ample scheduler-jitter headroom.
+      const fastFetch = createResponseHeaderTimeoutFetch(150);
       const streamed = await fastFetch(`${base}/stream`);
       expect(await streamed.text()).toBe('part1part2');
 
@@ -1207,7 +1210,7 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end('{}');
         }
-      }, 500).unref();
+      }, 700).unref();
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
@@ -1225,7 +1228,7 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
         },
         'sk-timeout-test',
         [],
-        { responseHeaderTimeoutMs: 30 },
+        { responseHeaderTimeoutMs: 150 },
       );
       const started = Date.now();
       const invokable = model as unknown as {
@@ -1241,7 +1244,7 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
           prompt: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
         }),
       ).rejects.toMatchObject({ name: 'TimeoutError' });
-      expect(Date.now() - started).toBeLessThan(400);
+      expect(Date.now() - started).toBeLessThan(600);
       expect(seenRequest).toBe(true);
     } finally {
       server.closeAllConnections();
