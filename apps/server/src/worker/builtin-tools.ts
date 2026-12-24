@@ -7,18 +7,21 @@ import {
   AiloraError,
   AppIconSpecSchema,
   DEFAULT_SANDBOX_IMAGE,
+  EmailSendInputSchema,
   EVALUATOR_TOOL_DESCRIPTIONS,
   EVALUATOR_TOOL_INPUT_SCHEMAS,
   GOAL_WORKSPACE_HTTP_MAX_FILE_CHARS,
   SANDBOX_DEPENDENT_WORKER_TOOLS,
   HumanCheckpointRequestSchema,
   assertToolAllowedForRole,
+  normalizeEmailRecipientList,
   normalizeOrigin,
   getToolDefinition,
   toolsForProfileNames,
   wrapUntrustedExternalContent,
   wrapUntrustedToolResult,
   type AgentToolProfile,
+  type ApprovalActionDetail,
   type BrowserActionName,
   type CheckpointSpend,
   type HumanCheckpointRequest,
@@ -42,6 +45,7 @@ import {
 import { projectModelText } from '../llm/projection.js';
 import {
   appendAuditLog,
+  appendEventLog,
   applyWorkerPlanUpdate,
   getBriefRevisionStatus,
   withImmediateTx,
@@ -3285,6 +3289,320 @@ export function createBuiltinWorkerTools(
       },
     }),
 
+    send_email: tool({
+      description:
+        'Send a plain-text email from a configured sender account to exact recipients (to, optional cc/bcc, subject, body_text). Attachments and HTML are not supported. Recipients must stay within the handed-over scope or the user will be asked; never put credentials, tokens, or cred:// handles in the subject or body.',
+      inputSchema: EmailSendInputSchema,
+      execute: async (rawInput) => {
+        const parsed = EmailSendInputSchema.safeParse(rawInput);
+        if (!parsed.success) {
+          return {
+            ok: false,
+            code: 'ERR_EMAIL_VALIDATION',
+            error:
+              'Invalid email payload: attachments and HTML fields are not supported; provide account_id (optional), to[], optional cc[]/bcc[], subject, and body_text.',
+            agent_feedback:
+              'Email accepts plain text only: remove unsupported fields (for example attachments or html), keep a valid recipient list, and retry.',
+          };
+        }
+        const input = parsed.data;
+        if (!ctx.emailConnector) {
+          return {
+            ok: false,
+            code: 'ERR_EMAIL_NOT_CONFIGURED',
+            error: 'No sender email account is available on this desk.',
+            agent_feedback:
+              'No sender email account is configured. Report this to the main Agent; do not claim the email was sent.',
+            user_summary: '还没有配置发件邮箱，这封邮件没有发出去。',
+          };
+        }
+        let account;
+        try {
+          account = ctx.emailConnector.getAccount(input.account_id);
+        } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_EMAIL_NOT_CONFIGURED') {
+            return {
+              ok: false,
+              code: 'ERR_EMAIL_NOT_CONFIGURED',
+              error: err.message,
+              agent_feedback:
+                'No matching sender email account is configured. Report this to the main Agent; do not claim the email was sent.',
+              user_summary: '还没有可用的发件邮箱，这封邮件没有发出去。',
+            };
+          }
+          throw err;
+        }
+        // Fail closed before creating any approval detail/card/impact summary so credentials,
+        // `cred://` handles, or vault secrets cannot leak into persisted approval context.
+        try {
+          ctx.emailConnector.assertOutboundContentSafe({
+            ...(input.account_id ? { account_id: input.account_id } : {}),
+            subject: input.subject,
+            body_text: input.body_text,
+          });
+        } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_EMAIL_SECRET_BLOCKED') {
+            appendAuditLog(ctx.db, {
+              actor: 'worker:builtin',
+              plane: 'capabilities',
+              action: 'email.secret_blocked',
+              targetRef: spec.runId,
+              metadata: {
+                run_id: spec.runId,
+                account_id: account.id,
+                code: err.code,
+              },
+            });
+            return {
+              ok: false,
+              code: 'ERR_EMAIL_SECRET_BLOCKED',
+              error: err.message,
+              agent_feedback:
+                'The subject or body appears to contain a credential. Remove it and try again only with clean text.',
+              user_summary: '邮件里看起来有密码或令牌，已经拦下没有发送。',
+            };
+          }
+          if (err instanceof AiloraError && err.code === 'ERR_EMAIL_NOT_CONFIGURED') {
+            return {
+              ok: false,
+              code: 'ERR_EMAIL_NOT_CONFIGURED',
+              error: err.message,
+              agent_feedback:
+                'The sender account or its credential is unavailable. Ask the user to unlock or re-save the sender account; do not claim the email was sent.',
+              user_summary: '还没有可用的发件邮箱，这封邮件没有发出去。',
+            };
+          }
+          throw err;
+        }
+        const to = normalizeEmailRecipientList([input.to]);
+        const cc = normalizeEmailRecipientList([input.cc]);
+        const bcc = normalizeEmailRecipientList([input.bcc]);
+        const recipients = normalizeEmailRecipientList([to, cc, bcc]);
+        if (to.length === 0 || recipients.length === 0) {
+          return {
+            ok: false,
+            code: 'ERR_EMAIL_VALIDATION',
+            error: 'At least one valid recipient is required.',
+            agent_feedback: 'Provide at least one valid recipient email address.',
+          };
+        }
+        const expectedRecipients = new Set(ctx.expectedRecipients ?? []);
+        const externalRecipients = recipients.filter(
+          (recipient) => !expectedRecipients.has(recipient),
+        );
+        const bodyBytes = Buffer.byteLength(input.body_text, 'utf8');
+        const bodySource = ctx.routineId ? 'routine_report' : 'task_text';
+        const impactSummary = `想把《${input.subject.trim().slice(0, 60)}》发给 ${recipients.join('、')}`;
+        const detail: ApprovalActionDetail = {
+          account_id: account.id,
+          recipients,
+          to,
+          cc,
+          bcc,
+          subject: input.subject,
+          body_bytes: bodyBytes,
+          body_source: bodySource,
+          attachments: false,
+          external_recipients: externalRecipients,
+        };
+        const authorizeRequest = {
+          connector: 'email',
+          destination: recipients.join(', '),
+          use_case: 'email_send',
+          run_id: spec.runId,
+          ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
+          ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
+          risk_tier: 'medium' as const,
+          impact_summary: impactSummary,
+          detail,
+          actor: 'worker:builtin',
+          defer_consumption: true,
+        };
+        let source: ReturnType<ActionAuthorizer['authorize']>;
+        try {
+          source = authorizer.authorize(authorizeRequest);
+        } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED') {
+            const approvalRequest = err.details?.['approval_request'];
+            if (approvalRequest && typeof approvalRequest === 'object') {
+              return suspendForApproval({
+                ...(approvalRequest as WorkerApprovalRequest),
+                detail,
+              });
+            }
+          }
+          if (err instanceof AiloraError && err.code === 'ERR_POLICY_DENIED') {
+            appendAuditLog(ctx.db, {
+              actor: 'worker:builtin',
+              plane: 'approval',
+              action: 'email.denied',
+              targetRef: spec.runId,
+              metadata: {
+                run_id: spec.runId,
+                account_id: account.id,
+                destination: recipients.join(', '),
+                reason_code:
+                  typeof err.details?.['reason_code'] === 'string'
+                    ? err.details['reason_code']
+                    : 'policy_denied',
+              },
+            });
+            return {
+              ok: false,
+              code: 'ERR_POLICY_DENIED',
+              reason_code:
+                typeof err.details?.['reason_code'] === 'string'
+                  ? err.details['reason_code']
+                  : 'policy_denied',
+              error: err.message,
+              agent_feedback:
+                typeof err.details?.['agent_feedback'] === 'string'
+                  ? err.details['agent_feedback']
+                  : 'This email is outside the handed-over scope; report it to the user instead of retrying.',
+              user_summary:
+                typeof err.details?.['user_summary'] === 'string'
+                  ? err.details['user_summary']
+                  : '这封邮件超出了已托付的范围，已经拦下。',
+            };
+          }
+          if (err instanceof AiloraError) {
+            return {
+              ok: false,
+              code: err.code,
+              error: err.message,
+              agent_feedback:
+                'The email authorization did not match this exact action. Do not retry blindly; report the state to the user.',
+            };
+          }
+          throw err;
+        }
+        const sid = startStep(
+          `正在发送邮件给 ${recipients.join('、')}`,
+          'worker.send_email',
+          '正在通过已配置的发件邮箱发送纯文本邮件。',
+        );
+        let sent;
+        try {
+          sent = await ctx.emailConnector.send(input);
+        } catch (err) {
+          const code = err instanceof AiloraError ? err.code : 'ERR_EMAIL_DELIVERY_FAILED';
+          const message =
+            err instanceof AiloraError
+              ? err.message
+              : 'Sending the message failed; it was not delivered';
+          appendAuditLog(ctx.db, {
+            actor: 'worker:builtin',
+            plane: 'capabilities',
+            action: 'email.send_failed',
+            targetRef: spec.runId,
+            metadata: {
+              run_id: spec.runId,
+              account_id: account.id,
+              destination: recipients.join(', '),
+              code,
+            },
+          });
+          endStep(
+            sid,
+            `发送邮件给 ${recipients.join('、')}`,
+            'worker.send_email',
+            false,
+            `邮件没有发出去：${message}`,
+            { account_id: account.id, code, recipient_count: recipients.length },
+            { account_id: account.id, destination: recipients.join(', ') },
+          );
+          return {
+            ok: false,
+            code,
+            error: message,
+            agent_feedback:
+              code === 'ERR_EMAIL_SECRET_BLOCKED'
+                ? 'The subject or body appears to contain a credential. Remove it and try again only with clean text.'
+                : code === 'ERR_EMAIL_NOT_CONFIGURED'
+                  ? 'The sender account or its credential is unavailable. Ask the user to unlock or re-save the sender account; do not claim the email was sent.'
+                  : 'The message was not delivered. Report the failure honestly; you may retry once only if the cause is transient.',
+            user_summary:
+              code === 'ERR_EMAIL_SECRET_BLOCKED'
+                ? '邮件里看起来有密码或令牌，已经拦下没有发送。'
+                : '这封邮件没有发出去。',
+          };
+        }
+        const finalized = authorizer.finalizeDeferred(source, authorizeRequest, 'worker:builtin');
+        if (!finalized.consumed) {
+          appendAuditLog(ctx.db, {
+            actor: 'worker:builtin',
+            plane: 'approval',
+            action: 'email.consumption_missed',
+            targetRef: spec.runId,
+            metadata: {
+              run_id: spec.runId,
+              account_id: account.id,
+              destination: recipients.join(', '),
+              reason: finalized.error?.message ?? 'scope_unavailable_after_send',
+            },
+          });
+        }
+        appendAuditLog(ctx.db, {
+          actor: 'worker:builtin',
+          plane: 'capabilities',
+          action: 'email.sent',
+          targetRef: spec.runId,
+          metadata: {
+            run_id: spec.runId,
+            account_id: account.id,
+            destination: sent.recipients.join(', '),
+            subject: sent.subject,
+            recipients: sent.recipients,
+            to: sent.to,
+            cc: sent.cc,
+            bcc: sent.bcc,
+            body_bytes: sent.body_bytes,
+            external_recipients: externalRecipients,
+            ...(finalized.grant_id ? { grant_id: finalized.grant_id } : {}),
+            ...(finalized.approval_id ? { approval_id: finalized.approval_id } : {}),
+            message_id: sent.message_id,
+          },
+        });
+        appendEventLog(ctx.db, {
+          eventType: 'run.updated',
+          entityType: 'run',
+          entityId: spec.runId,
+          payload: {
+            run_id: spec.runId,
+            event: 'email.sent',
+            account_id: account.id,
+            destination: sent.recipients.join(', '),
+            recipient_count: sent.recipients.length,
+            body_bytes: sent.body_bytes,
+          },
+          createdAt: new Date().toISOString(),
+        });
+        endStep(
+          sid,
+          `发送邮件给 ${recipients.join('、')}`,
+          'worker.send_email',
+          true,
+          '纯文本邮件已发送。',
+          {
+            account_id: account.id,
+            recipient_count: sent.recipients.length,
+            ...(finalized.grant_id ? { grant_id: finalized.grant_id } : {}),
+            ...(finalized.approval_id ? { approval_id: finalized.approval_id } : {}),
+          },
+          { account_id: account.id, destination: sent.recipients.join(', ') },
+        );
+        return {
+          ok: true,
+          account_id: sent.account_id,
+          from: sent.from,
+          recipients: sent.recipients,
+          subject: sent.subject,
+          message_id: sent.message_id,
+          scope_recorded: finalized.consumed,
+        };
+      },
+    }),
+
     browser: tool({
       description:
         'Browse public web pages through the managed BrowserSessionManager (navigate/snapshot/click/type/scroll/screenshot/takeover/handback/close), list non-secret saved personal credential metadata (list_credentials returns id/name/origin only), fill a saved personal credential into the exact-origin managed page (fill_credential with session_id, credential_item_id and origin — never pass or expect a secret; requires a fresh confirmation and is unavailable for extension tabs), open the live session card, or verify a local HTML deliverable.',
@@ -3525,6 +3843,8 @@ export function createBuiltinWorkerTools(
               runId: spec.runId,
               threadId: spec.threadId,
               ...(url ? { url } : {}),
+              ...(ctx.routineId ? { routineId: ctx.routineId } : {}),
+              ...(ctx.permissionMode ? { permissionMode: ctx.permissionMode } : {}),
             });
             targetSessionId = opened.id;
             const snap = await ctx.browserSessionManager.performAction({
@@ -4806,6 +5126,7 @@ export function createBuiltinWorkerTools(
     'run_build',
     'browser',
     'commit_goal_changes',
+    'send_email',
     'update_plan',
     'finish',
   ]);

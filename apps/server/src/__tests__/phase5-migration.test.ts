@@ -33,7 +33,8 @@ describe('ADR-0071 Phase 5 migration 0041_runner_devices', () => {
         name.startsWith('0043_') ||
         name.startsWith('0044_') ||
         name.startsWith('0045_') ||
-        name.startsWith('0046_')
+        name.startsWith('0046_') ||
+        name.startsWith('0047_')
       )
         continue;
       copyFileSync(join(migrationsSource, name), join(migrationsDir, name));

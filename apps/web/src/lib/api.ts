@@ -31,6 +31,9 @@ import type {
   CharacterViewState,
   DecisionPortConfig,
   DeviceRecord,
+  EmailAccountPayload,
+  EmailTestConnectionResult,
+  EmailAccountView,
   FontScale,
   FsEntryRecord,
   FsFilePreview,
@@ -1112,6 +1115,65 @@ export const ailoraApi = {
   deletePersonalVaultItem(id: string): Promise<{ ok: boolean; id: string }> {
     return requestJson(`/api/personal-vault/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    });
+  },
+
+  listEmailAccounts(): Promise<EmailAccountPayload> {
+    return requestJson('/api/email-accounts');
+  },
+
+  createEmailAccount(input: {
+    address: string;
+    display_name?: string | undefined;
+    smtp_host: string;
+    smtp_port: number;
+    secure: boolean;
+    username?: string | undefined;
+    auth_code: string;
+  }): Promise<{ item: EmailAccountView }> {
+    return requestJson('/api/email-accounts', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateEmailAccount(
+    id: string,
+    input: {
+      address?: string | undefined;
+      display_name?: string | undefined;
+      smtp_host?: string | undefined;
+      smtp_port?: number | undefined;
+      secure?: boolean | undefined;
+      username?: string | undefined;
+      auth_code?: string | undefined;
+    },
+  ): Promise<{ item: EmailAccountView }> {
+    return requestJson(`/api/email-accounts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deleteEmailAccount(id: string): Promise<{ ok: boolean; id: string }> {
+    return requestJson(`/api/email-accounts/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  testEmailAccount(input: {
+    account_id?: string | undefined;
+    address?: string | undefined;
+    display_name?: string | undefined;
+    smtp_host: string;
+    smtp_port: number;
+    secure: boolean;
+    username?: string | undefined;
+    auth_code?: string | undefined;
+  }): Promise<EmailTestConnectionResult> {
+    return requestJson('/api/email-accounts/test', {
+      method: 'POST',
+      body: JSON.stringify(input),
     });
   },
 

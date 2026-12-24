@@ -1,10 +1,18 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { AiloraError, formatApprovalDestinationLabel, safeJsonParse } from '@ailora/protocol';
+import {
+  AiloraError,
+  ApprovalActionDetailSchema,
+  formatApprovalDestinationLabel,
+  safeJsonParse,
+  type ApprovalActionDetail,
+} from '@ailora/protocol';
 import {
   buildLegacyRememberGrant,
+  projectApprovalProvenance,
   enrichCheckpointRecordForDisplay,
   loadApprovalPolicy,
+  parseApprovalActionContext,
   parseApprovalOffers,
   parsePaymentRequestJson,
   projectApprovalActionSummary,
@@ -68,6 +76,13 @@ const ApprovalPolicyPatchSchema = z
     payment_and_delete: z.literal('always_once').optional(),
   })
   .strict();
+
+function approvalDetailFromContext(
+  raw: string | null | undefined,
+): ApprovalActionDetail | undefined {
+  const parsed = ApprovalActionDetailSchema.safeParse(parseApprovalActionContext(raw));
+  return parsed.success ? parsed.data : undefined;
+}
 
 export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
   app.get('/api/approvals', (c) => {
@@ -169,6 +184,7 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
         a.status === 'pending' && a.expires_at && Date.parse(a.expires_at) <= nowMs
           ? 'expired'
           : a.status;
+      const actionDetail = approvalDetailFromContext(a.context_json ?? null);
       const projected = projectApprovalActionSummary({
         connector: a.connector,
         destination: formatApprovalDestinationLabel(a.use_case, a.destination, 'zh'),
@@ -177,7 +193,9 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
         risk_tier: a.risk_tier,
         scope: a.scope,
         expires_at: a.expires_at,
+        ...(actionDetail ? { detail: actionDetail } : {}),
       });
+      const provenance = projectApprovalProvenance(actionDetail);
       const approvalOffers = parseApprovalOffers(a.context_json ?? null);
       return {
         id: a.id,
@@ -186,6 +204,7 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
         subtitle: `${friendlyConnectorLabel(a.connector)} · ${formatApprovalDestinationLabel(a.use_case, a.destination, 'zh')}`,
         action_summary: projected.action_summary,
         risk_reason: projected.risk_reason,
+        ...provenance,
         status: effectiveStatus,
         thread_id: a.thread_id ?? 'thread_main',
         message_id: a.card_message_id,
@@ -423,6 +442,9 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
         (approval['thread_id'] as string | null) ??
         (approvalRun?.['thread_id'] as string | undefined) ??
         null;
+      const detailContext = approvalDetailFromContext(
+        typeof approval['context_json'] === 'string' ? (approval['context_json'] as string) : null,
+      );
       const projected = projectApprovalActionSummary({
         connector: String(approval['connector'] ?? ''),
         destination: String(approval['destination'] ?? ''),
@@ -438,7 +460,9 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
             ? approval['scope']
             : 'once',
         expires_at: expiresAt,
+        ...(detailContext ? { detail: detailContext } : {}),
       });
+      const detailProvenance = projectApprovalProvenance(detailContext);
       const elicitationRow = deps.db
         .prepare('SELECT * FROM approval_elicitation_context WHERE approval_id = ?')
         .get(id) as
@@ -503,6 +527,7 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
         subtitle: `${friendlyConnectorLabel(String(approval['connector'] ?? ''))} · ${formatApprovalDestinationLabel(String(approval['use_case'] ?? ''), String(approval['destination'] ?? ''), 'zh')}`,
         action_summary: projected.action_summary,
         risk_reason: projected.risk_reason,
+        ...detailProvenance,
         status,
         thread_id: threadId ?? 'thread_main',
         message_id: String(approval['card_message_id'] ?? ''),
@@ -534,6 +559,7 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
           impact_summary: String(approval['impact_summary'] ?? ''),
           action_summary: projected.action_summary,
           risk_reason: projected.risk_reason,
+          ...detailProvenance,
           script_preview: (approval['script_preview'] as string | null) ?? null,
           scope: String(approval['scope'] ?? 'once'),
           risk_tier: String(approval['risk_tier'] ?? 'low'),

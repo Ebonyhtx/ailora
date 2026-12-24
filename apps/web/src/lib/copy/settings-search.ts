@@ -123,8 +123,8 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   {
     tab: 'security',
     labels: {
-      'zh-CN': '联网读网页、自己会做的事、安全存储与外部工具',
-      'en-US': 'Web reading, own tasks, safe storage & external tools',
+      'zh-CN': '联网读网页、自己会做的事、发件邮箱、安全存储与外部工具',
+      'en-US': 'Web reading, own tasks, sender email, safe storage & external tools',
     },
     keywords: [
       '权限',
@@ -139,6 +139,11 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
       '长期托付',
       '收回',
       '最近',
+      '发件邮箱',
+      '邮箱',
+      '邮件',
+      '发信',
+      '授权码',
       '密码',
       '账号',
       '令牌',
@@ -158,6 +163,10 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
       'handover',
       'withdraw',
       'own tasks',
+      'email',
+      'sender',
+      'mailbox',
+      'outgoing',
     ],
   },
   {

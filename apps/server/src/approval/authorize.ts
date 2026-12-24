@@ -27,6 +27,7 @@ export interface AuthorizedActionRequest {
   readonly nowMs?: number | undefined;
   readonly capability_hint?: AutonomyGrantKind | undefined;
   readonly detail?: PermissionDetail | undefined;
+  readonly defer_consumption?: boolean | undefined;
   readonly spend?:
     | {
         readonly amount?: number | undefined;
@@ -78,6 +79,7 @@ export class ActionAuthorizer {
       ...(request.nowMs !== undefined ? { nowMs: request.nowMs } : {}),
       ...(request.capability_hint ? { capability_hint: request.capability_hint } : {}),
       ...(request.detail ? { detail: request.detail } : {}),
+      ...(request.defer_consumption ? { defer_consumption: true } : {}),
       ...(request.spend ? { spend: request.spend } : {}),
     });
     if (decision.outcome === 'allow' && decision.source) {
@@ -98,5 +100,36 @@ export class ActionAuthorizer {
       );
     }
     throw new AiloraError('ERR_APPROVAL_REQUIRED', 'Approval is required for this action');
+  }
+
+  /**
+   * Records consumption for a deferred authorization only after the real action succeeded.
+   * Returns a structured result instead of throwing so callers can report the delivered
+   * action honestly even if the matching scope disappeared in the meantime.
+   */
+  finalizeDeferred(
+    source: AuthorizedActionSource,
+    request: AuthorizedActionRequest,
+    actor = 'system:permission-engine',
+    nowMs = Date.now(),
+  ): ReturnType<PermissionEngine['finalizeDeferredAuthorization']> {
+    return this.engine.finalizeDeferredAuthorization({
+      source,
+      request: {
+        connector: request.connector,
+        destination: request.destination,
+        use_case: request.use_case,
+        risk_tier: request.risk_tier ?? 'medium',
+        run_id: request.run_id,
+        ...(request.routine_id ? { routine_id: request.routine_id } : {}),
+        ...(request.task_id ? { task_id: request.task_id } : {}),
+        ...(request.thread_id ? { thread_id: request.thread_id } : {}),
+        ...(request.permission_mode ? { permission_mode: request.permission_mode } : {}),
+        ...(request.detail ? { detail: request.detail } : {}),
+        ...(request.approval_id ? { approval_id: request.approval_id } : {}),
+      },
+      actor,
+      nowMs,
+    });
   }
 }

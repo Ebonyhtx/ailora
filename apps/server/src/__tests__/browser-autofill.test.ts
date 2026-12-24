@@ -167,6 +167,22 @@ function setup(options?: {
     nowIso,
     nowIso,
   );
+  // ADR-0083 Phase 2: agent browser reads require an explicit site scope; these
+  // autofill tests exercise credential preflight/redaction on already-scoped pages.
+  const grantStore = new AutonomyGrantStore(db);
+  for (const origin of [
+    'https://example.com',
+    'https://github.com',
+    'https://login.github.com',
+    'https://sub.example.com',
+  ]) {
+    grantStore.createGrant({
+      spec: { kind: 'site', scope: { connector: 'browser', origin }, constraints: {} },
+      sourceKind: 'approval_remember',
+      actorDeviceId: 'dev_test',
+      nowMs: T0,
+    });
+  }
   const manager = new BrowserSessionManager({
     db,
     dataDir: dir,
@@ -832,9 +848,11 @@ describe('ADR-0064 personal vault origin model and managed-CDP credential fill',
       expect(store.listActive(T0 + 25 * 60 * 60 * 1000).map((row) => row.id)).not.toContain(
         grant.grant.id,
       );
-      expect(store.listActive(T0 + 25 * 60 * 60 * 1000).some((row) => row.kind === 'site')).toBe(
-        false,
-      );
+      expect(
+        store
+          .listActive(T0 + 25 * 60 * 60 * 1000)
+          .some((row) => row.kind === 'site' && row.expires_at === grant.grant.expires_at),
+      ).toBe(false);
 
       const renewed = store.createGrant({
         spec: siteSpec,

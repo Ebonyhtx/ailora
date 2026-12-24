@@ -1345,6 +1345,18 @@ async function main() {
         if (!securityBodyText.includes('还没有长期托付。')) {
           throw new Error('Security tab missing plain-language empty state');
         }
+        const emailCard = settingsDialog.getByTestId('settings-email-card');
+        if ((await emailCard.count()) === 0) {
+          throw new Error('Security tab missing sender email card');
+        }
+        const emailCardText = await emailCard.innerText();
+        if (!emailCardText.includes('还没有发件邮箱。加上之后，我才能替你把整理好的内容发出去。')) {
+          throw new Error('Sender email card missing empty state copy');
+        }
+        const lowerEmailText = emailCardText.toLowerCase();
+        if (lowerEmailText.includes('smtp') || lowerEmailText.includes('tls')) {
+          throw new Error('Sender email card exposes protocol acronyms');
+        }
         if (
           securityBodyText.includes('已允许的能力') ||
           securityBodyText.includes('自动放行本地确认') ||

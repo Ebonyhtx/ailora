@@ -9,4 +9,5 @@ export * from './browser-engine.js';
 export * from './github-connector.js';
 export * from './mcp-elicitation.js';
 export * from './plugin-fetch.js';
+export * from './email-connector.js';
 export * from './outbound-guard.js';

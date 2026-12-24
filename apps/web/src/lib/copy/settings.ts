@@ -126,6 +126,59 @@ export interface SettingsCopy {
     readonly resetConfirmTitle: string;
     readonly resetConfirmBody: string;
     readonly resetConfirmConfirm: string;
+    readonly emailTitle: string;
+    readonly emailDesc: string;
+    readonly emailEmpty: string;
+    readonly addEmailBtn: string;
+    readonly backToEmailAccounts: string;
+    readonly newEmailTitle: string;
+    readonly editEmailTitle: string;
+    readonly emailAddressLabel: string;
+    readonly emailAddressPlaceholder: string;
+    readonly emailAddressAria: string;
+    readonly emailDisplayNameLabel: string;
+    readonly emailDisplayNamePlaceholder: string;
+    readonly emailDisplayNameAria: string;
+    readonly emailAuthCodeLabelCreate: string;
+    readonly emailAuthCodeLabelEdit: string;
+    readonly emailAuthCodePlaceholderCreate: string;
+    readonly emailAuthCodePlaceholderEdit: string;
+    readonly emailAuthCodeAria: string;
+    readonly emailAdvancedTitle: string;
+    readonly emailAdvancedHint: string;
+    readonly emailHostLabel: string;
+    readonly emailHostAria: string;
+    readonly emailPortLabel: string;
+    readonly emailPortAria: string;
+    readonly emailSecureLabel: string;
+    readonly emailPresetNote: string;
+    readonly emailTestBtn: string;
+    readonly emailTestingBtn: string;
+    readonly emailTestOk: string;
+    readonly emailTestAuthFailed: string;
+    readonly emailTestEncryptionFailed: string;
+    readonly emailTestRejected: string;
+    readonly emailTestMissingSecret: string;
+    readonly emailTestInvalidSettings: string;
+    readonly emailTestUnavailable: string;
+    readonly emailTestFailed: string;
+    readonly emailRequired: string;
+    readonly emailInvalid: string;
+    readonly emailAuthRequired: string;
+    readonly emailHostRequired: string;
+    readonly emailPortInvalid: string;
+    readonly emailCredentialMissing: string;
+    readonly emailEditBtn: string;
+    readonly emailEditAria: string;
+    readonly emailDeleteAria: string;
+    readonly emailDeleteConfirmTitle: string;
+    readonly emailDeleteConfirmBody: string;
+    readonly emailDeleteConfirmConfirm: string;
+    readonly emailDeleteConfirmCancel: string;
+    readonly emailSavedToast: string;
+    readonly emailUpdatedToast: string;
+    readonly emailRemovedToast: string;
+    readonly emailVaultLocked: string;
     readonly webConfirmOnTitle: string;
     readonly webConfirmOffTitle: string;
     readonly webConfirmOnBody: string;
@@ -509,6 +562,59 @@ export const SETTINGS_ZH: SettingsCopy = {
     resetConfirmBody:
       '所有长期托付和临时许可都会收回，默认网页策略与外部工具策略恢复默认，下次需要时会重新询问；已经完成的文件和邮件不会删除，对外发送、永久删除与付款仍会每次先确认。',
     resetConfirmConfirm: '确认恢复',
+    emailTitle: '发件邮箱',
+    emailDesc: '用这里的邮箱发出整理好的内容；授权码只加密留在本机，模型看不到。',
+    emailEmpty: '还没有发件邮箱。加上之后，我才能替你把整理好的内容发出去。',
+    addEmailBtn: '添加发件邮箱',
+    backToEmailAccounts: '返回发件邮箱',
+    newEmailTitle: '添加发件邮箱',
+    editEmailTitle: '编辑发件邮箱',
+    emailAddressLabel: '邮箱地址 *',
+    emailAddressPlaceholder: 'name@example.com',
+    emailAddressAria: '邮箱地址',
+    emailDisplayNameLabel: '显示名（可选）',
+    emailDisplayNamePlaceholder: '如 周报小组',
+    emailDisplayNameAria: '显示名',
+    emailAuthCodeLabelCreate: '授权码或密码 *',
+    emailAuthCodeLabelEdit: '新授权码或密码（留空保持不变）',
+    emailAuthCodePlaceholderCreate: '邮箱服务提供的授权码或密码',
+    emailAuthCodePlaceholderEdit: '留空保持原授权码',
+    emailAuthCodeAria: '授权码或密码',
+    emailAdvancedTitle: '高级设置',
+    emailAdvancedHint: '一般不用改；已按邮箱服务填好默认值，可自行调整。',
+    emailHostLabel: '发信服务器',
+    emailHostAria: '发信服务器',
+    emailPortLabel: '端口',
+    emailPortAria: '端口',
+    emailSecureLabel: '使用加密连接',
+    emailPresetNote: '已按邮箱服务自动填好，可在高级设置里修改。',
+    emailTestBtn: '试一试连接',
+    emailTestingBtn: '正在连接…',
+    emailTestOk: '连接成功，可以发信了。',
+    emailTestAuthFailed: '没有登录成功，请检查邮箱地址和授权码。',
+    emailTestEncryptionFailed: '加密连接没有建立，请检查端口和加密设置。',
+    emailTestRejected: '邮箱服务没有接受这个地址，请检查后重试。',
+    emailTestMissingSecret: '还没有可用的授权码，请填写后再试。',
+    emailTestInvalidSettings: '邮箱地址、发信服务器或端口需要检查一下。',
+    emailTestUnavailable: '这台设备暂时连不上邮箱服务，请稍后再试。',
+    emailTestFailed: '暂时连接不上，请检查邮箱地址、授权码和高级设置。',
+    emailRequired: '请填写邮箱地址。',
+    emailInvalid: '请填写有效的邮箱地址。',
+    emailAuthRequired: '请填写授权码或密码。',
+    emailHostRequired: '请填写发信服务器。',
+    emailPortInvalid: '端口需要是 1 到 65535 之间的数字。',
+    emailCredentialMissing: '授权码还没有保存，请重新填写后再发信。',
+    emailEditBtn: '编辑',
+    emailEditAria: '编辑发件邮箱',
+    emailDeleteAria: '删除发件邮箱',
+    emailDeleteConfirmTitle: '删除这个发件邮箱？',
+    emailDeleteConfirmBody: '删除后，之后自动发信会重新问你，授权码也会从保险箱里清理。',
+    emailDeleteConfirmConfirm: '删除',
+    emailDeleteConfirmCancel: '先留着',
+    emailSavedToast: '发件邮箱已保存。',
+    emailUpdatedToast: '发件邮箱已更新。',
+    emailRemovedToast: '发件邮箱已删除。',
+    emailVaultLocked: '保险箱还没有解锁，暂时无法保存授权码。',
     webConfirmOnTitle: '开启自动读网页？',
     webConfirmOffTitle: '关闭自动读网页？',
     webConfirmOnBody: '开启后，Ailora 可直接读取和检索公开网页；发信、删除与付款仍会先请你确认。',
@@ -931,6 +1037,65 @@ export const SETTINGS_EN: SettingsCopy = {
     resetConfirmBody:
       'All long-term handovers and temporary permissions are withdrawn, and the default web and external-tool policies return to defaults; Ailora will ask again next time. Finished files and emails are kept. Outbound sends, permanent deletes, and payments still ask every time.',
     resetConfirmConfirm: 'Restore defaults',
+    emailTitle: 'Sender email',
+    emailDesc:
+      'Use this address to send prepared content; the authorization code stays encrypted on this device and models never see it.',
+    emailEmpty: 'No sender email yet. Add one, and Ailora can send prepared content for you.',
+    addEmailBtn: 'Add sender email',
+    backToEmailAccounts: 'Back to sender email',
+    newEmailTitle: 'Add sender email',
+    editEmailTitle: 'Edit sender email',
+    emailAddressLabel: 'Email address *',
+    emailAddressPlaceholder: 'name@example.com',
+    emailAddressAria: 'Email address',
+    emailDisplayNameLabel: 'Display name (optional)',
+    emailDisplayNamePlaceholder: 'e.g. Weekly notes',
+    emailDisplayNameAria: 'Display name',
+    emailAuthCodeLabelCreate: 'Authorization code or password *',
+    emailAuthCodeLabelEdit: 'New authorization code or password (leave blank to keep current)',
+    emailAuthCodePlaceholderCreate: 'Authorization code or password from your email provider',
+    emailAuthCodePlaceholderEdit: 'Leave blank to keep the current code',
+    emailAuthCodeAria: 'Authorization code or password',
+    emailAdvancedTitle: 'Advanced settings',
+    emailAdvancedHint:
+      'Usually nothing to change; defaults are filled for common providers and you can adjust them.',
+    emailHostLabel: 'Outgoing mail server',
+    emailHostAria: 'Outgoing mail server',
+    emailPortLabel: 'Port',
+    emailPortAria: 'Port',
+    emailSecureLabel: 'Use an encrypted connection',
+    emailPresetNote: 'Filled from your email provider; adjust in advanced settings if needed.',
+    emailTestBtn: 'Test connection',
+    emailTestingBtn: 'Connecting…',
+    emailTestOk: 'Connected. Ready to send.',
+    emailTestAuthFailed: 'Sign-in did not work. Check the email address and authorization code.',
+    emailTestEncryptionFailed:
+      'The encrypted connection could not be established. Check the port and encryption setting.',
+    emailTestRejected: 'The mail service did not accept this address. Check it and try again.',
+    emailTestMissingSecret: 'No authorization code yet. Fill it in and try again.',
+    emailTestInvalidSettings: 'Check the email address, outgoing mail server, and port.',
+    emailTestUnavailable: 'This device cannot reach the mail service right now. Try again later.',
+    emailTestFailed:
+      'Could not connect. Check the email address, authorization code, and advanced settings.',
+    emailRequired: 'Enter an email address.',
+    emailInvalid: 'Enter a valid email address.',
+    emailAuthRequired: 'Enter the authorization code or password.',
+    emailHostRequired: 'Enter the outgoing mail server.',
+    emailPortInvalid: 'Port must be a number from 1 to 65535.',
+    emailCredentialMissing:
+      'The authorization code is not saved yet. Fill it in again before sending.',
+    emailEditBtn: 'Edit',
+    emailEditAria: 'Edit sender email',
+    emailDeleteAria: 'Delete sender email',
+    emailDeleteConfirmTitle: 'Delete this sender email?',
+    emailDeleteConfirmBody:
+      'Future automatic sends will ask you again, and the authorization code will be cleared from safe storage.',
+    emailDeleteConfirmConfirm: 'Delete',
+    emailDeleteConfirmCancel: 'Keep it',
+    emailSavedToast: 'Sender email saved.',
+    emailUpdatedToast: 'Sender email updated.',
+    emailRemovedToast: 'Sender email removed.',
+    emailVaultLocked: 'Safe storage is locked, so the authorization code cannot be saved yet.',
     webConfirmOnTitle: 'Turn on automatic web reading?',
     webConfirmOffTitle: 'Turn off automatic web reading?',
     webConfirmOnBody:

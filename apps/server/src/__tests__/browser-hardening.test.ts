@@ -7,10 +7,17 @@ import { describe, expect, it } from 'vitest';
 import {
   AiloraError,
   type BrokerExecRequest,
+  type BrowserActionEffectReport,
   type BrokerExecResponse,
   type BrowserSnapshot,
+  type BrowserStructuredEffect,
 } from '@ailora/protocol';
-import { ApprovalGate, ConnectorPolicyStore, PreapprovalStore } from '../approval/index.js';
+import {
+  ApprovalGate,
+  AutonomyGrantStore,
+  ConnectorPolicyStore,
+  PreapprovalStore,
+} from '../approval/index.js';
 import {
   HostHttpConnector,
   McpRuntimeManager,
@@ -69,8 +76,47 @@ class FakeBrowserEngine implements ManagedBrowserEngine {
   readonly navigated: string[] = [];
   readonly clicked: string[] = [];
   readonly state = new Map<string, BrowserSnapshot>();
+  readonly plannedEffects: Record<string, readonly BrowserStructuredEffect[]> = {};
+  lastEffects: BrowserActionEffectReport | null = null;
   handbackSnapshot: BrowserSnapshot | null = null;
   navigateHook: ((sessionId: string, url: string) => BrowserSnapshot | null) | null = null;
+
+  consumeActionEffects(): BrowserActionEffectReport | null {
+    const report = this.lastEffects;
+    this.lastEffects = null;
+    return report;
+  }
+
+  private effectsFor(selector: string | undefined): readonly BrowserStructuredEffect[] {
+    if (!selector) return ['read_only'];
+    return this.plannedEffects[selector] ?? ['read_only'];
+  }
+
+  guardMode: 'guarded' | 'unguarded' = 'guarded';
+
+  setGuardMode(_sessionId: string, mode: 'guarded' | 'unguarded'): void {
+    this.guardMode = mode;
+  }
+
+  private guardAllows(
+    effects: readonly BrowserStructuredEffect[],
+    options?: {
+      readonly allowed_effects?: readonly BrowserStructuredEffect[] | undefined;
+      readonly unguarded?: boolean | undefined;
+    },
+  ): { readonly blocked: boolean } {
+    if (
+      this.guardMode === 'unguarded' ||
+      options?.unguarded === true ||
+      options?.allowed_effects?.includes('unknown')
+    ) {
+      return { blocked: false };
+    }
+    // Production semantics: an omitted allow-set is a fail-closed probe, not a bypass.
+    const allowed = options?.allowed_effects ?? [];
+    const blocked = effects.some((effect) => effect !== 'read_only' && !allowed.includes(effect));
+    return { blocked };
+  }
 
   async open(input: Parameters<ManagedBrowserEngine['open']>[0]): Promise<void> {
     this.opened.push(input.sessionId);
@@ -107,14 +153,37 @@ class FakeBrowserEngine implements ManagedBrowserEngine {
     return this.state.get(sessionId) ?? snapshotForUrl('https://example.com/empty');
   }
 
-  async click(sessionId: string, selector: string): Promise<BrowserSnapshot> {
+  async click(
+    sessionId: string,
+    selector: string,
+    options?: {
+      readonly allowed_effects?: readonly BrowserStructuredEffect[] | undefined;
+      readonly unguarded?: boolean | undefined;
+    },
+  ): Promise<BrowserSnapshot> {
+    const effects = this.effectsFor(selector);
+    const { blocked } = this.guardAllows(effects, options);
+    this.lastEffects = { effects: [...effects], blocked };
+    // Production dispatches the DOM click under the host guard even when an external effect
+    // is blocked; the effect boundary blocks the side effect, not the input event itself.
     this.clicked.push(selector);
-    const current = this.state.get(sessionId) ?? snapshotForUrl('https://example.com/clicked');
-    return current;
+    return this.state.get(sessionId) ?? snapshotForUrl('https://example.com/clicked');
   }
 
-  async type(sessionId: string, text: string, selector?: string): Promise<BrowserSnapshot> {
+  async type(
+    sessionId: string,
+    text: string,
+    selector?: string,
+    options?: {
+      readonly allowed_effects?: readonly BrowserStructuredEffect[] | undefined;
+      readonly unguarded?: boolean | undefined;
+    },
+  ): Promise<BrowserSnapshot> {
+    const effects = this.effectsFor(selector);
+    const { blocked } = this.guardAllows(effects, options);
+    this.lastEffects = { effects: [...effects], blocked };
     const current = this.state.get(sessionId) ?? snapshotForUrl('https://example.com/typed');
+    // Production fills the field under the guard even when the resulting effect is blocked.
     return {
       ...current,
       text: `${current.text} [typed:${selector ?? 'body'}=${text}]`,
@@ -292,10 +361,28 @@ function createHarness() {
   };
 }
 
+function grantSite(
+  h: ReturnType<typeof createHarness>,
+  origin: string,
+  constraints: Record<string, unknown> = {},
+): string {
+  return new AutonomyGrantStore(h.db).createGrant({
+    spec: {
+      kind: 'site',
+      scope: { connector: 'browser', origin },
+      constraints,
+    },
+    sourceKind: 'approval_remember',
+    actorDeviceId: h.deviceId,
+    nowMs: h.clock.now,
+  }).grant.id;
+}
+
 describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purchase safety', () => {
   it('opens a managed session with live card, quarantine screenshot, and closes only on explicit stop with Footprint evidence', async () => {
     const h = createHarness();
     try {
+      grantSite(h, 'https://example.com');
       const session = await h.sessionManager.openSession({
         runId: 'run_web_1',
         threadId: 'thread_main',
@@ -447,6 +534,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
   it('pauses for CAPTCHA/login takeover, resumes only after clean handback, and hard-stops 429 for every actor', async () => {
     const h = createHarness();
     try {
+      grantSite(h, 'https://example.com');
       const session = await h.sessionManager.openSession({
         runId: 'run_web_1',
         threadId: 'thread_main',
@@ -542,6 +630,8 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
   it('enforces SSRF/allowlist navigation, connector deny policy, and per-action ask approvals', async () => {
     const h = createHarness();
     try {
+      grantSite(h, 'https://example.com');
+      h.engine.plannedEffects['#buy'] = ['form_submit'];
       const policy = h.connectorPolicy;
       policy.set('browser', { mode: 'deny' }, h.deviceId);
       expect(policy.get('browser')).toBe('deny');
@@ -634,6 +724,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
     const h = createHarness();
     try {
       h.connectorPolicy.set('browser', { mode: 'allow' }, h.deviceId);
+      grantSite(h, 'https://shop.example.com');
       const session = await h.sessionManager.openSession({
         runId: 'run_web_1',
         threadId: 'thread_main',
@@ -650,6 +741,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         payment_amount_usd: 12.5,
       });
       h.engine.state.set(session.id, checkout);
+      h.engine.plannedEffects['#pay'] = ['form_submit', 'unsafe_http_method'];
       await h.sessionManager.performAction({ session_id: session.id, action: 'snapshot' });
 
       await expect(
@@ -806,6 +898,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         approval_id: pending.id,
       });
       expect(paid.ok).toBe(true);
+      expect(h.engine.clicked).toContain('#pay');
       // The first payment consumed the spend checkpoint; a new attempt needs a fresh one.
       await expect(
         h.sessionManager.performAction({
@@ -853,6 +946,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
   it('tiers browser approvals: allow click/type, force send/delete/payment, and honor session grants', async () => {
     const h = createHarness();
     try {
+      const browseGrantId = grantSite(h, 'https://example.com');
       h.connectorPolicy.set('browser', { mode: 'allow' }, h.deviceId);
       const session = await h.sessionManager.openSession({
         runId: 'run_web_1',
@@ -862,25 +956,41 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         url: 'https://example.com/app',
       });
 
-      // Benign click/type default-allow under connector allow policy.
-      const benignClick = await h.sessionManager.performAction({
-        session_id: session.id,
-        action: 'click',
-        selector: '#next-page',
-      });
-      expect(benignClick.ok).toBe(true);
-      const benignType = await h.sessionManager.performAction({
-        session_id: session.id,
-        action: 'type',
-        selector: '#query-box',
-        text: 'hello',
-      });
-      expect(benignType.ok).toBe(true);
+      // ADR-0083 Phase 2: a browse-only site scope covers navigation/snapshot/scroll/
+      // screenshot; click/type interactions are authorized before dispatch and need explicit
+      // task scope or fresh confirmation regardless of selector text.
+      await expect(
+        h.sessionManager.performAction({
+          session_id: session.id,
+          action: 'click',
+          selector: '#next-page',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      await expect(
+        h.sessionManager.performAction({
+          session_id: session.id,
+          action: 'type',
+          selector: '#query-box',
+          text: 'hello',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      expect(h.engine.clicked).not.toContain('#next-page');
 
-      // Send/delete intents force a fresh high-risk once approval even under allow policy.
-      for (const [selector, expectedUseCase] of [
-        ['#send-message', 'browser_send'],
-        ['#delete-account', 'browser_delete'],
+      // Remove the browse grant so the legacy click-only grant is the sole scope below.
+      const revokeBrowse = await h.app.request(`/api/authorizations/${browseGrantId}/revoke`, {
+        method: 'POST',
+        headers: h.headers,
+      });
+      expect(revokeBrowse.status).toBe(200);
+
+      // External effects are classified structurally (never by button text) and ask once with
+      // medium risk + effects detail; they never create a high-risk keyword-style approval.
+      h.engine.plannedEffects['#send-message'] = ['form_submit'];
+      h.engine.plannedEffects['#delete-account'] = ['unsafe_http_method'];
+      h.engine.plannedEffects['#open-menu'] = ['form_submit'];
+      for (const [selector, expectedEffect] of [
+        ['#send-message', 'form_submit'],
+        ['#delete-account', 'unsafe_http_method'],
       ] as const) {
         const denied = await h.sessionManager
           .performAction({ session_id: session.id, action: 'click', selector })
@@ -888,13 +998,20 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         expect(denied).toBeInstanceOf(AiloraError);
         expect((denied as AiloraError).code).toBe('ERR_APPROVAL_REQUIRED');
         const request = (denied as AiloraError).details?.['approval_request'] as
-          { use_case?: string; risk_tier?: string; allowed_scopes?: string[] } | undefined;
-        expect(request?.use_case).toBe(expectedUseCase);
-        expect(request?.risk_tier).toBe('high');
+          | {
+              use_case?: string;
+              risk_tier?: string;
+              allowed_scopes?: string[];
+              detail?: { effects?: string[] };
+            }
+          | undefined;
+        expect(request?.use_case).toBe('browser_click');
+        expect(request?.risk_tier).toBe('medium');
         expect(request?.allowed_scopes).toEqual(['once']);
+        expect(request?.detail?.effects).toContain(expectedEffect);
       }
       // Human-direct actions via the authenticated user endpoint are the user's own
-      // decision; benign/send/delete clicks are not double-gated (payment above is).
+      // decision; external-effect clicks are not double-gated (payment still is).
       for (const selector of ['#send-message', '#delete-account']) {
         const human = await h.sessionManager.performAction({
           session_id: session.id,
@@ -905,7 +1022,9 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         expect(human.ok).toBe(true);
       }
 
-      // Ask policy: benign click needs approval; a session grant allows same run/site/action.
+      // External-effect click without a grant asks; the out-of-band decision with the legacy
+      // session-handover option creates a run-scoped click grant; browse/click scopes still
+      // never authorize typing or external-effect changes.
       h.connectorPolicy.set('browser', { mode: 'ask' }, h.deviceId);
       await expect(
         h.sessionManager.performAction({
@@ -967,7 +1086,8 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
           text: 'again',
         }),
       ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
-      // Session grant never authorizes red-line send/delete intents.
+      // Legacy click session grant never bypasses an unknown structured effect.
+      h.engine.plannedEffects['#send-message'] = ['unknown'];
       await expect(
         h.sessionManager.performAction({
           session_id: session.id,
@@ -1053,7 +1173,7 @@ describe('Wave 5 — BrowserSessionManager sessions, takeover, policy and purcha
         h.sessionManager.performAction({
           session_id: session.id,
           action: 'click',
-          selector: '#profile-tab',
+          selector: '#send-message',
         }),
       ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
 
@@ -1171,6 +1291,7 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
         }),
       ).rejects.toMatchObject({ code: 'ERR_BROWSER_BRIDGE_UNAVAILABLE' });
 
+      grantSite(h, 'https://docs.example.com');
       const session = await h.sessionManager.openSession({
         runId: 'run_web_1',
         threadId: 'thread_main',
@@ -1513,6 +1634,7 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
   it('exposes browser session APIs end-to-end with live cards, user actions and safe screenshot serving', async () => {
     const h = createHarness();
     try {
+      grantSite(h, 'https://example.com');
       const openRes = await h.app.request('/api/browser/sessions', {
         method: 'POST',
         headers: h.headers,
@@ -2075,6 +2197,7 @@ describe('Wave 5 — Encrypted backup, MCP hardening, skill load vetting & red-t
       );
       expect(discoverSkillCatalog(h.dir, h.db).some((s) => s.slug === 'no-manifest')).toBe(false);
 
+      grantSite(h, 'https://example.com');
       // Browser snapshots are bounded and always wrapped as untrusted external data
       const session = await h.sessionManager.openSession({
         runId: 'run_web_1',

@@ -2,6 +2,7 @@ import {
   REVERSIBLE_WRITE_GRANT_USE_CASES,
   isReversibleWriteGrantUseCase,
   type AutonomyGrantKind,
+  type BrowserStructuredEffect,
   type RiskTier,
 } from '@ailora/protocol';
 import type { SpendActionFacts } from './checkpoints.js';
@@ -24,10 +25,21 @@ export interface PermissionDetail {
   /** True only when the deterministic manifest/lockfile resolver produced this identity. */
   readonly package_resolved?: boolean | undefined;
   readonly recipients?: readonly string[] | undefined;
+  readonly to?: readonly string[] | undefined;
+  readonly cc?: readonly string[] | undefined;
+  readonly bcc?: readonly string[] | undefined;
   readonly account_id?: string | undefined;
   readonly attachments?: boolean | undefined;
+  readonly subject?: string | undefined;
+  readonly body_bytes?: number | undefined;
+  readonly body_source?: string | undefined;
+  /** Recipients not present in user-grounded expected_recipients (tainted destination). */
+  readonly external_recipients?: readonly string[] | undefined;
   readonly origin?: string | undefined;
   readonly action_class?: 'click' | 'type' | undefined;
+  /** Structured browser effects reported by the managed engine for this action. */
+  readonly effects?: readonly BrowserStructuredEffect[] | undefined;
+  readonly action?: 'click' | 'type' | undefined;
   readonly destinations?: readonly string[] | undefined;
   readonly runner_device_id?: string | undefined;
   readonly workspace_path?: string | undefined;
@@ -56,6 +68,11 @@ export interface PermissionRequest {
    * commit) before committing exactly one consumption.
    */
   readonly dry_run?: boolean | undefined;
+  /**
+   * Validate and return the matched authorization without consuming its grant/approval yet.
+   * Callers (email sends) finalize consumption only after the external action succeeds.
+   */
+  readonly defer_consumption?: boolean | undefined;
   readonly impact_summary?: string | undefined;
   readonly script_preview?: string | undefined;
   readonly actor?: string | undefined;
@@ -214,13 +231,62 @@ export function classifyPermissionRequest(request: PermissionRequest): Permissio
       reason_code: 'unclassified_read_source',
     };
   }
-  if ((useCase === 'browser_click' || useCase === 'browser_type') && connector === 'browser') {
-    return { capability: 'site', grants_allowed: true, reason_code: 'browser_site_action' };
+  if (connector === 'browser' && !useCase.startsWith('browser_')) {
+    return {
+      capability: 'unknown',
+      grants_allowed: false,
+      reason_code: 'unclassified_capability',
+    };
   }
-  if (request.capability_hint === 'site' && connector === 'browser') {
-    return { capability: 'site', grants_allowed: true, reason_code: 'browser_site_action' };
+  if (
+    connector === 'browser' &&
+    (useCase === 'browser_navigate' ||
+      useCase === 'browser_snapshot' ||
+      useCase === 'browser_scroll' ||
+      useCase === 'browser_screenshot' ||
+      useCase === 'browser_click' ||
+      useCase === 'browser_type' ||
+      useCase === 'browser_action' ||
+      useCase === 'browser_action_unknown' ||
+      request.capability_hint === 'site')
+  ) {
+    if (useCase === 'browser_action_unknown') {
+      return {
+        capability: 'unknown',
+        grants_allowed: false,
+        reason_code: 'browser_effect_unknown',
+      };
+    }
+    const effects = request.detail?.effects;
+    if (!effects || effects.length === 0) {
+      return {
+        capability: 'unknown',
+        grants_allowed: false,
+        reason_code: 'browser_effect_unclassified',
+      };
+    }
+    if (effects.includes('unknown')) {
+      return {
+        capability: 'unknown',
+        grants_allowed: false,
+        reason_code: 'browser_effect_unknown',
+      };
+    }
+    if (effects.some((effect) => effect !== 'read_only')) {
+      return {
+        capability: 'site',
+        grants_allowed: true,
+        reason_code: 'browser_site_external_effect',
+      };
+    }
+    return { capability: 'site', grants_allowed: true, reason_code: 'browser_site_read_only' };
   }
-  if (request.capability_hint === 'email_recipient' && connector === 'email') {
+  if (
+    connector === 'email' &&
+    (useCase === 'email_send' ||
+      useCase === 'send_email' ||
+      request.capability_hint === 'email_recipient')
+  ) {
     return { capability: 'email_recipient', grants_allowed: true, reason_code: 'email_recipient' };
   }
   if (connector === 'email') {

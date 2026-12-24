@@ -52,6 +52,7 @@ import type {
   ModelConfigState,
   PairingInvitePayload,
   PersonalVaultPayload,
+  EmailAccountPayload,
   PresetAvatarId,
   ProviderKind,
   RequestDetailPayload,
@@ -438,6 +439,7 @@ export function App() {
   const [usageRange, setUsageRange] = useState<UsageRange>('30d');
   const [bundledCatalog, setBundledCatalog] = useState<BundledCatalogPayload | null>(null);
   const [personalVault, setPersonalVault] = useState<PersonalVaultPayload | null>(null);
+  const [emailAccounts, setEmailAccounts] = useState<EmailAccountPayload | null>(null);
   const [backupPreview, setBackupPreview] = useState<BackupPreviewPayload | null>(null);
 
   // Modals & readers
@@ -782,6 +784,10 @@ export function App() {
     void ailoraApi
       .listPersonalVault()
       .then((pv) => setPersonalVault(pv))
+      .catch(() => undefined);
+    void ailoraApi
+      .listEmailAccounts()
+      .then((ea) => setEmailAccounts(ea))
       .catch(() => undefined);
     void ailoraApi
       .listPlugins()
@@ -3574,6 +3580,7 @@ export function App() {
               catalog={bundledCatalog}
               vaultCredentials={vaultCredentials}
               personalVault={personalVault}
+              emailAccounts={emailAccounts}
               plugins={plugins}
               backupPreview={backupPreview}
               approvalPolicy={approvalPolicy}
@@ -3719,6 +3726,24 @@ export function App() {
                 const nextPv = await ailoraApi.listPersonalVault().catch(() => null);
                 if (nextPv) setPersonalVault(nextPv);
               }}
+              onCreateEmailAccount={async (input) => {
+                const res = await ailoraApi.createEmailAccount(input);
+                const next = await ailoraApi.listEmailAccounts().catch(() => null);
+                if (next) setEmailAccounts(next);
+                return res.item;
+              }}
+              onUpdateEmailAccount={async (id, input) => {
+                const res = await ailoraApi.updateEmailAccount(id, input);
+                const next = await ailoraApi.listEmailAccounts().catch(() => null);
+                if (next) setEmailAccounts(next);
+                return res.item;
+              }}
+              onDeleteEmailAccount={async (id) => {
+                await ailoraApi.deleteEmailAccount(id);
+                const next = await ailoraApi.listEmailAccounts().catch(() => null);
+                if (next) setEmailAccounts(next);
+              }}
+              onTestEmailAccount={(input) => ailoraApi.testEmailAccount(input)}
               onImportPlugin={async (input) => {
                 const preview = await ailoraApi.importPlugin(input);
                 return preview;

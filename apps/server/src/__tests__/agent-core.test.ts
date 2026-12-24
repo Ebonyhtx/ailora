@@ -2478,6 +2478,10 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       expect(AILORA_SELF_HANDBOOK).toContain('local_no_human_judgment');
       expect(AILORA_SELF_HANDBOOK).toContain('read-source handover');
       expect(AILORA_SELF_HANDBOOK).toContain('Ailora 自己会做的事');
+      expect(AILORA_SELF_HANDBOOK).toContain('send_email');
+      expect(AILORA_SELF_HANDBOOK).toContain('发件邮箱');
+      expect(AILORA_SELF_HANDBOOK).toContain('ERR_POLICY_DENIED');
+      expect(AILORA_SELF_HANDBOOK).toContain('structured effects');
       expect(AILORA_SELF_HANDBOOK).not.toContain('auto_approve_local_checkpoints');
     } finally {
       db.close();
@@ -2509,6 +2513,10 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('app_bundle');
     expect(handbookDoc).toContain(`current version \`${AILORA_HANDBOOK_VERSION}\``);
     expect(handbookDoc).toContain('Ailora 自己会做的事');
+    expect(handbookDoc).toContain('发件邮箱');
+    expect(handbookDoc).toContain('send_email');
+    expect(handbookDoc).toContain('email_accounts');
+    expect(handbookDoc).toContain('structured effects');
     expect(handbookDoc).toContain('local_no_human_judgment');
     expect(handbookDoc).toContain('requires_confirmation');
     expect(handbookDoc).not.toContain('auto_approve_local_checkpoints');
@@ -2796,6 +2804,9 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       expect(names).not.toContain('bash');
       expect(names).not.toContain('shell');
       expect(names).not.toContain('send_email');
+      expect(getToolDefinition('send_email')?.metadata.profile).toEqual(['worker']);
+      expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('expected_recipients');
+      expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain('send_email');
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });

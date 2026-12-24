@@ -81,6 +81,7 @@ import {
 } from '../lib/artifact-download.js';
 import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
 import { capabilityLabel } from '../lib/capability-labels.js';
+import { formatApprovalProvenance } from '../lib/approval-provenance.js';
 import { getCopy, pickLocaleList, pickLocaleText, type CopyBundle } from '../lib/i18n.js';
 import { formatChatCopy, formatElicitationPolicy, formatRiskTier } from '../lib/copy/chat.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
@@ -2879,6 +2880,7 @@ export function ChatStream({
 
       const questions = normalizeSlipQuestions(slip, copy);
       const isApproval = slip.kind === 'approval' && Boolean(slip.approval_id);
+      const isEmailApproval = isApproval && slip.connector === 'email';
       const isExpiredApproval = isApproval && isApprovalExpired(slip, nowMs);
       const approvalBusy = slipBusyId === msg.id;
       const approvalError = slipErrors[msg.id] ?? null;
@@ -2928,6 +2930,7 @@ export function ChatStream({
       const approvalRiskReason =
         slip.risk_reason?.trim() ||
         (slip.risk_tier === 'high' ? copy.chat.highRiskReasonFallback : null);
+      const approvalProvenance = formatApprovalProvenance(slip, copy.chat);
 
       if (isApproval && isExpiredApproval) {
         return wrapSlipRow(
@@ -3109,15 +3112,27 @@ export function ChatStream({
             ) : undefined,
             body: (
               <div className="space-y-3" data-approval-pending="true">
-                {slip.action_summary ? (
+                {slip.action_summary?.trim() &&
+                slip.action_summary.trim() !== fallbackTitle.trim() ? (
                   <p className="slip-action-summary" data-testid="approval-action-summary">
                     {slip.action_summary}
                   </p>
                 ) : null}
                 {showSinglePromptBelowTitle &&
                 slip.prompt &&
+                slip.prompt !== fallbackTitle &&
                 slip.prompt !== slip.action_summary ? (
                   <p className="slip-lead-text">{slip.prompt}</p>
+                ) : null}
+                {approvalProvenance.contentSource ? (
+                  <p className="slip-lead-text" data-testid="approval-content-source">
+                    {approvalProvenance.contentSource}
+                  </p>
+                ) : null}
+                {approvalProvenance.taintWarning ? (
+                  <p className="slip-taint-warning" data-testid="approval-taint-warning">
+                    {approvalProvenance.taintWarning}
+                  </p>
                 ) : null}
                 {approvalOffers.length > 0 ? (
                   <Disclosure
@@ -3218,13 +3233,15 @@ export function ChatStream({
                 ) : null}
                 {slip.connector || slip.destination ? (
                   <div className="slip-detail-list">
-                    {slip.connector ? (
+                    {slip.connector && !isEmailApproval ? (
                       <div className="slip-detail-row">
                         <span className="slip-detail-label">{copy.chat.labelScope}</span>
                         <span className="slip-detail-value">{approvalSummaryText}</span>
                       </div>
                     ) : null}
-                    {slip.destination && !/^tasks\//.test(slip.destination.trim()) ? (
+                    {!isEmailApproval &&
+                    slip.destination &&
+                    !/^tasks\//.test(slip.destination.trim()) ? (
                       <div className="slip-detail-row">
                         <span className="slip-detail-label">{copy.chat.labelDestinationSlip}</span>
                         <span className="slip-detail-value">{slip.destination}</span>

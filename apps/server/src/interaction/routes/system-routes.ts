@@ -268,6 +268,11 @@ export function registerSystemRoutes(
         label: '私密凭据',
         count: count('SELECT COUNT(*) AS cnt FROM personal_vault_items'),
       },
+      {
+        kind: 'email_accounts',
+        label: '发件邮箱',
+        count: count('SELECT COUNT(*) AS cnt FROM email_accounts'),
+      },
       { kind: 'skills', label: '自定义插件与工作手则', count: customSkills },
       {
         kind: 'runner',
@@ -321,6 +326,28 @@ export function registerSystemRoutes(
       elicitationHandles = [];
     }
 
+    let emailAccountHandles: string[] = [];
+    let emailAccountsRemoved = 0;
+    try {
+      const emailRows = deps.db
+        .prepare('SELECT id, vault_handle FROM email_accounts')
+        .all() as Array<{ id: string; vault_handle: string }>;
+      emailAccountHandles = emailRows.map((row) => row.vault_handle);
+      emailAccountsRemoved = emailRows.length;
+    } catch {
+      emailAccountHandles = [];
+      emailAccountsRemoved = 0;
+    }
+    if (deps.gateway.getVaultStatus().vault_unlocked) {
+      for (const handle of emailAccountHandles) {
+        try {
+          deps.gateway.deleteCredential(handle);
+        } catch {
+          // A missing handle is already cleared; reset continues.
+        }
+      }
+    }
+
     if (!body.keep_vault && deps.gateway.getVaultStatus().vault_unlocked) {
       const vaultItems = deps.db
         .prepare('SELECT credential_handle FROM personal_vault_items')
@@ -369,6 +396,7 @@ export function registerSystemRoutes(
       DELETE FROM runs;
       DELETE FROM approvals;
       DELETE FROM autonomy_grants;
+      DELETE FROM email_accounts;
       DELETE FROM approval_preapprovals;
       DELETE FROM approval_elicitation_context;
       DELETE FROM connector_policies;
@@ -463,7 +491,11 @@ export function registerSystemRoutes(
         plane: 'interaction',
         action: 'system.reset',
         targetRef: 'workspace',
-        metadata: { keep_models: body.keep_models, keep_vault: body.keep_vault },
+        metadata: {
+          keep_models: body.keep_models,
+          keep_vault: body.keep_vault,
+          email_accounts_removed: emailAccountsRemoved,
+        },
         timestamp: nowIso,
       });
     });

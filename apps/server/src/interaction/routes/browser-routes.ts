@@ -47,6 +47,7 @@ export function registerBrowserRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
       ...(body.allowed_domains ? { allowedDomains: body.allowed_domains } : {}),
       ...(body.profile_key ? { profileKey: body.profile_key } : {}),
       ...(body.tab_id ? { tabId: body.tab_id } : {}),
+      actor: 'user',
     });
     deps.wsHub.flushPendingEvents();
     return c.json({ session }, 201);

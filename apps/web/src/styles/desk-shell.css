@@ -1839,6 +1839,15 @@
   .ephemeral-slip[data-offer-slip='true'] {
     height: min(408px, 72dvh);
   }
+  .ephemeral-slip[data-slip-kind='approval'] {
+    height: min(384px, 70dvh);
+  }
+  .ephemeral-slip[data-slip-kind='approval'][data-offer-slip='true'] {
+    height: min(408px, 72dvh);
+  }
+  .ephemeral-slip[data-slip-kind='approval']:has(.slip-scope-trigger[aria-expanded='true']) {
+    height: min(504px, 86dvh);
+  }
   .slip-card-header {
     flex: 0 0 auto;
     display: flex;
@@ -2213,6 +2222,15 @@
     }
     .ephemeral-slip[data-offer-slip='true'] {
       height: min(392px, 68dvh);
+    }
+    .ephemeral-slip[data-slip-kind='approval'] {
+      height: min(392px, 64dvh);
+    }
+    .ephemeral-slip[data-slip-kind='approval'][data-offer-slip='true'] {
+      height: min(392px, 68dvh);
+    }
+    .ephemeral-slip[data-slip-kind='approval']:has(.slip-scope-trigger[aria-expanded='true']) {
+      height: min(540px, 78dvh);
     }
     .slip-card-header {
       padding: var(--ailora-space-16) var(--ailora-space-16) var(--ailora-space-10);

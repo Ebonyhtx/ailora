@@ -27,6 +27,8 @@ export const RoutineConfigSchema = z
     credential_scope: z.array(z.string().regex(/^cred:\/\/[a-z0-9._-]+$/)).default([]),
     board_id: z.string().min(1).max(128).optional(),
     app_action_id: z.string().min(2).max(48).optional(),
+    expected_recipients: z.array(z.string().min(3).max(254)).max(50).optional(),
+    expected_sites: z.array(z.string().min(1).max(253)).max(50).optional(),
   })
   .strict();
 

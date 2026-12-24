@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   formatApprovalDestinationLabel,
+  type ApprovalActionDetail,
   type ApprovalScope,
   type AutonomyOffer,
   type CheckpointSpend,
@@ -18,6 +19,22 @@ export interface ApprovalActionSummaryInput {
   readonly risk_tier: RiskTier;
   readonly scope: ApprovalScope;
   readonly expires_at?: string | null | undefined;
+  readonly detail?: ApprovalActionDetail | undefined;
+}
+
+/**
+ * Locale-neutral provenance projection. The web client renders localized copy from these
+ * structured fields instead of displaying pre-baked Chinese prose in an English UI.
+ */
+export function projectApprovalProvenance(detail?: ApprovalActionDetail | null | undefined): {
+  readonly body_source?: string | undefined;
+  readonly tainted?: boolean | undefined;
+} {
+  if (!detail) return {};
+  return {
+    ...(detail.body_source ? { body_source: detail.body_source } : {}),
+    ...((detail.external_recipients?.length ?? 0) > 0 ? { tainted: true } : {}),
+  };
 }
 
 /**
@@ -31,6 +48,13 @@ export function projectApprovalActionSummary(input: ApprovalActionSummaryInput):
   const connector = input.connector.trim().toLowerCase();
   const useCase = input.use_case.trim().toLowerCase();
   const label = formatApprovalDestinationLabel(input.use_case, input.destination, 'zh');
+  if (connector === 'email' || useCase === 'email_send' || useCase === 'send_email') {
+    const summary = input.impact_summary.trim() || `想发一封邮件给 ${label}`;
+    return {
+      action_summary: summary,
+      risk_reason: '邮件发出后无法撤回，需要你确认。',
+    };
+  }
   const commandHint = input.script_preview?.trim()
     ? input.script_preview.trim().split(/\r?\n/)[0]!.slice(0, 160)
     : '';
@@ -61,9 +85,28 @@ export function projectApprovalActionSummary(input: ApprovalActionSummaryInput):
           '凭据只会填入当前完全同源的页面；每次都需要你确认，卡片与记录不会显示密钥内容。',
       };
     }
+    const effects = input.detail?.effects ?? [];
+    if (
+      useCase === 'browser_navigate' ||
+      useCase === 'browser_snapshot' ||
+      useCase === 'browser_scroll' ||
+      useCase === 'browser_screenshot' ||
+      (effects.length > 0 && effects.every((effect) => effect === 'read_only'))
+    ) {
+      return {
+        action_summary: `查看 ${label} 的页面`,
+        risk_reason: '只读取页面内容，不会提交或修改页面状态。',
+      };
+    }
+    if (useCase === 'browser_action_unknown' || effects.includes('unknown')) {
+      return {
+        action_summary: `在 ${label} 操作网页（效果未知，需要你确认）`,
+        risk_reason: '无法确认这个操作是否只读，可能需要提交内容或改变页面状态。',
+      };
+    }
     return {
       action_summary: `在 ${label} 操作网页（${useCase === 'browser_type' ? '输入内容' : '点击元素'}）`,
-      risk_reason: '网页上的操作可能会改变页面状态或提交内容。',
+      risk_reason: '网页上的操作可能会提交表单、上传或下载内容，需要你本次确认。',
     };
   }
   if (useCase === 'worker_package_install') {
@@ -139,6 +182,7 @@ export interface ApprovalCardInput {
   readonly scriptPreview?: string | null | undefined;
   readonly actionSummary?: string | undefined;
   readonly riskReason?: string | undefined;
+  readonly detail?: ApprovalActionDetail | undefined;
   readonly checkpointId?: string | null | undefined;
   readonly spendFingerprint?: string | null | undefined;
   readonly paymentReconfirm?: boolean | undefined;
@@ -180,6 +224,7 @@ export function buildApprovalCardPayload(
           risk_tier: input.riskTier,
           scope: input.scope ?? 'once',
           expires_at: input.expiresAt,
+          ...(input.detail ? { detail: input.detail } : {}),
         });
   const payload: Record<string, unknown> = {
     id: input.cardMessageId,
@@ -199,6 +244,9 @@ export function buildApprovalCardPayload(
   };
   if (useCase) payload['use_case'] = useCase;
   if (input.routineId) payload['routine_id'] = input.routineId;
+  const provenance = projectApprovalProvenance(input.detail);
+  if (provenance.body_source) payload['body_source'] = provenance.body_source;
+  if (provenance.tainted) payload['tainted'] = true;
   if (input.autonomyOffers && input.autonomyOffers.length > 0) {
     payload['autonomy_offers'] = input.autonomyOffers;
   }

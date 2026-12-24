@@ -29,6 +29,7 @@ import type { LocaleCode, RequestDetailPayload, RequestEntry } from '../lib/type
 import { SoftScrollArea } from './SoftScroll.js';
 import { CheckpointDetailSection, type CheckpointDecision } from './CheckpointCard.js';
 import { formatLongPendingHint } from '../lib/request-queue.js';
+import { formatApprovalProvenance } from '../lib/approval-provenance.js';
 import {
   ElicitationFields,
   cleanElicitationValues,
@@ -414,6 +415,17 @@ export function RequestDetailDialog({
     if (risk === 'low') return copy.chat.riskLight;
     return copy.unknownLabel;
   };
+  const approvalProvenance = detail?.approval
+    ? formatApprovalProvenance(
+        {
+          body_source: detail.approval.body_source ?? detail.body_source,
+          tainted: detail.approval.tainted ?? detail.tainted,
+          content_source: detail.approval.content_source ?? detail.content_source,
+          taint_warning: detail.approval.taint_warning ?? detail.taint_warning,
+        },
+        copy.chat,
+      )
+    : {};
 
   return (
     <dialog
@@ -858,6 +870,16 @@ export function RequestDetailDialog({
                   {detail.approval.action_summary || detail.action_summary ? (
                     <p className="slip-action-summary" data-testid="request-action-summary">
                       {detail.approval.action_summary ?? detail.action_summary}
+                    </p>
+                  ) : null}
+                  {approvalProvenance.contentSource ? (
+                    <p className="request-body-text" data-testid="request-content-source">
+                      {approvalProvenance.contentSource}
+                    </p>
+                  ) : null}
+                  {approvalProvenance.taintWarning ? (
+                    <p className="request-taint-warning" data-testid="request-taint-warning">
+                      {approvalProvenance.taintWarning}
                     </p>
                   ) : null}
                   {detail.approval.risk_reason || detail.risk_reason ? (

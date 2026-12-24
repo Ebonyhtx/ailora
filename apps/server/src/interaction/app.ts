@@ -12,6 +12,8 @@ import {
   BrowserBridgeHelloSchema,
   safeJsonParse,
   type DiskHealth,
+  type EmailTestConnectionInput,
+  type EmailTestConnectionResult,
   type LitestreamHealth,
   type McpOAuthStartResponse,
   type BundlePreviewMode,
@@ -81,6 +83,7 @@ import { registerThreadsRoutes } from './routes/threads-routes.js';
 import { registerApprovalsRoutes } from './routes/approvals-routes.js';
 import { registerSettingsCharRoutes } from './routes/settings-char-routes.js';
 import { registerModelsRoutes } from './routes/models-routes.js';
+import { registerEmailAccountRoutes } from './routes/email-accounts-routes.js';
 import { registerMcpRoutes } from './routes/mcp-routes.js';
 import { registerPluginRoutes } from './routes/plugin-routes.js';
 import { registerStewardRoutes } from './routes/steward-routes.js';
@@ -106,6 +109,12 @@ export interface CreateInteractionAppDeps {
   readonly staticDir?: string | undefined;
   readonly scheduler?: RoutineScheduler | undefined;
   readonly browserSessionManager?: BrowserSessionManager | undefined;
+  /** Structural port for sender-account connection tests (implemented in capabilities). */
+  readonly emailConnector?:
+    | {
+        testConnection(input: EmailTestConnectionInput): Promise<EmailTestConnectionResult>;
+      }
+    | undefined;
   readonly connectorPolicy?: ConnectorPolicyStore | undefined;
   readonly preapprovalStore?: PreapprovalStore | undefined;
   readonly sandboxReady?: boolean | undefined;
@@ -348,6 +357,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
   registerApprovalsRoutes(app, routeDeps);
   registerSettingsCharRoutes(app, routeDeps);
   registerModelsRoutes(app, routeDeps);
+  registerEmailAccountRoutes(app, routeDeps);
   registerPluginRoutes(app, routeDeps);
   registerMcpRoutes(app, routeDeps);
   registerStewardRoutes(app, routeDeps);

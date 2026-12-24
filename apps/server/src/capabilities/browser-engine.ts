@@ -6,10 +6,12 @@ import {
   redactBrowserSnapshotSecret,
   buildPrimaryBundleCsp,
   type BrowserArtifactVerificationInput,
+  type BrowserActionEffectReport,
   type BrowserArtifactVerificationResult,
   type BrowserBundleVerificationInput,
   type BrowserDownload,
   type BrowserSnapshot,
+  type BrowserStructuredEffect,
 } from '@ailora/protocol';
 import { guessMimeType } from '../config/workspace-fs.js';
 import { extractSemanticDom, saveQuarantinedDownload } from './quarantine.js';
@@ -45,7 +47,10 @@ type PlaywrightPage = {
     event: 'requestfailed',
     listener: (request: { url(): string; failure(): { errorText?: string } | null }) => void,
   ): void;
+  on(event: 'request', listener: (request: { method(): string; url(): string }) => void): void;
   on(event: 'response', listener: (response: { url(): string; status(): number }) => void): void;
+  on(event: 'filechooser', listener: (chooser: { cancel(): Promise<void> }) => void): void;
+  on(event: 'popup', listener: (page: PlaywrightPage) => void): void;
   setDefaultTimeout(timeout: number): void;
   close(): Promise<void>;
 };
@@ -74,7 +79,7 @@ type PlaywrightConsoleMessage = {
 };
 
 type PlaywrightRoute = {
-  request(): { url(): string };
+  request(): { url(): string; method(): string };
   fulfill(options: {
     readonly status?: number;
     readonly headers?: Record<string, string>;
@@ -86,16 +91,48 @@ type PlaywrightRoute = {
 
 type PlaywrightRouteHandler = (route: PlaywrightRoute) => Promise<void> | void;
 
+type PlaywrightWebSocketRoute = {
+  connectToServer?(): unknown;
+  close(options?: { readonly code?: number; readonly reason?: string }): Promise<void>;
+};
+
+type PlaywrightWebSocketRouteHandler = (route: PlaywrightWebSocketRoute) => Promise<void> | void;
+
+type PlaywrightCdpSession = {
+  send(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  on(event: string, listener: (params: unknown) => void): void;
+  detach?(): Promise<void>;
+};
+
 type PlaywrightContext = {
   newPage(): Promise<PlaywrightPage>;
   close(): Promise<void>;
+  newCDPSession?(page: PlaywrightPage): Promise<PlaywrightCdpSession>;
   route?(url: string, handler: PlaywrightRouteHandler): Promise<void>;
+  routeWebSocket?(url: string, handler: PlaywrightWebSocketRouteHandler): Promise<void>;
+  on?(event: 'page', listener: (page: PlaywrightPage) => void): void;
 };
 
 type PlaywrightBrowser = {
   newContext(options?: Record<string, unknown>): Promise<PlaywrightContext>;
   close(): Promise<void>;
 };
+
+type PlaywrightChromium = {
+  connectOverCDP(url: string, options?: Record<string, unknown>): Promise<PlaywrightBrowser>;
+};
+
+export type PlaywrightLoader = () => Promise<{
+  readonly chromium: PlaywrightChromium;
+}>;
+
+export type BrowserEffectGuardMode = 'guarded' | 'unguarded';
+
+export interface BrowserActionGuardOptions {
+  readonly allowed_effects?: readonly BrowserStructuredEffect[] | undefined;
+  /** Human or freshly approved payment actions bypass structured-effect blocking. */
+  readonly unguarded?: boolean | undefined;
+}
 
 export interface BrowserNavigateResult {
   readonly url: string;
@@ -159,8 +196,28 @@ export interface ManagedBrowserEngine {
   }): Promise<void>;
   navigate(sessionId: string, url: string): Promise<BrowserNavigateResult>;
   snapshot(sessionId: string): Promise<BrowserSnapshot>;
-  click(sessionId: string, selector: string): Promise<BrowserSnapshot>;
-  type(sessionId: string, text: string, selector?: string): Promise<BrowserSnapshot>;
+  click(
+    sessionId: string,
+    selector: string,
+    options?: BrowserActionGuardOptions,
+  ): Promise<BrowserSnapshot>;
+  type(
+    sessionId: string,
+    text: string,
+    selector?: string,
+    options?: BrowserActionGuardOptions,
+  ): Promise<BrowserSnapshot>;
+  /**
+   * Switches whether session-level external effects are blocked while no explicit action
+   * guard is active. Managed sessions start in `guarded`; user takeover sets `unguarded`.
+   */
+  setGuardMode?(sessionId: string, mode: BrowserEffectGuardMode): void;
+  /**
+   * Structured effects observed or blocked during the most recent click/type. Engines that
+   * cannot report structured effects (for example bridge tabs) return null, which callers
+   * must treat as unknown and fail closed.
+   */
+  consumeActionEffects?(sessionId: string): BrowserActionEffectReport | null;
   preflightFillCredential?(sessionId: string, origin: string): Promise<void>;
   fillCredential?(
     sessionId: string,
@@ -188,6 +245,12 @@ export interface BrowserHtmlEngineVerification {
   readonly interactive_count: number;
 }
 
+interface ActionGuardState {
+  readonly allow: ReadonlySet<BrowserStructuredEffect>;
+  readonly observed: Set<BrowserStructuredEffect>;
+  blocked: boolean;
+}
+
 interface ActivePageSession {
   readonly browser: PlaywrightBrowser;
   readonly context: PlaywrightContext;
@@ -195,6 +258,47 @@ interface ActivePageSession {
   readonly runId: string;
   readonly dataDir: string;
   readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
+  readonly cdp: PlaywrightCdpSession | null;
+  supportsStructuredGuards: boolean;
+  readonly knownPages: WeakSet<PlaywrightPage>;
+  guardMode: BrowserEffectGuardMode;
+  actionGuard: ActionGuardState | null;
+  lastActionEffects: BrowserActionEffectReport | null;
+  /** URLs whose navigation must be stopped and aborted by the host boundary. */
+  readonly blockedNavigationUrls: Map<string, number>;
+  /**
+   * External/ambiguous effects observed outside an action guard (for example a delayed timer
+   * from an earlier click). They were already blocked; the next guarded action asks as unknown.
+   */
+  readonly pendingUnattributedEffects: Set<BrowserStructuredEffect>;
+}
+
+const SAFE_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const ALL_STRUCTURED_EFFECTS: readonly BrowserStructuredEffect[] = [
+  'read_only',
+  'form_submit',
+  'upload',
+  'download',
+  'unsafe_http_method',
+  'unknown',
+];
+
+function classifyNavigationReason(reason: string): readonly BrowserStructuredEffect[] {
+  if (reason === 'formSubmissionGet') return ['form_submit'];
+  if (reason === 'formSubmissionPost') return ['form_submit', 'unsafe_http_method'];
+  if (reason === 'formSubmissionUnknown') return ['form_submit', 'unknown'];
+  if (
+    reason === 'scriptInitiated' ||
+    reason === 'metaTagRefresh' ||
+    reason === 'httpHeaderRefresh' ||
+    reason === 'reload' ||
+    reason === 'reloadBypassingCache' ||
+    reason === 'other'
+  ) {
+    return ['unknown'];
+  }
+  // anchorClick and initialFrameNavigation are ordinary read-only page loads.
+  return [];
 }
 
 /**
@@ -339,6 +443,8 @@ function extractPaymentAmountUsd(text: string): number | undefined {
 export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
   private readonly sessions = new Map<string, ActivePageSession>();
 
+  constructor(private readonly loadPlaywright?: PlaywrightLoader) {}
+
   async open(input: {
     readonly sessionId: string;
     readonly runId: string;
@@ -357,12 +463,16 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
         'Managed browser sidecar CDP URL is not configured',
       );
     }
-    const pw = await import('playwright-core');
+    const pw = this.loadPlaywright
+      ? await this.loadPlaywright()
+      : ((await import('playwright-core')) as unknown as {
+          readonly chromium: PlaywrightChromium;
+        });
     const cdpHeaders = input.cdpToken ? { 'x-ailora-browser-token': input.cdpToken } : undefined;
-    const browser = (await pw.chromium.connectOverCDP(
+    const browser = await pw.chromium.connectOverCDP(
       input.cdpUrl,
       cdpHeaders ? { headers: cdpHeaders } : undefined,
-    )) as unknown as PlaywrightBrowser;
+    );
     // CDP is connected from here on: context/page crashes are real browser failures, not
     // sidecar unavailability.
     input.onConnected?.();
@@ -374,21 +484,207 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       });
       const page = await context.newPage();
       page.setDefaultTimeout(15_000);
-      page.on('download', (download) => {
-        void this.handleDownload(input.sessionId, download);
-      });
-      this.sessions.set(input.sessionId, {
+      let cdp: PlaywrightCdpSession | null = null;
+      if (typeof context.newCDPSession === 'function') {
+        try {
+          const session = await context.newCDPSession(page);
+          await session.send('Page.enable');
+          cdp = session;
+        } catch {
+          cdp = null;
+        }
+      }
+      let routeBoundaryReady = false;
+      let webSocketBoundaryReady = false;
+      let popupBoundaryReady = false;
+      const active: ActivePageSession = {
         browser,
         context,
         page,
         runId: input.runId,
         dataDir: input.dataDir,
         ...(input.onDownload ? { onDownload: input.onDownload } : {}),
+        cdp,
+        supportsStructuredGuards: false,
+        guardMode: 'guarded',
+        actionGuard: null,
+        lastActionEffects: null,
+        blockedNavigationUrls: new Map(),
+        pendingUnattributedEffects: new Set(),
+        knownPages: new WeakSet<PlaywrightPage>([page]),
+      };
+      if (cdp) {
+        cdp.on('Page.frameRequestedNavigation', (params) => {
+          if (!params || typeof params !== 'object') return;
+          const { reason, url } = params as { readonly reason?: unknown; readonly url?: unknown };
+          if (typeof reason !== 'string') return;
+          this.handleNavigationEvent(
+            active,
+            reason,
+            typeof url === 'string' ? url : '',
+            'requested',
+          );
+        });
+        cdp.on('Page.frameScheduledNavigation', (params) => {
+          if (!params || typeof params !== 'object') return;
+          const { reason, url } = params as { readonly reason?: unknown; readonly url?: unknown };
+          if (typeof reason !== 'string') return;
+          this.handleNavigationEvent(
+            active,
+            reason,
+            typeof url === 'string' ? url : '',
+            'scheduled',
+          );
+        });
+      }
+      // Popup/new pages are an external effect channel that does not appear on the primary
+      // page's CDP session or as a non-safe request. Any new page is recorded as unknown and
+      // closed unless the active guard explicitly allows unknown (fresh once confirmation).
+      const onNewPage = (newPage: PlaywrightPage): void => {
+        this.handlePopupPage(active, newPage);
+      };
+      try {
+        page.on('popup', onNewPage);
+        if (typeof context.on === 'function') {
+          context.on('page', onNewPage);
+          popupBoundaryReady = true;
+        }
+      } catch {
+        popupBoundaryReady = false;
+      }
+      page.on('filechooser', (chooser) => {
+        const allowed = this.recordHostEffect(active, 'upload');
+        if (!allowed) {
+          void chooser.cancel().catch(() => undefined);
+        }
       });
+      page.on('download', (download) => {
+        const allowed = this.recordHostEffect(active, 'download');
+        if (!allowed) {
+          void download.cancel().catch(() => undefined);
+          return;
+        }
+        void this.handleDownload(input.sessionId, download);
+      });
+      if (typeof context.route === 'function') {
+        try {
+          await context.route('**/*', async (route) => {
+            const method = route.request().method().toUpperCase();
+            if (!SAFE_HTTP_METHODS.has(method)) {
+              const allowed = this.recordHostEffect(active, 'unsafe_http_method');
+              if (!allowed) {
+                await route.abort('blockedbyclient').catch(() => undefined);
+                return;
+              }
+            }
+            const requestUrl = route.request().url();
+            if (active.blockedNavigationUrls.has(requestUrl)) {
+              active.blockedNavigationUrls.delete(requestUrl);
+              await route.abort('blockedbyclient').catch(() => undefined);
+              return;
+            }
+            await route.continue().catch(() => undefined);
+          });
+          routeBoundaryReady = true;
+        } catch {
+          routeBoundaryReady = false;
+        }
+      }
+      // WebSocket handshakes are GET upgrades and never hit the non-safe HTTP method route.
+      // Route every WebSocket as an unknown external channel; without an explicit guard allow
+      // it is closed instead of connecting to the server. Route registration is awaited so a
+      // failed boundary setup makes structured guards unavailable (fail closed).
+      if (typeof context.routeWebSocket === 'function') {
+        try {
+          await context.routeWebSocket('**/*', (webSocket) => {
+            const allowed = this.recordHostEffect(active, 'unknown');
+            if (!allowed) {
+              return webSocket
+                .close({ code: 1008, reason: 'blocked by policy' })
+                .catch(() => undefined);
+            }
+            try {
+              webSocket.connectToServer?.();
+            } catch {
+              void webSocket.close().catch(() => undefined);
+            }
+            return undefined;
+          });
+          webSocketBoundaryReady = true;
+        } catch {
+          webSocketBoundaryReady = false;
+        }
+      }
+      active.supportsStructuredGuards =
+        cdp !== null && routeBoundaryReady && webSocketBoundaryReady && popupBoundaryReady;
+      this.sessions.set(input.sessionId, active);
     } catch (err) {
       await context?.close().catch(() => undefined);
       await browser.close().catch(() => undefined);
       throw err;
+    }
+  }
+
+  setGuardMode(sessionId: string, mode: BrowserEffectGuardMode): void {
+    const active = this.sessions.get(sessionId);
+    if (!active) return;
+    active.guardMode = mode;
+    active.actionGuard = null;
+    active.blockedNavigationUrls.clear();
+  }
+
+  private handlePopupPage(active: ActivePageSession, page: PlaywrightPage): void {
+    if (active.knownPages.has(page)) return;
+    active.knownPages.add(page);
+    const allowed = this.recordHostEffect(active, 'unknown');
+    if (!allowed) {
+      void page.close().catch(() => undefined);
+    }
+  }
+
+  private recordHostEffect(
+    active: ActivePageSession,
+    effect: BrowserStructuredEffect,
+    url?: string,
+  ): boolean {
+    if (active.guardMode === 'unguarded') {
+      active.actionGuard?.observed.add(effect);
+      return true;
+    }
+    const guard = active.actionGuard;
+    if (guard) {
+      guard.observed.add(effect);
+      const allowed = guard.allow.has(effect) || guard.allow.has('unknown');
+      if (!allowed) {
+        guard.blocked = true;
+        return false;
+      }
+      if (url) active.blockedNavigationUrls.delete(url);
+      return true;
+    }
+    // External effects outside an explicit action guard are unattributable: block them and
+    // make the next guarded action fail closed as unknown instead of silently allowing them.
+    active.pendingUnattributedEffects.add('unknown');
+    return false;
+  }
+
+  private handleNavigationEvent(
+    active: ActivePageSession,
+    reason: string,
+    url: string,
+    phase: 'requested' | 'scheduled',
+  ): void {
+    const effects = classifyNavigationReason(reason);
+    if (effects.length === 0) return;
+    let blocked = false;
+    for (const effect of effects) {
+      if (!this.recordHostEffect(active, effect, url)) blocked = true;
+    }
+    if (blocked && active.guardMode === 'guarded') {
+      if (url) active.blockedNavigationUrls.set(url, Date.now());
+      if (phase === 'scheduled') {
+        void active.cdp?.send('Page.stopLoading').catch(() => undefined);
+      }
     }
   }
 
@@ -429,6 +725,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
 
   async navigate(sessionId: string, url: string): Promise<BrowserNavigateResult> {
     const active = this.requireSession(sessionId);
+    active.blockedNavigationUrls.clear();
     const response = await active.page.goto(url, {
       waitUntil: 'domcontentloaded',
       timeout: 20_000,
@@ -500,21 +797,112 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     };
   }
 
-  async click(sessionId: string, selector: string): Promise<BrowserSnapshot> {
-    const active = this.requireSession(sessionId);
-    await active.page.locator(selector).click({ timeout: 10_000 });
-    return this.snapshot(sessionId);
+  consumeActionEffects(sessionId: string): BrowserActionEffectReport | null {
+    const active = this.sessions.get(sessionId);
+    if (!active) return null;
+    const report = active.lastActionEffects;
+    active.lastActionEffects = null;
+    return report;
   }
 
-  async type(sessionId: string, text: string, selector?: string): Promise<BrowserSnapshot> {
-    const active = this.requireSession(sessionId);
-    if (selector) {
-      const locator = active.page.locator(selector);
-      await locator.fill(text);
-    } else {
-      await active.page.keyboard.insertText(text);
+  private async runGuardedAction<T>(
+    sessionId: string,
+    active: ActivePageSession,
+    options: BrowserActionGuardOptions | undefined,
+    action: () => Promise<T>,
+  ): Promise<T> {
+    active.lastActionEffects = null;
+    active.blockedNavigationUrls.clear();
+    const allowedEffects = options?.allowed_effects ?? [];
+    const explicitUnguarded = options?.unguarded === true;
+    const bypassUnknown = allowedEffects.includes('unknown');
+    if (!explicitUnguarded && !active.supportsStructuredGuards) {
+      active.lastActionEffects = { effects: ['unknown'], blocked: true };
+      return (await this.snapshot(sessionId)) as T;
     }
-    return this.snapshot(sessionId);
+    if (
+      !explicitUnguarded &&
+      active.guardMode === 'guarded' &&
+      active.pendingUnattributedEffects.size > 0 &&
+      !bypassUnknown
+    ) {
+      active.lastActionEffects = { effects: ['unknown'], blocked: true };
+      return (await this.snapshot(sessionId)) as T;
+    }
+    if (explicitUnguarded || bypassUnknown) {
+      if (bypassUnknown) active.pendingUnattributedEffects.clear();
+      active.actionGuard = {
+        allow: new Set(ALL_STRUCTURED_EFFECTS),
+        observed: new Set(),
+        blocked: false,
+      };
+      try {
+        const result = await action();
+        const observed = active.actionGuard ? [...active.actionGuard.observed] : [];
+        active.lastActionEffects = explicitUnguarded
+          ? {
+              effects: observed.length > 0 ? observed : ['read_only'],
+              blocked: false,
+            }
+          : { effects: ['unknown'], blocked: false };
+        return result;
+      } finally {
+        active.actionGuard = null;
+      }
+    }
+    active.actionGuard = {
+      allow: new Set(allowedEffects),
+      observed: new Set(),
+      blocked: false,
+    };
+    try {
+      const result = await action();
+      const guard = active.actionGuard;
+      const observed = guard ? [...guard.observed] : [];
+      active.lastActionEffects = {
+        effects: observed.length > 0 ? observed : ['read_only'],
+        blocked: guard?.blocked === true,
+      };
+      return result;
+    } catch (error) {
+      active.lastActionEffects = {
+        effects: ['unknown'],
+        blocked: active.actionGuard?.blocked === true,
+      };
+      throw error;
+    } finally {
+      active.actionGuard = null;
+    }
+  }
+
+  async click(
+    sessionId: string,
+    selector: string,
+    options?: BrowserActionGuardOptions,
+  ): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    return await this.runGuardedAction(sessionId, active, options, async () => {
+      await active.page.locator(selector).click({ timeout: 10_000 });
+      return this.snapshot(sessionId);
+    });
+  }
+
+  async type(
+    sessionId: string,
+    text: string,
+    selector?: string,
+    options?: BrowserActionGuardOptions,
+  ): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    return await this.runGuardedAction(sessionId, active, options, async () => {
+      if (selector) {
+        const locator = active.page.locator(selector);
+        await locator.fill(text);
+      } else {
+        await active.page.keyboard.insertText(text);
+      }
+      return this.snapshot(sessionId);
+    });
   }
 
   private assertFillPageOrigin(page: PlaywrightPage, origin: string): void {
@@ -662,6 +1050,9 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
   }
 
   async handback(sessionId: string): Promise<BrowserSnapshot> {
+    const active = this.requireSession(sessionId);
+    active.guardMode = 'guarded';
+    active.actionGuard = null;
     // On handback the agent re-reads the page state rather than trusting cached snapshot.
     return this.snapshot(sessionId);
   }
@@ -674,7 +1065,28 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     await active.browser.close().catch(() => undefined);
   }
 
+  private async withVerificationGuardMode<T>(
+    active: ActivePageSession,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const previous = active.guardMode;
+    active.guardMode = 'unguarded';
+    try {
+      return await run();
+    } finally {
+      active.guardMode = previous;
+    }
+  }
+
   async verifyHtml(sessionId: string, html: string): Promise<BrowserHtmlEngineVerification> {
+    const active = this.requireSession(sessionId);
+    return await this.withVerificationGuardMode(active, () => this.runVerifyHtml(sessionId, html));
+  }
+
+  private async runVerifyHtml(
+    sessionId: string,
+    html: string,
+  ): Promise<BrowserHtmlEngineVerification> {
     const active = this.requireSession(sessionId);
     const page = await active.context.newPage();
     page.setDefaultTimeout(15_000);
@@ -716,6 +1128,16 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
    * relative fetch, WASM, and Worker execution all run under the primary bundle CSP.
    */
   async verifyBundle(
+    sessionId: string,
+    input: BrowserBundleVerificationInput,
+  ): Promise<BrowserHtmlEngineVerification> {
+    const active = this.requireSession(sessionId);
+    return await this.withVerificationGuardMode(active, () =>
+      this.runVerifyBundle(sessionId, input),
+    );
+  }
+
+  private async runVerifyBundle(
     sessionId: string,
     input: BrowserBundleVerificationInput,
   ): Promise<BrowserHtmlEngineVerification> {

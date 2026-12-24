@@ -30,6 +30,29 @@ export const BrowserActionNameSchema = z.enum([
 ]);
 export type BrowserActionName = z.infer<typeof BrowserActionNameSchema>;
 
+/**
+ * Structured browser effects reported by the managed engine for a click/type action
+ * (ADR-0083 Phase 2). This is a closed capability ontology from host instrumentation, never
+ * a classification of button text, selectors, or page keywords.
+ */
+export const BrowserStructuredEffectSchema = z.enum([
+  'read_only',
+  'form_submit',
+  'upload',
+  'download',
+  'unsafe_http_method',
+  'unknown',
+]);
+export type BrowserStructuredEffect = z.infer<typeof BrowserStructuredEffectSchema>;
+
+export const BrowserActionEffectReportSchema = z
+  .object({
+    effects: z.array(BrowserStructuredEffectSchema).min(1).max(8),
+    blocked: z.boolean().default(false),
+  })
+  .strict();
+export type BrowserActionEffectReport = z.infer<typeof BrowserActionEffectReportSchema>;
+
 export const BrowserActionRequestSchema = z
   .object({
     session_id: z.string().min(1).max(128),
@@ -326,6 +349,10 @@ export interface BrowserSessionOpenInput {
   readonly profileKey?: string | undefined;
   readonly tabId?: string | undefined;
   readonly url?: string | undefined;
+  readonly routineId?: string | undefined;
+  readonly permissionMode?: 'auto' | 'ask' | undefined;
+  /** UI/user-initiated open navigates as the human; agent worker opens stay agent-scoped. */
+  readonly actor?: 'agent' | 'user' | undefined;
 }
 
 export const BrowserHtmlVerificationResultSchema = z

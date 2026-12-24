@@ -407,6 +407,12 @@ export class RoutineScheduler {
           ...(goalId ? { goal_id: goalId } : {}),
           ...(cfg.board_id ? { board_id: cfg.board_id } : {}),
           ...(cfg.app_action_id ? { app_action_id: cfg.app_action_id } : {}),
+          ...(cfg.expected_recipients && cfg.expected_recipients.length > 0
+            ? { expected_recipients: cfg.expected_recipients }
+            : {}),
+          ...(cfg.expected_sites && cfg.expected_sites.length > 0
+            ? { expected_sites: cfg.expected_sites }
+            : {}),
           delivery_thread_id: deliveryThreadId,
           ...(workspaceThreadId ? { workspace_thread_id: workspaceThreadId } : {}),
         };

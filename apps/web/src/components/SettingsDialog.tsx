@@ -19,6 +19,9 @@ import type {
   PairingInvitePayload,
   PersonalVaultItem,
   PersonalVaultPayload,
+  EmailAccountPayload,
+  EmailAccountView,
+  EmailTestConnectionResult,
   PluginAuditResult,
   PluginComponentType,
   PluginRecord,
@@ -80,6 +83,7 @@ export interface SettingsDialogProps {
   readonly catalog?: BundledCatalogPayload | null | undefined;
   readonly vaultCredentials?: VaultCredentialsPayload | null | undefined;
   readonly personalVault?: PersonalVaultPayload | null | undefined;
+  readonly emailAccounts?: EmailAccountPayload | null | undefined;
   readonly plugins?: readonly PluginRecord[] | undefined;
   readonly backupPreview?: BackupPreviewPayload | null | undefined;
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
@@ -147,6 +151,44 @@ export interface SettingsDialogProps {
       ) => Promise<PersonalVaultItem>)
     | undefined;
   readonly onDeletePersonalVaultItem?: ((id: string) => Promise<void>) | undefined;
+  readonly onCreateEmailAccount?:
+    | ((input: {
+        address: string;
+        display_name?: string | undefined;
+        smtp_host: string;
+        smtp_port: number;
+        secure: boolean;
+        username?: string | undefined;
+        auth_code: string;
+      }) => Promise<EmailAccountView>)
+    | undefined;
+  readonly onUpdateEmailAccount?:
+    | ((
+        id: string,
+        input: {
+          address?: string | undefined;
+          display_name?: string | undefined;
+          smtp_host?: string | undefined;
+          smtp_port?: number | undefined;
+          secure?: boolean | undefined;
+          username?: string | undefined;
+          auth_code?: string | undefined;
+        },
+      ) => Promise<EmailAccountView>)
+    | undefined;
+  readonly onDeleteEmailAccount?: ((id: string) => Promise<void>) | undefined;
+  readonly onTestEmailAccount?:
+    | ((input: {
+        account_id?: string | undefined;
+        address?: string | undefined;
+        display_name?: string | undefined;
+        smtp_host: string;
+        smtp_port: number;
+        secure: boolean;
+        username?: string | undefined;
+        auth_code?: string | undefined;
+      }) => Promise<EmailTestConnectionResult>)
+    | undefined;
   readonly onImportPlugin?:
     | ((input: {
         readonly source: 'url' | 'upload' | 'directory';
@@ -251,6 +293,7 @@ export function SettingsDialog({
   modelConfigError = null,
   catalog = null,
   personalVault = null,
+  emailAccounts = null,
   plugins = [],
   backupPreview = null,
   approvalPolicy = null,
@@ -279,6 +322,10 @@ export function SettingsDialog({
   onCreatePersonalVaultItem,
   onUpdatePersonalVaultItem,
   onDeletePersonalVaultItem,
+  onCreateEmailAccount,
+  onUpdateEmailAccount,
+  onDeleteEmailAccount,
+  onTestEmailAccount,
   onImportPlugin,
   onConfirmPluginImport,
   onTogglePlugin,
@@ -459,12 +506,17 @@ export function SettingsDialog({
           authorizations={authorizations}
           recentPermissionActivity={recentPermissionActivity}
           personalVault={personalVault}
+          emailAccounts={emailAccounts}
           onPatchApprovalPolicy={onPatchApprovalPolicy}
           onRevokeAuthorization={onRevokeAuthorization}
           onResetPermissions={onResetPermissions}
           onCreatePersonalVaultItem={onCreatePersonalVaultItem}
           onUpdatePersonalVaultItem={onUpdatePersonalVaultItem}
           onDeletePersonalVaultItem={onDeletePersonalVaultItem}
+          onCreateEmailAccount={onCreateEmailAccount}
+          onUpdateEmailAccount={onUpdateEmailAccount}
+          onDeleteEmailAccount={onDeleteEmailAccount}
+          onTestEmailAccount={onTestEmailAccount}
           onNotify={handleNotify}
         />,
       )}

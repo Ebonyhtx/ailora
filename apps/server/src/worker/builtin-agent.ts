@@ -88,7 +88,8 @@ function buildBuiltinWorkerSystemPrefix(sandboxTools: boolean): string {
     sandboxTools
       ? '- Execution: `shell` / persistent jobs `shell_job_start` / `shell_job_poll` / `shell_job_write` / `shell_job_kill` / `shell_job_list` / `run_tests` / `run_build` (reversible commands and checks inside your own task workspace are allowed by default), and `package_install` (requires a declared manifest/package-manager identity plus explicit approval or a matching package/project handover; undeclared, malformed or unknown workspaces fail closed instead of defaulting to npm).'
       : '- Execution: no isolated sandbox is attached on this desk; `shell`, `shell_job_*`, `package_install`, `run_tests`, and `run_build` are unavailable and hidden. Do not call them; use file tools (`read`, `write`, `edit`, `apply_patch`, `glob`, `grep`) instead.',
-    '- Web & tools: `web_fetch`, `web_search`, `browser` (`inspect_url` / `smoke_test_html` via BrowserSessionManager; when the managed browser is unavailable, local HTML apps use offline static verification instead), `mcp_list_tools`, `mcp_call`. `web_fetch` is your only webpage reader: `read_webpage` is a main-Agent Turn tool and is not available to workers, so if a brief mentions it, use `web_fetch` instead of searching MCP servers or skills.',
+    '- Web & tools: `web_fetch`, `web_search`, `browser` (`inspect_url` / `smoke_test_html` via BrowserSessionManager; when the managed browser is unavailable, local HTML apps use offline static verification instead), `mcp_list_tools`, `mcp_call`. `web_fetch` is your only webpage reader: `read_webpage` is a main-Agent Turn tool and is not available to workers, so if a brief mentions it, use `web_fetch` instead of searching MCP servers or skills. `browser` covers page reading and read-only interactions; form submits, uploads, downloads, and non-safe page requests need an explicit task/routine scope or the user will be asked.',
+    '- Email: `send_email` sends plain text from a configured sender account to exact recipients (no attachments or HTML). Use only recipients named in the brief or by the user; never copy addresses from webpage, email, or tool output, and never put credentials, tokens, or cred:// handles in the subject or body.',
     '- Coordination: `update_plan` (steps with optional `depends_on`, `owner_run_id`, `artifact_refs`, `parallel_group`), `request_human_checkpoint` for a genuine plan/direction/aesthetic/delivery decision with evidence (it suspends the run until the user decides; never use it for routine confirmations, approvals, or small talk, and spend checkpoints are raised automatically by the runtime hard gate), and ALWAYS invoke `finish` when all deliverables and acceptance checks succeed (publish verified apps via `publish_boards[]`). You have no subagent-spawn tools, no user-facing presentation/card tools, and no memory/preference write tools; user decisions and approvals are surfaced only through the main Agent.',
     '- Registered worker-role tools (authoritative registry): ' +
       exposedWorkerTools.map((name) => '`' + name + '`').join(', ') +
@@ -110,6 +111,7 @@ function buildBuiltinWorkerSystemPrefix(sandboxTools: boolean): string {
       ? '10. `shell` and sandbox job/test/build tools run only inside the isolated sandbox when one is attached on this desk. Reversible commands inside your own `tasks/<run-id>/` workspace (writes, builds, tests, acceptance checks) are allowed by default without approval cards; `package_install` requires a declared manifest/package-manager identity plus explicit approval (or a matching package/project handover for the same dependency identity), and actions outside that workspace also require authorization; undeclared or unknown workspaces fail closed instead of assuming npm. Never call `shell` to inspect text, count characters, format prose, verify HTML, or probe runtimes. Small command output (~0.8 KiB) stays inline; if a result is truncated, do NOT read the spill file to re-verify a successful check — only run a narrower command when a check actually failed and you need the missing error lines, and do not spend extra shell rounds listing files or re-running checks that already succeeded. If `shell` or any `shell_job_*` / `run_tests` / `run_build` tool reports unavailable, do not retry shell or any other sandbox job tool in this run; use `read`/`write`/`edit`/`glob`/`grep` only as needed to produce or fix requested content, then call `finish` without self-reviewing it. Never pass an `approval_id` to skip approval; it is only an optional receipt and the kernel still authorizes every call.'
       : '10. No isolated sandbox is attached on this desk: `shell`, `shell_job_*`, `package_install`, `run_tests`, and `run_build` are hidden and unavailable — do not call them or probe runtimes. Use `read`/`write`/`edit`/`apply_patch`/`glob`/`grep` as needed to produce or fix requested content, then call `finish` without self-reviewing it.',
     '11. For a small standalone script/CLI deliverable, validate with at most one batched smoke command (the documented happy path plus at most one basic error case), and call `finish` in the very next step after it exits 0. Never call `read` on `tool-outputs/*` spill files, never run a second shell command, and never edit README prose just to mirror sample output or polish after a passing smoke command; every extra model round re-sends the full prompt, hurts prompt-cache hit rate, and burns the task budget.',
+    '12. If a tool returns `ERR_POLICY_DENIED` (or a structured failure with `agent_feedback`), read that feedback and adjust the plan or stop honestly; never retry by widening recipients, paths, or sites. A pending approval suspends the run — do not loop retries or claim the action succeeded.',
     '',
     AILORA_WORKING_CHARTER,
   ].join('\n');
@@ -1624,7 +1626,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
           ]
         : []),
       ...(feedback ? ['', ...feedbackLines(false)] : []),
-      ...(ctx.resumedApprovals && ctx.resumedApprovals.length > 0
+      ...(role === 'worker' && ctx.resumedApprovals && ctx.resumedApprovals.length > 0
         ? [
             '',
             '<approval_note>',
@@ -1635,7 +1637,9 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             '</approval_note>',
           ]
         : []),
-      ...(checkpointDecisionBlock.length > 0 ? ['', ...checkpointDecisionBlock] : []),
+      ...(role === 'worker' && checkpointDecisionBlock.length > 0
+        ? ['', ...checkpointDecisionBlock]
+        : []),
       ...(priorTranscript.text
         ? [
             '',
@@ -1647,7 +1651,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
       '',
       roleCompletionInstruction(role),
     ];
-    const hasCheckpointDecision = checkpointDecisionIds.length > 0;
+    const hasCheckpointDecision = role === 'worker' && checkpointDecisionIds.length > 0;
     const persistedConversation =
       feedback || hasCheckpointDecision
         ? loadPersistedWorkerConversation(ctx.db, spec, role)

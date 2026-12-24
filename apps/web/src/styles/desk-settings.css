@@ -1372,6 +1372,95 @@
     cursor: not-allowed;
     transform: none;
   }
+  .settings-email-row {
+    flex-wrap: wrap;
+  }
+  .settings-email-row .settings-row-title {
+    overflow-wrap: anywhere;
+  }
+  .settings-email-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--ailora-space-4);
+    margin-left: auto;
+  }
+  .settings-email-edit-btn {
+    min-height: 44px;
+    padding: 0 var(--ailora-space-8);
+    justify-content: center;
+  }
+  @media (max-width: 639px) {
+    .settings-email-row {
+      align-items: stretch;
+    }
+    .settings-email-row .settings-row-copy {
+      flex-basis: 100%;
+    }
+    .settings-email-actions {
+      margin-left: 0;
+      justify-content: flex-end;
+    }
+  }
+  .settings-email-feedback {
+    margin-top: var(--ailora-space-6);
+  }
+  .settings-email-feedback[data-tone='ok'] {
+    color: var(--ailora-accent-sage);
+  }
+  .settings-email-feedback[data-tone='error'] {
+    color: var(--ailora-accent-danger);
+  }
+  .settings-email-preset-note {
+    margin: 0;
+  }
+  .settings-email-advanced {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ailora-space-8);
+  }
+  .settings-email-advanced-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ailora-space-8);
+    width: 100%;
+    min-height: 44px;
+    padding: 0 var(--ailora-space-10);
+    border-radius: var(--ailora-radius-small);
+    border: 1px solid var(--ailora-border-subtle);
+    background: var(--ailora-surface-paper);
+    color: var(--ailora-text-secondary);
+    font-family: inherit;
+    font-size: var(--ailora-text-xs);
+    cursor: pointer;
+    text-align: left;
+  }
+  .settings-email-advanced-toggle:hover {
+    color: var(--ailora-text-primary);
+    border-color: var(--ailora-border-strong);
+  }
+  .settings-email-advanced-toggle:focus-visible {
+    outline: var(--ailora-focus-width) solid var(--ailora-focus-color);
+    outline-offset: var(--ailora-focus-offset);
+  }
+  .settings-email-advanced-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ailora-space-10);
+    margin-top: var(--ailora-space-8);
+    padding: var(--ailora-space-12);
+    border-radius: var(--ailora-radius-medium);
+    border: 1px solid var(--ailora-border-subtle);
+    background: var(--ailora-surface-paper);
+  }
+  .settings-email-advanced-panel .settings-row-desc {
+    margin-top: 0;
+  }
+  .settings-email-secure-row {
+    grid-column: 1 / -1;
+    padding: 0;
+  }
   .settings-form {
     display: flex;
     flex-direction: column;

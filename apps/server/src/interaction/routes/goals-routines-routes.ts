@@ -8,7 +8,7 @@ import {
   MAX_USER_REQUEST_CHARS,
   type AutonomyOffer,
 } from '@ailora/protocol';
-import { AutonomyGrantStore } from '../../approval/index.js';
+import { AutonomyGrantStore, ROUTINE_SETUP_PENDING_ROUTINE_ID } from '../../approval/index.js';
 import {
   appendAuditLog,
   appendEventLog,
@@ -731,6 +731,8 @@ const RoutineSetupParamsSchema = z
     goal_subtitle: z.string().max(300).nullable().optional(),
     pending_goal_id: z.string().min(1).max(128).nullable().optional(),
     autonomy_offers: z.array(AutonomyOfferSchema).max(4).optional(),
+    expected_recipients: z.array(z.string().min(3).max(254)).max(50).optional(),
+    expected_sites: z.array(z.string().min(1).max(253)).max(50).optional(),
     next_run_at: z.string().datetime({ offset: true }).optional(),
     remind_at: z.string().datetime({ offset: true }).optional(),
   })
@@ -1091,6 +1093,12 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
             target_thread_id: card.thread_id,
             time_zone: params.time_zone,
             ...(params.remind_at ? { remind_at: params.remind_at } : {}),
+            ...(params.expected_recipients && params.expected_recipients.length > 0
+              ? { expected_recipients: params.expected_recipients }
+              : {}),
+            ...(params.expected_sites && params.expected_sites.length > 0
+              ? { expected_sites: params.expected_sites }
+              : {}),
           },
         });
         if (!created.ok) throw new AiloraError('ERR_VALIDATION', created.error);
@@ -1125,8 +1133,22 @@ export function registerGoalsRoutinesRoutes(app: Hono<HonoEnv>, deps: Interactio
                 nowMs,
               });
             } else if (offer.kind !== 'project') {
+              const constraints = offer.grant.constraints as Record<string, unknown>;
+              const actualOffer =
+                constraints['routine_id'] === ROUTINE_SETUP_PENDING_ROUTINE_ID && createdRoutineId
+                  ? AutonomyOfferSchema.parse({
+                      ...offer,
+                      grant: {
+                        ...offer.grant,
+                        constraints: {
+                          ...constraints,
+                          routine_id: createdRoutineId,
+                        },
+                      },
+                    })
+                  : offer;
               grantStore.createGrantFromOffer({
-                offer,
+                offer: actualOffer,
                 sourceKind: 'routine_setup',
                 sourceRef: card.id,
                 actorDeviceId,

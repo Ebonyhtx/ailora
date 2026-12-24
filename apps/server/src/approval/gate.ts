@@ -47,6 +47,19 @@ interface ApprovalRow {
   context_json?: string | null | undefined;
 }
 
+export function parseApprovalActionContext(
+  raw: string | null | undefined,
+): Record<string, unknown> | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = ApprovalContextSchema.safeParse(JSON.parse(raw));
+    if (!parsed.success) return undefined;
+    return parsed.data.action_context;
+  } catch {
+    return undefined;
+  }
+}
+
 export function parseApprovalOffers(raw: string | null | undefined): AutonomyOffer[] | undefined {
   if (!raw) return undefined;
   try {

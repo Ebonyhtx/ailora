@@ -4,6 +4,7 @@ export * from './origin.js';
 export * from './runs.js';
 export * from './approvals.js';
 export * from './autonomy.js';
+export * from './email.js';
 export * from './authorizations.js';
 export * from './manifests.js';
 export * from './sync.js';

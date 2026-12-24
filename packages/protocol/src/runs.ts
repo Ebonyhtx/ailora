@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { SubagentRoleSchema } from './agent.js';
 import { HumanCheckpointRequestSchema } from './checkpoints.js';
 import { VerificationBriefSchema } from './verification.js';
+import { ApprovalActionDetailSchema } from './autonomy.js';
 
 /**
  * Durable Run lifecycle states (`docs/03-protocols-and-contracts.md` Section 2).
@@ -177,6 +178,8 @@ export const InterruptApprovalRequestSchema = z
     script_preview: z.string().max(16_000).optional(),
     risk_tier: RiskTierSchema,
     allowed_scopes: z.array(ApprovalScopeSchema).min(1),
+    /** Structured action detail (no raw bodies/secrets) used for server-side offers/cards. */
+    detail: ApprovalActionDetailSchema.optional(),
   })
   .strict()
   .superRefine((val, ctx) => {

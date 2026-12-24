@@ -14,6 +14,7 @@ import { isThemeId } from '@ailora/design-tokens';
 import {
   AiloraError,
   AutonomyGrantSchema,
+  EmailAccountCreateSchema,
   type AutonomyGrant,
   type AutonomyGrantSpec,
   AppIconSpecSchema,
@@ -163,6 +164,7 @@ export interface ScopedSnapshotPayload {
         readonly approval_policy: Record<string, unknown> | null;
         readonly model_config?: ProvidersConfigV2 | null | undefined;
         readonly autonomy_grants?: Array<Record<string, unknown>> | undefined;
+        readonly email_accounts?: Array<Record<string, unknown>> | undefined;
       }
     | undefined;
   readonly library_files?:
@@ -258,6 +260,13 @@ export function computeBackupPreview(db: DatabaseSync, dataDir: string): BackupP
        FROM autonomy_grants`,
     )
     .get() as { cnt: number; bytes: number };
+  const emailAccountsAgg = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt,
+              COALESCE(SUM(LENGTH(address) + LENGTH(display_name) + LENGTH(smtp_host) + LENGTH(username) + 256), 0) AS bytes
+       FROM email_accounts`,
+    )
+    .get() as { cnt: number; bytes: number };
 
   const libAgg = db
     .prepare(
@@ -309,8 +318,11 @@ export function computeBackupPreview(db: DatabaseSync, dataDir: string): BackupP
     },
     {
       scope: 'settings',
-      count: Math.max(1, settingsAgg.cnt + grantsAgg.cnt),
-      estimated_bytes: Math.max(512, settingsAgg.bytes + grantsAgg.bytes + 256),
+      count: Math.max(1, settingsAgg.cnt + grantsAgg.cnt + emailAccountsAgg.cnt),
+      estimated_bytes: Math.max(
+        512,
+        settingsAgg.bytes + grantsAgg.bytes + emailAccountsAgg.bytes + 256,
+      ),
     },
     {
       scope: 'library_files',
@@ -428,6 +440,11 @@ export function buildScopedSnapshot(
       model_config: modelConfig,
       autonomy_grants: db
         .prepare('SELECT * FROM autonomy_grants ORDER BY created_at ASC, id ASC')
+        .all() as Array<Record<string, unknown>>,
+      // Non-sensitive sender metadata; authorization codes stay in the encrypted vault
+      // behind opaque cred:// handles and are never included in backups.
+      email_accounts: db
+        .prepare('SELECT * FROM email_accounts ORDER BY created_at ASC, id ASC')
         .all() as Array<Record<string, unknown>>,
     };
   }
@@ -1178,6 +1195,76 @@ export async function planAndRestoreBackup(
         } catch {
           // Invalid or tampered grants are ignored instead of aborting the whole restore.
         }
+      }
+    }
+  }
+  const restoredEmailAccounts: Array<{
+    readonly row: {
+      readonly id: string;
+      readonly address: string;
+      readonly display_name: string;
+      readonly smtp_host: string;
+      readonly smtp_port: number;
+      readonly secure: number;
+      readonly username: string;
+      readonly vault_handle: string;
+      readonly created_at: string;
+      readonly updated_at: string;
+    };
+  }> = [];
+  if (scopeSet.has('settings')) {
+    const rawAccounts = (bundle.snapshot.settings as { email_accounts?: unknown } | undefined)
+      ?.email_accounts;
+    if (Array.isArray(rawAccounts)) {
+      for (const rawAccount of rawAccounts) {
+        if (!rawAccount || typeof rawAccount !== 'object' || Array.isArray(rawAccount)) continue;
+        const row = rawAccount as Record<string, unknown>;
+        const id = typeof row['id'] === 'string' ? row['id'].trim() : '';
+        const vaultHandle =
+          typeof row['vault_handle'] === 'string' ? row['vault_handle'].trim() : '';
+        const createdAt = typeof row['created_at'] === 'string' ? row['created_at'] : '';
+        const updatedAt = typeof row['updated_at'] === 'string' ? row['updated_at'] : createdAt;
+        if (!/^eml_[A-Za-z0-9_-]{1,120}$/.test(id)) continue;
+        if (!/^cred:\/\/[A-Za-z0-9._-]{1,120}$/.test(vaultHandle)) continue;
+        if (!createdAt || !updatedAt) continue;
+        if (Number.isNaN(Date.parse(createdAt)) || Number.isNaN(Date.parse(updatedAt))) continue;
+        const parsed = EmailAccountCreateSchema.safeParse({
+          address: row['address'],
+          display_name: typeof row['display_name'] === 'string' ? row['display_name'] : '',
+          smtp_host: row['smtp_host'],
+          smtp_port: row['smtp_port'],
+          secure: row['secure'] === true || row['secure'] === 1 || row['secure'] === '1',
+          username: typeof row['username'] === 'string' ? row['username'] : '',
+          auth_code: 'restored-from-backup',
+        });
+        if (!parsed.success) continue;
+        const host = parsed.data.smtp_host.trim().toLowerCase().replace(/\.$/, '');
+        if (
+          !host ||
+          host.length > 253 ||
+          host.includes('/') ||
+          host.includes('@') ||
+          host.includes('*') ||
+          host.includes('?') ||
+          /\s/.test(host) ||
+          /^[a-z][a-z0-9+.-]*:\/\//.test(host)
+        ) {
+          continue;
+        }
+        restoredEmailAccounts.push({
+          row: {
+            id,
+            address: parsed.data.address,
+            display_name: parsed.data.display_name,
+            smtp_host: host,
+            smtp_port: parsed.data.smtp_port,
+            secure: parsed.data.secure ? 1 : 0,
+            username: parsed.data.username || parsed.data.address,
+            vault_handle: vaultHandle,
+            created_at: createdAt,
+            updated_at: updatedAt,
+          },
+        });
       }
     }
   }
@@ -1991,6 +2078,7 @@ export async function planAndRestoreBackup(
     goal_workspace_readme: restoredGoalReadmes.length,
     routines: routines.length,
     autonomy_grants: restoredAutonomyGrants.length,
+    email_accounts: restoredEmailAccounts.length,
     plugins: backupPlugins.length,
     plugin_files: scopeSet.has('plugins')
       ? [...bundle.pluginFiles.values()].reduce((acc, map) => acc + map.size, 0)
@@ -2837,6 +2925,33 @@ export async function planAndRestoreBackup(
             grant.last_used_at,
             grant.revoked_at,
             deviceExists(grant.revoked_by_device_id),
+          );
+        }
+        for (const { row: account } of restoredEmailAccounts) {
+          db.prepare(
+            `INSERT INTO email_accounts (
+               id, address, display_name, smtp_host, smtp_port, secure, username,
+               vault_handle, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               address = excluded.address,
+               display_name = excluded.display_name,
+               smtp_host = excluded.smtp_host,
+               smtp_port = excluded.smtp_port,
+               secure = excluded.secure,
+               username = excluded.username,
+               updated_at = excluded.updated_at`,
+          ).run(
+            account.id,
+            account.address,
+            account.display_name,
+            account.smtp_host,
+            account.smtp_port,
+            account.secure,
+            account.username,
+            account.vault_handle,
+            account.created_at,
+            account.updated_at,
           );
         }
         if (restoredModelConfig) {

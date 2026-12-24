@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError } from '@ailora/protocol';
 import type {
   AppIconSpec,
+  ApprovalActionDetail,
   ApprovalScope,
   AutonomyOffer,
   BrowserSessionPort,
@@ -15,6 +16,7 @@ import type {
 } from '@ailora/protocol';
 import type { ActionAuthorizer, ApprovalGate, PreapprovalStore } from '../approval/index.js';
 import type {
+  EmailConnector,
   GitHubConnector,
   HostHttpConnector,
   SandboxBrokerClient,
@@ -42,6 +44,8 @@ export interface WorkerApprovalRequest {
   readonly script_preview?: string | undefined;
   readonly risk_tier: RiskTier;
   readonly allowed_scopes: readonly ApprovalScope[];
+  /** Safe structured action detail (email recipients/subject/body source, browser effects). */
+  readonly detail?: ApprovalActionDetail | undefined;
   /** ADR-0063: approval/card already created by the MCP elicitation handler. */
   readonly precreated_approval_id?: string | undefined;
   readonly precreated_card_message_id?: string | undefined;
@@ -142,6 +146,7 @@ export interface WorkerDeskBridge {
     readonly routineId?: string | undefined;
     readonly autonomyOffers?: readonly AutonomyOffer[] | undefined;
     readonly useCase?: string | undefined;
+    readonly detail?: ApprovalActionDetail | undefined;
   }) => void;
 
   readonly flushEvents: () => void;
@@ -205,6 +210,9 @@ export interface WorkerExecutionContext {
   readonly sandboxAvailable?: boolean | undefined;
   readonly mcpManager?: WorkerMcpBridge | undefined;
   readonly browserSessionManager?: BrowserSessionPort | undefined;
+  readonly emailConnector?: EmailConnector | undefined;
+  /** User-grounded recipients from routine/delegate task context (never model-inferred taint). */
+  readonly expectedRecipients?: readonly string[] | undefined;
   readonly deskBridge?: WorkerDeskBridge | undefined;
   readonly sandboxImage?: string | undefined;
   readonly workerId?: string | undefined;

@@ -1,0 +1,516 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  AiloraError,
+  type BrowserActionEffectReport,
+  type BrowserSnapshot,
+  type BrowserStructuredEffect,
+} from '@ailora/protocol';
+import {
+  ApprovalGate,
+  AutonomyGrantStore,
+  ConnectorPolicyStore,
+  PermissionEngine,
+  buildApprovalAutonomyOffers,
+} from '../approval/index.js';
+import type { ManagedBrowserEngine } from '../capabilities/index.js';
+import { openAiloraDatabase, runMigrations } from '../db/index.js';
+import { BrowserSessionManager } from '../orchestrator/index.js';
+
+const T0 = Date.parse('2026-12-24T12:00:00.000Z');
+
+function snapshotForUrl(url: string, overrides: Partial<BrowserSnapshot> = {}): BrowserSnapshot {
+  return {
+    url,
+    title: overrides.title ?? 'Example Page',
+    text: overrides.text ?? `Page content for ${url}`,
+    is_login_page: overrides.is_login_page ?? false,
+    has_captcha: overrides.has_captcha ?? false,
+    looks_like_payment: overrides.looks_like_payment ?? false,
+    ...(overrides.payment_merchant !== undefined
+      ? { payment_merchant: overrides.payment_merchant }
+      : {}),
+    ...(overrides.payment_amount_usd !== undefined
+      ? { payment_amount_usd: overrides.payment_amount_usd }
+      : {}),
+  };
+}
+
+class StructuredEffectBrowserEngine implements ManagedBrowserEngine {
+  readonly clicked: string[] = [];
+  readonly plannedEffects: Record<string, readonly BrowserStructuredEffect[]> = {};
+  readonly state = new Map<string, BrowserSnapshot>();
+  lastEffects: BrowserActionEffectReport | null = null;
+
+  consumeActionEffects(): BrowserActionEffectReport | null {
+    const report = this.lastEffects;
+    this.lastEffects = null;
+    return report;
+  }
+
+  guardMode: 'guarded' | 'unguarded' = 'guarded';
+
+  setGuardMode(_sessionId: string, mode: 'guarded' | 'unguarded'): void {
+    this.guardMode = mode;
+  }
+
+  private guard(
+    selector: string | undefined,
+    options?: {
+      readonly allowed_effects?: readonly BrowserStructuredEffect[] | undefined;
+      readonly unguarded?: boolean | undefined;
+    },
+  ): BrowserActionEffectReport {
+    const effects: BrowserStructuredEffect[] = selector
+      ? [...(this.plannedEffects[selector] ?? ['read_only'])]
+      : ['read_only'];
+    if (
+      this.guardMode === 'unguarded' ||
+      options?.unguarded === true ||
+      options?.allowed_effects?.includes('unknown')
+    ) {
+      this.lastEffects = { effects, blocked: false };
+      return this.lastEffects;
+    }
+    // Production semantics: an omitted allow-set is a fail-closed probe, not a bypass.
+    const allowed = options?.allowed_effects ?? [];
+    const blocked = effects.some((effect) => effect !== 'read_only' && !allowed.includes(effect));
+    this.lastEffects = { effects, blocked };
+    return this.lastEffects;
+  }
+
+  async open(): Promise<void> {
+    // no-op
+  }
+
+  async navigate(
+    sessionId: string,
+    url: string,
+  ): Promise<{
+    readonly url: string;
+    readonly title: string;
+    readonly status: number;
+    readonly snapshot: BrowserSnapshot;
+  }> {
+    const snapshot = snapshotForUrl(url);
+    this.state.set(sessionId, snapshot);
+    return { url, title: snapshot.title, status: 200, snapshot };
+  }
+
+  async snapshot(sessionId: string): Promise<BrowserSnapshot> {
+    return this.state.get(sessionId) ?? snapshotForUrl('about:blank');
+  }
+
+  async click(
+    sessionId: string,
+    selector: string,
+    options?: {
+      readonly allowed_effects?: readonly BrowserStructuredEffect[] | undefined;
+      readonly unguarded?: boolean | undefined;
+    },
+  ): Promise<BrowserSnapshot> {
+    this.guard(selector, options);
+    // Production dispatches the click under the host guard even when an external effect is
+    // blocked; the host guard blocks the effect, not the DOM click event itself.
+    this.clicked.push(selector);
+    return this.snapshot(sessionId);
+  }
+
+  async type(
+    sessionId: string,
+    text: string,
+    selector?: string,
+    options?: {
+      readonly allowed_effects?: readonly BrowserStructuredEffect[] | undefined;
+      readonly unguarded?: boolean | undefined;
+    },
+  ): Promise<BrowserSnapshot> {
+    this.guard(selector, options);
+    const current = await this.snapshot(sessionId);
+    // Production fills the field under the guard even when the resulting effect is blocked.
+    return { ...current, text: `${current.text} [typed:${text}]` };
+  }
+
+  async scroll(sessionId: string): Promise<BrowserSnapshot> {
+    return this.snapshot(sessionId);
+  }
+
+  async screenshot(): Promise<{ readonly data: Buffer; readonly mimeType: string }> {
+    return { data: Buffer.from([0x89, 0x50, 0x4e, 0x47]), mimeType: 'image/png' };
+  }
+
+  async handback(sessionId: string): Promise<BrowserSnapshot> {
+    return this.snapshot(sessionId);
+  }
+
+  async close(sessionId: string): Promise<void> {
+    this.state.delete(sessionId);
+  }
+}
+
+function createSiteHarness() {
+  const dir = mkdtempSync(join(tmpdir(), 'ailora-phase2-site-'));
+  const db = openAiloraDatabase({ dbPath: ':memory:' });
+  runMigrations(db);
+  const nowIso = new Date(T0).toISOString();
+  db.prepare(
+    `INSERT INTO devices (id, name, platform, public_key, token_hash, last_seen_at, created_at)
+     VALUES ('dev_site', 'Site Desk', 'web', 'pub-site', 'hash-site', ?, ?)`,
+  ).run(nowIso, nowIso);
+  for (const runId of ['run_site_a', 'run_site_b']) {
+    db.prepare(
+      `INSERT INTO runs (
+         id, thread_id, mode, title, status, durability, max_rounds, max_cost_usd,
+         timeout_ms, idempotency_key, trace_id, created_at, updated_at
+       ) VALUES (?, 'thread_main', 'react', 'Site Task', 'running', 'async',
+                 12, 2.0, 60000, ?, ?, ?, ?)`,
+    ).run(runId, `idem-${runId}`, `tr-${runId}`, nowIso, nowIso);
+  }
+  const gate = new ApprovalGate(db);
+  const engine = new StructuredEffectBrowserEngine();
+  const manager = new BrowserSessionManager({
+    db,
+    dataDir: dir,
+    approvalGate: gate,
+    connectorPolicy: new ConnectorPolicyStore(db),
+    managedEngine: engine,
+    now: () => T0,
+  });
+  return {
+    dir,
+    db,
+    gate,
+    engine,
+    manager,
+    cleanup() {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+function grantSite(
+  h: ReturnType<typeof createSiteHarness>,
+  origin: string,
+  constraints: Record<string, unknown>,
+): string {
+  return new AutonomyGrantStore(h.db).createGrant({
+    spec: {
+      kind: 'site',
+      scope: { connector: 'browser', origin },
+      constraints,
+    },
+    sourceKind: 'approval_remember',
+    actorDeviceId: 'dev_site',
+    nowMs: T0,
+  }).grant.id;
+}
+
+describe('Phase 2 structured browser effects and site scopes', () => {
+  it('auto-allows interactions only inside a task-scoped explicit site grant and consumes scope', async () => {
+    const h = createSiteHarness();
+    try {
+      const grantId = grantSite(h, 'https://example.com', {
+        task_id: 'run_site_a',
+        allow_external_change: true,
+      });
+      h.engine.plannedEffects['#submit-order'] = ['form_submit'];
+      h.engine.plannedEffects['#delete-account'] = ['read_only'];
+      h.engine.plannedEffects['#mystery'] = ['unknown'];
+      const session = await h.manager.openSession({
+        runId: 'run_site_a',
+        provider: 'server-headless',
+        url: 'https://example.com/app',
+        allowedDomains: ['example.com'],
+      });
+      expect(session.state).toBe('agent_control');
+
+      const submitted = await h.manager.performAction({
+        session_id: session.id,
+        action: 'click',
+        selector: '#submit-order',
+      });
+      expect(submitted.ok).toBe(true);
+      expect(h.engine.clicked).toContain('#submit-order');
+      const grants = new AutonomyGrantStore(h.db);
+      // Opening the session navigates (read-only) and consumes the first use; the
+      // pre-authorized interaction consumes the next one before execution.
+      expect(grants.getById(grantId)?.used_count).toBe(2);
+
+      // Selector text/button labels are never classified by keyword: a read-only click on a
+      // scary-sounding selector is authorized purely by the explicit task scope.
+      const harmless = await h.manager.performAction({
+        session_id: session.id,
+        action: 'click',
+        selector: '#delete-account',
+      });
+      expect(harmless.ok).toBe(true);
+      expect(h.engine.clicked).toContain('#delete-account');
+      expect(grants.getById(grantId)?.used_count).toBe(3);
+      expect(
+        (
+          h.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'permission.auto_allowed'",
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBeGreaterThanOrEqual(3);
+
+      // Unknown effects fail closed at the host guard: the task grant authorizes the
+      // interaction, the host blocks the unknown effect, and the manager never records it
+      // as success; it surfaces a fresh confirmation with no long-lived offer.
+      const unknown = await h.manager
+        .performAction({
+          session_id: session.id,
+          action: 'click',
+          selector: '#mystery',
+        })
+        .catch((error: unknown) => error);
+      expect(unknown).toBeInstanceOf(AiloraError);
+      expect((unknown as AiloraError).code).toBe('ERR_APPROVAL_REQUIRED');
+      const request = (unknown as AiloraError).details?.['approval_request'] as
+        { use_case?: string; detail?: { effects?: string[] }; reason_code?: string } | undefined;
+      expect(request?.detail?.effects).toEqual(['unknown']);
+      expect(
+        buildApprovalAutonomyOffers(h.db, {
+          connector: 'browser',
+          destination: 'https://example.com',
+          use_case: 'browser_click',
+          risk_tier: 'medium',
+          run_id: 'run_site_a',
+          nowMs: T0,
+          detail: { origin: 'https://example.com', effects: ['unknown'], action: 'click' },
+        }),
+      ).toEqual([]);
+      await h.manager.closeSession(session.id);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('requires explicit interaction scope or fresh confirmation; browse grants cover read-only browsing only', async () => {
+    const h = createSiteHarness();
+    try {
+      const browseGrantId = grantSite(h, 'https://example.com', {});
+      h.engine.plannedEffects['#next'] = ['read_only'];
+      h.engine.plannedEffects['#form'] = ['unsafe_http_method'];
+      const session = await h.manager.openSession({
+        runId: 'run_site_b',
+        provider: 'server-headless',
+        url: 'https://example.com/app',
+        allowedDomains: ['example.com'],
+      });
+      const snap = await h.manager.performAction({ session_id: session.id, action: 'snapshot' });
+      expect(snap.ok).toBe(true);
+      const grants = new AutonomyGrantStore(h.db);
+      expect(grants.getById(browseGrantId)?.used_count).toBe(2);
+
+      // A browse-only grant covers navigation/snapshot/scroll/screenshot, never arbitrary
+      // DOM click/type interactions: authorization happens before any click dispatch.
+      const clickAsk = await h.manager
+        .performAction({ session_id: session.id, action: 'click', selector: '#next' })
+        .catch((error: unknown) => error);
+      expect(clickAsk).toBeInstanceOf(AiloraError);
+      expect((clickAsk as AiloraError).code).toBe('ERR_APPROVAL_REQUIRED');
+      expect(h.engine.clicked).not.toContain('#next');
+      const clickRequest = (clickAsk as AiloraError).details?.['approval_request'] as
+        { detail?: { effects?: BrowserStructuredEffect[] }; destination?: string } | undefined;
+      expect(clickRequest?.detail?.effects).toEqual([
+        'form_submit',
+        'upload',
+        'download',
+        'unsafe_http_method',
+      ]);
+      const offers = buildApprovalAutonomyOffers(h.db, {
+        connector: 'browser',
+        destination: 'https://example.com',
+        use_case: 'browser_click',
+        risk_tier: 'medium',
+        run_id: 'run_site_b',
+        nowMs: T0,
+        detail: clickRequest?.detail
+          ? { origin: 'https://example.com', ...clickRequest.detail, action: 'click' }
+          : undefined,
+      });
+      expect(offers).toHaveLength(1);
+      expect(offers[0]!.kind).toBe('site');
+      expect(offers[0]!.grant).toMatchObject({
+        kind: 'site',
+        scope: { connector: 'browser', origin: 'https://example.com' },
+        constraints: { task_id: 'run_site_b', allow_external_change: true },
+      });
+
+      // A task-scoped explicit grant for another run must not authorize this run's click.
+      grantSite(h, 'https://example.com', {
+        task_id: 'run_site_a',
+        allow_external_change: true,
+      });
+      await expect(
+        h.manager.performAction({ session_id: session.id, action: 'click', selector: '#form' }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      expect(h.engine.clicked).not.toContain('#form');
+
+      // Once this run has its own explicit interaction scope, structured external effects
+      // execute under the host guard and consume that scope.
+      const taskGrantId = grantSite(h, 'https://example.com', {
+        task_id: 'run_site_b',
+        allow_external_change: true,
+      });
+      const submitted = await h.manager.performAction({
+        session_id: session.id,
+        action: 'click',
+        selector: '#form',
+      });
+      expect(submitted.ok).toBe(true);
+      expect(h.engine.clicked).toContain('#form');
+      expect(grants.getById(taskGrantId)?.used_count).toBe(1);
+      await h.manager.closeSession(session.id);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('never lets a site grant bypass the payment red line and offers read-only browse scopes for navigation', async () => {
+    const h = createSiteHarness();
+    try {
+      grantSite(h, 'https://example.com', {
+        task_id: 'run_site_a',
+        allow_external_change: true,
+      });
+      const session = await h.manager.openSession({
+        runId: 'run_site_a',
+        provider: 'server-headless',
+        url: 'https://example.com/checkout',
+        allowedDomains: ['example.com'],
+      });
+      h.engine.state.set(
+        session.id,
+        snapshotForUrl('https://example.com/checkout', {
+          looks_like_payment: true,
+          payment_merchant: 'Bookshop',
+          payment_amount_usd: 12.5,
+        }),
+      );
+      await h.manager.performAction({ session_id: session.id, action: 'snapshot' });
+      await expect(
+        h.manager.performAction({ session_id: session.id, action: 'click', selector: '#pay' }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      expect(h.engine.clicked).not.toContain('#pay');
+
+      const browseOffers = buildApprovalAutonomyOffers(h.db, {
+        connector: 'browser',
+        destination: 'https://example.com',
+        use_case: 'browser_navigate',
+        risk_tier: 'medium',
+        run_id: 'run_site_a',
+        nowMs: T0,
+        detail: { origin: 'https://example.com', effects: ['read_only'] },
+      });
+      expect(browseOffers).toHaveLength(1);
+      expect(browseOffers[0]!.grant).toMatchObject({
+        kind: 'site',
+        scope: { connector: 'browser', origin: 'https://example.com' },
+        constraints: { run_id: 'run_site_a' },
+      });
+      const routineExternal = buildApprovalAutonomyOffers(h.db, {
+        connector: 'browser',
+        destination: 'https://example.com',
+        use_case: 'browser_click',
+        risk_tier: 'medium',
+        run_id: 'run_site_a',
+        routine_id: 'rtn_site',
+        nowMs: T0,
+        detail: { origin: 'https://example.com', effects: ['form_submit'], action: 'click' },
+      });
+      expect(routineExternal).toHaveLength(1);
+      expect(routineExternal[0]!.grant).toMatchObject({
+        constraints: { routine_id: 'rtn_site', allow_external_change: true },
+      });
+      await h.manager.closeSession(session.id);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('fails closed when browser effects are omitted or explicitly unknown', () => {
+    const h = createSiteHarness();
+    try {
+      grantSite(h, 'https://example.com', {
+        task_id: 'run_site_a',
+        allow_external_change: true,
+      });
+      const engine = new PermissionEngine({ approvalGate: h.gate });
+      const base = {
+        connector: 'browser',
+        destination: 'https://example.com',
+        run_id: 'run_site_a',
+        risk_tier: 'medium' as const,
+      };
+      const missing = engine.evaluate({
+        ...base,
+        use_case: 'browser_click',
+        detail: { origin: 'https://example.com', action: 'click' },
+      });
+      expect(missing.outcome).toBe('ask_user');
+      expect(missing.reason_code).toBe('browser_effect_unclassified');
+      const explicitUnknown = engine.evaluate({
+        ...base,
+        use_case: 'browser_action_unknown',
+        detail: { origin: 'https://example.com', effects: ['read_only'], action: 'click' },
+      });
+      expect(explicitUnknown.outcome).toBe('ask_user');
+      expect(explicitUnknown.reason_code).toBe('browser_effect_unknown');
+      expect(
+        buildApprovalAutonomyOffers(h.db, {
+          connector: 'browser',
+          destination: 'https://example.com',
+          use_case: 'browser_click',
+          risk_tier: 'medium',
+          run_id: 'run_site_a',
+          nowMs: T0,
+          detail: { origin: 'https://example.com', action: 'click' },
+        }),
+      ).toEqual([]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('runs human/user form submissions unblocked by the agent guarded-effect boundary', async () => {
+    const h = createSiteHarness();
+    try {
+      grantSite(h, 'https://example.com', { task_id: 'run_site_b' });
+      const session = await h.manager.openSession({
+        runId: 'run_site_b',
+        provider: 'server-headless',
+        url: 'https://example.com/app',
+        allowedDomains: ['example.com'],
+      });
+      h.engine.plannedEffects['#human-submit'] = ['form_submit', 'unsafe_http_method'];
+      const submitted = await h.manager.performAction({
+        session_id: session.id,
+        action: 'click',
+        selector: '#human-submit',
+        actor: 'user',
+      });
+      expect(submitted.ok).toBe(true);
+      expect(h.engine.clicked).toContain('#human-submit');
+
+      // The same submitted effect from the agent still requires explicit authorization.
+      await expect(
+        h.manager.performAction({
+          session_id: session.id,
+          action: 'click',
+          selector: '#human-submit',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_REQUIRED' });
+      expect(h.engine.clicked.filter((selector) => selector === '#human-submit')).toHaveLength(1);
+      await h.manager.closeSession(session.id);
+    } finally {
+      h.cleanup();
+    }
+  });
+});

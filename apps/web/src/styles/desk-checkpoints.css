@@ -10,6 +10,20 @@
   color: var(--ailora-text-primary);
 }
 
+.slip-taint-warning,
+.request-taint-warning {
+  margin: 0;
+  padding: var(--ailora-space-8) var(--ailora-space-10);
+  border-radius: var(--ailora-radius-medium);
+  border: 1px solid color-mix(in srgb, var(--ailora-accent-amber) 32%, transparent);
+  background: color-mix(in srgb, var(--ailora-accent-amber) 9%, transparent);
+  font-size: var(--ailora-text-xs);
+  line-height: 1.55;
+  font-weight: 500;
+  color: var(--ailora-accent-amber);
+  overflow-wrap: anywhere;
+}
+
 .cp-wait-hint {
   display: inline-flex;
   align-items: center;

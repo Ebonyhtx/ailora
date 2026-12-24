@@ -164,20 +164,45 @@ function viewForGrant(
         { title: string } | undefined;
       routineTitle = routine?.title?.trim() || null;
     }
-    titleZh = routineTitle ? `邮件 · ${recipientsZh}（${routineTitle}）` : `邮件 · ${recipientsZh}`;
+    const taskScopedEmail = Boolean(taskId) && !routineTitle;
+    titleZh = routineTitle
+      ? `邮件 · ${recipientsZh}（${routineTitle}）`
+      : taskScopedEmail
+        ? `邮件 · ${recipientsZh}（这次任务）`
+        : `邮件 · ${recipientsZh}`;
     titleEn = routineTitle
       ? `Email · ${recipientsEn} (${routineTitle})`
-      : `Email · ${recipientsEn}`;
-    detailZh = routineTitle ? `任务：${routineTitle}` : '长期有效';
-    detailEn = routineTitle ? `Task: ${routineTitle}` : 'Stays in effect';
+      : taskScopedEmail
+        ? `Email · ${recipientsEn} (this task)`
+        : `Email · ${recipientsEn}`;
+    detailZh = routineTitle
+      ? `任务：${routineTitle}`
+      : taskScopedEmail
+        ? '只在这次任务里有效'
+        : '长期有效';
+    detailEn = routineTitle
+      ? `Task: ${routineTitle}`
+      : taskScopedEmail
+        ? 'Only for this task'
+        : 'Stays in effect';
   } else if (grant.kind === 'site') {
     const scope = SiteScopeSchema.parse(grant.scope);
     const host = displayOrigin(scope.origin);
     const hostZh = clipText(host, 170);
     const hostEn = clipText(host, 205);
     const hostDetail = clipText(host, 400);
-    const browserAction = constraints.legacy_action_class ? '操作页面' : '查看页面';
-    const browserActionEn = constraints.legacy_action_class ? 'interact with pages' : 'view pages';
+    const rawConstraints = grant.constraints as { readonly allow_external_change?: unknown };
+    const externalChange = rawConstraints.allow_external_change === true;
+    const browserAction = externalChange
+      ? '提交或更改页面内容'
+      : constraints.legacy_action_class
+        ? '操作页面'
+        : '查看页面';
+    const browserActionEn = externalChange
+      ? 'submit or change page content'
+      : constraints.legacy_action_class
+        ? 'interact with pages'
+        : 'view pages';
     titleZh = `网站 · ${hostZh}（${browserAction}）`;
     titleEn = `Site · ${hostEn} (${browserActionEn})`;
     const taskScoped = Boolean(constraints.run_id || constraints.task_id);
@@ -271,16 +296,10 @@ export function listActiveAuthorizations(
   const store = new AutonomyGrantStore(db);
   const entries: AutonomyGrantView[] = [];
   for (const grant of store.listActive(nowMs)) {
-    if (grant.kind === 'site' || grant.kind === 'read_source') {
+    if (grant.kind === 'site' || grant.kind === 'read_source' || grant.kind === 'email_recipient') {
       const constraints = readConstraints(grant);
       if (constraints.run_id && !isActiveRunRow(db, constraints.run_id)) continue;
-      if (
-        (grant.kind === 'site' || grant.kind === 'read_source') &&
-        constraints.task_id &&
-        !isActiveRunRow(db, constraints.task_id)
-      ) {
-        continue;
-      }
+      if (constraints.task_id && !isActiveRunRow(db, constraints.task_id)) continue;
     }
     const view = viewForGrant(db, grant, nowMs);
     if (view) entries.push(view);
@@ -358,6 +377,18 @@ function auditActionSummary(input: {
       summaryEn: 'Handled one step on its own',
     };
   }
+  if (input.action === 'email.sent') {
+    const subject = typeof metadata['subject'] === 'string' ? metadata['subject'].trim() : '';
+    return {
+      eventKind: 'auto',
+      summaryZh: subject
+        ? `把《${subject}》发给了 ${destination || '收件人'}`
+        : `把整理好的内容发给了 ${destination || '收件人'}`,
+      summaryEn: subject
+        ? `Sent "${subject}" to ${destination || 'the recipient'}`
+        : `Sent prepared content to ${destination || 'the recipient'}`,
+    };
+  }
   if (input.action === 'checkpoint.auto_passed') {
     return {
       eventKind: 'auto',
@@ -410,8 +441,9 @@ export function listPermissionActivity(
       `SELECT id, timestamp, action, target_ref, metadata_json
        FROM audit_logs
        WHERE action IN (
-         'permission.auto_allowed', 'checkpoint.auto_passed', 'autonomy_grant.created',
-         'approval.created', 'approval.approved', 'checkpoint.created', 'checkpoint.approved'
+         'permission.auto_allowed', 'email.sent', 'checkpoint.auto_passed',
+         'autonomy_grant.created', 'approval.created', 'approval.approved',
+         'checkpoint.created', 'checkpoint.approved'
        )
        ORDER BY timestamp DESC, rowid DESC
        LIMIT 120`,

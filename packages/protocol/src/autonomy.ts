@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BrowserStructuredEffectSchema } from './browser.js';
 
 /**
  * Scoped autonomy ledger contracts (ADR-0083). Kinds are a closed capability ontology;
@@ -218,7 +219,13 @@ export const SiteConstraintsSchema = z
     run_id: z.string().min(1).max(128).optional(),
     task_id: z.string().min(1).max(128).optional(),
     routine_id: z.string().min(1).max(128).optional(),
+    /** Legacy migrated browser_session_grants action class; new grants do not set this. */
     legacy_action_class: z.enum(['click', 'type']).optional(),
+    /**
+     * Explicit task/routine-scoped permission for structured external-change browser effects
+     * (form submission, upload, download, non-safe HTTP methods). Absent = read-only browsing.
+     */
+    allow_external_change: z.literal(true).optional(),
   })
   .strict();
 
@@ -330,6 +337,40 @@ export const AutonomyOfferSchema = z
   })
   .strict();
 export type AutonomyOffer = z.infer<typeof AutonomyOfferSchema>;
+
+/**
+ * Safe structured detail attached to approval requests/cards (no raw email bodies or
+ * credentials). Server-side offer generation and plain-language cards read this data only.
+ */
+export const ApprovalActionDetailSchema = z
+  .object({
+    goal_id: z.string().min(1).max(128).optional(),
+    relative_path: z.string().max(400).optional(),
+    required_paths: z.array(z.string().max(400)).max(64).optional(),
+    package_identity: z.string().max(400).optional(),
+    package_resolved: z.boolean().optional(),
+    project_key: z.string().max(256).optional(),
+    recipients: z.array(z.string().min(3).max(254)).max(150).optional(),
+    to: z.array(z.string().min(3).max(254)).max(50).optional(),
+    cc: z.array(z.string().min(3).max(254)).max(50).optional(),
+    bcc: z.array(z.string().min(3).max(254)).max(50).optional(),
+    account_id: z.string().min(1).max(128).optional(),
+    attachments: z.boolean().optional(),
+    subject: z.string().max(500).optional(),
+    body_bytes: z.number().int().nonnegative().optional(),
+    body_source: z.string().max(120).optional(),
+    external_recipients: z.array(z.string().min(3).max(254)).max(150).optional(),
+    origin: z.string().max(300).optional(),
+    action_class: z.enum(['click', 'type']).optional(),
+    action: z.enum(['click', 'type']).optional(),
+    effects: z.array(BrowserStructuredEffectSchema).max(8).optional(),
+    destinations: z.array(z.string().max(256)).max(50).optional(),
+    runner_device_id: z.string().max(128).optional(),
+    workspace_path: z.string().max(1000).optional(),
+    allow_default_read: z.boolean().optional(),
+  })
+  .strict();
+export type ApprovalActionDetail = z.infer<typeof ApprovalActionDetailSchema>;
 
 export const ApprovalContextSchema = z
   .object({

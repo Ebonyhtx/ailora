@@ -128,6 +128,11 @@ export interface ChatCopy {
   readonly approvalRiskHigh: string;
   readonly approvalRiskMedium: string;
   readonly approvalRiskLow: string;
+  readonly approvalEmailSourcePrefix: string;
+  readonly approvalEmailSourceTask: string;
+  readonly approvalEmailSourceRoutine: string;
+  readonly approvalEmailSourceOther: string;
+  readonly approvalEmailTaintWarning: string;
   readonly highRiskReasonFallback: string;
   readonly expiredSuffix: string;
   readonly approvalExpiredBodySlip: string;
@@ -533,6 +538,11 @@ export const CHAT_ZH: ChatCopy = {
   approvalRiskHigh: '高',
   approvalRiskMedium: '适中',
   approvalRiskLow: '轻',
+  approvalEmailSourcePrefix: '内容来自：',
+  approvalEmailSourceTask: '这个任务里整理好的文本',
+  approvalEmailSourceRoutine: '这个例行任务里整理好的内容',
+  approvalEmailSourceOther: '整理好的文本',
+  approvalEmailTaintWarning: '这个地址来自外部内容，只能这次确认，不能长期授权。',
   highRiskReasonFallback: '这是高风险操作，需要你在场逐次确认。',
   expiredSuffix: ' · 已过期',
   approvalExpiredBodySlip: '这张确认已经过期。可以重新发起（新的 15 分钟有效期），或者忽略它。',
@@ -929,6 +939,12 @@ export const CHAT_EN: ChatCopy = {
   approvalRiskHigh: 'High',
   approvalRiskMedium: 'Moderate',
   approvalRiskLow: 'Light',
+  approvalEmailSourcePrefix: 'Content from: ',
+  approvalEmailSourceTask: 'text prepared in this task',
+  approvalEmailSourceRoutine: 'content prepared in this scheduled task',
+  approvalEmailSourceOther: 'prepared text',
+  approvalEmailTaintWarning:
+    'This address came from external content, so it can only be confirmed this time and cannot be trusted long-term.',
   highRiskReasonFallback: 'This is high risk and needs your confirmation in person.',
   expiredSuffix: ' · Expired',
   approvalExpiredBodySlip:

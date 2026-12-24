@@ -89,6 +89,9 @@ importers:
       hono:
         specifier: ^4.13.24
         version: 4.13.24
+      nodemailer:
+        specifier: ^11.1.0
+        version: 11.1.0
       pino:
         specifier: ^10.4.0
         version: 10.4.0
@@ -2307,6 +2310,10 @@ packages:
   node-releases@2.0.69:
     resolution: {integrity: sha512-d5F42lBs2joQkGNrIMVwWvM9wfSqvU/a3Lg+1GJMbNhflgOE6riYjwjkfCyNzNpvblWPeLIUn5Z78Rx6mAGXBg==}
     engines: {node: '>=18'}
+
+  nodemailer@11.1.0:
+    resolution: {integrity: sha512-Bg69Z1Pb+k6fYoeoyJsNLmRWflW+sINpDq8+Ad5QDyEOT32qk/NpH6elDIqkrcEe7PHLrlRN+RJZp6z0nDFN0w==}
+    engines: {node: '>=20.0.0'}
 
   nwsapi@2.2.28:
     resolution: {integrity: sha512-IlVB7OS7qrOsVYlpnFIkETjMwT9jwvmocJmmM+GZU/PAB3uGi9Ezd7vcWhWBUnSc0ya4ppmQITOyP1ez9gg8cg==}
@@ -4852,6 +4859,8 @@ snapshots:
   neo-async@2.6.2: {}
 
   node-releases@2.0.69: {}
+
+  nodemailer@11.1.0: {}
 
   nwsapi@2.2.28: {}
 

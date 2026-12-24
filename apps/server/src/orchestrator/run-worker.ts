@@ -10,6 +10,7 @@ import {
   MAX_BOARD_HTML_BYTES,
   canonicalSpendFingerprint,
   formatApprovalDestinationLabel,
+  normalizeEmailAddress,
   WORKER_HEARTBEAT_INTERVAL_MS,
   type BrowserSessionPort,
   type ProgressState,
@@ -24,6 +25,7 @@ import {
   type ApprovalGate,
 } from '../approval/index.js';
 import type {
+  EmailConnector,
   GitHubConnector,
   HostHttpConnector,
   SandboxBrokerClient,
@@ -480,6 +482,7 @@ export interface RunWorkerOptions {
   readonly sandboxAvailable?: (() => boolean | Promise<boolean>) | undefined;
   readonly mcpManager?: WorkerMcpBridge | undefined;
   readonly browserSessionManager?: BrowserSessionPort | undefined;
+  readonly emailConnector?: EmailConnector | undefined;
   readonly deskBridge?: WorkerDeskBridge | undefined;
   readonly workerRegistry?: WorkerRegistry | undefined;
   /** ADR-0071: new Runs execute exclusively through Builtin/Acp/A2a worker runtimes. */
@@ -1056,6 +1059,7 @@ export function createSqliteFallbackDeskBridge(
         ...(input.routineId ? { routineId: input.routineId } : {}),
         ...(input.autonomyOffers ? { autonomyOffers: input.autonomyOffers } : {}),
         ...(input.useCase ? { useCase: input.useCase } : {}),
+        ...(input.detail ? { detail: input.detail } : {}),
       });
     },
     flushEvents,
@@ -1937,6 +1941,18 @@ export class RunWorker {
       ),
       mcpManager: this.options?.mcpManager,
       browserSessionManager: this.options?.browserSessionManager,
+      emailConnector: this.options?.emailConnector,
+      expectedRecipients: (() => {
+        const raw = taskMeta['expected_recipients'];
+        if (!Array.isArray(raw)) return [];
+        const out: string[] = [];
+        for (const item of raw) {
+          if (typeof item !== 'string') continue;
+          const normalized = normalizeEmailAddress(item);
+          if (normalized && !out.includes(normalized)) out.push(normalized);
+        }
+        return out;
+      })(),
       deskBridge: this.deskBridge,
       preapprovalStore: this.options?.preapprovalStore,
       ...(typeof taskMeta['routine_id'] === 'string' ? { routineId: taskMeta['routine_id'] } : {}),
@@ -2169,6 +2185,15 @@ export class RunWorker {
             /^package:[a-z0-9.+-]+:[A-Za-z0-9._-]+@[0-9a-f]{16,64}$/.test(req.destination)
               ? req.destination
               : undefined;
+          const approvalDetail =
+            req.detail ??
+            (packageIdentity
+              ? {
+                  package_identity: packageIdentity,
+                  package_resolved: true,
+                  ...(runGoalId ? { goal_id: runGoalId } : {}),
+                }
+              : undefined);
           const offers = buildApprovalAutonomyOffers(this.db, {
             connector: req.connector,
             destination: req.destination,
@@ -2176,15 +2201,7 @@ export class RunWorker {
             risk_tier: req.risk_tier,
             run_id: run.id,
             ...(routineId ? { routine_id: routineId } : {}),
-            ...(packageIdentity
-              ? {
-                  detail: {
-                    package_identity: packageIdentity,
-                    package_resolved: true,
-                    ...(runGoalId ? { goal_id: runGoalId } : {}),
-                  },
-                }
-              : {}),
+            ...(approvalDetail ? { detail: approvalDetail } : {}),
           });
           created = gate.createPendingApproval({
             runId: run.id,
@@ -2197,6 +2214,7 @@ export class RunWorker {
             riskTier: req.risk_tier,
             scope: 'once',
             autonomyOffers: offers,
+            ...(approvalDetail ? { actionContext: { ...approvalDetail } } : {}),
           });
         }
         const cardDestination = formatApprovalCardDestination(req.use_case, req.destination);
@@ -2216,6 +2234,7 @@ export class RunWorker {
             ? { autonomyOffers: created.autonomy_offers }
             : {}),
           useCase: req.use_case,
+          ...(req.detail ? { detail: req.detail } : {}),
         };
         persistApprovalBlockedHandoff(this.db, activeRun);
         if (!precreated) {

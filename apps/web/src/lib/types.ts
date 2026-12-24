@@ -134,6 +134,10 @@ export interface RunApprovalSummary {
   readonly impact_summary: string;
   readonly action_summary?: string | undefined;
   readonly risk_reason?: string | undefined;
+  readonly body_source?: string | undefined;
+  readonly tainted?: boolean | undefined;
+  readonly content_source?: string | undefined;
+  readonly taint_warning?: string | undefined;
   readonly expires_at: string | null;
   readonly decided_at?: string | null | undefined;
   readonly dismissed_at?: string | null | undefined;
@@ -207,6 +211,10 @@ export interface EphemeralSlipPayload {
     | undefined;
   readonly action_summary?: string | undefined;
   readonly risk_reason?: string | undefined;
+  readonly body_source?: string | undefined;
+  readonly tainted?: boolean | undefined;
+  readonly content_source?: string | undefined;
+  readonly taint_warning?: string | undefined;
   readonly approval_status?: string | undefined;
   readonly approved_at?: string | null | undefined;
   readonly decided_at?: string | null | undefined;
@@ -766,6 +774,10 @@ export interface RequestEntry {
   readonly source_kind: 'approval' | 'card' | 'proposal' | 'checkpoint';
   readonly action_summary?: string | undefined;
   readonly risk_reason?: string | undefined;
+  readonly body_source?: string | undefined;
+  readonly tainted?: boolean | undefined;
+  readonly content_source?: string | undefined;
+  readonly taint_warning?: string | undefined;
   readonly run_id?: string | null | undefined;
   readonly connector?: string | undefined;
   readonly destination?: string | undefined;
@@ -832,6 +844,10 @@ export interface RequestDetailPayload {
   readonly source_kind: 'approval' | 'card' | 'proposal' | 'checkpoint';
   readonly action_summary?: string | undefined;
   readonly risk_reason?: string | undefined;
+  readonly body_source?: string | undefined;
+  readonly tainted?: boolean | undefined;
+  readonly content_source?: string | undefined;
+  readonly taint_warning?: string | undefined;
   readonly dismissed_at?: string | null | undefined;
   readonly proposal_kind?: string | undefined;
   readonly doc_key?: string | undefined;
@@ -858,6 +874,10 @@ export interface RequestDetailPayload {
     readonly impact_summary: string;
     readonly action_summary?: string | undefined;
     readonly risk_reason?: string | undefined;
+    readonly body_source?: string | undefined;
+    readonly tainted?: boolean | undefined;
+    readonly content_source?: string | undefined;
+    readonly taint_warning?: string | undefined;
     readonly script_preview: string | null;
     readonly scope: string;
     readonly risk_tier: string;
@@ -1727,6 +1747,30 @@ export interface PersonalVaultItem {
 export interface PersonalVaultPayload {
   readonly vault_unlocked: boolean;
   readonly items: readonly PersonalVaultItem[];
+}
+
+export interface EmailAccountView {
+  readonly id: string;
+  readonly address: string;
+  readonly display_name: string;
+  readonly smtp_host: string;
+  readonly smtp_port: number;
+  readonly secure: boolean;
+  readonly username: string;
+  readonly credential_configured: boolean;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+export interface EmailAccountPayload {
+  readonly vault_unlocked: boolean;
+  readonly items: readonly EmailAccountView[];
+}
+
+export interface EmailTestConnectionResult {
+  readonly ok: boolean;
+  readonly code?: string | undefined;
+  readonly message: string;
 }
 
 export type BackupScope =

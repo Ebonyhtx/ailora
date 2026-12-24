@@ -32,10 +32,12 @@ export type AuthorizedActionSource =
       readonly mode: 'approval';
       readonly approval: ApprovalRecord;
       readonly spend_checkpoint_id?: string | undefined;
+      readonly deferred?: boolean | undefined;
     }
   | {
       readonly mode: 'autonomy_grant';
       readonly grant: AutonomyGrant;
+      readonly deferred?: boolean | undefined;
     }
   | { readonly mode: 'own_workspace'; readonly action_key: string }
   | {
@@ -136,6 +138,8 @@ export class PermissionEngine {
     const runContext = readRunContext(db, request.run_id, request.routine_id);
     const effectiveRoutineId = request.routine_id ?? runContext.routineId ?? undefined;
     const dryRun = request.dry_run === true;
+    const deferConsumption =
+      request.defer_consumption === true && classification.capability === 'email_recipient';
     const gate = this.options.approvalGate;
     const paymentContext: SpendPaymentContext = {
       connector: request.connector,
@@ -356,9 +360,10 @@ export class PermissionEngine {
         detail,
         nowMs,
       };
-      const grant = dryRun
-        ? grantStore.findMatch(grantContext)
-        : grantStore.consumeMatch(grantContext, actor);
+      const grant =
+        dryRun || deferConsumption
+          ? grantStore.findMatch(grantContext)
+          : grantStore.consumeMatch(grantContext, actor);
       if (grant) {
         if (!dryRun) {
           // A grant satisfied this action; retire any matching active once-approval so the
@@ -391,8 +396,45 @@ export class PermissionEngine {
           reason_code: 'autonomy_grant',
           policy: 'autonomy_grant',
           grant_id: grant.id,
-          source: { mode: 'autonomy_grant', grant },
+          source: {
+            mode: 'autonomy_grant',
+            grant,
+            ...(deferConsumption ? { deferred: true } : {}),
+          },
         };
+      }
+      if (
+        classification.capability === 'email_recipient' &&
+        request.detail?.account_id &&
+        !request.approval_id
+      ) {
+        const applicable = grantStore.findApplicableEmailGrants(
+          grantContext,
+          request.detail.account_id,
+        );
+        if (applicable.length > 0) {
+          const agentFeedback =
+            'The recipients or content limits are outside the handed-over email scope. Do not send to different or additional recipients; report this to the user instead.';
+          const userSummary = '这次发信超出了已经托付的范围，已经拦下。';
+          return {
+            outcome: 'deny',
+            reason_code: 'email_recipient_out_of_scope',
+            policy: 'autonomy_grant_scope',
+            agent_feedback: agentFeedback,
+            user_summary: userSummary,
+            error: new AiloraError(
+              'ERR_POLICY_DENIED',
+              'Email action is outside the handed-over recipient scope',
+              {
+                details: {
+                  reason_code: 'email_recipient_out_of_scope',
+                  agent_feedback: agentFeedback,
+                  user_summary: userSummary,
+                },
+              },
+            ),
+          };
+        }
       }
     }
 
@@ -498,6 +540,36 @@ export class PermissionEngine {
         };
       }
     } else if (request.approval_id) {
+      if (deferConsumption) {
+        const approval = gate.getById(request.approval_id);
+        if (
+          approval &&
+          isApprovalGrantActiveForRequest(approval, {
+            connector: request.connector,
+            destination: request.destination,
+            use_case: request.use_case,
+            run_id: request.run_id,
+            nowMs,
+          }) &&
+          (riskTier !== 'high' || approval.risk_tier === 'high')
+        ) {
+          return {
+            outcome: 'allow',
+            reason_code: 'approval_once',
+            policy: 'approval',
+            source: { mode: 'approval', approval, deferred: true },
+          };
+        }
+        return {
+          outcome: 'ask_user',
+          reason_code: 'approval_invalid',
+          policy: 'approval',
+          error: new AiloraError(
+            'ERR_APPROVAL_MISMATCH',
+            'The supplied approval id is not active for this exact action',
+          ),
+        };
+      }
       try {
         const approval = this.consumeApprovalForRequest({
           approvalId: request.approval_id,
@@ -540,6 +612,14 @@ export class PermissionEngine {
         nowMs,
       });
       if (existing) {
+        if (deferConsumption) {
+          return {
+            outcome: 'allow',
+            reason_code: 'approval_once',
+            policy: 'approval',
+            source: { mode: 'approval', approval: existing, deferred: true },
+          };
+        }
         const approval = this.consumeApprovalForRequest({
           approvalId: existing.id,
           request,
@@ -584,6 +664,7 @@ export class PermissionEngine {
               ...(request.script_preview ? { script_preview: request.script_preview } : {}),
               risk_tier: riskTier,
               allowed_scopes: [...allowedScopes],
+              ...(request.detail ? { detail: request.detail } : {}),
             },
             ...(effectiveRoutineId ? { routine_id: effectiveRoutineId } : {}),
             ...(spendCheckpointId ? { spend_checkpoint_id: spendCheckpointId } : {}),
@@ -592,6 +673,78 @@ export class PermissionEngine {
         },
       ),
     };
+  }
+
+  /**
+   * Consumes the deferred authorization after the external action succeeds. Only email sends
+   * use deferred consumption today; dry-run previews never reach this path.
+   */
+  finalizeDeferredAuthorization(input: {
+    readonly source: AuthorizedActionSource;
+    readonly request: PermissionRequest;
+    readonly actor?: string | undefined;
+    readonly nowMs?: number | undefined;
+  }): {
+    readonly consumed: boolean;
+    readonly grant_id?: string | undefined;
+    readonly approval_id?: string | undefined;
+    readonly error?: AiloraError | undefined;
+  } {
+    const db = this.getDatabase();
+    const actor = input.actor ?? 'system:permission-engine';
+    const nowMs = input.nowMs ?? Date.now();
+    const request = input.request;
+    try {
+      if (input.source.mode === 'autonomy_grant') {
+        const grantStore = new AutonomyGrantStore(db);
+        const runContext = readRunContext(db, request.run_id, request.routine_id);
+        const effectiveRoutineId = request.routine_id ?? runContext.routineId ?? undefined;
+        const consumed = grantStore.consumeMatch(
+          {
+            capability: 'email_recipient',
+            connector: request.connector.trim().toLowerCase(),
+            use_case: request.use_case.trim(),
+            destination: request.destination.trim(),
+            run_id: request.run_id,
+            routine_id: effectiveRoutineId,
+            task_id: request.task_id ?? request.run_id,
+            detail: request.detail,
+            nowMs,
+          },
+          actor,
+          input.source.grant.id,
+        );
+        if (!consumed) {
+          return {
+            consumed: false,
+            error: new AiloraError(
+              'ERR_POLICY_DENIED',
+              'The matched email grant is no longer active',
+            ),
+          };
+        }
+        return { consumed: true, grant_id: consumed.id };
+      }
+      if (input.source.mode === 'approval') {
+        const approval = this.consumeApprovalForRequest({
+          approvalId: input.source.approval.id,
+          request,
+          actor,
+          riskTier: request.risk_tier ?? 'medium',
+          nowMs,
+        });
+        return { consumed: true, approval_id: approval.id };
+      }
+      return {
+        consumed: false,
+        error: new AiloraError('ERR_POLICY_DENIED', 'Unsupported deferred authorization source'),
+      };
+    } catch (error) {
+      return {
+        consumed: false,
+        ...(error instanceof AiloraError ? { error } : {}),
+      };
+    }
   }
 
   private consumeApprovalForRequest(input: {

@@ -13,6 +13,7 @@ import {
   redactBrowserSnapshotSecret,
   type BrowserActionRequest,
   type BrowserActionResult,
+  type BrowserStructuredEffect,
   type BrowserArtifactVerificationInput,
   type BrowserArtifactVerificationResult,
   type BrowserBundleVerificationInput,
@@ -35,6 +36,7 @@ import {
   spendCheckpointRequiredError,
   spendPaymentExpiredError,
   type ApprovalGate,
+  type AuthorizedActionSource,
   type ConnectorPolicyStore,
   type SpendPaymentContext,
 } from '../approval/index.js';
@@ -108,6 +110,14 @@ export interface BrowserSessionManagerOptions {
   /** Defense-in-depth registration of a filled secret with the logger redactor. */
   readonly registerSecret?: ((secret: string) => void) | undefined;
 }
+
+/** Structured external capabilities a click/type interaction may exercise. */
+const SITE_INTERACTION_EFFECTS: readonly BrowserStructuredEffect[] = [
+  'form_submit',
+  'upload',
+  'download',
+  'unsafe_http_method',
+];
 
 const PRIVATE_HOST_RE =
   /^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|\[?::1\]?|.*\.local)$/i;
@@ -213,49 +223,6 @@ function ensureUntrustedText(snapshot: BrowserSnapshot): BrowserSnapshot {
       maxContentChars: MAX_SNAPSHOT_TEXT_CHARS,
     }),
   };
-}
-
-export type BrowserActionIntent = 'none' | 'payment' | 'send' | 'delete';
-
-const PAYMENT_INTENT_TEXT_RE =
-  /(?:\b(?:pay|payment|checkout|purchase|buy|subscribe|billing|place\s+order)\b|支付|付款|下单|购买|结算|确认支付)/i;
-const DELETE_INTENT_TEXT_RE =
-  /(?:\b(?:delete|remove|trash|erase|discard|destroy|clear\s+all|deactivate|close\s+account|unsubscribe)\b|注销|删除|清空|移除|销毁|退订)/i;
-const SEND_INTENT_TEXT_RE =
-  /(?:\b(?:send|submit|publish|share|tweet|reply|comment|upload|transfer|invite|message|email|mail|post)\b|提交|发送|发布|分享|回复|评论|私信|邮件|上传|投稿|转发)/i;
-
-export function looksLikePaymentPath(rawUrl: string): boolean {
-  try {
-    return /(?:^|\/)(?:checkout|payment|pay|billing|order\/confirm|cart)(?:\/|$|\?)/i.test(
-      new URL(rawUrl).pathname,
-    );
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Deterministic browser intent classifier (ADR-0046). Red-line intents fail closed; benign
- * `click`/`type` remains eligible for allow-policy/session grants.
- */
-export function classifyBrowserActionIntent(input: {
-  readonly action: 'click' | 'type';
-  readonly selector?: string | undefined;
-  readonly text?: string | undefined;
-  readonly url?: string | undefined;
-  readonly snapshot?: BrowserSnapshot | null | undefined;
-}): BrowserActionIntent {
-  if (
-    input.snapshot?.looks_like_payment === true ||
-    (input.url !== undefined && looksLikePaymentPath(input.url))
-  ) {
-    return 'payment';
-  }
-  const signal = `${input.selector ?? ''}\n${input.text ?? ''}`;
-  if (PAYMENT_INTENT_TEXT_RE.test(signal)) return 'payment';
-  if (DELETE_INTENT_TEXT_RE.test(signal)) return 'delete';
-  if (SEND_INTENT_TEXT_RE.test(signal)) return 'send';
-  return 'none';
 }
 
 /**
@@ -785,6 +752,9 @@ export class BrowserSessionManager implements BrowserSessionPort {
           session_id: sessionId,
           action: 'navigate',
           url: input.url,
+          ...(input.routineId ? { routine_id: input.routineId } : {}),
+          ...(input.permissionMode ? { permission_mode: input.permissionMode } : {}),
+          ...(input.actor ? { actor: input.actor } : {}),
         });
         return navResult.session;
       }
@@ -884,188 +854,188 @@ export class BrowserSessionManager implements BrowserSessionPort {
     return { row: updated, pausedReason: pauseReason };
   }
 
-  private async verifyActionApproval(
-    session: BrowserSessionRow,
-    input: BrowserActionRequest,
-    action: 'click' | 'type',
-    policy: 'allow' | 'ask' | 'deny',
-    actor: 'agent' | 'user',
-  ): Promise<void> {
-    if (policy === 'deny') {
-      throw new AiloraError('ERR_APPROVAL_DENIED', 'Browser connector is denied by policy');
-    }
-    const snapshot = parseSnapshot(session.last_snapshot_json);
-    const intent = classifyBrowserActionIntent({
-      action,
-      selector: input.selector,
-      text: input.text,
-      url: session.url,
-      snapshot,
-    });
-    const runId = session.run_id ?? 'browser';
-    const destination = siteFromUrl(session.url) || session.site || 'browser';
-    const approvalPolicy = loadApprovalPolicy(this.options.db);
-    const authorizer = new ActionAuthorizer({
+  private requireAuthorizer(): ActionAuthorizer {
+    return new ActionAuthorizer({
       approvalGate: this.options.approvalGate,
       preapprovalStore: this.preapprovalStore,
     });
-    const nowMs = this.nowMs();
+  }
 
-    if (intent === 'payment') {
-      if (approvalPolicy.payment_and_delete !== 'always_once') {
+  private async authorizeSiteBrowserAction(input: {
+    readonly session: BrowserSessionRow;
+    readonly request: BrowserActionRequest;
+    readonly useCase:
+      | 'browser_navigate'
+      | 'browser_snapshot'
+      | 'browser_scroll'
+      | 'browser_screenshot'
+      | 'browser_click'
+      | 'browser_type';
+    readonly origin: string;
+    readonly effects: readonly BrowserStructuredEffect[];
+    readonly action?: 'click' | 'type' | undefined;
+    readonly impactSummary: string;
+    /** Prefer a fresh once approval for this exact action over a reusable grant. */
+    readonly preferActiveApproval?: boolean | undefined;
+  }): Promise<AuthorizedActionSource | undefined> {
+    const origin = normalizeOrigin(input.origin, { assumeHttps: true });
+    if (!origin) {
+      if (input.action) {
         throw new AiloraError(
-          'ERR_APPROVAL_HIGH_RISK_SCOPE',
-          'Payment and delete red lines cannot be weakened',
+          'ERR_POLICY_DENIED',
+          'Browser interaction origin could not be determined safely',
         );
       }
-      const merchant = snapshot?.payment_merchant ?? destination;
-      const pre = this.preapprovalStore.assertPaymentPreapproval({
+      return undefined;
+    }
+    const runId = input.session.run_id ?? 'browser';
+    let approvalId = input.request.approval_id;
+    if (!approvalId && input.preferActiveApproval) {
+      const active = this.options.approvalGate.findActiveApprovalForRun({
         connector: 'browser',
-        destination,
-        use_case: 'browser_purchase',
-        merchant,
-        ...(snapshot?.payment_amount_usd !== undefined
-          ? { amountUsd: snapshot.payment_amount_usd }
-          : {}),
-        ...(input.preapproval_id ? { preapprovalId: input.preapproval_id } : {}),
-        nowMs,
+        destination: origin,
+        use_case: input.useCase,
+        run_id: runId,
+        risk_tier: 'medium',
+        nowMs: this.nowMs(),
       });
-      const amountText =
-        snapshot?.payment_amount_usd !== undefined ? ` $${snapshot.payment_amount_usd}` : '';
-      const spendFacts = normalizeSpendFacts(
-        {
-          ...(snapshot?.payment_amount_usd !== undefined
-            ? { amount: snapshot.payment_amount_usd, currency: 'USD' }
-            : {}),
-          target: merchant,
-        },
-        destination,
+      if (active) approvalId = active.id;
+    }
+    return this.requireAuthorizer().authorize({
+      connector: 'browser',
+      destination: origin,
+      use_case: input.useCase,
+      run_id: runId,
+      ...(approvalId ? { approval_id: approvalId } : {}),
+      ...(input.request.routine_id ? { routine_id: input.request.routine_id } : {}),
+      ...(input.request.permission_mode ? { permission_mode: input.request.permission_mode } : {}),
+      risk_tier: 'medium',
+      detail: {
+        origin,
+        effects: [...input.effects],
+        ...(input.action ? { action: input.action } : {}),
+        ...(input.action ? { action_class: input.action } : {}),
+      },
+      impact_summary: input.impactSummary,
+      actor: 'orchestrator:browser-session-manager',
+      nowMs: this.nowMs(),
+    });
+  }
+
+  private describeSiteImpact(
+    origin: string,
+    action: 'click' | 'type',
+    effects: readonly BrowserStructuredEffect[],
+  ): string {
+    const host = origin.replace(/^https?:\/\//, '');
+    if (effects.includes('unknown')) {
+      return `在 ${host} 操作网页（效果未知，需要你确认）`;
+    }
+    const external = effects.filter((effect) => effect !== 'read_only');
+    if (external.length === 0) {
+      return `在 ${host} 查看页面`;
+    }
+    const labels: string[] = [];
+    if (external.includes('form_submit')) labels.push('提交表单');
+    if (external.includes('upload')) labels.push('上传文件');
+    if (external.includes('download')) labels.push('下载文件');
+    if (external.includes('unsafe_http_method')) labels.push('提交页面请求');
+    return `在 ${host} 操作网页（${labels.length > 0 ? [...new Set(labels)].join('、') : '更改页面内容'}），需要你本次确认`;
+  }
+
+  private currentSiteOrigin(session: BrowserSessionRow): string {
+    const origin = originFromUrl(session.url);
+    if (!origin || origin === 'about:blank') return '';
+    return origin;
+  }
+
+  private async verifyPaymentApproval(
+    session: BrowserSessionRow,
+    input: BrowserActionRequest,
+    destination: string,
+    actor: 'agent' | 'user',
+  ): Promise<void> {
+    const snapshot = parseSnapshot(session.last_snapshot_json);
+    const runId = session.run_id ?? 'browser';
+    const approvalPolicy = loadApprovalPolicy(this.options.db);
+    const nowMs = this.nowMs();
+    if (approvalPolicy.payment_and_delete !== 'always_once') {
+      throw new AiloraError(
+        'ERR_APPROVAL_HIGH_RISK_SCOPE',
+        'Payment and delete red lines cannot be weakened',
       );
-      const spendContext: SpendPaymentContext = {
+    }
+    const merchant = snapshot?.payment_merchant ?? destination;
+    const pre = this.preapprovalStore.assertPaymentPreapproval({
+      connector: 'browser',
+      destination,
+      use_case: 'browser_purchase',
+      merchant,
+      ...(snapshot?.payment_amount_usd !== undefined
+        ? { amountUsd: snapshot.payment_amount_usd }
+        : {}),
+      ...(input.preapproval_id ? { preapprovalId: input.preapproval_id } : {}),
+      nowMs,
+    });
+    const amountText =
+      snapshot?.payment_amount_usd !== undefined ? ` $${snapshot.payment_amount_usd}` : '';
+    const spendFacts = normalizeSpendFacts(
+      {
+        ...(snapshot?.payment_amount_usd !== undefined
+          ? { amount: snapshot.payment_amount_usd, currency: 'USD' }
+          : {}),
+        target: merchant,
+      },
+      destination,
+    );
+    const spendContext: SpendPaymentContext = {
+      connector: 'browser',
+      destination,
+      use_case: 'browser_purchase',
+      impact_summary: `确认支付${amountText}给 ${merchant}`,
+    };
+    const spendStore = new CheckpointStore(this.options.approvalGate.getDatabase());
+    const spendResolution = spendStore.resolveSpendAction({
+      runId,
+      facts: spendFacts,
+      expectedTuple: {
         connector: 'browser',
         destination,
         use_case: 'browser_purchase',
-        impact_summary: `确认支付${amountText}给 ${merchant}`,
-      };
-      const spendStore = new CheckpointStore(this.options.approvalGate.getDatabase());
-      const spendResolution = spendStore.resolveSpendAction({
-        runId,
-        facts: spendFacts,
-        expectedTuple: {
-          connector: 'browser',
-          destination,
-          use_case: 'browser_purchase',
-        },
-        nowMs,
-      });
-      if (spendResolution.status === 'missing') {
-        throw spendCheckpointRequiredError({ facts: spendFacts, context: spendContext });
-      }
-      if (spendResolution.status === 'payment_expired') {
-        throw spendPaymentExpiredError({ resolution: spendResolution, context: spendContext });
-      }
-      if (spendResolution.status === 'payment_pending') {
-        throw new AiloraError(
-          'ERR_APPROVAL_REQUIRED',
-          'Payment confirmation for this spend checkpoint is still pending',
-          {
-            details: {
-              approval_pending: true,
-              existing_approval_id: spendResolution.approvalId,
-              approval_request: {
-                ...spendResolution.paymentRequest,
-                allowed_scopes: ['once'],
-              },
+      },
+      nowMs,
+    });
+    if (spendResolution.status === 'missing') {
+      throw spendCheckpointRequiredError({ facts: spendFacts, context: spendContext });
+    }
+    if (spendResolution.status === 'payment_expired') {
+      throw spendPaymentExpiredError({ resolution: spendResolution, context: spendContext });
+    }
+    if (spendResolution.status === 'payment_pending') {
+      throw new AiloraError(
+        'ERR_APPROVAL_REQUIRED',
+        'Payment confirmation for this spend checkpoint is still pending',
+        {
+          details: {
+            approval_pending: true,
+            existing_approval_id: spendResolution.approvalId,
+            approval_request: {
+              ...spendResolution.paymentRequest,
+              allowed_scopes: ['once'],
             },
           },
-        );
-      }
-      if (spendResolution.status === 'approved_with_payment') {
-        if (input.approval_id && input.approval_id !== spendResolution.approvalId) {
-          throw new AiloraError(
-            'ERR_APPROVAL_MISMATCH',
-            'The supplied approval id is not bound to this spend checkpoint',
-          );
-        }
-        withImmediateTx(this.options.db, () => {
-          this.options.approvalGate.verifyAndConsumeGrant(spendResolution.approvalId, {
-            connector: 'browser',
-            destination,
-            use_case: 'browser_purchase',
-            run_id: runId,
-            risk_tier: 'high',
-            actor: 'orchestrator:browser-session-manager',
-            nowMs,
-          });
-          spendStore.markConsumed(spendResolution.checkpoint.id, {
-            actor: 'orchestrator:browser-session-manager',
-            approvalId: spendResolution.approvalId,
-            nowMs,
-          });
-        });
-        return;
-      }
-      const spendCheckpointId =
-        spendResolution.status === 'approved_spend_only'
-          ? spendResolution.checkpoint.id
-          : undefined;
-      const activeApproval = input.approval_id
-        ? this.options.approvalGate.getById(input.approval_id)
-        : this.options.approvalGate.findActiveApprovalForRun({
-            connector: 'browser',
-            destination,
-            use_case: 'browser_purchase',
-            run_id: runId,
-            risk_tier: 'high',
-            nowMs,
-          });
-      if (!activeApproval || !input.approval_id) {
-        // Either no approval has been decided yet, or the caller supplied only a
-        // pre-approval envelope; in both cases a fresh per-action once card is required.
-        if (!activeApproval) {
-          throw new AiloraError(
-            'ERR_APPROVAL_REQUIRED',
-            'Fresh once payment confirmation is required at checkout',
-            {
-              details: {
-                fresh_payment_confirmation_required: true,
-                preapproval_id: pre.preapproval.id,
-                use_case: 'browser_purchase',
-                merchant,
-                ...(spendCheckpointId ? { spend_checkpoint_id: spendCheckpointId } : {}),
-                approval_request: {
-                  connector: 'browser',
-                  destination,
-                  use_case: 'browser_purchase',
-                  impact_summary: `确认支付${amountText}给 ${merchant}`,
-                  risk_tier: 'high',
-                  allowed_scopes: ['once'],
-                },
-              },
-            },
-          );
-        }
-      }
-      const approvalId = input.approval_id ?? activeApproval!.id;
-      const approval = this.options.approvalGate.getById(approvalId);
-      if (!approval) {
-        throw new AiloraError('ERR_APPROVAL_REQUIRED', 'Payment approval not found');
-      }
-      if (approval.scope !== 'once' || approval.risk_tier !== 'high') {
+        },
+      );
+    }
+    if (spendResolution.status === 'approved_with_payment') {
+      if (input.approval_id && input.approval_id !== spendResolution.approvalId) {
         throw new AiloraError(
-          'ERR_APPROVAL_HIGH_RISK_SCOPE',
-          'Payments require a fresh high-risk once confirmation only',
+          'ERR_APPROVAL_MISMATCH',
+          'The supplied approval id is not bound to this spend checkpoint',
         );
       }
-      const decidedAt = Date.parse(approval.decided_at ?? approval.created_at);
-      if (!Number.isFinite(decidedAt) || nowMs - decidedAt > 15 * 60 * 1000) {
-        throw new AiloraError(
-          'ERR_APPROVAL_EXPIRED',
-          'Payment confirmation must be fresh (within 15 minutes)',
-        );
-      }
-      const consumeApproval = (): void => {
-        this.options.approvalGate.verifyAndConsumeGrant(approvalId, {
+      withImmediateTx(this.options.db, () => {
+        this.options.approvalGate.verifyAndConsumeGrant(spendResolution.approvalId, {
           connector: 'browser',
           destination,
           use_case: 'browser_purchase',
@@ -1074,86 +1044,93 @@ export class BrowserSessionManager implements BrowserSessionPort {
           actor: 'orchestrator:browser-session-manager',
           nowMs,
         });
-      };
-      if (spendCheckpointId) {
-        withImmediateTx(this.options.db, () => {
-          consumeApproval();
-          spendStore.markConsumed(spendCheckpointId, {
-            actor: 'orchestrator:browser-session-manager',
-            approvalId,
-            nowMs,
-          });
+        spendStore.markConsumed(spendResolution.checkpoint.id, {
+          actor: 'orchestrator:browser-session-manager',
+          approvalId: spendResolution.approvalId,
+          nowMs,
         });
-      } else {
-        consumeApproval();
-      }
-      return;
-    }
-
-    // Human direct actions (browser UI / takeover) are the user's own decision once the
-    // payment red line above has been checked; only agent actions need approval gating.
-    if (actor !== 'agent') return;
-
-    if (intent === 'send' || intent === 'delete') {
-      if (intent === 'send' && approvalPolicy.external_message !== 'always_ask') {
-        throw new AiloraError(
-          'ERR_APPROVAL_HIGH_RISK_SCOPE',
-          'External send red lines cannot be weakened',
-        );
-      }
-      if (intent === 'delete' && approvalPolicy.payment_and_delete !== 'always_once') {
-        throw new AiloraError(
-          'ERR_APPROVAL_HIGH_RISK_SCOPE',
-          'Payment and delete red lines cannot be weakened',
-        );
-      }
-      const redLineUseCase = intent === 'send' ? 'browser_send' : 'browser_delete';
-      authorizer.authorize({
-        connector: 'browser',
-        destination,
-        use_case: redLineUseCase,
-        run_id: runId,
-        ...(input.approval_id ? { approval_id: input.approval_id } : {}),
-        ...(input.routine_id ? { routine_id: input.routine_id } : {}),
-        ...(input.permission_mode ? { permission_mode: input.permission_mode } : {}),
-        risk_tier: 'high',
-        impact_summary:
-          intent === 'send'
-            ? `在 ${destination} 发送或发布内容，需要你本次确认`
-            : `在 ${destination} 执行删除操作，需要你本次确认`,
-        actor: 'orchestrator:browser-session-manager',
-        nowMs,
       });
       return;
     }
-
-    // Benign click/type: allow policy is default-allowed; ask policy consumes a matching
-    // run/site grant through PermissionEngine or falls through to per-action approval.
-    if (policy === 'allow') return;
-    const origin = siteFromUrl(session.url) || destination;
-    authorizer.authorize({
-      connector: 'browser',
-      destination,
-      use_case: `browser_${action}`,
-      run_id: runId,
-      ...(input.approval_id ? { approval_id: input.approval_id } : {}),
-      ...(input.routine_id ? { routine_id: input.routine_id } : {}),
-      ...(input.permission_mode ? { permission_mode: input.permission_mode } : {}),
-      risk_tier: 'medium',
-      detail: { origin, action_class: action },
-      impact_summary: `在 ${destination} 执行浏览器操作：${
-        {
-          click: '点击',
-          type: '输入',
-        }[action]
-      }`,
-      actor: 'orchestrator:browser-session-manager',
-      nowMs,
-    });
-  }
-
-  private looksLikePaymentUrl(rawUrl: string): boolean {
-    return looksLikePaymentPath(rawUrl);
+    const spendCheckpointId =
+      spendResolution.status === 'approved_spend_only' ? spendResolution.checkpoint.id : undefined;
+    const activeApproval = input.approval_id
+      ? this.options.approvalGate.getById(input.approval_id)
+      : this.options.approvalGate.findActiveApprovalForRun({
+          connector: 'browser',
+          destination,
+          use_case: 'browser_purchase',
+          run_id: runId,
+          risk_tier: 'high',
+          nowMs,
+        });
+    if (!activeApproval || !input.approval_id) {
+      if (!activeApproval) {
+        throw new AiloraError(
+          'ERR_APPROVAL_REQUIRED',
+          'Fresh once payment confirmation is required at checkout',
+          {
+            details: {
+              fresh_payment_confirmation_required: true,
+              preapproval_id: pre.preapproval.id,
+              use_case: 'browser_purchase',
+              merchant,
+              ...(spendCheckpointId ? { spend_checkpoint_id: spendCheckpointId } : {}),
+              approval_request: {
+                connector: 'browser',
+                destination,
+                use_case: 'browser_purchase',
+                impact_summary: `确认支付${amountText}给 ${merchant}`,
+                risk_tier: 'high',
+                allowed_scopes: ['once'],
+              },
+            },
+          },
+        );
+      }
+    }
+    const approvalId = input.approval_id ?? activeApproval!.id;
+    const approval = this.options.approvalGate.getById(approvalId);
+    if (!approval) {
+      throw new AiloraError('ERR_APPROVAL_REQUIRED', 'Payment approval not found');
+    }
+    if (approval.scope !== 'once' || approval.risk_tier !== 'high') {
+      throw new AiloraError(
+        'ERR_APPROVAL_HIGH_RISK_SCOPE',
+        'Payments require a fresh high-risk once confirmation only',
+      );
+    }
+    const decidedAt = Date.parse(approval.decided_at ?? approval.created_at);
+    if (!Number.isFinite(decidedAt) || nowMs - decidedAt > 15 * 60 * 1000) {
+      throw new AiloraError(
+        'ERR_APPROVAL_EXPIRED',
+        'Payment confirmation must be fresh (within 15 minutes)',
+      );
+    }
+    const consumeApproval = (): void => {
+      this.options.approvalGate.verifyAndConsumeGrant(approvalId, {
+        connector: 'browser',
+        destination,
+        use_case: 'browser_purchase',
+        run_id: runId,
+        risk_tier: 'high',
+        actor: 'orchestrator:browser-session-manager',
+        nowMs,
+      });
+    };
+    if (spendCheckpointId) {
+      withImmediateTx(this.options.db, () => {
+        consumeApproval();
+        spendStore.markConsumed(spendCheckpointId, {
+          actor: 'orchestrator:browser-session-manager',
+          approvalId,
+          nowMs,
+        });
+      });
+    } else {
+      consumeApproval();
+    }
+    void actor;
   }
 
   private saveScreenshot(session: BrowserSessionRow, data: Buffer, nowIso: string): string {
@@ -1176,13 +1153,21 @@ export class BrowserSessionManager implements BrowserSessionPort {
     session: BrowserSessionRow,
     input: BrowserActionRequest,
     nowIso: string,
+    options?: {
+      readonly allowedEffects?: readonly BrowserStructuredEffect[] | undefined;
+      readonly unguarded?: boolean | undefined;
+    },
   ): Promise<{
     result: BrowserActionResult;
     pauseReason?: string | null;
+    effects?: readonly BrowserStructuredEffect[];
+    blocked?: boolean;
   }> {
     const sessionId = session.id;
     let snapshot: BrowserSnapshot | null = null;
     let extra: Partial<BrowserActionResult> = {};
+    let effects: readonly BrowserStructuredEffect[] | undefined;
+    let blocked = false;
     switch (input.action) {
       case 'navigate': {
         if (!input.url) throw new AiloraError('ERR_VALIDATION', 'navigate requires url');
@@ -1263,12 +1248,31 @@ export class BrowserSessionManager implements BrowserSessionPort {
         break;
       case 'click': {
         if (!input.selector) throw new AiloraError('ERR_VALIDATION', 'click requires selector');
-        snapshot = await this.engine.click(sessionId, input.selector);
+        snapshot = await this.engine.click(sessionId, input.selector, {
+          ...(options?.unguarded
+            ? { unguarded: true }
+            : options?.allowedEffects
+              ? { allowed_effects: options.allowedEffects }
+              : {}),
+        });
+        const report = this.engine.consumeActionEffects?.(sessionId);
+        effects = report?.effects ?? ['unknown'];
+        blocked = report ? report.blocked : true;
         break;
       }
-      case 'type':
-        snapshot = await this.engine.type(sessionId, input.text ?? '', input.selector);
+      case 'type': {
+        snapshot = await this.engine.type(sessionId, input.text ?? '', input.selector, {
+          ...(options?.unguarded
+            ? { unguarded: true }
+            : options?.allowedEffects
+              ? { allowed_effects: options.allowedEffects }
+              : {}),
+        });
+        const report = this.engine.consumeActionEffects?.(sessionId);
+        effects = report?.effects ?? ['unknown'];
+        blocked = report ? report.blocked : true;
         break;
+      }
       case 'scroll':
         snapshot = await this.engine.scroll(sessionId, input.direction ?? 'down');
         break;
@@ -1318,6 +1322,8 @@ export class BrowserSessionManager implements BrowserSessionPort {
         ...(applied.pausedReason ? { needs_takeover: true, reason: applied.pausedReason } : {}),
       },
       pauseReason: applied.pausedReason,
+      ...(effects ? { effects } : {}),
+      ...(blocked ? { blocked: true } : {}),
     };
   }
 
@@ -1722,6 +1728,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
         { state: 'user_takeover', control_actor: 'user' },
         nowIso,
       );
+      this.engine.setGuardMode?.(updated.id, 'unguarded');
       this.recordEvent(row.id, actor, 'takeover', updated.url, true, {}, nowIso);
       const session = this.emitUpdate(updated, 'takeover', {}, nowIso);
       return { ok: true, session, needs_takeover: true };
@@ -1812,6 +1819,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
         { state: 'agent_control', control_actor: 'agent', pause_reason: null },
         nowIso,
       );
+      this.engine.setGuardMode?.(ready.id, 'guarded');
       this.recordEvent(row.id, 'user', 'handback', safeSnapshot.url, true, {}, nowIso);
       const session = this.emitUpdate(ready, 'handback', {}, nowIso);
       const safe = parseSnapshot(ready.last_snapshot_json) ?? safeSnapshot;
@@ -1838,28 +1846,159 @@ export class BrowserSessionManager implements BrowserSessionPort {
         `Browser session is waiting for user takeover (${row.pause_reason ?? 'intervention'})`,
       );
     }
+    void policy;
+    let validatedNavigateUrl: string | undefined;
     if (input.action === 'navigate') {
       if (!input.url) throw new AiloraError('ERR_VALIDATION', 'navigate requires url');
-      this.assertUrlAllowed(row, input.url);
+      validatedNavigateUrl = this.assertUrlAllowed(row, input.url);
     }
-    if (input.action === 'click' || input.action === 'type') {
-      await this.verifyActionApproval(row, input, input.action, policy, actor);
+    const snapshot = parseSnapshot(row.last_snapshot_json);
+    const destination = siteFromUrl(row.url) || row.site || 'browser';
+    const isPaymentInteraction =
+      (input.action === 'click' || input.action === 'type') &&
+      snapshot?.looks_like_payment === true;
+    if (isPaymentInteraction) {
+      await this.verifyPaymentApproval(row, input, destination, actor);
+    } else if (actor === 'agent') {
+      if (input.action === 'navigate') {
+        const origin = validatedNavigateUrl ? originFromUrl(validatedNavigateUrl) : null;
+        if (origin && origin !== 'about:blank') {
+          await this.authorizeSiteBrowserAction({
+            session: row,
+            request: input,
+            useCase: 'browser_navigate',
+            origin,
+            effects: ['read_only'],
+            impactSummary: `查看 ${origin.replace(/^https?:\/\//, '')} 的页面`,
+          });
+        }
+      } else if (
+        input.action === 'snapshot' ||
+        input.action === 'scroll' ||
+        input.action === 'screenshot'
+      ) {
+        const origin = this.currentSiteOrigin(row);
+        if (origin) {
+          await this.authorizeSiteBrowserAction({
+            session: row,
+            request: input,
+            useCase:
+              input.action === 'snapshot'
+                ? 'browser_snapshot'
+                : input.action === 'scroll'
+                  ? 'browser_scroll'
+                  : 'browser_screenshot',
+            origin,
+            effects: ['read_only'],
+            impactSummary: `查看 ${origin.replace(/^https?:\/\//, '')} 的页面`,
+          });
+        }
+      }
+    }
+    if (
+      (input.action === 'click' || input.action === 'type') &&
+      !isPaymentInteraction &&
+      actor === 'agent'
+    ) {
+      const origin = this.currentSiteOrigin(row) || destination;
+      const effectOrigin = normalizeOrigin(origin, { assumeHttps: true }) ?? origin;
+      const action = input.action;
+      const useCase = action === 'click' ? 'browser_click' : 'browser_type';
+      if (row.provider === 'extension-tab') {
+        // Bridge tabs cannot report structured effects: fail closed and ask once unless a
+        // site grant/approval explicitly covers this action.
+        await this.authorizeSiteBrowserAction({
+          session: row,
+          request: input,
+          useCase,
+          origin: effectOrigin,
+          effects: ['unknown'],
+          action,
+          impactSummary: this.describeSiteImpact(effectOrigin, action, ['unknown']),
+        });
+        const result = await this.runExtensionAction(row, input, nowIso);
+        return result;
+      }
+      // Interaction capabilities are authorized BEFORE any click/type is dispatched. A
+      // fresh once approval or an explicit task/run/routine site grant with
+      // allow_external_change matches the structured interaction capability set. Read-only
+      // site grants cover navigation/snapshot/scroll/screenshot, not arbitrary DOM actions.
+      const requestedEffects = SITE_INTERACTION_EFFECTS;
+      const authorization = await this.authorizeSiteBrowserAction({
+        session: row,
+        request: input,
+        useCase,
+        origin: effectOrigin,
+        effects: requestedEffects,
+        action,
+        impactSummary: this.describeSiteImpact(effectOrigin, action, requestedEffects),
+        preferActiveApproval: true,
+      });
+      const allowAllObserved = authorization?.mode === 'approval';
+      const execution = await this.performManagedAction(row, input, nowIso, {
+        allowedEffects: allowAllObserved ? ['unknown'] : requestedEffects,
+      });
+      if (execution.blocked) {
+        const observed = execution.effects ?? ['unknown'];
+        // An unexpected/unknown effect (including popups and WebSockets) was blocked at the
+        // host boundary. Never report the blocked attempt as success; authorize the observed
+        // capability (normally a fresh once confirmation) before any retry.
+        await this.authorizeSiteBrowserAction({
+          session: row,
+          request: input,
+          useCase,
+          origin: effectOrigin,
+          effects: observed,
+          action,
+          impactSummary: this.describeSiteImpact(effectOrigin, action, observed),
+          preferActiveApproval: true,
+        });
+        const retry = await this.performManagedAction(row, input, nowIso, {
+          allowedEffects: observed,
+        });
+        if (retry.blocked) {
+          throw new AiloraError(
+            'ERR_POLICY_DENIED',
+            'Browser action was blocked by the structured-effect host guard',
+          );
+        }
+        this.recordActionResult(row.id, actor, input.action, retry.result, nowIso);
+        return retry.result;
+      }
+      this.recordActionResult(row.id, actor, input.action, execution.result, nowIso);
+      return execution.result;
     }
     if (row.provider === 'extension-tab') {
       const result = await this.runExtensionAction(row, input, nowIso);
       return result;
     }
-    const { result } = await this.performManagedAction(row, input, nowIso);
+    const unguarded = isPaymentInteraction || actor === 'user';
+    const { result } = await this.performManagedAction(
+      row,
+      input,
+      nowIso,
+      unguarded ? { unguarded: true } : undefined,
+    );
+    this.recordActionResult(row.id, actor, input.action, result, nowIso);
+    return result;
+  }
+
+  private recordActionResult(
+    sessionId: string,
+    actor: 'agent' | 'user',
+    action: BrowserActionRequest['action'],
+    result: BrowserActionResult,
+    nowIso: string,
+  ): void {
     this.recordEvent(
-      row.id,
+      sessionId,
       actor,
-      input.action,
+      action,
       result.session.url,
       result.ok,
       result.error ? { error: result.error } : {},
       nowIso,
     );
-    return result;
   }
 
   private snapshotFromBridgeResult(

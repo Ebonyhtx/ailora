@@ -200,7 +200,7 @@ describe('ADR-0083 unified autonomy grant permission matrix', () => {
         engine.evaluate({
           ...siteBase,
           use_case: 'browser_click',
-          detail: { origin: 'https://example.com', action_class: 'click' },
+          detail: { origin: 'https://example.com', action_class: 'click', effects: ['read_only'] },
         }).outcome,
       ).toBe('allow');
       expect(
@@ -256,7 +256,11 @@ describe('ADR-0083 unified autonomy grant permission matrix', () => {
         ...siteBase,
         destination: 'https://task.example',
         use_case: 'browser_click',
-        detail: { origin: 'https://task.example', action_class: 'click' as const },
+        detail: {
+          origin: 'https://task.example',
+          action_class: 'click' as const,
+          effects: ['read_only' as const],
+        },
       };
       expect(engine.evaluate(taskSiteRequest).outcome).toBe('allow');
       db.prepare("UPDATE runs SET status = 'completed' WHERE id = 'run_site'").run();
@@ -397,22 +401,24 @@ describe('ADR-0083 unified autonomy grant permission matrix', () => {
         },
       };
       expect(engine.evaluate(emailBase).outcome).toBe('allow');
+      // ADR-0083 Phase 2: widening recipients or attachments beyond an existing email scope
+      // is a deterministic scope denial (never auto-sent and never silently re-asked).
       expect(
         engine.evaluate({
           ...emailBase,
           destination: 'new@example.com',
           detail: { account_id: 'acct_1', recipients: ['new@example.com'], attachments: false },
         }).outcome,
-      ).toBe('ask_user');
+      ).toBe('deny');
       expect(
         engine.evaluate({
           ...emailBase,
           detail: { account_id: 'acct_1', recipients: ['ok@example.com'], attachments: true },
         }).outcome,
-      ).toBe('ask_user');
+      ).toBe('deny');
       const { capability_hint: _omitted, ...rawEmail } = emailBase;
       void _omitted;
-      expect(engine.evaluate(rawEmail).outcome).toBe('ask_user');
+      expect(engine.evaluate(rawEmail).outcome).toBe('allow');
       expect(
         engine.evaluate({
           ...pkgBase,

@@ -304,20 +304,47 @@ function grantMatches(grant: AutonomyGrant, ctx: GrantMatchContext): boolean {
       if (!origin || origin !== scope.origin) return false;
       const constraints = grant.constraints as {
         readonly run_id?: string | undefined;
+        readonly task_id?: string | undefined;
+        readonly routine_id?: string | undefined;
         readonly legacy_action_class?: 'click' | 'type' | undefined;
+        readonly allow_external_change?: true | undefined;
       };
       if (constraints.run_id !== undefined && constraints.run_id !== ctx.run_id) return false;
+      if (
+        constraints.task_id !== undefined &&
+        constraints.task_id !== (ctx.task_id ?? ctx.run_id)
+      ) {
+        return false;
+      }
+      if (constraints.routine_id !== undefined && constraints.routine_id !== ctx.routine_id) {
+        return false;
+      }
+      const effects = ctx.detail?.effects;
+      if (!effects || effects.length === 0 || effects.includes('unknown')) return false;
+      const externalChange = effects.some((effect) => effect !== 'read_only');
       const actionClass =
+        ctx.detail?.action ??
         ctx.detail?.action_class ??
         (ctx.use_case === 'browser_click'
           ? 'click'
           : ctx.use_case === 'browser_type'
             ? 'type'
             : undefined);
-      if (actionClass !== undefined) {
-        if (constraints.legacy_action_class !== actionClass) return false;
-      } else if (constraints.legacy_action_class !== undefined) {
-        return false;
+      const legacyInteraction =
+        constraints.legacy_action_class !== undefined &&
+        actionClass === constraints.legacy_action_class;
+      if (externalChange) {
+        if (constraints.allow_external_change !== true && !legacyInteraction) return false;
+        if (!constraints.task_id && !constraints.run_id && !constraints.routine_id) return false;
+      }
+      // ADR-0083 Phase 2: structured effects decide interaction authority. A plain site
+      // grant covers read-only browsing (navigation/snapshot/scroll/screenshot); click/type
+      // interactions require allow_external_change within a task/run/routine or a fresh once
+      // approval. Legacy migrated click/type session grants keep their exact action-class
+      // meaning within their bound run, never gain new offers/constraints, and still block
+      // unknown effects (popups/WebSockets/etc.) at the host guard.
+      if (constraints.legacy_action_class !== undefined) {
+        if (actionClass !== constraints.legacy_action_class) return false;
       }
       return true;
     }
@@ -327,11 +354,39 @@ function grantMatches(grant: AutonomyGrant, ctx: GrantMatchContext): boolean {
       const detail = ctx.detail;
       if (!detail?.account_id || detail.account_id !== scope.account_id) return false;
       if (detail.attachments === true) return false;
-      const recipients = (detail.recipients ?? []).map((recipient) =>
-        recipient.trim().toLowerCase(),
-      );
+      // Never trust a single field: to/cc/bcc expansion must fail closed even if a caller
+      // omitted the flattened `recipients` list or only populated one of the fields.
+      const rawRecipients = [
+        ...(detail.recipients ?? []),
+        ...(detail.to ?? []),
+        ...(detail.cc ?? []),
+        ...(detail.bcc ?? []),
+      ];
+      const recipients = [
+        ...new Set(rawRecipients.map((recipient) => recipient.trim().toLowerCase())),
+      ];
       if (recipients.length === 0) return false;
-      return recipients.every((recipient) => scope.recipients.includes(recipient));
+      if (!recipients.every((recipient) => scope.recipients.includes(recipient))) return false;
+      const constraints = grant.constraints as {
+        readonly allow_attachments?: false | undefined;
+        readonly allow_cc_bcc_expansion?: false | undefined;
+        readonly subject_max_bytes?: number | undefined;
+        readonly max_body_bytes?: number | undefined;
+      };
+      if (
+        constraints.subject_max_bytes !== undefined &&
+        (detail.subject === undefined ||
+          Buffer.byteLength(detail.subject, 'utf8') > constraints.subject_max_bytes)
+      ) {
+        return false;
+      }
+      if (
+        constraints.max_body_bytes !== undefined &&
+        (detail.body_bytes === undefined || detail.body_bytes > constraints.max_body_bytes)
+      ) {
+        return false;
+      }
+      return true;
     }
     default:
       return false;
@@ -634,11 +689,46 @@ export class AutonomyGrantStore {
   }
 
   /**
+   * Applicable active email grants for an account, used to distinguish an un-scoped action
+   * (ask once) from an explicit recipient scope expansion (deterministic deny).
+   */
+  findApplicableEmailGrants(ctx: GrantMatchContext, accountId: string): readonly AutonomyGrant[] {
+    const nowMs = ctx.nowMs ?? Date.now();
+    const nowIsoForQuery = new Date(nowMs).toISOString();
+    const taskId = ctx.task_id ?? ctx.run_id;
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM autonomy_grants
+         WHERE kind = 'email_recipient' AND revoked_at IS NULL
+           AND (expires_at IS NULL OR expires_at > ?)
+           AND (max_actions IS NULL OR used_count < max_actions)
+         ORDER BY created_at ASC LIMIT 200`,
+      )
+      .all(nowIsoForQuery) as unknown as AutonomyGrantRow[];
+    const applicable: AutonomyGrant[] = [];
+    for (const row of rows) {
+      const grant = rowToGrant(row);
+      if (!grant || grant.kind !== 'email_recipient') continue;
+      const scope = EmailRecipientScopeSchema.safeParse(grant.scope);
+      if (!scope.success || scope.data.account_id !== accountId) continue;
+      if (!constraintScopeMatches(grant, ctx, taskId)) continue;
+      const constraints = grant.constraints as { readonly task_id?: string | undefined };
+      if (constraints.task_id && !isActiveRunForGrant(this.db, constraints.task_id)) continue;
+      applicable.push(grant);
+    }
+    return applicable;
+  }
+
+  /**
    * Atomic matched-grant consumption. Every successful consumption increments used_count
    * under the same predicate and writes a `permission.auto_allowed` audit record carrying the
    * grant id, action tuple and policy reason. Grants never write a fake user approval.
    */
-  consumeMatch(ctx: GrantMatchContext, actor = 'system:permission-engine'): AutonomyGrant | null {
+  consumeMatch(
+    ctx: GrantMatchContext,
+    actor = 'system:permission-engine',
+    onlyGrantId?: string,
+  ): AutonomyGrant | null {
     const nowMs = ctx.nowMs ?? Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const taskId = ctx.task_id ?? ctx.run_id;
@@ -646,6 +736,7 @@ export class AutonomyGrantStore {
       const nowIsoForQuery = new Date(nowMs).toISOString();
       const candidates = this.matchingCandidates(ctx, nowMs);
       for (const candidate of candidates) {
+        if (onlyGrantId && candidate.id !== onlyGrantId) continue;
         if (!grantMatchesWithDb(this.db, candidate, ctx)) continue;
         const update = this.db
           .prepare(
@@ -772,7 +863,7 @@ function grantMatchesWithDb(
       return false;
     }
   }
-  if (grant.kind === 'read_source') {
+  if (grant.kind === 'read_source' || grant.kind === 'email_recipient') {
     const constraints = grant.constraints as { readonly task_id?: string | undefined };
     if (constraints.task_id && !isActiveRunForGrant(db, constraints.task_id)) {
       return false;

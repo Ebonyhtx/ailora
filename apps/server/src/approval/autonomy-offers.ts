@@ -4,6 +4,7 @@ import {
   AiloraError,
   AutonomyGrantSpecSchema,
   AutonomyOfferSchema,
+  normalizeEmailRecipientList,
   normalizeOrigin,
   parseReversibleWriteGrantDestination,
   type ApprovalRecord,
@@ -197,68 +198,342 @@ function buildPackageOffer(input: {
   ];
 }
 
+export const ROUTINE_SETUP_PENDING_ROUTINE_ID = '__routine_pending__';
+
+const EXTERNAL_SITE_EFFECT_LABELS: Readonly<Record<string, { zh: string; en: string }>> = {
+  form_submit: { zh: '提交表单', en: 'submit forms' },
+  upload: { zh: '上传文件', en: 'upload files' },
+  download: { zh: '下载文件', en: 'download files' },
+  unsafe_http_method: { zh: '提交页面请求', en: 'send page requests' },
+};
+
+function describeExternalEffects(effects: readonly string[]): { zh: string; en: string } {
+  const labels = effects
+    .filter((effect) => effect !== 'read_only' && effect in EXTERNAL_SITE_EFFECT_LABELS)
+    .map((effect) => EXTERNAL_SITE_EFFECT_LABELS[effect]!);
+  if (labels.length === 0) return { zh: '更改页面内容', en: 'change page state' };
+  return {
+    zh: [...new Set(labels.map((label) => label.zh))].join('、'),
+    en: [...new Set(labels.map((label) => label.en))].join(', '),
+  };
+}
+
+export function buildEmailRecipientOffers(input: {
+  readonly accountId: string;
+  readonly to: readonly string[];
+  readonly cc?: readonly string[] | undefined;
+  readonly bcc?: readonly string[] | undefined;
+  readonly recipients: readonly string[];
+  readonly externalRecipients?: readonly string[] | undefined;
+  readonly runId: string;
+  readonly nowMs: number;
+  readonly routineId?: string | undefined;
+}): AutonomyOffer[] {
+  if (input.externalRecipients && input.externalRecipients.length > 0) return [];
+  if (!input.routineId && (!input.runId || input.runId === 'browser')) return [];
+  const accountId = input.accountId.trim();
+  const to = normalizeEmailRecipientList([input.to]);
+  const cc = normalizeEmailRecipientList([input.cc]);
+  const bcc = normalizeEmailRecipientList([input.bcc]);
+  const recipients = normalizeEmailRecipientList([input.recipients, to, cc, bcc]);
+  if (!accountId || recipients.length === 0) return [];
+  const offers: AutonomyOffer[] = [];
+  const singleRecipient = to.length === 1 && cc.length === 0 && bcc.length === 0;
+  if (singleRecipient) {
+    const recipient = to[0]!;
+    offers.push(
+      AutonomyOfferSchema.parse({
+        offer_id: offerId(),
+        kind: 'email_recipient',
+        title_zh: `以后发给 ${recipient}`,
+        title_en: `Email ${recipient}`,
+        description_zh: `以后把整理好的内容发给 ${recipient} 时不再问我；发给其他人仍会先问。`,
+        description_en: `Sending prepared content to ${recipient} will not ask again; other recipients still ask first.`,
+        details_zh: [
+          `收件人：${recipient}`,
+          '只发正文，不能带附件',
+          '随时可在 设置 → 权限与凭据 收回',
+        ],
+        details_en: [
+          `Recipient: ${recipient}`,
+          'Plain text only; attachments are not included',
+          'You can withdraw this anytime in Settings → Permissions & Credentials',
+        ],
+        risk_note_zh: '换收件人、抄送、密送或加附件仍会先问你。',
+        risk_note_en: 'Other recipients, cc/bcc, and attachments still ask first.',
+        grant: AutonomyGrantSpecSchema.parse({
+          kind: 'email_recipient',
+          scope: { connector: 'email', account_id: accountId, recipients: [recipient] },
+          constraints: { allow_attachments: false, allow_cc_bcc_expansion: false },
+        }),
+        expires_at: null,
+        max_actions: null,
+      }),
+    );
+  }
+  const routineScoped = Boolean(input.routineId);
+  const listed = recipients.join('、');
+  const listedEn = recipients.join(', ');
+  const scopedTitleZh = singleRecipient
+    ? routineScoped
+      ? `只在这个例行里发给 ${listed}`
+      : `只在这个任务里发给 ${listed}`
+    : routineScoped
+      ? '只在这个例行里发给这些收件人'
+      : '只在这个任务里发给这些收件人';
+  const scopedTitleEn = singleRecipient
+    ? routineScoped
+      ? `Email ${listedEn} only for this routine`
+      : `Email ${listedEn} only for this run`
+    : routineScoped
+      ? 'Email these recipients only for this routine'
+      : 'Email these recipients only for this run';
+  offers.push(
+    AutonomyOfferSchema.parse({
+      offer_id: offerId(),
+      kind: 'email_recipient',
+      title_zh: scopedTitleZh,
+      title_en: scopedTitleEn,
+      description_zh: routineScoped
+        ? `这个例行任务里把整理好的内容发给 ${listed} 时不再问我；其他收件人仍会先问。`
+        : `这次任务里把整理好的内容发给 ${listed} 时不再问我；任务结束就收回。`,
+      description_en: routineScoped
+        ? `Sending prepared content to ${listedEn} in this routine will not ask again; other recipients still ask first.`
+        : `Sending prepared content to ${listedEn} in this task will not ask again; it is withdrawn when the task ends.`,
+      details_zh: [
+        `收件人：${listed}`,
+        routineScoped ? '只在这个例行里' : '只限这次任务',
+        '只发正文，不能带附件',
+      ],
+      details_en: [
+        `Recipients: ${listedEn}`,
+        routineScoped ? 'Only for this routine' : 'Only for this run',
+        'Plain text only; attachments are not included',
+      ],
+      grant: AutonomyGrantSpecSchema.parse({
+        kind: 'email_recipient',
+        scope: { connector: 'email', account_id: accountId, recipients },
+        constraints: {
+          ...(routineScoped ? { routine_id: input.routineId } : { task_id: input.runId }),
+          allow_attachments: false,
+          allow_cc_bcc_expansion: false,
+        },
+      }),
+      expires_at: null,
+      max_actions: null,
+    }),
+  );
+  return offers;
+}
+
 function buildSiteOffer(input: {
   readonly origin: string;
-  readonly actionClass: 'click' | 'type';
+  readonly effects: readonly string[];
   readonly runId: string;
   readonly nowMs: number;
   readonly routineId?: string | undefined;
 }): AutonomyOffer[] {
   const origin = normalizeOrigin(input.origin, { assumeHttps: true });
   if (!origin) return [];
+  if (!input.routineId && (!input.runId || input.runId === 'browser')) return [];
   const host = hostLabel(origin);
-  if (input.routineId) {
+  if (input.effects.includes('unknown')) return [];
+  const externalEffects = input.effects.filter((effect) => effect !== 'read_only');
+  const isExternal = externalEffects.length > 0;
+  const routineScoped = Boolean(input.routineId);
+  if (isExternal) {
+    const labels = describeExternalEffects(externalEffects);
+    const scope = routineScoped ? { routine_id: input.routineId } : { task_id: input.runId };
     const spec = AutonomyGrantSpecSchema.parse({
       kind: 'site',
       scope: { connector: 'browser', origin },
-      constraints: {
-        routine_id: input.routineId,
-        legacy_action_class: input.actionClass,
-      },
+      constraints: { ...scope, allow_external_change: true },
     });
     return [
       AutonomyOfferSchema.parse({
         offer_id: offerId(),
         kind: 'site',
-        title_zh: `只在这个例行里操作 ${host}`,
-        title_en: `Use ${host} only for this routine`,
-        description_zh: `这个例行任务里在 ${host} 继续点击或输入不再问我；最多 24 小时，到期或收回后重新询问。`,
-        description_en: `Clicks and typing on ${host} in this routine will not ask again; it asks again after 24 hours or when you withdraw it.`,
-        details_zh: [`网站：${origin}`, '只限这个例行', '最多 24 小时'],
-        details_en: [`Site: ${origin}`, 'Only for this routine', 'Up to 24 hours'],
-        risk_note_zh: '付款、删除、发送和凭据填充仍会先问你。',
-        risk_note_en: 'Payments, deletion, sending, and credentials still ask first.',
+        title_zh: routineScoped
+          ? `只在这个例行里允许在 ${host} ${labels.zh}`
+          : `只在这个任务里允许在 ${host} ${labels.zh}`,
+        title_en: routineScoped
+          ? `Allow ${labels.en} on ${host} only for this routine`
+          : `Allow ${labels.en} on ${host} only for this task`,
+        description_zh: `这个${routineScoped ? '例行' : '任务'}里在 ${host} 可以${labels.zh}；其他网站仍会先问。`,
+        description_en: `This ${routineScoped ? 'routine' : 'task'} may ${labels.en} on ${host}; other sites still ask first.`,
+        details_zh: [
+          `网站：${origin}`,
+          `允许：${labels.zh}`,
+          '付款、删除、发送和凭据填充仍会先问你',
+        ],
+        details_en: [
+          `Site: ${origin}`,
+          `Allows: ${labels.en}`,
+          'Payments, deletion, sending, and credentials still ask first',
+        ],
+        risk_note_zh: '随时可在 设置 → 权限与凭据 收回。',
+        risk_note_en: 'You can withdraw this anytime in Settings → Permissions & Credentials.',
         grant: spec,
-        expires_at: new Date(input.nowMs + SITE_RUN_OFFER_TTL_MS).toISOString(),
+        expires_at: routineScoped
+          ? null
+          : new Date(input.nowMs + SITE_RUN_OFFER_TTL_MS).toISOString(),
         max_actions: null,
       }),
     ];
   }
+  const scope = routineScoped ? { routine_id: input.routineId } : { run_id: input.runId };
   const spec = AutonomyGrantSpecSchema.parse({
     kind: 'site',
     scope: { connector: 'browser', origin },
-    constraints: {
-      run_id: input.runId,
-      legacy_action_class: input.actionClass,
-    },
+    constraints: scope,
   });
   return [
     AutonomyOfferSchema.parse({
       offer_id: offerId(),
       kind: 'site',
-      title_zh: `只在这个任务里操作 ${host}`,
-      title_en: `Use ${host} only for this task`,
-      description_zh: `这次任务里在 ${host} 继续点击或输入不再问我；任务结束就收回。`,
-      description_en: `Clicks and typing on ${host} for this run will not ask again; withdrawn when the task ends.`,
-      details_zh: [`网站：${origin}`, '只限这次任务', '最多 24 小时'],
-      details_en: [`Site: ${origin}`, 'Only for this run', 'Up to 24 hours'],
-      risk_note_zh: '付款、删除、发送和凭据填充仍会先问你。',
-      risk_note_en: 'Payments, deletion, sending, and credentials still ask first.',
+      title_zh: routineScoped
+        ? `只在这个例行里查看 ${host} 的页面`
+        : `只在这个任务里查看 ${host} 的页面`,
+      title_en: routineScoped
+        ? `View ${host} only for this routine`
+        : `View ${host} only for this task`,
+      description_zh: routineScoped
+        ? `这个例行任务里查看 ${host} 的页面不再问我；提交表单、上传和下载仍会先问。`
+        : `这次任务里查看 ${host} 的页面不再问我；任务结束就收回。`,
+      description_en: routineScoped
+        ? `Viewing pages on ${host} in this routine will not ask again; form submits, uploads, and downloads still ask.`
+        : `Viewing pages on ${host} for this task will not ask again; withdrawn when the task ends.`,
+      details_zh: [
+        `网站：${origin}`,
+        routineScoped ? '只限这个例行' : '只限这次任务',
+        '只读浏览，不含提交、上传或下载',
+      ],
+      details_en: [
+        `Site: ${origin}`,
+        routineScoped ? 'Only for this routine' : 'Only for this run',
+        'Read-only browsing; no submits, uploads, or downloads',
+      ],
+      risk_note_zh: '付款、提交表单、上传、删除和凭据填充仍会先问你。',
+      risk_note_en: 'Payments, form submits, uploads, deletion, and credentials still ask first.',
       grant: spec,
-      expires_at: new Date(input.nowMs + SITE_RUN_OFFER_TTL_MS).toISOString(),
+      expires_at: routineScoped
+        ? null
+        : new Date(input.nowMs + SITE_RUN_OFFER_TTL_MS).toISOString(),
       max_actions: null,
     }),
   ];
+}
+
+/**
+ * Server-generated offers for the routine_setup handover card (project/email/site based on
+ * task context). Routine-scoped grants carry a placeholder routine id that the authenticated
+ * decision route rewrites to the routine created in the same transaction.
+ */
+export function buildRoutineSetupAutonomyOffers(
+  db: DatabaseSync,
+  input: {
+    readonly goalId?: string | null | undefined;
+    readonly goalTitle?: string | null | undefined;
+    readonly expectedRecipients?: readonly string[] | undefined;
+    readonly expectedSites?: readonly string[] | undefined;
+  },
+): AutonomyOffer[] {
+  const offers: AutonomyOffer[] = [];
+  if (input.goalId) {
+    offers.push(
+      buildProjectOffer({
+        goalId: input.goalId,
+        ...(input.goalTitle ? { goalTitle: input.goalTitle } : {}),
+      }),
+    );
+  }
+  const recipients = normalizeEmailRecipientList([input.expectedRecipients]);
+  if (recipients.length > 0) {
+    let accountRow: { id?: string } | undefined;
+    try {
+      accountRow = db
+        .prepare('SELECT id FROM email_accounts ORDER BY created_at ASC, id ASC LIMIT 1')
+        .get() as { id?: string } | undefined;
+    } catch {
+      accountRow = undefined;
+    }
+    if (accountRow?.id) {
+      const listed = recipients.join('、');
+      offers.push(
+        AutonomyOfferSchema.parse({
+          offer_id: offerId(),
+          kind: 'email_recipient',
+          title_zh: `把结果发到 ${listed}`,
+          title_en: `Send the result to ${recipients.join(', ')}`,
+          description_zh: `这个例行任务里把整理好的内容发给 ${listed} 时不再问我；发给其他人仍会先问。`,
+          description_en: `Prepared content will be sent to ${recipients.join(', ')} for this routine without asking; other recipients still ask first.`,
+          details_zh: [
+            `收件人：${listed}`,
+            '只在这个例行里',
+            '只发正文，不能带附件',
+            '付款、删除和换收件人仍会先问你',
+          ],
+          details_en: [
+            `Recipients: ${recipients.join(', ')}`,
+            'Only for this routine',
+            'Plain text only; attachments are not included',
+            'Payments, deletion, and other recipients still ask first',
+          ],
+          risk_note_zh: '随时可在 设置 → 权限与凭据 收回。',
+          risk_note_en: 'You can withdraw this anytime in Settings → Permissions & Credentials.',
+          grant: AutonomyGrantSpecSchema.parse({
+            kind: 'email_recipient',
+            scope: {
+              connector: 'email',
+              account_id: accountRow.id,
+              recipients,
+            },
+            constraints: {
+              routine_id: ROUTINE_SETUP_PENDING_ROUTINE_ID,
+              allow_attachments: false,
+              allow_cc_bcc_expansion: false,
+            },
+          }),
+          expires_at: null,
+          max_actions: null,
+        }),
+      );
+    }
+  }
+  const seenOrigins = new Set<string>();
+  for (const rawSite of input.expectedSites ?? []) {
+    if (offers.length >= 4) break;
+    const origin = normalizeOrigin(rawSite, { assumeHttps: true });
+    if (!origin || seenOrigins.has(origin)) continue;
+    seenOrigins.add(origin);
+    const host = hostLabel(origin);
+    offers.push(
+      AutonomyOfferSchema.parse({
+        offer_id: offerId(),
+        kind: 'site',
+        title_zh: `查看 ${host} 的页面`,
+        title_en: `View pages on ${host}`,
+        description_zh: `这个例行任务里查看 ${host} 的页面不再问我；提交表单、上传和下载仍会先问。`,
+        description_en: `Viewing pages on ${host} in this routine will not ask again; submits, uploads, and downloads still ask first.`,
+        details_zh: [`网站：${origin}`, '只在这个例行里', '只读浏览，不含提交、上传或下载'],
+        details_en: [
+          `Site: ${origin}`,
+          'Only for this routine',
+          'Read-only browsing; no submits, uploads, or downloads',
+        ],
+        risk_note_zh: '随时可在 设置 → 权限与凭据 收回。',
+        risk_note_en: 'You can withdraw this anytime in Settings → Permissions & Credentials.',
+        grant: AutonomyGrantSpecSchema.parse({
+          kind: 'site',
+          scope: { connector: 'browser', origin },
+          constraints: { routine_id: ROUTINE_SETUP_PENDING_ROUTINE_ID },
+        }),
+        expires_at: null,
+        max_actions: null,
+      }),
+    );
+  }
+  return offers.slice(0, 4);
 }
 
 export interface ApprovalOfferRequest {
@@ -304,20 +579,38 @@ export function buildApprovalAutonomyOffers(
       ...(input.routine_id ? { routineId: input.routine_id } : {}),
     });
   }
-  if (classification.capability === 'site') {
-    const actionClass =
-      useCase === 'browser_click'
-        ? 'click'
-        : useCase === 'browser_type'
-          ? 'type'
-          : input.detail?.action_class;
-    if (!actionClass) return [];
-    return buildSiteOffer({
-      origin: input.detail?.origin ?? destination,
-      actionClass,
+  if (classification.capability === 'email_recipient') {
+    const detail = input.detail;
+    if (!detail?.account_id) return [];
+    const recipients = normalizeEmailRecipientList([
+      detail.recipients,
+      detail.to,
+      detail.cc,
+      detail.bcc,
+    ]);
+    if (recipients.length === 0) return [];
+    return buildEmailRecipientOffers({
+      accountId: detail.account_id,
+      to: detail.to ?? recipients,
+      cc: detail.cc ?? [],
+      bcc: detail.bcc ?? [],
+      recipients,
+      externalRecipients: detail.external_recipients ?? [],
       runId: input.run_id,
       nowMs,
-      routineId: input.routine_id,
+      ...(input.routine_id ? { routineId: input.routine_id } : {}),
+    });
+  }
+  if (classification.capability === 'site') {
+    const detail = input.detail;
+    const effects = detail?.effects;
+    if (!effects || effects.length === 0 || effects.includes('unknown')) return [];
+    return buildSiteOffer({
+      origin: detail?.origin ?? destination,
+      effects,
+      runId: input.run_id,
+      nowMs,
+      ...(input.routine_id ? { routineId: input.routine_id } : {}),
     });
   }
   if (useCase === 'worker_package_install') {

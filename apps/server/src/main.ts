@@ -24,10 +24,12 @@ import { SealedVault, SecretRedactor, resolveVaultMasterKey } from './vault/inde
 import {
   ApprovalGate,
   ConnectorPolicyStore,
+  EmailAccountStore,
   PreapprovalStore,
   createPolicyGatedLinkChecker,
 } from './approval/index.js';
 import {
+  EmailConnector,
   createDurableMcpElicitationDecider,
   fetchPluginArchiveFromUrl,
   GitHubConnector,
@@ -507,6 +509,19 @@ export function startAiloraServer(
     registerSecret: (secret) => redactor.registerSecret(secret),
     liveCards: createBrowserCardCallbacks(db, () => wsHub.flushPendingEvents()),
   });
+  const emailConnector = new EmailConnector({
+    accounts: new EmailAccountStore(db),
+    resolveSecret: (handle) => {
+      if (!vault.isUnlocked) return null;
+      try {
+        return vault.getSecret(handle) ?? null;
+      } catch {
+        return null;
+      }
+    },
+    redactor,
+    allowPrivateHosts: config.allowPrivateEgressHosts,
+  });
   const watchLinkChecker = createPolicyGatedLinkChecker(db, (url, abortSignal) =>
     httpConnector.execute({
       url,
@@ -597,6 +612,7 @@ export function startAiloraServer(
       sandboxAvailable: () => sandboxStatusProbe.awaitDecision(),
       mcpManager,
       browserSessionManager,
+      emailConnector,
       deskBridge: workerDeskBridge,
       watchObserver,
       workerRegistry,
@@ -1029,6 +1045,7 @@ export function startAiloraServer(
     staticDir: resolvedStaticDir,
     scheduler,
     browserSessionManager,
+    emailConnector,
     connectorPolicy,
     preapprovalStore,
     sandboxReady: sandboxStatusProbe.snapshot.sandbox_ready,
