@@ -2737,8 +2737,17 @@ async function main() {
         await approvalSlip.waitFor({ state: 'visible', timeout: 8000 });
         const approvalSlipText = await approvalSlip.innerText();
         assertHumanText('A09 approval slip', approvalSlipText);
-        if (!approvalSlipText.includes('以后同范围都准许')) {
-          throw new Error('Approval slip missing capability-scope "以后同范围都准许" option');
+        if (!approvalSlipText.includes('以后这类不用再问我？')) {
+          throw new Error('Approval slip missing progressive offer toggle "以后这类不用再问我？"');
+        }
+        await approvalSlip.getByRole('button', { name: '以后这类不用再问我？' }).click();
+        await page.waitForTimeout(250);
+        const expandedApprovalSlipText = await approvalSlip.innerText();
+        if (
+          !expandedApprovalSlipText.includes('读取 example.com') ||
+          !expandedApprovalSlipText.includes('只做这一次')
+        ) {
+          throw new Error('Approval slip missing server-generated read_source offers');
         }
         await page
           .waitForFunction(
@@ -3205,6 +3214,9 @@ async function main() {
       if (!setupParams.goal_subtitle || String(setupParams.goal_subtitle).trim().length === 0) {
         throw new Error('Routine setup card is missing the Watch goal subtitle draft');
       }
+      if (!Array.isArray(setupParams.autonomy_offers) || setupParams.autonomy_offers.length === 0) {
+        throw new Error('Routine setup card is missing server-generated autonomy offers');
+      }
 
       // Pending slip must not create the routine or goal before an out-of-band decision.
       const routinesWhilePending = (await apiGet(page, '/api/routines')).body?.routines ?? [];
@@ -3230,7 +3242,7 @@ async function main() {
       await shot('A12-01-daily-briefing-setup-slip.png');
 
       // Approve the slip in the foreground: creates routine + linked Watch goal atomically.
-      const approveBtn = slip.getByRole('button', { name: '允许并创建', exact: true });
+      const approveBtn = slip.getByRole('button', { name: '就这样托付', exact: true });
       await approveBtn.click();
       let createdRoutine = null;
       let createdGoal = null;

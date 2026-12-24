@@ -293,6 +293,13 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
     );
   });
 
+  it('matches the current offer-slip copy in the real-model E2E flow', () => {
+    const agentE2e = read('scripts/e2e-agent.mjs');
+    expect(agentE2e).toContain('以后这类不用再问我？');
+    expect(agentE2e).toContain('就这样托付');
+    expect(agentE2e).not.toContain('以后同范围都准许');
+  });
+
   it('fixes Dockerfiles and unifies release image paths and tags', () => {
     const core = read('deploy/docker/Dockerfile.core');
     const broker = read('deploy/docker/Dockerfile.broker');
