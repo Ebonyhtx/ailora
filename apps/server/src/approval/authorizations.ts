@@ -437,6 +437,30 @@ export function listPermissionActivity(
       `SELECT id, timestamp, action, metadata_json
        FROM audit_logs
        WHERE action IN ('permission.auto_allowed', 'email.sent', 'checkpoint.auto_passed')
+         AND NOT (
+           action = 'permission.auto_allowed'
+           AND COALESCE(
+             CASE
+               WHEN json_valid(metadata_json) THEN (
+                 json_extract(metadata_json, '$.kind') IN ('project', 'email_recipient')
+                 OR json_extract(metadata_json, '$.reason_code') = 'own_workspace_reversible'
+                 OR json_extract(metadata_json, '$.use_case') IN ('email_send', 'send_email')
+               )
+               ELSE 0
+             END,
+             0
+           ) = 1
+         )
+         AND NOT (
+           action = 'email.sent'
+           AND COALESCE(
+             CASE
+               WHEN json_valid(metadata_json) THEN json_type(metadata_json, '$.approval_id')
+               ELSE ''
+             END,
+             ''
+           ) = 'text'
+         )
        ORDER BY timestamp DESC, rowid DESC
        LIMIT 120`,
     )

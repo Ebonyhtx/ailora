@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   AiloraError,
   type BrowserActionEffectReport,
@@ -606,6 +606,301 @@ describe('Phase 2 structured browser effects and site scopes', () => {
           detail: { origin: 'https://example.com', action: 'click' },
         }),
       ).toEqual([]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('keeps deferred explicit approval validation, expiry side effects, and grant finalization aligned with gate consumption', async () => {
+    const h = createSiteHarness();
+    try {
+      const engine = new PermissionEngine({ approvalGate: h.gate });
+      const baseRequest = {
+        connector: 'browser',
+        destination: 'https://example.com',
+        use_case: 'browser_click',
+        run_id: 'run_site_a',
+        risk_tier: 'medium' as const,
+        detail: {
+          origin: 'https://example.com',
+          effects: ['upload'] as BrowserStructuredEffect[],
+          action: 'click' as const,
+        },
+        defer_consumption: true,
+        nowMs: T0,
+      };
+      const missing = engine.evaluate({ ...baseRequest, approval_id: 'apr_missing' });
+      expect(missing.outcome).toBe('ask_user');
+      expect(missing.error?.code).toBe('ERR_APPROVAL_REQUIRED');
+
+      const pending = h.gate.createPendingApproval({
+        runId: 'run_site_a',
+        cardMessageId: 'msg_deferred_pending',
+        connector: 'browser',
+        destination: 'https://example.com',
+        useCase: 'browser_click',
+        impactSummary: 'click',
+        scope: 'once',
+        riskTier: 'medium',
+        nowMs: T0,
+        expiresAt: new Date(T0 + 60_000).toISOString(),
+      });
+      const stillPending = engine.evaluate({ ...baseRequest, approval_id: pending.id });
+      expect(stillPending.error?.code).toBe('ERR_APPROVAL_REQUIRED');
+      h.gate.decideApproval(
+        pending.id,
+        { decision: 'approve', scope: 'once', decided_by_device_id: 'dev_site' },
+        { nowMs: T0 },
+      );
+      const mismatch = engine.evaluate({
+        ...baseRequest,
+        use_case: 'browser_type',
+        detail: { origin: 'https://example.com', effects: ['upload'], action: 'type' },
+        approval_id: pending.id,
+      });
+      expect(mismatch.error?.code).toBe('ERR_APPROVAL_MISMATCH');
+      const allowed = engine.evaluate({ ...baseRequest, approval_id: pending.id });
+      expect(allowed.outcome).toBe('allow');
+      expect(allowed.source).toMatchObject({ mode: 'approval', deferred: true });
+      expect(h.gate.getById(pending.id)?.consumed_at).toBeNull();
+      const finalized = engine.finalizeDeferredAuthorization({
+        source: allowed.source!,
+        request: { ...baseRequest, approval_id: pending.id },
+        nowMs: T0,
+      });
+      expect(finalized.consumed).toBe(true);
+      expect(h.gate.getById(pending.id)?.consumed_at).not.toBeNull();
+
+      // Expired pending/approved approval in a deferred pre-check is marked expired, audited,
+      // and returns ERR_APPROVAL_EXPIRED just like eager consumption.
+      const expiring = h.gate.createPendingApproval({
+        runId: 'run_site_a',
+        cardMessageId: 'msg_deferred_expire',
+        connector: 'browser',
+        destination: 'https://example.com',
+        useCase: 'browser_click',
+        impactSummary: 'click',
+        scope: 'once',
+        riskTier: 'medium',
+        nowMs: T0,
+        expiresAt: new Date(T0 + 1_000).toISOString(),
+      });
+      h.gate.decideApproval(
+        expiring.id,
+        { decision: 'approve', scope: 'once', decided_by_device_id: 'dev_site' },
+        { nowMs: T0 },
+      );
+      const expiredDecision = engine.evaluate({
+        ...baseRequest,
+        approval_id: expiring.id,
+        nowMs: T0 + 2_000,
+      });
+      expect(expiredDecision.outcome).toBe('ask_user');
+      expect(expiredDecision.error?.code).toBe('ERR_APPROVAL_EXPIRED');
+      const expiredRow = h.db
+        .prepare('SELECT status, consumed_at FROM approvals WHERE id = ?')
+        .get(expiring.id) as { status: string; consumed_at: string | null };
+      expect(expiredRow.status).toBe('expired');
+      expect(expiredRow.consumed_at).toBeNull();
+      expect(
+        (
+          h.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'approval.expired' AND target_ref = ?",
+            )
+            .get(expiring.id) as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+
+      // A denied approval reports ERR_APPROVAL_DENIED even when the tuple also differs, and a
+      // mismatched runner-permission binding is rejected by the shared validator.
+      const denied = h.gate.createPendingApproval({
+        runId: 'run_site_a',
+        cardMessageId: 'msg_deferred_denied',
+        connector: 'browser',
+        destination: 'https://example.com',
+        useCase: 'browser_click',
+        impactSummary: 'click',
+        scope: 'once',
+        riskTier: 'medium',
+        nowMs: T0,
+      });
+      h.gate.decideApproval(
+        denied.id,
+        { decision: 'deny', decided_by_device_id: 'dev_site' },
+        { nowMs: T0 },
+      );
+      const deniedDecision = engine.evaluate({
+        ...baseRequest,
+        use_case: 'browser_type',
+        approval_id: denied.id,
+      });
+      expect(deniedDecision.error?.code).toBe('ERR_APPROVAL_DENIED');
+
+      const runnerBound = h.gate.createPendingApproval({
+        runId: 'run_site_a',
+        cardMessageId: 'msg_deferred_runner',
+        connector: 'browser',
+        destination: 'https://example.com',
+        useCase: 'browser_click',
+        impactSummary: 'click',
+        scope: 'once',
+        riskTier: 'medium',
+        nowMs: T0,
+        actionContext: { runner_permission_request_id: 'rnr_bound' },
+      });
+      h.gate.decideApproval(
+        runnerBound.id,
+        { decision: 'approve', scope: 'once', decided_by_device_id: 'dev_site' },
+        { nowMs: T0 },
+      );
+      const runnerMismatch = engine.evaluate({
+        ...baseRequest,
+        detail: {
+          origin: 'https://example.com',
+          effects: ['upload'],
+          action: 'click',
+          runner_permission_request_id: 'rnr_other',
+        },
+        approval_id: runnerBound.id,
+      });
+      expect(runnerMismatch.error?.code).toBe('ERR_APPROVAL_MISMATCH');
+
+      // A deferred grant finalization must retire a matching active once approval so it cannot
+      // be reused after the grant is revoked.
+      const retireRequest = { ...baseRequest, run_id: 'run_site_b' };
+      const grantId = grantSite(h, 'https://example.com', {
+        task_id: 'run_site_b',
+        allow_external_change: true,
+      });
+      const matchingApproval = h.gate.createPendingApproval({
+        runId: 'run_site_b',
+        cardMessageId: 'msg_deferred_retire',
+        connector: 'browser',
+        destination: 'https://example.com',
+        useCase: 'browser_click',
+        impactSummary: 'click',
+        scope: 'once',
+        riskTier: 'medium',
+        nowMs: T0,
+      });
+      h.gate.decideApproval(
+        matchingApproval.id,
+        { decision: 'approve', scope: 'once', decided_by_device_id: 'dev_site' },
+        { nowMs: T0 },
+      );
+      const deferredGrant = engine.evaluate({ ...retireRequest, nowMs: T0 });
+      expect(deferredGrant.reason_code).toBe('autonomy_grant');
+      expect(deferredGrant.source).toMatchObject({ mode: 'autonomy_grant', deferred: true });
+      expect(h.gate.getById(matchingApproval.id)?.consumed_at).toBeNull();
+      const grantFinalized = engine.finalizeDeferredAuthorization({
+        source: deferredGrant.source!,
+        request: retireRequest,
+        nowMs: T0,
+      });
+      expect(grantFinalized.consumed).toBe(true);
+      expect(new AutonomyGrantStore(h.db).getById(grantId)?.used_count).toBe(1);
+      expect(h.gate.getById(matchingApproval.id)?.consumed_at).not.toBeNull();
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('defers read-only site grant consumption until navigation or capture succeeds', async () => {
+    const h = createSiteHarness();
+    try {
+      const grantId = grantSite(h, 'https://example.com', { task_id: 'run_site_a' });
+      const grants = new AutonomyGrantStore(h.db);
+      const session = await h.manager.openSession({
+        runId: 'run_site_a',
+        provider: 'server-headless',
+        url: 'https://example.com/start',
+        allowedDomains: ['example.com'],
+      });
+      expect(grants.getById(grantId)?.used_count).toBe(1);
+
+      const navSpy = vi
+        .spyOn(h.engine, 'navigate')
+        .mockRejectedValueOnce(new Error('engine navigate failed'));
+      await expect(
+        h.manager.performAction({
+          session_id: session.id,
+          action: 'navigate',
+          url: 'https://example.com/next',
+        }),
+      ).rejects.toThrow('engine navigate failed');
+      navSpy.mockRestore();
+      expect(grants.getById(grantId)?.used_count).toBe(1);
+
+      const snap = await h.manager.performAction({
+        session_id: session.id,
+        action: 'snapshot',
+      });
+      expect(snap.ok).toBe(true);
+      expect(grants.getById(grantId)?.used_count).toBe(2);
+
+      const redirectSpy = vi.spyOn(h.engine, 'navigate').mockResolvedValueOnce({
+        url: 'https://evil.example/escape',
+        title: 'Evil',
+        status: 200,
+        snapshot: snapshotForUrl('https://evil.example/escape'),
+      });
+      const blocked = await h.manager.performAction({
+        session_id: session.id,
+        action: 'navigate',
+        url: 'https://example.com/redirect',
+      });
+      expect(blocked.ok).toBe(false);
+      expect(blocked.reason).toBe('navigation_blocked');
+      redirectSpy.mockRestore();
+      expect(grants.getById(grantId)?.used_count).toBe(2);
+
+      // A once approval validated before an engine exception must remain available for retry.
+      const session2 = await h.manager.openSession({
+        runId: 'run_site_a',
+        provider: 'server-headless',
+        url: 'https://example.com/start',
+        allowedDomains: ['example.com'],
+      });
+      const once = h.gate.createPendingApproval({
+        runId: 'run_site_a',
+        cardMessageId: 'msg_engine_failure',
+        connector: 'browser',
+        destination: 'https://example.com',
+        useCase: 'browser_click',
+        impactSummary: 'click',
+        scope: 'once',
+        riskTier: 'medium',
+        nowMs: T0,
+      });
+      h.gate.decideApproval(
+        once.id,
+        { decision: 'approve', scope: 'once', decided_by_device_id: 'dev_site' },
+        { nowMs: T0 },
+      );
+      h.engine.plannedEffects['#crash'] = ['upload'];
+      const clickSpy = vi
+        .spyOn(h.engine, 'click')
+        .mockRejectedValueOnce(new Error('engine click failed'));
+      await expect(
+        h.manager.performAction({
+          session_id: session2.id,
+          action: 'click',
+          selector: '#crash',
+          approval_id: once.id,
+        }),
+      ).rejects.toThrow('engine click failed');
+      clickSpy.mockRestore();
+      expect(h.gate.getById(once.id)?.consumed_at).toBeNull();
+      const retried = await h.manager.performAction({
+        session_id: session2.id,
+        action: 'click',
+        selector: '#crash',
+        approval_id: once.id,
+      });
+      expect(retried.ok).toBe(true);
+      expect(h.gate.getById(once.id)?.consumed_at).not.toBeNull();
+      await h.manager.closeSession(session2.id);
     } finally {
       h.cleanup();
     }

@@ -2488,6 +2488,32 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt,
       ).toBe(0);
 
+      // A repeated manage_commitment call in the same turn must not emit a second identical
+      // routine_setup slip; the existing card is already visible and answers the decision.
+      const duplicateRoutine = (await (tools.manage_commitment as ExecTool).execute!(
+        {
+          action: 'create_recurring',
+          kind: 'agent',
+          title: '每日晨间简报',
+          cron_expr: '0 8 * * *',
+          reminder_text: '每天早上整理公开新闻要览',
+          track_in_watch: true,
+        },
+        {},
+      )) as { ok: boolean; deduplicated?: boolean; note?: string };
+      expect(duplicateRoutine.ok).toBe(false);
+      expect(duplicateRoutine.deduplicated).toBe(true);
+      expect(duplicateRoutine.note).toContain('already shown');
+      expect(
+        (
+          ctx.db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM interaction_cards WHERE card_kind = 'routine_setup'",
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      ).toBe(1);
+
       // The routine setup slip already presents the permission choice; a second question slip
       // in the same turn must be deduplicated instead of showing two conflicting cards.
       const duplicateQuestion = (await (tools.present_question as ExecTool).execute!(
@@ -2501,9 +2527,10 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
           ],
         },
         {},
-      )) as { ok: boolean; deduplicated?: boolean };
+      )) as { ok: boolean; deduplicated?: boolean; note?: string };
       expect(duplicateQuestion.ok).toBe(false);
       expect(duplicateQuestion.deduplicated).toBe(true);
+      expect(duplicateQuestion.note).toContain('visible to the user');
       expect(
         (
           ctx.db
@@ -2659,7 +2686,16 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get() as { cnt: number }).cnt,
       ).toBe(1);
 
-      const askPending = (await (tools.manage_commitment as ExecTool).execute!(
+      // A later turn gets a fresh tool instance (each main turn builds its own tools), so its
+      // routine_setup card is independent of the decided card from the previous turn.
+      const nextTurnTools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: ctx.runStore,
+        threadId: 'thread_main',
+        traceId: 'tr_routine_card_next_turn',
+        flushEvents: () => undefined,
+      });
+      const askPending = (await (nextTurnTools.manage_commitment as ExecTool).execute!(
         {
           action: 'create_recurring',
           kind: 'agent',
@@ -2716,7 +2752,14 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       ).toBe(1);
 
       // Cancel creates neither routine nor goal.
-      const cancelPending = (await (tools.manage_commitment as ExecTool).execute!(
+      const cancelTurnTools = createInteractionAgentTools({
+        db: ctx.db,
+        runStore: ctx.runStore,
+        threadId: 'thread_main',
+        traceId: 'tr_routine_card_cancel_turn',
+        flushEvents: () => undefined,
+      });
+      const cancelPending = (await (cancelTurnTools.manage_commitment as ExecTool).execute!(
         {
           action: 'create_recurring',
           kind: 'agent',

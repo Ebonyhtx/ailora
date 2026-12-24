@@ -1488,6 +1488,7 @@ async function main() {
           Array.from(document.querySelectorAll('button')).some((b) =>
             /开始同桌|Sit down together/.test(b.textContent ?? ''),
           ),
+        undefined,
         { timeout: 15_000 },
       );
       const startBtn = page.getByRole('button', { name: /开始同桌|Sit down together/ });
@@ -1857,7 +1858,8 @@ async function main() {
             ?.getAttribute('data-progress');
           return Boolean(state && state !== 'idle');
         },
-        { timeout: 60_000 },
+        undefined,
+        { timeout: opts.timeoutMs },
       );
       const activeProgressState =
         (await page.locator('.top-companion-anchor').getAttribute('data-progress')) ?? '';
@@ -1909,6 +1911,7 @@ async function main() {
           () =>
             document.querySelector('.top-companion-anchor')?.getAttribute('data-progress') ===
             'idle',
+          undefined,
           { timeout: 10_000 },
         )
         .catch(() => undefined);
@@ -2754,6 +2757,7 @@ async function main() {
             () =>
               document.querySelector('.top-companion-anchor')?.getAttribute('data-progress') ===
               'awaiting_user',
+            undefined,
             { timeout: 8_000 },
           )
           .catch(() => undefined);
@@ -2872,6 +2876,7 @@ async function main() {
             () =>
               document.querySelector('.top-companion-anchor')?.getAttribute('data-progress') ===
               'idle',
+            undefined,
             { timeout: 8_000 },
           )
           .catch(() => undefined);
@@ -3672,7 +3677,10 @@ async function main() {
           )}`,
         );
       }
-      const completedToggle = watchSurface.getByRole('button', { name: /已完成与归档 \(1\)/ });
+      // Other scenarios may legitimately leave completed goals behind (for example a model
+      // that creates and completes a goal inside a routine-setup turn), so assert the
+      // completed toggle exists rather than pinning its global count.
+      const completedToggle = watchSurface.getByRole('button', { name: /已完成与归档 \(\d+\)/ });
       await completedToggle.waitFor({ state: 'visible', timeout: 5000 });
       await completedToggle.click();
       await page.waitForTimeout(450);

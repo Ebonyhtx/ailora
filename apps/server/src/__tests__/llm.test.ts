@@ -1131,6 +1131,59 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
     }
   });
 
+  it('keeps streaming response bodies alive after headers and honors external abort signals', async () => {
+    let abortedRequest = false;
+    const server = http.createServer((req, res) => {
+      if (req.url === '/stream') {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.write('part1');
+        const timer = setTimeout(() => res.end('part2'), 60);
+        res.on('close', () => clearTimeout(timer));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      const interval = setInterval(() => res.write('x'), 20);
+      const timer = setTimeout(() => {
+        clearInterval(interval);
+        if (!res.writableEnded) res.end();
+      }, 2_000);
+      timer.unref();
+      res.on('close', () => {
+        clearInterval(interval);
+        clearTimeout(timer);
+        if (!res.writableEnded) abortedRequest = true;
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('expected port');
+    const base = `http://127.0.0.1:${address.port}`;
+    try {
+      const fastFetch = createResponseHeaderTimeoutFetch(25);
+      // Headers arrive immediately, so the timer is cleared and a slower body still streams.
+      const streamed = await fastFetch(`${base}/stream`);
+      expect(await streamed.text()).toBe('part1part2');
+
+      // A caller abort after headers still cancels the in-flight response body.
+      const controller = new AbortController();
+      const response = await fastFetch(`${base}/long`, { signal: controller.signal });
+      controller.abort();
+      await expect(response.text()).rejects.toMatchObject({ name: 'AbortError' });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(abortedRequest).toBe(true);
+
+      // An already-aborted caller signal rejects before sending a request.
+      const aborted = new AbortController();
+      aborted.abort();
+      await expect(fastFetch(`${base}/stream`, { signal: aborted.signal })).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it('wires the response-header timeout into language model provider calls and honors overrides', async () => {
     expect(resolveResponseHeaderTimeoutMs()).toBe(90_000);
     expect(resolveResponseHeaderTimeoutMs(40)).toBe(40);

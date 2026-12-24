@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import {
+  AiloraError,
   normalizeEmailAddress,
   type ApprovalActionDetail,
   type EmailSendInput,
@@ -1579,6 +1580,208 @@ describe('Phase 2 email account routes, backup/restore and reset coverage', () =
             .get('cred://email_local_victim') as { cnt: number }
         ).cnt,
       ).toBe(0);
+    } finally {
+      target.cleanup();
+      source.cleanup();
+      rmSync(targetDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a same-connection shared email handle when the sibling rebinds, and never deletes early', async () => {
+    const source = createEmailHarness();
+    const target = createEmailHarness();
+    const targetDir = mkdtempSync(join(tmpdir(), 'ailora-phase2-email-shared-'));
+    try {
+      const targetA = target.account!;
+      const sharedHandle = 'cred://email_shared_local';
+      target.db
+        .prepare('UPDATE email_accounts SET vault_handle = ? WHERE id = ?')
+        .run(sharedHandle, targetA.id);
+      target.vault.setSecret(sharedHandle, AUTH_SECRET);
+      const targetB = target.store.create(
+        {
+          address: 'other-local@example.com',
+          display_name: 'Other Local',
+          smtp_host: 'smtp.other-local.example',
+          smtp_port: 587,
+          secure: false,
+          username: 'other-local@example.com',
+          auth_code: AUTH_SECRET,
+          vaultHandle: sharedHandle,
+          actor: 'dev_email',
+        },
+        T0,
+      );
+      // Backup has the same account A with its identical connection and the same account B with
+      // a changed connection; A keeps the shared local secret, B is rebound to a fresh handle.
+      source.db
+        .prepare('UPDATE email_accounts SET id = ? WHERE id = ?')
+        .run(targetA.id, source.account!.id);
+      source.db
+        .prepare(
+          `UPDATE email_accounts
+           SET address = ?, smtp_host = ?, smtp_port = ?, secure = ?, username = ?
+           WHERE id = ?`,
+        )
+        .run(
+          targetA.address,
+          targetA.smtp_host,
+          targetA.smtp_port,
+          targetA.secure,
+          targetA.username,
+          targetA.id,
+        );
+      source.db
+        .prepare(
+          `INSERT INTO email_accounts (
+             id, address, display_name, smtp_host, smtp_port, secure, username,
+             vault_handle, created_at, updated_at
+           ) VALUES (?, ?, 'Other Backup', 'smtp.backup.example', 465, 1, 'b@example.com', ?, ?, ?)`,
+        )
+        .run(
+          targetB.id,
+          'b@example.com',
+          'cred://email_backup_other',
+          new Date(T0).toISOString(),
+          new Date(T0).toISOString(),
+        );
+      const exported = exportBackupZip(source.db, source.dir, ['settings']);
+      const removed: string[] = [];
+      const restored = await planAndRestoreBackup(
+        target.db,
+        targetDir,
+        { format: 'zip', zipBuffer: exported.buffer, scopes: ['settings'] },
+        false,
+        {
+          deleteSecret: (handle) => {
+            removed.push(handle);
+            return target.vault.deleteSecret(handle);
+          },
+        },
+      );
+      expect(restored.ok).toBe(true);
+      expect(target.store.getRow(targetA.id)?.vault_handle).toBe(sharedHandle);
+      expect(target.store.getRow(targetB.id)?.address).toBe('b@example.com');
+      expect(target.store.getRow(targetB.id)?.vault_handle).not.toBe(sharedHandle);
+      expect(target.store.getRow(targetB.id)?.vault_handle).toMatch(/^cred:\/\/email_/);
+      expect(target.vault.listHandles()).toContain(sharedHandle);
+      expect(removed).not.toContain(sharedHandle);
+    } finally {
+      target.cleanup();
+      source.cleanup();
+      rmSync(targetDir, { recursive: true, force: true });
+    }
+  });
+
+  it('audits a locked vault cleanup after restore and skips cleanup on dry-run or rollback', async () => {
+    const source = createEmailHarness();
+    const target = createEmailHarness();
+    const targetDir = mkdtempSync(join(tmpdir(), 'ailora-phase2-email-cleanup-'));
+    try {
+      const targetAccount = target.account!;
+      const localHandle = 'cred://email_local_keepable';
+      target.db
+        .prepare('UPDATE email_accounts SET vault_handle = ? WHERE id = ?')
+        .run(localHandle, targetAccount.id);
+      target.vault.setSecret(localHandle, AUTH_SECRET);
+      // Backup row uses the same id with a changed connection so restore rebinds it.
+      source.db
+        .prepare(
+          `UPDATE email_accounts
+           SET id = ?, address = ?, smtp_host = ?, smtp_port = ?, secure = ?, username = ?
+           WHERE id = ?`,
+        )
+        .run(
+          targetAccount.id,
+          'changed@example.com',
+          'smtp.changed.example',
+          587,
+          0,
+          'changed@example.com',
+          source.account!.id,
+        );
+      const exported = exportBackupZip(source.db, source.dir, ['settings']);
+      const restoreInput = {
+        format: 'zip' as const,
+        zipBuffer: exported.buffer,
+        scopes: ['settings'] as const,
+      };
+
+      // Dry-run never touches rows or secrets.
+      const dryRemoved: string[] = [];
+      const dry = await planAndRestoreBackup(target.db, targetDir, restoreInput, true, {
+        deleteSecret: (handle) => {
+          dryRemoved.push(handle);
+          return target.vault.deleteSecret(handle);
+        },
+      });
+      expect(dry.dry_run).toBe(true);
+      expect(dryRemoved).toEqual([]);
+      expect(target.store.getRow(targetAccount.id)?.vault_handle).toBe(localHandle);
+      expect(target.vault.listHandles()).toContain(localHandle);
+
+      // A locked vault fails cleanup silently at the vault boundary; restore still commits and
+      // records an audit trail instead of dropping the leftover handle without a trace.
+      const locked = await planAndRestoreBackup(target.db, targetDir, restoreInput, false, {
+        deleteSecret: () => {
+          throw new AiloraError('ERR_VAULT_LOCKED', 'Vault is locked');
+        },
+      });
+      expect(locked.ok).toBe(true);
+      expect(target.store.getRow(targetAccount.id)?.vault_handle).not.toBe(localHandle);
+      expect(target.vault.listHandles()).toContain(localHandle);
+      const failureAudit = target.db
+        .prepare(
+          `SELECT metadata_json FROM audit_logs
+           WHERE action = 'backup.vault_cleanup_failed' AND target_ref = ?`,
+        )
+        .get(localHandle) as { metadata_json: string } | undefined;
+      expect(failureAudit).toBeTruthy();
+      expect(JSON.parse(failureAudit!.metadata_json)).toMatchObject({
+        kind: 'email_account_rebind',
+        error_code: 'ERR_VAULT_LOCKED',
+      });
+
+      // Recreate the original local state and force a late rollback: the post-commit cleanup
+      // must not run and the secret must remain.
+      target.db.prepare('DELETE FROM email_accounts').run();
+      target.db
+        .prepare(
+          `INSERT INTO email_accounts (
+             id, address, display_name, smtp_host, smtp_port, secure, username,
+             vault_handle, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          targetAccount.id,
+          targetAccount.address,
+          targetAccount.display_name,
+          targetAccount.smtp_host,
+          targetAccount.smtp_port,
+          targetAccount.secure,
+          targetAccount.username,
+          localHandle,
+          new Date(T0).toISOString(),
+          new Date(T0).toISOString(),
+        );
+      target.db.exec(
+        `CREATE TRIGGER fail_backup_restored BEFORE INSERT ON audit_logs
+         WHEN NEW.action = 'backup.restored'
+         BEGIN SELECT RAISE(ABORT, 'forced rollback'); END;`,
+      );
+      const rollbackRemoved: string[] = [];
+      await expect(
+        planAndRestoreBackup(target.db, targetDir, restoreInput, false, {
+          deleteSecret: (handle) => {
+            rollbackRemoved.push(handle);
+            return target.vault.deleteSecret(handle);
+          },
+        }),
+      ).rejects.toThrow();
+      target.db.exec('DROP TRIGGER fail_backup_restored');
+      expect(rollbackRemoved).toEqual([]);
+      expect(target.store.getRow(targetAccount.id)?.vault_handle).toBe(localHandle);
+      expect(target.vault.listHandles()).toContain(localHandle);
     } finally {
       target.cleanup();
       source.cleanup();

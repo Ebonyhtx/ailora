@@ -1332,7 +1332,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           return {
             ok: false,
             deduplicated: true,
-            note: `A structured card ("${lastQuestionTitle}") was already emitted this turn. Combine follow-up items into a single card next turn or proceed in prose.`,
+            note: `A structured card ("${lastQuestionTitle}") is already shown in chat this turn and is visible to the user now. Do not call present_question again for the same decision and never tell the user the card failed or did not load; reply briefly referencing the existing card.`,
           };
         }
 
@@ -3403,7 +3403,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
 
     manage_commitment: tool({
       description:
-        'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible under Footprints -> Commitments (约定). The runtime automatically stores the user\'s verbatim original request as source_text; put only your concise supplemental instructions in reminder_text (never paraphrase over the original request, and never paste HTML/logs). Creating a `kind="agent"` task with `permission_mode="auto"` (or omitted) returns `pending_authorization: true` plus a confirmation slip for the user to choose automatic runs or ask-first; never claim it is scheduled or that its Watch goal exists until that slip is confirmed. When the user asks to confirm permission at creation time (for example "创建时先让我确认权限" or "创建前先问我"), use `permission_mode="auto"` so this slip is shown instead of creating silently. `permission_mode="ask"` creates immediately as an ask-each-time task and is only for a user who explicitly wants every run to ask later without a creation-time choice. Plain reminders and one-shot commitments never auto-create Watch (关注) goals; pass goal_id only when attaching to an existing goal. Recurring `kind="agent"` commitments do NOT auto-create a Watch goal unless the user explicitly asks to track/link one (`track_in_watch` defaults to false; pass true only when the user clearly wants a Watch goal), using optional `goal_title`/`goal_subtitle`. When the user asks for a recurring task and a Watch tracking goal together, pass `track_in_watch: true` directly instead of calling `manage_watch` first so the goal is created atomically with the routine on confirmation; only pass `goal_id` when a same-title active goal already exists (reuse it instead of duplicating). Pending slips must not create the routine or goal until out-of-band confirmation. NEVER create HTML files for reminders.',
+        'Create a one-shot timed reminder (e.g. delay_minutes=5), a recurring reminder, or a scheduled general agent task (`kind="agent"`, e.g. periodic web checks, monitoring, report generation) visible under Footprints -> Commitments (约定). The runtime automatically stores the user\'s verbatim original request as source_text; put only your concise supplemental instructions in reminder_text (never paraphrase over the original request, and never paste HTML/logs). Creating a `kind="agent"` task with `permission_mode="auto"` (or omitted) returns `pending_authorization: true` plus a confirmation slip for the user to choose automatic runs or ask-first; never claim it is scheduled or that its Watch goal exists until that slip is confirmed. When the user asks to confirm permission at creation time (for example "创建时先让我确认权限" or "创建前先问我"), use `permission_mode="auto"` so this slip is shown instead of creating silently; that slip itself is the permission-choice card (automatic runs vs ask-first), so never also call `present_question` for the permission choice. `permission_mode="ask"` creates immediately as an ask-each-time task and is only for a user who explicitly wants every run to ask later without a creation-time choice. Plain reminders and one-shot commitments never auto-create Watch (关注) goals; pass goal_id only when attaching to an existing goal. Recurring `kind="agent"` commitments do NOT auto-create a Watch goal unless the user explicitly asks to track/link one (`track_in_watch` defaults to false; pass true only when the user clearly wants a Watch goal), using optional `goal_title`/`goal_subtitle`. When the user asks for a recurring task and a Watch tracking goal together, pass `track_in_watch: true` directly instead of calling `manage_watch` first so the goal is created atomically with the routine on confirmation; only pass `goal_id` when a same-title active goal already exists (reuse it instead of duplicating). Pending slips must not create the routine or goal until out-of-band confirmation. NEVER create HTML files for reminders.',
       inputSchema: z.object({
         action: z
           .enum(['create_once', 'create_recurring', 'pause', 'resume'])
@@ -3577,11 +3577,14 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           readonly one_shot: boolean;
           readonly remind_at?: string | undefined;
         }): Record<string, unknown> => {
-          if (emittedQuestionCardInTurn && lastQuestionKind === 'question') {
+          if (emittedQuestionCardInTurn) {
             return {
               ok: false,
               deduplicated: true,
-              note: `A structured card ("${lastQuestionTitle}") was already emitted this turn. Do not create a second slip for the same decision; let the user answer the existing card or proceed in prose.`,
+              note:
+                lastQuestionKind === 'question'
+                  ? `A structured card ("${lastQuestionTitle}") is already shown in chat this turn and is visible to the user now. Do not create a second slip for the same decision; let the user answer the existing card or proceed in prose. Never tell the user a card failed or did not load.`
+                  : `A confirmation card ("${lastQuestionTitle}") is already shown in chat this turn and is visible to the user now. Do not create a duplicate slip; let the user decide the existing card first and create any other commitment in a later turn. Never tell the user the card failed or did not load.`,
             };
           }
           const msgId = `msg_${randomUUID()}`;
@@ -3738,7 +3741,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             pending_goal: willCreatePendingGoal
               ? { title: resolvedGoalTitle, subtitle: resolvedGoalSubtitle }
               : null,
-            note: 'A confirmation card is already shown and waiting for the user to allow automatic runs or ask first before the schedule and its Watch goal are created. Do not call present_question or present_media for this same decision; reply briefly and wait for the user to choose on that card.',
+            note: 'A confirmation card is already shown in chat and visible to the user, waiting for them to allow automatic runs or ask first before the schedule and its Watch goal are created. Do not call present_question or present_media for this same decision; reply briefly that the card is in chat and wait for the user to choose on it. Never claim the card failed or did not load.',
           };
         };
 

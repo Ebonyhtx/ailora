@@ -138,9 +138,11 @@ export class PermissionEngine {
     const runContext = readRunContext(db, request.run_id, request.routine_id);
     const effectiveRoutineId = request.routine_id ?? runContext.routineId ?? undefined;
     const dryRun = request.dry_run === true;
-    const deferConsumption =
-      request.defer_consumption === true &&
-      (classification.capability === 'email_recipient' || classification.capability === 'site');
+    // Deferred consumption is a caller contract ("finalize after the external action succeeds"),
+    // independent of capability classification: unclassified effects (for example an extension
+    // tab click whose structured effect cannot be observed) still use once approvals, and must
+    // not burn them before the dispatch outcome is known.
+    const deferConsumption = request.defer_consumption === true;
     const gate = this.options.approvalGate;
     const runnerPermissionBinding = request.detail?.runner_permission_request_id
       ? { runner_permission_request_id: request.detail.runner_permission_request_id }
@@ -389,29 +391,7 @@ export class PermissionEngine {
         if (!dryRun && !deferConsumption) {
           // A grant satisfied this action; retire any matching active once-approval so the
           // same single-use authorization cannot later allow a second action after a revoke.
-          const matchingApproval = gate.findActiveApprovalForRun({
-            connector: request.connector,
-            destination,
-            use_case: useCase,
-            run_id: request.run_id,
-            ...runnerPermissionBinding,
-            risk_tier: riskTier,
-            nowMs,
-          });
-          if (matchingApproval) {
-            try {
-              this.consumeApprovalForRequest({
-                approvalId: matchingApproval.id,
-                request,
-                actor,
-                riskTier,
-                nowMs,
-              });
-            } catch {
-              // The grant remains the authorization source of record; a raced/expired approval
-              // simply stays outside this allow path.
-            }
-          }
+          this.retireMatchingActiveApproval({ request, actor, riskTier, nowMs });
         }
         return {
           outcome: 'allow',
@@ -633,81 +613,34 @@ export class PermissionEngine {
       }
     } else if (request.approval_id) {
       if (deferConsumption) {
-        const approval = gate.getById(request.approval_id);
-        const invalid = (error: AiloraError): PermissionDecision => ({
-          outcome: 'ask_user',
-          reason_code: 'approval_invalid',
-          policy: 'approval',
-          error,
-        });
-        if (!approval) {
-          return invalid(
-            new AiloraError('ERR_APPROVAL_REQUIRED', `Approval "${request.approval_id}" not found`),
-          );
-        }
-        if (approval.status === 'pending') {
-          return invalid(
-            new AiloraError(
-              'ERR_APPROVAL_REQUIRED',
-              `Approval "${request.approval_id}" is still pending`,
-            ),
-          );
-        }
-        if (
-          approval.scope !== 'once' ||
-          approval.connector !== request.connector ||
-          approval.destination !== request.destination ||
-          approval.use_case !== request.use_case ||
-          approval.run_id !== request.run_id ||
-          (riskTier === 'high' && approval.risk_tier !== 'high')
-        ) {
-          return invalid(
-            new AiloraError(
-              'ERR_APPROVAL_MISMATCH',
-              'The supplied approval id is not active for this exact action',
-            ),
-          );
-        }
-        if (
-          approval.status === 'expired' ||
-          (approval.expires_at !== null && nowMs >= Date.parse(approval.expires_at))
-        ) {
-          return invalid(
-            new AiloraError(
-              'ERR_APPROVAL_EXPIRED',
-              `Approval "${request.approval_id}" has expired`,
-            ),
-          );
-        }
-        if (
-          approval.status === 'denied' ||
-          !isApprovalGrantActiveForRequest(approval, {
+        try {
+          const approval = gate.validateOnceApproval(request.approval_id, {
             connector: request.connector,
             destination: request.destination,
             use_case: request.use_case,
             run_id: request.run_id,
+            ...runnerPermissionBinding,
+            risk_tier: riskTier,
+            actor,
             nowMs,
-          })
-        ) {
-          return invalid(
-            new AiloraError(
-              'ERR_APPROVAL_DENIED',
-              `Approval "${request.approval_id}" is no longer valid (consumed or inactive)`,
-              {
-                details: {
-                  reason_code: 'approval_invalid',
-                  approval_id: request.approval_id,
-                },
-              },
-            ),
-          );
+          });
+          return {
+            outcome: 'allow',
+            reason_code: 'approval_once',
+            policy: 'approval',
+            source: { mode: 'approval', approval, deferred: true },
+          };
+        } catch (error) {
+          if (error instanceof AiloraError) {
+            return {
+              outcome: 'ask_user',
+              reason_code: 'approval_invalid',
+              policy: 'approval',
+              error,
+            };
+          }
+          throw error;
         }
-        return {
-          outcome: 'allow',
-          reason_code: 'approval_once',
-          policy: 'approval',
-          source: { mode: 'approval', approval, deferred: true },
-        };
       }
       try {
         const approval = this.consumeApprovalForRequest({
@@ -893,6 +826,10 @@ export class PermissionEngine {
             ),
           };
         }
+        // Match the non-deferred grant path: once a grant has satisfied the action, retire any
+        // matching active once-approval so a later grant revoke cannot leave a dangling single-use
+        // authorization behind.
+        this.retireMatchingActiveApproval({ request, actor, riskTier, nowMs });
         return { consumed: true, grant_id: consumed.id };
       }
       if (input.source.mode === 'approval') {
@@ -914,6 +851,39 @@ export class PermissionEngine {
         consumed: false,
         ...(error instanceof AiloraError ? { error } : {}),
       };
+    }
+  }
+
+  private retireMatchingActiveApproval(input: {
+    readonly request: PermissionRequest;
+    readonly actor: string;
+    readonly riskTier: RiskTier;
+    readonly nowMs: number;
+  }): void {
+    const request = input.request;
+    const matchingApproval = this.options.approvalGate.findActiveApprovalForRun({
+      connector: request.connector,
+      destination: request.destination.trim(),
+      use_case: request.use_case.trim(),
+      run_id: request.run_id,
+      ...(request.detail?.runner_permission_request_id
+        ? { runner_permission_request_id: request.detail.runner_permission_request_id }
+        : {}),
+      risk_tier: input.riskTier,
+      nowMs: input.nowMs,
+    });
+    if (!matchingApproval) return;
+    try {
+      this.consumeApprovalForRequest({
+        approvalId: matchingApproval.id,
+        request,
+        actor: input.actor,
+        riskTier: input.riskTier,
+        nowMs: input.nowMs,
+      });
+    } catch {
+      // The grant remains the authorization source of record; a raced/expired approval
+      // simply stays outside this allow path.
     }
   }
 

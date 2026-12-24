@@ -426,14 +426,46 @@ const PAYMENT_TEXT_RE =
 const CAPTCHA_SELECTOR =
   'iframe[src*="captcha" i], .captcha, #captcha, [data-captcha], [class*="captcha" i], [id*="captcha" i]';
 
-const PAYMENT_AMOUNT_CONTEXT_RE =
-  /(?:total|subtotal|amount\s+due|amount|due|pay(?:ment)?|grand\s+total|合计|总计|总额|应付|实付|订单金额|支付金额|金额)/i;
+const PAYMENT_AMOUNT_CONTEXT_WEIGHTS: readonly (readonly [RegExp, number])[] = [
+  [
+    /\b(?:grand\s+total|amount\s+due|balance\s+due)\b|订单金额|支付金额|合计|总计|总额|应付|实付/gi,
+    4,
+  ],
+  [/\btotal\b|总价/gi, 3],
+  [/\b(?:pay(?:ment)?|amount|due)\b|金额/gi, 2],
+  [/\bsubtotal\b|小计/gi, 1],
+];
 const PAYMENT_AMOUNT_NUMBER = String.raw`(?<![\d.,])(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?!\d)(?!,\d)(?!\.\d)`;
 const USD_AMOUNT_PATTERNS: readonly RegExp[] = [
   new RegExp(String.raw`(?<![A-Za-z])(?:US\$|\$)\s*${PAYMENT_AMOUNT_NUMBER}`, 'gi'),
   new RegExp(String.raw`\bUSD\s*${PAYMENT_AMOUNT_NUMBER}`, 'gi'),
   new RegExp(String.raw`${PAYMENT_AMOUNT_NUMBER}\s*(?:USD\b|美元)`, 'gi'),
 ];
+// Any non-USD currency amount on the page makes the USD hint ambiguous (mixed-currency
+// checkout, converted approximations, etc.), so the hint fails closed instead of picking one.
+const NON_USD_AMOUNT_RES: readonly RegExp[] = [
+  /\b(?:HK|CA|AU|SG|NZ|NT|TW|MX|C|A|S|R)\$\s*\d/i,
+  /[€£¥￥]\s*\d/,
+  /\b(?:EUR|GBP|JPY|CNY|RMB|HKD|CAD|AUD|SGD|NZD|CHF|KRW|INR|TWD|MXN)\s*\$?\s*\d/i,
+  /\d[\d.,]*\s*元/,
+  /\d[\d.,]*\s*(?:EUR|GBP|JPY|CNY|RMB|HKD|CAD|AUD|SGD|NZD|CHF|KRW|INR|TWD|MXN)\b/i,
+];
+
+function paymentAmountContextScore(text: string, index: number): number {
+  const window = text.slice(Math.max(0, index - 48), index);
+  let nearest: { readonly end: number; readonly weight: number } | null = null;
+  for (const [pattern, weight] of PAYMENT_AMOUNT_CONTEXT_WEIGHTS) {
+    pattern.lastIndex = 0;
+    for (const match of window.matchAll(pattern)) {
+      if (match.index === undefined) continue;
+      const end = match.index + match[0].length;
+      if (!nearest || end > nearest.end || (end === nearest.end && weight > nearest.weight)) {
+        nearest = { end, weight };
+      }
+    }
+  }
+  return nearest?.weight ?? 0;
+}
 
 /**
  * Best-effort USD amount hint copied from visible page text for the human payment card.
@@ -442,6 +474,7 @@ const USD_AMOUNT_PATTERNS: readonly RegExp[] = [
  * undefined so range checks fail closed instead of guessing a potentially smaller number.
  */
 export function extractPaymentAmountUsd(text: string): number | undefined {
+  if (NON_USD_AMOUNT_RES.some((pattern) => pattern.test(text))) return undefined;
   const candidates: Array<{
     readonly value: number;
     readonly index: number;
@@ -452,19 +485,18 @@ export function extractPaymentAmountUsd(text: string): number | undefined {
     for (const match of text.matchAll(pattern)) {
       const raw = match[1];
       if (!raw || match.index === undefined) continue;
+      // A leading minus/unicode minus marks a credit/refund/adjustment, not the amount due.
+      if (/[-\u2212]\s*$/.test(text.slice(0, match.index))) continue;
       const value = Number(raw.replaceAll(',', ''));
       if (!Number.isFinite(value) || value < 0) continue;
       candidates.push({ value, index: match.index, length: match[0].length });
     }
   }
   if (candidates.length === 0) return undefined;
-  const scored = candidates.map((candidate) => {
-    const before = text.slice(Math.max(0, candidate.index - 36), candidate.index);
-    return {
-      ...candidate,
-      score: PAYMENT_AMOUNT_CONTEXT_RE.test(before) ? 1 : 0,
-    };
-  });
+  const scored = candidates.map((candidate) => ({
+    ...candidate,
+    score: paymentAmountContextScore(text, candidate.index),
+  }));
   const topScore = Math.max(...scored.map((candidate) => candidate.score));
   const values = [
     ...new Set(

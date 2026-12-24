@@ -432,4 +432,44 @@ describe('ADR-0053 connector policy honesty and unified authorization view', () 
       db.close();
     }
   });
+
+  it('keeps earlier autonomous actions visible after more than 120 local project steps', () => {
+    const db = setup();
+    try {
+      const at = (offsetMs: number): string => new Date(T0 + offsetMs).toISOString();
+      appendAuditLog(db, {
+        actor: 'system:permission-engine',
+        plane: 'approval',
+        action: 'permission.auto_allowed',
+        targetRef: 'ag_old_read',
+        metadata: {
+          reason_code: 'autonomy_grant',
+          kind: 'read_source',
+          use_case: 'worker_web_fetch',
+          destination: 'old.example.com',
+        },
+        timestamp: at(0),
+      });
+      for (let i = 0; i < 140; i += 1) {
+        appendAuditLog(db, {
+          actor: 'system:permission-engine',
+          plane: 'approval',
+          action: 'permission.auto_allowed',
+          targetRef: `run_local_${i}`,
+          metadata: {
+            reason_code: 'own_workspace_reversible',
+            kind: 'project',
+            use_case: 'worker_shell_exec',
+            destination: `command ${i}`,
+          },
+          timestamp: at(1_000 + i),
+        });
+      }
+      const items = listPermissionActivity(db, 8);
+      expect(items.map((item) => item.summary_zh)).toEqual(['自己读取了 old.example.com']);
+      expect(JSON.stringify(items)).not.toContain('自己在项目里处理了一步');
+    } finally {
+      db.close();
+    }
+  });
 });

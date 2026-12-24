@@ -2988,7 +2988,19 @@ export async function planAndRestoreBackup(
           usedEmailHandles.add(candidate);
           return candidate;
         };
-        for (const { row: account } of restoredEmailAccounts) {
+        const emailConnectionIdentity = (row: {
+          readonly address: string;
+          readonly smtp_host: string;
+          readonly smtp_port: number;
+          readonly secure: number;
+          readonly username: string;
+        }): string =>
+          `${row.address}\u0000${row.smtp_host}\u0000${row.smtp_port}\u0000${row.secure}\u0000${row.username}`;
+        const restoredEmailIds = new Set(restoredEmailAccounts.map(({ row }) => row.id));
+        const unRestoredEmailRows = existingEmailAccounts.filter(
+          (row) => !restoredEmailIds.has(row.id),
+        );
+        const restoredEmailPlan = restoredEmailAccounts.map(({ row: account }) => {
           const existing = existingEmailById.get(account.id);
           const sameConnection =
             existing !== undefined &&
@@ -2997,15 +3009,44 @@ export async function planAndRestoreBackup(
             existing.smtp_port === account.smtp_port &&
             existing.secure === account.secure &&
             existing.username === account.username;
-          const localHandleSharedWithOtherRow =
-            existing !== undefined &&
-            existingEmailAccounts.some(
-              (row) => row.id !== existing.id && row.vault_handle === existing.vault_handle,
-            );
-          const vaultHandle =
-            sameConnection && !localHandleSharedWithOtherRow
-              ? existing.vault_handle
-              : freshEmailRestoreHandle();
+          return {
+            account,
+            existing,
+            sameConnection,
+            identity: emailConnectionIdentity(account),
+          };
+        });
+        // Final handle decisions consider which shared rows still exist after this restore.
+        // A same-connection account keeps its local handle when every other final row that
+        // references the handle has the same connection identity; rows being rebound in this
+        // restore no longer count as sharing it. Ambiguous shared handles get a fresh handle.
+        const restoredKeepersByHandle = new Map<string, typeof restoredEmailPlan>();
+        for (const item of restoredEmailPlan) {
+          if (!item.sameConnection || !item.existing) continue;
+          const list = restoredKeepersByHandle.get(item.existing.vault_handle) ?? [];
+          list.push(item);
+          restoredKeepersByHandle.set(item.existing.vault_handle, list);
+        }
+        const emailHandlePlan = new Map<string, string>();
+        for (const item of restoredEmailPlan) {
+          if (!item.sameConnection || !item.existing) {
+            emailHandlePlan.set(item.account.id, freshEmailRestoreHandle());
+            continue;
+          }
+          const handle = item.existing.vault_handle;
+          const conflictsUnrestored = unRestoredEmailRows.some(
+            (row) => row.vault_handle === handle && emailConnectionIdentity(row) !== item.identity,
+          );
+          const conflictsRestored = (restoredKeepersByHandle.get(handle) ?? []).some(
+            (other) => other.account.id !== item.account.id && other.identity !== item.identity,
+          );
+          emailHandlePlan.set(
+            item.account.id,
+            conflictsUnrestored || conflictsRestored ? freshEmailRestoreHandle() : handle,
+          );
+        }
+        for (const { row: account } of restoredEmailAccounts) {
+          const vaultHandle = emailHandlePlan.get(account.id) ?? freshEmailRestoreHandle();
           db.prepare(
             `INSERT INTO email_accounts (
                id, address, display_name, smtp_host, smtp_port, secure, username,
@@ -3052,8 +3093,19 @@ export async function planAndRestoreBackup(
             for (const handle of staleEmailHandles) {
               try {
                 removeSecret(handle);
-              } catch {
-                // A locked or already-removed vault secret needs no cleanup.
+              } catch (error) {
+                // A locked vault must not make cleanup silently disappear: keep the restore
+                // committed, but record an audit trail so maintenance can follow up.
+                appendAuditLog(db, {
+                  actor: 'system:backup-restore',
+                  plane: 'vault',
+                  action: 'backup.vault_cleanup_failed',
+                  targetRef: handle,
+                  metadata: {
+                    kind: 'email_account_rebind',
+                    error_code: error instanceof AiloraError ? error.code : 'unknown',
+                  },
+                });
               }
             }
           });

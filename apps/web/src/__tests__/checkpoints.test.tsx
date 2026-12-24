@@ -115,6 +115,19 @@ describe('ADR-0050 checkpoint card and evidence rendering', () => {
     const eyebrow = view.container.querySelector('.slip-card-eyebrow');
     expect(eyebrow?.textContent).toBe('请你确认交付');
     expect(eyebrow?.textContent).not.toContain('·');
+    const english = render(
+      <CheckpointCard
+        slip={slip}
+        locale="en-US"
+        nowMs={NOW}
+        busy={false}
+        error={null}
+        onDecide={() => undefined}
+      />,
+    );
+    const enEyebrow = english.container.querySelector('.slip-card-eyebrow');
+    expect(enEyebrow?.textContent).toBe('Delivery checkpoint');
+    expect(enEyebrow?.textContent).not.toContain('·');
   });
 
   it('marks a merged browser payment amount as copied from page text when no balance note is present', () => {
@@ -1255,6 +1268,12 @@ describe('请示 reminders: merged, deduplicated, dismissible, and opt-in visibl
     expect(within(section).queryByText('等待你确认：外发本周书单邮件')).toBeNull();
     // Pending-request duplicates stay in the ledger below, not in reminders.
     expect(screen.getAllByText('外发本周书单邮件')).toHaveLength(1);
+    // The requests section separates leading reminders from request rows with both layout
+    // spacing and a subtle divider instead of stacking them flush.
+    expect(section.parentElement?.className).toContain('space-y-4');
+    const requestList = screen.getByText('外发本周书单邮件').closest('ul');
+    expect(requestList?.className).toContain('pt-4');
+    expect(requestList?.className).toContain('border-t');
 
     const runRow = within(section).getByText('任务「整理」已完成').closest('li') as HTMLElement;
     fireEvent.click(within(runRow).getByRole('button', { name: '任务「整理」已完成' }));

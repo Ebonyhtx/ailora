@@ -1384,6 +1384,54 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     }
   });
 
+  it('keeps the correction retry tool-less when the first attempt already emitted a card or receipt', async () => {
+    const ctx = createAgentTestCtx({
+      streams: [
+        toolCallStream('present_question', {
+          card_kind: 'question',
+          title: '先定个方向',
+          questions: [
+            {
+              id: 'q1',
+              prompt: '想写哪一种？',
+              kind: 'single_select',
+              required: true,
+              options: [
+                { id: 'essay', label: '随笔' },
+                { id: 'story', label: '短故事' },
+              ],
+            },
+          ],
+        }),
+        rawTextStream('Not a structured response.'),
+        textStream('卡片已经在上面，等你选一下。'),
+      ],
+    });
+    try {
+      const outcome = await ctx.router.handleUserTurn({
+        threadId: 'thread_main',
+        text: '先让我选个方向。',
+      });
+      expect(ctx.llmCalls()).toBe(3);
+      expect(outcome.kind).toBe('direct_reply');
+      const retryRequest = ctx.streamRequests[2] as Record<string, unknown>;
+      expect((ctx.streamRequests[0] as Record<string, unknown>)['tools']).toBeDefined();
+      expect(retryRequest['tools']).toBeUndefined();
+      expect(JSON.stringify(retryRequest)).toContain('No tools are available');
+      expect(JSON.stringify(retryRequest)).not.toContain('Your tools are still available');
+      const cards = ctx.db
+        .prepare('SELECT card_kind, title, status FROM interaction_cards')
+        .all() as Array<{ card_kind: string; title: string; status: string }>;
+      expect(cards).toEqual([{ card_kind: 'question', title: '先定个方向', status: 'pending' }]);
+      const receipts = ctx.db
+        .prepare('SELECT tool_name, status FROM action_receipts')
+        .all() as Array<{ tool_name: string; status: string }>;
+      expect(receipts).toEqual([{ tool_name: 'present_question', status: 'ok' }]);
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it('returns a structured turn error without an assistant bubble when the structured retry is also malformed', async () => {
     const ctx = createAgentTestCtx({
       streams: [rawTextStream('已经写好了，都放进收藏了。'), rawTextStream('还是不对。')],

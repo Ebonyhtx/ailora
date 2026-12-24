@@ -584,6 +584,118 @@ export class ApprovalGate {
   }
 
   /**
+   * Validates a once approval against the exact action tuple WITHOUT consuming it. Expired
+   * rows are marked/audited exactly like `verifyAndConsumeGrant` so a deferred pre-authorization
+   * keeps the same error codes and expiry side effects while waiting for the action outcome.
+   */
+  validateOnceApproval(approvalId: string, request: VerifyGrantRequest): ApprovalRecord {
+    const nowMs = request.nowMs ?? Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const checked = withImmediateTxIfNeeded(this.db, () =>
+      this.validateOnceApprovalInTx(approvalId, request, nowMs, nowIso),
+    );
+    if (checked.status === 'expired') {
+      throw new AiloraError('ERR_APPROVAL_EXPIRED', checked.message);
+    }
+    return checked.record;
+  }
+
+  private validateOnceApprovalInTx(
+    approvalId: string,
+    request: VerifyGrantRequest,
+    nowMs: number,
+    nowIso: string,
+  ):
+    | { readonly status: 'ok'; readonly record: ApprovalRecord }
+    | { readonly status: 'expired'; readonly message: string } {
+    const existing = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(approvalId) as
+      ApprovalRow | undefined;
+    if (!existing) {
+      throw new AiloraError('ERR_APPROVAL_REQUIRED', `Approval "${approvalId}" not found`);
+    }
+
+    const record = rowToRecord(existing);
+
+    if (record.expires_at !== null && nowMs >= Date.parse(record.expires_at)) {
+      if (record.status === 'pending' || record.status === 'approved') {
+        this.db.prepare("UPDATE approvals SET status = 'expired' WHERE id = ?").run(approvalId);
+        this.syncApprovalCardMessage(existing.card_message_id, 'expired', nowIso);
+        appendAuditLog(this.db, {
+          actor: request.actor ?? 'system:capability',
+          plane: 'approval',
+          action: 'approval.expired',
+          targetRef: approvalId,
+          metadata: { expires_at: record.expires_at },
+          timestamp: nowIso,
+        });
+      }
+      return { status: 'expired', message: `Approval "${approvalId}" has expired` };
+    }
+
+    if (record.status === 'expired') {
+      return { status: 'expired', message: `Approval "${approvalId}" is expired` };
+    }
+    if (record.status === 'pending') {
+      throw new AiloraError('ERR_APPROVAL_REQUIRED', `Approval "${approvalId}" is still pending`);
+    }
+    if (record.status === 'denied') {
+      throw new AiloraError('ERR_APPROVAL_DENIED', `Approval "${approvalId}" was denied`, {
+        details: { reason_code: 'approval_invalid', approval_id: approvalId },
+      });
+    }
+    if (record.scope !== 'once') {
+      throw new AiloraError(
+        'ERR_APPROVAL_MISMATCH',
+        'Legacy run/always approvals are history only; use a server-offered autonomy grant',
+      );
+    }
+
+    if (
+      record.connector !== request.connector ||
+      record.destination !== request.destination ||
+      record.use_case !== request.use_case ||
+      record.run_id !== request.run_id
+    ) {
+      throw new AiloraError(
+        'ERR_APPROVAL_MISMATCH',
+        'Approval 4-tuple does not match requested capability action',
+      );
+    }
+    if (request.risk_tier === 'high' && record.risk_tier !== 'high') {
+      throw new AiloraError(
+        'ERR_APPROVAL_MISMATCH',
+        'High-risk actions require a high-risk once-only approval',
+      );
+    }
+    if (request.runner_permission_request_id) {
+      const action = parseApprovalActionContext(existing.context_json);
+      if (action?.['runner_permission_request_id'] !== request.runner_permission_request_id) {
+        throw new AiloraError(
+          'ERR_APPROVAL_MISMATCH',
+          'Approval does not match the structured runner permission request',
+        );
+      }
+    }
+
+    if (
+      !isApprovalGrantActiveForRequest(record, {
+        connector: request.connector,
+        destination: request.destination,
+        use_case: request.use_case,
+        run_id: request.run_id,
+        nowMs,
+      })
+    ) {
+      throw new AiloraError(
+        'ERR_APPROVAL_DENIED',
+        `Approval "${approvalId}" is no longer valid (consumed or inactive)`,
+        { details: { reason_code: 'approval_invalid', approval_id: approvalId } },
+      );
+    }
+    return { status: 'ok', record };
+  }
+
+  /**
    * Fail-closed 4-tuple verification and atomic single-use grant consumption inside `BEGIN IMMEDIATE`.
    */
   verifyAndConsumeGrant(approvalId: string, request: VerifyGrantRequest): ApprovalRecord {
@@ -599,100 +711,13 @@ export class ApprovalGate {
             readonly code: 'ERR_APPROVAL_EXPIRED';
             readonly message: string;
           } => {
-        const existing = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(approvalId) as
-          ApprovalRow | undefined;
-        if (!existing) {
-          throw new AiloraError('ERR_APPROVAL_REQUIRED', `Approval "${approvalId}" not found`);
-        }
-
-        const record = rowToRecord(existing);
-
-        if (record.expires_at !== null && nowMs >= Date.parse(record.expires_at)) {
-          if (record.status === 'pending' || record.status === 'approved') {
-            this.db.prepare("UPDATE approvals SET status = 'expired' WHERE id = ?").run(approvalId);
-            this.syncApprovalCardMessage(existing.card_message_id, 'expired', nowIso);
-            appendAuditLog(this.db, {
-              actor: request.actor ?? 'system:capability',
-              plane: 'approval',
-              action: 'approval.expired',
-              targetRef: approvalId,
-              metadata: { expires_at: record.expires_at },
-              timestamp: nowIso,
-            });
-          }
+        const checked = this.validateOnceApprovalInTx(approvalId, request, nowMs, nowIso);
+        if (checked.status === 'expired') {
           return {
             status: 'error',
             code: 'ERR_APPROVAL_EXPIRED',
-            message: `Approval "${approvalId}" has expired`,
+            message: checked.message,
           };
-        }
-
-        if (record.status === 'expired') {
-          return {
-            status: 'error',
-            code: 'ERR_APPROVAL_EXPIRED',
-            message: `Approval "${approvalId}" is expired`,
-          };
-        }
-        if (record.status === 'pending') {
-          throw new AiloraError(
-            'ERR_APPROVAL_REQUIRED',
-            `Approval "${approvalId}" is still pending`,
-          );
-        }
-        if (record.status === 'denied') {
-          throw new AiloraError('ERR_APPROVAL_DENIED', `Approval "${approvalId}" was denied`, {
-            details: { reason_code: 'approval_invalid', approval_id: approvalId },
-          });
-        }
-        if (record.scope !== 'once') {
-          throw new AiloraError(
-            'ERR_APPROVAL_MISMATCH',
-            'Legacy run/always approvals are history only; use a server-offered autonomy grant',
-          );
-        }
-
-        if (
-          record.connector !== request.connector ||
-          record.destination !== request.destination ||
-          record.use_case !== request.use_case ||
-          record.run_id !== request.run_id
-        ) {
-          throw new AiloraError(
-            'ERR_APPROVAL_MISMATCH',
-            'Approval 4-tuple does not match requested capability action',
-          );
-        }
-        if (request.risk_tier === 'high' && record.risk_tier !== 'high') {
-          throw new AiloraError(
-            'ERR_APPROVAL_MISMATCH',
-            'High-risk actions require a high-risk once-only approval',
-          );
-        }
-        if (request.runner_permission_request_id) {
-          const action = parseApprovalActionContext(existing.context_json);
-          if (action?.['runner_permission_request_id'] !== request.runner_permission_request_id) {
-            throw new AiloraError(
-              'ERR_APPROVAL_MISMATCH',
-              'Approval does not match the structured runner permission request',
-            );
-          }
-        }
-
-        if (
-          !isApprovalGrantActiveForRequest(record, {
-            connector: request.connector,
-            destination: request.destination,
-            use_case: request.use_case,
-            run_id: request.run_id,
-            nowMs,
-          })
-        ) {
-          throw new AiloraError(
-            'ERR_APPROVAL_DENIED',
-            `Approval "${approvalId}" is no longer valid (consumed or inactive)`,
-            { details: { reason_code: 'approval_invalid', approval_id: approvalId } },
-          );
         }
 
         const updateRes = this.db
@@ -720,7 +745,7 @@ export class ApprovalGate {
             connector: request.connector,
             destination: request.destination,
             use_case: request.use_case,
-            scope: record.scope,
+            scope: checked.record.scope,
           },
           timestamp: nowIso,
         });

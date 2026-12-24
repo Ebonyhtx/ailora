@@ -941,28 +941,6 @@ export class BrowserSessionManager implements BrowserSessionPort {
     };
   }
 
-  private async authorizeSiteBrowserAction(input: {
-    readonly session: BrowserSessionRow;
-    readonly request: BrowserActionRequest;
-    readonly useCase:
-      | 'browser_navigate'
-      | 'browser_snapshot'
-      | 'browser_scroll'
-      | 'browser_screenshot'
-      | 'browser_click'
-      | 'browser_type';
-    readonly origin: string;
-    readonly effects: readonly BrowserStructuredEffect[];
-    readonly action?: 'click' | 'type' | undefined;
-    readonly impactSummary: string;
-    readonly preferActiveApproval?: boolean | undefined;
-    readonly deferConsumption?: boolean | undefined;
-  }): Promise<AuthorizedActionSource | undefined> {
-    const request = this.buildSiteBrowserAuthorizationRequest(input);
-    if (!request) return undefined;
-    return this.requireAuthorizer().authorize(request);
-  }
-
   private finalizeDeferredSiteAuthorization(
     source: AuthorizedActionSource | undefined,
     request: AuthorizedActionRequest | undefined,
@@ -1932,41 +1910,46 @@ export class BrowserSessionManager implements BrowserSessionPort {
     const isPaymentInteraction =
       (input.action === 'click' || input.action === 'type') &&
       snapshot?.looks_like_payment === true;
+    let readOnlyDeferred:
+      | {
+          readonly source: AuthorizedActionSource | undefined;
+          readonly request: AuthorizedActionRequest;
+        }
+      | undefined;
     if (isPaymentInteraction) {
       await this.verifyPaymentApproval(row, input, destination, actor);
     } else if (actor === 'agent') {
-      if (input.action === 'navigate') {
-        const origin = validatedNavigateUrl ? originFromUrl(validatedNavigateUrl) : null;
+      const readOnlyUseCase =
+        input.action === 'navigate'
+          ? 'browser_navigate'
+          : input.action === 'snapshot'
+            ? 'browser_snapshot'
+            : input.action === 'scroll'
+              ? 'browser_scroll'
+              : input.action === 'screenshot'
+                ? 'browser_screenshot'
+                : null;
+      if (readOnlyUseCase) {
+        const origin =
+          input.action === 'navigate'
+            ? validatedNavigateUrl
+              ? originFromUrl(validatedNavigateUrl)
+              : null
+            : this.currentSiteOrigin(row);
         if (origin && origin !== 'about:blank') {
-          await this.authorizeSiteBrowserAction({
+          const request = this.buildSiteBrowserAuthorizationRequest({
             session: row,
             request: input,
-            useCase: 'browser_navigate',
+            useCase: readOnlyUseCase,
             origin,
             effects: ['read_only'],
             impactSummary: `查看 ${origin.replace(/^https?:\/\//, '')} 的页面`,
+            deferConsumption: true,
           });
-        }
-      } else if (
-        input.action === 'snapshot' ||
-        input.action === 'scroll' ||
-        input.action === 'screenshot'
-      ) {
-        const origin = this.currentSiteOrigin(row);
-        if (origin) {
-          await this.authorizeSiteBrowserAction({
-            session: row,
-            request: input,
-            useCase:
-              input.action === 'snapshot'
-                ? 'browser_snapshot'
-                : input.action === 'scroll'
-                  ? 'browser_scroll'
-                  : 'browser_screenshot',
-            origin,
-            effects: ['read_only'],
-            impactSummary: `查看 ${origin.replace(/^https?:\/\//, '')} 的页面`,
-          });
+          if (request) {
+            const source = await this.requireAuthorizer().authorize(request);
+            readOnlyDeferred = { source, request };
+          }
         }
       }
     }
@@ -2085,6 +2068,13 @@ export class BrowserSessionManager implements BrowserSessionPort {
     }
     if (row.provider === 'extension-tab') {
       const result = await this.runExtensionAction(row, input, nowIso);
+      if (result.ok && readOnlyDeferred) {
+        this.finalizeDeferredSiteAuthorization(
+          readOnlyDeferred.source,
+          readOnlyDeferred.request,
+          row,
+        );
+      }
       return result;
     }
     const unguarded = isPaymentInteraction || actor === 'user';
@@ -2094,6 +2084,13 @@ export class BrowserSessionManager implements BrowserSessionPort {
       nowIso,
       unguarded ? { unguarded: true } : undefined,
     );
+    if (result.ok && readOnlyDeferred) {
+      this.finalizeDeferredSiteAuthorization(
+        readOnlyDeferred.source,
+        readOnlyDeferred.request,
+        row,
+      );
+    }
     this.recordActionResult(row.id, actor, input.action, result, nowIso);
     return result;
   }

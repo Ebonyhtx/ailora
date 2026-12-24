@@ -389,6 +389,22 @@ describe('Browser payment USD hint extraction', () => {
     // Non-USD dollar currencies and other currencies are never mislabeled as USD.
     expect(extractPaymentAmountUsd('Total HK$12.50')).toBeUndefined();
     expect(extractPaymentAmountUsd('合计 ￥12.50')).toBeUndefined();
+    // Trailing ISO codes, mixed-currency pages and converted approximations fail closed.
+    expect(extractPaymentAmountUsd('Total $12.50 CAD')).toBeUndefined();
+    expect(extractPaymentAmountUsd('CAD $12.50')).toBeUndefined();
+    expect(extractPaymentAmountUsd('HK$12.50 (approx. US$1.60)')).toBeUndefined();
+    expect(extractPaymentAmountUsd('总计 ¥100 (约 $14)')).toBeUndefined();
+    expect(extractPaymentAmountUsd('Total €11.50 (≈ $12.50)')).toBeUndefined();
+    expect(extractPaymentAmountUsd('Total $12.50 EUR')).toBeUndefined();
+    // Negative amounts are adjustments/refunds, not the amount due.
+    expect(extractPaymentAmountUsd('-$12.50')).toBeUndefined();
+    expect(extractPaymentAmountUsd('Total -$12.50')).toBeUndefined();
+    expect(extractPaymentAmountUsd('Total - $12.50')).toBeUndefined();
+    // Explicit USD markers still work alongside an USD code suffix.
+    expect(extractPaymentAmountUsd('Total $12.50 USD')).toBe(12.5);
+    // A strong total context outranks a subtotal when both appear on the page.
+    expect(extractPaymentAmountUsd('Subtotal $10.00 Total $12.50')).toBe(12.5);
+    expect(extractPaymentAmountUsd('Grand total $12.50 (subtotal $10.00)')).toBe(12.5);
     // Multiple unrelated USD amounts without a total/amount context fail closed.
     expect(extractPaymentAmountUsd('Was $99, now $12.50')).toBeUndefined();
     // Multiple conflicting amounts at the same contextual score fail closed.
@@ -1432,6 +1448,117 @@ describe('Wave 5 — CAPTCHA login flow, bridge tokens and connector hardening',
       });
       expect(revokeRes.status).toBe(200);
       expect(bridge.isConnected(p2.id)).toBe(false);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('defers extension-tab approval and read-only site consumption until bridge dispatch succeeds', async () => {
+    const h = createHarness();
+    try {
+      const bridge = h.bridge;
+      const pairing = bridge.createPairingToken('Chrome Deferred', h.deviceId, T0);
+      bridge.grantTab(pairing.id, { tabId: 'tab_deferred', origin: 'https://docs.example.com' });
+      let failDispatch = true;
+      bridge.attachConnection(pairing.id, (frame) => {
+        if (frame['type'] !== 'action') return;
+        const requestId = String(frame['request_id']);
+        queueMicrotask(() => {
+          if (failDispatch) {
+            bridge.handleClientFrame(pairing.id, {
+              type: 'action_result',
+              request_id: requestId,
+              ok: false,
+              error: 'bridge offline',
+            });
+            return;
+          }
+          bridge.handleClientFrame(pairing.id, {
+            type: 'action_result',
+            request_id: requestId,
+            ok: true,
+            result: {
+              url: String(frame['url'] ?? 'https://docs.example.com/page'),
+              title: 'Docs',
+              text: 'Docs page body',
+            },
+          });
+        });
+      });
+      const grantId = grantSite(h, 'https://docs.example.com', { task_id: 'run_web_1' });
+      const grants = new AutonomyGrantStore(h.db);
+      const session = await h.sessionManager.openSession({
+        runId: 'run_web_1',
+        provider: 'extension-tab',
+        tabId: 'tab_deferred',
+      });
+
+      // A failed extension navigation must not burn the read-only task grant.
+      await expect(
+        h.sessionManager.performAction({
+          session_id: session.id,
+          action: 'navigate',
+          url: 'https://docs.example.com/page',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_BROWSER_BRIDGE_UNAVAILABLE' });
+      expect(grants.getById(grantId)?.used_count).toBe(0);
+
+      failDispatch = false;
+      const nav = await h.sessionManager.performAction({
+        session_id: session.id,
+        action: 'navigate',
+        url: 'https://docs.example.com/page',
+      });
+      expect(nav.ok).toBe(true);
+      expect(grants.getById(grantId)?.used_count).toBe(1);
+
+      // A failed extension click must not consume the explicit once approval.
+      const once = h.approvalGate.createPendingApproval({
+        runId: 'run_web_1',
+        cardMessageId: 'msg_ext_deferred',
+        connector: 'browser',
+        destination: 'https://docs.example.com',
+        useCase: 'browser_click',
+        impactSummary: '在 docs.example.com 操作网页（效果未知，需要你确认）',
+        scope: 'once',
+        riskTier: 'medium',
+        nowMs: h.clock.now,
+      });
+      h.approvalGate.decideApproval(
+        once.id,
+        { decision: 'approve', scope: 'once', decided_by_device_id: h.deviceId },
+        { nowMs: h.clock.now },
+      );
+      failDispatch = true;
+      await expect(
+        h.sessionManager.performAction({
+          session_id: session.id,
+          action: 'click',
+          selector: '#go',
+          approval_id: once.id,
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_BROWSER_BRIDGE_UNAVAILABLE' });
+      expect(h.approvalGate.getById(once.id)?.consumed_at).toBeNull();
+
+      failDispatch = false;
+      const clicked = await h.sessionManager.performAction({
+        session_id: session.id,
+        action: 'click',
+        selector: '#go',
+        approval_id: once.id,
+      });
+      expect(clicked.ok).toBe(true);
+      expect(h.approvalGate.getById(once.id)?.consumed_at).not.toBeNull();
+      await expect(
+        h.sessionManager.performAction({
+          session_id: session.id,
+          action: 'click',
+          selector: '#again',
+          approval_id: once.id,
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_APPROVAL_DENIED' });
+      expect(grants.getById(grantId)?.used_count).toBe(1);
+      await h.sessionManager.closeSession(session.id);
     } finally {
       h.cleanup();
     }
