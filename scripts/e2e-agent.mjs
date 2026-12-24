@@ -1440,8 +1440,10 @@ async function main() {
       });
       if (isBudget) {
         abortScenarios = true;
-        await stopActiveRuns();
       }
+      // Any failed scenario must stop its lingering runs before the next scenario starts;
+      // otherwise their tokens are attributed to the next scenario's budget and can abort it.
+      await stopActiveRuns();
       try {
         if (page) await shot(`${id}-FAILED.png`);
       } catch {

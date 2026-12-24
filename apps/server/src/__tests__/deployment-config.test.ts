@@ -286,6 +286,13 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
     }
   });
 
+  it('stops active runs after any failed real-model E2E scenario', () => {
+    const agentE2e = read('scripts/e2e-agent.mjs');
+    expect(agentE2e).toMatch(
+      /if \(caughtError\) \{[\s\S]*?if \(isBudget\) \{[\s\S]*?\}\s*\/\/ Any failed scenario[\s\S]*?await stopActiveRuns\(\);/,
+    );
+  });
+
   it('fixes Dockerfiles and unifies release image paths and tags', () => {
     const core = read('deploy/docker/Dockerfile.core');
     const broker = read('deploy/docker/Dockerfile.broker');
