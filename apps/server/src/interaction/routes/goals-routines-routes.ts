@@ -411,6 +411,12 @@ function loadGoalEvents(db: DatabaseSync, goal: GoalRouteRow, limit = 20): GoalA
           row.event_type === 'goal.updated' &&
           typeof payload['routine_id'] === 'string' &&
           Object.keys(payload).every((key) => key === 'goal_id' || key === 'routine_id')) ||
+        (row.entity_type === 'goal' &&
+          row.event_type === 'goal.updated' &&
+          typeof payload['workspace_thread_id'] === 'string' &&
+          Object.keys(payload).every(
+            (key) => key === 'goal_id' || key === 'workspace_thread_id',
+          )) ||
         (row.entity_type === 'routine' &&
           typeof payload['goal_id'] === 'string' &&
           payload['enabled'] === undefined &&

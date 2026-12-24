@@ -2631,6 +2631,11 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
       expect(createdGoal.title).toBe('每日晨间简报');
       expect(createdGoal.subtitle).toBe('每天早上整理公开新闻要览');
       expect(createdGoal.thread_id).toBe('thread_main');
+      const freshGoalDetail = (await (
+        await ctx.app.request(`/api/goals/${allowed.goal_id}/detail`, { headers: authHeaders })
+      ).json()) as { activity: unknown[]; events: unknown[] };
+      expect(freshGoalDetail.activity).toEqual([]);
+      expect(freshGoalDetail.events).toEqual([]);
       expect(
         (ctx.db.prepare('SELECT COUNT(*) AS cnt FROM routines').get() as { cnt: number }).cnt,
       ).toBe(1);
