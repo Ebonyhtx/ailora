@@ -118,15 +118,24 @@ describe('apps/server ApprovalGate', () => {
       });
       expect(consumed.consumed_at).not.toBeNull();
 
-      expect(() =>
+      let replayedError: unknown = null;
+      try {
         gate.verifyAndConsumeGrant(pending.id, {
           connector: 'email',
           destination: 'alice@example.com',
           use_case: 'send_reply',
           run_id: 'run-1',
           nowMs: t0 + 5000,
-        }),
-      ).toThrowError(AiloraError);
+        });
+      } catch (err) {
+        replayedError = err;
+      }
+      expect(replayedError).toBeInstanceOf(AiloraError);
+      expect((replayedError as AiloraError).code).toBe('ERR_APPROVAL_DENIED');
+      expect((replayedError as AiloraError).details).toMatchObject({
+        reason_code: 'approval_invalid',
+        approval_id: pending.id,
+      });
 
       const events = db.prepare('SELECT event_type FROM event_log ORDER BY seq').all() as Array<{
         event_type: string;

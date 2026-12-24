@@ -109,6 +109,18 @@ export function projectApprovalActionSummary(input: ApprovalActionSummaryInput):
       risk_reason: '网页上的操作可能会提交表单、上传或下载内容，需要你本次确认。',
     };
   }
+  if (
+    useCase === 'runner_file_read' ||
+    useCase === 'runner_file_write' ||
+    useCase === 'runner_command'
+  ) {
+    const summary = input.impact_summary.trim() || `项目工作区：${label}`;
+    return {
+      action_summary: summary,
+      risk_reason:
+        '外部代理会在这台设备的这个项目工作区里操作；可以只批准本次，或交给它长期自己处理。',
+    };
+  }
   if (useCase === 'worker_package_install') {
     return {
       action_summary: `安装项目依赖：${label}`,

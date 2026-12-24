@@ -9,6 +9,8 @@ import {
   ProjectScopeSchema,
   ReadSourceScopeSchema,
   SiteScopeSchema,
+  isCanonicalRunnerWorkspacePath,
+  isCanonicalWorkspaceRelativePath,
   normalizeOrigin,
   parseReversibleWriteGrantDestination,
   type AutonomyGrant,
@@ -17,7 +19,12 @@ import {
   type AutonomyGrantSpec,
   type AutonomyOffer,
 } from '@ailora/protocol';
-import { appendAuditLog, appendEventLog, withImmediateTxIfNeeded } from '../db/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  getRunnerDeviceById,
+  withImmediateTxIfNeeded,
+} from '../db/index.js';
 import {
   normalizeReadConnector,
   normalizeReadDestination,
@@ -85,12 +92,7 @@ export function normalizeAutonomyGrantSpec(raw: AutonomyGrantSpec): AutonomyGran
         };
       }
       const workspacePath = parsed.scope.workspace_path.trim().replace(/\/+$/, '');
-      const segments = workspacePath.split(/[\\/]/);
-      if (
-        !workspacePath ||
-        workspacePath.includes('*') ||
-        segments.some((segment) => segment === '.' || segment === '..')
-      ) {
+      if (!isCanonicalRunnerWorkspacePath(workspacePath)) {
         throw new AiloraError('ERR_VALIDATION', 'Project grant workspace path is not canonical');
       }
       return {
@@ -191,9 +193,124 @@ export interface GrantMatchContext {
   readonly nowMs?: number | undefined;
 }
 
+export interface ProjectScopeDenial {
+  readonly reason_code: 'project_path_out_of_scope' | 'project_scope_mismatch';
+  readonly message: string;
+  readonly agent_feedback: string;
+  readonly user_summary: string;
+  readonly grant_id: string;
+}
+
+const PROJECT_SCOPE_DENIAL_COPY: Readonly<
+  Record<
+    ProjectScopeDenial['reason_code'],
+    { readonly message: string; readonly agent_feedback: string; readonly user_summary: string }
+  >
+> = {
+  project_path_out_of_scope: {
+    message: 'Project action is outside the handed-over project scope',
+    agent_feedback:
+      'The requested path is outside the handed-over project scope. Keep work inside the allowed project path or report back to the user instead of retrying outside it.',
+    user_summary: '这个操作超出了已经托付的项目范围，已经拦下。',
+  },
+  project_scope_mismatch: {
+    message: 'Project action crosses the handed-over Goal scope',
+    agent_feedback:
+      'The requested Goal belongs to a different scope than the handed-over project. Stay inside the handed-over Goal or report back to the user instead of retrying across projects.',
+    user_summary: '这个操作跨出了已经托付的 Goal 范围，已经拦下。',
+  },
+};
+
+/**
+ * ADR-0084: single audit writer for deterministic policy denials. Email keeps the Phase 2
+ * `email.denied` action for continuity; all other capability/scope denials use
+ * `permission.denied`. Denials never write a fake approval or consume scope.
+ */
+export function recordPermissionDeniedAudit(
+  db: DatabaseSync,
+  input: {
+    readonly actor: string;
+    readonly runId: string;
+    readonly connector: string;
+    readonly useCase: string;
+    readonly destination: string;
+    readonly reasonCode: string;
+    readonly policy: string;
+    readonly grantId?: string | undefined;
+    readonly routineId?: string | undefined;
+    readonly taskId?: string | undefined;
+    readonly metadata?: Readonly<Record<string, unknown>> | undefined;
+    readonly nowMs?: number | undefined;
+  },
+): void {
+  const connector = input.connector.trim().toLowerCase();
+  appendAuditLog(db, {
+    actor: input.actor,
+    plane: 'approval',
+    action: connector === 'email' ? 'email.denied' : 'permission.denied',
+    targetRef: input.runId,
+    metadata: {
+      ...(input.metadata ?? {}),
+      run_id: input.runId,
+      connector,
+      use_case: input.useCase.trim(),
+      destination: input.destination,
+      reason_code: input.reasonCode,
+      policy: input.policy,
+      ...(input.grantId ? { grant_id: input.grantId } : {}),
+      ...(input.routineId ? { routine_id: input.routineId } : {}),
+      ...(input.taskId ? { task_id: input.taskId } : {}),
+    },
+    ...(input.nowMs !== undefined ? { timestamp: new Date(input.nowMs).toISOString() } : {}),
+  });
+}
+
 function withinPath(target: string, base: string): boolean {
   if (!base) return true;
   return target === base || target.startsWith(`${base}/`);
+}
+
+/**
+ * Canonical comparison form for runner-local workspace roots. The runner reports its local
+ * realpath; Windows drive/UNC paths are compared case-insensitively while POSIX paths keep
+ * case. Trailing separators are ignored.
+ */
+export function normalizeRunnerWorkspacePath(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (/^[A-Za-z]:/.test(trimmed) || trimmed.startsWith('\\\\') || trimmed.startsWith('//')) {
+    return trimmed.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  }
+  // POSIX paths are case-sensitive and backslash is a literal filename character.
+  return trimmed;
+}
+
+/** Normalized slash form used for allowed-root containment checks. */
+export function runnerWorkspacePathKey(raw: string): string {
+  return normalizeRunnerWorkspacePath(raw);
+}
+
+/**
+ * ADR-0084: a runner-reported workspace must equal one of the canonical absolute roots in
+ * the paired device's configured `allowed_workspaces` list (never a client-invented path or
+ * a traversal/subdirectory variant). Lexical only; the runner reports local realpaths.
+ */
+export function isRunnerWorkspaceWithinAllowedRoot(
+  allowedRoot: string,
+  workspacePath: string,
+): boolean {
+  if (
+    !isCanonicalRunnerWorkspacePath(allowedRoot) ||
+    !isCanonicalRunnerWorkspacePath(workspacePath)
+  ) {
+    return false;
+  }
+  const root = runnerWorkspacePathKey(allowedRoot);
+  const target = runnerWorkspacePathKey(workspacePath);
+  return root.length > 0 && target === root;
+}
+
+export function isCleanWorkspaceRelativePath(path: string): boolean {
+  return isCanonicalWorkspaceRelativePath(path, 400);
 }
 
 function constraintScopeMatches(
@@ -220,11 +337,53 @@ function grantMatches(grant: AutonomyGrant, ctx: GrantMatchContext): boolean {
       if (ctx.capability !== 'project' && ctx.capability !== 'package_set') return false;
       const scope = ProjectScopeSchema.parse(grant.scope);
       if (scope.target_kind === 'runner_workspace') {
+        if (ctx.capability !== 'project') return false;
         const detail = ctx.detail;
-        return (
-          detail?.runner_device_id === scope.runner_device_id &&
-          detail?.workspace_path?.replace(/\/+$/, '') === scope.workspace_path
-        );
+        if (!detail?.runner_device_id || !detail.workspace_path) return false;
+        if (detail.goal_id || ctx.destination.trim().startsWith('goal:')) return false;
+        if (!isCanonicalRunnerWorkspacePath(detail.workspace_path)) return false;
+        if (detail.runner_device_id !== scope.runner_device_id) return false;
+        if (
+          normalizeRunnerWorkspacePath(detail.workspace_path) !==
+          normalizeRunnerWorkspacePath(scope.workspace_path)
+        ) {
+          return false;
+        }
+        const requiredPaths = detail.required_paths?.length
+          ? [...detail.required_paths]
+          : detail.relative_path
+            ? [detail.relative_path]
+            : [];
+        if (!requiredPaths.every(isCleanWorkspaceRelativePath)) return false;
+        const useCase = ctx.use_case.trim();
+        if (
+          (useCase === 'runner_file_read' || useCase === 'runner_file_write') &&
+          requiredPaths.length === 0
+        ) {
+          return false;
+        }
+        const constraints = grant.constraints as {
+          readonly allowed_subpaths?: readonly string[] | undefined;
+        };
+        if (constraints.allowed_subpaths && constraints.allowed_subpaths.length > 0) {
+          if (requiredPaths.length === 0) return false;
+          if (
+            !requiredPaths.every((path) =>
+              constraints.allowed_subpaths!.some((subpath) => withinPath(path, subpath)),
+            )
+          ) {
+            return false;
+          }
+        }
+        return true;
+      }
+      // Goal-workspace grants never match mixed/runner-target details.
+      if (
+        ctx.detail?.runner_device_id ||
+        ctx.detail?.workspace_path ||
+        ctx.use_case.trim().startsWith('runner_')
+      ) {
+        return false;
       }
       const parsedDestination = ctx.destination.trim().startsWith('goal:')
         ? parseReversibleWriteGrantDestination(ctx.destination)
@@ -514,6 +673,30 @@ export class AutonomyGrantStore {
     readonly actorDeviceId?: string | null | undefined;
     readonly nowMs?: number | undefined;
   }): CreateAutonomyGrantResult {
+    const spec = normalizeAutonomyGrantSpec(input.offer.grant);
+    if (spec.kind === 'project' && spec.scope.target_kind === 'runner_workspace') {
+      const scope = spec.scope;
+      const device = getRunnerDeviceById(this.db, scope.runner_device_id);
+      if (
+        !device ||
+        device.revoked_at ||
+        !device.allowed_workspaces.some((root) =>
+          isRunnerWorkspaceWithinAllowedRoot(root, scope.workspace_path),
+        )
+      ) {
+        throw new AiloraError(
+          'ERR_APPROVAL_DENIED',
+          'Runner workspace grant target is no longer active or allowlisted',
+          {
+            details: {
+              reason_code: 'approval_invalid',
+              connector: 'sandbox',
+              policy: 'runner_device_inactive',
+            },
+          },
+        );
+      }
+    }
     const expiresAt = input.offer.expires_at ?? null;
     const maxActions = input.offer.max_actions ?? null;
     return this.createGrant({
@@ -671,7 +854,7 @@ export class AutonomyGrantStore {
       }
     }
     // More specific scopes first: explicit project paths/subpaths before whole-workspace grants.
-    candidates.sort((left, right) => grantSpecificity(right) - grantSpecificity(left));
+    candidates.sort((left, right) => grantSpecificity(right, ctx) - grantSpecificity(left, ctx));
     return candidates;
   }
 
@@ -684,6 +867,73 @@ export class AutonomyGrantStore {
     const nowMs = ctx.nowMs ?? Date.now();
     for (const candidate of this.matchingCandidates(ctx, nowMs)) {
       if (grantMatchesWithDb(this.db, candidate, ctx)) return candidate;
+    }
+    return null;
+  }
+
+  /**
+   * ADR-0084: when a project request did not match any grant, distinguish a deterministic
+   * scope/boundary denial (an applicable handover exists but the target is outside/crosses it)
+   * from a genuinely missing scope (which should ask the user with an offer). Cross-Goal
+   * denial requires the run to be bound to the granted Goal so unrelated projects still ask.
+   */
+  findProjectScopeDenial(
+    ctx: GrantMatchContext,
+    options: { readonly runGoalId?: string | null | undefined } = {},
+  ): ProjectScopeDenial | null {
+    if (ctx.capability !== 'project') return null;
+    const nowMs = ctx.nowMs ?? Date.now();
+    const taskId = ctx.task_id ?? ctx.run_id;
+    const detail = ctx.detail;
+    const parsedDestination = ctx.destination.trim().startsWith('goal:')
+      ? parseReversibleWriteGrantDestination(ctx.destination)
+      : null;
+    const targetGoalId = detail?.goal_id ?? parsedDestination?.goal_id ?? null;
+    const targetRunnerDeviceId = detail?.runner_device_id ?? null;
+    const targetWorkspacePath = detail?.workspace_path
+      ? normalizeRunnerWorkspacePath(detail.workspace_path)
+      : null;
+    let crossGoalGrant: AutonomyGrant | null = null;
+    for (const grant of this.listActive(nowMs)) {
+      if (grant.kind !== 'project') continue;
+      if (!constraintScopeMatches(grant, ctx, taskId)) continue;
+      const scope = ProjectScopeSchema.safeParse(grant.scope);
+      if (!scope.success) continue;
+      if (scope.data.target_kind === 'runner_workspace') {
+        if (!targetRunnerDeviceId || !targetWorkspacePath) continue;
+        const grantedWorkspace = normalizeRunnerWorkspacePath(scope.data.workspace_path);
+        // Deterministic denial only for the same device + same workspace with an out-of-scope
+        // target. A target on another workspace/device is a missing scope, not an expansion:
+        // fall through to the normal ask/offer flow for that workspace/device.
+        if (
+          scope.data.runner_device_id === targetRunnerDeviceId &&
+          grantedWorkspace === targetWorkspacePath
+        ) {
+          const copy = PROJECT_SCOPE_DENIAL_COPY.project_path_out_of_scope;
+          return { reason_code: 'project_path_out_of_scope', ...copy, grant_id: grant.id };
+        }
+        continue;
+      }
+      // Runner targets never consult Goal grants for deterministic scope denials either.
+      if (targetRunnerDeviceId || targetWorkspacePath) continue;
+      if (!targetGoalId) continue;
+      if (scope.data.goal_id === targetGoalId) {
+        // Same Goal with an unmatched path/subpath/required-path list: deterministic denial.
+        // (Package identity drift is still an ask so a changed manifest can be confirmed.)
+        const copy = PROJECT_SCOPE_DENIAL_COPY.project_path_out_of_scope;
+        return { reason_code: 'project_path_out_of_scope', ...copy, grant_id: grant.id };
+      }
+      if (
+        options.runGoalId &&
+        scope.data.goal_id === options.runGoalId &&
+        scope.data.goal_id !== targetGoalId
+      ) {
+        crossGoalGrant = crossGoalGrant ?? grant;
+      }
+    }
+    if (crossGoalGrant) {
+      const copy = PROJECT_SCOPE_DENIAL_COPY.project_scope_mismatch;
+      return { reason_code: 'project_scope_mismatch', ...copy, grant_id: crossGoalGrant.id };
     }
     return null;
   }
@@ -814,15 +1064,42 @@ export class AutonomyGrantStore {
   }
 }
 
-function grantSpecificity(grant: AutonomyGrant): number {
+function requestedGrantPaths(ctx: GrantMatchContext): readonly string[] {
+  if (ctx.detail?.required_paths?.length) return ctx.detail.required_paths;
+  if (ctx.detail?.relative_path) return [ctx.detail.relative_path];
+  if (ctx.destination.trim().startsWith('goal:')) {
+    const parsed = parseReversibleWriteGrantDestination(ctx.destination);
+    if (parsed?.relative_path) return [parsed.relative_path];
+  }
+  return [];
+}
+
+function grantSpecificity(grant: AutonomyGrant, ctx: GrantMatchContext): number {
   let score = 0;
   if (grant.kind === 'package_set') score += 20;
   if (grant.kind === 'project') {
     const scope = ProjectScopeSchema.parse(grant.scope);
-    if (scope.target_kind === 'goal_workspace') {
-      if (scope.base_rel_path) score += 10;
-      const constraints = grant.constraints as { readonly allowed_subpaths?: readonly string[] };
-      if (constraints.allowed_subpaths?.length) score += 5;
+    const constraints = grant.constraints as { readonly allowed_subpaths?: readonly string[] };
+    if (scope.target_kind === 'goal_workspace' && scope.base_rel_path) score += 10;
+    if (
+      (scope.target_kind === 'goal_workspace' || scope.target_kind === 'runner_workspace') &&
+      constraints.allowed_subpaths?.length
+    ) {
+      const requestedPaths = requestedGrantPaths(ctx);
+      const covering = constraints.allowed_subpaths.filter((subpath) =>
+        requestedPaths.some((path) => withinPath(path, subpath)),
+      );
+      if (covering.length > 0) {
+        const longestCovering = Math.max(...covering.map((subpath) => subpath.length));
+        const extra = constraints.allowed_subpaths.length - covering.length;
+        // Fractional rank keeps the integer weight tiers while preferring a longer subpath
+        // that actually covers the requested path; extra/unrelated subpaths tie-break lower.
+        score +=
+          5 +
+          longestCovering / 1000 -
+          extra / 10_000 -
+          constraints.allowed_subpaths.length / 1_000_000;
+      }
     }
   }
   const constraints = grant.constraints as {

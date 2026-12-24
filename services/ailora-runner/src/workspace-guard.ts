@@ -123,8 +123,8 @@ export function validateAllowedWorkspaces(
 
 /**
  * Resolves a dispatch/profile workspace request against the local allowlist. The runner's
- * local configuration is authoritative: server-provided hints can only select an existing
- * allowlisted workspace, never widen it or escape through traversal/symlinks.
+ * local configuration is authoritative: server-provided hints can only select an exact
+ * canonical allowlisted workspace root, never a subdirectory, traversal, or symlink escape.
  */
 export function resolveWorkspaceRequest(
   allowedWorkspaces: readonly string[],
@@ -150,11 +150,10 @@ export function resolveWorkspaceRequest(
     if (err instanceof AiloraError) throw err;
     throw new AiloraError('ERR_WORKSPACE_FORBIDDEN', 'Workspace request cannot be resolved');
   }
-  const matched = allowed.find((root) => isWithinRoot(candidate, root));
-  if (!matched) {
+  if (!allowed.includes(candidate)) {
     throw new AiloraError(
       'ERR_WORKSPACE_FORBIDDEN',
-      'Requested workspace is outside the local allowed_workspaces list',
+      'Requested workspace must equal one of the canonical allowed_workspaces roots',
     );
   }
   // Reject symlinked/disguised paths whose original request lexically escapes the allowlist.

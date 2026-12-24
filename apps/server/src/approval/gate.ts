@@ -124,6 +124,7 @@ export interface VerifyGrantRequest {
   readonly destination: string;
   readonly use_case: string;
   readonly run_id: string;
+  readonly runner_permission_request_id?: string | undefined;
   readonly risk_tier?: RiskTier | undefined;
   readonly actor?: string | undefined;
   readonly nowMs?: number | undefined;
@@ -239,6 +240,12 @@ export class ApprovalGate {
         })
       ) {
         continue;
+      }
+      if (request.runner_permission_request_id) {
+        const action = parseApprovalActionContext(row.context_json);
+        if (action?.['runner_permission_request_id'] !== request.runner_permission_request_id) {
+          continue;
+        }
       }
       return record;
     }
@@ -634,7 +641,9 @@ export class ApprovalGate {
           );
         }
         if (record.status === 'denied') {
-          throw new AiloraError('ERR_APPROVAL_DENIED', `Approval "${approvalId}" was denied`);
+          throw new AiloraError('ERR_APPROVAL_DENIED', `Approval "${approvalId}" was denied`, {
+            details: { reason_code: 'approval_invalid', approval_id: approvalId },
+          });
         }
         if (record.scope !== 'once') {
           throw new AiloraError(
@@ -660,6 +669,15 @@ export class ApprovalGate {
             'High-risk actions require a high-risk once-only approval',
           );
         }
+        if (request.runner_permission_request_id) {
+          const action = parseApprovalActionContext(existing.context_json);
+          if (action?.['runner_permission_request_id'] !== request.runner_permission_request_id) {
+            throw new AiloraError(
+              'ERR_APPROVAL_MISMATCH',
+              'Approval does not match the structured runner permission request',
+            );
+          }
+        }
 
         if (
           !isApprovalGrantActiveForRequest(record, {
@@ -673,6 +691,7 @@ export class ApprovalGate {
           throw new AiloraError(
             'ERR_APPROVAL_DENIED',
             `Approval "${approvalId}" is no longer valid (consumed or inactive)`,
+            { details: { reason_code: 'approval_invalid', approval_id: approvalId } },
           );
         }
 
@@ -687,6 +706,7 @@ export class ApprovalGate {
           throw new AiloraError(
             'ERR_APPROVAL_DENIED',
             `Single-use approval "${approvalId}" already consumed`,
+            { details: { reason_code: 'approval_invalid', approval_id: approvalId } },
           );
         }
 

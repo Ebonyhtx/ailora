@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import {
+  isCanonicalRelativeSegment,
+  isCanonicalRunnerWorkspacePath,
+  isCanonicalWorkspaceRelativePath,
+} from './autonomy.js';
 
 /**
  * ADR-0071 standardized external Worker runtime + outbound runner contracts.
@@ -16,8 +21,6 @@ export const RUNNER_PAIRING_CODE_TTL_SECONDS = 300;
 export const RUNNER_MAX_PAIRING_CODE_TTL_SECONDS = 900;
 export const RUNNER_HEARTBEAT_INTERVAL_MS = 15_000;
 export const RUNNER_HEARTBEAT_TIMEOUT_MS = 45_000;
-
-const WINDOWS_RESERVED_SEGMENT_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
 function hasControlChar(input: string): boolean {
   for (const ch of input) {
@@ -39,21 +42,7 @@ export function normalizeRunnerArtifactPath(raw: string): string | null {
   if (/^[a-zA-Z]:/.test(raw)) return null;
   if (raw.endsWith('/')) return null;
   const segments = raw.split('/');
-  for (const segment of segments) {
-    if (
-      !segment ||
-      segment === '.' ||
-      segment === '..' ||
-      segment.includes(':') ||
-      hasControlChar(segment) ||
-      segment.endsWith('.') ||
-      segment.endsWith(' ')
-    ) {
-      return null;
-    }
-    const base = (segment.split('.')[0] ?? '').replace(/ +$/g, '');
-    if (WINDOWS_RESERVED_SEGMENT_RE.test(base)) return null;
-  }
+  if (!segments.every(isCanonicalRelativeSegment)) return null;
   return segments.join('/');
 }
 
@@ -66,7 +55,7 @@ const ProfileIdSchema = z
   .max(120)
   .regex(/^[a-zA-Z0-9._:-]+$/, 'profile id contains unsupported characters');
 
-const WorkspaceHintSchema = z.string().min(1).max(512);
+const WorkspaceHintSchema = z.string().min(1).max(1000);
 
 /** Thin capability card for deterministic runtime/profile selection and audit. */
 export const AgentProfileCardSchema = z
@@ -178,6 +167,118 @@ export const RunnerArtifactManifestEntrySchema = RunnerArtifactSchema.omit({
 }).strict();
 export type RunnerArtifactManifestEntry = z.infer<typeof RunnerArtifactManifestEntrySchema>;
 
+/**
+ * ADR-0084: structured runner permission context. Capability classes and typed target
+ * metadata come from ACP tool metadata/structured input fields, never from command/title
+ * keyword regexes. `paths` are canonical workspace-relative paths; `outside_workspace`
+ * marks an explicit attempt to reach outside the runner's canonical workspace root.
+ */
+export const RUNNER_PERMISSION_CAPABILITIES = [
+  'file_read',
+  'file_write',
+  'command',
+  'network',
+  'remote',
+  'credential',
+  'payment',
+  'hard_delete',
+  'external_send',
+  'unknown',
+] as const;
+export const RunnerPermissionCapabilitySchema = z.enum(RUNNER_PERMISSION_CAPABILITIES);
+export type RunnerPermissionCapability = z.infer<typeof RunnerPermissionCapabilitySchema>;
+
+function isCleanRunnerPermissionPath(path: string): boolean {
+  return isCanonicalWorkspaceRelativePath(path, 400);
+}
+
+export const RunnerPermissionContextSchema = z
+  .object({
+    workspace_path: z.string().min(1).max(1000),
+    // Validated below as a canonical absolute runner workspace root.
+    capability: RunnerPermissionCapabilitySchema,
+    target_summary: z.string().min(1).max(400),
+    paths: z
+      .array(
+        z
+          .string()
+          .min(1)
+          .max(400)
+          .refine(isCleanRunnerPermissionPath, 'path must be a clean workspace-relative path'),
+      )
+      .max(32)
+      .default([]),
+    outside_workspace: z.boolean().default(false),
+    network: z
+      .object({
+        hosts: z.array(z.string().min(1).max(253)).min(1).max(16),
+      })
+      .strict()
+      .optional(),
+    remote: z
+      .object({
+        provider: z.enum(['git', 'github', 'other']),
+        operation: z.enum(['read', 'write', 'commit', 'push', 'publish', 'delete']),
+        branch: z.string().min(1).max(200).optional(),
+        protected_branch: z.boolean().default(false),
+        destination: z.string().min(1).max(300).optional(),
+      })
+      .strict()
+      .optional(),
+    credential: z
+      .object({
+        operation: z.enum(['read', 'write', 'export', 'inject']),
+        provider: z.string().min(1).max(120).optional(),
+      })
+      .strict()
+      .optional(),
+    payment: z
+      .object({
+        operation: z.enum(['purchase', 'transfer', 'other']),
+        summary: z.string().min(1).max(300).optional(),
+      })
+      .strict()
+      .optional(),
+    external_send: z
+      .object({
+        channel: z.enum(['email', 'message', 'publish', 'webhook', 'other']),
+        target: z.string().min(1).max(300).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (!isCanonicalRunnerWorkspacePath(value.workspace_path)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['workspace_path'],
+        message: 'workspace_path must be a canonical absolute runner workspace root',
+      });
+    }
+    const projectCapability =
+      value.capability === 'file_read' ||
+      value.capability === 'file_write' ||
+      value.capability === 'command';
+    const protectedMetadata = [
+      value.payment ? 'payment' : null,
+      value.external_send ? 'external_send' : null,
+      value.credential ? 'credential' : null,
+      value.remote ? 'remote' : null,
+      value.network ? 'network' : null,
+    ].filter((field): field is string => field !== null);
+    if (projectCapability && protectedMetadata.length > 0) {
+      for (const field of protectedMetadata) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [field],
+          message: `${field} metadata requires a protected capability, not ${value.capability}`,
+        });
+      }
+    }
+  });
+export type RunnerPermissionContext = z.infer<typeof RunnerPermissionContextSchema>;
+
 export const RunnerPermissionRequestSchema = z
   .object({
     request_id: z.string().min(1).max(120),
@@ -190,6 +291,8 @@ export const RunnerPermissionRequestSchema = z
     red_line: z.boolean().default(false),
     red_line_reasons: z.array(z.string().min(1).max(80)).max(8).default([]),
     command_preview: z.string().max(2000).optional(),
+    /** ADR-0084 structured context; absent for legacy/unclassified requests. */
+    context: RunnerPermissionContextSchema.optional(),
     options: z
       .array(
         z
@@ -203,7 +306,25 @@ export const RunnerPermissionRequestSchema = z
       .max(16)
       .default([]),
   })
-  .strict();
+  .strict()
+  .superRefine((value, ctx) => {
+    const highRisk = value.risk_tier === 'high';
+    const hasReasons = value.red_line_reasons.length > 0;
+    if (value.red_line !== highRisk) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['red_line'],
+        message: 'red_line must match risk_tier high',
+      });
+    }
+    if (value.red_line !== hasReasons) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['red_line_reasons'],
+        message: 'red_line_reasons must be present exactly for red-line requests',
+      });
+    }
+  });
 export type RunnerPermissionRequest = z.infer<typeof RunnerPermissionRequestSchema>;
 
 const ProtocolVersionSchema = z.literal(RUNNER_PROTOCOL_VERSION);
@@ -301,6 +422,8 @@ export const RunnerPermissionDecisionMessageSchema = z
     dispatch_id: z.string().min(1).max(160),
     request_id: z.string().min(1).max(120),
     decision: z.enum(['approved', 'rejected', 'changes_requested']),
+    /** ADR-0084: `grant` marks server grant auto-approval; omitted for user decisions (old runners reject unknown fields). */
+    decision_source: z.enum(['user', 'grant']).optional(),
     comment: z.string().max(4000).optional(),
   })
   .strict();

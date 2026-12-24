@@ -884,6 +884,14 @@ export class BrowserSessionManager implements BrowserSessionPort {
         throw new AiloraError(
           'ERR_POLICY_DENIED',
           'Browser interaction origin could not be determined safely',
+          {
+            details: {
+              reason_code: 'browser_origin_unresolved',
+              agent_feedback:
+                'The browser interaction origin could not be determined safely. Do not guess the site or retry; report back to the user instead.',
+              user_summary: '浏览器操作无法确认目标网站，已经拦下。',
+            },
+          },
         );
       }
       return undefined;
@@ -1960,6 +1968,14 @@ export class BrowserSessionManager implements BrowserSessionPort {
           throw new AiloraError(
             'ERR_POLICY_DENIED',
             'Browser action was blocked by the structured-effect host guard',
+            {
+              details: {
+                reason_code: 'browser_action_blocked',
+                agent_feedback:
+                  'The browser action was blocked by the capabilities host guard because it produced an unexpected or unauthorized effect. Do not retry the same action; report it back to the user.',
+                user_summary: '浏览器操作触发了未获授权的外部效果，已经拦下。',
+              },
+            },
           );
         }
         this.recordActionResult(row.id, actor, input.action, retry.result, nowIso);

@@ -42,6 +42,7 @@ export interface PermissionDetail {
   readonly action?: 'click' | 'type' | undefined;
   readonly destinations?: readonly string[] | undefined;
   readonly runner_device_id?: string | undefined;
+  readonly runner_permission_request_id?: string | undefined;
   readonly workspace_path?: string | undefined;
   /** Existing `allow web reading` policy fallback for read-only HTTP tools, not a grant. */
   readonly allow_default_read?: boolean | undefined;
@@ -77,15 +78,25 @@ export interface PermissionRequest {
   readonly script_preview?: string | undefined;
   readonly actor?: string | undefined;
   readonly nowMs?: number | undefined;
+  /** Extra structured metadata merged into deterministic denial audits (core fields win). */
+  readonly audit_metadata?: Readonly<Record<string, unknown>> | undefined;
 }
 
 export const OWN_WORKSPACE_REVERSIBLE_SANDBOX_USE_CASES: ReadonlySet<string> = new Set(
   REVERSIBLE_WRITE_GRANT_USE_CASES,
 );
 
-export const PROJECT_SANDBOX_USE_CASES: ReadonlySet<string> = new Set(
-  REVERSIBLE_WRITE_GRANT_USE_CASES,
-);
+/** ADR-0084: typed ACP runner project actions; never own-workspace default-allowed. */
+export const RUNNER_PROJECT_USE_CASES: ReadonlySet<string> = new Set([
+  'runner_file_read',
+  'runner_file_write',
+  'runner_command',
+]);
+
+export const PROJECT_SANDBOX_USE_CASES: ReadonlySet<string> = new Set([
+  ...REVERSIBLE_WRITE_GRANT_USE_CASES,
+  ...RUNNER_PROJECT_USE_CASES,
+]);
 
 export const READ_SOURCE_USE_CASES: ReadonlySet<string> = new Set([
   'worker_web_fetch',
@@ -101,6 +112,12 @@ const PROTECTED_REDLINE_USE_CASES: ReadonlyMap<string, string> = new Map([
   ['browser_fill_credential', 'credentials'],
   ['github_write', 'remote_repository_write'],
   ['mcp_elicitation', 'external_interaction'],
+  ['runner_payment', 'payment'],
+  ['runner_hard_delete', 'hard_delete'],
+  ['runner_external_send', 'external_send'],
+  ['runner_credential', 'credentials'],
+  ['runner_network', 'network_access'],
+  ['runner_remote', 'remote_repository_write'],
 ]);
 
 export interface PermissionClassification {
@@ -175,21 +192,37 @@ export function classifyPermissionRequest(request: PermissionRequest): Permissio
   }
   if (request.capability_hint === 'project' && PROJECT_SANDBOX_USE_CASES.has(useCase)) {
     const detail = request.detail;
+    const isRunnerUseCase = RUNNER_PROJECT_USE_CASES.has(useCase);
+    const hasRunnerTarget =
+      connector === 'sandbox' && Boolean(detail?.runner_device_id && detail.workspace_path);
     const hasGoalTarget =
       connector === 'sandbox' &&
-      (Boolean(detail?.goal_id) ||
-        request.destination.trim().startsWith('goal:') ||
-        Boolean(detail?.runner_device_id && detail.workspace_path));
-    if (hasGoalTarget) {
+      (Boolean(detail?.goal_id) || request.destination.trim().startsWith('goal:'));
+    if (isRunnerUseCase ? hasRunnerTarget : hasGoalTarget) {
       return { capability: 'project', grants_allowed: true, reason_code: 'project_workspace' };
     }
   }
   if (PROJECT_SANDBOX_USE_CASES.has(useCase)) {
     const destination = request.destination.trim();
-    if (connector === 'sandbox' && destination.startsWith('goal:')) {
+    const detail = request.detail;
+    const isRunnerUseCase = RUNNER_PROJECT_USE_CASES.has(useCase);
+    if (
+      connector === 'sandbox' &&
+      isRunnerUseCase &&
+      detail?.runner_device_id &&
+      detail.workspace_path
+    ) {
       return { capability: 'project', grants_allowed: true, reason_code: 'project_workspace' };
     }
-    if (request.capability_hint === 'project' && request.detail?.goal_id) {
+    if (connector === 'sandbox' && !isRunnerUseCase && destination.startsWith('goal:')) {
+      return { capability: 'project', grants_allowed: true, reason_code: 'project_workspace' };
+    }
+    if (
+      connector === 'sandbox' &&
+      request.capability_hint === 'project' &&
+      !isRunnerUseCase &&
+      detail?.goal_id
+    ) {
       return { capability: 'project', grants_allowed: true, reason_code: 'project_workspace' };
     }
     return {

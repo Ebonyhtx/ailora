@@ -846,6 +846,10 @@ describe('ADR-0050 D4/D11 approval expiry dismissal, reissue, and HTTP routes', 
         impactSummary: 'Read example.com',
         scope: 'once',
         riskTier: 'low',
+        actionContext: {
+          runner_permission_request_id: 'perm_reissue',
+          required_paths: ['src/a.ts'],
+        },
         nowMs: T0,
       });
       writeApprovalCardInTx(h.db, {
@@ -908,6 +912,17 @@ describe('ADR-0050 D4/D11 approval expiry dismissal, reissue, and HTTP routes', 
       expect(reissued.original_approval_id).toBe(approval.id);
       expect(reissued.approval.status).toBe('pending');
       expect(reissued.approval.reissued_from_approval_id).toBe(approval.id);
+      const reissuedContext = JSON.parse(
+        (
+          h.db
+            .prepare('SELECT context_json FROM approvals WHERE id = ?')
+            .get(reissued.approval.id) as { context_json: string }
+        ).context_json,
+      ) as { action_context?: Record<string, unknown> };
+      expect(reissuedContext.action_context).toMatchObject({
+        runner_permission_request_id: 'perm_reissue',
+        required_paths: ['src/a.ts'],
+      });
       expect(reissued.approval.expires_at).not.toBeNull();
       expect(Date.parse(reissued.approval.expires_at!)).toBeGreaterThan(expiredAt + 3000);
       expect(cardPayload(h.db, 'msg_ap')['status']).toBe('reissued');

@@ -26,6 +26,15 @@ function displayOrigin(origin: string): string {
   return origin.replace(/^https?:\/\//, '');
 }
 
+function replaceControlChars(value: string): string {
+  let out = '';
+  for (const ch of value) {
+    const code = ch.charCodeAt(0);
+    out += code <= 0x1f || code === 0x7f ? ' ' : ch;
+  }
+  return out;
+}
+
 const TERMINAL_RUN_STATUSES = new Set(['completed', 'failed', 'escalated', 'cancelled']);
 
 function isActiveRunRow(db: DatabaseSync, runId: string): boolean {
@@ -144,15 +153,26 @@ function viewForGrant(
       detailEn = `Project: ${nameEn}${subPath ? ` · scope: ${subPath}` : ''}`;
     } else {
       const device = db
-        .prepare('SELECT name FROM devices WHERE id = ?')
-        .get(scope.runner_device_id) as { name: string } | undefined;
-      const deviceName = device?.name?.trim() || '这台设备';
-      const deviceNameEn = device?.name?.trim() || 'this device';
+        .prepare('SELECT display_name FROM runner_devices WHERE id = ?')
+        .get(scope.runner_device_id) as { display_name?: string | null } | undefined;
+      const rawDeviceName = replaceControlChars(device?.display_name?.trim() ?? '');
+      const deviceName = clipText(rawDeviceName || '这台设备', 90);
+      const deviceNameEn = clipText(rawDeviceName || 'this device', 90);
       const workspace = scope.workspace_path;
-      titleZh = `项目 · ${deviceName}（读写、测试、提交）`;
-      titleEn = `Project · ${deviceNameEn} (read, edit, test, commit)`;
-      detailZh = `设备：${deviceName}${workspace ? ` · 路径：${workspace}` : ''}`;
-      detailEn = `Device: ${deviceNameEn}${workspace ? ` · path: ${workspace}` : ''}`;
+      const leaf =
+        workspace
+          .replace(/[\\/]+$/, '')
+          .split(/[\\/]/)
+          .filter(Boolean)
+          .at(-1)
+          ?.trim() || '项目工作区';
+      const workspaceName = clipText(leaf, 100);
+      const workspaceNameEn = clipText(leaf === '项目工作区' ? 'project workspace' : leaf, 100);
+      titleZh = clipText(`项目：${workspaceName}（设备 ${deviceName}）`, 240);
+      titleEn = clipText(`Project: ${workspaceNameEn} (device ${deviceNameEn})`, 280);
+      const subPath = constraints.allowed_subpaths.join('、');
+      detailZh = clipText(`路径：${workspace}${subPath ? ` · 范围：${subPath}` : ''}`, 600);
+      detailEn = clipText(`Path: ${workspace}${subPath ? ` · scope: ${subPath}` : ''}`, 700);
     }
   } else if (grant.kind === 'email_recipient') {
     const scope = EmailRecipientScopeSchema.parse(grant.scope);

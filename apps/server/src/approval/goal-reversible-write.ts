@@ -324,6 +324,8 @@ export function authorizeGoalWorkspaceCommit(
         {
           details: {
             reason_code: preview.reason_code,
+            ...(preview.policy ? { policy: preview.policy } : {}),
+            ...(preview.grant_id ? { grant_id: preview.grant_id } : {}),
             agent_feedback: preview.agent_feedback,
             user_summary: preview.user_summary,
           },

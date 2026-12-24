@@ -10,7 +10,7 @@ import {
   type RiskTier,
 } from '@ailora/protocol';
 import { withImmediateTx } from '../db/index.js';
-import { AutonomyGrantStore } from './autonomy-grants.js';
+import { AutonomyGrantStore, recordPermissionDeniedAudit } from './autonomy-grants.js';
 import {
   classifyPermissionRequest,
   isGrantCapability,
@@ -141,6 +141,9 @@ export class PermissionEngine {
     const deferConsumption =
       request.defer_consumption === true && classification.capability === 'email_recipient';
     const gate = this.options.approvalGate;
+    const runnerPermissionBinding = request.detail?.runner_permission_request_id
+      ? { runner_permission_request_id: request.detail.runner_permission_request_id }
+      : {};
     const paymentContext: SpendPaymentContext = {
       connector: request.connector,
       destination,
@@ -321,13 +324,30 @@ export class PermissionEngine {
       !request.approval_id
     ) {
       const grantCapability = classification.capability;
+      // ADR-0084: runner-workspace targets are structurally separate from Goal workspace
+      // targets. Never attach the run's Goal binding/path context to a runner request, or a
+      // Goal project grant could match a runner permission request in a Goal-bound run.
+      const runnerTarget = Boolean(
+        request.detail?.runner_device_id ||
+        request.detail?.workspace_path ||
+        useCase === 'runner_file_read' ||
+        useCase === 'runner_file_write' ||
+        useCase === 'runner_command',
+      );
       const parsedDestination = destination.startsWith('goal:')
         ? parseReversibleWriteGrantDestination(destination)
         : null;
-      const goalId = request.detail?.goal_id ?? runContext.goalId ?? parsedDestination?.goal_id;
+      const goalId = runnerTarget
+        ? null
+        : (request.detail?.goal_id ?? runContext.goalId ?? parsedDestination?.goal_id);
       const relativePath = request.detail?.relative_path ?? parsedDestination?.relative_path;
       const projectKey =
-        request.detail?.project_key ?? (goalId ? `goal:${goalId}` : `run:${request.run_id}`);
+        request.detail?.project_key ??
+        (runnerTarget
+          ? `runner:${request.detail?.runner_device_id ?? 'unknown'}`
+          : goalId
+            ? `goal:${goalId}`
+            : `run:${request.run_id}`);
       const detail: PermissionDetail = {
         ...request.detail,
         ...(goalId ? { goal_id: goalId } : {}),
@@ -373,6 +393,7 @@ export class PermissionEngine {
             destination,
             use_case: useCase,
             run_id: request.run_id,
+            ...runnerPermissionBinding,
             risk_tier: riskTier,
             nowMs,
           });
@@ -416,10 +437,30 @@ export class PermissionEngine {
           const agentFeedback =
             'The recipients or content limits are outside the handed-over email scope. Do not send to different or additional recipients; report this to the user instead.';
           const userSummary = '这次发信超出了已经托付的范围，已经拦下。';
+          if (!dryRun) {
+            recordPermissionDeniedAudit(db, {
+              actor,
+              runId: request.run_id,
+              connector,
+              useCase,
+              destination,
+              reasonCode: 'email_recipient_out_of_scope',
+              policy: 'autonomy_grant_scope',
+              grantId: applicable[0]?.id,
+              routineId: effectiveRoutineId,
+              taskId: request.task_id ?? request.run_id,
+              metadata: {
+                ...(request.audit_metadata ?? {}),
+                account_id: request.detail.account_id,
+              },
+              nowMs,
+            });
+          }
           return {
             outcome: 'deny',
             reason_code: 'email_recipient_out_of_scope',
             policy: 'autonomy_grant_scope',
+            grant_id: applicable[0]?.id,
             agent_feedback: agentFeedback,
             user_summary: userSummary,
             error: new AiloraError(
@@ -430,9 +471,57 @@ export class PermissionEngine {
                   reason_code: 'email_recipient_out_of_scope',
                   agent_feedback: agentFeedback,
                   user_summary: userSummary,
+                  ...(dryRun ? {} : { audited: true }),
                 },
               },
             ),
+          };
+        }
+      }
+      if (classification.capability === 'project') {
+        const projectDenial = grantStore.findProjectScopeDenial(grantContext, {
+          runGoalId: runContext.goalId,
+        });
+        if (projectDenial) {
+          if (!dryRun) {
+            recordPermissionDeniedAudit(db, {
+              actor,
+              runId: request.run_id,
+              connector,
+              useCase,
+              destination,
+              reasonCode: projectDenial.reason_code,
+              policy: 'autonomy_grant_scope',
+              grantId: projectDenial.grant_id,
+              routineId: effectiveRoutineId,
+              taskId: request.task_id ?? request.run_id,
+              metadata: {
+                ...(request.audit_metadata ?? {}),
+                ...(detail.goal_id ? { goal_id: detail.goal_id } : {}),
+                ...(detail.relative_path ? { relative_path: detail.relative_path } : {}),
+                ...(detail.required_paths ? { required_paths: detail.required_paths } : {}),
+                ...(detail.runner_device_id ? { runner_device_id: detail.runner_device_id } : {}),
+                ...(detail.workspace_path ? { workspace_path: detail.workspace_path } : {}),
+              },
+              nowMs,
+            });
+          }
+          return {
+            outcome: 'deny',
+            reason_code: projectDenial.reason_code,
+            policy: 'autonomy_grant_scope',
+            grant_id: projectDenial.grant_id,
+            agent_feedback: projectDenial.agent_feedback,
+            user_summary: projectDenial.user_summary,
+            error: new AiloraError('ERR_POLICY_DENIED', projectDenial.message, {
+              details: {
+                reason_code: projectDenial.reason_code,
+                grant_id: projectDenial.grant_id,
+                agent_feedback: projectDenial.agent_feedback,
+                user_summary: projectDenial.user_summary,
+                ...(dryRun ? {} : { audited: true }),
+              },
+            }),
           };
         }
       }
@@ -461,6 +550,7 @@ export class PermissionEngine {
           destination,
           use_case: useCase,
           run_id: request.run_id,
+          ...runnerPermissionBinding,
           risk_tier: riskTier,
           nowMs,
         });
@@ -528,6 +618,7 @@ export class PermissionEngine {
         destination,
         use_case: useCase,
         run_id: request.run_id,
+        ...runnerPermissionBinding,
         risk_tier: riskTier,
         nowMs,
       });
@@ -608,6 +699,7 @@ export class PermissionEngine {
         destination,
         use_case: useCase,
         run_id: request.run_id,
+        ...runnerPermissionBinding,
         risk_tier: riskTier,
         nowMs,
       });
@@ -763,6 +855,9 @@ export class PermissionEngine {
         destination: request.destination,
         use_case: request.use_case,
         run_id: request.run_id,
+        ...(request.detail?.runner_permission_request_id
+          ? { runner_permission_request_id: request.detail.runner_permission_request_id }
+          : {}),
         risk_tier: riskTier,
         actor,
         nowMs,

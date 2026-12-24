@@ -1,26 +1,62 @@
 import { createHash } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
   AiloraError,
   HumanCheckpointRequestSchema,
+  isCanonicalRunnerWorkspacePath,
   normalizeRunnerArtifactPath,
   wrapUntrustedExternalContent,
   type AgentProfileCard,
+  type RunnerPermissionContext,
   type RunnerPermissionRequest,
   type WorkerRuntimeEvent,
 } from '@ailora/protocol';
+import {
+  PermissionEngine,
+  isCleanWorkspaceRelativePath,
+  isRunnerWorkspaceWithinAllowedRoot,
+  normalizeRunnerWorkspacePath,
+  recordPermissionDeniedAudit,
+  type PermissionDetail,
+} from '../approval/index.js';
 import { prepareSandboxWorkspaceDir, resolveSafeDataPath } from '../config/workspace-fs.js';
 import { projectModelText } from '../llm/projection.js';
-import { appendAuditLog } from '../db/index.js';
+import { appendAuditLog, getRunnerDeviceById } from '../db/index.js';
 import { assertNoWorkspaceSymlinkPath } from './workspace-safety.js';
 import type {
+  WorkerApprovalRequest,
   WorkerDeliverable,
   WorkerExecutionContext,
   WorkerRunResult,
   WorkerTaskSpec,
 } from './adapter.js';
 import type { WorkerRuntimeBackend } from './runtime.js';
+
+/**
+ * ADR-0084 defensive check: a runner permission frame is protected when any red-line signal
+ * (red_line flag, high risk tier, non-empty reasons) or protected typed metadata is present,
+ * even if a malformed/foreign frame claims red_line=false or a project capability.
+ */
+export function runnerPermissionRequiresCheckpoint(
+  request: Pick<RunnerPermissionRequest, 'red_line' | 'risk_tier' | 'red_line_reasons'> & {
+    readonly context?: RunnerPermissionContext | undefined;
+  },
+): boolean {
+  if (request.red_line || request.risk_tier === 'high' || request.red_line_reasons.length > 0) {
+    return true;
+  }
+  const context = request.context;
+  return Boolean(
+    context &&
+    (context.payment ||
+      context.external_send ||
+      context.credential ||
+      context.remote ||
+      context.network),
+  );
+}
 
 export interface AcpRunnerStagedArtifact {
   readonly path: string;
@@ -68,6 +104,12 @@ export interface AcpRunnerChoice {
   readonly allowedWorkspaces: readonly string[];
 }
 
+export interface AcpPendingPermissionOwner {
+  readonly deviceId: string;
+  readonly profileId: string;
+  readonly workspace?: string | undefined;
+}
+
 /** Narrow structural port exposed by server-orchestrator without violating server-worker imports. */
 export interface AcpRunnerRegistryPort {
   listChoices(): AcpRunnerChoice[];
@@ -78,11 +120,19 @@ export interface AcpRunnerRegistryPort {
     readonly repairIdempotencyKey?: string | undefined;
   }): string;
   pendingPermissionFor(dispatchId: string): RunnerPermissionRequest | null;
+  pendingPermissionOwner(dispatchId: string): AcpPendingPermissionOwner | null;
+  cancelDispatch(
+    dispatchId: string,
+    options?: { readonly reason?: string | undefined; readonly kill?: boolean | undefined },
+  ): boolean;
   resumePermission(
     dispatchId: string,
     decision: 'approved' | 'rejected' | 'changes_requested',
     comment?: string,
-    options?: { readonly signal?: AbortSignal | undefined },
+    options?: {
+      readonly signal?: AbortSignal | undefined;
+      readonly decisionSource?: 'user' | 'grant' | undefined;
+    },
   ): Promise<AcpRunnerDispatchOutcome>;
   dispatch(
     deviceId: string,
@@ -117,7 +167,7 @@ interface SelectedRunner {
   readonly deviceName: string;
   readonly profile: AgentProfileCard;
   readonly workspace?: string | undefined;
-  readonly reason: 'pre_selected' | 'user_named' | 'auto';
+  readonly reason: 'pre_selected' | 'user_named' | 'auto' | 'dispatch_owner';
 }
 
 function stripControlChars(input: string): string {
@@ -132,6 +182,50 @@ function stripControlChars(input: string): string {
 
 function cleanUserVisibleText(raw: string, max: number): string {
   return stripControlChars(projectModelText(raw)).replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+const RUNNER_APPROVAL_USE_CASES = new Set([
+  'runner_file_read',
+  'runner_file_write',
+  'runner_command',
+]);
+
+function parseStoredRunnerApprovalDetail(
+  raw: string | null | undefined,
+): Record<string, unknown> | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const action = (parsed as Record<string, unknown>)['action_context'];
+    if (!action || typeof action !== 'object' || Array.isArray(action)) return null;
+    return action as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * ADR-0084 durable approval resume guard: a structured runner approval interruption persists
+ * its dispatch owner and dispatch id in approval action_context. If the live dispatch is gone,
+ * resumption must fail closed instead of submitting the task again to a fresh runner.
+ */
+function hasDurableRunnerApprovalForDispatch(
+  db: DatabaseSync,
+  runId: string,
+  dispatchId: string,
+): boolean {
+  const rows = db
+    .prepare(
+      `SELECT context_json FROM approvals
+       WHERE run_id = ?
+         AND use_case IN ('runner_file_read', 'runner_file_write', 'runner_command')`,
+    )
+    .all(runId) as Array<{ context_json: string | null }>;
+  return rows.some((row) => {
+    const action = parseStoredRunnerApprovalDetail(row.context_json);
+    return action?.['runner_dispatch_id'] === dispatchId;
+  });
 }
 
 function permissionCheckpointKey(requestId: string): string {
@@ -180,10 +274,128 @@ function buildPermissionCheckpoint(
   });
 }
 
+const RUNNER_PROJECT_USE_CASE: Readonly<Record<'file_read' | 'file_write' | 'command', string>> = {
+  file_read: 'runner_file_read',
+  file_write: 'runner_file_write',
+  command: 'runner_command',
+};
+
+const RUNNER_PROJECT_ACTION_LABEL: Readonly<
+  Record<'file_read' | 'file_write' | 'command', string>
+> = {
+  file_read: '读取文件',
+  file_write: '写入文件',
+  command: '运行命令',
+};
+
+type RunnerProjectCapability = 'file_read' | 'file_write' | 'command';
+
+function isRunnerProjectCapability(capability: string): capability is RunnerProjectCapability {
+  return capability === 'file_read' || capability === 'file_write' || capability === 'command';
+}
+
+function runnerWorkspaceDisplayName(workspacePath: string): string {
+  const leaf =
+    workspacePath
+      .replace(/[\\/]+$/, '')
+      .split(/[\\/]/)
+      .filter(Boolean)
+      .at(-1)
+      ?.trim() || '项目工作区';
+  return leaf.slice(0, 120);
+}
+
+function runnerApprovalDestination(deviceId: string, workspacePath: string): string {
+  const hash = createHash('sha256')
+    .update(normalizeRunnerWorkspacePath(workspacePath))
+    .digest('hex')
+    .slice(0, 24);
+  return `runner:${deviceId}:${hash}`.slice(0, 256);
+}
+
+function runnerImpactSummary(input: {
+  readonly deviceName: string;
+  readonly workspacePath: string;
+  readonly capability: RunnerProjectCapability;
+  readonly paths: readonly string[];
+}): string {
+  const workspaceName = cleanUserVisibleText(runnerWorkspaceDisplayName(input.workspacePath), 80);
+  const deviceName = cleanUserVisibleText(input.deviceName || '已配对设备', 80);
+  const pathPart =
+    input.paths.length > 0
+      ? ` · ${input.paths
+          .slice(0, 3)
+          .map((path) => cleanUserVisibleText(path, 120))
+          .join('、')}${input.paths.length > 3 ? ` 等 ${input.paths.length} 个` : ''}`
+      : '';
+  return cleanUserVisibleText(
+    `项目：${workspaceName}（设备 ${deviceName}） · ${RUNNER_PROJECT_ACTION_LABEL[input.capability]}${pathPart}`,
+    500,
+  );
+}
+
+const RUNNER_DENIAL_COPY: Readonly<
+  Record<
+    string,
+    { readonly message: string; readonly agentFeedback: string; readonly userSummary: string }
+  >
+> = {
+  runner_workspace_forbidden: {
+    message:
+      'Runner workspace is outside the paired device allowlist or selected dispatch workspace',
+    agentFeedback:
+      'The runner workspace does not match the paired device allowlist or the selected dispatch workspace. Do not switch workspaces; report back to the user instead.',
+    userSummary: '外部代理请求的工作区与已配对设备允许的范围不一致，已经拦下。',
+  },
+  workspace_path_outside: {
+    message: 'The requested path is outside the runner workspace',
+    agentFeedback:
+      'The requested path is outside the runner workspace. Stay inside the workspace or report back to the user instead of retrying outside it.',
+    userSummary: '这个操作访问了项目工作区之外的路径，已经拦下。',
+  },
+  runner_permission_invalid: {
+    message: 'Runner permission request paths are not valid workspace-relative targets',
+    agentFeedback:
+      'The permission request target paths are malformed or not workspace-relative. Stay inside the workspace and report back to the user instead of retrying.',
+    userSummary: '外部代理的权限请求路径不合法，已经拦下。',
+  },
+};
+
+type RunnerPermissionEvaluation =
+  | { readonly kind: 'allow'; readonly decisionSource: 'user' | 'grant' }
+  | {
+      readonly kind: 'deny';
+      readonly reasonCode: string;
+      readonly message: string;
+      readonly agentFeedback: string;
+      readonly userSummary: string;
+    }
+  | { readonly kind: 'approval'; readonly approvalRequest: WorkerApprovalRequest }
+  | { readonly kind: 'checkpoint' };
+
+function requireAllowedWorkspaceRoot(
+  allowedWorkspaces: readonly string[],
+  requested: string | undefined,
+): string {
+  if (
+    typeof requested !== 'string' ||
+    !requested ||
+    !isCanonicalRunnerWorkspacePath(requested) ||
+    !allowedWorkspaces.some((root) => isRunnerWorkspaceWithinAllowedRoot(root, requested))
+  ) {
+    throw new AiloraError(
+      'ERR_RUNNER_WORKSPACE_UNSAFE',
+      'Runner workspace must equal a canonical allowed_workspaces root',
+    );
+  }
+  return requested;
+}
+
 function selectRunner(
   spec: WorkerTaskSpec,
   options: AcpWorkerBackendOptions,
   ctx: WorkerExecutionContext,
+  owner?: AcpPendingPermissionOwner | undefined,
 ): SelectedRunner {
   const metadata = spec.metadata ?? {};
   const targetAgent =
@@ -198,10 +410,111 @@ function selectRunner(
       `Task requested runtime_backend="${runtimeBackend}" but ran through the ACP backend`,
     );
   }
+  const workspaceHint =
+    typeof metadata['workspace_hint'] === 'string' && metadata['workspace_hint']
+      ? metadata['workspace_hint']
+      : undefined;
+  if (workspaceHint && !isCanonicalRunnerWorkspacePath(workspaceHint)) {
+    throw new AiloraError(
+      'ERR_RUNNER_WORKSPACE_UNSAFE',
+      'Runner workspace hint must equal a canonical allowed_workspaces root',
+    );
+  }
   const preDevice =
     typeof metadata['runner_device_id'] === 'string' ? metadata['runner_device_id'] : null;
   const preProfile =
     typeof metadata['runner_profile_id'] === 'string' ? metadata['runner_profile_id'] : null;
+  if (owner) {
+    const pinnedDevice = preDevice?.trim();
+    const pinnedProfile = preProfile?.trim();
+    if (pinnedDevice && pinnedDevice !== owner.deviceId) {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        'Pending runner permission belongs to a different runner device',
+      );
+    }
+    if (pinnedProfile && pinnedProfile !== owner.profileId) {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        'Pending runner permission belongs to a different runner profile',
+      );
+    }
+    const choice = options.registry
+      .listChoices()
+      .find((c) => c.deviceId === owner.deviceId && c.profile.id === owner.profileId);
+    if (!choice) {
+      throw new AiloraError(
+        'ERR_RUNNER_PROFILE_UNAVAILABLE',
+        'The dispatch owner runner profile is no longer paired or available',
+      );
+    }
+    if (targetAgent) {
+      const lowered = targetAgent.toLowerCase();
+      const matchesOwner =
+        choice.profile.id === targetAgent ||
+        choice.profile.id.toLowerCase() === lowered ||
+        choice.profile.display_name.toLowerCase() === lowered;
+      if (!matchesOwner) {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          'Pending runner permission owner does not match target_agent',
+        );
+      }
+    }
+    if (!owner.workspace) {
+      throw new AiloraError(
+        'ERR_RUNNER_WORKSPACE_UNSAFE',
+        'Pending runner dispatch has no canonical workspace',
+      );
+    }
+    const workspace = requireAllowedWorkspaceRoot(choice.allowedWorkspaces, owner.workspace);
+    if (typeof metadata['runner_workspace'] === 'string' && metadata['runner_workspace']) {
+      const requestedWorkspace = requireAllowedWorkspaceRoot(
+        choice.allowedWorkspaces,
+        metadata['runner_workspace'],
+      );
+      if (
+        normalizeRunnerWorkspacePath(requestedWorkspace) !== normalizeRunnerWorkspacePath(workspace)
+      ) {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          'Pending runner permission workspace does not match task metadata',
+        );
+      }
+    }
+    if (workspaceHint) {
+      const hintedWorkspace = requireAllowedWorkspaceRoot(choice.allowedWorkspaces, workspaceHint);
+      if (
+        normalizeRunnerWorkspacePath(hintedWorkspace) !== normalizeRunnerWorkspacePath(workspace)
+      ) {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          'Pending runner permission workspace does not match workspace_hint metadata',
+        );
+      }
+    }
+    appendAuditLog(ctx.db, {
+      actor: 'system:worker-runtime',
+      plane: 'orchestrator',
+      action: 'worker.runtime.selected',
+      targetRef: spec.runId,
+      metadata: {
+        backend: 'acp',
+        reason: 'dispatch_owner',
+        target_agent: targetAgent ?? null,
+        device_id: choice.deviceId,
+        profile_id: choice.profile.id,
+        workspace_path: workspace,
+      },
+    });
+    return {
+      deviceId: choice.deviceId,
+      deviceName: choice.deviceName,
+      profile: choice.profile,
+      workspace,
+      reason: 'dispatch_owner',
+    };
+  }
   if (preDevice && preProfile) {
     const choice = options.registry
       .listChoices()
@@ -212,10 +525,26 @@ function selectRunner(
         'The selected runner agent is no longer paired or available',
       );
     }
-    const workspace =
-      typeof metadata['runner_workspace'] === 'string' && metadata['runner_workspace']
-        ? metadata['runner_workspace']
-        : (choice.profile.default_workspace ?? choice.allowedWorkspaces[0]);
+    let requestedWorkspace: string | undefined;
+    for (const key of ['runner_workspace', 'workspace_hint'] as const) {
+      const raw = metadata[key];
+      if (typeof raw !== 'string' || !raw) continue;
+      const candidate = requireAllowedWorkspaceRoot(choice.allowedWorkspaces, raw);
+      if (
+        requestedWorkspace &&
+        normalizeRunnerWorkspacePath(requestedWorkspace) !== normalizeRunnerWorkspacePath(candidate)
+      ) {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          'Runner workspace metadata fields disagree on the selected workspace',
+        );
+      }
+      requestedWorkspace = candidate;
+    }
+    const workspace = requireAllowedWorkspaceRoot(
+      choice.allowedWorkspaces,
+      requestedWorkspace ?? choice.profile.default_workspace ?? choice.allowedWorkspaces[0],
+    );
     appendAuditLog(ctx.db, {
       actor: 'system:worker-runtime',
       plane: 'orchestrator',
@@ -233,7 +562,7 @@ function selectRunner(
       deviceId: choice.deviceId,
       deviceName: choice.deviceName,
       profile: choice.profile,
-      ...(workspace ? { workspace } : {}),
+      workspace,
       reason: 'pre_selected',
     };
   }
@@ -244,8 +573,19 @@ function selectRunner(
   const requiredCapabilities = Array.isArray(metadata['required_capabilities'])
     ? metadata['required_capabilities'].filter((v): v is string => typeof v === 'string')
     : [];
-  const workspaceHint =
-    typeof metadata['workspace_hint'] === 'string' ? metadata['workspace_hint'] : undefined;
+  if (
+    workspaceHint &&
+    !choices.some((choice) =>
+      choice.allowedWorkspaces.some((root) =>
+        isRunnerWorkspaceWithinAllowedRoot(root, workspaceHint),
+      ),
+    )
+  ) {
+    throw new AiloraError(
+      'ERR_RUNNER_WORKSPACE_UNSAFE',
+      'Runner workspace hint must equal a canonical allowed_workspaces root',
+    );
+  }
   const filtered = choices.filter((choice) => {
     const card = choice.profile;
     if (
@@ -257,8 +597,9 @@ function selectRunner(
     }
     if (
       workspaceHint &&
-      !choice.allowedWorkspaces.includes(workspaceHint) &&
-      !card.allowed_workspaces.includes(workspaceHint)
+      !choice.allowedWorkspaces.some((root) =>
+        isRunnerWorkspaceWithinAllowedRoot(root, workspaceHint),
+      )
     ) {
       return false;
     }
@@ -300,7 +641,10 @@ function selectRunner(
       (a, b) => a.profile.id.localeCompare(b.profile.id) || a.deviceId.localeCompare(b.deviceId),
     )[0]!;
   }
-  const workspace = selected.profile.default_workspace ?? selected.allowedWorkspaces[0];
+  const workspace = requireAllowedWorkspaceRoot(
+    selected.allowedWorkspaces,
+    workspaceHint ?? selected.profile.default_workspace ?? selected.allowedWorkspaces[0],
+  );
   appendAuditLog(ctx.db, {
     actor: 'system:worker-runtime',
     plane: 'orchestrator',
@@ -319,7 +663,7 @@ function selectRunner(
     deviceId: selected.deviceId,
     deviceName: selected.deviceName,
     profile: selected.profile,
-    ...(workspace ? { workspace } : {}),
+    workspace,
     reason: targetAgent ? 'user_named' : 'auto',
   };
 }
@@ -400,9 +744,65 @@ export class AcpWorkerBackend implements WorkerRuntimeBackend {
         errorMessage: 'External executors are restricted to the worker role',
       };
     }
+    const metadata = spec.metadata ?? {};
+    const repairIdempotencyKey =
+      typeof metadata['repair_idempotency_key'] === 'string'
+        ? metadata['repair_idempotency_key']
+        : undefined;
+    const hasRepairIdempotencyKey = Boolean(repairIdempotencyKey?.trim());
+    const dispatchId = this.options.registry.makeDispatchId({
+      runId: spec.runId,
+      briefVersion: spec.briefVersion,
+      repairIdempotencyKey,
+    });
+    const pendingPermission = this.options.registry.pendingPermissionFor(dispatchId);
+    if (pendingPermission && ctx.abortSignal.aborted) {
+      this.options.registry.cancelDispatch(dispatchId, { reason: 'run_cancelled', kill: true });
+      return {
+        status: 'cancelled',
+        summary: '任务已取消。',
+        artifacts: [],
+        acceptancePassed: false,
+      };
+    }
+    if (!pendingPermission) {
+      const durableRunnerApproval = hasDurableRunnerApprovalForDispatch(
+        ctx.db,
+        spec.runId,
+        dispatchId,
+      );
+      const legacyRunnerApprovalResume =
+        !hasRepairIdempotencyKey &&
+        (ctx.resumedApprovals ?? []).some((entry) => RUNNER_APPROVAL_USE_CASES.has(entry.use_case));
+      if (durableRunnerApproval || legacyRunnerApprovalResume) {
+        return {
+          status: 'failed',
+          summary: '外部代理的确认请求已失效，请重新交办任务。',
+          artifacts: [],
+          acceptancePassed: false,
+          errorCode: 'ERR_RUNNER_DISPATCH_MISSING',
+          errorMessage: 'Runner dispatch missing after structured runner approval resume',
+        };
+      }
+    }
     let selected: SelectedRunner;
     try {
-      selected = selectRunner(spec, this.options, ctx);
+      if (pendingPermission) {
+        const owner = this.options.registry.pendingPermissionOwner(dispatchId);
+        if (!owner) {
+          return {
+            status: 'failed',
+            summary: '外部代理的确认请求已失效，请重新交办任务。',
+            artifacts: [],
+            acceptancePassed: false,
+            errorCode: 'ERR_RUNNER_DISPATCH_MISSING',
+            errorMessage: 'Pending runner permission dispatch owner is missing',
+          };
+        }
+        selected = selectRunner(spec, this.options, ctx, owner);
+      } else {
+        selected = selectRunner(spec, this.options, ctx);
+      }
     } catch (err) {
       return this.failureFromError(err);
     }
@@ -416,35 +816,244 @@ export class AcpWorkerBackend implements WorkerRuntimeBackend {
         errorMessage: 'Selected runner profile is offline',
       };
     }
-    const metadata = spec.metadata ?? {};
-    const dispatchId = this.options.registry.makeDispatchId({
-      runId: spec.runId,
-      briefVersion: spec.briefVersion,
-      repairIdempotencyKey:
-        typeof metadata['repair_idempotency_key'] === 'string'
-          ? metadata['repair_idempotency_key']
-          : undefined,
-    });
-    const pendingPermission = this.options.registry.pendingPermissionFor(dispatchId);
     const resumed = ctx.resumedCheckpoints ?? [];
+
+    const auditManualDenial = (
+      request: RunnerPermissionRequest,
+      reasonCode: string,
+      metadata: Readonly<Record<string, unknown>> = {},
+    ): Extract<RunnerPermissionEvaluation, { kind: 'deny' }> => {
+      const copy = RUNNER_DENIAL_COPY[reasonCode] ?? RUNNER_DENIAL_COPY.runner_permission_invalid!;
+      const context = request.context;
+      recordPermissionDeniedAudit(ctx.db, {
+        actor: 'system:runner-permission',
+        runId: spec.runId,
+        connector: 'sandbox',
+        useCase: `runner_${context?.capability ?? 'unknown'}`,
+        destination: runnerApprovalDestination(
+          selected.deviceId,
+          context?.workspace_path ?? selected.workspace ?? '',
+        ),
+        reasonCode,
+        policy: 'capability_boundary',
+        ...(ctx.routineId ? { routineId: ctx.routineId } : {}),
+        taskId: spec.runId,
+        metadata: {
+          backend: 'acp',
+          dispatch_id: dispatchId,
+          permission_request_id: request.request_id,
+          device_id: selected.deviceId,
+          profile_id: selected.profile.id,
+          ...(context?.workspace_path ? { workspace_path: context.workspace_path } : {}),
+          ...(context?.capability ? { capability: context.capability } : {}),
+          ...metadata,
+        },
+      });
+      return { kind: 'deny', reasonCode, ...copy };
+    };
+
+    const evaluateRunnerPermission = (
+      request: RunnerPermissionRequest,
+    ): RunnerPermissionEvaluation => {
+      const context: RunnerPermissionContext | undefined = request.context;
+      if (!context) return { kind: 'checkpoint' };
+      const workspacePath = context.workspace_path.trim();
+      if (!isCanonicalRunnerWorkspacePath(workspacePath)) {
+        return auditManualDenial(request, 'runner_workspace_forbidden');
+      }
+      const device = getRunnerDeviceById(ctx.db, selected.deviceId);
+      if (
+        !device ||
+        device.revoked_at ||
+        !device.allowed_workspaces.some((root) =>
+          isRunnerWorkspaceWithinAllowedRoot(root, workspacePath),
+        )
+      ) {
+        return auditManualDenial(request, 'runner_workspace_forbidden');
+      }
+      if (
+        !selected.workspace ||
+        !isCanonicalRunnerWorkspacePath(selected.workspace) ||
+        normalizeRunnerWorkspacePath(selected.workspace) !==
+          normalizeRunnerWorkspacePath(workspacePath)
+      ) {
+        return auditManualDenial(request, 'runner_workspace_forbidden');
+      }
+      if (context.outside_workspace) {
+        return auditManualDenial(request, 'workspace_path_outside', {
+          paths: context.paths.slice(0, 8).map((path) => path.slice(0, 120)),
+        });
+      }
+      const paths = [...context.paths];
+      if (paths.some((path) => !isCleanWorkspaceRelativePath(path))) {
+        return auditManualDenial(request, 'runner_permission_invalid', {
+          paths: paths.slice(0, 8).map((path) => path.slice(0, 120)),
+        });
+      }
+      if (runnerPermissionRequiresCheckpoint(request)) return { kind: 'checkpoint' };
+      if (!isRunnerProjectCapability(context.capability)) return { kind: 'checkpoint' };
+      if (
+        (context.capability === 'file_read' || context.capability === 'file_write') &&
+        paths.length === 0
+      ) {
+        return { kind: 'checkpoint' };
+      }
+      if (ctx.permissionMode === 'ask') return { kind: 'checkpoint' };
+      const capability = context.capability;
+      const useCase = RUNNER_PROJECT_USE_CASE[capability];
+      const destination = runnerApprovalDestination(selected.deviceId, workspacePath);
+      const detail: PermissionDetail = {
+        runner_device_id: selected.deviceId,
+        runner_permission_request_id: request.request_id,
+        workspace_path: workspacePath,
+        ...(paths.length > 0 ? { required_paths: paths, relative_path: paths[0] } : {}),
+      };
+      const impactSummary = runnerImpactSummary({
+        deviceName: selected.deviceName,
+        workspacePath,
+        capability,
+        paths,
+      });
+      const riskTier: 'low' | 'medium' = capability === 'file_read' ? 'low' : 'medium';
+      const engine = new PermissionEngine({
+        approvalGate: ctx.approvalGate,
+        ...(ctx.preapprovalStore ? { preapprovalStore: ctx.preapprovalStore } : {}),
+      });
+      const decision = engine.evaluate({
+        connector: 'sandbox',
+        destination,
+        use_case: useCase,
+        risk_tier: riskTier,
+        run_id: spec.runId,
+        ...(ctx.routineId ? { routine_id: ctx.routineId } : {}),
+        ...(ctx.permissionMode ? { permission_mode: ctx.permissionMode } : {}),
+        impact_summary: impactSummary,
+        detail,
+        actor: 'system:runner-permission',
+        audit_metadata: {
+          backend: 'acp',
+          dispatch_id: dispatchId,
+          permission_request_id: request.request_id,
+          device_id: selected.deviceId,
+          profile_id: selected.profile.id,
+          capability,
+          use_case: useCase,
+          destination,
+          paths,
+        },
+      });
+      if (decision.outcome === 'allow' && decision.source) {
+        const mode = decision.source.mode;
+        if (mode === 'autonomy_grant' || mode === 'approval') {
+          if (mode === 'autonomy_grant') {
+            appendAuditLog(ctx.db, {
+              actor: 'system:runner-permission',
+              plane: 'approval',
+              action: 'runner.permission.auto_approved',
+              targetRef: spec.runId,
+              metadata: {
+                run_id: spec.runId,
+                backend: 'acp',
+                dispatch_id: dispatchId,
+                permission_request_id: request.request_id,
+                device_id: selected.deviceId,
+                profile_id: selected.profile.id,
+                workspace_path: workspacePath,
+                capability,
+                use_case: useCase,
+                destination,
+                paths,
+                ...(decision.grant_id ? { grant_id: decision.grant_id } : {}),
+              },
+            });
+          }
+          return {
+            kind: 'allow',
+            decisionSource: mode === 'autonomy_grant' ? 'grant' : 'user',
+          };
+        }
+        return { kind: 'checkpoint' };
+      }
+      if (decision.outcome === 'deny') {
+        // PermissionEngine already wrote the single deterministic `permission.denied`/`email.denied`
+        // audit row (with backend/dispatch metadata passed above); never duplicate it here.
+        return {
+          kind: 'deny',
+          reasonCode: decision.reason_code,
+          message: decision.error?.message ?? 'Runner permission denied',
+          agentFeedback:
+            decision.agent_feedback ??
+            'This action is outside the current permission scope. Report back to the user instead of retrying.',
+          userSummary: decision.user_summary ?? '这个操作超出了当前权限范围，已经拦下。',
+        };
+      }
+      const existing = ctx.db
+        .prepare(
+          `SELECT id FROM approvals
+           WHERE run_id = ? AND connector = 'sandbox' AND destination = ? AND use_case = ?
+             AND status = 'pending'
+           ORDER BY created_at DESC LIMIT 1`,
+        )
+        .get(spec.runId, destination, useCase) as { id?: string } | undefined;
+      const approvalRequest: WorkerApprovalRequest = {
+        connector: 'sandbox',
+        destination,
+        use_case: useCase,
+        impact_summary: impactSummary,
+        risk_tier: riskTier,
+        allowed_scopes: ['once'],
+        detail: {
+          runner_device_id: selected.deviceId,
+          runner_profile_id: selected.profile.id,
+          runner_dispatch_id: dispatchId,
+          runner_permission_request_id: request.request_id,
+          workspace_path: workspacePath,
+          ...(paths.length > 0 ? { relative_path: paths[0], required_paths: paths } : {}),
+        },
+        ...(existing?.id ? { precreated_approval_id: existing.id } : {}),
+      };
+      return { kind: 'approval', approvalRequest };
+    };
 
     try {
       let outcome: AcpRunnerDispatchOutcome;
+      let lastDenial: Extract<RunnerPermissionEvaluation, { kind: 'deny' }> | null = null;
       if (pendingPermission) {
         const expectedKey = permissionCheckpointKey(pendingPermission.request_id);
         const matching = resumed.find((cp) => cp.checkpoint_key === expectedKey);
-        if (!matching) {
-          // The user has not decided yet (duplicate scheduling); re-surface the durable
-          // checkpoint without dispatching a second runner task.
-          return this.permissionInterruption(pendingPermission, selected.profile);
+        if (matching) {
+          ctx.markCheckpointInjected?.([matching.id]);
+          outcome = await this.options.registry.resumePermission(
+            dispatchId,
+            matching.status === 'approved' ? 'approved' : 'changes_requested',
+            matching.decision_comment ?? undefined,
+            { signal: ctx.abortSignal, decisionSource: 'user' },
+          );
+        } else {
+          const evaluation = evaluateRunnerPermission(pendingPermission);
+          if (evaluation.kind === 'allow') {
+            outcome = await this.options.registry.resumePermission(
+              dispatchId,
+              'approved',
+              undefined,
+              { signal: ctx.abortSignal, decisionSource: evaluation.decisionSource },
+            );
+          } else if (evaluation.kind === 'deny') {
+            lastDenial = evaluation;
+            outcome = await this.options.registry.resumePermission(
+              dispatchId,
+              'rejected',
+              evaluation.agentFeedback,
+              { signal: ctx.abortSignal },
+            );
+          } else if (evaluation.kind === 'approval') {
+            return this.approvalInterruption(evaluation.approvalRequest);
+          } else {
+            // Legacy/unstructured or protected requests keep the durable human checkpoint;
+            // a duplicate schedule re-surfaces it without dispatching a second runner task.
+            return this.permissionInterruption(pendingPermission, selected.profile);
+          }
         }
-        ctx.markCheckpointInjected?.([matching.id]);
-        outcome = await this.options.registry.resumePermission(
-          dispatchId,
-          matching.status === 'approved' ? 'approved' : 'changes_requested',
-          matching.decision_comment ?? undefined,
-          { signal: ctx.abortSignal },
-        );
       } else if (resumed.some((cp) => cp.checkpoint_key?.startsWith('runner_permission:'))) {
         // A permission checkpoint exists, but the live dispatch is gone (server restart or
         // disconnect grace elapsed). Fail closed instead of silently submitting twice.
@@ -506,7 +1115,36 @@ export class AcpWorkerBackend implements WorkerRuntimeBackend {
         );
       }
       while (outcome.kind === 'permission_request') {
-        return this.permissionInterruption(outcome.request, selected.profile);
+        if (ctx.abortSignal.aborted) {
+          this.options.registry.cancelDispatch(dispatchId, { reason: 'run_cancelled', kill: true });
+          return {
+            status: 'cancelled',
+            summary: '任务已取消。',
+            artifacts: [],
+            acceptancePassed: false,
+          };
+        }
+        const evaluation = evaluateRunnerPermission(outcome.request);
+        if (evaluation.kind === 'checkpoint') {
+          return this.permissionInterruption(outcome.request, selected.profile);
+        }
+        if (evaluation.kind === 'approval') {
+          return this.approvalInterruption(evaluation.approvalRequest);
+        }
+        if (evaluation.kind === 'deny') {
+          lastDenial = evaluation;
+          outcome = await this.options.registry.resumePermission(
+            dispatchId,
+            'rejected',
+            evaluation.agentFeedback,
+            { signal: ctx.abortSignal },
+          );
+          continue;
+        }
+        outcome = await this.options.registry.resumePermission(dispatchId, 'approved', undefined, {
+          signal: ctx.abortSignal,
+          decisionSource: evaluation.decisionSource,
+        });
       }
       if (outcome.kind === 'completed') {
         if (ctx.abortSignal.aborted) {
@@ -536,6 +1174,16 @@ export class AcpWorkerBackend implements WorkerRuntimeBackend {
           acceptancePassed: true,
         };
       }
+      if (lastDenial && !ctx.abortSignal.aborted) {
+        return {
+          status: 'failed',
+          summary: '外部代理未完成任务（ERR_POLICY_DENIED）。',
+          artifacts: [],
+          acceptancePassed: false,
+          errorCode: 'ERR_POLICY_DENIED',
+          errorMessage: cleanUserVisibleText(lastDenial.agentFeedback, 500),
+        };
+      }
       if (outcome.kind === 'cancelled') {
         return {
           status: 'cancelled',
@@ -556,6 +1204,16 @@ export class AcpWorkerBackend implements WorkerRuntimeBackend {
     } catch (err) {
       return this.failureFromError(err);
     }
+  }
+
+  private approvalInterruption(approvalRequest: WorkerApprovalRequest): WorkerRunResult {
+    return {
+      status: 'interrupted',
+      summary: `外部代理需要你的确认：${approvalRequest.impact_summary}`,
+      artifacts: [],
+      acceptancePassed: false,
+      interruption: { awaiting: 'approval', approval_request: approvalRequest },
+    };
   }
 
   private permissionInterruption(

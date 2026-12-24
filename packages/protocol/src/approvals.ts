@@ -138,6 +138,13 @@ export function formatApprovalDestinationLabel(
       ? `Goal workspace ${parsed.goal_id} · ${parsed.relative_path}`
       : `关注目标工作区 ${parsed.goal_id} · ${parsed.relative_path}`;
   }
+  if (
+    useCase === 'runner_file_read' ||
+    useCase === 'runner_file_write' ||
+    useCase === 'runner_command'
+  ) {
+    return locale === 'en' ? 'Project workspace' : '项目工作区';
+  }
   if (useCase !== 'worker_package_install' || !destination.startsWith('package:')) {
     return destination;
   }

@@ -1044,7 +1044,9 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       const ambiguousTools = makeWorkerTools(h, runId, { sandboxClient: fakeSandbox });
       const ambiguousRes = await exec(ambiguousTools.tools.package_install!, { timeout_sec: 30 });
       expect(ambiguousRes['ok']).toBe(false);
-      expect(ambiguousRes['error_code']).toBe('ERR_VALIDATION');
+      expect(ambiguousRes['error_code']).toBe('ERR_POLICY_DENIED');
+      expect(ambiguousRes['code']).toBe('ERR_POLICY_DENIED');
+      expect(ambiguousRes['reason_code']).toBe('package_identity_unresolved');
       expect(String(ambiguousRes['agent_feedback'] ?? '')).toContain('ask the user');
       expect(execCalls).toBe(0);
 
@@ -1055,7 +1057,8 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
         { timeout_sec: 30 },
       );
       expect(malformedRes['ok']).toBe(false);
-      expect(malformedRes['error_code']).toBe('ERR_VALIDATION');
+      expect(malformedRes['error_code']).toBe('ERR_POLICY_DENIED');
+      expect(malformedRes['reason_code']).toBe('package_identity_unresolved');
       expect(execCalls).toBe(0);
 
       // 3. Unrecognized ecosystem manifest (no manifest understood by the resolver).
@@ -1066,7 +1069,8 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
         { timeout_sec: 30 },
       );
       expect(unknownRes['ok']).toBe(false);
-      expect(unknownRes['error_code']).toBe('ERR_VALIDATION');
+      expect(unknownRes['error_code']).toBe('ERR_POLICY_DENIED');
+      expect(unknownRes['reason_code']).toBe('package_identity_unresolved');
       expect(execCalls).toBe(0);
 
       // 4. Declared manager with an unknown value also fails closed.
@@ -1080,7 +1084,8 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
         { timeout_sec: 30 },
       );
       expect(badManagerRes['ok']).toBe(false);
-      expect(badManagerRes['error_code']).toBe('ERR_VALIDATION');
+      expect(badManagerRes['error_code']).toBe('ERR_POLICY_DENIED');
+      expect(badManagerRes['reason_code']).toBe('package_identity_unresolved');
       expect(execCalls).toBe(0);
     } finally {
       h.cleanup();

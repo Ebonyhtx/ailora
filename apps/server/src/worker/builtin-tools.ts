@@ -209,6 +209,106 @@ const SKILL_SCOPE_EXEMPT_TOOLS = new Set([
   'request_human_checkpoint',
 ]);
 
+/**
+ * ADR-0084 deterministic policy denial contract. Worker tools return the same structured
+ * shape for local capability-boundary denials and PermissionEngine scope denials so the
+ * worker can replan or stop honestly; every denial is audited exactly once.
+ */
+const WORKER_POLICY_DENIAL_COPY: Readonly<
+  Record<
+    string,
+    { readonly message: string; readonly agentFeedback: string; readonly userSummary: string }
+  >
+> = {
+  workspace_path_outside: {
+    message: 'The requested path is outside the current task workspace',
+    agentFeedback:
+      'This file path is outside the current task workspace. Use workspace-relative paths inside the task workspace, or report back to the user instead of retrying outside it.',
+    userSummary: '这个操作访问了任务工作区之外的路径，已经拦下。',
+  },
+  package_identity_unresolved: {
+    message: 'No declared dependency manifest or lockfile identity could be resolved',
+    agentFeedback:
+      'No declared manifest or lockfile dependency identity could be resolved deterministically. Do not guess or install undeclared packages; declare the dependency in the project manifest or report back to the user.',
+    userSummary: '这个依赖安装没有已声明的清单可核对，已经拦下。',
+  },
+  cross_task_path_forbidden: {
+    message: 'Worker file tools cannot access tasks/ paths',
+    agentFeedback:
+      'Workers cannot access another task via tasks/ paths. Stay inside the current task workspace or report back to the user.',
+    userSummary: '这个操作尝试访问其他任务目录，已经拦下。',
+  },
+  library_path_forbidden: {
+    message: 'Workers cannot access Collection items via file paths',
+    agentFeedback:
+      'Workers cannot access library/ via file paths. Use read_library with a library item id, or work inside the current task workspace.',
+    userSummary: '这个操作尝试通过文件路径访问收藏内容，已经拦下。',
+  },
+  memory_path_forbidden: {
+    message: 'Workers cannot access memory/ or notes/ paths directly',
+    agentFeedback:
+      'Worker file tools cannot read or write memory/ or notes/ directly. Stay inside the current task workspace or report back to the user.',
+    userSummary: '这个操作尝试访问记忆或笔记目录，已经拦下。',
+  },
+  protected_path_forbidden: {
+    message: 'Protected credential or database paths cannot be accessed',
+    agentFeedback:
+      'This path is protected (credentials, vault, or database files) and cannot be accessed by worker file tools. Do not retry; report back to the user.',
+    userSummary: '这个操作访问了受保护的凭据或数据文件，已经拦下。',
+  },
+  workspace_scope_forbidden: {
+    message: 'Workers may only inspect files inside the current task workspace',
+    agentFeedback:
+      'Workers may only glob or grep inside the current task workspace. Use read_library for Collection items, or report back to the user instead of retrying another scope.',
+    userSummary: '这个操作尝试在任务工作区之外检索文件，已经拦下。',
+  },
+  browser_action_blocked: {
+    message: 'Browser action was blocked by the structured-effect host guard',
+    agentFeedback:
+      'The browser action produced an unexpected or unauthorized external effect and was blocked. Do not retry the same action; report it back to the user.',
+    userSummary: '浏览器操作触发了未获授权的外部效果，已经拦下。',
+  },
+  browser_origin_unresolved: {
+    message: 'Browser interaction origin could not be determined safely',
+    agentFeedback:
+      'The browser interaction origin could not be determined safely. Do not guess the site or retry; report back to the user instead.',
+    userSummary: '浏览器操作无法确认目标网站，已经拦下。',
+  },
+  approval_invalid: {
+    message: 'The supplied approval is invalid, expired, or already consumed',
+    agentFeedback:
+      'The approval you supplied is no longer valid for this action. Do not reuse approval ids; request a fresh confirmation or report back to the user.',
+    userSummary: '这次操作引用的确认已经失效或不可用，已经拦下。',
+  },
+  policy_denied: {
+    message: 'This action is not allowed by the current permission scope',
+    agentFeedback:
+      'This action is outside the current permission scope. Replan within the handed-over scope or report back to the user instead of retrying the same request.',
+    userSummary: '这个操作超出了当前权限范围，已经拦下。',
+  },
+};
+
+function buildWorkerPolicyDenialResult(input: {
+  readonly reasonCode: string;
+  readonly message?: string | undefined;
+  readonly agentFeedback?: string | undefined;
+  readonly userSummary?: string | undefined;
+  readonly extra?: Readonly<Record<string, unknown>> | undefined;
+}): Record<string, unknown> {
+  const copy =
+    WORKER_POLICY_DENIAL_COPY[input.reasonCode] ?? WORKER_POLICY_DENIAL_COPY.policy_denied!;
+  return {
+    ok: false,
+    code: 'ERR_POLICY_DENIED',
+    error_code: 'ERR_POLICY_DENIED',
+    reason_code: input.reasonCode,
+    error: input.message || copy.message,
+    agent_feedback: input.agentFeedback || copy.agentFeedback,
+    user_summary: input.userSummary || copy.userSummary,
+    ...(input.extra ?? {}),
+  };
+}
+
 function friendlySandboxError(err: unknown): string {
   if (err instanceof AiloraError) {
     switch (err.code) {
@@ -389,6 +489,167 @@ export function createBuiltinWorkerTools(
     approvalGate: ctx.approvalGate,
     preapprovalStore: ctx.preapprovalStore,
   });
+
+  const recordWorkerDenial = (
+    toolName: string,
+    reasonCode: string,
+    policy = 'capability_boundary',
+    metadata: Readonly<Record<string, unknown>> = {},
+  ): void => {
+    appendAuditLog(ctx.db, {
+      actor: 'worker:builtin',
+      plane: 'approval',
+      action: 'permission.denied',
+      targetRef: spec.runId,
+      metadata: {
+        run_id: spec.runId,
+        tool: toolName,
+        reason_code: reasonCode,
+        policy,
+        ...metadata,
+      },
+    });
+  };
+
+  const localPolicyDenial = (
+    toolName: string,
+    reasonCode: string,
+    options: {
+      readonly path?: string | undefined;
+      readonly metadata?: Readonly<Record<string, unknown>> | undefined;
+      readonly message?: string | undefined;
+      readonly agentFeedback?: string | undefined;
+      readonly userSummary?: string | undefined;
+      readonly extra?: Readonly<Record<string, unknown>> | undefined;
+    } = {},
+  ): Record<string, unknown> => {
+    recordWorkerDenial(toolName, reasonCode, 'capability_boundary', {
+      ...(options.path ? { path: options.path.slice(0, 400) } : {}),
+      ...(options.metadata ?? {}),
+    });
+    return buildWorkerPolicyDenialResult({
+      reasonCode,
+      message: options.message,
+      agentFeedback: options.agentFeedback,
+      userSummary: options.userSummary,
+      extra: options.extra,
+    });
+  };
+
+  const localPathPolicyDenial = (
+    toolName: string,
+    err: AiloraError,
+    path: string,
+  ): Record<string, unknown> => {
+    const details = err.details ?? {};
+    const reasonCode =
+      typeof details['reason_code'] === 'string' && details['reason_code'].trim()
+        ? details['reason_code']
+        : 'workspace_path_outside';
+    return localPolicyDenial(toolName, reasonCode, { path });
+  };
+
+  const pathPolicyDenialFromError = (
+    toolName: string,
+    err: AiloraError,
+    path: string,
+  ): Record<string, unknown> =>
+    err.code === 'ERR_POLICY_DENIED'
+      ? policyDenialFromError(toolName, err, { path: path.slice(0, 400) })
+      : localPathPolicyDenial(toolName, err, path);
+
+  const policyDenialFromError = (
+    toolName: string,
+    err: AiloraError,
+    metadata: Readonly<Record<string, unknown>> = {},
+  ): Record<string, unknown> => {
+    const details = err.details ?? {};
+    const reasonCode =
+      typeof details['reason_code'] === 'string' && details['reason_code'].trim()
+        ? details['reason_code']
+        : 'policy_denied';
+    if (details['audited'] !== true) {
+      const policy =
+        typeof details['policy'] === 'string' && details['policy'].trim()
+          ? details['policy'].trim()
+          : 'capability_boundary';
+      recordWorkerDenial(toolName, reasonCode, policy, {
+        ...(typeof details['grant_id'] === 'string' ? { grant_id: details['grant_id'] } : {}),
+        ...metadata,
+      });
+    }
+    const extra: Record<string, unknown> =
+      typeof details['approval_request'] === 'object' && details['approval_request']
+        ? { approval_request: details['approval_request'] }
+        : {};
+    return buildWorkerPolicyDenialResult({
+      reasonCode,
+      message: err.message,
+      agentFeedback:
+        typeof details['agent_feedback'] === 'string' ? details['agent_feedback'] : undefined,
+      userSummary:
+        typeof details['user_summary'] === 'string' ? details['user_summary'] : undefined,
+      extra,
+    });
+  };
+
+  const connectorPolicyDenial = (
+    toolName: string,
+    err: AiloraError,
+    metadata: Readonly<Record<string, unknown>> = {},
+  ): Record<string, unknown> => {
+    const details = err.details ?? {};
+    const connector =
+      typeof details['connector'] === 'string' && details['connector'].trim()
+        ? details['connector'].trim()
+        : undefined;
+    const mode =
+      typeof details['policy'] === 'string' && details['policy'].trim()
+        ? details['policy'].trim()
+        : undefined;
+    recordWorkerDenial(toolName, 'policy_denied', 'connector_policy', {
+      ...(connector ? { connector } : {}),
+      ...(mode ? { connector_policy: mode } : {}),
+      ...metadata,
+    });
+    return buildWorkerPolicyDenialResult({
+      reasonCode: 'policy_denied',
+      message: err.message,
+    });
+  };
+
+  const approvalInvalidDenial = (
+    toolName: string,
+    err: AiloraError,
+    metadata: Readonly<Record<string, unknown>> = {},
+  ): Record<string, unknown> => {
+    const details = err.details ?? {};
+    recordWorkerDenial(toolName, 'approval_invalid', 'approval', {
+      ...(typeof details['approval_id'] === 'string'
+        ? { approval_id: details['approval_id'].slice(0, 200) }
+        : {}),
+      ...metadata,
+    });
+    return buildWorkerPolicyDenialResult({
+      reasonCode: 'approval_invalid',
+      message: err.message,
+    });
+  };
+
+  const policyDenialFromCaught = (
+    toolName: string,
+    err: unknown,
+    metadata: Readonly<Record<string, unknown>> = {},
+  ): Record<string, unknown> | null => {
+    if (!(err instanceof AiloraError)) return null;
+    if (err.code === 'ERR_POLICY_DENIED') return policyDenialFromError(toolName, err, metadata);
+    if (err.code === 'ERR_APPROVAL_DENIED') {
+      return err.details?.['reason_code'] === 'approval_invalid'
+        ? approvalInvalidDenial(toolName, err, metadata)
+        : connectorPolicyDenial(toolName, err, metadata);
+    }
+    return null;
+  };
 
   const suspendForApproval = (request: WorkerApprovalRequest): Record<string, unknown> => {
     if (!state.pendingApproval) state.pendingApproval = request;
@@ -734,6 +995,22 @@ export function createBuiltinWorkerTools(
           return suspendForApproval(approvalRequest as WorkerApprovalRequest);
         }
       }
+      const denial = policyDenialFromCaught(input.toolName, err, {
+        use_case: input.use_case,
+        ...(input.approval_destination ? { destination: input.approval_destination } : {}),
+      });
+      if (denial) {
+        endStep(
+          sid,
+          `${input.stepName} 被权限边界拦下`,
+          input.capability,
+          false,
+          String(denial['agent_feedback'] ?? denial['error'] ?? ''),
+          { policy_denied: true, reason_code: denial['reason_code'] },
+          { command: input.command.slice(0, 120) },
+        );
+        return denial;
+      }
       const msg = friendlySandboxError(err);
       endStep(sid, input.stepName, input.capability, false, `执行异常：${msg}`, {}, {});
       return {
@@ -759,6 +1036,19 @@ export function createBuiltinWorkerTools(
         try {
           resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, path);
         } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_AUTH_FORBIDDEN') {
+            const denial = localPathPolicyDenial('read', err, path);
+            endStep(
+              sid,
+              `读取 ${path} 被拒绝`,
+              'worker.read',
+              false,
+              String(denial['error']),
+              { path, policy_denied: true, reason_code: denial['reason_code'] },
+              { path },
+            );
+            return denial;
+          }
           const message = err instanceof Error ? err.message : 'Path is not allowed.';
           endStep(sid, `读取 ${path} 被拒绝`, 'worker.read', false, message, { path }, { path });
           return { ok: false, error: message };
@@ -1356,6 +1646,9 @@ export function createBuiltinWorkerTools(
             access: 'write',
           });
         } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_AUTH_FORBIDDEN') {
+            return localPathPolicyDenial('write', err, path);
+          }
           return { ok: false, error: err instanceof Error ? err.message : 'Path is not allowed.' };
         }
         const newHash = sha256Hex(content);
@@ -1496,6 +1789,9 @@ export function createBuiltinWorkerTools(
             access: 'write',
           });
         } catch (err) {
+          if (err instanceof AiloraError && err.code === 'ERR_AUTH_FORBIDDEN') {
+            return localPathPolicyDenial('edit', err, path);
+          }
           return { ok: false, error: err instanceof Error ? err.message : 'Path is not allowed.' };
         }
         const idemKey = toolIdemKey('edit', idempotency_key, {
@@ -1802,15 +2098,19 @@ export function createBuiltinWorkerTools(
             }
           }
           const msg = err instanceof Error ? err.message : 'GitHub operation failed';
+          const policyDenial = policyDenialFromCaught('github', err, { action, owner, repo });
           endStep(
             sid,
             `GitHub：${action}`,
             'worker.github',
             false,
-            `GitHub 操作失败：${msg}`,
+            policyDenial
+              ? String(policyDenial['agent_feedback'] ?? policyDenial['error'] ?? '')
+              : `GitHub 操作失败：${msg}`,
             { action, owner, repo },
             { action, owner, repo },
           );
+          if (policyDenial) return policyDenial;
           return { ok: false, error: msg };
         }
       },
@@ -2052,15 +2352,44 @@ export function createBuiltinWorkerTools(
             endStep(sid, '应用补丁', 'worker.apply_patch', false, msg, {}, {});
             return { ok: false, error: msg };
           }
-          const ws = resolveWorkspaceFileStrict(
-            workspaceDir,
-            ctx.dataDir,
-            spec.workspaceSubdir,
-            rawPath,
-          );
+          let ws: ReturnType<typeof resolveWorkspaceFileStrict>;
+          try {
+            ws = resolveWorkspaceFileStrict(
+              workspaceDir,
+              ctx.dataDir,
+              spec.workspaceSubdir,
+              rawPath,
+            );
+          } catch (err) {
+            if (err instanceof AiloraError && err.code === 'ERR_AUTH_FORBIDDEN') {
+              const denial = localPathPolicyDenial('apply_patch', err, rawPath);
+              endStep(
+                sid,
+                '应用补丁',
+                'worker.apply_patch',
+                false,
+                String(denial['error']),
+                { policy_denied: true, reason_code: denial['reason_code'] },
+                {},
+              );
+              return denial;
+            }
+            throw err;
+          }
           if (!ws.ok) {
-            endStep(sid, '应用补丁', 'worker.apply_patch', false, ws.error, {}, {});
-            return { ok: false, error: ws.error };
+            const denial = localPolicyDenial('apply_patch', ws.reasonCode, {
+              path: rawPath,
+            });
+            endStep(
+              sid,
+              '应用补丁',
+              'worker.apply_patch',
+              false,
+              String(denial['error']),
+              { policy_denied: true, reason_code: denial['reason_code'] },
+              {},
+            );
+            return denial;
           }
           if (seenPaths.has(ws.relPosix)) {
             const msg = `Patch modifies "${ws.relToWorkspace}" more than once.`;
@@ -2252,11 +2581,19 @@ export function createBuiltinWorkerTools(
           `按模式 \`${pattern}\` 遍历文件…`,
         );
         if (scope !== 'task') {
-          return {
-            ok: false,
-            error:
-              'Workers may only glob inside the current task workspace; read Collection files via read_library.',
-          };
+          const denial = localPolicyDenial('glob', 'workspace_scope_forbidden', {
+            metadata: { scope },
+          });
+          endStep(
+            sid,
+            `检索 ${pattern} 被拒绝`,
+            'worker.glob',
+            false,
+            String(denial['agent_feedback'] ?? denial['error']),
+            { pattern, scope, policy_denied: true, reason_code: denial['reason_code'] },
+            { pattern, scope },
+          );
+          return { ...denial, files: [], count: 0 };
         }
         const roots = [spec.workspaceSubdir];
         const rx = globToRegExp(pattern);
@@ -2332,11 +2669,19 @@ export function createBuiltinWorkerTools(
       }) => {
         const sid = startStep(`正在搜索 ${query}`, 'worker.grep', `检索关键词：\`${query}\``);
         if (scope !== 'task') {
-          return {
-            ok: false,
-            error:
-              'Workers may only grep inside the current task workspace; read Collection files via read_library.',
-          };
+          const denial = localPolicyDenial('grep', 'workspace_scope_forbidden', {
+            metadata: { scope },
+          });
+          endStep(
+            sid,
+            `搜索 ${query} 被拒绝`,
+            'worker.grep',
+            false,
+            String(denial['agent_feedback'] ?? denial['error']),
+            { query, scope, policy_denied: true, reason_code: denial['reason_code'] },
+            { query, scope },
+          );
+          return { ...denial, hits: [] };
         }
         const res = await searchWorkspace({
           workspaceDir,
@@ -2514,6 +2859,21 @@ export function createBuiltinWorkerTools(
               return suspendForApproval(approvalRequest as WorkerApprovalRequest);
             }
           }
+          const denial = policyDenialFromCaught('shell', err, {
+            command: command.slice(0, 400),
+          });
+          if (denial) {
+            endStep(
+              sid,
+              '运行命令被权限边界拦下',
+              'worker.shell',
+              false,
+              String(denial['agent_feedback'] ?? denial['error'] ?? ''),
+              { policy_denied: true, reason_code: denial['reason_code'] },
+              { command },
+            );
+            return denial;
+          }
           const msg = err instanceof Error ? err.message : 'Sandbox exec failed';
           endStep(
             sid,
@@ -2574,6 +2934,10 @@ export function createBuiltinWorkerTools(
               return suspendForApproval(approvalRequest as WorkerApprovalRequest);
             }
           }
+          const denial = policyDenialFromCaught('shell_job_start', err, {
+            ...(command ? { command: command.slice(0, 400) } : {}),
+          });
+          if (denial) return denial;
           return {
             ok: false,
             error: err instanceof Error ? err.message : 'Job authorization failed',
@@ -2653,6 +3017,21 @@ export function createBuiltinWorkerTools(
             expires_at: started.expires_at,
           };
         } catch (err) {
+          const denial = policyDenialFromCaught('shell_job_start', err, {
+            ...(command ? { command: command.slice(0, 400) } : {}),
+          });
+          if (denial) {
+            endStep(
+              sid,
+              '启动后台进程被权限边界拦下',
+              'worker.shell_job',
+              false,
+              String(denial['agent_feedback'] ?? denial['error'] ?? ''),
+              { policy_denied: true, reason_code: denial['reason_code'] },
+              { command },
+            );
+            return denial;
+          }
           const msg = err instanceof Error ? err.message : 'Failed to start sandbox job';
           endStep(sid, '启动后台进程失败', 'worker.shell_job', false, msg, {}, {});
           return { ok: false, error: msg };
@@ -2744,6 +3123,16 @@ export function createBuiltinWorkerTools(
             expires_at: polled.expires_at,
           };
         } catch (err) {
+          const denial = policyDenialFromCaught('shell_job_poll', err, { job_id: row.id });
+          if (denial) {
+            return {
+              ...denial,
+              job_id: row.id,
+              status: row.status,
+              exit_code: row.exit_code,
+              output_tail: row.output.slice(-tail_chars),
+            };
+          }
           return {
             ok: false,
             error: err instanceof Error ? err.message : 'Sandbox job poll failed',
@@ -2789,6 +3178,8 @@ export function createBuiltinWorkerTools(
           });
           return { ok: true, job_id: row.id, written_bytes: res.written_bytes };
         } catch (err) {
+          const denial = policyDenialFromCaught('shell_job_write', err, { job_id: row.id });
+          if (denial) return denial;
           return {
             ok: false,
             error: err instanceof Error ? err.message : 'Sandbox job write failed',
@@ -2836,6 +3227,8 @@ export function createBuiltinWorkerTools(
           });
           return { ok: true, job_id: row.id, killed: res.killed, status: res.status };
         } catch (err) {
+          const denial = policyDenialFromCaught('shell_job_kill', err, { job_id: row.id });
+          if (denial) return denial;
           return {
             ok: false,
             error: err instanceof Error ? err.message : 'Sandbox job kill failed',
@@ -2906,34 +3299,36 @@ export function createBuiltinWorkerTools(
             workspaceRel.startsWith('/') ||
             !/^[A-Za-z0-9_./-]+$/.test(workspaceRel))
         ) {
-          return { ok: false, error: 'workspace_path must be a clean workspace-relative path.' };
+          return localPolicyDenial('package_install', 'workspace_path_outside', {
+            path: workspaceRel,
+            message: 'workspace_path must be a clean workspace-relative path.',
+          });
         }
         const targetDir = workspaceRel ? resolve(workspaceDir, workspaceRel) : workspaceDir;
         const tc = detectWorkspaceToolchain(targetDir);
         const pm = tc.package_manager;
         if (!pm || !tc.package_manager_declared) {
-          return {
-            ok: false,
-            error_code: 'ERR_VALIDATION',
-            error:
+          return localPolicyDenial('package_install', 'package_identity_unresolved', {
+            metadata: { package_manager: pm ?? null },
+            message:
               'Unable to identify a declared dependency manifest/package manager in this workspace. Ask the user which dependencies to install; do not assume npm.',
-            agent_feedback:
+            agentFeedback:
               'No declared manifest/package manager was recognized; stop and ask the user instead of retrying with a guessed manager.',
-            toolchain: tc,
-          };
+            extra: { toolchain: tc },
+          });
         }
         let packageIdentity;
         try {
           packageIdentity = resolvePackageInstallIdentity(targetDir, pm);
         } catch (err) {
-          return {
-            ok: false,
-            error_code: err instanceof AiloraError ? err.code : 'ERR_VALIDATION',
-            error: err instanceof Error ? err.message : 'Unable to resolve declared dependencies.',
-            agent_feedback:
+          return localPolicyDenial('package_install', 'package_identity_unresolved', {
+            metadata: { package_manager: pm },
+            message:
+              err instanceof Error ? err.message : 'Unable to resolve declared dependencies.',
+            agentFeedback:
               'The declared dependency identity could not be resolved deterministically; ask the user instead of installing.',
-            toolchain: tc,
-          };
+            extra: { toolchain: tc },
+          });
         }
         const commands: Record<typeof pm, string> = {
           npm: 'npm install --no-audit --no-fund',
@@ -2992,7 +3387,10 @@ export function createBuiltinWorkerTools(
             workspaceRel.startsWith('/') ||
             !/^[A-Za-z0-9_./-]+$/.test(workspaceRel))
         ) {
-          return { ok: false, error: 'workspace_path must be a clean workspace-relative path.' };
+          return localPolicyDenial('run_tests', 'workspace_path_outside', {
+            path: workspaceRel,
+            message: 'workspace_path must be a clean workspace-relative path.',
+          });
         }
         const cleanFilter = filter?.trim();
         if (cleanFilter && !/^[A-Za-z0-9_.@/:=-]+(?: [A-Za-z0-9_.@/:=-]+)*$/.test(cleanFilter)) {
@@ -3078,7 +3476,10 @@ export function createBuiltinWorkerTools(
             workspaceRel.startsWith('/') ||
             !/^[A-Za-z0-9_./-]+$/.test(workspaceRel))
         ) {
-          return { ok: false, error: 'workspace_path must be a clean workspace-relative path.' };
+          return localPolicyDenial('run_build', 'workspace_path_outside', {
+            path: workspaceRel,
+            message: 'workspace_path must be a clean workspace-relative path.',
+          });
         }
         const targetDir = workspaceRel ? resolve(workspaceDir, workspaceRel) : workspaceDir;
         const tc = detectWorkspaceToolchain(targetDir);
@@ -3193,15 +3594,19 @@ export function createBuiltinWorkerTools(
           };
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Web fetch failed';
+          const policyDenial = policyDenialFromCaught('web_fetch', err, { url });
           endStep(
             sid,
             `读取网页 ${url}`,
             'worker.web_fetch',
             false,
-            `读取失败：${msg}`,
+            policyDenial
+              ? String(policyDenial['agent_feedback'] ?? policyDenial['error'] ?? '')
+              : `读取失败：${msg}`,
             { url },
             { url },
           );
+          if (policyDenial) return policyDenial;
           return { ok: false, error: msg };
         }
       },
@@ -3275,15 +3680,19 @@ export function createBuiltinWorkerTools(
           };
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Web search failed';
+          const policyDenial = policyDenialFromCaught('web_search', err, { query });
           endStep(
             sid,
             `搜索网络 ${query}`,
             'worker.web_search',
             false,
-            `检索失败：${msg}`,
+            policyDenial
+              ? String(policyDenial['agent_feedback'] ?? policyDenial['error'] ?? '')
+              : `检索失败：${msg}`,
             { query },
             { query },
           );
+          if (policyDenial) return policyDenial;
           return { ok: false, error: msg };
         }
       },
@@ -3432,38 +3841,10 @@ export function createBuiltinWorkerTools(
             }
           }
           if (err instanceof AiloraError && err.code === 'ERR_POLICY_DENIED') {
-            appendAuditLog(ctx.db, {
-              actor: 'worker:builtin',
-              plane: 'approval',
-              action: 'email.denied',
-              targetRef: spec.runId,
-              metadata: {
-                run_id: spec.runId,
-                account_id: account.id,
-                destination: recipients.join(', '),
-                reason_code:
-                  typeof err.details?.['reason_code'] === 'string'
-                    ? err.details['reason_code']
-                    : 'policy_denied',
-              },
+            return policyDenialFromError('send_email', err, {
+              account_id: account.id,
+              destination: recipients.join(', '),
             });
-            return {
-              ok: false,
-              code: 'ERR_POLICY_DENIED',
-              reason_code:
-                typeof err.details?.['reason_code'] === 'string'
-                  ? err.details['reason_code']
-                  : 'policy_denied',
-              error: err.message,
-              agent_feedback:
-                typeof err.details?.['agent_feedback'] === 'string'
-                  ? err.details['agent_feedback']
-                  : 'This email is outside the handed-over scope; report it to the user instead of retrying.',
-              user_summary:
-                typeof err.details?.['user_summary'] === 'string'
-                  ? err.details['user_summary']
-                  : '这封邮件超出了已托付的范围，已经拦下。',
-            };
           }
           if (err instanceof AiloraError) {
             return {
@@ -3652,7 +4033,25 @@ export function createBuiltinWorkerTools(
             'worker.browser',
             `校验 \`${html_path}\`…`,
           );
-          const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, html_path);
+          let resolved: ReturnType<typeof resolveWorkerFile>;
+          try {
+            resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, html_path);
+          } catch (err) {
+            if (err instanceof AiloraError && err.code === 'ERR_AUTH_FORBIDDEN') {
+              const denial = localPathPolicyDenial('browser', err, html_path);
+              endStep(
+                sid,
+                `浏览器烟测 ${html_path}`,
+                'worker.browser',
+                false,
+                String(denial['error']),
+                { html_path, policy_denied: true, reason_code: denial['reason_code'] },
+                { html_path },
+              );
+              return denial;
+            }
+            throw err;
+          }
           if (!existsSync(resolved.absPath)) {
             endStep(
               sid,
@@ -3939,6 +4338,10 @@ export function createBuiltinWorkerTools(
             err instanceof AiloraError && err.code === 'ERR_APPROVAL_REQUIRED'
               ? err.details?.['approval_request']
               : undefined;
+          const policyDenial = policyDenialFromCaught('browser', err, {
+            action,
+            ...(url ? { url: url.slice(0, 400) } : {}),
+          });
           endStep(
             sid,
             `浏览网页 ${url ?? session_id ?? ''}`,
@@ -3946,7 +4349,9 @@ export function createBuiltinWorkerTools(
             false,
             spendSuspended || approvalRequest
               ? '等待你确认后继续浏览器操作'
-              : '浏览器操作失败，请查看任务记录。',
+              : policyDenial
+                ? String(policyDenial['agent_feedback'] ?? policyDenial['error'] ?? '')
+                : '浏览器操作失败，请查看任务记录。',
             { session_id, action, code },
             { url, action },
           );
@@ -3954,6 +4359,7 @@ export function createBuiltinWorkerTools(
           if (approvalRequest && typeof approvalRequest === 'object') {
             return suspendForApproval(approvalRequest as WorkerApprovalRequest);
           }
+          if (policyDenial) return policyDenial;
           return {
             ok: false,
             error: msg,
@@ -4087,6 +4493,20 @@ export function createBuiltinWorkerTools(
               reason: 'elicitation_unsupported_transport',
             };
           }
+          const policyDenial = policyDenialFromCaught('mcp_call', err, {
+            server_name,
+            tool_name,
+          });
+          if (policyDenial) {
+            return {
+              ...policyDenial,
+              error: wrapUntrustedToolResult(
+                `mcp://${srv.id}/${tool_name}#error`,
+                String(policyDenial['error'] ?? msg),
+                { maxContentChars: 2000 },
+              ),
+            };
+          }
           return {
             ok: false,
             error: wrapUntrustedToolResult(`mcp://${srv.id}/${tool_name}#error`, msg, {
@@ -4172,6 +4592,19 @@ export function createBuiltinWorkerTools(
             if (approvalRequest && typeof approvalRequest === 'object') {
               return suspendForApproval(approvalRequest as WorkerApprovalRequest);
             }
+          }
+          const policyDenial = policyDenialFromCaught('mcp_list_tools', err, { server_name });
+          if (policyDenial) {
+            return {
+              ...policyDenial,
+              error: wrapUntrustedToolResult(
+                `mcp://${srv.id}/list#error`,
+                String(
+                  policyDenial['error'] ?? (err instanceof Error ? err.message : 'MCP list failed'),
+                ),
+                { maxContentChars: 2000 },
+              ),
+            };
           }
           return {
             ok: false,
@@ -4495,6 +4928,12 @@ export function createBuiltinWorkerTools(
                 return suspendForApproval(approvalRequest as WorkerApprovalRequest);
               }
             }
+            if (err instanceof AiloraError && err.code === 'ERR_POLICY_DENIED') {
+              return policyDenialFromError('commit_goal_changes', err, {
+                goal_id,
+                relative_path: onlyChange.path,
+              });
+            }
             return {
               ok: false,
               error: err instanceof Error ? err.message : 'Goal reversible write failed',
@@ -4582,6 +5021,12 @@ export function createBuiltinWorkerTools(
             if (approvalRequest && typeof approvalRequest === 'object') {
               return suspendForApproval(approvalRequest as WorkerApprovalRequest);
             }
+          }
+          if (err instanceof AiloraError && err.code === 'ERR_POLICY_DENIED') {
+            return policyDenialFromError('commit_goal_changes', err, {
+              goal_id,
+              required_paths: changes.map((change) => change.path).slice(0, 32),
+            });
           }
           return {
             ok: false,
@@ -4724,7 +5169,18 @@ export function createBuiltinWorkerTools(
                   ? spec.metadata['existing_board_id']
                   : undefined;
               if (req.bundle_dir) {
-                const dirRes = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, req.bundle_dir);
+                let dirRes: ReturnType<typeof resolveWorkerFile>;
+                try {
+                  dirRes = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, req.bundle_dir);
+                } catch (err) {
+                  if (
+                    err instanceof AiloraError &&
+                    (err.code === 'ERR_AUTH_FORBIDDEN' || err.code === 'ERR_POLICY_DENIED')
+                  ) {
+                    return pathPolicyDenialFromError('finish', err, req.bundle_dir);
+                  }
+                  throw err;
+                }
                 let bundleStat;
                 try {
                   bundleStat = lstatSync(dirRes.absPath);
@@ -4844,7 +5300,18 @@ export function createBuiltinWorkerTools(
                 });
                 continue;
               }
-              const htmlRes = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, req.html_path);
+              let htmlRes: ReturnType<typeof resolveWorkerFile>;
+              try {
+                htmlRes = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, req.html_path);
+              } catch (err) {
+                if (
+                  err instanceof AiloraError &&
+                  (err.code === 'ERR_AUTH_FORBIDDEN' || err.code === 'ERR_POLICY_DENIED')
+                ) {
+                  return pathPolicyDenialFromError('finish', err, req.html_path);
+                }
+                throw err;
+              }
               if (!existsSync(htmlRes.absPath)) {
                 failedBoards.push({
                   deliverable_key: key,
@@ -4919,6 +5386,12 @@ export function createBuiltinWorkerTools(
               });
             } catch (err) {
               purgeUnreferencedLibraryStoragePath(ctx.db, ctx.dataDir, pendingBundleStoragePath);
+              if (
+                err instanceof AiloraError &&
+                (err.code === 'ERR_AUTH_FORBIDDEN' || err.code === 'ERR_POLICY_DENIED')
+              ) {
+                return pathPolicyDenialFromError('finish', err, sourcePath);
+              }
               failedBoards.push({
                 deliverable_key: key,
                 title: req.title,
@@ -4954,7 +5427,18 @@ export function createBuiltinWorkerTools(
               continue;
             if (publishedBoardPaths.has(relPath) || publishedBoardPaths.has(normRequested))
               continue;
-            const resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, relPath);
+            let resolved: ReturnType<typeof resolveWorkerFile>;
+            try {
+              resolved = resolveWorkerFile(ctx.dataDir, spec.workspaceSubdir, relPath);
+            } catch (err) {
+              if (
+                err instanceof AiloraError &&
+                (err.code === 'ERR_AUTH_FORBIDDEN' || err.code === 'ERR_POLICY_DENIED')
+              ) {
+                return pathPolicyDenialFromError('finish', err, relPath);
+              }
+              throw err;
+            }
             if (!existsSync(resolved.absPath) || !statSync(resolved.absPath).isFile()) continue;
             const normRel = resolved.relPosix.replace(/^\//, '');
             if (isInternalDeliverablePath(normRel, { workspaceSubdir: spec.workspaceSubdir }))

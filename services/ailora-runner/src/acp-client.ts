@@ -24,6 +24,7 @@ export interface AcpPermissionRequestParams {
     readonly kind?: string;
     readonly rawInput?: unknown;
     readonly status?: string;
+    readonly locations?: unknown;
   };
   readonly options?: Array<{
     readonly optionId?: string;

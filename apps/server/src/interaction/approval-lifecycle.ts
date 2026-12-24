@@ -8,6 +8,8 @@ import {
 } from '@ailora/protocol';
 import {
   CheckpointStore,
+  parseApprovalActionContext,
+  parseApprovalOffers,
   updateApprovalCardMessageInTx,
   writeApprovalCardInTx,
   type ApprovalGate,
@@ -394,6 +396,11 @@ export function reissueExpiredApproval(
     }
 
     const cardMessageId = `msg_${randomUUID()}`;
+    const oldContextRow = deps.db
+      .prepare('SELECT context_json FROM approvals WHERE id = ?')
+      .get(old.id) as { context_json?: string | null } | undefined;
+    const oldActionContext = parseApprovalActionContext(oldContextRow?.context_json);
+    const oldAutonomyOffers = parseApprovalOffers(oldContextRow?.context_json);
     const newApproval = deps.approvalGate.createPendingApproval({
       runId: run.id,
       cardMessageId,
@@ -407,6 +414,8 @@ export function reissueExpiredApproval(
       checkpointId: boundCheckpointId,
       spendFingerprint: boundFingerprint,
       reissuedFromApprovalId: old.id,
+      ...(oldAutonomyOffers ? { autonomyOffers: oldAutonomyOffers } : {}),
+      ...(oldActionContext ? { actionContext: oldActionContext } : {}),
       nowMs,
     });
     const oldCardRowId = (

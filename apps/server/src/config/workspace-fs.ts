@@ -184,11 +184,15 @@ export function resolveSafeDataPath(
   requestedPath: string,
 ): { readonly absPath: string; readonly relPosix: string } {
   if (requestedPath.includes('\0')) {
-    throw new AiloraError('ERR_AUTH_FORBIDDEN', 'Null byte forbidden in path');
+    throw new AiloraError('ERR_AUTH_FORBIDDEN', 'Null byte forbidden in path', {
+      details: { reason_code: 'workspace_path_outside' },
+    });
   }
   const normalized = normalizePosixRel(requestedPath);
   if (isBlockedFsPath(normalized)) {
-    throw new AiloraError('ERR_AUTH_FORBIDDEN', 'Protected credential path cannot be accessed');
+    throw new AiloraError('ERR_AUTH_FORBIDDEN', 'Protected credential path cannot be accessed', {
+      details: { reason_code: 'protected_path_forbidden' },
+    });
   }
 
   const rootResolved = resolve(rootDir);
@@ -197,6 +201,7 @@ export function resolveSafeDataPath(
     throw new AiloraError(
       'ERR_AUTH_FORBIDDEN',
       'Path traversal outside device workspace is forbidden',
+      { details: { reason_code: 'workspace_path_outside' } },
     );
   }
 
@@ -205,7 +210,9 @@ export function resolveSafeDataPath(
       ? ''
       : absResolved.slice(rootResolved.length + 1).replace(/\\/g, '/');
   if (isBlockedFsPath(rel)) {
-    throw new AiloraError('ERR_AUTH_FORBIDDEN', 'Protected credential path cannot be accessed');
+    throw new AiloraError('ERR_AUTH_FORBIDDEN', 'Protected credential path cannot be accessed', {
+      details: { reason_code: 'protected_path_forbidden' },
+    });
   }
 
   return { absPath: absResolved, relPosix: rel ? `/${rel}` : '/' };

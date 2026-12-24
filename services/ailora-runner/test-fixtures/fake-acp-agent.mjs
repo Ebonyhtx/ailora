@@ -89,12 +89,20 @@ async function handlePrompt(id, params) {
     const decision = await requestPermission(sessionId, {
       toolCall: {
         toolCallId: 'tc_permission',
-        title: redline ? '支付 $49.99 purchase checkout' : '运行写入命令',
+        title: redline ? '外部代理请求支付' : '运行写入命令',
         kind: redline ? 'execute' : 'edit',
-        rawInput: {
-          toolName: redline ? 'payment.purchase' : 'write_file',
-          command: redline ? 'stripe checkout --pay 49.99' : 'write result-permission.md',
-        },
+        locations: [{ path: 'result-permission.md' }],
+        rawInput: redline
+          ? {
+              capability: 'payment',
+              payment: { operation: 'purchase', summary: 'fake purchase request' },
+              target_summary: '支付请求',
+            }
+          : {
+              capability: 'file_write',
+              paths: ['result-permission.md'],
+              target_summary: '写入 result-permission.md',
+            },
       },
     });
     const outcome = decision?.outcome;

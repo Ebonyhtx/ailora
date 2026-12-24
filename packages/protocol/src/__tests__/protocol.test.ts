@@ -22,6 +22,7 @@ import {
   validateDeclarativeAnswer,
   DelegateWorkerInputSchema,
   DeliveryIntentSchema,
+  GoalWorkspaceTargetSchema,
   InteractionCardPayloadSchema,
   InterruptSpecSchema,
   MAX_SUBAGENT_DEPTH,
@@ -30,6 +31,7 @@ import {
   PresenceStateSchema,
   redactBrowserSnapshotSecret,
   ProgressStateSchema,
+  ProjectConstraintsSchema,
   RunRecoveryStateSchema,
   RECOVERABLE_RUN_STATUSES,
   TERMINAL_RUN_STATUSES,
@@ -123,6 +125,8 @@ import {
   stricterVerificationRoute,
   validateCheckCriterionParams,
   canonicalSpendFingerprint,
+  RunnerPermissionRequestSchema,
+  RunnerPermissionDecisionMessageSchema,
   type ApprovalRecord,
   type SubagentDispatch,
 } from '../index.js';
@@ -3039,5 +3043,295 @@ describe('@ailora/protocol ADR-0069 Phase 3 evaluator, carrier floor & plugin sc
       });
       expect(invalid.success).toBe(false);
     });
+  });
+});
+
+describe('@ailora/protocol ADR-0084 structured runner permission contracts', () => {
+  const baseRequest = {
+    request_id: 'perm_1',
+    dispatch_id: 'disp_1',
+    title: 'Write app file',
+    prompt: 'Write src/app.ts',
+    tool_kind: 'edit',
+    risk_tier: 'medium' as const,
+  };
+
+  it('accepts strict structured context metadata and rejects malformed/unknown capability payloads', () => {
+    const structured = RunnerPermissionRequestSchema.parse({
+      ...baseRequest,
+      context: {
+        workspace_path: '/srv/projects/book',
+        capability: 'payment',
+        target_summary: 'publish protected branch and pay',
+        paths: ['src/app.ts'],
+        outside_workspace: false,
+        network: { hosts: ['registry.npmjs.org'] },
+        remote: {
+          provider: 'github',
+          operation: 'push',
+          branch: 'main',
+          protected_branch: true,
+          destination: 'origin/main',
+        },
+        payment: { operation: 'purchase', summary: 'buy a book' },
+        credential: { operation: 'inject', provider: 'github' },
+        external_send: { channel: 'email', target: 'user@example.com' },
+      },
+      options: [{ option_id: 'allow', name: 'Allow', kind: 'allow_once' }],
+    });
+    expect(structured.context?.capability).toBe('payment');
+    expect(structured.context?.remote?.protected_branch).toBe(true);
+    expect(structured.options).toHaveLength(1);
+
+    const legacy = RunnerPermissionRequestSchema.parse({
+      ...baseRequest,
+      red_line: false,
+      options: [],
+    });
+    expect(legacy.context).toBeUndefined();
+
+    expect(
+      RunnerPermissionRequestSchema.safeParse({
+        ...baseRequest,
+        context: {
+          workspace_path: '/srv/projects/book',
+          capability: 'shell_magic',
+          target_summary: 'unknown',
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      RunnerPermissionRequestSchema.safeParse({
+        ...baseRequest,
+        context: {
+          workspace_path: '/srv/projects/book',
+          capability: 'file_write',
+          target_summary: 'write',
+          unexpected: true,
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      RunnerPermissionRequestSchema.safeParse({
+        ...baseRequest,
+        context: {
+          workspace_path: '/srv/projects/book',
+          capability: 'remote',
+          target_summary: 'push',
+          remote: { provider: 'git', operation: 'force_push' },
+        },
+      }).success,
+    ).toBe(false);
+    // Contradictory metadata must never be accepted as a project capability.
+    for (const metadata of [
+      { payment: { operation: 'purchase' } },
+      { credential: { operation: 'export' } },
+      { external_send: { channel: 'email' } },
+      { remote: { provider: 'git', operation: 'push' } },
+      { network: { hosts: ['example.com'] } },
+    ]) {
+      expect(
+        RunnerPermissionRequestSchema.safeParse({
+          ...baseRequest,
+          context: {
+            workspace_path: '/srv/projects/book',
+            capability: 'file_write',
+            target_summary: 'write',
+            ...metadata,
+          },
+        }).success,
+        JSON.stringify(metadata),
+      ).toBe(false);
+    }
+    // Canonical absolute workspace roots only: reject traversal, relative and trailing paths.
+    for (const workspacePath of [
+      '/srv/projects/book/../other',
+      '/srv/projects/./book',
+      'relative/workspace',
+      '/srv/projects/book/',
+      '/',
+      'C:relative',
+      '/srv/projects/back\\slash',
+      'D:\\mixed/separators',
+      'D://work/book',
+      'D:\\\\work\\\\book',
+      '/srv/projects/book//sub',
+      '//srv/projects/book',
+    ]) {
+      expect(
+        RunnerPermissionRequestSchema.safeParse({
+          ...baseRequest,
+          context: {
+            workspace_path: workspacePath,
+            capability: 'file_read',
+            target_summary: 'read',
+          },
+        }).success,
+        workspacePath,
+      ).toBe(false);
+    }
+    expect(
+      RunnerPermissionRequestSchema.safeParse({
+        ...baseRequest,
+        context: {
+          workspace_path: 'D:\\work\\book',
+          capability: 'command',
+          target_summary: 'run tests',
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      RunnerPermissionRequestSchema.safeParse({
+        ...baseRequest,
+        context: {
+          workspace_path: 'D:/work/book',
+          capability: 'command',
+          target_summary: 'run tests',
+        },
+      }).success,
+    ).toBe(true);
+    // Structured relative paths reject drive prefixes, backslashes, wildcards and controls.
+    for (const path of [
+      'C:/Windows',
+      'C:foo',
+      'src\\evil.sh',
+      'src/*',
+      'src/a?b',
+      'src//a.ts',
+      '/abs.ts',
+      'src/\u0000a.ts',
+      'src/.. ',
+      'src/foo.',
+      'src/foo ',
+      'src/CON',
+      'src/nul.txt',
+    ]) {
+      expect(
+        RunnerPermissionRequestSchema.safeParse({
+          ...baseRequest,
+          context: {
+            workspace_path: '/srv/projects/book',
+            capability: 'file_write',
+            target_summary: 'write',
+            paths: [path],
+          },
+        }).success,
+        path,
+      ).toBe(false);
+    }
+    // Relative path length is capped consistently with approval action details.
+    expect(
+      RunnerPermissionRequestSchema.safeParse({
+        ...baseRequest,
+        context: {
+          workspace_path: '/srv/projects/book',
+          capability: 'file_write',
+          target_summary: 'write',
+          paths: ['a'.repeat(400)],
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      RunnerPermissionRequestSchema.safeParse({
+        ...baseRequest,
+        context: {
+          workspace_path: '/srv/projects/book',
+          capability: 'file_write',
+          target_summary: 'write',
+          paths: ['a'.repeat(401)],
+        },
+      }).success,
+    ).toBe(false);
+    // Risk tier, red_line and red_line_reasons must agree.
+    for (const inconsistent of [
+      { risk_tier: 'high', red_line: false, red_line_reasons: [] },
+      { risk_tier: 'high', red_line: false, red_line_reasons: ['payment'] },
+      { risk_tier: 'medium', red_line: true, red_line_reasons: ['payment'] },
+      { risk_tier: 'medium', red_line: false, red_line_reasons: ['payment'] },
+      { risk_tier: 'high', red_line: true, red_line_reasons: [] },
+    ]) {
+      expect(
+        RunnerPermissionRequestSchema.safeParse({
+          ...baseRequest,
+          ...inconsistent,
+          context: {
+            workspace_path: '/srv/projects/book',
+            capability: 'file_write',
+            target_summary: 'write',
+            paths: ['src/a.ts'],
+          },
+        }).success,
+        JSON.stringify(inconsistent),
+      ).toBe(false);
+    }
+    expect(
+      RunnerPermissionRequestSchema.safeParse({
+        ...baseRequest,
+        risk_tier: 'high',
+        red_line: true,
+        red_line_reasons: ['payment'],
+        context: {
+          workspace_path: '/srv/projects/book',
+          capability: 'payment',
+          target_summary: 'pay',
+          payment: { operation: 'purchase' },
+        },
+      }).success,
+    ).toBe(true);
+  });
+
+  it('enforces canonical relative paths for Goal workspace targets and project subpaths', () => {
+    expect(ProjectConstraintsSchema.safeParse({ allowed_subpaths: ['src'] }).success).toBe(true);
+    for (const bad of [
+      'src/CON',
+      'src/nul.txt',
+      'src/foo.',
+      'src/foo ',
+      'src/a:b',
+      'src/../a',
+      'src//a',
+      'src/*',
+    ]) {
+      expect(ProjectConstraintsSchema.safeParse({ allowed_subpaths: [bad] }).success, bad).toBe(
+        false,
+      );
+    }
+    expect(
+      GoalWorkspaceTargetSchema.safeParse({
+        target_kind: 'goal_workspace',
+        goal_id: 'gol_canonical',
+        base_rel_path: 'src/CON',
+      }).success,
+    ).toBe(false);
+    expect(
+      GoalWorkspaceTargetSchema.safeParse({
+        target_kind: 'goal_workspace',
+        goal_id: 'gol_canonical',
+        base_rel_path: '',
+      }).success,
+    ).toBe(true);
+  });
+
+  it('validates optional decision_source on permission decisions and rejects unknown sources', () => {
+    const baseDecision = {
+      type: 'permission_decision' as const,
+      protocol_version: '1.0' as const,
+      dispatch_id: 'disp_1',
+      request_id: 'perm_1',
+      decision: 'approved' as const,
+    };
+    expect(
+      RunnerPermissionDecisionMessageSchema.parse(baseDecision).decision_source,
+    ).toBeUndefined();
+    expect(
+      RunnerPermissionDecisionMessageSchema.parse({ ...baseDecision, decision_source: 'grant' })
+        .decision_source,
+    ).toBe('grant');
+    expect(
+      RunnerPermissionDecisionMessageSchema.safeParse({
+        ...baseDecision,
+        decision_source: 'model',
+      }).success,
+    ).toBe(false);
   });
 });

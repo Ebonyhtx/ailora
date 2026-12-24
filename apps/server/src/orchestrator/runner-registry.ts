@@ -103,6 +103,13 @@ export interface RunnerDispatchOptions {
   readonly signal?: AbortSignal | undefined;
 }
 
+/** Immutable owner identity of a live dispatch with a pending permission request. */
+export interface RunnerPendingPermissionOwner {
+  readonly deviceId: string;
+  readonly profileId: string;
+  readonly workspace?: string | undefined;
+}
+
 interface ConnectionState {
   readonly deviceId: string;
   readonly connectionId: string;
@@ -1101,7 +1108,10 @@ export class RunnerRegistry {
     dispatchId: string,
     decision: 'approved' | 'rejected' | 'changes_requested',
     comment?: string,
-    options?: { readonly signal?: AbortSignal | undefined },
+    options?: {
+      readonly signal?: AbortSignal | undefined;
+      readonly decisionSource?: 'user' | 'grant' | undefined;
+    },
   ): Promise<RunnerDispatchOutcome> {
     const entry = this.active.get(dispatchId);
     if (!entry) {
@@ -1123,6 +1133,9 @@ export class RunnerRegistry {
         dispatch_id: dispatchId,
         request_id: pending.request_id,
         decision,
+        // Only grant auto-approvals carry the new field; omitting it for user decisions keeps
+        // older paired runners (strict schemas without decision_source) working.
+        ...(options?.decisionSource === 'grant' ? { decision_source: 'grant' } : {}),
         ...(comment ? { comment: comment.slice(0, 4000) } : {}),
       });
       // Keep the decision until the dispatch terminates so a reconnect replay of the same
@@ -1171,6 +1184,16 @@ export class RunnerRegistry {
 
   pendingPermissionFor(dispatchId: string): RunnerPermissionRequest | null {
     return this.active.get(dispatchId)?.pendingPermission ?? null;
+  }
+
+  pendingPermissionOwner(dispatchId: string): RunnerPendingPermissionOwner | null {
+    const entry = this.active.get(dispatchId);
+    if (!entry || !entry.pendingPermission) return null;
+    return {
+      deviceId: entry.deviceId,
+      profileId: entry.message.profile_id,
+      ...(entry.message.workspace !== undefined ? { workspace: entry.message.workspace } : {}),
+    };
   }
 
   cancelDispatch(

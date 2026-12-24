@@ -226,4 +226,45 @@ describe('ADR-0053 connector policy honesty and unified authorization view', () 
       db.close();
     }
   });
+
+  it('renders runner-workspace project grants with human project and device names', () => {
+    const db = setup();
+    try {
+      db.prepare(
+        `INSERT INTO runner_devices (
+           id, display_name, token_hash, profiles_json, allowed_workspaces_json,
+           capabilities_json, paired_at, last_seen_at, revoked_at, created_at
+         ) VALUES ('rnr_book', '书房笔记本', ?, '[]', ?, '{}', ?, ?, NULL, ?)`,
+      ).run('a'.repeat(64), JSON.stringify(['D:\\work\\ailora-book']), NOW_ISO, NOW_ISO, NOW_ISO);
+      const grants = new AutonomyGrantStore(db);
+      const runnerGrant = grants.createGrant({
+        spec: {
+          kind: 'project',
+          scope: {
+            target_kind: 'runner_workspace',
+            runner_device_id: 'rnr_book',
+            workspace_path: 'D:\\work\\ailora-book',
+          },
+          constraints: {},
+        },
+        sourceKind: 'approval_remember',
+        sourceRef: 'apr_runner',
+        actorDeviceId: 'dev_test',
+        nowMs: T0,
+      }).grant;
+      const items = listActiveAuthorizations(db, { nowMs: T0 + 1000 });
+      const entry = items.find((item) => item.id === runnerGrant.id)!;
+      expect(entry).toMatchObject({
+        kind: 'project',
+        title_zh: '项目：ailora-book（设备 书房笔记本）',
+        title_en: 'Project: ailora-book (device 书房笔记本)',
+        detail_zh: '路径：D:\\work\\ailora-book',
+      });
+      expect(
+        `${entry.title_zh} ${entry.title_en} ${entry.detail_zh} ${entry.detail_en}`,
+      ).not.toContain('rnr_book');
+    } finally {
+      db.close();
+    }
+  });
 });

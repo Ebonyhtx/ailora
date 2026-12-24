@@ -32,11 +32,74 @@ function hasControlChars(value: string): boolean {
   return false;
 }
 
+const WINDOWS_RESERVED_SEGMENT_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+/** Shared strict segment canonicalization for workspace-relative paths and artifacts. */
+export function isCanonicalRelativeSegment(segment: string): boolean {
+  if (
+    !segment ||
+    segment === '.' ||
+    segment === '..' ||
+    segment.includes(':') ||
+    hasControlChars(segment) ||
+    segment.endsWith('.') ||
+    segment.endsWith(' ')
+  ) {
+    return false;
+  }
+  const base = (segment.split('.')[0] ?? '').replace(/ +$/g, '');
+  return !WINDOWS_RESERVED_SEGMENT_RE.test(base);
+}
+
+/**
+ * ADR-0084: strict canonical workspace-relative path used by runner permission context,
+ * project grants and Goal workspace subpaths. Rejects absolute/drive paths, backslashes,
+ * control chars, wildcards, empty/`.`/`..` segments, Windows alternate streams, trailing
+ * dots/spaces and reserved Windows device names.
+ */
+export function isCanonicalWorkspaceRelativePath(raw: string, maxLength = 400): boolean {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > maxLength) return false;
+  if (raw.includes('\\') || raw.startsWith('/') || raw.endsWith('/') || hasControlChars(raw)) {
+    return false;
+  }
+  if (/^[a-zA-Z]:/.test(raw) || raw.includes('*') || raw.includes('?')) return false;
+  return raw.split('/').every(isCanonicalRelativeSegment);
+}
+
 function isCleanRelativePath(value: string): boolean {
   if (!value) return true;
-  if (value.length > 400 || hasControlChars(value)) return false;
-  if (value.startsWith('/') || value.endsWith('/') || value.includes('\\')) return false;
-  return value.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+  return isCanonicalWorkspaceRelativePath(value, 400);
+}
+
+/**
+ * ADR-0084: runner-reported workspace roots are canonical absolute paths (POSIX absolute,
+ * Windows drive absolute or UNC share), with no control/wildcard characters, trailing
+ * separators, empty segments, or `.`/`..` traversal segments.
+ */
+export function isCanonicalRunnerWorkspacePath(raw: string): boolean {
+  if (typeof raw !== 'string') return false;
+  const value = raw.trim();
+  if (!value || value.length > 1000 || value !== raw) return false;
+  for (const ch of value) {
+    const code = ch.charCodeAt(0);
+    if (code <= 0x1f || code === 0x7f || ch === '*' || ch === '?') return false;
+  }
+  const drive = /^[A-Za-z]:[\\/]/.test(value);
+  const unc = /^\\\\[^\\/]+\\[^\\/]+/.test(value);
+  const posix = value.startsWith('/') && !value.startsWith('//');
+  if (!posix && !drive && !unc) return false;
+  const hasBackslash = value.includes('\\');
+  const hasSlash = value.includes('/');
+  if (hasBackslash && hasSlash) return false;
+  if (posix && hasBackslash) return false;
+  if (value.length > 1 && /[\\/]$/.test(value)) return false;
+  if (posix && value === '/') return false;
+  if (drive && (value.length < 4 || value[2] === value[3])) return false;
+  const body = drive ? value.slice(3) : posix ? value.slice(1) : value.slice(2);
+  if (!body || body.includes(':')) return false;
+  const segments = body.split(/[\\/]/);
+  if (segments.length === 0) return false;
+  return segments.every((segment) => segment !== '' && segment !== '.' && segment !== '..');
 }
 
 export const GoalWorkspaceTargetSchema = z
@@ -64,11 +127,11 @@ export const RunnerWorkspaceTargetSchema = z
   })
   .strict()
   .superRefine((value, ctx) => {
-    if (hasControlChars(value.workspace_path) || value.workspace_path.includes('*')) {
+    if (!isCanonicalRunnerWorkspacePath(value.workspace_path)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['workspace_path'],
-        message: 'workspace_path must be a clean canonical path',
+        message: 'workspace_path must be a canonical absolute directory path',
       });
     }
   });
@@ -366,6 +429,9 @@ export const ApprovalActionDetailSchema = z
     effects: z.array(BrowserStructuredEffectSchema).max(8).optional(),
     destinations: z.array(z.string().max(256)).max(50).optional(),
     runner_device_id: z.string().max(128).optional(),
+    runner_profile_id: z.string().min(1).max(120).optional(),
+    runner_dispatch_id: z.string().min(1).max(128).optional(),
+    runner_permission_request_id: z.string().min(1).max(256).optional(),
     workspace_path: z.string().max(1000).optional(),
     allow_default_read: z.boolean().optional(),
   })

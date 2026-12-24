@@ -73,7 +73,7 @@ import { sanitizeBoardHtml } from './skills/interactive-app.js';
 import { executeCleanRoomEvaluator } from './evaluator/agent.js';
 import { projectModelText } from '../llm/projection.js';
 
-function buildBuiltinWorkerSystemPrefix(sandboxTools: boolean): string {
+export function buildBuiltinWorkerSystemPrefix(sandboxTools: boolean): string {
   const exposedWorkerTools = toolsForProfileNames('worker').filter(
     (name) =>
       name !== 'commit_goal_changes' &&
@@ -111,7 +111,7 @@ function buildBuiltinWorkerSystemPrefix(sandboxTools: boolean): string {
       ? '10. `shell` and sandbox job/test/build tools run only inside the isolated sandbox when one is attached on this desk. Reversible commands inside your own `tasks/<run-id>/` workspace (writes, builds, tests, acceptance checks) are allowed by default without approval cards; `package_install` requires a declared manifest/package-manager identity plus explicit approval (or a matching package/project handover for the same dependency identity), and actions outside that workspace also require authorization; undeclared or unknown workspaces fail closed instead of assuming npm. Never call `shell` to inspect text, count characters, format prose, verify HTML, or probe runtimes. Small command output (~0.8 KiB) stays inline; if a result is truncated, do NOT read the spill file to re-verify a successful check — only run a narrower command when a check actually failed and you need the missing error lines, and do not spend extra shell rounds listing files or re-running checks that already succeeded. If `shell` or any `shell_job_*` / `run_tests` / `run_build` tool reports unavailable, do not retry shell or any other sandbox job tool in this run; use `read`/`write`/`edit`/`glob`/`grep` only as needed to produce or fix requested content, then call `finish` without self-reviewing it. Never pass an `approval_id` to skip approval; it is only an optional receipt and the kernel still authorizes every call.'
       : '10. No isolated sandbox is attached on this desk: `shell`, `shell_job_*`, `package_install`, `run_tests`, and `run_build` are hidden and unavailable — do not call them or probe runtimes. Use `read`/`write`/`edit`/`apply_patch`/`glob`/`grep` as needed to produce or fix requested content, then call `finish` without self-reviewing it.',
     '11. For a small standalone script/CLI deliverable, validate with at most one batched smoke command (the documented happy path plus at most one basic error case), and call `finish` in the very next step after it exits 0. Never call `read` on `tool-outputs/*` spill files, never run a second shell command, and never edit README prose just to mirror sample output or polish after a passing smoke command; every extra model round re-sends the full prompt, hurts prompt-cache hit rate, and burns the task budget.',
-    '12. If a tool returns `ERR_POLICY_DENIED` (or a structured failure with `agent_feedback`), read that feedback and adjust the plan or stop honestly; never retry by widening recipients, paths, or sites. A pending approval suspends the run — do not loop retries or claim the action succeeded.',
+    '12. If a tool returns `ERR_POLICY_DENIED` (a structured `{ code, reason_code, agent_feedback, user_summary }` failure), read `agent_feedback` and adjust the plan inside the handed-over scope or stop honestly; never retry by widening recipients, paths, sites, or packages. A pending approval suspends the run — do not loop retries or claim the action succeeded.',
     '',
     AILORA_WORKING_CHARTER,
   ].join('\n');

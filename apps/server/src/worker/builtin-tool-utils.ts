@@ -284,6 +284,7 @@ function assertRealPathInsideWorkspace(absPath: string, workspaceRootAbs: string
     throw new AiloraError(
       'ERR_AUTH_FORBIDDEN',
       'Worker file path escapes the current task workspace.',
+      { details: { reason_code: 'workspace_path_outside' } },
     );
   }
   const probeReal = realpathSync(probe);
@@ -300,6 +301,7 @@ function assertRealPathInsideWorkspace(absPath: string, workspaceRootAbs: string
     throw new AiloraError(
       'ERR_AUTH_FORBIDDEN',
       'Worker file access is limited to the current task workspace (symlink/junction escape is forbidden).',
+      { details: { reason_code: 'workspace_path_outside' } },
     );
   }
 }
@@ -319,22 +321,28 @@ export function resolveWorkerFile(
   const workspaceRoot = resolveSafeDataPath(dataDir, workspaceSubdir);
   const rawClean = rawPath.replace(/\\/g, '/').trim();
   if (isAbsolute(rawPath) || /^[a-zA-Z]:/.test(rawClean)) {
-    throw new AiloraError('ERR_AUTH_FORBIDDEN', 'Worker file paths must be workspace-relative.');
+    throw new AiloraError('ERR_AUTH_FORBIDDEN', 'Worker file paths must be workspace-relative.', {
+      details: { reason_code: 'workspace_path_outside' },
+    });
   }
   if (rawClean.split('/').includes('..')) {
     throw new AiloraError(
       'ERR_AUTH_FORBIDDEN',
       'Worker file paths must not traverse outside the task workspace.',
+      { details: { reason_code: 'workspace_path_outside' } },
     );
   }
   const trimmed = rawClean.replace(/^\.\//, '').replace(/^\/+/, '');
   if (!trimmed || trimmed === '.') {
-    throw new AiloraError('ERR_AUTH_FORBIDDEN', 'A concrete file path is required.');
+    throw new AiloraError('ERR_AUTH_FORBIDDEN', 'A concrete file path is required.', {
+      details: { reason_code: 'workspace_path_outside' },
+    });
   }
   if (trimmed.includes(':')) {
     throw new AiloraError(
       'ERR_AUTH_FORBIDDEN',
       'Worker file paths must be plain relative paths without drive or stream separators.',
+      { details: { reason_code: 'workspace_path_outside' } },
     );
   }
   const trimmedLower = trimmed.toLowerCase();
@@ -342,6 +350,7 @@ export function resolveWorkerFile(
     throw new AiloraError(
       'ERR_AUTH_FORBIDDEN',
       'Worker file access is limited to the current task workspace (cross-task paths are forbidden).',
+      { details: { reason_code: 'cross_task_path_forbidden' } },
     );
   }
   if (
@@ -352,6 +361,7 @@ export function resolveWorkerFile(
     throw new AiloraError(
       'ERR_AUTH_FORBIDDEN',
       'Workers cannot access library/ via file paths; use read_library with a library item id.',
+      { details: { reason_code: 'library_path_forbidden' } },
     );
   }
   if (
@@ -363,6 +373,7 @@ export function resolveWorkerFile(
     throw new AiloraError(
       'ERR_AUTH_FORBIDDEN',
       'Worker file tools cannot access memory/ or notes/ directly.',
+      { details: { reason_code: 'memory_path_forbidden' } },
     );
   }
   const candidate = resolveSafeDataPath(dataDir, `${workspaceSubdir}/${trimmed}`);
@@ -371,6 +382,7 @@ export function resolveWorkerFile(
     throw new AiloraError(
       'ERR_AUTH_FORBIDDEN',
       'Worker file path escapes the current task workspace.',
+      { details: { reason_code: 'workspace_path_outside' } },
     );
   }
   assertRealPathInsideWorkspace(candidate.absPath, workspaceRoot.absPath);
@@ -696,18 +708,30 @@ export function resolveWorkspaceFileStrict(
       readonly relToWorkspace: string;
       readonly relPosix: string;
     }
-  | { readonly ok: false; readonly error: string } {
+  | { readonly ok: false; readonly error: string; readonly reasonCode: string } {
   const cleaned = rawPath.replace(/\\/g, '/').trim();
   if (!cleaned || cleaned.startsWith('/') || /^[a-zA-Z]:/.test(cleaned)) {
-    return { ok: false, error: 'Patch paths must be workspace-relative.' };
+    return {
+      ok: false,
+      error: 'Patch paths must be workspace-relative.',
+      reasonCode: 'workspace_path_outside',
+    };
   }
   if (cleaned.split('/').includes('..')) {
-    return { ok: false, error: 'Patch paths must not traverse outside the workspace.' };
+    return {
+      ok: false,
+      error: 'Patch paths must not traverse outside the workspace.',
+      reasonCode: 'workspace_path_outside',
+    };
   }
   const resolved = resolveWorkerFile(dataDir, workspaceSubdir, cleaned);
   const rel = relative(workspaceDir, resolved.absPath).replace(/\\/g, '/');
   if (!rel || rel.startsWith('..') || rel.split('/').includes('..')) {
-    return { ok: false, error: 'Patch path escapes the task workspace.' };
+    return {
+      ok: false,
+      error: 'Patch path escapes the task workspace.',
+      reasonCode: 'workspace_path_outside',
+    };
   }
   return { ok: true, absPath: resolved.absPath, relToWorkspace: rel, relPosix: resolved.relPosix };
 }

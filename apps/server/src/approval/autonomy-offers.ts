@@ -18,6 +18,11 @@ import {
   normalizeReadDestination,
   type PermissionDetail,
 } from './capability-boundaries.js';
+import {
+  isRunnerWorkspaceWithinAllowedRoot,
+  normalizeAutonomyGrantSpec,
+} from './autonomy-grants.js';
+import { getRunnerDeviceById } from '../db/index.js';
 import { createGoalReversibleWriteTargetResolver } from './reversible-write-grants.js';
 
 const SITE_RUN_OFFER_TTL_MS = 24 * 60 * 60 * 1000;
@@ -37,6 +42,94 @@ function resolveGoalTitle(db: DatabaseSync, goalId: string, fallback = '这个�
     { title?: string } | undefined;
   const title = row?.title?.trim();
   return title || fallback;
+}
+
+function runnerWorkspaceDisplayName(workspacePath: string): string {
+  const segments = workspacePath
+    .replace(/[\\/]+$/, '')
+    .split(/[\\/]/)
+    .filter(Boolean);
+  const leaf = segments.at(-1)?.trim() || '项目工作区';
+  return leaf.slice(0, 120);
+}
+
+function displayNameOrFallback(raw: string, fallback: string): string {
+  let withoutControls = '';
+  for (const ch of raw) {
+    const code = ch.charCodeAt(0);
+    withoutControls += code <= 0x1f || code === 0x7f ? ' ' : ch;
+  }
+  const cleaned = withoutControls.replace(/\s+/g, ' ').trim();
+  return (cleaned || fallback).slice(0, 120);
+}
+
+/**
+ * ADR-0084: builds a runner-workspace project offer only when the device is active and the
+ * requested workspace matches the runner-reported local allowlist. The grant binds the
+ * exact runner device id and the runner-reported canonical workspace root.
+ */
+export function buildRunnerProjectOffer(input: {
+  readonly db: DatabaseSync;
+  readonly runnerDeviceId: string;
+  readonly workspacePath: string;
+}): AutonomyOffer | null {
+  const device = getRunnerDeviceById(input.db, input.runnerDeviceId);
+  if (!device || device.revoked_at) return null;
+  const requestedWorkspace = input.workspacePath.trim();
+  if (
+    !requestedWorkspace ||
+    requestedWorkspace.length > 1000 ||
+    !device.allowed_workspaces.some((root) =>
+      isRunnerWorkspaceWithinAllowedRoot(root, requestedWorkspace),
+    )
+  ) {
+    return null;
+  }
+  const workspaceName = runnerWorkspaceDisplayName(requestedWorkspace);
+  const workspaceNameEn = workspaceName === '项目工作区' ? 'project workspace' : workspaceName;
+  const deviceName = displayNameOrFallback(device.display_name, '已配对设备');
+  const deviceNameEn = displayNameOrFallback(device.display_name, 'paired device');
+  let spec: AutonomyGrantSpec;
+  try {
+    spec = normalizeAutonomyGrantSpec(
+      AutonomyGrantSpecSchema.parse({
+        kind: 'project',
+        scope: {
+          target_kind: 'runner_workspace',
+          runner_device_id: device.id,
+          workspace_path: requestedWorkspace,
+        },
+        constraints: {},
+      }),
+    );
+  } catch {
+    return null;
+  }
+  return AutonomyOfferSchema.parse({
+    offer_id: offerId(),
+    kind: 'project',
+    title_zh: '在这个项目里自己来',
+    title_en: 'Take care of this project',
+    description_zh:
+      '在这个项目工作区里读取、写入、运行测试或提交时不再问我；其他设备、工作区、付款、删除仍会先问。',
+    description_en:
+      'Read, edit, test, or commit inside this project workspace without asking; other devices, workspaces, payments, and deletion still ask first.',
+    details_zh: [
+      `项目：${workspaceName}（设备 ${deviceName}）`,
+      '只在这台设备的这个工作区里',
+      '付款、删除、改权限和发布上线仍会先问你',
+    ],
+    details_en: [
+      `Project: ${workspaceNameEn} (device ${deviceNameEn})`,
+      'Only on this device and inside this workspace',
+      'Payments, deletion, permissions, and publishing still ask first',
+    ],
+    risk_note_zh: '随时可在 设置 → 权限与凭据 收回',
+    risk_note_en: 'You can withdraw this anytime in Settings → Permissions & Credentials',
+    grant: spec,
+    expires_at: null,
+    max_actions: null,
+  });
 }
 
 export function buildProjectOffer(input: {
@@ -635,6 +728,14 @@ export function buildApprovalAutonomyOffers(
     return [];
   }
   if (classification.capability === 'project') {
+    if (input.detail?.runner_device_id && input.detail.workspace_path) {
+      const runnerOffer = buildRunnerProjectOffer({
+        db,
+        runnerDeviceId: input.detail.runner_device_id,
+        workspacePath: input.detail.workspace_path,
+      });
+      return runnerOffer ? [runnerOffer] : [];
+    }
     const parsed = destination.startsWith('goal:')
       ? parseReversibleWriteGrantDestination(destination)
       : null;

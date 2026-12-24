@@ -20,6 +20,7 @@ import {
   buildRunnerPermissionRequest,
   classifyAcpPermissionRequest,
   evaluateLocalPermission,
+  runnerAcceptsGrantApproval,
 } from '../permissions.js';
 import { killProcessTree, processIsAlive, spawnManagedProcess } from '../process-tree.js';
 import {
@@ -74,8 +75,13 @@ describe('ailora-runner workspace guard', () => {
     mkdirSync(outside, { recursive: true });
     expect(() =>
       resolveWorkspaceRequest(admitted, join(allowed, '..', 'outside'), { homeDir }),
-    ).toThrow(/outside|escape/i);
+    ).toThrow(/outside|escape|root/i);
     expect(() => resolveWorkspaceRequest(admitted, 'relative/path', { homeDir })).toThrow();
+    const subdir = join(allowed, 'parts');
+    mkdirSync(subdir, { recursive: true });
+    expect(() => resolveWorkspaceRequest(admitted, subdir, { homeDir })).toThrow(
+      /allowed_workspaces root|root/i,
+    );
   });
 
   it('rejects symlink escapes and symlink/traversal artifacts; filters sensitive credential files', () => {
@@ -196,6 +202,26 @@ describe('ailora-runner config and child env', () => {
     );
     expect(local.wsUrl).toBe('ws://127.0.0.1:9999/ws/runner');
     expect(local.profiles[0]?.canonicalWorkspace).toBeTruthy();
+    const subWorkspace = join(ws, 'subdir');
+    mkdirSync(subWorkspace, { recursive: true });
+    expect(() =>
+      resolveRunnerConfig(
+        raw({
+          agent_profiles: [
+            {
+              id: 'sub-profile',
+              display_name: 'Sub Profile',
+              command: process.execPath,
+              args: [FIXTURE],
+              workspace: subWorkspace,
+              capabilities: [],
+              tool_families: [],
+              healthy: true,
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/allowed_workspaces roots/);
     expect(() =>
       resolveRunnerConfig(
         raw({ agent_profiles: [] as unknown as RunnerConfigFile['agent_profiles'] }),
@@ -247,24 +273,59 @@ describe('ailora-runner config and child env', () => {
 });
 
 describe('ailora-runner permissions classifier', () => {
-  it('classifies red lines and never locally auto-approves them', () => {
-    expect(
-      classifyAcpPermissionRequest({ toolKind: 'execute', title: '支付 $49.99 purchase checkout' }),
-    ).toMatchObject({ redLine: true, riskTier: 'high' });
-    expect(
-      classifyAcpPermissionRequest({ toolKind: 'execute', rawInput: { command: 'rm -rf /' } })
-        .redLineReasons,
-    ).toContain('hard_delete');
-    const externalSend = classifyAcpPermissionRequest({
-      toolKind: 'send_email',
-      rawInput: { to: 'a@b.c' },
+  it('classifies red lines from structured metadata and never locally auto-approves them', () => {
+    // Titles and command strings are display-only and never trigger red-line keywords.
+    const displayOnly = classifyAcpPermissionRequest({
+      toolKind: 'execute',
+      title: '支付 $49.99 purchase checkout rm -rf / sendmail',
+      rawInput: { command: 'rm -rf / && sendmail x' },
     });
-    expect(externalSend.redLine).toBe(true);
-    expect(externalSend.redLineReasons).toContain('external_send');
-    expect(externalSend.riskTier).toBe('high');
+    expect(displayOnly).toMatchObject({
+      capability: 'command',
+      redLine: false,
+      riskTier: 'medium',
+    });
     expect(
-      classifyAcpPermissionRequest({ toolKind: 'delete', title: '硬删除整个目录' }).redLineReasons,
-    ).toContain('hard_delete');
+      classifyAcpPermissionRequest({
+        toolKind: 'execute',
+        rawInput: { capability: 'payment', payment: { operation: 'purchase' } },
+      }),
+    ).toMatchObject({ capability: 'payment', redLine: true, riskTier: 'high' });
+    expect(
+      classifyAcpPermissionRequest({ toolKind: 'delete', rawInput: { delete: { hard: true } } }),
+    ).toMatchObject({ capability: 'hard_delete', redLine: true, riskTier: 'high' });
+    const externalSend = classifyAcpPermissionRequest({
+      toolKind: 'other',
+      rawInput: { external_send: { channel: 'email', target: 'a@b.c' } },
+    });
+    expect(externalSend).toMatchObject({
+      capability: 'external_send',
+      redLine: true,
+      riskTier: 'high',
+    });
+    expect(externalSend.redLineReasons).toContain('external_send');
+    expect(
+      classifyAcpPermissionRequest({
+        toolKind: 'fetch',
+        rawInput: { credential: { operation: 'export' } },
+      }),
+    ).toMatchObject({ capability: 'credential', redLine: true });
+    expect(
+      classifyAcpPermissionRequest({
+        toolKind: 'execute',
+        rawInput: {
+          remote: {
+            provider: 'git',
+            operation: 'push',
+            branch: 'main',
+            protected_branch: true,
+          },
+        },
+      }),
+    ).toMatchObject({ capability: 'remote', redLine: true, riskTier: 'high' });
+    expect(
+      classifyAcpPermissionRequest({ toolKind: 'other', rawInput: { capability: 'bogus' } }),
+    ).toMatchObject({ capability: 'unknown', redLine: true });
     expect(evaluateLocalPermission({}, { tool_kind: 'read', red_line: false })).toBe('ask_server');
     expect(
       evaluateLocalPermission(
@@ -278,6 +339,410 @@ describe('ailora-runner permissions classifier', () => {
         { tool_kind: 'execute', red_line: true },
       ),
     ).toBe('ask_server');
+    expect(
+      evaluateLocalPermission(
+        { auto_approve_read_only_kinds: ['read'] },
+        {
+          tool_kind: 'read',
+          red_line: false,
+          context: {
+            workspace_path: '/workspace',
+            capability: 'network',
+            target_summary: 'fetch page',
+            paths: [],
+            outside_workspace: false,
+            network: { hosts: ['example.com'] },
+          },
+        },
+      ),
+    ).toBe('ask_server');
+    // Delete without explicit delete.hard metadata fails closed instead of assuming file_write.
+    expect(classifyAcpPermissionRequest({ toolKind: 'delete' })).toMatchObject({
+      capability: 'unknown',
+      redLine: true,
+      riskTier: 'high',
+    });
+    expect(
+      classifyAcpPermissionRequest({
+        toolKind: 'delete',
+        rawInput: { delete: { hard: false } },
+      }),
+    ).toMatchObject({ capability: 'file_write', redLine: false, riskTier: 'medium' });
+    // High risk tier / non-empty red-line reasons are protected even with red_line=false.
+    expect(
+      evaluateLocalPermission(
+        { auto_approve_read_only_kinds: ['read'] },
+        { tool_kind: 'read', red_line: false, risk_tier: 'high', red_line_reasons: [] },
+      ),
+    ).toBe('ask_server');
+    expect(
+      evaluateLocalPermission(
+        { auto_approve_read_only_kinds: ['read'] },
+        { tool_kind: 'read', red_line: false, risk_tier: 'medium', red_line_reasons: ['payment'] },
+      ),
+    ).toBe('ask_server');
+  });
+
+  it('builds structured workspace context and keeps grant approvals behind the local boundary', async () => {
+    const workspace = makeTemp('ailora-runner-context-');
+    const request = buildRunnerPermissionRequest({
+      dispatchId: 'dsp_ctx',
+      workspacePath: workspace,
+      toolKind: 'edit',
+      rawInput: { paths: ['src/a.ts', join(workspace, 'src/b.ts')] },
+      locations: [{ path: '../outside.txt' }, { path: 'src/a.ts' }],
+      options: [{ optionId: 'allow_once', name: 'Allow', kind: 'allow_once' }],
+    });
+    expect(RunnerPermissionRequestSchema.parse(request)).toEqual(request);
+    expect(request.context).toMatchObject({
+      capability: 'file_write',
+      paths: ['src/a.ts', 'src/b.ts'],
+      outside_workspace: true,
+    });
+    expect(runnerAcceptsGrantApproval(request)).toBe(false);
+
+    const inside = buildRunnerPermissionRequest({
+      dispatchId: 'dsp_ctx_inside',
+      workspacePath: workspace,
+      toolKind: 'read',
+      locations: [{ path: join(workspace, 'src/a.ts') }],
+    });
+    expect(inside.context).toMatchObject({
+      capability: 'file_read',
+      paths: ['src/a.ts'],
+      outside_workspace: false,
+    });
+    expect(runnerAcceptsGrantApproval(inside)).toBe(true);
+    expect(
+      evaluateLocalPermission(
+        { auto_approve_read_only_kinds: ['read'] },
+        { tool_kind: 'read', red_line: false, context: inside.context },
+      ),
+    ).toBe('auto_approved');
+
+    // Pathless read/write contexts are checkpoint-only and never accepted as grant approvals.
+    const pathlessRead = buildRunnerPermissionRequest({
+      dispatchId: 'dsp_ctx_pathless_read',
+      workspacePath: workspace,
+      toolKind: 'read',
+      rawInput: {},
+    });
+    expect(pathlessRead.context).toMatchObject({
+      capability: 'file_read',
+      paths: [],
+      outside_workspace: false,
+    });
+    expect(runnerAcceptsGrantApproval(pathlessRead)).toBe(false);
+    expect(
+      evaluateLocalPermission(
+        { auto_approve_read_only_kinds: ['read'] },
+        { tool_kind: 'read', red_line: false, context: pathlessRead.context },
+      ),
+    ).toBe('ask_server');
+    const pathlessWrite = buildRunnerPermissionRequest({
+      dispatchId: 'dsp_ctx_pathless_write',
+      workspacePath: workspace,
+      toolKind: 'edit',
+      rawInput: {},
+    });
+    expect(pathlessWrite.context).toMatchObject({
+      capability: 'file_write',
+      paths: [],
+      outside_workspace: false,
+    });
+    expect(runnerAcceptsGrantApproval(pathlessWrite)).toBe(false);
+    const pathlessCoordinator = new PermissionCoordinator({ send: () => true, timeoutMs: 1000 });
+    const pathlessPending = pathlessCoordinator.request(
+      pathlessWrite,
+      new AbortController().signal,
+    );
+    pathlessCoordinator.handleDecision({
+      type: 'permission_decision',
+      protocol_version: '1.0',
+      dispatch_id: 'dsp_ctx_pathless_write',
+      request_id: pathlessCoordinator.getPendingRequests()[0]!.request_id,
+      decision: 'approved',
+      decision_source: 'grant',
+    });
+    await expect(pathlessPending).resolves.toBe('rejected');
+
+    // Windows alias/reserved segments are rejected as malformed, failing closed.
+    const aliased = buildRunnerPermissionRequest({
+      dispatchId: 'dsp_ctx_alias',
+      workspacePath: workspace,
+      toolKind: 'edit',
+      rawInput: { paths: ['src/CON', 'src/foo.'] },
+    });
+    expect(aliased.context).toMatchObject({
+      paths: [],
+      outside_workspace: true,
+    });
+
+    // Raw relative aliases are validated before any lexical resolution; root targets and
+    // empty/non-string locations are malformed instead of being collapsed or silently dropped.
+    for (const badPaths of [
+      ['docs/../src/a.ts'],
+      ['./src/a.ts'],
+      ['src//a.ts'],
+      ['src/a.ts/'],
+      [' src/a.ts'],
+      ['src/a.ts '],
+      ['.', 'src/a.ts'],
+    ]) {
+      const malformed = buildRunnerPermissionRequest({
+        dispatchId: 'dsp_ctx_malformed',
+        workspacePath: workspace,
+        toolKind: 'edit',
+        rawInput: { paths: badPaths },
+      });
+      expect(malformed.context, badPaths.join('|')).toMatchObject({
+        capability: 'unknown',
+        paths: [],
+        outside_workspace: true,
+      });
+      expect(malformed.red_line).toBe(true);
+    }
+    const emptyLocation = buildRunnerPermissionRequest({
+      dispatchId: 'dsp_ctx_empty_location',
+      workspacePath: workspace,
+      toolKind: 'read',
+      locations: [{ path: '' }, { path: 'src/a.ts' }],
+    });
+    expect(emptyLocation.context).toMatchObject({
+      capability: 'unknown',
+      paths: [],
+      outside_workspace: true,
+    });
+    expect(emptyLocation.red_line).toBe(true);
+    const malformedLocationList = buildRunnerPermissionRequest({
+      dispatchId: 'dsp_ctx_malformed_locations',
+      workspacePath: workspace,
+      toolKind: 'edit',
+      locations: { length: 1, 0: { path: 'src/a.ts' } },
+    });
+    expect(malformedLocationList.context).toMatchObject({
+      capability: 'unknown',
+      paths: [],
+      outside_workspace: true,
+    });
+    expect(malformedLocationList.red_line).toBe(true);
+    const rootTarget = buildRunnerPermissionRequest({
+      dispatchId: 'dsp_ctx_root_target',
+      workspacePath: workspace,
+      toolKind: 'read',
+      locations: [{ path: workspace }],
+    });
+    expect(rootTarget.context).toMatchObject({
+      capability: 'unknown',
+      paths: [],
+      outside_workspace: true,
+    });
+    expect(rootTarget.red_line).toBe(true);
+
+    // Even a hand-built request with non-canonical read paths is not locally auto-approved.
+    expect(
+      evaluateLocalPermission(
+        { auto_approve_read_only_kinds: ['read'] },
+        {
+          tool_kind: 'read',
+          red_line: false,
+          context: {
+            workspace_path: workspace,
+            capability: 'file_read',
+            target_summary: 'read',
+            paths: ['./src/a.ts'],
+            outside_workspace: false,
+          },
+        },
+      ),
+    ).toBe('ask_server');
+    expect(
+      runnerAcceptsGrantApproval(
+        buildRunnerPermissionRequest({
+          dispatchId: 'dsp_ctx_redline',
+          workspacePath: workspace,
+          toolKind: 'execute',
+          rawInput: { capability: 'payment', payment: { operation: 'purchase' } },
+        }),
+      ),
+    ).toBe(false);
+
+    const coordinator = new PermissionCoordinator({ send: () => true, timeoutMs: 1000 });
+    const pending = coordinator.request(
+      buildRunnerPermissionRequest({
+        dispatchId: 'dsp_ctx_grant',
+        workspacePath: workspace,
+        toolKind: 'edit',
+        rawInput: { paths: ['src/a.ts'], payment: { operation: 'purchase' } },
+      }),
+      new AbortController().signal,
+    );
+    coordinator.handleDecision({
+      type: 'permission_decision',
+      protocol_version: '1.0',
+      dispatch_id: 'dsp_ctx_grant',
+      request_id: coordinator.getPendingRequests()[0]!.request_id,
+      decision: 'approved',
+      decision_source: 'grant',
+    });
+    await expect(pending).resolves.toBe('rejected');
+    // Contradictory protected metadata is never treated as a project capability, even if a
+    // malformed/foreign frame claims file_write.
+    const contradictory = buildRunnerPermissionRequest({
+      dispatchId: 'dsp_ctx_contradictory',
+      workspacePath: workspace,
+      toolKind: 'edit',
+      rawInput: {
+        capability: 'file_write',
+        paths: ['src/a.ts'],
+        credential: { operation: 'export' },
+      },
+    });
+    expect(contradictory.context).toMatchObject({
+      capability: 'credential',
+      credential: { operation: 'export' },
+    });
+    expect(contradictory.red_line).toBe(true);
+    expect(runnerAcceptsGrantApproval(contradictory)).toBe(false);
+    expect(
+      runnerAcceptsGrantApproval({
+        ...contradictory,
+        red_line: false,
+        context: {
+          ...contradictory.context!,
+          capability: 'file_write',
+          credential: { operation: 'export' },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      runnerAcceptsGrantApproval({
+        ...inside,
+        red_line: false,
+        risk_tier: 'high',
+        red_line_reasons: [],
+      }),
+    ).toBe(false);
+    expect(
+      runnerAcceptsGrantApproval({
+        ...inside,
+        red_line: false,
+        risk_tier: 'medium',
+        red_line_reasons: ['payment'],
+      }),
+    ).toBe(false);
+    expect(
+      RunnerPermissionRequestSchema.safeParse({
+        ...inside,
+        context: { ...inside.context!, paths: ['src\\evil.sh'] },
+      }).success,
+    ).toBe(false);
+    if (process.platform !== 'win32') {
+      const backslashFilename = buildRunnerPermissionRequest({
+        dispatchId: 'dsp_ctx_posix_backslash',
+        workspacePath: workspace,
+        toolKind: 'edit',
+        rawInput: { paths: ['src\\evil.sh'] },
+      });
+      expect(backslashFilename.context).toMatchObject({
+        capability: 'unknown',
+        outside_workspace: true,
+        paths: [],
+      });
+      expect(backslashFilename.red_line).toBe(true);
+    }
+    // Overflow, oversized and malformed paths fail closed as unknown instead of being
+    // silently truncated into a valid in-scope request.
+    const overflowPaths = Array.from({ length: 33 }, (_, idx) => `src/f${idx}.ts`);
+    const overflow = buildRunnerPermissionRequest({
+      dispatchId: 'dsp_ctx_overflow',
+      workspacePath: workspace,
+      toolKind: 'edit',
+      rawInput: { paths: overflowPaths },
+    });
+    expect(overflow).toMatchObject({
+      red_line: true,
+      risk_tier: 'high',
+    });
+    expect(overflow.context).toMatchObject({
+      capability: 'unknown',
+      paths: [],
+      outside_workspace: true,
+    });
+    expect(runnerAcceptsGrantApproval(overflow)).toBe(false);
+    expect(() => RunnerPermissionRequestSchema.parse(overflow)).not.toThrow();
+    const oversized = buildRunnerPermissionRequest({
+      dispatchId: 'dsp_ctx_oversized',
+      workspacePath: workspace,
+      toolKind: 'edit',
+      rawInput: { paths: [`src/${'a'.repeat(520)}.ts`] },
+    });
+    expect(oversized.context).toMatchObject({
+      capability: 'unknown',
+      paths: [],
+      outside_workspace: true,
+    });
+    expect(oversized.red_line).toBe(true);
+    // Non-canonical workspace roots never produce a structured context (legacy checkpoint).
+    const relativeWorkspace = buildRunnerPermissionRequest({
+      dispatchId: 'dsp_ctx_relative',
+      workspacePath: 'relative/workspace',
+      toolKind: 'edit',
+      rawInput: { paths: ['src/a.ts'] },
+    });
+    expect(relativeWorkspace.context).toBeUndefined();
+    expect(() => RunnerPermissionRequestSchema.parse(relativeWorkspace)).not.toThrow();
+    // OS-specific separator normalization: backslash is a literal POSIX filename character.
+    const canonicalWorkspace = resolveWorkspaceRequest(
+      validateAllowedWorkspaces([workspace]),
+      workspace,
+    );
+    const canonicalRequest = buildRunnerPermissionRequest({
+      dispatchId: 'dsp_ctx_canonical',
+      workspacePath: canonicalWorkspace,
+      toolKind: 'edit',
+      rawInput: { paths: ['src/a.ts'] },
+    });
+    expect(canonicalRequest.context).toMatchObject({
+      capability: 'file_write',
+      paths: ['src/a.ts'],
+    });
+    // Local read-only auto-approval also fails closed when protected metadata is present.
+    expect(
+      evaluateLocalPermission(
+        { auto_approve_read_only_kinds: ['read'] },
+        {
+          tool_kind: 'read',
+          red_line: false,
+          context: {
+            workspace_path: workspace,
+            capability: 'file_read',
+            target_summary: 'read with payment metadata',
+            paths: ['src/a.ts'],
+            outside_workspace: false,
+            payment: { operation: 'purchase' },
+          },
+        },
+      ),
+    ).toBe('ask_server');
+    const legacyCoordinator = new PermissionCoordinator({ send: () => true, timeoutMs: 1000 });
+    const legacyPending = legacyCoordinator.request(
+      buildRunnerPermissionRequest({
+        dispatchId: 'dsp_ctx_user',
+        workspacePath: workspace,
+        toolKind: 'execute',
+        rawInput: { capability: 'payment', payment: { operation: 'purchase' } },
+      }),
+      new AbortController().signal,
+    );
+    legacyCoordinator.handleDecision({
+      type: 'permission_decision',
+      protocol_version: '1.0',
+      dispatch_id: 'dsp_ctx_user',
+      request_id: legacyCoordinator.getPendingRequests()[0]!.request_id,
+      decision: 'approved',
+    });
+    await expect(legacyPending).resolves.toBe('approved');
   });
 
   it('clamps malformed ACP permission payloads and fails closed if send throws', async () => {

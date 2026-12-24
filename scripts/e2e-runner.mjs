@@ -81,6 +81,8 @@ async function main() {
   const tempRoot = mkdtempSync(join(tmpdir(), 'ailora-e2e-runner-'));
   const workspace = join(tempRoot, 'workspace');
   mkdirSync(workspace, { recursive: true });
+  const runtimeWorkspace = join(tempRoot, 'runtime-ws');
+  mkdirSync(runtimeWorkspace, { recursive: true });
   const dataDir = join(tempRoot, 'data');
   mkdirSync(dataDir, { recursive: true });
   const db = openAiloraDatabase({ dbPath: ':memory:' });
@@ -183,7 +185,7 @@ async function main() {
           pairing_code: pairing.pairing_code,
           display_name: 'E2E Runner',
           allow_insecure_loopback: true,
-          allowed_workspaces: [workspace],
+          allowed_workspaces: [workspace, runtimeWorkspace],
           agent_profiles: [
             {
               id: 'fake-coder',
@@ -305,8 +307,8 @@ async function main() {
     );
 
     // 1b) Real WorkerRuntime + AcpWorkerBackend path (not only direct registry dispatch).
-    const runtimeWorkspace = join(workspace, 'runtime-ws');
-    mkdirSync(runtimeWorkspace, { recursive: true });
+    // Dispatch workspaces must be exact canonical allowed roots, so this selects the second
+    // allowlisted root rather than a nested subdirectory.
     const runtime = new WorkerRuntime(new AcpWorkerBackend({ registry }));
     const runtimeResult = await runtime.execute(
       {

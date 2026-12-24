@@ -6,7 +6,7 @@ import {
   RUNNER_PAIRING_CODE_TTL_SECONDS,
   type AgentProfileCard,
 } from '@ailora/protocol';
-import { withImmediateTxIfNeeded } from './tx.js';
+import { appendAuditLog, appendEventLog, withImmediateTxIfNeeded } from './tx.js';
 
 const RUNNER_TOKEN_PREFIX = 'arn_';
 const RUNNER_TOKEN_DOMAIN = 'ailora-runner-device-token-v1:';
@@ -277,6 +277,101 @@ export function touchRunnerDeviceLastSeen(
   });
 }
 
+function expirePendingRunnerApprovalsForDevice(
+  db: DatabaseSync,
+  deviceId: string,
+  nowIso: string,
+): void {
+  const rows = db
+    .prepare(
+      `SELECT id, run_id, card_message_id, destination, context_json FROM approvals
+       WHERE status = 'pending'
+         AND use_case IN ('runner_file_read', 'runner_file_write', 'runner_command')`,
+    )
+    .all() as Array<{
+    id: string;
+    run_id: string;
+    card_message_id: string;
+    destination: string;
+    context_json: string | null;
+  }>;
+  const bound = rows.filter((row) => {
+    if (row.destination.startsWith(`runner:${deviceId}:`)) return true;
+    const parsed = safeParseJson(row.context_json ?? '');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const action = (parsed as Record<string, unknown>)['action_context'];
+    if (!action || typeof action !== 'object' || Array.isArray(action)) return false;
+    return (action as Record<string, unknown>)['runner_device_id'] === deviceId;
+  });
+  for (const row of bound) {
+    const updated = db
+      .prepare(
+        `UPDATE approvals SET status = 'expired', decided_at = ?
+         WHERE id = ? AND status = 'pending'`,
+      )
+      .run(nowIso, row.id);
+    if (Number(updated.changes) !== 1) continue;
+    try {
+      const cardRow = db
+        .prepare("SELECT content_json FROM messages WHERE id = ? AND role = 'card'")
+        .get(row.card_message_id) as { content_json: string } | undefined;
+      if (cardRow) {
+        const parsedCard = safeParseJson(cardRow.content_json);
+        if (
+          parsedCard &&
+          typeof parsedCard === 'object' &&
+          !Array.isArray(parsedCard) &&
+          (parsedCard as Record<string, unknown>)['kind'] === 'approval'
+        ) {
+          const next = {
+            ...(parsedCard as Record<string, unknown>),
+            status: 'expired',
+            approval_status: 'expired',
+            decided_at: nowIso,
+          };
+          db.prepare('UPDATE messages SET content_json = ? WHERE id = ?').run(
+            JSON.stringify(next),
+            row.card_message_id,
+          );
+          db.prepare(
+            `UPDATE interaction_cards
+             SET status = 'answered', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
+             WHERE message_id = ? AND card_kind = 'approval'`,
+          ).run(nowIso, nowIso, row.card_message_id);
+        }
+      }
+    } catch {
+      // Malformed legacy card payloads are left untouched.
+    }
+    appendAuditLog(db, {
+      actor: 'system:runner-revocation',
+      plane: 'approval',
+      action: 'approval.expired',
+      targetRef: row.id,
+      metadata: {
+        run_id: row.run_id,
+        reason: 'runner_device_revoked',
+        runner_device_id: deviceId,
+      },
+      timestamp: nowIso,
+    });
+    appendEventLog(db, {
+      eventType: 'card.updated',
+      entityType: 'message',
+      entityId: row.card_message_id,
+      payload: { state: 'resolved', approval_status: 'expired', approval_id: row.id },
+      createdAt: nowIso,
+    });
+    appendEventLog(db, {
+      eventType: 'capsule.updated',
+      entityType: 'approval',
+      entityId: row.id,
+      payload: { approval_id: row.id, status: 'expired' },
+      createdAt: nowIso,
+    });
+  }
+}
+
 export function revokeRunnerDevice(
   db: DatabaseSync,
   deviceId: string,
@@ -286,6 +381,46 @@ export function revokeRunnerDevice(
     const result = db
       .prepare('UPDATE runner_devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL')
       .run(nowIso, deviceId);
+    // Revoking a paired runner invalidates active project grants bound to its workspace in the
+    // same transaction so Settings never lists an authorization for a removed device.
+    const boundGrants = db
+      .prepare(
+        `SELECT id, kind FROM autonomy_grants
+         WHERE revoked_at IS NULL
+           AND kind = 'project'
+           AND json_valid(scope_json) = 1
+           AND json_extract(scope_json, '$.target_kind') = 'runner_workspace'
+           AND json_extract(scope_json, '$.runner_device_id') = ?`,
+      )
+      .all(deviceId) as Array<{ id: string; kind: string }>;
+    for (const grant of boundGrants) {
+      db.prepare(
+        `UPDATE autonomy_grants
+         SET revoked_at = ?, revoked_by_device_id = NULL
+         WHERE id = ? AND revoked_at IS NULL`,
+      ).run(nowIso, grant.id);
+      appendAuditLog(db, {
+        actor: 'system:runner-revocation',
+        plane: 'approval',
+        action: 'autonomy_grant.revoked',
+        targetRef: grant.id,
+        metadata: {
+          grant_id: grant.id,
+          kind: grant.kind,
+          reason: 'runner_device_revoked',
+          runner_device_id: deviceId,
+        },
+        timestamp: nowIso,
+      });
+      appendEventLog(db, {
+        eventType: 'settings.updated',
+        entityType: 'autonomy_grant',
+        entityId: grant.id,
+        payload: { grant_id: grant.id, revoked: true, reason: 'runner_device_revoked' },
+        createdAt: nowIso,
+      });
+    }
+    expirePendingRunnerApprovalsForDevice(db, deviceId, nowIso);
     return Number(result.changes) === 1;
   });
 }

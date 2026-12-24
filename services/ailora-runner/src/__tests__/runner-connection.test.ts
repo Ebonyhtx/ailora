@@ -434,6 +434,11 @@ describe('ADR-0071 ailora-runner outbound connection', () => {
       tool_kind: 'edit',
       risk_tier: 'medium',
       red_line: false,
+      context: {
+        capability: 'file_write',
+        paths: ['result-permission.md'],
+        outside_workspace: false,
+      },
     });
     expect(readFileSync(join(workspace, 'result-permission.md'), 'utf8')).toContain('approved');
 
@@ -461,7 +466,11 @@ describe('ADR-0071 ailora-runner outbound connection', () => {
       risk_tier: 'high',
       red_line: true,
       tool_kind: 'execute',
-      tool_name: 'payment.purchase',
+      context: {
+        capability: 'payment',
+        payment: { operation: 'purchase' },
+        outside_workspace: false,
+      },
     });
     expect((redlinePermission['request'] as Record<string, unknown>)['red_line_reasons']).toContain(
       'payment',

@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { MockLanguageModelV4 } from 'ai/test';
 import {
   AGENT_PLUGIN_SCHEMA_URL,
+  AiloraError,
   getToolDefinition,
   toolsForProfileNames,
   type BrowserSessionPort,
@@ -838,6 +839,707 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
       expect(stale.ok).toBe(false);
       expect(stale.code).toBe('goal_commit_conflict');
       expect(stale.diff.entries.length).toBeGreaterThan(0);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('returns structured ERR_POLICY_DENIED for out-of-scope project and workspace paths with audits', async () => {
+    const h = setupWorkerHarness();
+    try {
+      type Exec = (input: unknown) => Promise<unknown>;
+      const nowIso = '2026-12-20T12:00:00.000Z';
+      h.db
+        .prepare(
+          `INSERT INTO goals (id, kind, parent_id, title, status, thread_id, created_at, updated_at)
+           VALUES ('gol_p3', 'goal', NULL, 'Phase 3 Goal', 'active', 'thread_main', ?, ?)`,
+        )
+        .run(nowIso, nowIso);
+      withImmediateTx(h.db, () => ensureGoalWorkspace(h.db, { goalId: 'gol_p3', nowIso }));
+      const grant = new AutonomyGrantStore(h.db).createGrant({
+        spec: {
+          kind: 'project',
+          scope: { target_kind: 'goal_workspace', goal_id: 'gol_p3' },
+          constraints: { allowed_subpaths: ['src'] },
+        },
+        sourceKind: 'approval_remember',
+        sourceRef: 'apr_p3_goal',
+        nowMs: Date.parse(nowIso),
+      }).grant;
+      const { tools } = createBuiltinWorkerTools(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_p3_denials',
+          title: 'Goal Worker',
+          intent: 'Commit goal files',
+          mode: 'react',
+          adapter: 'builtin',
+          agentRole: 'worker',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+          metadata: { goal_id: 'gol_p3', goal_base_rev: 0 },
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+        },
+      );
+      const commitDenied = (await (tools['commit_goal_changes']!.execute as Exec)({
+        goal_id: 'gol_p3',
+        base_rev: 0,
+        changes: [{ path: 'docs/a.md', op: 'write', content: 'outside subpath' }],
+      })) as Record<string, unknown>;
+      expect(commitDenied).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        error_code: 'ERR_POLICY_DENIED',
+        reason_code: 'project_path_out_of_scope',
+      });
+      expect(String(commitDenied['agent_feedback'])).toContain(
+        'outside the handed-over project scope',
+      );
+      expect(String(commitDenied['user_summary'])).toContain('已经拦下');
+
+      // Multi-path compound commits use the same autonomy_grant_scope policy and deny as one action.
+      const multiCommitDenied = (await (tools['commit_goal_changes']!.execute as Exec)({
+        goal_id: 'gol_p3',
+        base_rev: 0,
+        changes: [
+          { path: 'src/ok.ts', op: 'write', content: 'inside' },
+          { path: 'docs/out.md', op: 'write', content: 'outside subpath' },
+        ],
+      })) as Record<string, unknown>;
+      expect(multiCommitDenied).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        error_code: 'ERR_POLICY_DENIED',
+        reason_code: 'project_path_out_of_scope',
+      });
+
+      const readDenied = (await (tools['read']!.execute as Exec)({
+        path: '../outside.md',
+      })) as Record<string, unknown>;
+      expect(readDenied).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        error_code: 'ERR_POLICY_DENIED',
+        reason_code: 'workspace_path_outside',
+      });
+      const writeDenied = (await (tools['write']!.execute as Exec)({
+        path: '../outside.md',
+        content: 'blocked',
+      })) as Record<string, unknown>;
+      expect(writeDenied).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        error_code: 'ERR_POLICY_DENIED',
+        reason_code: 'workspace_path_outside',
+      });
+      expect(new AutonomyGrantStore(h.db).getById(grant.id)?.used_count).toBe(0);
+      const audits = (
+        h.db
+          .prepare(
+            "SELECT metadata_json FROM audit_logs WHERE action = 'permission.denied' AND target_ref = ? ORDER BY rowid ASC",
+          )
+          .all(h.runId) as Array<{ metadata_json: string }>
+      ).map((row) => JSON.parse(row.metadata_json) as Record<string, unknown>);
+      expect(audits).toHaveLength(4);
+      const projectDenials = audits.filter(
+        (meta) => meta['reason_code'] === 'project_path_out_of_scope',
+      );
+      expect(projectDenials).toHaveLength(2);
+      expect(projectDenials.every((meta) => meta['policy'] === 'autonomy_grant_scope')).toBe(true);
+      expect(
+        audits.filter(
+          (meta) =>
+            meta['reason_code'] === 'workspace_path_outside' &&
+            (meta['tool'] === 'read' || meta['tool'] === 'write'),
+        ),
+      ).toHaveLength(2);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('returns structured denials for edit/patch/browser/finish and distinguishes protected paths', async () => {
+    const h = setupWorkerHarness();
+    try {
+      type Exec = (input: unknown) => Promise<unknown>;
+      const browserError = new AiloraError(
+        'ERR_POLICY_DENIED',
+        'Browser action was blocked by the structured-effect host guard',
+        {
+          details: {
+            reason_code: 'browser_action_blocked',
+            agent_feedback: 'Blocked by the host guard; do not retry.',
+            user_summary: '浏览器操作触发了未获授权的外部效果，已经拦下。',
+          },
+        },
+      );
+      const browserPort: BrowserSessionPort = {
+        ...createFakeBrowserSessionPort(),
+        performAction: async () => {
+          throw browserError;
+        },
+      };
+      const shellError = new AiloraError('ERR_POLICY_DENIED', 'Sandbox command blocked by policy', {
+        details: {
+          reason_code: 'policy_denied',
+          agent_feedback: 'Command blocked by policy; do not retry.',
+          user_summary: '这个命令超出了当前权限范围，已经拦下。',
+        },
+      });
+      let authorizeError: AiloraError = shellError;
+      const sandboxClient = {
+        execJob: async () => {
+          throw shellError;
+        },
+        authorizeSandboxAction: () => {
+          throw authorizeError;
+        },
+      } as unknown as SandboxBrokerClient;
+      const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
+      const { tools } = createBuiltinWorkerTools(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_p3_worker_denials',
+          title: 'Worker Denial Coverage',
+          intent: 'Exercise worker denial paths',
+          mode: 'react',
+          adapter: 'builtin',
+          agentRole: 'worker',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          browserSessionManager: browserPort,
+          sandboxClient,
+          deskBridge: bridge,
+        },
+      );
+
+      const readLibrary = (await (tools['read']!.execute as Exec)({
+        path: 'library/item.md',
+      })) as Record<string, unknown>;
+      expect(readLibrary).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        reason_code: 'library_path_forbidden',
+      });
+      const readMemory = (await (tools['read']!.execute as Exec)({
+        path: 'memory/USER.md',
+      })) as Record<string, unknown>;
+      expect(readMemory).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        reason_code: 'memory_path_forbidden',
+      });
+      const editDenied = (await (tools['edit']!.execute as Exec)({
+        path: '../outside.md',
+        hunks: [{ target: 'old', replacement: 'new' }],
+      })) as Record<string, unknown>;
+      expect(editDenied).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        reason_code: 'workspace_path_outside',
+      });
+      const patchDenied = (await (tools['apply_patch']!.execute as Exec)({
+        patch: ['--- a/../outside.md', '+++ b/../outside.md', '@@ -1 +1 @@', '-old', '+new'].join(
+          '\n',
+        ),
+      })) as Record<string, unknown>;
+      expect(patchDenied).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        reason_code: 'workspace_path_outside',
+      });
+      const browserDenied = (await (tools['browser']!.execute as Exec)({
+        action: 'snapshot',
+        session_id: 'bs_p3',
+      })) as Record<string, unknown>;
+      expect(browserDenied).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        reason_code: 'browser_action_blocked',
+        agent_feedback: 'Blocked by the host guard; do not retry.',
+      });
+      const finishBoard = (await (tools['finish']!.execute as Exec)({
+        summary: '有一个应用没做完。',
+        publish_boards: [
+          {
+            html_path: '../outside-app/index.html',
+            title: 'Outside App',
+            summary: 'outside',
+            app_mode: 'static',
+          },
+        ],
+      })) as Record<string, unknown>;
+      expect(finishBoard).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        reason_code: 'workspace_path_outside',
+      });
+      const finishDeliverable = (await (tools['finish']!.execute as Exec)({
+        summary: '有一份文件没做完。',
+        deliverable_paths: ['../outside-report.md'],
+      })) as Record<string, unknown>;
+      expect(finishDeliverable).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        reason_code: 'workspace_path_outside',
+      });
+      const testsDenied = (await (tools['run_tests']!.execute as Exec)({
+        workspace_path: '../outside',
+      })) as Record<string, unknown>;
+      expect(testsDenied).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        reason_code: 'workspace_path_outside',
+      });
+      const buildDenied = (await (tools['run_build']!.execute as Exec)({
+        workspace_path: '/absolute/path',
+      })) as Record<string, unknown>;
+      expect(buildDenied).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        reason_code: 'workspace_path_outside',
+      });
+      const globDenied = (await (tools['glob']!.execute as Exec)({
+        pattern: '*',
+        scope: 'library',
+      })) as Record<string, unknown>;
+      expect(globDenied).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        reason_code: 'workspace_scope_forbidden',
+        files: [],
+      });
+      const grepDenied = (await (tools['grep']!.execute as Exec)({
+        query: 'secret',
+        scope: 'all',
+      })) as Record<string, unknown>;
+      expect(grepDenied).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        reason_code: 'workspace_scope_forbidden',
+        hits: [],
+      });
+      const shellDenied = (await (tools['shell']!.execute as Exec)({
+        command: 'echo blocked',
+      })) as Record<string, unknown>;
+      expect(shellDenied).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        reason_code: 'policy_denied',
+        agent_feedback: 'Command blocked by policy; do not retry.',
+      });
+      const shellJobDenied = (await (tools['shell_job_start']!.execute as Exec)({
+        command: 'echo blocked job',
+        ttl_sec: 30,
+      })) as Record<string, unknown>;
+      expect(shellJobDenied).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        reason_code: 'policy_denied',
+        agent_feedback: 'Command blocked by policy; do not retry.',
+      });
+      authorizeError = new AiloraError(
+        'ERR_APPROVAL_DENIED',
+        'Connector "sandbox" is disabled by Allow/Ask/Deny policy (deny)',
+        { details: { connector: 'sandbox', policy: 'deny' } },
+      );
+      const shellJobConnectorDenied = (await (tools['shell_job_start']!.execute as Exec)({
+        command: 'echo blocked connector',
+        ttl_sec: 30,
+      })) as Record<string, unknown>;
+      expect(shellJobConnectorDenied).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        reason_code: 'policy_denied',
+      });
+
+      const audits = (
+        h.db
+          .prepare(
+            "SELECT metadata_json FROM audit_logs WHERE action = 'permission.denied' AND target_ref = ? ORDER BY rowid ASC",
+          )
+          .all(h.runId) as Array<{ metadata_json: string }>
+      ).map((row) => JSON.parse(row.metadata_json) as Record<string, unknown>);
+      expect(audits).toHaveLength(14);
+      expect(audits.map((meta) => `${meta['tool']}:${meta['reason_code']}`)).toEqual([
+        'read:library_path_forbidden',
+        'read:memory_path_forbidden',
+        'edit:workspace_path_outside',
+        'apply_patch:workspace_path_outside',
+        'browser:browser_action_blocked',
+        'finish:workspace_path_outside',
+        'finish:workspace_path_outside',
+        'run_tests:workspace_path_outside',
+        'run_build:workspace_path_outside',
+        'glob:workspace_scope_forbidden',
+        'grep:workspace_scope_forbidden',
+        'shell:policy_denied',
+        'shell_job_start:policy_denied',
+        'shell_job_start:policy_denied',
+      ]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('returns structured denials for connector-policy rejections across sandbox and browser tools', async () => {
+    const h = setupWorkerHarness();
+    try {
+      type Exec = (input: unknown) => Promise<Record<string, unknown>>;
+      const sandboxPolicyDenied = new AiloraError(
+        'ERR_APPROVAL_DENIED',
+        'Connector "sandbox" is disabled by Allow/Ask/Deny policy (deny)',
+        { details: { connector: 'sandbox', policy: 'deny' } },
+      );
+      const browserPolicyDenied = new AiloraError(
+        'ERR_APPROVAL_DENIED',
+        'Connector "browser" is disabled by Allow/Ask/Deny policy (deny)',
+        { details: { connector: 'browser', policy: 'deny' } },
+      );
+      let authorizeThrows = true;
+      const sandboxClient = {
+        execJob: async () => {
+          throw sandboxPolicyDenied;
+        },
+        authorizeSandboxAction: () => {
+          if (authorizeThrows) throw sandboxPolicyDenied;
+          return {
+            approval_id: 'apr_sj_policy',
+            use_case: 'worker_shell_job',
+            destination: `tasks/${h.runId}`,
+            run_id: h.runId,
+          };
+        },
+        startJobWithReceipt: async () => {
+          throw sandboxPolicyDenied;
+        },
+        pollJob: async () => {
+          throw sandboxPolicyDenied;
+        },
+        writeJob: async () => {
+          throw sandboxPolicyDenied;
+        },
+        killPersistentJob: async () => {
+          throw sandboxPolicyDenied;
+        },
+      } as unknown as SandboxBrokerClient;
+      const browserPort: BrowserSessionPort = {
+        ...createFakeBrowserSessionPort(),
+        performAction: async () => {
+          throw browserPolicyDenied;
+        },
+      };
+      const bridge = createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined);
+      const { tools } = createBuiltinWorkerTools(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_p4_connector_denials',
+          title: 'Connector Policy Denials',
+          intent: 'Exercise connector policy denial paths',
+          mode: 'react',
+          adapter: 'builtin',
+          agentRole: 'worker',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          sandboxClient,
+          browserSessionManager: browserPort,
+          deskBridge: bridge,
+        },
+      );
+      writeFileSync(
+        join(h.dir, 'tasks', h.runId, 'package.json'),
+        JSON.stringify({ scripts: { test: 'echo ok', build: 'echo ok' } }),
+      );
+      const nowIso = '2026-12-24T00:00:00.000Z';
+      h.db
+        .prepare(
+          `INSERT INTO sandbox_jobs (
+             id, run_id, thread_id, broker_job_id, command_json, workspace_subdir,
+             approval_id, status, started_at
+           ) VALUES ('sj_policy', ?, 'thread_main', 'broker_job_policy', '["sleep 1"]', ?, 'apr_sj_policy', 'running', ?)`,
+        )
+        .run(h.runId, `tasks/${h.runId}`, nowIso);
+      const expectDenied = (result: Record<string, unknown>) => {
+        expect(result).toMatchObject({
+          ok: false,
+          code: 'ERR_POLICY_DENIED',
+          error_code: 'ERR_POLICY_DENIED',
+          reason_code: 'policy_denied',
+        });
+        expect(typeof result['agent_feedback']).toBe('string');
+        expect(typeof result['user_summary']).toBe('string');
+      };
+      expectDenied(
+        (await (tools['shell']!.execute as Exec)({ command: 'echo blocked' })) as Record<
+          string,
+          unknown
+        >,
+      );
+      expectDenied((await (tools['run_tests']!.execute as Exec)({})) as Record<string, unknown>);
+      expectDenied((await (tools['run_build']!.execute as Exec)({})) as Record<string, unknown>);
+      expectDenied(
+        (await (tools['shell_job_start']!.execute as Exec)({
+          command: 'echo job 1',
+          ttl_sec: 30,
+        })) as Record<string, unknown>,
+      );
+      authorizeThrows = false;
+      expectDenied(
+        (await (tools['shell_job_start']!.execute as Exec)({
+          command: 'echo job 2',
+          ttl_sec: 30,
+        })) as Record<string, unknown>,
+      );
+      expectDenied(
+        (await (tools['shell_job_poll']!.execute as Exec)({
+          job_id: 'sj_policy',
+        })) as Record<string, unknown>,
+      );
+      expectDenied(
+        (await (tools['shell_job_write']!.execute as Exec)({
+          job_id: 'sj_policy',
+          input_text: 'hi',
+        })) as Record<string, unknown>,
+      );
+      expectDenied(
+        (await (tools['shell_job_kill']!.execute as Exec)({
+          job_id: 'sj_policy',
+        })) as Record<string, unknown>,
+      );
+      expectDenied(
+        (await (tools['browser']!.execute as Exec)({
+          action: 'snapshot',
+          session_id: 'bs_policy',
+        })) as Record<string, unknown>,
+      );
+      const audits = (
+        h.db
+          .prepare(
+            "SELECT metadata_json FROM audit_logs WHERE action = 'permission.denied' AND target_ref = ? ORDER BY rowid ASC",
+          )
+          .all(h.runId) as Array<{ metadata_json: string }>
+      ).map((row) => JSON.parse(row.metadata_json) as Record<string, unknown>);
+      expect(
+        audits.map((meta) => `${meta['tool']}:${meta['reason_code']}:${meta['policy']}`),
+      ).toEqual([
+        'shell:policy_denied:connector_policy',
+        'run_tests:policy_denied:connector_policy',
+        'run_build:policy_denied:connector_policy',
+        'shell_job_start:policy_denied:connector_policy',
+        'shell_job_start:policy_denied:connector_policy',
+        'shell_job_poll:policy_denied:connector_policy',
+        'shell_job_write:policy_denied:connector_policy',
+        'shell_job_kill:policy_denied:connector_policy',
+        'browser:policy_denied:connector_policy',
+      ]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('classifies invalid approval_id gate rejections as approval_invalid rather than connector policy', async () => {
+    const h = setupWorkerHarness();
+    try {
+      type Exec = (input: unknown) => Promise<Record<string, unknown>>;
+      const approvalInvalid = new AiloraError(
+        'ERR_APPROVAL_DENIED',
+        'Single-use approval "apr_p3_consumed" already consumed',
+        {
+          details: {
+            reason_code: 'approval_invalid',
+            approval_id: 'apr_p3_consumed',
+          },
+        },
+      );
+      const sandboxClient = {
+        execJob: async () => {
+          throw approvalInvalid;
+        },
+      } as unknown as SandboxBrokerClient;
+      const { tools } = createBuiltinWorkerTools(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_p3_approval_invalid',
+          title: 'Approval Invalid Denial',
+          intent: 'Exercise approval gate validation failures',
+          mode: 'react',
+          adapter: 'builtin',
+          agentRole: 'worker',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          sandboxClient,
+        },
+      );
+      const result = (await (tools['shell']!.execute as Exec)({
+        command: 'echo invalid approval',
+        approval_id: 'apr_p3_consumed',
+      })) as Record<string, unknown>;
+      expect(result).toMatchObject({
+        ok: false,
+        code: 'ERR_POLICY_DENIED',
+        error_code: 'ERR_POLICY_DENIED',
+        reason_code: 'approval_invalid',
+      });
+      expect(result['agent_feedback']).toContain('approval');
+      expect(result['user_summary']).toContain('已经拦下');
+      const audits = (
+        h.db
+          .prepare(
+            "SELECT metadata_json FROM audit_logs WHERE action = 'permission.denied' AND target_ref = ? ORDER BY rowid ASC",
+          )
+          .all(h.runId) as Array<{ metadata_json: string }>
+      ).map((row) => JSON.parse(row.metadata_json) as Record<string, unknown>);
+      expect(audits).toHaveLength(1);
+      expect(audits[0]).toMatchObject({
+        tool: 'shell',
+        reason_code: 'approval_invalid',
+        policy: 'approval',
+        approval_id: 'apr_p3_consumed',
+      });
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('stops repeated denied goal commits through the existing worker fuse without extra model calls', async () => {
+    const deniedRound = (round: number) =>
+      Array.from({ length: 6 }, (_, idx) =>
+        toolResponse(
+          'commit_goal_changes',
+          {
+            goal_id: 'gol_p3_fuse',
+            base_rev: 0,
+            changes: [{ path: 'docs/a.md', op: 'write', content: `outside ${round}-${idx}` }],
+          },
+          `tc_denied_commit_${round}_${idx}`,
+        ),
+      );
+    const modelCalls: unknown[] = [];
+    const h = setupWorkerHarness(
+      [...deniedRound(0), ...deniedRound(1), ...deniedRound(2)],
+      modelCalls,
+    );
+    try {
+      const nowIso = '2026-12-20T12:00:00.000Z';
+      h.db
+        .prepare(
+          `INSERT INTO goals (id, kind, parent_id, title, status, thread_id, created_at, updated_at)
+           VALUES ('gol_p3_fuse', 'goal', NULL, 'Fuse Goal', 'active', 'thread_main', ?, ?)`,
+        )
+        .run(nowIso, nowIso);
+      withImmediateTx(h.db, () => ensureGoalWorkspace(h.db, { goalId: 'gol_p3_fuse', nowIso }));
+      new AutonomyGrantStore(h.db).createGrant({
+        spec: {
+          kind: 'project',
+          scope: { target_kind: 'goal_workspace', goal_id: 'gol_p3_fuse' },
+          constraints: { allowed_subpaths: ['src'] },
+        },
+        sourceKind: 'approval_remember',
+        sourceRef: 'apr_p3_fuse',
+        nowMs: Date.parse(nowIso),
+      });
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const res = await adapter.execute(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_fuse',
+          title: '反复尝试越界提交',
+          intent: '提交项目文件',
+          mode: 'react',
+          adapter: 'builtin',
+          agentRole: 'worker',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 8,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+          metadata: { goal_id: 'gol_p3_fuse', goal_base_rev: 0 },
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+        },
+      );
+      expect(res.status).toBe('failed');
+      expect(['ERR_WORKER_NO_TOOL_PROGRESS', 'ERR_WORKER_STAGNANT']).toContain(res.errorCode);
+      const denialCount = (
+        h.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'permission.denied' AND target_ref = ?",
+          )
+          .get(h.runId) as { cnt: number }
+      ).cnt;
+      expect(denialCount).toBe(modelCalls.length);
+      expect(modelCalls.length).toBeGreaterThan(0);
+      const guardRow = h.db
+        .prepare(
+          "SELECT capability FROM run_steps WHERE run_id = ? AND capability = 'worker.loop_guard' LIMIT 1",
+        )
+        .get(h.runId) as { capability?: string } | undefined;
+      expect(guardRow?.capability).toBe('worker.loop_guard');
+      const revisions = (
+        h.db
+          .prepare('SELECT COUNT(*) AS cnt FROM goal_workspace_revisions WHERE goal_id = ?')
+          .get('gol_p3_fuse') as { cnt: number }
+      ).cnt;
+      expect(revisions).toBe(0);
     } finally {
       h.cleanup();
     }

@@ -1152,6 +1152,7 @@ export async function planAndRestoreBackup(
     readonly grant: AutonomyGrant;
     readonly spec: AutonomyGrantSpec;
   }> = [];
+  let runnerWorkspaceGrantsSkipped = 0;
   if (scopeSet.has('settings')) {
     const rawGrants = (bundle.snapshot.settings as { autonomy_grants?: unknown } | undefined)
       ?.autonomy_grants;
@@ -1191,6 +1192,13 @@ export async function planAndRestoreBackup(
             scope: parsed.data.scope,
             constraints: parsed.data.constraints,
           } as AutonomyGrantSpec);
+          // ADR-0071: runner_devices are intentionally excluded from backups and restore
+          // forces re-pairing, so a restored runner-workspace grant could never bind to a
+          // live device. Skip it instead of inserting an orphaned active authorization.
+          if (spec.kind === 'project' && spec.scope.target_kind === 'runner_workspace') {
+            runnerWorkspaceGrantsSkipped += 1;
+            continue;
+          }
           restoredAutonomyGrants.push({ grant: parsed.data, spec });
         } catch {
           // Invalid or tampered grants are ignored instead of aborting the whole restore.
@@ -2072,6 +2080,9 @@ export async function planAndRestoreBackup(
     ...(legacyStateKeysSkipped > 0
       ? { legacy_board_state_keys_skipped: legacyStateKeysSkipped }
       : {}),
+    ...(runnerWorkspaceGrantsSkipped > 0
+      ? { autonomy_grants_runner_workspace_skipped: runnerWorkspaceGrantsSkipped }
+      : {}),
     goal_workspaces: restoredGoalWorkspaces.length,
     goal_workspace_revisions: restoredGoalRevisions.length,
     goal_files: restoredGoalFiles.length,
@@ -2142,6 +2153,25 @@ export async function planAndRestoreBackup(
       const runnerCleared = clearRunnerDevicesAndPairingCodes(db, { nowIso });
       counts['runner_devices_cleared'] = runnerCleared.clearedDevices;
       counts['runner_pairing_codes_cleared'] = runnerCleared.clearedCodes;
+      // Existing target-database runner-workspace grants become orphaned when devices are
+      // deleted above; clear them too so no active authorization points at a missing device.
+      const existingRunnerGrants = db
+        .prepare('SELECT id, scope_json FROM autonomy_grants')
+        .all() as Array<{ id: string; scope_json: string }>;
+      let runnerGrantsCleared = 0;
+      const deleteGrant = db.prepare('DELETE FROM autonomy_grants WHERE id = ?');
+      for (const row of existingRunnerGrants) {
+        try {
+          const scope = JSON.parse(row.scope_json) as { target_kind?: unknown };
+          if (scope && typeof scope === 'object' && scope.target_kind === 'runner_workspace') {
+            deleteGrant.run(row.id);
+            runnerGrantsCleared += 1;
+          }
+        } catch {
+          // Ignore malformed legacy scope JSON; it cannot be an active runner grant.
+        }
+      }
+      if (runnerGrantsCleared > 0) counts['runner_workspace_grants_cleared'] = runnerGrantsCleared;
       for (const t of threads) {
         db.prepare(
           `INSERT INTO threads (id, kind, title, parent_thread_id, parent_message_id, pinned, archived_at, created_at, updated_at)

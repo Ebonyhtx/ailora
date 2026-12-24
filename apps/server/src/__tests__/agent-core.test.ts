@@ -2481,6 +2481,11 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
       expect(AILORA_SELF_HANDBOOK).toContain('send_email');
       expect(AILORA_SELF_HANDBOOK).toContain('发件邮箱');
       expect(AILORA_SELF_HANDBOOK).toContain('ERR_POLICY_DENIED');
+      expect(AILORA_SELF_HANDBOOK).toContain('agent_feedback');
+      expect(AILORA_SELF_HANDBOOK).toContain('项目：');
+      expect(AILORA_SELF_HANDBOOK).toContain('Runner-workspace handovers');
+      expect(AILORA_SELF_HANDBOOK).toContain('A2A delegation');
+      expect(AILORA_SELF_HANDBOOK).toContain('remote replies never widen');
       expect(AILORA_SELF_HANDBOOK).toContain('structured effects');
       expect(AILORA_SELF_HANDBOOK).not.toContain('auto_approve_local_checkpoints');
     } finally {
@@ -2519,6 +2524,12 @@ describe('Wave 1 — One Agent Core, Turn profile, delegate_worker & post-turn v
     expect(handbookDoc).toContain('structured effects');
     expect(handbookDoc).toContain('local_no_human_judgment');
     expect(handbookDoc).toContain('requires_confirmation');
+    expect(handbookDoc).toContain('ERR_POLICY_DENIED');
+    expect(handbookDoc).toContain('agent_feedback');
+    expect(handbookDoc).toContain('runner-workspace');
+    expect(handbookDoc).toContain('项目：<workspace>（设备 <device>）');
+    expect(handbookDoc).toContain('worker.runtime.a2a.delegated');
+    expect(handbookDoc).toContain('evaluateLocalPermission');
     expect(handbookDoc).not.toContain('auto_approve_local_checkpoints');
     expect(handbookDoc).toContain('HTML app items');
     expect(handbookDoc).toContain('explicit `file` block');

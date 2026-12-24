@@ -218,6 +218,40 @@ function recordExternalUnmetered(
 }
 
 /**
+ * ADR-0084 controlled delegation audit: binds a remote task to the exactly resolved
+ * preconfigured endpoint and records that metadata never widened the delegation scope.
+ */
+function recordA2aDelegated(
+  ctx: Pick<WorkerExecutionContext, 'db'>,
+  input: {
+    readonly runId: string;
+    readonly taskId: string;
+    readonly endpoint: string;
+    readonly provider: string;
+    readonly mode: 'new_task' | 'resume_input' | 'resume_poll';
+    readonly targetAgent?: string | undefined;
+  },
+): void {
+  appendAuditLog(ctx.db, {
+    actor: 'system:worker-runtime',
+    plane: 'orchestrator',
+    action: 'worker.runtime.a2a.delegated',
+    targetRef: input.runId,
+    metadata: {
+      backend: 'a2a',
+      run_id: input.runId,
+      task_id: input.taskId,
+      endpoint: input.endpoint,
+      provider: input.provider,
+      billing: 'external_unmetered',
+      delegation_mode: input.mode,
+      ...(input.targetAgent ? { target_agent: input.targetAgent } : {}),
+    },
+    timestamp: new Date().toISOString(),
+  });
+}
+
+/**
  * ADR-0071 `A2aWorkerBackend`: explicit allowlisted HTTPS Agent-to-Agent tasks. All
  * remote content is treated as untrusted data; permitted operations never bypass the
  * approval/human-checkpoint red lines and costs are honestly marked `external_unmetered`.
@@ -553,6 +587,11 @@ export class A2aWorkerBackend implements WorkerRuntimeBackend {
     let cardForBilling: A2aAgentCard | null = null;
     let taskIdForCancel: string | null = null;
     let knownTaskIdForBilling: string | null = null;
+    let delegationMode: 'new_task' | 'resume_input' | 'resume_poll' = 'new_task';
+    const targetAgentMeta =
+      typeof spec.metadata?.['target_agent'] === 'string' && spec.metadata['target_agent'].trim()
+        ? spec.metadata['target_agent'].trim()
+        : undefined;
     try {
       const { endpoint, card } = await this.resolveEndpointAndCard(spec, ctx, controller.signal);
       endpointForCancel = endpoint;
@@ -589,6 +628,7 @@ export class A2aWorkerBackend implements WorkerRuntimeBackend {
           );
         }
         taskIdForCancel = state.taskId;
+        delegationMode = 'resume_input';
         const resumed = resumedCheckpoints.find(
           (cp) => cp.checkpoint_key === state.awaitingCheckpointKey,
         );
@@ -636,6 +676,7 @@ export class A2aWorkerBackend implements WorkerRuntimeBackend {
         }
         // Resume polling an existing remote task instead of creating a second remote task.
         taskIdForCancel = state.taskId;
+        delegationMode = 'resume_poll';
         task = await this.postRpc(
           endpoint,
           'tasks/get',
@@ -673,6 +714,15 @@ export class A2aWorkerBackend implements WorkerRuntimeBackend {
           taskId: task.id,
         });
       }
+
+      recordA2aDelegated(ctx, {
+        runId: spec.runId,
+        taskId: task.id,
+        endpoint,
+        provider: card.name,
+        mode: delegationMode,
+        ...(targetAgentMeta ? { targetAgent: targetAgentMeta } : {}),
+      });
 
       let inputRound = state?.inputRound ?? 0;
       let polls = 0;

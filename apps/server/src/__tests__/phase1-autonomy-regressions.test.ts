@@ -294,15 +294,16 @@ describe('ADR-0083 unified autonomy grant permission matrix', () => {
           detail: { goal_id: 'gol_1', relative_path: 'src/a.ts' },
         }).outcome,
       ).toBe('allow');
-      expect(
-        engine.evaluate({
-          ...projectBase,
-          destination: 'goal:gol_1:docs/a.md',
-          use_case: 'worker_shell_exec',
-          capability_hint: 'project' as const,
-          detail: { goal_id: 'gol_1', relative_path: 'docs/a.md' },
-        }).outcome,
-      ).toBe('ask_user');
+      const outOfSubpath = engine.evaluate({
+        ...projectBase,
+        destination: 'goal:gol_1:docs/a.md',
+        use_case: 'worker_shell_exec',
+        capability_hint: 'project' as const,
+        detail: { goal_id: 'gol_1', relative_path: 'docs/a.md' },
+      });
+      expect(outOfSubpath.outcome).toBe('deny');
+      expect(outOfSubpath.reason_code).toBe('project_path_out_of_scope');
+      expect(outOfSubpath.agent_feedback).toContain('outside the handed-over project scope');
       expect(
         engine.evaluate({
           ...projectBase,
@@ -752,20 +753,20 @@ describe('ADR-0083 unified autonomy grant permission matrix', () => {
           detail: { goal_id: 'gol_rem', relative_path: 'src/a.ts' },
         }).outcome,
       ).toBe('allow');
-      expect(
-        engine.evaluate({
-          ...base,
-          destination: 'goal:gol_rem:src/b.ts',
-          detail: { goal_id: 'gol_rem', relative_path: 'src/b.ts' },
-        }).outcome,
-      ).toBe('ask_user');
-      expect(
-        engine.evaluate({
-          ...base,
-          destination: 'goal:gol_other:src/a.ts',
-          detail: { goal_id: 'gol_other', relative_path: 'src/a.ts' },
-        }).outcome,
-      ).toBe('ask_user');
+      const legacyOutOfPath = engine.evaluate({
+        ...base,
+        destination: 'goal:gol_rem:src/b.ts',
+        detail: { goal_id: 'gol_rem', relative_path: 'src/b.ts' },
+      });
+      expect(legacyOutOfPath.outcome).toBe('deny');
+      expect(legacyOutOfPath.reason_code).toBe('project_path_out_of_scope');
+      const crossGoal = engine.evaluate({
+        ...base,
+        destination: 'goal:gol_other:src/a.ts',
+        detail: { goal_id: 'gol_other', relative_path: 'src/a.ts' },
+      });
+      expect(crossGoal.outcome).toBe('deny');
+      expect(crossGoal.reason_code).toBe('project_scope_mismatch');
     } finally {
       db.close();
     }
@@ -955,7 +956,7 @@ describe('ADR-0083 unified autonomy grant permission matrix', () => {
           actor: 'worker:builtin',
           nowMs: now + 4,
         }),
-      ).toThrowError(/does not cover every path/);
+      ).toThrowError(/outside the handed-over project scope/);
       expect(store.getById(pathGrant.id)?.used_count).toBe(0);
 
       const wholeGrant = store.createGrant({

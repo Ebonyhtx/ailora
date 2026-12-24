@@ -32,7 +32,7 @@ export const RunnerAgentProfileConfigSchema = z
     /** Locally installed executable; spawned directly without a shell. */
     command: z.string().min(1).max(500),
     args: z.array(z.string().max(500)).max(32).default([]),
-    workspace: z.string().min(1).max(1024).optional(),
+    workspace: z.string().min(1).max(1000).optional(),
     capabilities: z.array(z.string().min(1).max(64)).max(32).default([]),
     tool_families: z.array(z.string().min(1).max(64)).max(32).default([]),
     healthy: z.boolean().default(true),
@@ -46,7 +46,7 @@ export const RunnerConfigFileSchema = z
     pairing_code: z.string().min(32).max(256).optional(),
     display_name: z.string().min(1).max(200).default('Ailora Runner'),
     allow_insecure_loopback: z.boolean().default(false),
-    allowed_workspaces: z.array(z.string().min(1).max(1024)).min(1).max(32),
+    allowed_workspaces: z.array(z.string().min(1).max(1000)).min(1).max(32),
     agent_profiles: z.array(RunnerAgentProfileConfigSchema).min(1).max(32),
     state_path: z.string().min(1).max(1024).optional(),
     heartbeat_ms: z.number().int().min(1000).max(60_000).default(RUNNER_HEARTBEAT_INTERVAL_MS),
@@ -185,6 +185,12 @@ export function resolveRunnerConfig(
     const canonicalWorkspace = resolveWorkspaceRequest(allowedWorkspaces, requestedWorkspace, {
       ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
     });
+    if (!allowedWorkspaces.includes(canonicalWorkspace)) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        `Profile "${profile.id}" workspace must be one of the canonical allowed_workspaces roots`,
+      );
+    }
     return { ...profile, canonicalWorkspace };
   });
   const statePath =

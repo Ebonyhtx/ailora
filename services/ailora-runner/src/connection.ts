@@ -612,10 +612,12 @@ export class RunnerConnectionClient {
           }
           const request = buildRunnerPermissionRequest({
             dispatchId: dispatch.dispatch_id,
+            workspacePath: workspace,
             toolKind: toolCall.kind ?? 'other',
             ...(toolName ? { toolName } : {}),
             ...(toolCall.title ? { title: toolCall.title } : {}),
             ...(rawInput !== undefined ? { rawInput } : {}),
+            ...(toolCall.locations !== undefined ? { locations: toolCall.locations } : {}),
             ...(params.options ? { options: params.options } : {}),
           });
           const decision = await this.permissions.request(request, signal);
