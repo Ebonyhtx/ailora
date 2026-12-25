@@ -25,6 +25,7 @@ import {
   GoalWorkspaceTargetSchema,
   InteractionCardPayloadSchema,
   InterruptSpecSchema,
+  isBlockedIpAddress,
   MAX_SUBAGENT_DEPTH,
   McpServerRegistrySchema,
   PersonalVaultItemSchema,
@@ -3357,5 +3358,18 @@ describe('@ailora/protocol ADR-0084 structured runner permission contracts', () 
         decision_source: 'model',
       }).success,
     ).toBe(false);
+  });
+
+  it('blocks RFC 8215 NAT64 (64:ff9b:1::/48) and 6to4 private/loopback (2002::/16) addresses in net-guard (ADR-0092)', () => {
+    expect(isBlockedIpAddress('64:ff9b:1::1')).toBe(true);
+    expect(isBlockedIpAddress('64:ff9b:1::8.8.8.8')).toBe(true);
+    expect(isBlockedIpAddress('64:ff9b::127.0.0.1')).toBe(true);
+    expect(isBlockedIpAddress('64:ff9b::8.8.8.8')).toBe(false);
+    // 2002:7f00:0001::1 embeds 127.0.0.1; 2002:0a00:0001::1 embeds 10.0.0.1; 2002:a9fe:a9fe::1 embeds 169.254.169.254
+    expect(isBlockedIpAddress('2002:7f00:0001::1')).toBe(true);
+    expect(isBlockedIpAddress('2002:0a00:0001::1')).toBe(true);
+    expect(isBlockedIpAddress('2002:a9fe:a9fe::1')).toBe(true);
+    // 2002:0808:0808::1 embeds public 8.8.8.8
+    expect(isBlockedIpAddress('2002:0808:0808::1')).toBe(false);
   });
 });

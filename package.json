@@ -15,6 +15,7 @@
     "dev:prod": "node scripts/dev.mjs --prod",
     "dev:server": "pnpm --filter @ailora/server dev",
     "dev:web": "pnpm --filter @ailora/web dev",
+    "start:local": "node apps/server/dist/cli.js",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "lint": "eslint . && prettier --check .",

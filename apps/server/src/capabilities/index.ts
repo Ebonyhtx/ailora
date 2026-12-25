@@ -6,6 +6,8 @@ export * from './mcp-manager.js';
 export * from './skills.js';
 export * from './quarantine.js';
 export * from './browser-engine.js';
+export * from './browser-ssrf-proxy.js';
+export * from './local-browser-driver.js';
 export * from './github-connector.js';
 export * from './mcp-elicitation.js';
 export * from './plugin-fetch.js';

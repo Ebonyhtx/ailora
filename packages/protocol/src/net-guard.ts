@@ -120,6 +120,10 @@ export function isBlockedIpAddress(ip: string): boolean {
     if (words.slice(0, 6).every((w) => w === 0)) {
       return isBlockedIpv4(embeddedIpv4);
     }
+    // 64:ff9b:1::/48 RFC 8215 local-use NAT64 prefix
+    if (words[0] === 0x0064 && words[1] === 0xff9b && words[2] === 1) {
+      return true;
+    }
     // 64:ff9b::/96 Well-Known Prefix NAT64 embedding an IPv4 destination
     if (
       words[0] === 0x0064 &&
@@ -130,6 +134,13 @@ export function isBlockedIpAddress(ip: string): boolean {
       words[5] === 0
     ) {
       return isBlockedIpv4(embeddedIpv4);
+    }
+    // 2002::/16 6to4 embedding IPv4 in words[1..2]
+    if (w0 === 0x2002) {
+      const h2 = words[1] ?? 0;
+      const l2 = words[2] ?? 0;
+      const v4 = `${(h2 >> 8) & 0xff}.${h2 & 0xff}.${(l2 >> 8) & 0xff}.${l2 & 0xff}`;
+      if (isBlockedIpv4(v4)) return true;
     }
     // fc00::/7 Unique Local Addresses
     if ((w0 & 0xfe00) === 0xfc00) return true;

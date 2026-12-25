@@ -3,6 +3,7 @@ import { isIP } from 'node:net';
 import {
   AiloraError,
   MICRO_CARD_CSP,
+  isInternalEgressHostname,
   originFromUrl,
   redactBrowserSnapshotSecret,
   buildPrimaryBundleCsp,
@@ -16,6 +17,7 @@ import {
 } from '@ailora/protocol';
 import { guessMimeType } from '../config/workspace-fs.js';
 import { validateOutboundUrl } from '../vault/index.js';
+import type { LocalBrowserDriver } from './local-browser-driver.js';
 import { extractSemanticDom, saveQuarantinedDownload } from './quarantine.js';
 
 /**
@@ -49,10 +51,7 @@ export async function validateBrowserRequestUrl(rawUrl: string): Promise<void> {
   if (!host) {
     throw new AiloraError('ERR_SSRF_BLOCKED', 'Blocked empty browser host');
   }
-  if (
-    isIP(host) === 0 &&
-    (!host.includes('.') || host.endsWith('.local') || host.endsWith('.internal'))
-  ) {
+  if (isIP(host) === 0 && (!host.includes('.') || isInternalEgressHostname(host))) {
     throw new AiloraError('ERR_SSRF_BLOCKED', `Blocked internal browser hostname "${host}"`);
   }
   await validateOutboundUrl(httpEquivalentUrl);
@@ -225,6 +224,8 @@ async function settleWithin(promise: Promise<unknown>, timeoutMs: number): Promi
  * sidecar; tests can inject a deterministic fake implementing this interface.
  */
 export interface ManagedBrowserEngine {
+  /** True when the engine can acquire an on-demand local headless browser without a remote CDP URL (ADR-0092). */
+  readonly supportsLocalLaunch?: boolean | undefined;
   open(input: {
     readonly sessionId: string;
     readonly runId: string;
@@ -272,6 +273,8 @@ export interface ManagedBrowserEngine {
   screenshot(sessionId: string): Promise<{ readonly data: Buffer; readonly mimeType: string }>;
   handback(sessionId: string): Promise<BrowserSnapshot>;
   close(sessionId: string): Promise<void>;
+  /** Closes all active sessions and tears down any underlying local browser / SSRF proxy. */
+  dispose?(): Promise<void>;
   verifyHtml?(sessionId: string, html: string): Promise<BrowserHtmlEngineVerification>;
   verifyBundle?(
     sessionId: string,
@@ -298,6 +301,7 @@ interface ActionGuardState {
 
 interface ActivePageSession {
   readonly browser: PlaywrightBrowser;
+  readonly releaseBrowser: () => Promise<void>;
   readonly context: PlaywrightContext;
   readonly page: PlaywrightPage;
   readonly runId: string;
@@ -553,15 +557,34 @@ export function extractPaymentAmountUsd(text: string): number | undefined {
   return values.length === 1 ? values[0] : undefined;
 }
 
+export interface PlaywrightBrowserEngineOptions {
+  readonly loadPlaywright?: PlaywrightLoader | undefined;
+  readonly localDriver?: LocalBrowserDriver | undefined;
+}
+
 /**
- * Playwright + Chromium CDP engine bound to the isolated browser sidecar.
- * Core never launches Chromium in-process; CDP is only reachable over the loopback/internal
- * network, and all downloads are validated into per-run quarantine.
+ * Playwright + Chromium engine supporting both the isolated `ailora-browser` CDP sidecar and
+ * the zero-Docker on-demand local Playwright browser driver (`LocalPlaywrightBrowserDriver`,
+ * ADR-0092). All downloads are validated into per-run quarantine, and outbound network egress is
+ * enforced structurally by the DNS-pinned SSRF proxy plus Playwright route guards.
  */
 export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
   private readonly sessions = new Map<string, ActivePageSession>();
+  private readonly loadPlaywright?: PlaywrightLoader | undefined;
+  private readonly localDriver?: LocalBrowserDriver | undefined;
 
-  constructor(private readonly loadPlaywright?: PlaywrightLoader) {}
+  constructor(loaderOrOptions?: PlaywrightLoader | PlaywrightBrowserEngineOptions) {
+    if (typeof loaderOrOptions === 'function') {
+      this.loadPlaywright = loaderOrOptions;
+    } else if (loaderOrOptions) {
+      this.loadPlaywright = loaderOrOptions.loadPlaywright;
+      this.localDriver = loaderOrOptions.localDriver;
+    }
+  }
+
+  get supportsLocalLaunch(): boolean {
+    return Boolean(this.localDriver);
+  }
 
   async open(input: {
     readonly sessionId: string;
@@ -576,24 +599,38 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     readonly onConnected?: (() => void) | undefined;
     readonly validateRequestUrl?: ((url: string) => Promise<void>) | undefined;
   }): Promise<void> {
-    if (!input.cdpUrl) {
+    const trimmedCdpUrl = input.cdpUrl.trim();
+    let browser: PlaywrightBrowser;
+    let releaseBrowser: () => Promise<void>;
+    if (trimmedCdpUrl) {
+      const pw = this.loadPlaywright
+        ? await this.loadPlaywright()
+        : ((await import('playwright-core')) as unknown as {
+            readonly chromium: PlaywrightChromium;
+          });
+      const cdpHeaders = input.cdpToken ? { 'x-ailora-browser-token': input.cdpToken } : undefined;
+      const remoteBrowser = await pw.chromium.connectOverCDP(
+        trimmedCdpUrl,
+        cdpHeaders ? { headers: cdpHeaders } : undefined,
+      );
+      browser = remoteBrowser;
+      releaseBrowser = async () => {
+        await remoteBrowser.close().catch(() => undefined);
+      };
+    } else if (this.localDriver) {
+      const lease = await this.localDriver.acquire();
+      browser = lease.browser as unknown as PlaywrightBrowser;
+      releaseBrowser = async () => {
+        lease.release();
+      };
+    } else {
       throw new AiloraError(
         'ERR_SANDBOX_BROKER_UNAVAILABLE',
         'Managed browser sidecar CDP URL is not configured',
       );
     }
-    const pw = this.loadPlaywright
-      ? await this.loadPlaywright()
-      : ((await import('playwright-core')) as unknown as {
-          readonly chromium: PlaywrightChromium;
-        });
-    const cdpHeaders = input.cdpToken ? { 'x-ailora-browser-token': input.cdpToken } : undefined;
-    const browser = await pw.chromium.connectOverCDP(
-      input.cdpUrl,
-      cdpHeaders ? { headers: cdpHeaders } : undefined,
-    );
-    // CDP is connected from here on: context/page crashes are real browser failures, not
-    // sidecar unavailability.
+    // Browser is connected/launched from here on: context/page crashes are real browser failures,
+    // not sidecar/driver unavailability.
     input.onConnected?.();
     let context: PlaywrightContext | null = null;
     try {
@@ -618,6 +655,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       let popupBoundaryReady = false;
       const active: ActivePageSession = {
         browser,
+        releaseBrowser,
         context,
         page,
         runId: input.runId,
@@ -764,7 +802,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
       this.sessions.set(input.sessionId, active);
     } catch (err) {
       await context?.close().catch(() => undefined);
-      await browser.close().catch(() => undefined);
+      await releaseBrowser().catch(() => undefined);
       throw err;
     }
   }
@@ -1206,7 +1244,13 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     if (!active) return;
     this.sessions.delete(sessionId);
     await active.context.close().catch(() => undefined);
-    await active.browser.close().catch(() => undefined);
+    await active.releaseBrowser().catch(() => undefined);
+  }
+
+  async dispose(): Promise<void> {
+    const ids = [...this.sessions.keys()];
+    await Promise.all(ids.map((id) => this.close(id).catch(() => undefined)));
+    await this.localDriver?.dispose().catch(() => undefined);
   }
 
   private async withVerificationGuardMode<T>(

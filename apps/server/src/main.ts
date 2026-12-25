@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
+import { AiloraError } from '@ailora/protocol';
 import { loadServerConfig, type ServerConfig } from './config/env.js';
 import { configureOutboundProxy } from './config/network-proxy.js';
 import {
@@ -34,7 +35,9 @@ import {
   fetchPluginArchiveFromUrl,
   GitHubConnector,
   HostHttpConnector,
+  LocalPlaywrightBrowserDriver,
   McpRuntimeManager,
+  PlaywrightCdpBrowserEngine,
   purgeOrphanedElicitationSecrets,
   SandboxBrokerClient,
   SandboxStatusProbe,
@@ -199,6 +202,12 @@ export function startAiloraServer(
   customCatalog?: TierCatalog,
 ): BrainRuntimeHandle {
   const config = customConfig ?? loadServerConfig();
+  if (config.publicDir && !existsSync(join(config.publicDir, 'index.html'))) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `Configured AILORA_PUBLIC_DIR does not contain index.html: ${config.publicDir}`,
+    );
+  }
   mkdirSync(config.dataDir, { recursive: true });
 
   const db = openAiloraDatabase({ dbPath: join(config.dataDir, 'data', 'ailora.db') });
@@ -428,7 +437,7 @@ export function startAiloraServer(
     preapprovalStore,
   });
   const sandboxClient =
-    config.sandboxBrokerUrl && config.brokerSecret
+    config.sandboxEnabled && config.sandboxBrokerUrl && config.brokerSecret
       ? new SandboxBrokerClient({
           baseUrl: config.sandboxBrokerUrl,
           brokerSecret: config.brokerSecret,
@@ -487,13 +496,32 @@ export function startAiloraServer(
     logger.warn({ err }, 'mcp_elicitation.startup_purge_failed');
   }
 
+  const useRemoteBrowserCdp = Boolean(config.browserCdpUrl?.trim());
+  const localBrowserDriver =
+    !useRemoteBrowserCdp && config.browserEnabled
+      ? new LocalPlaywrightBrowserDriver({
+          executablePath: config.browserExecutablePath,
+          idleTimeoutMs: config.browserIdleTimeoutMs,
+          noSandbox: config.browserNoSandbox,
+          onLog: (level, fields, message) => {
+            if (level === 'warn') logger.warn(fields, message);
+            else logger.info(fields, message);
+          },
+        })
+      : undefined;
+  const managedBrowserEngine = new PlaywrightCdpBrowserEngine(
+    localBrowserDriver ? { localDriver: localBrowserDriver } : undefined,
+  );
   const browserSessionManager = new BrowserSessionManager({
     db,
     dataDir: config.dataDir,
     approvalGate,
     preapprovalStore,
     connectorPolicy,
-    ...(sandboxClient && config.browserBrokerManaged ? { sandboxClient } : {}),
+    managedEngine: managedBrowserEngine,
+    ...(useRemoteBrowserCdp && sandboxClient && config.browserBrokerManaged
+      ? { sandboxClient }
+      : {}),
     ...(config.browserCdpUrl ? { cdpUrl: config.browserCdpUrl } : {}),
     ...(config.browserCdpToken ? { cdpToken: config.browserCdpToken } : {}),
     browserEnabled: config.browserEnabled,
@@ -1025,6 +1053,7 @@ export function startAiloraServer(
   const moduleDir = dirname(fileURLToPath(import.meta.url));
   const staticCandidates = [
     config.publicDir,
+    resolve(moduleDir, 'public'),
     resolve(moduleDir, '..', 'public'),
     resolve(moduleDir, '..', '..', 'web', 'dist'),
   ].filter((p): p is string => Boolean(p));
@@ -1084,15 +1113,11 @@ export function startAiloraServer(
     },
     ...(config.bundleOrigin !== undefined ? { bundleOrigin: config.bundleOrigin } : {}),
     bundlePreviewMode: config.bundlePreviewMode,
-    ...(config.bundlePreviewSecret !== undefined
-      ? { bundlePreviewSecret: config.bundlePreviewSecret }
-      : config.masterKey !== undefined
-        ? {
-            bundlePreviewSecret: createHash('sha256')
-              .update(`ailora-bundle-preview:v1:${config.masterKey}`, 'utf8')
-              .digest('hex'),
-          }
-        : {}),
+    bundlePreviewSecret:
+      config.bundlePreviewSecret ??
+      createHash('sha256')
+        .update(`ailora-bundle-preview:v1:${resolvedVaultKey.key}`, 'utf8')
+        .digest('hex'),
     bundleMainOrigin: config.publicOrigin,
   });
 
@@ -1329,15 +1354,7 @@ export function startAiloraServer(
       systemTimer.stop();
       if (memoryExportTimer) clearTimeout(memoryExportTimer);
       unsubscribeClaims();
-      await Promise.all(
-        browserSessionManager
-          .listSessions(true)
-          .map((session) =>
-            browserSessionManager
-              .closeSession(session.id, 'shutdown', 'system')
-              .catch(() => undefined),
-          ),
-      );
+      await browserSessionManager.shutdown();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       vault.lock();
       redactor.clearSecrets();

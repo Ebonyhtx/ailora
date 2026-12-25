@@ -6,6 +6,9 @@
   "files": [
     "dist"
   ],
+  "bin": {
+    "ailora": "./dist/cli.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

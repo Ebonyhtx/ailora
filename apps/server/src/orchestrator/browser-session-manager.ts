@@ -10,6 +10,7 @@ import {
   BrowserHtmlVerificationResultSchema,
   BrowserSessionRecordSchema,
   isBlockedIpAddress,
+  isInternalEgressHostname,
   normalizeOrigin,
   originFromUrl,
   redactBrowserSnapshotSecret,
@@ -209,13 +210,7 @@ export function isPrivateOrLocalUrl(rawUrl: string): boolean {
     if (isIP(host) !== 0) {
       return isBlockedIpAddress(host);
     }
-    if (
-      !host.includes('.') ||
-      host === 'localhost' ||
-      host.endsWith('.localhost') ||
-      host.endsWith('.local') ||
-      host.endsWith('.internal')
-    ) {
+    if (!host.includes('.') || isInternalEgressHostname(host)) {
       return true;
     }
     return false;
@@ -314,7 +309,8 @@ export class BrowserSessionManager implements BrowserSessionPort {
       return unavailable('browser verification is disabled (AILORA_BROWSER_ENABLED=false).');
     }
     const cdpUrl = this.options.cdpUrl?.trim() ?? '';
-    if (!cdpUrl) {
+    const useLocalDriver = !cdpUrl && this.engine.supportsLocalLaunch === true;
+    if (!cdpUrl && !useLocalDriver) {
       return unavailable('managed browser sidecar CDP URL is not configured.');
     }
     const sessionId = `verify_${randomUUID().slice(0, 12)}`;
@@ -327,7 +323,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       ? Math.min(Math.max(input.timeout_ms ?? 60_000, 1000), 90_000)
       : 60_000;
     try {
-      if (this.options.sandboxClient) {
+      if (!useLocalDriver && this.options.sandboxClient) {
         await this.options.sandboxClient.acquireBrowser(leaseOwner);
         leaseAcquired = true;
       }
@@ -389,7 +385,8 @@ export class BrowserSessionManager implements BrowserSessionPort {
       return unavailable('browser verification is disabled (AILORA_BROWSER_ENABLED=false).');
     }
     const cdpUrl = this.options.cdpUrl?.trim() ?? '';
-    if (!cdpUrl) {
+    const useLocalDriver = !cdpUrl && this.engine.supportsLocalLaunch === true;
+    if (!cdpUrl && !useLocalDriver) {
       return unavailable('managed browser sidecar CDP URL is not configured.');
     }
     const sessionId = `verify_${randomUUID().slice(0, 12)}`;
@@ -399,7 +396,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
     let leaseAcquired = false;
     const leaseOwner = `browser:${sessionId}`;
     try {
-      if (this.options.sandboxClient) {
+      if (!useLocalDriver && this.options.sandboxClient) {
         await this.options.sandboxClient.acquireBrowser(leaseOwner);
         leaseAcquired = true;
       }
@@ -727,9 +724,10 @@ export class BrowserSessionManager implements BrowserSessionPort {
       );
     this.recordEvent(sessionId, 'system', 'open', null, true, { provider }, nowIso);
 
+    const useLocalDriver = !this.options.cdpUrl?.trim() && this.engine.supportsLocalLaunch === true;
     try {
       if (provider !== 'extension-tab') {
-        if (this.options.sandboxClient) {
+        if (!useLocalDriver && this.options.sandboxClient) {
           await this.options.sandboxClient.acquireBrowser(leaseOwner);
         }
         await this.engine.open({
@@ -804,7 +802,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
       this.recordEvent(sessionId, 'system', 'open_failed', null, false, { error: reason }, failIso);
       if (provider !== 'extension-tab') {
         await this.engine.close(sessionId).catch(() => undefined);
-        if (this.options.sandboxClient) {
+        if (!useLocalDriver && this.options.sandboxClient) {
           await this.options.sandboxClient.releaseBrowser(leaseOwner).catch(() => undefined);
         }
       }
@@ -1475,7 +1473,9 @@ export class BrowserSessionManager implements BrowserSessionPort {
       } catch {
         // Still mark session closed and release the broker lease idempotently.
       } finally {
-        if (this.options.sandboxClient) {
+        const useLocalDriver =
+          !this.options.cdpUrl?.trim() && this.engine.supportsLocalLaunch === true;
+        if (!useLocalDriver && this.options.sandboxClient) {
           await this.options.sandboxClient
             .releaseBrowser(`browser:${sessionId}`)
             .catch(() => undefined);
@@ -1507,6 +1507,16 @@ export class BrowserSessionManager implements BrowserSessionPort {
     const session = this.emitUpdate(closed, 'close', { reason }, nowIso);
     this.sessionSecrets.delete(sessionId);
     return session;
+  }
+
+  /** Closes all active sessions and disposes the underlying browser engine / local driver. */
+  async shutdown(): Promise<void> {
+    await Promise.all(
+      this.listSessions(true).map((session) =>
+        this.closeSession(session.id, 'shutdown', 'system').catch(() => undefined),
+      ),
+    );
+    await this.engine.dispose?.().catch(() => undefined);
   }
 
   /**

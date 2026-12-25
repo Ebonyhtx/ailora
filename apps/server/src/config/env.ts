@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import {
@@ -5,6 +6,7 @@ import {
   BundlePreviewModeSchema,
   DEFAULT_SANDBOX_IMAGE,
   normalizeA2aEndpoint,
+  parseIpv4Int,
 } from '@ailora/protocol';
 import {
   isBundleHostNamespace,
@@ -40,6 +42,7 @@ const EnvSchema = z.object({
   AILORA_LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
   AILORA_MAX_CONCURRENT_RUNS: z.coerce.number().int().min(1).max(16).default(3),
   AILORA_DOMAIN: z.string().min(1).default('localhost'),
+  AILORA_SANDBOX_ENABLED: BooleanEnvSchema,
   AILORA_SANDBOX_BROKER_URL: z.string().url().optional(),
   AILORA_SANDBOX_IMAGE: z.string().min(1).max(200).optional(),
   LITESTREAM_METRICS_URL: z.string().url().optional(),
@@ -47,6 +50,14 @@ const EnvSchema = z.object({
   AILORA_BROWSER_CDP_TOKEN: z.string().min(32).max(256).optional(),
   AILORA_BROWSER_ENABLED: BooleanEnvSchema,
   AILORA_BROWSER_BROKER_MANAGED: BooleanEnvSchema,
+  AILORA_BROWSER_EXECUTABLE: z.string().min(1).max(1024).optional(),
+  AILORA_BROWSER_IDLE_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(10_000)
+    .max(3_600_000)
+    .default(300_000),
+  AILORA_BROWSER_NO_SANDBOX: BooleanEnvSchema,
   AILORA_BUNDLE_ORIGIN: z.string().optional(),
   AILORA_BUNDLE_PREVIEW_MODE: BundlePreviewModeSchema.default('auto'),
   AILORA_BUNDLE_PREVIEW_SECRET: z.string().optional(),
@@ -69,6 +80,10 @@ export interface ServerConfig {
   readonly logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace';
   readonly maxConcurrentRuns: number;
   readonly domain: string;
+  /** True when both bind host and domain target loopback-only local use (ADR-0092). */
+  readonly isLocalLoopback: boolean;
+  /** True when Docker sandbox-broker isolation is active (`AILORA_SANDBOX_ENABLED` / broker URL). */
+  readonly sandboxEnabled: boolean;
   readonly sandboxBrokerUrl: string | undefined;
   readonly sandboxImage: string;
   /** Optional Litestream Prometheus/JSON status endpoint for `litestream_lag_sec` (ADR-0068). */
@@ -76,10 +91,16 @@ export interface ServerConfig {
   readonly browserCdpUrl: string | undefined;
   /** Shared control token for the browser sidecar CDP bridge (compose-generated secret). */
   readonly browserCdpToken: string | undefined;
-  /** ADR-0069: browser sidecar verification is enabled by default; false yields honest unavailable. */
+  /** ADR-0069/0092: managed browser is enabled by default; false yields honest unavailable. */
   readonly browserEnabled: boolean;
   /** Whether the browser sidecar is broker-managed (compose) or an external local CDP sidecar. */
   readonly browserBrokerManaged: boolean;
+  /** Optional explicit Chromium/Chrome/Edge binary path for local on-demand browser (ADR-0092). */
+  readonly browserExecutablePath: string | undefined;
+  /** Idle timeout before reclaiming an on-demand local Chromium instance (ms; default 5 min). */
+  readonly browserIdleTimeoutMs: number;
+  /** Opt-in flag to disable Chromium's OS sandbox only in restricted container environments. */
+  readonly browserNoSandbox: boolean;
   /** Parsed per-bundle base origin (`AILORA_BUNDLE_ORIGIN` or local `*.bundle.localhost`). */
   readonly bundleOrigin: ParsedBundleOrigin | undefined;
   readonly bundlePreviewMode: 'per_bundle' | 'opaque_fallback' | 'auto';
@@ -102,6 +123,51 @@ function emptyToUndefined(value: string | undefined): string | undefined {
 }
 
 /**
+ * Strict DNS hostname or IP literal check (ADR-0092). Rejects WHATWG-permissible URL sub-delims
+ * (`&`, `;`, `!`, `(`, `)`, whitespace, percent-escapes) so `AILORA_DOMAIN` and
+ * `AILORA_PUBLIC_ORIGIN` can never inject shell metacharacters or CSP `frame-ancestors` tokens.
+ */
+const STRICT_DNS_HOSTNAME_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+
+export function isValidOriginHost(rawHost: string): boolean {
+  const trimmed = rawHost.trim();
+  if (!trimmed || trimmed.length > 255) return false;
+  const unbracketed =
+    trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
+  if (!unbracketed) return false;
+  if (unbracketed.includes(':')) {
+    return /^[0-9a-f:]+$/i.test(unbracketed) && isIP(unbracketed) === 6;
+  }
+  const normalized = unbracketed.endsWith('.') ? unbracketed.slice(0, -1) : unbracketed;
+  if (!normalized) return false;
+  if (parseIpv4Int(normalized) !== null) return true;
+  return STRICT_DNS_HOSTNAME_RE.test(normalized);
+}
+
+/** True for loopback-only hostnames/addresses (`127.0.0.0/8`, `::1`, `localhost`). */
+export function isLoopbackHost(rawHost: string): boolean {
+  const host = rawHost
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .toLowerCase()
+    .replace(/\.$/, '');
+  if (!host) return false;
+  if (host === 'localhost' || host === '::1') return true;
+  const v4 = parseIpv4Int(host);
+  return v4 !== null && v4 >= 0x7f000000 && v4 <= 0x7fffffff;
+}
+
+/**
+ * True when both the HTTP bind interface (`AILORA_HOST`) and configured domain (`AILORA_DOMAIN`)
+ * are strictly loopback-only. Non-loopback deployments (for example Docker Compose binding
+ * `0.0.0.0` or a public domain) retain all strict cloud production secret & HTTPS gates.
+ */
+export function isLocalLoopbackDeployment(host: string, domain: string): boolean {
+  return isLoopbackHost(host) && isLoopbackHost(domain);
+}
+
+/**
  * Single validated entrypoint reading environment configuration (`docs/10-engineering-standards.md` Section 1).
  */
 export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -116,6 +182,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     AILORA_LOG_LEVEL: emptyToUndefined(rawEnv['AILORA_LOG_LEVEL']),
     AILORA_MAX_CONCURRENT_RUNS: emptyToUndefined(rawEnv['AILORA_MAX_CONCURRENT_RUNS']),
     AILORA_DOMAIN: emptyToUndefined(rawEnv['AILORA_DOMAIN']),
+    AILORA_SANDBOX_ENABLED: emptyToUndefined(rawEnv['AILORA_SANDBOX_ENABLED']),
     AILORA_SANDBOX_BROKER_URL: emptyToUndefined(rawEnv['AILORA_SANDBOX_BROKER_URL']),
     AILORA_SANDBOX_IMAGE: emptyToUndefined(rawEnv['AILORA_SANDBOX_IMAGE']),
     LITESTREAM_METRICS_URL: emptyToUndefined(rawEnv['LITESTREAM_METRICS_URL']),
@@ -123,6 +190,9 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     AILORA_BROWSER_CDP_TOKEN: emptyToUndefined(rawEnv['AILORA_BROWSER_CDP_TOKEN']),
     AILORA_BROWSER_ENABLED: emptyToUndefined(rawEnv['AILORA_BROWSER_ENABLED']),
     AILORA_BROWSER_BROKER_MANAGED: emptyToUndefined(rawEnv['AILORA_BROWSER_BROKER_MANAGED']),
+    AILORA_BROWSER_EXECUTABLE: emptyToUndefined(rawEnv['AILORA_BROWSER_EXECUTABLE']),
+    AILORA_BROWSER_IDLE_TIMEOUT_MS: emptyToUndefined(rawEnv['AILORA_BROWSER_IDLE_TIMEOUT_MS']),
+    AILORA_BROWSER_NO_SANDBOX: emptyToUndefined(rawEnv['AILORA_BROWSER_NO_SANDBOX']),
     AILORA_BUNDLE_ORIGIN: emptyToUndefined(rawEnv['AILORA_BUNDLE_ORIGIN']),
     AILORA_BUNDLE_PREVIEW_MODE: emptyToUndefined(rawEnv['AILORA_BUNDLE_PREVIEW_MODE']),
     AILORA_BUNDLE_PREVIEW_SECRET: emptyToUndefined(rawEnv['AILORA_BUNDLE_PREVIEW_SECRET']),
@@ -143,17 +213,61 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
   }
 
   const data = parsed.data;
+  if (!isValidOriginHost(data.AILORA_DOMAIN)) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'AILORA_DOMAIN must be a valid DNS hostname or IP address without special characters',
+    );
+  }
+  const explicitPublicOrigin = data.AILORA_PUBLIC_ORIGIN
+    ? parseHttpOrigin(data.AILORA_PUBLIC_ORIGIN, 'AILORA_PUBLIC_ORIGIN')
+    : undefined;
+  const explicitPublicOriginIsLoopback =
+    explicitPublicOrigin === undefined || isLoopbackHost(new URL(explicitPublicOrigin).hostname);
+  const isLocalLoopback =
+    isLocalLoopbackDeployment(data.AILORA_HOST, data.AILORA_DOMAIN) &&
+    explicitPublicOriginIsLoopback;
+
+  if (data.AILORA_SANDBOX_ENABLED === true && !data.AILORA_SANDBOX_BROKER_URL) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'AILORA_SANDBOX_ENABLED=true requires AILORA_SANDBOX_BROKER_URL',
+    );
+  }
+  const sandboxEnabled = data.AILORA_SANDBOX_ENABLED ?? Boolean(data.AILORA_SANDBOX_BROKER_URL);
+
   if (data.NODE_ENV === 'production') {
-    if (!data.AILORA_MASTER_KEY || data.AILORA_MASTER_KEY.length < 32) {
+    // Non-loopback production always requires an explicit 32+ char master key; loopback local
+    // production allows external per-user seal.key custody (ADR-0049/0092) while still rejecting
+    // weak explicit keys.
+    if (data.AILORA_MASTER_KEY !== undefined) {
+      if (data.AILORA_MASTER_KEY.length < 32) {
+        throw new AiloraError(
+          'ERR_VAULT_LOCKED',
+          'Production mode requires AILORA_MASTER_KEY with at least 32 characters',
+        );
+      }
+    } else if (!isLocalLoopback) {
       throw new AiloraError(
         'ERR_VAULT_LOCKED',
         'Production mode requires AILORA_MASTER_KEY with at least 32 characters',
       );
     }
-    if (!data.AILORA_BROKER_SECRET || data.AILORA_BROKER_SECRET.length < 32) {
+
+    // Require AILORA_BROKER_SECRET in production only when a sandbox-broker URL is active
+    // (zero-Docker deployments omit the broker), while rejecting weak explicit secrets.
+    const needsBrokerSecret = sandboxEnabled && Boolean(data.AILORA_SANDBOX_BROKER_URL);
+    if (data.AILORA_BROKER_SECRET !== undefined) {
+      if (data.AILORA_BROKER_SECRET.length < 32) {
+        throw new AiloraError(
+          'ERR_AUTH_UNAUTHENTICATED',
+          'Production mode requires AILORA_BROKER_SECRET with at least 32 characters',
+        );
+      }
+    } else if (needsBrokerSecret) {
       throw new AiloraError(
         'ERR_AUTH_UNAUTHENTICATED',
-        'Production mode requires AILORA_BROKER_SECRET with at least 32 characters',
+        'Production mode requires AILORA_BROKER_SECRET with at least 32 characters when AILORA_SANDBOX_BROKER_URL is set',
       );
     }
   }
@@ -180,11 +294,18 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
   let bundleOrigin: ParsedBundleOrigin | undefined;
   if (data.AILORA_BUNDLE_ORIGIN) {
     bundleOrigin = validateBundleBaseOriginForMain(data.AILORA_BUNDLE_ORIGIN, data.AILORA_DOMAIN);
-    if (data.NODE_ENV === 'production' && bundleOrigin.protocol !== 'https:') {
+    const bundleIsLoopback =
+      isLoopbackHost(bundleOrigin.hostname) || bundleOrigin.hostname.endsWith('.localhost');
+    if (
+      data.NODE_ENV === 'production' &&
+      bundleOrigin.protocol !== 'https:' &&
+      !(isLocalLoopback && bundleIsLoopback)
+    ) {
       throw new AiloraError('ERR_VALIDATION', 'Production AILORA_BUNDLE_ORIGIN must use https');
     }
   } else if (
     data.NODE_ENV === 'production' &&
+    !isLocalLoopback &&
     data.AILORA_DOMAIN !== 'localhost' &&
     !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(data.AILORA_DOMAIN) &&
     data.AILORA_DOMAIN.includes('.')
@@ -197,7 +318,7 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     } catch {
       bundleOrigin = undefined;
     }
-  } else if (data.NODE_ENV !== 'production') {
+  } else if (data.NODE_ENV !== 'production' || isLocalLoopback) {
     bundleOrigin = parseBundleBaseOrigin(`http://bundle.localhost:${data.AILORA_PORT}`);
   }
 
@@ -212,18 +333,22 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     );
   }
 
-  const defaultHost =
-    data.AILORA_DOMAIN === 'localhost' && data.NODE_ENV !== 'production'
-      ? `localhost:${data.AILORA_PORT}`
+  const useHttpLocalOrigin = data.NODE_ENV !== 'production' || isLocalLoopback;
+  const formattedDomain =
+    data.AILORA_DOMAIN.includes(':') && !data.AILORA_DOMAIN.startsWith('[')
+      ? `[${data.AILORA_DOMAIN}]`
       : data.AILORA_DOMAIN;
-  const defaultScheme = data.NODE_ENV === 'production' ? 'https' : 'http';
-  const publicOrigin = data.AILORA_PUBLIC_ORIGIN
-    ? parseHttpOrigin(data.AILORA_PUBLIC_ORIGIN, 'AILORA_PUBLIC_ORIGIN')
-    : new URL(`${defaultScheme}://${defaultHost}`).origin;
+  const defaultHost = useHttpLocalOrigin
+    ? `${formattedDomain}:${data.AILORA_PORT}`
+    : formattedDomain;
+  const defaultScheme = useHttpLocalOrigin ? 'http' : 'https';
+  const publicOrigin = explicitPublicOrigin ?? new URL(`${defaultScheme}://${defaultHost}`).origin;
+  const publicOriginIsLoopback = isLoopbackHost(new URL(publicOrigin).hostname);
   if (
     data.AILORA_RUNNER_ENABLED === true &&
     data.NODE_ENV === 'production' &&
-    !publicOrigin.startsWith('https://')
+    !publicOrigin.startsWith('https://') &&
+    !(isLocalLoopback && publicOriginIsLoopback)
   ) {
     throw new AiloraError(
       'ERR_VALIDATION',
@@ -251,6 +376,8 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     logLevel: data.AILORA_LOG_LEVEL,
     maxConcurrentRuns: data.AILORA_MAX_CONCURRENT_RUNS,
     domain: data.AILORA_DOMAIN,
+    isLocalLoopback,
+    sandboxEnabled,
     sandboxBrokerUrl: data.AILORA_SANDBOX_BROKER_URL,
     sandboxImage: data.AILORA_SANDBOX_IMAGE ?? DEFAULT_SANDBOX_IMAGE,
     litestreamMetricsUrl: data.LITESTREAM_METRICS_URL,
@@ -258,6 +385,9 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     browserCdpToken: data.AILORA_BROWSER_CDP_TOKEN,
     browserEnabled: data.AILORA_BROWSER_ENABLED ?? true,
     browserBrokerManaged: data.AILORA_BROWSER_BROKER_MANAGED ?? true,
+    browserExecutablePath: data.AILORA_BROWSER_EXECUTABLE,
+    browserIdleTimeoutMs: data.AILORA_BROWSER_IDLE_TIMEOUT_MS,
+    browserNoSandbox: data.AILORA_BROWSER_NO_SANDBOX ?? false,
     bundleOrigin,
     bundlePreviewMode: data.AILORA_BUNDLE_PREVIEW_MODE,
     bundlePreviewSecret: data.AILORA_BUNDLE_PREVIEW_SECRET,
@@ -281,6 +411,12 @@ function parseHttpOrigin(raw: string, name: string): string {
   }
   if (url.username || url.password) {
     throw new AiloraError('ERR_VALIDATION', `${name} must not include credentials`);
+  }
+  if (!isValidOriginHost(url.hostname)) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      `${name} hostname must be a valid DNS hostname or IP address`,
+    );
   }
   return url.origin;
 }
