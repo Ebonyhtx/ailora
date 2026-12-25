@@ -34,7 +34,11 @@ import {
   createLanguageModelForRoute,
   createLanguageModelWithSecret,
   createResponseHeaderTimeoutFetch,
+  DEFAULT_EMBEDDING_RESPONSE_HEADER_TIMEOUT_MS,
+  DEFAULT_LLM_RESPONSE_HEADER_TIMEOUT_MS,
+  DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS,
   resolveResponseHeaderTimeoutMs,
+  resolveStreamIdleTimeoutMs,
   estimateCostUsd,
   extractThinkBlocks,
   inferModelCapabilities,
@@ -44,6 +48,7 @@ import {
   safeSliceUtf8Bytes,
   sanitizeMessagesForCrossProtocolSwitch,
   projectTransportText,
+  ProvidersConfigV2Schema,
   synthesizeProvidersV2FromStudio,
   validateProvidersV2Payload,
   wrapOpenAICompatibleRawToolInput,
@@ -1187,24 +1192,128 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
     }
   });
 
-  it('wires the response-header timeout into language model provider calls and honors overrides', async () => {
-    expect(resolveResponseHeaderTimeoutMs()).toBe(90_000);
+  it('wires two-phase timeouts, provider/model overrides, stage telemetry, and A04 failure surfacing (ADR-0087)', async () => {
+    expect(DEFAULT_LLM_RESPONSE_HEADER_TIMEOUT_MS).toBe(300_000);
+    expect(DEFAULT_EMBEDDING_RESPONSE_HEADER_TIMEOUT_MS).toBe(60_000);
+    expect(DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS).toBe(300_000);
+    expect(resolveResponseHeaderTimeoutMs()).toBe(300_000);
+    expect(resolveStreamIdleTimeoutMs()).toBe(300_000);
     expect(resolveResponseHeaderTimeoutMs(40)).toBe(40);
-    const previous = process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'];
+    expect(
+      resolveResponseHeaderTimeoutMs(undefined, {
+        defaultMs: DEFAULT_EMBEDDING_RESPONSE_HEADER_TIMEOUT_MS,
+      }),
+    ).toBe(60_000);
+
+    const prevHeader = process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'];
+    const prevIdle = process.env['AILORA_LLM_STREAM_IDLE_TIMEOUT_MS'];
     try {
       process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'] = '50';
       expect(resolveResponseHeaderTimeoutMs()).toBe(1_000);
       process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'] = '9999999';
       expect(resolveResponseHeaderTimeoutMs()).toBe(600_000);
+      // Route-level override takes precedence over env while staying clamped.
+      expect(resolveResponseHeaderTimeoutMs(undefined, { routeTimeoutMs: 180_000 })).toBe(180_000);
+
+      process.env['AILORA_LLM_STREAM_IDLE_TIMEOUT_MS'] = '25';
+      expect(resolveStreamIdleTimeoutMs()).toBe(1_000);
+      process.env['AILORA_LLM_STREAM_IDLE_TIMEOUT_MS'] = '1200000';
+      expect(resolveStreamIdleTimeoutMs()).toBe(600_000);
+      expect(resolveStreamIdleTimeoutMs(undefined, { routeTimeoutMs: 240_000 })).toBe(240_000);
     } finally {
-      if (previous === undefined) delete process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'];
-      else process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'] = previous;
+      if (prevHeader === undefined) delete process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'];
+      else process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'] = prevHeader;
+      if (prevIdle === undefined) delete process.env['AILORA_LLM_STREAM_IDLE_TIMEOUT_MS'];
+      else process.env['AILORA_LLM_STREAM_IDLE_TIMEOUT_MS'] = prevIdle;
     }
 
+    // Provider/model V2 precedence (model > provider, legacy configs without fields unchanged).
+    const compiledStudio = compileProvidersV2ToStudio(
+      ProvidersConfigV2Schema.parse({
+        version: 2,
+        providers: [
+          {
+            id: 'prv_relay',
+            name: 'Relay',
+            providerKind: 'openai_compatible',
+            apiProtocol: 'openai_chat',
+            baseUrl: 'http://127.0.0.1:18080/v1',
+            allowPrivateHost: true,
+            credentialHandle: 'cred://relay',
+            responseHeaderTimeoutMs: 240_000,
+            streamIdleTimeoutMs: 180_000,
+            enabled: true,
+            models: [
+              {
+                id: 'mdl_inherit',
+                modelId: 'model-inherit',
+                kind: 'chat',
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                enabled: true,
+              },
+              {
+                id: 'mdl_override',
+                modelId: 'model-override',
+                kind: 'chat',
+                inputCostPer1M: 0,
+                outputCostPer1M: 0,
+                responseHeaderTimeoutMs: 420_000,
+                streamIdleTimeoutMs: 360_000,
+                enabled: true,
+              },
+            ],
+          },
+        ],
+        assignments: { primaryModelRef: 'prv_relay:mdl_inherit' },
+      }),
+    );
+    const inheritedCandidate = profileToCandidate(
+      compiledStudio.profiles.find((p) => p.id === 'mdl_inherit')!,
+    );
+    const overriddenCandidate = profileToCandidate(
+      compiledStudio.profiles.find((p) => p.id === 'mdl_override')!,
+    );
+    expect(inheritedCandidate.responseHeaderTimeoutMs).toBe(240_000);
+    expect(inheritedCandidate.streamIdleTimeoutMs).toBe(180_000);
+    expect(overriddenCandidate.responseHeaderTimeoutMs).toBe(420_000);
+    expect(overriddenCandidate.streamIdleTimeoutMs).toBe(360_000);
+
+    // Stage telemetry + stream-idle timeout + 204 null-body status + secret non-leak.
     let seenRequest = false;
+    const telemetries: Array<Record<string, unknown>> = [];
     const server = http.createServer((req, res) => {
       seenRequest = true;
       req.resume();
+      if (req.url === '/no-content') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.url === '/active-long-stream') {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        let ticks = 0;
+        const iv = setInterval(() => {
+          ticks += 1;
+          res.write(`chunk${ticks};`);
+          if (ticks >= 5) {
+            clearInterval(iv);
+            res.end();
+          }
+        }, 55);
+        res.on('close', () => clearInterval(iv));
+        return;
+      }
+      if (req.url === '/stalled-after-headers') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.flushHeaders();
+        const timer = setTimeout(() => {
+          if (!res.writableEnded) res.end('late');
+        }, 900);
+        timer.unref();
+        res.on('close', () => clearTimeout(timer));
+        return;
+      }
       setTimeout(() => {
         if (!res.writableEnded) {
           res.writeHead(200, { 'content-type': 'application/json' });
@@ -1215,20 +1324,53 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('expected port');
+    const base = `http://127.0.0.1:${address.port}`;
     try {
+      const observedFetch = createResponseHeaderTimeoutFetch(350, globalThis.fetch, {
+        streamIdleTimeoutMs: 140,
+        onTelemetry: (t) => telemetries.push({ ...t }),
+      });
+
+      // Null-body 204 status never crashes Response wrapping.
+      const res204 = await observedFetch(`${base}/no-content`);
+      expect(res204.status).toBe(204);
+
+      // Total stream ~275ms > 140ms idle cap succeeds because chunks arrive every ~55ms.
+      const activeRes = await observedFetch(`${base}/active-long-stream`);
+      expect(await activeRes.text()).toBe('chunk1;chunk2;chunk3;chunk4;chunk5;');
+
+      // Immediate 200 OK headers followed by >140ms silent hang aborts with stream_idle phase.
+      const stalledRes = await observedFetch(`${base}/stalled-after-headers`);
+      let stalledErr: unknown;
+      try {
+        await stalledRes.text();
+      } catch (e) {
+        stalledErr = e;
+      }
+      expect(stalledErr).toMatchObject({ name: 'TimeoutError' });
+      const classifiedIdle = classifyErrorDetails(stalledErr, 'trace_idle');
+      expect(classifiedIdle.error.code).toBe('ERR_LLM_TIMEOUT');
+      expect(classifiedIdle.error.retryable).toBe(true);
+      expect(classifiedIdle.error.details).toMatchObject({
+        timeout_phase: 'stream_idle',
+      });
+
       const model = await createLanguageModelWithSecret(
         {
           provider: 'openai_compatible',
           modelId: 'timeout-test-model',
           credentialHandle: 'cred://timeout-test',
-          baseUrl: `http://127.0.0.1:${address.port}/v1`,
+          baseUrl: `${base}/v1`,
           allowPrivateHost: true,
           inputCostPer1M: 0,
           outputCostPer1M: 0,
         },
-        'sk-timeout-test',
+        'sk-super-secret-do-not-leak',
         [],
-        { responseHeaderTimeoutMs: 150 },
+        {
+          responseHeaderTimeoutMs: 150,
+          onFetchTelemetry: (t) => telemetries.push({ ...t }),
+        },
       );
       const started = Date.now();
       const invokable = model as unknown as {
@@ -1239,17 +1381,96 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
           }[];
         }): Promise<unknown>;
       };
-      await expect(
-        invokable.doGenerate({
+      let headerErr: unknown;
+      try {
+        await invokable.doGenerate({
           prompt: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
-        }),
-      ).rejects.toMatchObject({ name: 'TimeoutError' });
+        });
+      } catch (e) {
+        headerErr = e;
+      }
+      expect(headerErr).toMatchObject({ name: 'TimeoutError' });
       expect(Date.now() - started).toBeLessThan(600);
       expect(seenRequest).toBe(true);
+      const classifiedHeader = classifyErrorDetails(headerErr, 'trace_hdr');
+      expect(classifiedHeader.error.code).toBe('ERR_LLM_TIMEOUT');
+      expect(classifiedHeader.error.details).toMatchObject({
+        timeout_phase: 'headers',
+        headers_ms: null,
+      });
+      expect(JSON.stringify(telemetries)).not.toContain('sk-super-secret-do-not-leak');
+      expect(telemetries.some((t) => t['timeoutPhase'] === 'stream_idle')).toBe(true);
+      expect(telemetries.some((t) => t['timeoutPhase'] === 'headers')).toBe(true);
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+
+    // E2E A04 diagnostics helper surfaces real spawned run failure cause before progress chain.
+    const e2eModuleUrl = new URL('../../../../scripts/e2e-agent.mjs', import.meta.url).href;
+    const e2eHelpers = (await import(e2eModuleUrl)) as {
+      diagnoseNewRunFailures: (input: Record<string, unknown>) => string | null;
+      assertA04ProgressAndRunHealth: (input: Record<string, unknown>) => string[];
+    };
+    const diagnosis = e2eHelpers.diagnoseNewRunFailures({
+      beforeRunIds: new Set(['run_old']),
+      dbRuns: [
+        { id: 'run_old', status: 'failed', summary_md: 'old unrelated failure' },
+        {
+          id: 'run_a04_timeout',
+          status: 'failed',
+          acceptance_status: 'not_applicable',
+          agent_role: 'worker',
+          summary_md: '模型长时间没有响应',
+        },
+      ],
+      runEvents: [
+        {
+          entity_id: 'run_a04_timeout',
+          payload_json: JSON.stringify({
+            status: 'failed',
+            reason: 'Model provider response headers timed out after 300000ms',
+          }),
+        },
+      ],
+      telemetryEvents: [
+        {
+          payload_json: JSON.stringify({
+            run_id: 'run_a04_timeout',
+            ok: false,
+            timeout_phase: 'headers',
+            attempt: 2,
+            total_ms: 300012,
+          }),
+        },
+      ],
+    });
+    expect(diagnosis).toContain('run_a04_timeout');
+    expect(diagnosis).toContain('Model provider response headers timed out after 300000ms');
+    expect(diagnosis).toContain('timeout_phase=headers');
+    expect(() =>
+      e2eHelpers.assertA04ProgressAndRunHealth({
+        progressLog: [
+          { state: 'idle', caption: '静候' },
+          { state: 'working', caption: '正在准备' },
+          { state: 'needs_attention', caption: '需要你看一下' },
+        ],
+        failureDiagnosis: diagnosis,
+      }),
+    ).toThrow(/A04 spawned run failed.*Model provider response headers timed out/);
+
+    // Healthy runs still strictly enforce working -> checking -> idle.
+    expect(
+      e2eHelpers.assertA04ProgressAndRunHealth({
+        progressLog: [
+          { state: 'idle', caption: '静候' },
+          { state: 'working', caption: '正在准备应用' },
+          { state: 'checking', caption: '正在核验应用' },
+          { state: 'idle', caption: '静候' },
+        ],
+        failureDiagnosis: null,
+      }),
+    ).toEqual(['idle', 'working', 'checking', 'idle']);
   });
 
   it('enforces SSRF protection on custom openai_compatible baseUrl endpoints', async () => {

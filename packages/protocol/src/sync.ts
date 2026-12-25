@@ -47,6 +47,7 @@ export const EventTypeSchema = z.enum([
   'browser.session.updated',
   'model_request_queued',
   'model_request_admitted',
+  'model_request_telemetry',
   'approval.dismissed',
   'checkpoint.decided',
   'checkpoint.rejected',

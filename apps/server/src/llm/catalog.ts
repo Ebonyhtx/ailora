@@ -132,6 +132,8 @@ export interface ModelRouteCandidate {
   readonly outputCostPer1M: number;
   readonly cacheReadCostPer1M?: number | undefined;
   readonly cacheWriteCostPer1M?: number | undefined;
+  readonly responseHeaderTimeoutMs?: number | undefined;
+  readonly streamIdleTimeoutMs?: number | undefined;
 }
 
 export interface InferredModelMeta {
@@ -511,8 +513,19 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
 
   if (error instanceof Error) {
     if (error.name === 'AbortError' || error.name === 'TimeoutError') {
+      const stageDetails =
+        'stageDetails' in error &&
+        error.stageDetails &&
+        typeof error.stageDetails === 'object' &&
+        !Array.isArray(error.stageDetails)
+          ? (error.stageDetails as Record<string, unknown>)
+          : undefined;
       return {
-        error: new AiloraError('ERR_LLM_TIMEOUT', error.message, { traceId, cause: error }),
+        error: new AiloraError('ERR_LLM_TIMEOUT', error.message, {
+          traceId,
+          cause: error,
+          ...(stageDetails ? { details: { ...stageDetails } } : {}),
+        }),
         errorClass: 'timeout',
         cooldownMs: 10_000,
       };
@@ -588,74 +601,375 @@ async function assertCandidateEndpointSafe(
   await validateOutboundUrl(route.baseUrl, { allowPrivateHosts: allowedHosts });
 }
 
+export type LlmTimeoutPhase = 'headers' | 'stream_idle' | 'caller_abort';
+
+export interface LlmFetchStageTelemetry {
+  readonly requestStartedAt: string;
+  readonly headersMs: number | null;
+  readonly firstChunkMs: number | null;
+  readonly streamMs: number | null;
+  readonly totalMs: number;
+  readonly timeoutPhase: LlmTimeoutPhase | null;
+  readonly httpStatus: number | null;
+  readonly ok: boolean;
+}
+
+export interface ResponseHeaderTimeoutFetchOptions {
+  readonly streamIdleTimeoutMs?: number | undefined;
+  readonly onTelemetry?: ((telemetry: LlmFetchStageTelemetry) => void) | undefined;
+}
+
 export interface CreateLanguageModelRuntimeOptions {
   readonly promptCacheKey?: string | undefined;
   readonly stripBodyFields?: ReadonlySet<string> | undefined;
   readonly responseHeaderTimeoutMs?: number | undefined;
+  readonly streamIdleTimeoutMs?: number | undefined;
+  readonly onFetchTelemetry?: ((telemetry: LlmFetchStageTelemetry) => void) | undefined;
 }
 
-const DEFAULT_LLM_RESPONSE_HEADER_TIMEOUT_MS = 90_000;
-const MIN_LLM_RESPONSE_HEADER_TIMEOUT_MS = 1_000;
-const MAX_LLM_RESPONSE_HEADER_TIMEOUT_MS = 600_000;
+export const DEFAULT_LLM_RESPONSE_HEADER_TIMEOUT_MS = 300_000;
+export const DEFAULT_EMBEDDING_RESPONSE_HEADER_TIMEOUT_MS = 60_000;
+export const DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS = 300_000;
+export const MIN_LLM_RESPONSE_HEADER_TIMEOUT_MS = 1_000;
+export const MAX_LLM_RESPONSE_HEADER_TIMEOUT_MS = 600_000;
 
-export function resolveResponseHeaderTimeoutMs(override?: number): number {
+function clampConfiguredLlmTimeoutMs(value: number): number {
+  return Math.min(
+    Math.max(Math.floor(value), MIN_LLM_RESPONSE_HEADER_TIMEOUT_MS),
+    MAX_LLM_RESPONSE_HEADER_TIMEOUT_MS,
+  );
+}
+
+export interface ResolveLlmTimeoutOptions {
+  readonly routeTimeoutMs?: number | undefined;
+  readonly defaultMs?: number | undefined;
+}
+
+export function resolveResponseHeaderTimeoutMs(
+  override?: number,
+  options?: ResolveLlmTimeoutOptions,
+): number {
   if (override !== undefined && Number.isFinite(override) && override > 0) {
     return Math.min(Math.floor(override), MAX_LLM_RESPONSE_HEADER_TIMEOUT_MS);
+  }
+  if (
+    options?.routeTimeoutMs !== undefined &&
+    Number.isFinite(options.routeTimeoutMs) &&
+    options.routeTimeoutMs > 0
+  ) {
+    return clampConfiguredLlmTimeoutMs(options.routeTimeoutMs);
   }
   const raw = process.env['AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS'];
   if (raw !== undefined && raw.trim() !== '') {
     const parsed = Number(raw);
     if (Number.isFinite(parsed) && parsed > 0) {
-      return Math.min(
-        Math.max(Math.floor(parsed), MIN_LLM_RESPONSE_HEADER_TIMEOUT_MS),
-        MAX_LLM_RESPONSE_HEADER_TIMEOUT_MS,
-      );
+      return clampConfiguredLlmTimeoutMs(parsed);
     }
   }
-  return DEFAULT_LLM_RESPONSE_HEADER_TIMEOUT_MS;
+  return options?.defaultMs ?? DEFAULT_LLM_RESPONSE_HEADER_TIMEOUT_MS;
 }
 
+export function resolveStreamIdleTimeoutMs(
+  override?: number,
+  options?: ResolveLlmTimeoutOptions,
+): number {
+  if (override !== undefined && Number.isFinite(override) && override > 0) {
+    return Math.min(Math.floor(override), MAX_LLM_RESPONSE_HEADER_TIMEOUT_MS);
+  }
+  if (
+    options?.routeTimeoutMs !== undefined &&
+    Number.isFinite(options.routeTimeoutMs) &&
+    options.routeTimeoutMs > 0
+  ) {
+    return clampConfiguredLlmTimeoutMs(options.routeTimeoutMs);
+  }
+  const raw = process.env['AILORA_LLM_STREAM_IDLE_TIMEOUT_MS'];
+  if (raw !== undefined && raw.trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return clampConfiguredLlmTimeoutMs(parsed);
+    }
+  }
+  return options?.defaultMs ?? DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS;
+}
+
+interface LlmStageTimeoutError extends Error {
+  stageDetails: {
+    readonly timeout_phase: LlmTimeoutPhase;
+    readonly headers_ms: number | null;
+    readonly first_chunk_ms: number | null;
+    readonly stream_ms: number | null;
+    readonly total_ms: number;
+  };
+}
+
+function createLlmStageTimeoutError(
+  message: string,
+  stageDetails: LlmStageTimeoutError['stageDetails'],
+): LlmStageTimeoutError {
+  const err = new Error(message) as LlmStageTimeoutError;
+  err.name = 'TimeoutError';
+  err.stageDetails = stageDetails;
+  return err;
+}
+
+const NULL_BODY_HTTP_STATUSES = new Set([101, 204, 205, 304]);
+
 /**
- * Node's fetch has a 300s headers timeout. A hung provider connection would otherwise leave an
- * agent run silent for minutes. Abort only while waiting for response headers; once headers
- * arrive the timer is cleared and the caller's abort signal keeps controlling the stream.
+ * Two-phase provider fetch wrapper (ADR-0085 §2 amended by ADR-0087):
+ * 1. Bounds initial wait for HTTP response headers (`timeoutMs`, default 300s for chat/reasoning).
+ * 2. Clears the header timer on header arrival and applies a per-chunk idle read timeout
+ *    (`streamIdleTimeoutMs`, default 300s) that resets on every received chunk so active long
+ *    streams are never truncated while half-open silent post-header hangs terminate cleanly.
+ * 3. Emits secret-free phase telemetry (`headersMs`, `firstChunkMs`, `streamMs`, `timeoutPhase`).
  */
 export function createResponseHeaderTimeoutFetch(
   timeoutMs: number,
   baseFetch: typeof globalThis.fetch = globalThis.fetch,
+  options: ResponseHeaderTimeoutFetchOptions = {},
 ): typeof globalThis.fetch {
+  const streamIdleTimeoutMs =
+    options.streamIdleTimeoutMs !== undefined
+      ? options.streamIdleTimeoutMs
+      : resolveStreamIdleTimeoutMs();
+  const onTelemetry = options.onTelemetry;
+
   return (async (
     input: Parameters<typeof globalThis.fetch>[0],
     init?: Parameters<typeof globalThis.fetch>[1],
   ) => {
+    const startedPerf = performance.now();
+    const requestStartedAt = new Date().toISOString();
+    let telemetryEmitted = false;
+    const emitTelemetry = (telemetry: Omit<LlmFetchStageTelemetry, 'requestStartedAt'>): void => {
+      if (telemetryEmitted) return;
+      telemetryEmitted = true;
+      if (!onTelemetry) return;
+      try {
+        onTelemetry({
+          requestStartedAt,
+          ...telemetry,
+        });
+      } catch {
+        // Observability hooks must never disrupt provider request execution.
+      }
+    };
+
     const externalSignal = init?.signal;
     if (externalSignal?.aborted) {
+      emitTelemetry({
+        headersMs: null,
+        firstChunkMs: null,
+        streamMs: null,
+        totalMs: 0,
+        timeoutPhase: 'caller_abort',
+        httpStatus: null,
+        ok: false,
+      });
       throw externalSignal.reason ?? new DOMException('Aborted', 'AbortError');
     }
-    const timeoutController = new AbortController();
-    let timedOut = false;
-    const timeoutError = new Error(
-      `Model provider response headers timed out after ${timeoutMs}ms`,
-    );
-    timeoutError.name = 'TimeoutError';
-    // AbortSignal.any keeps caller cancellation linked for the response body without
-    // permanently attaching a listener to a long-lived run abort signal for every step.
+
+    const requestAbortController = new AbortController();
+    let headerTimedOut = false;
+    let headerTimeoutError: LlmStageTimeoutError | null = null;
+    // AbortSignal.any keeps caller cancellation and stream-idle cancellation linked to the
+    // underlying socket without permanently retaining listeners on a long-lived run signal.
     const signal = externalSignal
-      ? AbortSignal.any([externalSignal, timeoutController.signal])
-      : timeoutController.signal;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      timeoutController.abort(timeoutError);
+      ? AbortSignal.any([externalSignal, requestAbortController.signal])
+      : requestAbortController.signal;
+
+    const headerTimer = setTimeout(() => {
+      headerTimedOut = true;
+      const elapsedMs = Math.max(0, Math.round(performance.now() - startedPerf));
+      headerTimeoutError = createLlmStageTimeoutError(
+        `Model provider response headers timed out after ${timeoutMs}ms`,
+        {
+          timeout_phase: 'headers',
+          headers_ms: null,
+          first_chunk_ms: null,
+          stream_ms: null,
+          total_ms: elapsedMs,
+        },
+      );
+      requestAbortController.abort(headerTimeoutError);
     }, timeoutMs);
-    timer.unref?.();
+    headerTimer.unref?.();
+
+    let response: Response;
     try {
-      return await baseFetch(input, { ...init, signal });
+      response = await baseFetch(input, { ...init, signal });
     } catch (error) {
-      if (timedOut) throw timeoutError;
+      const elapsedMs = Math.max(0, Math.round(performance.now() - startedPerf));
+      if (headerTimedOut && headerTimeoutError) {
+        emitTelemetry({
+          headersMs: null,
+          firstChunkMs: null,
+          streamMs: null,
+          totalMs: elapsedMs,
+          timeoutPhase: 'headers',
+          httpStatus: null,
+          ok: false,
+        });
+        throw headerTimeoutError;
+      }
+      emitTelemetry({
+        headersMs: null,
+        firstChunkMs: null,
+        streamMs: null,
+        totalMs: elapsedMs,
+        timeoutPhase: externalSignal?.aborted ? 'caller_abort' : null,
+        httpStatus: null,
+        ok: false,
+      });
       throw error;
     } finally {
-      clearTimeout(timer);
+      clearTimeout(headerTimer);
     }
+
+    const headersPerf = performance.now();
+    const headersMs = Math.max(0, Math.round(headersPerf - startedPerf));
+    const httpStatus = response.status;
+
+    if (!response.body || NULL_BODY_HTTP_STATUSES.has(httpStatus)) {
+      emitTelemetry({
+        headersMs,
+        firstChunkMs: headersMs,
+        streamMs: 0,
+        totalMs: headersMs,
+        timeoutPhase: null,
+        httpStatus,
+        ok: response.ok,
+      });
+      return response;
+    }
+
+    const reader = response.body.getReader();
+    let firstChunkMs: number | null = null;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let idleTimedOut = false;
+    let idleTimeoutError: LlmStageTimeoutError | null = null;
+
+    const clearIdleTimer = (): void => {
+      if (idleTimer !== null) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+    };
+
+    const armIdleTimer = (): void => {
+      clearIdleTimer();
+      if (!(streamIdleTimeoutMs > 0)) return;
+      idleTimer = setTimeout(() => {
+        idleTimedOut = true;
+        const nowPerf = performance.now();
+        const streamMs = Math.max(0, Math.round(nowPerf - headersPerf));
+        const totalMs = Math.max(0, Math.round(nowPerf - startedPerf));
+        idleTimeoutError = createLlmStageTimeoutError(
+          `Model provider response stream idle timed out after ${streamIdleTimeoutMs}ms`,
+          {
+            timeout_phase: 'stream_idle',
+            headers_ms: headersMs,
+            first_chunk_ms: firstChunkMs,
+            stream_ms: streamMs,
+            total_ms: totalMs,
+          },
+        );
+        requestAbortController.abort(idleTimeoutError);
+      }, streamIdleTimeoutMs);
+      idleTimer.unref?.();
+    };
+
+    const wrappedBody = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        armIdleTimer();
+        try {
+          const { done, value } = await reader.read();
+          clearIdleTimer();
+          if (done) {
+            const nowPerf = performance.now();
+            emitTelemetry({
+              headersMs,
+              firstChunkMs,
+              streamMs: Math.max(0, Math.round(nowPerf - headersPerf)),
+              totalMs: Math.max(0, Math.round(nowPerf - startedPerf)),
+              timeoutPhase: null,
+              httpStatus,
+              ok: response.ok,
+            });
+            controller.close();
+            return;
+          }
+          if (value !== undefined) {
+            if (firstChunkMs === null && value.byteLength > 0) {
+              firstChunkMs = Math.max(0, Math.round(performance.now() - startedPerf));
+            }
+            controller.enqueue(value);
+          }
+        } catch (err) {
+          clearIdleTimer();
+          const nowPerf = performance.now();
+          const streamMs = Math.max(0, Math.round(nowPerf - headersPerf));
+          const totalMs = Math.max(0, Math.round(nowPerf - startedPerf));
+          if (idleTimedOut && idleTimeoutError) {
+            emitTelemetry({
+              headersMs,
+              firstChunkMs,
+              streamMs,
+              totalMs,
+              timeoutPhase: 'stream_idle',
+              httpStatus,
+              ok: false,
+            });
+            throw idleTimeoutError;
+          }
+          emitTelemetry({
+            headersMs,
+            firstChunkMs,
+            streamMs,
+            totalMs,
+            timeoutPhase: externalSignal?.aborted ? 'caller_abort' : null,
+            httpStatus,
+            ok: false,
+          });
+          throw err;
+        }
+      },
+      async cancel(reason) {
+        clearIdleTimer();
+        const nowPerf = performance.now();
+        emitTelemetry({
+          headersMs,
+          firstChunkMs,
+          streamMs: Math.max(0, Math.round(nowPerf - headersPerf)),
+          totalMs: Math.max(0, Math.round(nowPerf - startedPerf)),
+          timeoutPhase: externalSignal?.aborted ? 'caller_abort' : null,
+          httpStatus,
+          ok: response.ok,
+        });
+        try {
+          await reader.cancel(reason);
+        } catch {
+          // ignore reader cancel teardown errors
+        }
+      },
+    });
+
+    const wrappedResponse = new Response(wrappedBody, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+    if (response.url) {
+      try {
+        Object.defineProperty(wrappedResponse, 'url', {
+          value: response.url,
+          configurable: true,
+        });
+      } catch {
+        // non-fatal if host Response defines non-configurable url
+      }
+    }
+    return wrappedResponse;
   }) as typeof globalThis.fetch;
 }
 
@@ -847,7 +1161,16 @@ export async function createLanguageModelWithSecret(
   } as const;
 
   const providerFetch = createResponseHeaderTimeoutFetch(
-    resolveResponseHeaderTimeoutMs(runtimeOptions.responseHeaderTimeoutMs),
+    resolveResponseHeaderTimeoutMs(runtimeOptions.responseHeaderTimeoutMs, {
+      routeTimeoutMs: route.responseHeaderTimeoutMs,
+    }),
+    globalThis.fetch,
+    {
+      streamIdleTimeoutMs: resolveStreamIdleTimeoutMs(runtimeOptions.streamIdleTimeoutMs, {
+        routeTimeoutMs: route.streamIdleTimeoutMs,
+      }),
+      ...(runtimeOptions.onFetchTelemetry ? { onTelemetry: runtimeOptions.onFetchTelemetry } : {}),
+    },
   );
 
   switch (protocol) {
@@ -937,7 +1260,19 @@ export async function createEmbeddingModelForRoute(
 ): Promise<EmbeddingModel> {
   await assertCandidateEndpointSafe(route, allowPrivateEgressHosts);
   const apiKey = vault.getSecret(route.credentialHandle);
-  const providerFetch = createResponseHeaderTimeoutFetch(resolveResponseHeaderTimeoutMs());
+  const providerFetch = createResponseHeaderTimeoutFetch(
+    resolveResponseHeaderTimeoutMs(undefined, {
+      routeTimeoutMs: route.responseHeaderTimeoutMs,
+      defaultMs: DEFAULT_EMBEDDING_RESPONSE_HEADER_TIMEOUT_MS,
+    }),
+    globalThis.fetch,
+    {
+      streamIdleTimeoutMs: resolveStreamIdleTimeoutMs(undefined, {
+        routeTimeoutMs: route.streamIdleTimeoutMs,
+        defaultMs: DEFAULT_EMBEDDING_RESPONSE_HEADER_TIMEOUT_MS,
+      }),
+    },
+  );
 
   switch (route.provider) {
     case 'openai': {

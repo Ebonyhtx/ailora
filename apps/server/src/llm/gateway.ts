@@ -35,6 +35,7 @@ import {
   type ApiProtocol,
   type CreateLanguageModelRuntimeOptions,
   type InferredModelMeta,
+  type LlmFetchStageTelemetry,
   type ModelRouteCandidate,
   type ModelScenario,
   type ModelTier,
@@ -369,6 +370,41 @@ export class ModelGateway {
           in_flight: event.inFlight,
           queued_at: event.queuedAt,
           admitted_at: event.admittedAt ?? null,
+        },
+      });
+    } catch {
+      // Observability must never affect model execution or admission accounting.
+    }
+  }
+
+  private recordFetchTelemetryEvent(input: {
+    readonly telemetry: LlmFetchStageTelemetry;
+    readonly attempt: number;
+    readonly candidate: ModelRouteCandidate;
+    readonly req: GenerateChatRequest;
+    readonly layer: ModelLayer;
+  }): void {
+    try {
+      const usageScope = deriveUsageScope(input.req, input.layer);
+      appendEventLog(this.options.db, {
+        eventType: 'model_request_telemetry',
+        entityType: 'model_request',
+        entityId: `req_${randomUUID()}`,
+        payload: {
+          provider: input.candidate.provider,
+          model_id: input.candidate.modelId,
+          run_id: input.req.runId ?? null,
+          trace_id: input.req.traceId ?? null,
+          usage_scope: usageScope,
+          attempt: input.attempt,
+          request_started_at: input.telemetry.requestStartedAt,
+          headers_ms: input.telemetry.headersMs,
+          first_chunk_ms: input.telemetry.firstChunkMs,
+          stream_ms: input.telemetry.streamMs,
+          total_ms: input.telemetry.totalMs,
+          timeout_phase: input.telemetry.timeoutPhase,
+          http_status: input.telemetry.httpStatus,
+          ok: input.telemetry.ok,
         },
       });
     } catch {
@@ -1193,6 +1229,14 @@ export class ModelGateway {
                 ? { promptCacheKey: req.cacheKey }
                 : {}),
               ...(activeStrip.size > 0 ? { stripBodyFields: activeStrip } : {}),
+              onFetchTelemetry: (telemetry) =>
+                this.recordFetchTelemetryEvent({
+                  telemetry,
+                  attempt,
+                  candidate,
+                  req,
+                  layer,
+                }),
             };
             const resolvedModel = await this.getLanguageModel(candidate, runtimeOpts);
             const model = this.wrapLanguageModelForAdmission(resolvedModel, candidate, req, layer);
@@ -1674,6 +1718,7 @@ export class ModelGateway {
       let hinted = applyProviderCacheHints(candidate, req.system, req.messages);
       let streamError: unknown = null;
       let didRepairReasoning = false;
+      let slotAttempt = 0;
       const repairReasoning = (): boolean => {
         if (didRepairReasoning) return false;
         didRepairReasoning = true;
@@ -1689,11 +1734,20 @@ export class ModelGateway {
       };
       const open = async (activeStrip: ReadonlySet<string>) => {
         streamError = null;
+        const currentAttempt = (slotAttempt += 1);
         const runtimeOpts: CreateLanguageModelRuntimeOptions = {
           ...(req.cacheKey && !activeStrip.has('prompt_cache_key')
             ? { promptCacheKey: req.cacheKey }
             : {}),
           ...(activeStrip.size > 0 ? { stripBodyFields: activeStrip } : {}),
+          onFetchTelemetry: (telemetry) =>
+            this.recordFetchTelemetryEvent({
+              telemetry,
+              attempt: currentAttempt,
+              candidate,
+              req,
+              layer,
+            }),
         };
         const resolvedModel = await this.getLanguageModel(candidate, runtimeOpts);
         const model = this.wrapLanguageModelForAdmission(resolvedModel, candidate, req, layer);

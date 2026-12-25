@@ -45,7 +45,7 @@ import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { buildCacheAudit } from './e2e-cache-audit.mjs';
 
@@ -198,8 +198,8 @@ function parseCliArgs(argv) {
     maxTokens: Number(readEnv('AILORA_AGENT_E2E_MAX_TOKENS') || '2500000'),
     maxScenarioTokens: Number(readEnv('AILORA_AGENT_E2E_MAX_SCENARIO_TOKENS') || '800000'),
     minWarmCacheHit: Number(readEnv('AILORA_AGENT_E2E_MIN_WARM_CACHE_HIT') || '0.97'),
-    maxScenarioMs: Number(readEnv('AILORA_AGENT_E2E_MAX_SCENARIO_MS') || '480000'),
-    timeoutMs: Number(readEnv('AILORA_AGENT_E2E_TIMEOUT_MS') || '360000'),
+    maxScenarioMs: Number(readEnv('AILORA_AGENT_E2E_MAX_SCENARIO_MS') || '720000'),
+    timeoutMs: Number(readEnv('AILORA_AGENT_E2E_TIMEOUT_MS') || '660000'),
     headed: false,
     scenariosFilter: null,
     browserCdpUrl: readEnv('AILORA_AGENT_E2E_BROWSER_CDP_URL', 'AILORA_BROWSER_CDP_URL'),
@@ -714,6 +714,172 @@ function assertLatestRunHealthy(dbPath, label) {
     throw new Error(`${label}: latest run ${r.id} acceptance ${r.acceptance_status} (${r.title})`);
   }
   return r;
+}
+
+const HEALTHY_ACCEPTANCE_STATUSES = new Set([
+  'verified_pass',
+  'surface_only_unverified',
+  'unknown',
+  'not_applicable',
+]);
+const FAILED_RUN_STATUSES = new Set(['failed', 'escalated', 'interrupted', 'cancelled']);
+
+export function diagnoseNewRunFailures({
+  apiRuns = [],
+  dbRuns = [],
+  runEvents = [],
+  telemetryEvents = [],
+  beforeRunIds = new Set(),
+} = {}) {
+  const priorIds = beforeRunIds instanceof Set ? beforeRunIds : new Set(beforeRunIds);
+  const byId = new Map();
+  for (const row of [...apiRuns, ...dbRuns]) {
+    if (!row || typeof row !== 'object') continue;
+    const id = String(row.id ?? '').trim();
+    if (!id || priorIds.has(id)) continue;
+    if (String(row.agent_role ?? '') === 'verifier') continue;
+    byId.set(id, { ...(byId.get(id) ?? {}), ...row, id });
+  }
+  const eventReasonByRun = new Map();
+  for (const evt of runEvents) {
+    const entityId = String(evt?.entity_id ?? '').trim();
+    if (!entityId || priorIds.has(entityId)) continue;
+    let payload = null;
+    try {
+      payload =
+        typeof evt.payload_json === 'string'
+          ? JSON.parse(evt.payload_json)
+          : evt.payload && typeof evt.payload === 'object'
+            ? evt.payload
+            : null;
+    } catch {
+      payload = null;
+    }
+    const reason =
+      typeof payload?.reason === 'string' && payload.reason.trim()
+        ? payload.reason.trim()
+        : typeof payload?.detail === 'string' && payload.detail.trim()
+          ? payload.detail.trim()
+          : typeof payload?.error === 'string' && payload.error.trim()
+            ? payload.error.trim()
+            : '';
+    if (reason) eventReasonByRun.set(entityId, reason);
+  }
+
+  const telemetryByRun = new Map();
+  for (const evt of telemetryEvents) {
+    let payload = null;
+    try {
+      payload =
+        typeof evt?.payload_json === 'string'
+          ? JSON.parse(evt.payload_json)
+          : evt?.payload && typeof evt.payload === 'object'
+            ? evt.payload
+            : null;
+    } catch {
+      payload = null;
+    }
+    const runId = typeof payload?.run_id === 'string' ? payload.run_id.trim() : '';
+    if (!runId || priorIds.has(runId) || payload?.ok !== false) continue;
+    const phase = payload.timeout_phase ? `timeout_phase=${payload.timeout_phase}` : 'ok=false';
+    const attempt = payload.attempt ? `attempt=${payload.attempt}` : '';
+    const total = typeof payload.total_ms === 'number' ? `total_ms=${payload.total_ms}` : '';
+    const headers =
+      typeof payload.headers_ms === 'number' ? `headers_ms=${payload.headers_ms}` : '';
+    telemetryByRun.set(runId, [phase, attempt, headers, total].filter(Boolean).join(', '));
+  }
+
+  const failedSummaries = [];
+  for (const [id, run] of byId.entries()) {
+    const status = String(run.status ?? '').trim();
+    const acceptance = String(run.acceptance_status ?? '').trim();
+    const statusFailed = FAILED_RUN_STATUSES.has(status);
+    const acceptanceFailed = Boolean(acceptance && !HEALTHY_ACCEPTANCE_STATUSES.has(acceptance));
+    if (!statusFailed && !acceptanceFailed) continue;
+    const reason =
+      eventReasonByRun.get(id) ||
+      (typeof run.failure_reason === 'string' && run.failure_reason.trim()) ||
+      (typeof run.error === 'string' && run.error.trim()) ||
+      (typeof run.summary_md === 'string' && run.summary_md.trim().slice(0, 240)) ||
+      'no failure reason recorded';
+    const telemetry = telemetryByRun.get(id);
+    failedSummaries.push(
+      `${id} status=${status || 'unknown'}${acceptance ? ` acceptance=${acceptance}` : ''} reason=${JSON.stringify(reason)}${telemetry ? ` [${telemetry}]` : ''}`,
+    );
+  }
+
+  return failedSummaries.length > 0 ? failedSummaries.join('; ') : null;
+}
+
+export function assertA04ProgressAndRunHealth({ progressLog = [], failureDiagnosis = null } = {}) {
+  const progressStates = progressLog.map((entry) => String(entry?.state ?? ''));
+  if (failureDiagnosis) {
+    throw new Error(
+      `A04 spawned run failed (${failureDiagnosis}); observed progress=${JSON.stringify(progressStates)}`,
+    );
+  }
+  if (!progressStates.includes('working') || !progressStates.includes('checking')) {
+    throw new Error(
+      `A04 progress chrome did not follow runtime events (working→checking→idle): ${JSON.stringify(progressStates)}`,
+    );
+  }
+  if (progressStates[progressStates.length - 1] !== 'idle') {
+    throw new Error(
+      `A04 progress chrome did not settle to idle: ${JSON.stringify(progressStates)}`,
+    );
+  }
+  if (progressStates.includes('needs_attention')) {
+    throw new Error(
+      `A04 progress flashed needs_attention on a healthy run: ${JSON.stringify(progressStates)}`,
+    );
+  }
+  for (const entry of progressLog) {
+    const caption = String(entry?.caption ?? '');
+    if (
+      !caption ||
+      /run_[a-z0-9]|lib_[a-z0-9]|\bERR_[A-Z_]+|worker|verifier|sidecar|check_id|tasks\//i.test(
+        caption,
+      )
+    ) {
+      throw new Error(
+        `A04 progress caption leaked internal/subagent copy: ${JSON.stringify(entry)}`,
+      );
+    }
+  }
+  return progressStates;
+}
+
+async function collectSpawnedRunFailureDiagnosis(page, beforeRunIds, dbPath) {
+  const apiRuns = (await apiGet(page, '/api/runs').catch(() => null))?.body?.items ?? [];
+  const dbRuns = dbPath
+    ? dbQuery(
+        dbPath,
+        `SELECT id, title, status, acceptance_status, agent_role, summary_md
+         FROM runs ORDER BY created_at ASC, rowid ASC`,
+      )
+    : [];
+  const runEvents = dbPath
+    ? dbQuery(
+        dbPath,
+        `SELECT entity_id, event_type, payload_json
+         FROM event_log WHERE entity_type = 'run' ORDER BY seq ASC`,
+      )
+    : [];
+  const telemetryEvents = dbPath
+    ? dbQuery(
+        dbPath,
+        `SELECT event_type, payload_json
+         FROM event_log WHERE event_type = 'model_request_telemetry' ORDER BY seq ASC`,
+      )
+    : [];
+  const diagnosis = diagnoseNewRunFailures({
+    apiRuns,
+    dbRuns,
+    runEvents,
+    telemetryEvents,
+    beforeRunIds,
+  });
+  return diagnosis ? redactSecrets(diagnosis) : null;
 }
 
 async function apiGet(page, path) {
@@ -1851,61 +2017,73 @@ async function main() {
         page,
         '请把刚才收藏的三篇文章《留一盏灯》《冬晨的物候》《开始这件小事》做成一个可以翻阅的应用：能切换三篇文章、显示每篇全文，风格温暖安静。直接用应用交付，不要只给说明。',
       );
-      await page.waitForFunction(
-        () => {
-          const state = document
-            .querySelector('.top-companion-anchor')
-            ?.getAttribute('data-progress');
-          return Boolean(state && state !== 'idle');
-        },
-        undefined,
-        { timeout: opts.timeoutMs },
-      );
-      const activeProgressState =
-        (await page.locator('.top-companion-anchor').getAttribute('data-progress')) ?? '';
-      await shot('A04-00-progress-active.png');
-      // Mobile progress capture is a required assertion: failures here must fail A04.
-      await page.setViewportSize({ width: 390, height: 844 });
+      let activeProgressState = '';
       try {
-        await page.waitForTimeout(220);
-        const mobileProgressState =
+        await page.waitForFunction(
+          () => {
+            const state = document
+              .querySelector('.top-companion-anchor')
+              ?.getAttribute('data-progress');
+            return Boolean(state && state !== 'idle');
+          },
+          undefined,
+          { timeout: opts.timeoutMs },
+        );
+        activeProgressState =
           (await page.locator('.top-companion-anchor').getAttribute('data-progress')) ?? '';
-        const mobileProgressCaption =
-          (await page
-            .locator('.top-companion-caption')
-            .innerText()
-            .catch(() => '')) ?? '';
-        const mobileProgressOverflow = await page.evaluate(() => ({
-          scrollWidth: document.documentElement.scrollWidth,
-          innerWidth: window.innerWidth,
-        }));
-        if (!mobileProgressState || mobileProgressState === 'idle') {
-          throw new Error(`A04 mobile progress state ended before capture: ${mobileProgressState}`);
+        await shot('A04-00-progress-active.png');
+        // Mobile progress capture is a required assertion: failures here must fail A04.
+        await page.setViewportSize({ width: 390, height: 844 });
+        try {
+          await page.waitForTimeout(220);
+          const mobileProgressState =
+            (await page.locator('.top-companion-anchor').getAttribute('data-progress')) ?? '';
+          const mobileProgressCaption =
+            (await page
+              .locator('.top-companion-caption')
+              .innerText()
+              .catch(() => '')) ?? '';
+          const mobileProgressOverflow = await page.evaluate(() => ({
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+          }));
+          if (!mobileProgressState || mobileProgressState === 'idle') {
+            throw new Error(
+              `A04 mobile progress state ended before capture: ${mobileProgressState}`,
+            );
+          }
+          if (
+            !mobileProgressCaption.trim() ||
+            /run_[a-z0-9]|lib_[a-z0-9]|\bERR_[A-Z_]+|worker|verifier|sidecar|check_id|tasks\//i.test(
+              mobileProgressCaption,
+            )
+          ) {
+            throw new Error(
+              `A04 mobile progress caption invalid or leaked internal copy: ${JSON.stringify(mobileProgressCaption)}`,
+            );
+          }
+          if (mobileProgressOverflow.scrollWidth > mobileProgressOverflow.innerWidth + 4) {
+            throw new Error(
+              `A04 mobile progress chrome overflows: ${JSON.stringify(mobileProgressOverflow)}`,
+            );
+          }
+          await shot('A04-04-progress-mobile.png');
+        } finally {
+          await page.setViewportSize({ width: 1360, height: 860 });
+          await page.waitForTimeout(180);
         }
-        if (
-          !mobileProgressCaption.trim() ||
-          /run_[a-z0-9]|lib_[a-z0-9]|\bERR_[A-Z_]+|worker|verifier|sidecar|check_id|tasks\//i.test(
-            mobileProgressCaption,
-          )
-        ) {
-          throw new Error(
-            `A04 mobile progress caption invalid or leaked internal copy: ${JSON.stringify(mobileProgressCaption)}`,
-          );
+        await waitForSettled(page, budget, {
+          minAilora: before.ailoraCount + 1,
+          timeoutMs: opts.timeoutMs,
+        });
+      } catch (earlyErr) {
+        const earlyDiagnosis = await collectSpawnedRunFailureDiagnosis(page, beforeRunIds, dbPath);
+        if (earlyDiagnosis) {
+          const baseMsg = earlyErr instanceof Error ? earlyErr.message : String(earlyErr);
+          throw new Error(`A04 spawned run failed (${earlyDiagnosis}) [during: ${baseMsg}]`);
         }
-        if (mobileProgressOverflow.scrollWidth > mobileProgressOverflow.innerWidth + 4) {
-          throw new Error(
-            `A04 mobile progress chrome overflows: ${JSON.stringify(mobileProgressOverflow)}`,
-          );
-        }
-        await shot('A04-04-progress-mobile.png');
-      } finally {
-        await page.setViewportSize({ width: 1360, height: 860 });
-        await page.waitForTimeout(180);
+        throw earlyErr;
       }
-      await waitForSettled(page, budget, {
-        minAilora: before.ailoraCount + 1,
-        timeoutMs: opts.timeoutMs,
-      });
       await page
         .waitForFunction(
           () =>
@@ -1919,35 +2097,8 @@ async function main() {
         window.__ailoraProgressObserver?.disconnect?.();
         return Array.isArray(window.__ailoraProgressLog) ? window.__ailoraProgressLog : [];
       });
-      const progressStates = progressLog.map((entry) => String(entry.state ?? ''));
-      if (!progressStates.includes('working') || !progressStates.includes('checking')) {
-        throw new Error(
-          `A04 progress chrome did not follow runtime events (working→checking→idle): ${JSON.stringify(progressStates)}`,
-        );
-      }
-      if (progressStates[progressStates.length - 1] !== 'idle') {
-        throw new Error(
-          `A04 progress chrome did not settle to idle: ${JSON.stringify(progressStates)}`,
-        );
-      }
-      if (progressStates.includes('needs_attention')) {
-        throw new Error(
-          `A04 progress flashed needs_attention on a healthy run: ${JSON.stringify(progressStates)}`,
-        );
-      }
-      for (const entry of progressLog) {
-        const caption = String(entry.caption ?? '');
-        if (
-          !caption ||
-          /run_[a-z0-9]|lib_[a-z0-9]|\bERR_[A-Z_]+|worker|verifier|sidecar|check_id|tasks\//i.test(
-            caption,
-          )
-        ) {
-          throw new Error(
-            `A04 progress caption leaked internal/subagent copy: ${JSON.stringify(entry)}`,
-          );
-        }
-      }
+      const failureDiagnosis = await collectSpawnedRunFailureDiagnosis(page, beforeRunIds, dbPath);
+      const progressStates = assertA04ProgressAndRunHealth({ progressLog, failureDiagnosis });
       const wallMs = Date.now() - startedAt;
       const boards = (await apiGet(page, '/api/boards')).body?.items ?? [];
       const newBoards = boards.filter((b) => !beforeBoardIds.has(b.id));
@@ -5698,8 +5849,10 @@ async function main() {
   }
 }
 
-void main().catch((err) => {
-  const message = err instanceof Error ? (err.stack ?? err.message) : String(err);
-  process.stderr.write(`${redactSecrets(message)}\n`);
-  process.exit(1);
-});
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+  void main().catch((err) => {
+    const message = err instanceof Error ? (err.stack ?? err.message) : String(err);
+    process.stderr.write(`${redactSecrets(message)}\n`);
+    process.exit(1);
+  });
+}

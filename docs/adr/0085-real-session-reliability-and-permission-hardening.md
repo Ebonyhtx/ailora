@@ -1,6 +1,6 @@
 # ADR-0085: Real-Session Reliability & Permission Hardening
 
-- **Status**: Accepted and implemented (2026-12-25)
+- **Status**: Accepted and implemented (2026-12-25); **amended by ADR-0087 (2026-12-25)** — §2 response-header timeout default raised from 90,000 ms to 300,000 ms (60,000 ms for embeddings) with a 300,000 ms stream-idle chunk timeout, optional provider/model overrides, and secret-free stage telemetry
 - **Date**: 2026-12-25
 - **Domains**: Protocol / LLM / Approval / Capabilities / Orchestrator / Interaction / Web UI / Copy / Backup / Docs / Testing
 - **Amends**: ADR-0061 (direct-turn structured response and voice), ADR-0083 (scoped autonomy grants, PermissionEngine, browser/email/backup boundaries), ADR-0084 (external runtime denials and autonomy)
@@ -24,9 +24,9 @@ A real long conversation exposed several coupled reliability and safety gaps:
 - The direct-turn system contract and `present_question` tool description require calling the tool whenever structured choices/input should be shown (the `present_media` description retains its existing always-call contract); prose must never promise a card/slip/file/options that was not emitted by a successful same-turn tool receipt.
 - Receipt invariants remain structural: no regex/sentence guessing, and a tool-backed card is still persisted only from the deferred-card callback after validation.
 
-### 2. Provider response-header timeout
+### 2. Provider response-header timeout *(amended by ADR-0087)*
 
-- Provider model fetches use a response-header timeout wrapper (default 90,000 ms; optional `AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS` clamped 1,000–600,000 ms; test-only `responseHeaderTimeoutMs` runtime override). The timer is cleared as soon as headers arrive so streaming bodies are never cut off; the caller's abort signal remains linked for stream cancellation. Timeout aborts classify as retryable `ERR_LLM_TIMEOUT` (`TimeoutError`).
+- Provider model fetches use a response-header timeout wrapper (originally 90,000 ms; raised by ADR-0087 to default 300,000 ms for chat/reasoning and 60,000 ms for embeddings, plus a 300,000 ms stream-idle chunk timeout; optional `AILORA_LLM_RESPONSE_HEADER_TIMEOUT_MS` / `AILORA_LLM_STREAM_IDLE_TIMEOUT_MS` clamped 1,000–600,000 ms; optional provider/model config fields and runtime overrides). The header timer is cleared as soon as headers arrive and the stream-idle timer resets on every chunk so active streaming bodies are never cut off; the caller's abort signal remains linked for stream cancellation. Timeout aborts classify as retryable `ERR_LLM_TIMEOUT` (`TimeoutError`).
 - Applied to OpenAI Responses/Chat, OpenAI-compatible, Anthropic, Google generative models and embedding models.
 
 ### 3. Isolated `project_apps[]` briefs
