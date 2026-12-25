@@ -340,7 +340,7 @@ function friendlySandboxError(err: unknown): string {
   return err instanceof Error ? err.message : 'Sandbox command failed';
 }
 
-function sandboxCapabilityFeedback(code: string, _toolName?: string): string {
+function sandboxCapabilityFeedback(code: string): string {
   if (code === 'ERR_SANDBOX_BUILD_NETWORK_DISABLED' || code.startsWith('ERR_SANDBOX_PACKAGE_')) {
     return 'Sandbox build network is disabled in this deployment (non-retryable). Do not probe network/DNS via shell, do not fall back to external CDN URLs, and do not fake an uninstalled third-party library; use already-present local tools/files or report the blocker honestly.';
   }
@@ -1067,7 +1067,7 @@ export function createBuiltinWorkerTools(
               unavailable: true,
               retryable: false,
               capability_blocked: true,
-              agent_feedback: sandboxCapabilityFeedback(err.code, input.toolName),
+              agent_feedback: sandboxCapabilityFeedback(err.code),
             }
           : {}),
         error: msg,
@@ -3052,7 +3052,7 @@ export function createBuiltinWorkerTools(
                   unavailable: true,
                   retryable: false,
                   capability_blocked: true,
-                  agent_feedback: sandboxCapabilityFeedback(err.code, 'shell'),
+                  agent_feedback: sandboxCapabilityFeedback(err.code),
                 }
               : {}),
             error: msg,

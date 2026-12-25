@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { AiloraError, DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
+import { DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
 import type { SandboxBrokerClient, SandboxAuthorizationReceipt } from '../capabilities/index.js';
 import { prepareSandboxWorkspaceDir, sandboxShellCommand } from '../config/workspace-fs.js';
 import { writeRunContextJson } from './run-state.js';

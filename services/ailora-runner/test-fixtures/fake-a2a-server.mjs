@@ -6,16 +6,31 @@
  * via openssl at runtime (never committed private key material).
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import https from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+let cachedTestCert = null;
+
+function resolveOpensslBinary() {
+  if (process.platform === 'win32') {
+    for (const candidate of [
+      'C:\\Program Files\\Git\\usr\\bin\\openssl.exe',
+      'C:\\Program Files\\OpenSSL-Win64\\bin\\openssl.exe',
+    ]) {
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return 'openssl';
+}
+
 export function generateSelfSignedTestCert() {
+  if (cachedTestCert) return cachedTestCert;
   const dir = mkdtempSync(join(tmpdir(), 'ailora-a2a-cert-'));
   try {
     execFileSync(
-      'openssl',
+      resolveOpensslBinary(),
       [
         'req',
         '-x509',
@@ -35,10 +50,11 @@ export function generateSelfSignedTestCert() {
       ],
       { stdio: 'ignore' },
     );
-    return {
+    cachedTestCert = {
       cert: readFileSync(join(dir, 'cert.pem'), 'utf8'),
       key: readFileSync(join(dir, 'key.pem'), 'utf8'),
     };
+    return cachedTestCert;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

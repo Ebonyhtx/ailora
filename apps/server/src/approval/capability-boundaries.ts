@@ -197,7 +197,7 @@ export function isOwnWorkspaceReversibleSandboxAction(input: {
  * generic isolated build sandbox (`worker_shell_exec`/`worker_build_run`/`worker_test_run`
  * under `own_workspace_reversible`). Any residual `worker_package_install` request fails closed.
  */
-export function isOwnWorkspacePackageInstallAction(_input: {
+export function isOwnWorkspacePackageInstallAction(_input?: {
   readonly connector: string;
   readonly destination: string;
   readonly use_case: string;
@@ -205,6 +205,7 @@ export function isOwnWorkspacePackageInstallAction(_input: {
   readonly risk_tier?: string | undefined;
   readonly detail?: PermissionDetail | undefined;
 }): boolean {
+  void _input;
   return false;
 }
 

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { tmpdir } from 'node:os';
@@ -9,10 +9,22 @@ import { chromium } from 'playwright-core';
 import { describe, expect, it } from 'vitest';
 import { HOST_SESSION_COOKIE_NAME, sessionCookieName } from '../interaction/routes/shared.js';
 
+function resolveOpensslBinary(): string {
+  if (process.platform === 'win32') {
+    for (const candidate of [
+      'C:\\Program Files\\Git\\usr\\bin\\openssl.exe',
+      'C:\\Program Files\\OpenSSL-Win64\\bin\\openssl.exe',
+    ]) {
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return 'openssl';
+}
+
 function makeSelfSignedCert(dir: string): { key: Buffer; cert: Buffer } | null {
   try {
     execFileSync(
-      'openssl',
+      resolveOpensslBinary(),
       [
         'req',
         '-x509',
@@ -26,7 +38,7 @@ function makeSelfSignedCert(dir: string): { key: Buffer; cert: Buffer } | null {
         '-days',
         '1',
         '-subj',
-        '/CN=*.example.test',
+        '//CN=*.example.test',
         '-addext',
         'subjectAltName=DNS:example.test,DNS:*.example.test,DNS:*.bundle.example.test',
       ],

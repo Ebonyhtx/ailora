@@ -1,7 +1,7 @@
 # ADR-0046: Tiered Browser Approval, Session Grants & Package-Install Approval
 
 - **Status**: Accepted and implemented (2026-12-17)
-- **Amended by**: ADR-0083 (browser session grants migrated to `site`, package install `package_set`/`project` scopes, npm fallback removed for install identity, browser keyword classifier demoted to fail-closed auxiliary pending Phase 2 structured effects); **ADR-0086 §2 (2026-12-25)** — amends §4: moves task-workspace `worker_package_install` with validated deterministic manifest identity back to own-workspace reversible auto-allow behind controlled package registry + sandbox isolation, retiring per-package approval cards and `package_set` grants
+- **Amended by**: ADR-0083 (browser session grants migrated to `site`, package install `package_set`/`project` scopes, npm fallback removed for install identity, browser keyword classifier demoted to fail-closed auxiliary pending Phase 2 structured effects); **ADR-0086 §2 (2026-12-25)** — amends §4: moves task-workspace `worker_package_install` with validated deterministic manifest identity back to own-workspace reversible auto-allow behind controlled package registry + sandbox isolation, retiring per-package approval cards and `package_set` grants; **ADR-0088 (2026-12-25)** — supersedes §4: retires `package_install` and `worker_package_install` in favor of the generic isolated build sandbox (`network_profile: 'build'` behind the SSRF-guarded egress proxy)
 - **Date**: 2026-12-17
 - **Domains**: Approval / Orchestrator / Capabilities / Worker / Interaction / Protocol / DB / Web UI / Testing
 - **Amends**: ADR-0023 §7, ADR-0037 (capability allowlist + own-workspace auto-allow), AGENTS.md §3.2 / §2.3

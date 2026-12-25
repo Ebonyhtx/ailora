@@ -1876,6 +1876,7 @@ describe('Phase 2 role-context review', () => {
     }
     expect(workerPrompt).toContain('ERR_POLICY_DENIED');
     expect(workerPrompt).toContain('reason_code, agent_feedback, user_summary');
-    expect(workerPrompt).toContain('sites, or packages');
+    expect(workerPrompt).toContain('sites, or scope');
+    expect(workerPrompt).not.toContain('package_install');
   });
 });
