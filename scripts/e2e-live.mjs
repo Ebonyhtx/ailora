@@ -2332,6 +2332,7 @@ async function main() {
           ),
           '<div id="fixed-badge">固定角标</div>',
           '<script>',
+          'window.__initialViewport = { width: window.innerWidth, height: window.innerHeight };',
           'window.__scrollEvents = 0;',
           "window.addEventListener('scroll', function () { window.__scrollEvents += 1; });",
           "document.getElementById('toc-6').addEventListener('click', function () { document.getElementById('section-6').scrollIntoView(); });",
@@ -2389,6 +2390,7 @@ async function main() {
             const hero = document.getElementById('hero');
             return {
               innerHeight: window.innerHeight,
+              initialViewport: window.__initialViewport ?? null,
               scrollHeight: document.documentElement.scrollHeight,
               scrollY: window.scrollY,
               heroHeight: hero ? hero.getBoundingClientRect().height : 0,
@@ -2405,6 +2407,15 @@ async function main() {
           if (Math.abs(initial.heroHeight - initial.innerHeight) > 2) {
             throw new Error(
               `${label}: 100vh did not match the real viewport: ${JSON.stringify(initial)}`,
+            );
+          }
+          if (
+            !initial.initialViewport ||
+            initial.initialViewport.width <= 0 ||
+            initial.initialViewport.height <= 0
+          ) {
+            throw new Error(
+              `${label}: embedded app script initialized before iframe layout: ${JSON.stringify(initial.initialViewport)}`,
             );
           }
           await frame.locator('#toc-6').click();
@@ -2458,8 +2469,14 @@ async function main() {
           if (!iframeHandle) throw new Error('Collection preview iframe element missing');
           const frame = await iframeHandle.contentFrame();
           if (!frame) throw new Error('Collection preview iframe contentFrame missing');
+          await waitForFrame(
+            frame,
+            async () => Boolean(await frame.evaluate(() => window.__initialViewport)),
+            'embedded initial viewport capture',
+          );
           await frame.waitForSelector('#toc-6', { timeout: 8_000 });
           const iframeMeta = await previewIframe.evaluate((el) => ({
+            width: el.getBoundingClientRect().width,
             height: el.getBoundingClientRect().height,
             inlineHeight: el.style.height,
             autoHeightAttr: el.getAttribute('data-auto-height'),
@@ -2477,6 +2494,14 @@ async function main() {
           if (Math.abs(embeddedInitial.innerHeight - iframeMeta.height) > 4) {
             throw new Error(
               `Collection preview iframe height is not its container viewport: ${JSON.stringify({ embeddedInitial, iframeMeta })}`,
+            );
+          }
+          if (
+            Math.abs(embeddedInitial.initialViewport.width - iframeMeta.width) > 24 ||
+            Math.abs(embeddedInitial.initialViewport.height - iframeMeta.height) > 4
+          ) {
+            throw new Error(
+              `Collection preview script startup viewport did not match iframe layout: ${JSON.stringify({ initialViewport: embeddedInitial.initialViewport, iframeMeta })}`,
             );
           }
           await previewIframe.scrollIntoViewIfNeeded();
@@ -2556,6 +2581,72 @@ async function main() {
           });
           if (previewErrors.length > 0) {
             throw new Error(`Collection preview page errors: ${previewErrors.join('; ')}`);
+          }
+
+          // Fresh mobile open must also initialize the app script against a non-zero real
+          // iframe viewport (not a resized desktop session).
+          const mobileStartupPage = await page.context().newPage();
+          const mobileStartupErrors = [];
+          mobileStartupPage.on('pageerror', (err) => mobileStartupErrors.push(err.message));
+          try {
+            await mobileStartupPage.setViewportSize({ width: 390, height: 844 });
+            await mobileStartupPage.goto(baseHttpUrl, { waitUntil: 'domcontentloaded' });
+            await mobileStartupPage.locator('#chatScroll').waitFor({
+              state: 'visible',
+              timeout: 10_000,
+            });
+            await ensureRibbonOpen(mobileStartupPage);
+            await mobileStartupPage
+              .locator('nav.bookmark-ribbon button[aria-label="收藏"]')
+              .click();
+            await mobileStartupPage
+              .locator('.workspace-surface')
+              .waitFor({ state: 'visible', timeout: 8_000 });
+            await mobileStartupPage
+              .locator('.workspace-surface')
+              .getByRole('button', { name: createdPreviewBoard.title })
+              .first()
+              .click();
+            const mobilePreviewIframe = mobileStartupPage.locator(
+              'iframe.collection-preview-frame',
+            );
+            await mobilePreviewIframe.waitFor({ state: 'visible', timeout: 8_000 });
+            const mobileIframeHandle = await mobilePreviewIframe.elementHandle();
+            if (!mobileIframeHandle) {
+              throw new Error('Mobile collection preview iframe element missing');
+            }
+            const mobileFrame = await mobileIframeHandle.contentFrame();
+            if (!mobileFrame) throw new Error('Mobile collection preview contentFrame missing');
+            await waitForFrame(
+              mobileFrame,
+              async () => Boolean(await mobileFrame.evaluate(() => window.__initialViewport)),
+              'mobile initial viewport capture',
+            );
+            const mobileFrameMeta = await mobilePreviewIframe.evaluate((el) => ({
+              width: el.getBoundingClientRect().width,
+              height: el.getBoundingClientRect().height,
+            }));
+            const mobileInitialViewport = await mobileFrame.evaluate(
+              () => window.__initialViewport,
+            );
+            if (
+              !mobileInitialViewport ||
+              mobileInitialViewport.width <= 0 ||
+              mobileInitialViewport.height <= 0 ||
+              Math.abs(mobileInitialViewport.width - mobileFrameMeta.width) > 24 ||
+              Math.abs(mobileInitialViewport.height - mobileFrameMeta.height) > 4
+            ) {
+              throw new Error(
+                `Mobile preview script startup viewport did not match iframe layout: ${JSON.stringify({ mobileInitialViewport, mobileFrameMeta })}`,
+              );
+            }
+            if (mobileStartupErrors.length > 0) {
+              throw new Error(
+                `Mobile collection preview page errors: ${mobileStartupErrors.join('; ')}`,
+              );
+            }
+          } finally {
+            await mobileStartupPage.close();
           }
         } finally {
           await previewPage.close();

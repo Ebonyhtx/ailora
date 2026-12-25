@@ -87,6 +87,7 @@ import { formatChatCopy, formatElicitationPolicy, formatRiskTier } from '../lib/
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { prefersReducedMotion, THEME_OPTIONS } from '../lib/theme.js';
 import { SoftScrollArea } from './SoftScroll.js';
+import { SandboxedHtmlFrame } from './SandboxedHtmlFrame.js';
 import { DeclarativeBlockCard } from './DeclarativeBlockCard.js';
 import {
   ElicitationFields,
@@ -649,9 +650,9 @@ function BoardPreviewCard({
                 />
               </Suspense>
             ) : previewHtml ? (
-              <iframe
+              <SandboxedHtmlFrame
                 title=""
-                srcDoc={previewSrcDoc}
+                html={previewSrcDoc}
                 sandbox={MICRO_CARD_SANDBOX}
                 tabIndex={-1}
                 loading="lazy"

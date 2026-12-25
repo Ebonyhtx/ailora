@@ -91,6 +91,7 @@ import { DeviceFileTree } from './DeviceFileTree.js';
 import { CollectionTrashGrid } from './CollectionTrashGrid.js';
 import { CollectionOfficePreview } from './CollectionOfficePreview.js';
 import { BundlePreviewFrame } from './BundlePreviewFrame.js';
+import { SandboxedHtmlFrame } from './SandboxedHtmlFrame.js';
 import {
   classifyLibraryItem,
   classifyLibrarySource,
@@ -316,9 +317,9 @@ function CollectionBoardLiveCover({
             showNotice={false}
           />
         ) : allowed && srcDoc ? (
-          <iframe
+          <SandboxedHtmlFrame
             title=""
-            srcDoc={srcDoc}
+            html={srcDoc}
             sandbox={MICRO_CARD_SANDBOX}
             tabIndex={-1}
             loading="lazy"
@@ -490,9 +491,9 @@ function CollectionItemLiveCover({
             </span>
           </div>
         ) : allowed && kind === 'html' && htmlSrcDoc ? (
-          <iframe
+          <SandboxedHtmlFrame
             title=""
-            srcDoc={htmlSrcDoc}
+            html={htmlSrcDoc}
             sandbox={MICRO_CARD_SANDBOX}
             tabIndex={-1}
             loading="lazy"
@@ -2686,11 +2687,11 @@ export function CollectionWorkspace({
                   }}
                 />
               ) : (
-                <iframe
+                <SandboxedHtmlFrame
                   ref={iframeRef}
                   title={activeBoard.title}
                   sandbox={MICRO_CARD_SANDBOX}
-                  srcDoc={stableBoardSrcDoc}
+                  html={stableBoardSrcDoc}
                   className="collection-preview-frame w-full rounded-card border-0 shadow-card"
                   style={{
                     background: 'var(--ailora-surface-paper)',
@@ -2712,11 +2713,11 @@ export function CollectionWorkspace({
                   }}
                 />
               ) : htmlViewMode === 'preview' ? (
-                <iframe
+                <SandboxedHtmlFrame
                   ref={iframeRef}
                   title={activeItem.title}
                   sandbox={MICRO_CARD_SANDBOX}
-                  srcDoc={htmlItemSrcDoc}
+                  html={htmlItemSrcDoc}
                   className="collection-preview-frame w-full rounded-card border-0 shadow-card"
                   style={{
                     background: 'var(--ailora-surface-paper)',

@@ -17,6 +17,30 @@ if (typeof Element !== 'undefined') {
   }
 }
 
+// jsdom has no layout engine. Sandboxed preview iframes intentionally defer srcDoc until
+// they have a non-zero layout box; give iframes a stable box for component tests while
+// layout-gating tests override this getter locally.
+if (typeof HTMLIFrameElement !== 'undefined') {
+  const original = HTMLIFrameElement.prototype.getBoundingClientRect;
+  HTMLIFrameElement.prototype.getBoundingClientRect = function patchedIframeRect(
+    this: HTMLIFrameElement,
+  ): DOMRect {
+    const measured = original.call(this);
+    if (measured.width > 0 || measured.height > 0) return measured;
+    return {
+      x: 0,
+      y: 0,
+      width: 960,
+      height: 684,
+      top: 0,
+      left: 0,
+      right: 960,
+      bottom: 684,
+      toJSON: () => ({}),
+    } as DOMRect;
+  };
+}
+
 if (typeof globalThis.ResizeObserver === 'undefined') {
   class ResizeObserverStub {
     observe() {}
