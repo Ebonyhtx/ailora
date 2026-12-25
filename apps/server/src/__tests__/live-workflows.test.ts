@@ -211,6 +211,13 @@ function setupLiveHarness(
   options: {
     unlockVaultInitially?: boolean;
     sandboxStatus?: (() => SandboxRuntimeStatus) | undefined;
+    routerSandboxStatus?:
+      | (() =>
+          | SandboxRuntimeStatus
+          | null
+          | undefined
+          | Promise<SandboxRuntimeStatus | null | undefined>)
+      | undefined;
     diskHealth?: (() => DiskHealth) | undefined;
     litestreamStatus?: (() => LitestreamHealth) | undefined;
   } = {},
@@ -220,6 +227,7 @@ function setupLiveHarness(
   const db = openAiloraDatabase({ dbPath: ':memory:' });
   runMigrations(db);
 
+  const capturedPrompts: string[] = [];
   const redactor = new SecretRedactor();
   const vault = new SealedVault(vaultPath, redactor);
   if (options.unlockVaultInitially ?? true) {
@@ -253,6 +261,7 @@ function setupLiveHarness(
       new MockLanguageModelV4({
         doGenerate: async (options) => {
           const promptInfo = inspectLivePrompt(options.prompt);
+          capturedPrompts.push(promptInfo.text);
           const isInteractiveApp =
             promptInfo.text.includes('INTERACTIVE APP SKILL') ||
             promptInfo.text.includes('<interactive_app_skill');
@@ -295,27 +304,30 @@ function setupLiveHarness(
             'tc_app_finish',
           );
         },
-        doStream: async () => ({
-          stream: simulateReadableStream({
-            chunks: [
-              { type: 'text-start', id: 't1' },
-              {
-                type: 'text-delta',
-                id: 't1',
-                delta: JSON.stringify({ action_claims: [], reply_text: '早安，案头已经备好。' }),
-              },
-              { type: 'text-end', id: 't1' },
-              {
-                type: 'finish',
-                finishReason: { unified: 'stop', raw: 'stop' },
-                usage: {
-                  inputTokens: { total: 40, noCache: 40, cacheRead: 0, cacheWrite: 0 },
-                  outputTokens: { total: 12, text: 12, reasoning: 0 },
+        doStream: async (options) => {
+          capturedPrompts.push(inspectLivePrompt(options.prompt).text);
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                { type: 'text-start', id: 't1' },
+                {
+                  type: 'text-delta',
+                  id: 't1',
+                  delta: JSON.stringify({ action_claims: [], reply_text: '早安，案头已经备好。' }),
                 },
-              },
-            ],
-          }),
-        }),
+                { type: 'text-end', id: 't1' },
+                {
+                  type: 'finish',
+                  finishReason: { unified: 'stop', raw: 'stop' },
+                  usage: {
+                    inputTokens: { total: 40, noCache: 40, cacheRead: 0, cacheWrite: 0 },
+                    outputTokens: { total: 12, text: 12, reasoning: 0 },
+                  },
+                },
+              ],
+            }),
+          };
+        },
       }),
   });
 
@@ -355,7 +367,9 @@ function setupLiveHarness(
     dataDir: dir,
     browserSessionManager: fakeBrowserSessionPort,
   });
-  const router = new MainTurnRouter(db, runStore, steward, gateway, wsHub);
+  const router = new MainTurnRouter(db, runStore, steward, gateway, wsHub, undefined, {
+    ...(options.routerSandboxStatus ? { sandboxStatus: options.routerSandboxStatus } : {}),
+  });
 
   const { app } = createInteractionApp({
     db,
@@ -387,6 +401,7 @@ function setupLiveHarness(
     vaultPath,
     gateway,
     worker,
+    capturedPrompts,
     headers,
     cleanup() {
       db.close();
@@ -396,6 +411,61 @@ function setupLiveHarness(
 }
 
 describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Boards & Backup', () => {
+  it('awaits async router sandboxStatus for runtime_capabilities and omits it when the probe rejects', async () => {
+    const readyStatus: SandboxRuntimeStatus = {
+      configured: true,
+      sandbox_ready: true,
+      broker_status: 'ready',
+      docker_ready: true,
+      sandbox_image_present: true,
+      degraded_reasons: [],
+      package_profile: {
+        enabled: true,
+        registry_configured: true,
+        cache_dir: '/tmp/cache/packages',
+      },
+      last_checked_at: '2026-12-25T00:00:00.000Z',
+    };
+    let calls = 0;
+    const ctx = setupLiveHarness({
+      routerSandboxStatus: () => {
+        calls += 1;
+        return new Promise((resolveStatus) => setTimeout(() => resolveStatus(readyStatus), 5));
+      },
+    });
+    try {
+      const res = await ctx.app.request('/api/threads/thread_main/messages', {
+        method: 'POST',
+        headers: ctx.headers,
+        body: JSON.stringify({ text: '你好' }),
+      });
+      expect(res.status).toBe(201);
+      expect(calls).toBeGreaterThanOrEqual(1);
+      const prompt = ctx.capturedPrompts.at(-1) ?? '';
+      expect(prompt).toContain('runtime_capabilities: sandbox=ready, package_install=enabled');
+    } finally {
+      ctx.cleanup();
+    }
+
+    const rejected = setupLiveHarness({
+      routerSandboxStatus: async () => {
+        throw new Error('sandbox probe failed');
+      },
+    });
+    try {
+      const res = await rejected.app.request('/api/threads/thread_main/messages', {
+        method: 'POST',
+        headers: rejected.headers,
+        body: JSON.stringify({ text: '你好' }),
+      });
+      expect(res.status).toBe(201);
+      const prompt = rejected.capturedPrompts.at(-1) ?? '';
+      expect(prompt).not.toContain('runtime_capabilities:');
+    } finally {
+      rejected.cleanup();
+    }
+  });
+
   it('stores LLM credentials solely inside sealed vault.enc and hot-updates catalog with SSRF defense', async () => {
     const ctx = setupLiveHarness({ unlockVaultInitially: false });
     try {

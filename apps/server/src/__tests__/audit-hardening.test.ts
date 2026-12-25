@@ -534,6 +534,7 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(installReq.network_profile).toBe('package');
       expect(installReq.package_cache).toBe(true);
       expect(installReq.env_safe['NPM_CONFIG_CACHE']).toBe('/cache/npm');
+      expect(installReq.env_safe['NPM_CONFIG_STORE_DIR']).toBe('/cache/pnpm');
       expect(installReq.approval_id).toMatch(/^auto:own_workspace:worker_package_install:/);
       expect(verifyExecToken(installReq)).toBe(true);
 

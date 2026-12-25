@@ -3498,6 +3498,7 @@ export function createBuiltinWorkerTools(
           env_safe: {
             CI: '1',
             NPM_CONFIG_CACHE: '/cache/npm',
+            NPM_CONFIG_STORE_DIR: '/cache/pnpm',
             YARN_CACHE_FOLDER: '/cache/yarn',
             BUN_INSTALL_CACHE_DIR: '/cache/bun',
           },
