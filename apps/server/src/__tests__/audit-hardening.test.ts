@@ -410,10 +410,10 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       });
       expect(appStarted['ok']).toBe(true);
       const appStartRoute = rig.routes.filter((r) => r.route.endsWith('/v1/jobs/start')).at(-1)!;
-      expect(appStartRoute.body['sandbox_profile']).toBe('build');
-      expect(appStartRoute.body['memory_mb']).toBeUndefined();
-      expect(appStartRoute.body['cpus']).toBeUndefined();
-      expect(appStartRoute.body['pids_limit']).toBeUndefined();
+      expect(appStartRoute.body['sandbox_profile']).toBeUndefined();
+      expect(appStartRoute.body['memory_mb']).toBe(512);
+      expect(appStartRoute.body['cpus']).toBe(1);
+      expect(appStartRoute.body['pids_limit']).toBe(128);
       await exec(appTools.tools.shell_job_kill!, { job_id: String(appStarted['job_id']) });
     } finally {
       h.cleanup();

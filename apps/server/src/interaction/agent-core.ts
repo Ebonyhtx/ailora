@@ -285,9 +285,20 @@ export function formatRuntimeCapabilitiesLine(
   return `runtime_capabilities: sandbox=ready, build_network=disabled (${reason}; task sandbox runs offline with --network=none; do not promise downloading external packages or falling back to CDN; explain the deployment setting honestly or offer building without external packages)`;
 }
 
+function hasRedoneAsRunId(recoveryStateJson: string | null | undefined): boolean {
+  if (!recoveryStateJson) return false;
+  try {
+    const parsed = JSON.parse(recoveryStateJson) as { redone_as_run_id?: unknown };
+    return typeof parsed.redone_as_run_id === 'string' && parsed.redone_as_run_id.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
 export function buildLiveWorkspaceSnapshot(
   db: DatabaseSync,
   sandboxStatus?: SandboxRuntimeStatus | null | undefined,
+  threadId?: string | undefined,
 ): string {
   const goals = db
     .prepare(
@@ -330,15 +341,31 @@ export function buildLiveWorkspaceSnapshot(
        ORDER BY updated_at DESC LIMIT 8`,
     )
     .all() as Array<{ id: string; title: string; recovery_state_json: string | null }>;
-  const failedRuns = db
-    .prepare(
-      `SELECT id, title FROM runs
-       WHERE agent_role <> 'verifier'
-         AND parent_run_id IS NULL
-         AND status = 'failed'
-       ORDER BY updated_at DESC LIMIT 5`,
-    )
-    .all() as Array<{ id: string; title: string }>;
+  const rawFailedRuns = (
+    threadId
+      ? db
+          .prepare(
+            `SELECT id, title, recovery_state_json FROM runs
+             WHERE agent_role = 'worker'
+               AND parent_run_id IS NULL
+               AND status = 'failed'
+               AND thread_id = ?
+             ORDER BY updated_at DESC LIMIT 10`,
+          )
+          .all(threadId)
+      : db
+          .prepare(
+            `SELECT id, title, recovery_state_json FROM runs
+             WHERE agent_role = 'worker'
+               AND parent_run_id IS NULL
+               AND status = 'failed'
+             ORDER BY updated_at DESC LIMIT 10`,
+          )
+          .all()
+  ) as Array<{ id: string; title: string; recovery_state_json: string | null }>;
+  const failedRuns = rawFailedRuns
+    .filter((r) => !hasRedoneAsRunId(r.recovery_state_json))
+    .slice(0, 5);
   const pendingReqCount = (
     db.prepare("SELECT COUNT(*) AS cnt FROM approvals WHERE status = 'pending'").get() as {
       cnt: number;
@@ -774,7 +801,7 @@ export function loadTurnAgentContext(
   }
 
   const localDateStr = formatUserLocalDate(userState?.timezone);
-  const workspaceSnapshot = buildLiveWorkspaceSnapshot(db, sandboxStatus);
+  const workspaceSnapshot = buildLiveWorkspaceSnapshot(db, sandboxStatus, threadId);
   const declarativeAnswers = collectDeclarativeAnswersForPrompt(db, threadId);
   const recalledItems = steward.recallClaims({ query, limit: 6 });
   const recalled = recalledItems.map((item) => item.claim.text);

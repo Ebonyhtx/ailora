@@ -202,4 +202,51 @@ describe('sandbox shared workspace permissions (ADR-0069)', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('blocks directory-symlink hop escapes and symlinks targeting blocked or excluded files', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ailora-ws-seed-hops-'));
+    try {
+      const srcWs = prepareSandboxWorkspaceDir(root, 'tasks/run_hop_src');
+      mkdirSync(join(root, 'vault'), { recursive: true });
+      writeFileSync(join(root, 'vault', 'vault.enc'), 'SEALED_VAULT_SECRET');
+      mkdirSync(join(srcWs, 'a', 'b', 'c'), { recursive: true });
+      mkdirSync(join(srcWs, 'tool-outputs'), { recursive: true });
+      writeFileSync(join(srcWs, 'safe.txt'), 'safe-payload\n');
+      writeFileSync(join(srcWs, '.env.local'), 'SECRET_TOKEN=123\n');
+      writeFileSync(join(srcWs, 'tool-outputs', 'spill.txt'), 'spilled\n');
+
+      let symlinksSupported = true;
+      try {
+        // Directory symlink back to workspace root (lexically contained by itself)
+        symlinkSync('../../..', join(srcWs, 'a', 'b', 'c', 'hop'), 'dir');
+        // Two escape symlinks (before and after 'a/' alphabetically) that look lexically inside
+        // <ws>/a/vault/vault.enc if path.resolve cancels c/hop/../.., but actually hop out to <root>/vault/vault.enc!
+        symlinkSync('a/b/c/hop/../../vault/vault.enc', join(srcWs, '0_escape_vault'));
+        symlinkSync('a/b/c/hop/../../vault/vault.enc', join(srcWs, 'z_escape_vault'));
+        // Symlinks targeting blocked secret files and excluded top-level dirs inside workspace
+        symlinkSync('.env.local', join(srcWs, 'leak_env'));
+        symlinkSync('tool-outputs/spill.txt', join(srcWs, 'leak_spill'));
+      } catch {
+        symlinksSupported = false;
+      }
+
+      if (symlinksSupported) {
+        const res = seedWorkspaceFromPriorRun({
+          dataDir: root,
+          sourceRunId: 'run_hop_src',
+          targetRunId: 'run_hop_dst',
+          mode: 'full',
+        });
+        const dstWs = join(root, 'tasks', 'run_hop_dst');
+        expect(existsSync(join(dstWs, 'safe.txt'))).toBe(true);
+        expect(lstatSync(join(dstWs, '0_escape_vault'), { throwIfNoEntry: false })).toBeUndefined();
+        expect(lstatSync(join(dstWs, 'z_escape_vault'), { throwIfNoEntry: false })).toBeUndefined();
+        expect(lstatSync(join(dstWs, 'leak_env'), { throwIfNoEntry: false })).toBeUndefined();
+        expect(lstatSync(join(dstWs, 'leak_spill'), { throwIfNoEntry: false })).toBeUndefined();
+        expect(res.skippedUnsafeSymlinks).toBeGreaterThanOrEqual(4);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

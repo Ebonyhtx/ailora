@@ -1831,4 +1831,145 @@ describe('ADR-0069 Phase 2 minor browser token validation', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('intersects per-job build egress_allowlist against operator policy and enforces single 3 GiB build cap across startJob and execJob', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-broker-build-narrow-'));
+    try {
+      const cacheDir = join(dir, 'cache', 'packages');
+      mkdirSync(join(dir, 'tasks', 'run_1'), { recursive: true });
+      mkdirSync(cacheDir, { recursive: true });
+
+      const issued: Array<{ allowlist: readonly string[]; allowedPorts: readonly number[] }> = [];
+      const runtime = new SandboxBrokerRuntime({
+        dataHostDir: dir,
+        allowedImages: [DEFAULT_SANDBOX_IMAGE],
+        cacheHostDir: cacheDir,
+        allowBuildNetwork: true,
+        buildEgressAllowlist: ['*.npmjs.org', 'api.github.com'],
+        buildEgressPorts: [443],
+        dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
+        egressManager: {
+          enabled: true,
+          async ensureReady() {},
+          getNetworkName: () => 'ailora-egress-net',
+          async issueToken(req) {
+            issued.push({
+              allowlist: req.allowlist,
+              allowedPorts: req.allowedPorts ?? [],
+            });
+            return {
+              tokenId: `tok_${req.jobId}`,
+              proxyUrl: 'http://tok:secret@ailora-egress-proxy:3128',
+              expiresAtMs: Date.now() + 60_000,
+            };
+          },
+          async revokeToken() {},
+          activeTokenCount: () => 0,
+          async health() {
+            return {
+              enabled: true,
+              network_name: 'ailora-egress-net',
+              proxy_container: 'ailora-egress-proxy',
+              proxy_running: true,
+              active_tokens: 0,
+            };
+          },
+          async shutdown() {},
+        },
+        runner: {
+          runContainer: async () => ({
+            exitCode: 0,
+            timedOut: false,
+            oomKilled: false,
+            stdout: 'ok\n',
+            stderr: '',
+            truncated: false,
+          }),
+          killContainer: async () => undefined,
+        },
+        persistentRunner: new FakePersistentRunner(),
+      });
+      try {
+        // Skill requesting ['npmjs.org', '*.npmjs.org'] intersects operator ['*.npmjs.org', 'api.github.com'] -> ['*.npmjs.org'] on port 443.
+        const narrowed = await runtime.execJob(
+          makeExecRequest({
+            overrides: {
+              job_id: 'job_skill_narrow',
+              network_profile: 'build',
+              egress_allowlist: ['npmjs.org', '*.npmjs.org'],
+            },
+          }),
+        );
+        expect(narrowed.exit_code).toBe(0);
+        expect(issued.at(-1)).toEqual({
+          allowlist: ['*.npmjs.org'],
+          allowedPorts: [443],
+        });
+
+        // Skill requesting ['pypi.org', '*.pypi.org'] has empty intersection -> fails closed with ERR_POLICY_DENIED before issuing token.
+        await expect(
+          runtime.execJob(
+            makeExecRequest({
+              overrides: {
+                job_id: 'job_skill_disjoint',
+                network_profile: 'build',
+                egress_allowlist: ['pypi.org', '*.pypi.org'],
+              },
+            }),
+          ),
+        ).rejects.toMatchObject({ code: 'ERR_POLICY_DENIED' });
+        expect(issued).toHaveLength(1);
+
+        // Explicit persistent build-profile container holds the single 3 GiB build slot and blocks a second build container.
+        await runtime.startJob(
+          makeJobStartRequest({
+            overrides: {
+              job_id: 'job_persistent_3g_build',
+              sandbox_profile: 'build',
+              network_profile: 'none',
+            },
+          }),
+        );
+        await expect(
+          runtime.execJob(
+            makeExecRequest({
+              overrides: {
+                job_id: 'job_second_3g_build',
+                sandbox_profile: 'build',
+                network_profile: 'none',
+              },
+            }),
+          ),
+        ).rejects.toMatchObject({ code: 'ERR_CONFLICT', httpStatus: 429 });
+      } finally {
+        runtime.shutdown();
+      }
+
+      // Disabled build network rejects skill-narrowed build requests with ERR_SANDBOX_BUILD_NETWORK_DISABLED.
+      const disabledRuntime = new SandboxBrokerRuntime({
+        dataHostDir: dir,
+        allowedImages: [DEFAULT_SANDBOX_IMAGE],
+        cacheHostDir: cacheDir,
+        allowBuildNetwork: false,
+        dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
+      });
+      try {
+        await expect(
+          disabledRuntime.execJob(
+            makeExecRequest({
+              overrides: {
+                job_id: 'job_disabled_skill_build',
+                network_profile: 'build',
+                egress_allowlist: ['npmjs.org', '*.npmjs.org'],
+              },
+            }),
+          ),
+        ).rejects.toMatchObject({ code: 'ERR_SANDBOX_BUILD_NETWORK_DISABLED' });
+      } finally {
+        disabledRuntime.shutdown();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

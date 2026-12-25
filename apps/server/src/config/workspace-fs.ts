@@ -6,7 +6,10 @@ import {
   mkdirSync,
   readdirSync,
   readlinkSync,
+  realpathSync,
+  rmdirSync,
   symlinkSync,
+  unlinkSync,
 } from 'node:fs';
 import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { AiloraError } from '@ailora/protocol';
@@ -464,6 +467,34 @@ function isRelativeLinkTargetContained(
   return resolvedTarget === treeDstRoot || resolvedTarget.startsWith(treeDstRoot + sep);
 }
 
+function isAllowedSeedRelTarget(
+  targetRelPosix: string,
+  isWorkspaceTree: boolean,
+  mode: 'full' | 'dependencies_only',
+): boolean {
+  if (!targetRelPosix || isBlockedFsPath(targetRelPosix)) return false;
+  if (isWorkspaceTree) {
+    const topSeg = targetRelPosix.split('/')[0] ?? '';
+    if (SEED_SKIP_TOP_DIRS.has(topSeg)) return false;
+    if (mode === 'dependencies_only' && !SEED_DEPENDENCY_TOP_DIRS.has(topSeg)) return false;
+  }
+  return true;
+}
+
+function removeSymlinkEntry(linkPath: string): boolean {
+  try {
+    unlinkSync(linkPath);
+    return true;
+  } catch {
+    try {
+      rmdirSync(linkPath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 /**
  * Seeds `tasks/<targetRunId>` and `tasks/<targetRunId>-home` from a prior terminal run so
  * retries and app iterations reuse installed dependency trees (`node_modules`, `.venv`,
@@ -519,8 +550,10 @@ export function seedWorkspaceFromPriorRun(options: SeedWorkspaceOptions): SeedWo
     srcDir: string,
     dstDir: string,
     treeDstRoot: string,
+    realSrcRoot: string,
     relPrefix: string,
     isWorkspaceTree: boolean,
+    copiedDstLinks: string[],
   ): void => {
     if (truncatedByCap) return;
     let entries;
@@ -565,6 +598,24 @@ export function seedWorkspaceFromPriorRun(options: SeedWorkspaceOptions): SeedWo
           skippedUnsafeSymlinks += 1;
           continue;
         }
+        let realSrcTarget: string;
+        try {
+          realSrcTarget = realpathSync(resolve(dirname(srcChild), rawLinkTarget));
+        } catch {
+          skippedUnsafeSymlinks += 1;
+          continue;
+        }
+        if (realSrcTarget !== realSrcRoot && !realSrcTarget.startsWith(realSrcRoot + sep)) {
+          skippedUnsafeSymlinks += 1;
+          continue;
+        }
+        if (realSrcTarget !== realSrcRoot) {
+          const targetRelPosix = realSrcTarget.slice(realSrcRoot.length + 1).replace(/\\/g, '/');
+          if (!isAllowedSeedRelTarget(targetRelPosix, isWorkspaceTree, mode)) {
+            skippedUnsafeSymlinks += 1;
+            continue;
+          }
+        }
         try {
           const existingDst = existsSync(dstChild) ? lstatSync(dstChild) : null;
           if (existingDst) {
@@ -577,9 +628,8 @@ export function seedWorkspaceFromPriorRun(options: SeedWorkspaceOptions): SeedWo
         try {
           let symlinkType: 'file' | 'dir' | undefined;
           if (process.platform === 'win32') {
-            const candidateSrcTarget = resolve(dirname(srcChild), rawLinkTarget);
             try {
-              if (existsSync(candidateSrcTarget) && lstatSync(candidateSrcTarget).isDirectory()) {
+              if (lstatSync(realSrcTarget).isDirectory()) {
                 symlinkType = 'dir';
               }
             } catch {
@@ -588,6 +638,7 @@ export function seedWorkspaceFromPriorRun(options: SeedWorkspaceOptions): SeedWo
           }
           symlinkSync(rawLinkTarget, dstChild, symlinkType);
           copiedSymlinks += 1;
+          copiedDstLinks.push(dstChild);
         } catch {
           // Best-effort on Windows hosts without symlink privilege.
         }
@@ -610,7 +661,15 @@ export function seedWorkspaceFromPriorRun(options: SeedWorkspaceOptions): SeedWo
         } catch {
           continue;
         }
-        copyTree(srcChild, dstChild, treeDstRoot, relPosix, isWorkspaceTree);
+        copyTree(
+          srcChild,
+          dstChild,
+          treeDstRoot,
+          realSrcRoot,
+          relPosix,
+          isWorkspaceTree,
+          copiedDstLinks,
+        );
         if (truncatedByCap) return;
         continue;
       }
@@ -638,7 +697,74 @@ export function seedWorkspaceFromPriorRun(options: SeedWorkspaceOptions): SeedWo
     }
   };
 
-  copyTree(sourceWsAbs, targetWsAbs, resolve(targetWsAbs), '', true);
+  const seedRootTree = (
+    treeSrcRoot: string,
+    treeDstRoot: string,
+    isWorkspaceTree: boolean,
+  ): void => {
+    let realSrcRoot: string;
+    try {
+      realSrcRoot = realpathSync(treeSrcRoot);
+    } catch {
+      return;
+    }
+    const copiedDstLinks: string[] = [];
+    copyTree(
+      treeSrcRoot,
+      treeDstRoot,
+      resolve(treeDstRoot),
+      realSrcRoot,
+      '',
+      isWorkspaceTree,
+      copiedDstLinks,
+    );
+    if (copiedDstLinks.length === 0) return;
+
+    let realDstRoot: string;
+    try {
+      realDstRoot = realpathSync(treeDstRoot);
+    } catch {
+      for (const linkPath of copiedDstLinks) {
+        if (removeSymlinkEntry(linkPath)) {
+          copiedSymlinks = Math.max(0, copiedSymlinks - 1);
+          skippedUnsafeSymlinks += 1;
+        }
+      }
+      return;
+    }
+
+    let remainingLinks = copiedDstLinks;
+    let removedAny = true;
+    while (removedAny && remainingLinks.length > 0) {
+      removedAny = false;
+      const survivors: string[] = [];
+      for (const linkPath of remainingLinks) {
+        let valid = false;
+        try {
+          const realDstTarget = realpathSync(linkPath);
+          if (realDstTarget === realDstRoot) {
+            valid = true;
+          } else if (realDstTarget.startsWith(realDstRoot + sep)) {
+            const dstRelPosix = realDstTarget.slice(realDstRoot.length + 1).replace(/\\/g, '/');
+            valid = isAllowedSeedRelTarget(dstRelPosix, isWorkspaceTree, mode);
+          }
+        } catch {
+          valid = false;
+        }
+        if (valid) {
+          survivors.push(linkPath);
+        } else {
+          removeSymlinkEntry(linkPath);
+          copiedSymlinks = Math.max(0, copiedSymlinks - 1);
+          skippedUnsafeSymlinks += 1;
+          removedAny = true;
+        }
+      }
+      remainingLinks = survivors;
+    }
+  };
+
+  seedRootTree(sourceWsAbs, targetWsAbs, true);
 
   try {
     const sourceHomeAbs = resolveSafeDataPath(dataDir, `tasks/${sourceRunId}-home`).absPath;
@@ -651,7 +777,7 @@ export function seedWorkspaceFromPriorRun(options: SeedWorkspaceOptions): SeedWo
       !lstatSync(targetHomeAbs).isSymbolicLink() &&
       lstatSync(targetHomeAbs).isDirectory()
     ) {
-      copyTree(sourceHomeAbs, targetHomeAbs, resolve(targetHomeAbs), '', false);
+      seedRootTree(sourceHomeAbs, targetHomeAbs, false);
     }
   } catch {
     // Home seeding is best-effort.

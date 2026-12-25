@@ -345,6 +345,7 @@ export async function runWorkspaceChecks(params: {
   readonly permissionMode?: 'auto' | 'ask' | undefined;
   readonly approvalId?: string | undefined;
   readonly impactSummary?: string | undefined;
+  readonly abortSignal?: AbortSignal | undefined;
 }): Promise<AcceptanceResultRecord> {
   const recordedAt = new Date().toISOString();
   if (params.checks.length === 0) {
@@ -420,16 +421,20 @@ export async function runWorkspaceChecks(params: {
       };
       const job =
         receipt && typeof sandbox.execJobWithReceipt === 'function'
-          ? await sandbox.execJobWithReceipt(request, receipt)
-          : await sandbox.execJob(request, {
-              use_case: 'worker_acceptance_check',
-              ...(params.approvalId ? { approval_id: params.approvalId } : {}),
-              ...(params.routineId ? { routine_id: params.routineId } : {}),
-              ...(params.permissionMode ? { permission_mode: params.permissionMode } : {}),
-              risk_tier: 'medium',
-              impact_summary: params.impactSummary ?? `运行项目检查：${check.name}`,
-              actor: 'worker:acceptance',
-            });
+          ? await sandbox.execJobWithReceipt(request, receipt, params.abortSignal)
+          : await sandbox.execJob(
+              request,
+              {
+                use_case: 'worker_acceptance_check',
+                ...(params.approvalId ? { approval_id: params.approvalId } : {}),
+                ...(params.routineId ? { routine_id: params.routineId } : {}),
+                ...(params.permissionMode ? { permission_mode: params.permissionMode } : {}),
+                risk_tier: 'medium',
+                impact_summary: params.impactSummary ?? `运行项目检查：${check.name}`,
+                actor: 'worker:acceptance',
+              },
+              params.abortSignal,
+            );
       const combined = [job.stdout, job.stderr].filter(Boolean).join('\n');
       const budgeted = spillLargeToolOutput({
         dataDir: params.dataDir,

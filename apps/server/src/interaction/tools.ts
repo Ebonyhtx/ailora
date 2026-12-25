@@ -2230,6 +2230,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               readonly thread_id: string;
               readonly status: string;
               readonly agent_role: string;
+              readonly recovery_state_json: string | null;
             }
           | undefined;
         if (retryOfRunId) {
@@ -2242,9 +2243,18 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             };
           }
           const candidate = ctx.db
-            .prepare('SELECT id, thread_id, status, agent_role FROM runs WHERE id = ?')
+            .prepare(
+              'SELECT id, thread_id, status, agent_role, recovery_state_json FROM runs WHERE id = ?',
+            )
             .get(retryOfRunId) as
-            { id: string; thread_id: string; status: string; agent_role: string } | undefined;
+            | {
+                id: string;
+                thread_id: string;
+                status: string;
+                agent_role: string;
+                recovery_state_json: string | null;
+              }
+            | undefined;
           if (
             !candidate ||
             candidate.thread_id !== ctx.threadId ||
@@ -2344,6 +2354,25 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           });
           seededWorkspace = seedResult.seeded;
           withImmediateTx(ctx.db, () => {
+            let prevRecovery: Record<string, unknown> = {};
+            if (retrySourceRun.recovery_state_json) {
+              try {
+                const parsed = JSON.parse(retrySourceRun.recovery_state_json) as unknown;
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                  prevRecovery = parsed as Record<string, unknown>;
+                }
+              } catch {
+                prevRecovery = {};
+              }
+            }
+            ctx.db.prepare('UPDATE runs SET recovery_state_json = ? WHERE id = ?').run(
+              JSON.stringify({
+                ...prevRecovery,
+                redone_as_run_id: spawnedSingle.runId,
+                redone_at: nowIso,
+              }),
+              retrySourceRun.id,
+            );
             ctx.db
               .prepare(
                 `INSERT INTO run_context (run_id, key, value_json, updated_at)
@@ -2459,15 +2488,27 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
             )
             .all(ctx.threadId) as unknown as RunRow[];
           if (active.length === 0 && action === 'redo') {
-            const failed = ctx.db
+            const rawFailed = ctx.db
               .prepare(
                 `SELECT * FROM runs
                  WHERE thread_id = ? AND parent_run_id IS NULL
-                   AND agent_role <> 'verifier'
+                   AND agent_role = 'worker'
                    AND status = 'failed'
                  ORDER BY updated_at DESC LIMIT 10`,
               )
               .all(ctx.threadId) as unknown as RunRow[];
+            const failed = rawFailed.filter((r) => {
+              if (!r.recovery_state_json) return true;
+              try {
+                const parsed = JSON.parse(r.recovery_state_json) as { redone_as_run_id?: unknown };
+                return !(
+                  typeof parsed.redone_as_run_id === 'string' &&
+                  parsed.redone_as_run_id.trim().length > 0
+                );
+              } catch {
+                return true;
+              }
+            });
             if (failed.length === 1) {
               target = failed[0];
             } else if (failed.length > 1) {

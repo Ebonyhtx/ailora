@@ -325,16 +325,21 @@ function createFakeSandboxClient(
 function spawnWorkerRun(
   store: RunStore,
   idKey: string,
-  overrides?: { readonly createdAt?: string; readonly timeoutMs?: number },
+  overrides?: {
+    readonly createdAt?: string;
+    readonly timeoutMs?: number;
+    readonly threadId?: string;
+  },
 ) {
   const createdAt = overrides?.createdAt ?? '2026-12-25T00:00:00.000Z';
+  const threadId = overrides?.threadId ?? 'thread_main';
   const { run } = store.spawnRun(
     {
       schema_version: '1.0',
       idempotency_key: idKey,
       trace_id: `tr_${idKey}`,
-      thread_id: 'thread_main',
-      session_key: 'ailora:web:thread_main',
+      thread_id: threadId,
+      session_key: `ailora:web:${threadId}`,
       title: '三维太阳系应用',
       intent: '构建三维太阳系应用',
       acceptance_criteria: ['可交互运行'],
@@ -604,16 +609,17 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       slug: 'scoped-custom-skill',
       name: 'Scoped Skill',
       allowed_tools: ['shell', 'finish'],
-      egress_domains: ['api.github.com'],
+      egress_domains: ['npmjs.org'],
       verified: true,
       custom: true,
     };
     await execShell(
-      { command: 'curl -sI https://api.github.com', timeout_sec: 15 },
+      { command: 'curl -sI https://registry.npmjs.org', timeout_sec: 15 },
       { toolCallId: 'tc_cs1', messages: [] },
     );
-    expect(rig.execRequests.at(-1)!.network_profile).toBe('egress');
-    expect(rig.execRequests.at(-1)!.egress_allowlist).toEqual(['api.github.com']);
+    expect(rig.execRequests.at(-1)!.network_profile).toBe('build');
+    expect(rig.execRequests.at(-1)!.egress_allowlist).toEqual(['npmjs.org', '*.npmjs.org']);
+    expect(rig.verifyExecToken(rig.execRequests.at(-1)!)).toBe(true);
 
     const approvalRows = h.db.prepare('SELECT COUNT(*) AS cnt FROM approvals').get() as {
       cnt: number;
@@ -2683,7 +2689,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       opts: Record<string, unknown>,
     ) => Promise<Record<string, unknown>>;
 
-    // 2. delegate_worker(retry_of_run_id) seeds node_modules into the new run workspace.
+    // 2. delegate_worker(retry_of_run_id) seeds node_modules into the new run workspace and marks redone_as_run_id.
     const delegatedRetry = await execDelegate(
       {
         goal: '继续完成太阳系 3D 应用打包，复用已安装的 Three.js 依赖',
@@ -2697,6 +2703,28 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(
       readFileSync(join(h.dir, 'tasks', retryRunId, 'node_modules', 'three', 'index.js'), 'utf8'),
     ).toContain('OK = 1');
+
+    // Already-retried failedRun is no longer advertised as an un-retried failed_workers candidate,
+    // and cross-thread failed runs are excluded when threadId is passed to buildLiveWorkspaceSnapshot.
+    h.db
+      .prepare(
+        `INSERT INTO threads (id, kind, title, created_at, updated_at)
+         VALUES ('thread_side_branch', 'branch', '支线', '2026-12-25T00:00:00.000Z', '2026-12-25T00:00:00.000Z')`,
+      )
+      .run();
+    const otherThreadFailed = spawnWorkerRun(h.store, 'idem_other_thread_failed', {
+      threadId: 'thread_side_branch',
+    });
+    h.store.transitionRun(otherThreadFailed.id, 'running');
+    h.store.transitionRun(otherThreadFailed.id, 'failed', { reason: 'ERR_LLM_NETWORK' });
+
+    const threadScopedSnapshot = buildLiveWorkspaceSnapshot(
+      h.db,
+      makeSandboxStatus(),
+      'thread_main',
+    );
+    expect(threadScopedSnapshot).not.toContain(failedRun.id);
+    expect(threadScopedSnapshot).not.toContain(otherThreadFailed.id);
 
     // 3. Unrelated delegate_worker in the SAME thread without retry_of_run_id starts clean (zero leakage).
     const unrelated = await execDelegate(
@@ -2742,5 +2770,84 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     );
     expect(crossThreadRes['ok']).toBe(false);
     expect(crossThreadRes['error_code']).toBe('ERR_NOT_FOUND');
+
+    // 6. Built-in worker run_build forwards ctx.abortSignal into withBuildExecSlot so cancelling a queued
+    // worker immediately evicts it without dispatching a container after the active build finishes.
+    let releaseFirst!: () => void;
+    let dispatchedCount = 0;
+    const gateFirst = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const sharedClient = new SandboxBrokerClient({
+      baseUrl: 'http://sandbox-broker.test:9001',
+      brokerSecret: BROKER_SECRET,
+      approvalGate: h.approvalGate,
+      fetchFn: async (_input, init) => {
+        dispatchedCount += 1;
+        const body = JSON.parse(String(init?.body ?? '{}')) as { job_id: string };
+        await gateFirst;
+        return new Response(
+          JSON.stringify({
+            job_id: body.job_id,
+            exit_code: 0,
+            timed_out: false,
+            oom_killed: false,
+            stdout: 'ok\n',
+            stderr: '',
+            truncated: false,
+            duration_ms: 5,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    });
+    const workerA = createBuiltinWorkerTools(makeWorkerSpec(retryRunId, 'Build A', 'Build A'), {
+      db: h.db,
+      dataDir: h.dir,
+      gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
+      approvalGate: h.approvalGate,
+      sandboxClient: sharedClient,
+      sandboxAvailable: true,
+      buildProfileAvailable: true,
+      abortSignal: new AbortController().signal,
+      drainSteers: () => [],
+    });
+    const abortB = new AbortController();
+    const workerB = createBuiltinWorkerTools(makeWorkerSpec(unrelatedRunId, 'Build B', 'Build B'), {
+      db: h.db,
+      dataDir: h.dir,
+      gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
+      approvalGate: h.approvalGate,
+      sandboxClient: sharedClient,
+      sandboxAvailable: true,
+      buildProfileAvailable: true,
+      abortSignal: abortB.signal,
+      drainSteers: () => [],
+    });
+    const execBuildA = workerA.tools['run_build']!.execute as unknown as (
+      args: Record<string, unknown>,
+      opts: Record<string, unknown>,
+    ) => Promise<Record<string, unknown>>;
+    const execBuildB = workerB.tools['run_build']!.execute as unknown as (
+      args: Record<string, unknown>,
+      opts: Record<string, unknown>,
+    ) => Promise<Record<string, unknown>>;
+
+    const pA = execBuildA(
+      { command: 'echo build-a', timeout_sec: 30 },
+      { toolCallId: 'tc_ba', messages: [] },
+    );
+    await new Promise((r) => setTimeout(r, 25));
+    const pB = execBuildB(
+      { command: 'echo build-b', timeout_sec: 30 },
+      { toolCallId: 'tc_bb', messages: [] },
+    );
+    abortB.abort(new Error('worker_b_cancelled'));
+    const resB = await pB;
+    expect(resB['ok']).toBe(false);
+    releaseFirst();
+    const resA = await pA;
+    expect(resA['ok']).toBe(true);
+    expect(dispatchedCount).toBe(1);
   });
 });

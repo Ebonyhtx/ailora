@@ -984,6 +984,7 @@ export function createBuiltinWorkerTools(
           script_preview: input.command.slice(0, 900),
           actor: 'worker:builtin',
         },
+        ctx.abortSignal,
       );
       const combined = [job.stdout, job.stderr].filter(Boolean).join('\n');
       const budgeted = spillLargeToolOutput({
@@ -1082,6 +1083,19 @@ export function createBuiltinWorkerTools(
   const buildNetworkAvailable =
     (ctx.sandboxAvailable ?? Boolean(ctx.sandboxClient)) && resolvedBuildFlag !== false;
 
+  const expandSkillDomainsToEgressAllowlist = (domains: readonly string[]): string[] => {
+    const out = new Set<string>();
+    for (const raw of domains) {
+      const normalized = raw.trim().toLowerCase().replace(/\.+$/, '');
+      if (!normalized) continue;
+      out.add(normalized);
+      if (normalized !== '*' && !normalized.startsWith('*.') && normalized.length <= 251) {
+        out.add(`*.${normalized}`);
+      }
+    }
+    return [...out];
+  };
+
   const resolveSandboxNetworkOptions = (): {
     readonly network_profile: 'none' | 'build' | 'egress';
     readonly egress_allowlist?: readonly string[] | undefined;
@@ -1091,9 +1105,13 @@ export function createBuiltinWorkerTools(
       if (!buildNetworkAvailable || scope.egress_domains.length === 0) {
         return { network_profile: 'none' };
       }
+      const allowlist = expandSkillDomainsToEgressAllowlist(scope.egress_domains);
+      if (allowlist.length === 0) {
+        return { network_profile: 'none' };
+      }
       return {
-        network_profile: 'egress',
-        egress_allowlist: [...scope.egress_domains],
+        network_profile: 'build',
+        egress_allowlist: allowlist,
       };
     }
     return {
@@ -2968,6 +2986,7 @@ export function createBuiltinWorkerTools(
               script_preview: command.slice(0, 800),
               actor: 'worker:builtin',
             },
+            ctx.abortSignal,
           );
           const combined = [job.stdout, job.stderr].filter(Boolean).join('\n');
           const budgeted = spillLargeToolOutput({
@@ -3122,7 +3141,6 @@ export function createBuiltinWorkerTools(
           { command },
         );
         try {
-          const appBuildProfile = spec.metadata?.['task_kind'] === 'interactive_app';
           const netOpts = resolveSandboxNetworkOptions();
           const started = await sandbox.startJobWithReceipt(
             {
@@ -3131,9 +3149,9 @@ export function createBuiltinWorkerTools(
               image: ctx.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
               command: ['sh'],
               env_safe: {},
-              ...(appBuildProfile
-                ? { sandbox_profile: 'build' as const }
-                : { memory_mb: 512, cpus: 1, pids_limit: 128 }),
+              memory_mb: 512,
+              cpus: 1,
+              pids_limit: 128,
               workspace_subdir: spec.workspaceSubdir,
               ttl_ms: ttl_sec * 1000,
               network_profile: netOpts.network_profile,
@@ -3142,6 +3160,7 @@ export function createBuiltinWorkerTools(
                 : {}),
             },
             receipt,
+            ctx.abortSignal,
           );
           if (command.trim()) {
             await sandbox.writeJob({

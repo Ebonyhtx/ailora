@@ -1310,6 +1310,7 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         mode: getLatestAcceptanceCriteria(ctx.db, spec.runId).length > 0 ? 'hard' : 'advisory',
         ...(ctx.routineId ? { routineId: ctx.routineId } : {}),
         ...(ctx.permissionMode ? { permissionMode: ctx.permissionMode } : {}),
+        abortSignal: ctx.abortSignal,
       });
       for (const check of record.checks) {
         recordWorkerStepRow(

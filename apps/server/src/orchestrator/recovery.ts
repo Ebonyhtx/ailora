@@ -60,6 +60,17 @@ function rejectRetiredCoordinatorRun(run: RunRow, action: 'resume' | 'redo'): vo
   );
 }
 
+/** ADR-0040/0047: standalone recovery/redo applies strictly to `worker` runs; verifiers are pipeline-owned. */
+function rejectNonWorkerRecoveryRun(run: RunRow, action: 'resume' | 'redo'): void {
+  rejectRetiredCoordinatorRun(run, action);
+  if (run.agent_role === 'worker') return;
+  throw new AiloraError(
+    'ERR_CONFLICT',
+    `Verifier run "${run.id}" cannot be ${action === 'redo' ? 'redone' : 'resumed'} directly`,
+    { details: { reason: 'verifier_role_not_recoverable', run_id: run.id } },
+  );
+}
+
 export interface StartupRecoveryRunSummary {
   readonly runId: string;
   readonly previousStatus: RunStatus;
@@ -264,7 +275,7 @@ export function resumeInterruptedRun(input: {
   const nowIso = input.nowIso ?? new Date().toISOString();
   return withImmediateTx(input.db, () => {
     const run = input.store.requireRun(input.runId);
-    rejectRetiredCoordinatorRun(run, 'resume');
+    rejectNonWorkerRecoveryRun(run, 'resume');
     if (run.status !== 'interrupted') {
       throw new AiloraError(
         'ERR_CONFLICT',
@@ -339,7 +350,7 @@ export function resumePausedRun(input: {
   const nowIso = input.nowIso ?? new Date().toISOString();
   return withImmediateTx(input.db, () => {
     const run = input.store.requireRun(input.runId);
-    rejectRetiredCoordinatorRun(run, 'resume');
+    rejectNonWorkerRecoveryRun(run, 'resume');
     if (run.status !== 'paused') {
       throw new AiloraError(
         'ERR_CONFLICT',
@@ -402,17 +413,11 @@ export function redoInterruptedRun(input: {
   const nowIso = input.nowIso ?? new Date().toISOString();
   const txResult = withImmediateTx(input.db, () => {
     const source = input.store.requireRun(input.runId);
-    rejectRetiredCoordinatorRun(source, 'redo');
+    rejectNonWorkerRecoveryRun(source, 'redo');
     if (source.status !== 'interrupted' && source.status !== 'failed') {
       throw new AiloraError(
         'ERR_CONFLICT',
         `Run "${source.id}" is ${source.status} and cannot be redone`,
-      );
-    }
-    if (source.status === 'failed' && source.agent_role === 'verifier') {
-      throw new AiloraError(
-        'ERR_CONFLICT',
-        `Verifier run "${source.id}" cannot be redone directly`,
       );
     }
 
@@ -465,7 +470,7 @@ export function redoInterruptedRun(input: {
         typeof entry === 'string' && /^cred:\/\/[a-z0-9._-]+$/.test(entry),
     );
 
-    const agentRole = source.agent_role === 'verifier' ? 'verifier' : 'worker';
+    const agentRole = 'worker' as const;
     const workerRole =
       source.worker_role === 'lead' ||
       source.worker_role === 'subagent' ||

@@ -259,6 +259,67 @@ export interface NetworkProfilePreflightResult {
  * and Docker arg assembly so a disabled build/package network is never masked by egress-proxy
  * unavailability or downstream errors.
  */
+function normalizeAllowlistRule(rule: string): string {
+  return rule.trim().toLowerCase().replace(/\.+$/, '');
+}
+
+/**
+ * Computes the exact hostname intersection of two egress allowlists containing `*`,
+ * `*.suffix`, or exact hostnames so per-job skill `egress_allowlist` strictly narrows
+ * (and can never widen) operator `AILORA_SANDBOX_BUILD_EGRESS_ALLOWLIST` policy (ADR-0088).
+ */
+export function intersectEgressAllowlists(
+  operatorAllowlist: readonly string[],
+  requestedAllowlist: readonly string[],
+): string[] {
+  const ops = operatorAllowlist.map(normalizeAllowlistRule).filter(Boolean);
+  const reqs = requestedAllowlist.map(normalizeAllowlistRule).filter(Boolean);
+  const out = new Set<string>();
+
+  for (const op of ops) {
+    for (const req of reqs) {
+      if (op === '*') {
+        out.add(req);
+        continue;
+      }
+      if (req === '*') {
+        out.add(op);
+        continue;
+      }
+      const opWildcard = op.startsWith('*.');
+      const reqWildcard = req.startsWith('*.');
+      if (!opWildcard && !reqWildcard) {
+        if (op === req) out.add(op);
+        continue;
+      }
+      if (!opWildcard && reqWildcard) {
+        const suffix = req.slice(2);
+        if (op.length > suffix.length + 1 && op.endsWith(`.${suffix}`)) {
+          out.add(op);
+        }
+        continue;
+      }
+      if (opWildcard && !reqWildcard) {
+        const suffix = op.slice(2);
+        if (req.length > suffix.length + 1 && req.endsWith(`.${suffix}`)) {
+          out.add(req);
+        }
+        continue;
+      }
+      const opSuffix = op.slice(2);
+      const reqSuffix = req.slice(2);
+      if (opSuffix === reqSuffix) {
+        out.add(op);
+      } else if (opSuffix.endsWith(`.${reqSuffix}`)) {
+        out.add(op);
+      } else if (reqSuffix.endsWith(`.${opSuffix}`)) {
+        out.add(req);
+      }
+    }
+  }
+  return [...out];
+}
+
 export function preflightNetworkProfile(
   input: NetworkProfilePreflightInput,
 ): NetworkProfilePreflightResult {
@@ -277,7 +338,18 @@ export function preflightNetworkProfile(
       input.buildEgressAllowlist && input.buildEgressAllowlist.length > 0
         ? [...input.buildEgressAllowlist]
         : ['*'];
-    allowlist = configuredAllowlist;
+    if (input.egressAllowlist && input.egressAllowlist.length > 0) {
+      allowlist = intersectEgressAllowlists(configuredAllowlist, input.egressAllowlist);
+      if (allowlist.length === 0) {
+        throw new AiloraError(
+          'ERR_POLICY_DENIED',
+          'Requested egress_allowlist has an empty intersection with broker build egress allowlist',
+          { httpStatus: 403 },
+        );
+      }
+    } else {
+      allowlist = configuredAllowlist;
+    }
     allowedPorts =
       input.buildEgressPorts && input.buildEgressPorts.length > 0
         ? [...input.buildEgressPorts]
@@ -884,10 +956,10 @@ function buildSandboxContainerSpec(
       'network_profile "egress" requires a non-empty egress_allowlist',
     );
   }
-  if (networkProfile !== 'egress' && egressAllowlist.length > 0) {
+  if (networkProfile !== 'egress' && networkProfile !== 'build' && egressAllowlist.length > 0) {
     throw new AiloraError(
       'ERR_VALIDATION',
-      'egress_allowlist is only permitted with network_profile "egress"',
+      'egress_allowlist is only permitted with network_profile "build" or "egress"',
     );
   }
 

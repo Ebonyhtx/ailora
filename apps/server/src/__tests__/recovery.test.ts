@@ -793,6 +793,41 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
       expect(
         existsSync(join(dataDir, 'tasks', redone.newRun.id, 'node_modules', 'three', 'index.js')),
       ).toBe(true);
+
+      // Interrupted, paused, and failed verifier runs are all rejected across resume/redo.
+      const verifierInterrupted = store.spawnRun(
+        {
+          ...baseCommand({
+            idempotency_key: 'k_verifier_interrupted',
+            title: '核验任务',
+          }),
+          agent_role: 'verifier',
+        },
+        nowIso,
+      ).run;
+      runStartupRecovery({ db, nowIso: '2026-12-25T08:04:00.000Z' });
+      expect(store.requireRun(verifierInterrupted.id).status).toBe('interrupted');
+      expect(() => redoInterruptedRun({ db, store, runId: verifierInterrupted.id })).toThrowError(
+        AiloraError,
+      );
+      expect(() => resumeInterruptedRun({ db, store, runId: verifierInterrupted.id })).toThrowError(
+        AiloraError,
+      );
+
+      const verifierPaused = store.spawnRun(
+        {
+          ...baseCommand({
+            idempotency_key: 'k_verifier_paused',
+            title: '暂停核验任务',
+          }),
+          agent_role: 'verifier',
+        },
+        nowIso,
+      ).run;
+      store.transitionRun(verifierPaused.id, 'paused', { nowIso: '2026-12-25T08:05:00.000Z' });
+      expect(() => resumePausedRun({ db, store, runId: verifierPaused.id })).toThrowError(
+        AiloraError,
+      );
     } finally {
       db.close();
       rmSync(dataDir, { recursive: true, force: true });

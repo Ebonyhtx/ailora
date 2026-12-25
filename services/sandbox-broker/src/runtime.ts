@@ -958,7 +958,7 @@ export class SandboxBrokerRuntime {
         { httpStatus: 429 },
       );
     }
-    if (profile === 'build' && this.activeOneShotBuildJobCount() >= this.maxConcurrentBuildJobs) {
+    if (profile === 'build' && this.activeBuildJobCount() >= this.maxConcurrentBuildJobs) {
       throw new AiloraError(
         'ERR_CONFLICT',
         `Build concurrency cap reached (${this.maxConcurrentBuildJobs} active build jobs)`,
@@ -1021,7 +1021,7 @@ export class SandboxBrokerRuntime {
     }
     if (
       (request.sandbox_profile ?? 'light') === 'build' &&
-      this.activeOneShotBuildJobCount() >= this.maxConcurrentBuildJobs
+      this.activeBuildJobCount() >= this.maxConcurrentBuildJobs
     ) {
       await this.revokeEgressToken(egressToken?.tokenId ?? null);
       throw new AiloraError(

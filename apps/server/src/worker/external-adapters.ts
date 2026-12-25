@@ -274,6 +274,7 @@ export class ExternalCliWorkerAdapter implements WorkerAdapter {
           routineId: ctx.routineId,
           permissionMode: ctx.permissionMode,
           mode: spec.acceptanceCriteria.length > 0 ? 'hard' : 'advisory',
+          abortSignal: ctx.abortSignal,
         });
       } catch (err) {
         const approvalRequest = extractApprovalRequest(err);
