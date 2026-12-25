@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { tool, type ToolSet } from 'ai';
+import { TOOL_REGISTRY } from '@ailora/protocol';
 import { z } from 'zod';
 import { appendEventLog, withImmediateTx } from '../db/index.js';
 import {
@@ -18,8 +19,7 @@ import type { DeferredTurnCard, InteractionToolsContext } from './tools.js';
 export function createInlineMemoryTools(ctx: InteractionToolsContext): ToolSet {
   return {
     update_companion_name: tool({
-      description:
-        'Change what the user calls you (your display name). Use this directly whenever the user asks to rename you (e.g. "以后叫你小禾" / "改名叫…"). Updates the companion display name and identity notes immediately. Never send the user to Settings for a name change.',
+      description: TOOL_REGISTRY['update_companion_name']!.description,
       inputSchema: z.object({
         display_name: z.string().min(1).max(40),
       }),
@@ -47,8 +47,7 @@ export function createInlineMemoryTools(ctx: InteractionToolsContext): ToolSet {
     }),
 
     tidy_memory: tool({
-      description:
-        'Tidy memories, notes, duplicate claims, and stale fragments when the user asks you to sort out or clean up memory/notes. Runs the managed gentle housekeeping pass. There is no Settings button for this; use this tool directly and summarize the outcome warmly in one line.',
+      description: TOOL_REGISTRY['tidy_memory']!.description,
       inputSchema: z.object({
         dry_run: z.boolean().optional(),
       }),
@@ -120,8 +119,7 @@ export function createInlineMemoryTools(ctx: InteractionToolsContext): ToolSet {
     }),
 
     update_preference: tool({
-      description:
-        'Change how or when Ailora reaches out (timing, quiet hours, digest frequency, tone). Writes only the managed PROACTIVE_PREFERENCES.md standing file, never an arbitrary path. Use this instead of creating a task for a preference change.',
+      description: TOOL_REGISTRY['update_preference']!.description,
       inputSchema: z.object({
         key: z.string().min(1).max(80),
         value: z.string().min(1).max(2000),
@@ -158,8 +156,7 @@ export function createInlineMemoryTools(ctx: InteractionToolsContext): ToolSet {
     }),
 
     propose_personality_edit: tool({
-      description:
-        'Propose a change to IDENTITY.md, SOUL.md, or USER.md. When familiarity updates are on (the default), applies the change immediately across IDENTITY.md/SOUL.md/USER.md and returns auto_approved: true; when turned off, returns requires_confirmation: true and shows a confirmation card in the conversation (also listed in 请示). After calling, reply in one natural human line without quoting the tool result, diff, or note.',
+      description: TOOL_REGISTRY['propose_personality_edit']!.description,
       inputSchema: z.object({
         doc_key: z.enum(['IDENTITY.md', 'SOUL.md', 'USER.md']).default('SOUL.md'),
         proposed_content_md: z.string().min(1).max(20_000),

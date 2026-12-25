@@ -360,6 +360,11 @@ const ZH: CopyBundle = {
   turnErrorCopy: {
     turn_response_invalid: '这次回复没能整理成可用的内容，暂时没有写入对话。',
     model_unavailable: '模型暂时不可用，回复没有生成。',
+    model_auth_failed: '模型密钥或余额校验未通过，请到「设置 → 模型」检查配置。',
+    model_rate_limited: '模型服务当前请求较多，暂时触发了限流，请稍后再试。',
+    model_timeout: '模型响应超时了，这次回复没有生成，可以再试一次。',
+    model_unconfigured: '还没有配置可用的模型，请先到「设置 → 模型」添加服务。',
+    model_context_overflow: '这次对话内容超出了模型的单次长度上限，可以开一条新对话继续。',
     presentation_unavailable: '这次结果没能整理成回复，暂时没有写入对话。',
     internal_error: '刚才处理时遇到了意外状况，这句话已经收到了。',
   },
@@ -765,6 +770,14 @@ const EN: CopyBundle = {
     turn_response_invalid:
       'This reply could not be put together cleanly, so nothing was added to the conversation.',
     model_unavailable: 'The model is unavailable right now, so no reply was generated.',
+    model_auth_failed:
+      'Model authentication or billing failed. Please check your key and balance in Settings → Models.',
+    model_rate_limited:
+      'The model service is rate-limiting requests right now. Please try again in a moment.',
+    model_timeout: 'The model timed out before replying. You can try again.',
+    model_unconfigured: 'No model is configured yet. Add one in Settings → Models to get started.',
+    model_context_overflow:
+      'This conversation exceeded the model length limit. Start a new thread to continue.',
     presentation_unavailable:
       'This result could not be turned into a reply, so nothing was added to the conversation.',
     internal_error: 'Something unexpected happened while handling this. Your message was kept.',

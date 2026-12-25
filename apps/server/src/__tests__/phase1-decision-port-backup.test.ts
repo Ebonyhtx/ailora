@@ -782,7 +782,7 @@ describe('ADR-0070 route wiring: decision port, context-status, reset', () => {
       expect(status.recent_episodes).toHaveLength(1);
       expect(status.budget.contextWindowTokens).toBeGreaterThanOrEqual(8_192);
       expect(status.budget.frozenPrefixTokens).toBeGreaterThan(0);
-      expect(status.budget.directContractTokens).toBeGreaterThan(0);
+      expect(status.budget.directContractTokens).toBe(0);
       expect(status.budget.toolSchemaTokens).toBeGreaterThan(0);
       expect(status.budget.pinnedFactTokens).toBeGreaterThan(0);
       expect(status.budget.episodeTokens).toBeGreaterThan(0);
@@ -848,7 +848,7 @@ describe('ADR-0070 route wiring: decision port, context-status, reset', () => {
         text: '你好',
       });
       expect(outcome.kind).toBe('turn_error');
-      expect(outcome.error).toEqual({ code: 'internal_error', retryable: true });
+      expect(outcome.error).toEqual({ code: 'model_context_overflow', retryable: false });
       expect(outcome.replyMessage).toBeUndefined();
       expect(streamSpy).not.toHaveBeenCalled();
       expect(ctx.streamCalls()).toBe(0);
@@ -866,7 +866,7 @@ describe('ADR-0070 route wiring: decision port, context-status, reset', () => {
       const active = ctx.db
         .prepare('SELECT status, error_code FROM active_streams ORDER BY rowid DESC LIMIT 1')
         .get() as { status: string; error_code: string | null };
-      expect(active).toMatchObject({ status: 'failed', error_code: 'ERR_INTERNAL' });
+      expect(active).toMatchObject({ status: 'failed', error_code: 'ERR_LLM_INVALID' });
     } finally {
       ctx.cleanup();
     }

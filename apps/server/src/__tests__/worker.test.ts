@@ -3059,7 +3059,8 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     const h = setupWorkerHarness(
       [
         toolResponse('read_library', { item_id: 'lib_article_1' }, 'tc_read_1'),
-        textResponse('我先读一下这篇文章。'),
+        toolResponse('read_library', { item_id: 'lib_article_1' }, 'tc_read_2'),
+        textResponse('我先再确认一下这篇文章。'),
         toolResponse(
           'write',
           { path: 'outline.md', content: '# 提纲\n\n- 灯下片刻\n' },
@@ -4696,6 +4697,255 @@ describe('ADR-0069 worker app bundle publication', () => {
         (entry) => !storedBefore.has(entry),
       );
       expect(storedAfter).toEqual([]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('ADR-0089: allows 4 distinct-file read rounds before write/finish without false ERR_WORKER_STAGNANT or premature loop_breaker', async () => {
+    const capture: unknown[] = [];
+    const h = setupWorkerHarness(
+      [
+        toolResponse('read', { path: 'a.txt' }, 'tc_r_a'),
+        textResponse(''),
+        toolResponse('read', { path: 'b.txt' }, 'tc_r_b'),
+        textResponse(''),
+        toolResponse('read', { path: 'c.txt' }, 'tc_r_c'),
+        textResponse(''),
+        toolResponse('read', { path: 'd.txt' }, 'tc_r_d'),
+        textResponse(''),
+        toolResponse(
+          'write',
+          { path: 'summary.md', content: '# 汇总\n\n已整合四份文件。' },
+          'tc_w_sum',
+        ),
+        toolResponse(
+          'finish',
+          { summary: '已完成四份文件的汇总。', deliverable_paths: ['summary.md'] },
+          'tc_f_sum',
+        ),
+        textResponse('已完成。'),
+      ],
+      capture,
+    );
+    try {
+      const wsDir = join(h.dir, `tasks/${h.runId}`);
+      mkdirSync(wsDir, { recursive: true });
+      for (const name of ['a.txt', 'b.txt', 'c.txt', 'd.txt']) {
+        writeFileSync(join(wsDir, name), `content of ${name}`, 'utf8');
+      }
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const res = await adapter.execute(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_distinct_reads',
+          title: '多文件阅读汇总',
+          intent: '阅读四个文件后汇总',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 8,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
+        },
+      );
+      expect(res.status).toBe('completed');
+      expect(res.errorCode).toBeUndefined();
+      expect(capture.some((call) => JSON.stringify(call).includes('<loop_breaker'))).toBe(false);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('ADR-0089: preserves worker_conversation_v1 across resume, repairs orphan tool calls, and appends approval/resume notes', async () => {
+    const capture: unknown[] = [];
+    const h = setupWorkerHarness(
+      [
+        toolResponse(
+          'write',
+          { path: 'resumed.md', content: '# 续跑结果\n\n继续完成。' },
+          'tc_w_resumed',
+        ),
+        toolResponse(
+          'finish',
+          { summary: '续跑完成。', deliverable_paths: ['resumed.md'] },
+          'tc_f_resumed',
+        ),
+        textResponse('续跑完成。'),
+      ],
+      capture,
+    );
+    try {
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const nowIso = new Date().toISOString();
+      // Seed an interrupted worker conversation ending with an orphan assistant tool-call
+      // (simulating a crash/restart right after tool invocation before tool-result persisted).
+      const orphanConversation = {
+        version: 1,
+        title: '断点续跑测试',
+        intent: '继续执行任务',
+        role: 'worker',
+        workspace_subdir: `tasks/${h.runId}`,
+        messages: [
+          { role: 'user', content: 'Initial task prompt for crash recovery test' },
+          {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool-call',
+                toolCallId: 'tc_orphan_crash_1',
+                toolName: 'read',
+                input: { path: 'notes.md' },
+              },
+            ],
+          },
+        ],
+      };
+      withImmediateTx(h.db, () => {
+        h.db
+          .prepare(
+            `INSERT INTO run_context (run_id, key, value_json, updated_at)
+             VALUES (?, 'worker_conversation_v1', ?, ?)`,
+          )
+          .run(h.runId, JSON.stringify(orphanConversation), nowIso);
+      });
+      const res = await adapter.execute(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_resume_conv',
+          title: '断点续跑测试',
+          intent: '继续执行任务',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 4,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          resumedApprovals: [
+            {
+              connector: 'email',
+              destination: 'alice@example.com',
+              use_case: 'send_email',
+              scope: 'once',
+            },
+          ],
+          deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
+        },
+      );
+      expect(res.status).toBe('completed');
+      const firstCallStr = JSON.stringify(capture[0]);
+      // Preserved prior user prompt, repaired orphan tool call, and attached <approval_note>.
+      expect(firstCallStr).toContain('Initial task prompt for crash recovery test');
+      expect(firstCallStr).toContain('tc_orphan_crash_1');
+      expect(firstCallStr).toContain('tool-result');
+      expect(firstCallStr).toContain('<approval_note>');
+      expect(firstCallStr).toContain('alice@example.com');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('ADR-0089 R1 (M3): preserves multipart trailing user content on resume and clears seenReadSignatures after progress', async () => {
+    const capture: unknown[] = [];
+    const h = setupWorkerHarness(
+      [
+        toolResponse('read', { path: 'a.txt' }, 'tc_m3_r1'),
+        toolResponse('write', { path: 'a.txt', content: 'updated a' }, 'tc_m3_w1'),
+        textResponse(''),
+        toolResponse('read', { path: 'a.txt' }, 'tc_m3_r2'),
+        textResponse(''),
+        toolResponse(
+          'finish',
+          { summary: '已完成更新。', deliverable_paths: ['a.txt'] },
+          'tc_m3_fin',
+        ),
+        textResponse('已完成。'),
+      ],
+      capture,
+    );
+    try {
+      const wsDir = join(h.dir, `tasks/${h.runId}`);
+      mkdirSync(wsDir, { recursive: true });
+      writeFileSync(join(wsDir, 'a.txt'), 'original a', 'utf8');
+      const nowIso = new Date().toISOString();
+      const multipartConversation = {
+        version: 1,
+        title: '多段续跑与进度清空',
+        intent: '继续更新文件',
+        role: 'worker',
+        workspace_subdir: `tasks/${h.runId}`,
+        messages: [
+          {
+            role: 'user',
+            content: [{ type: 'text', text: 'PRESERVED_MULTIPART_SEGMENT' }],
+          },
+        ],
+      };
+      withImmediateTx(h.db, () => {
+        h.db
+          .prepare(
+            `INSERT INTO run_context (run_id, key, value_json, updated_at)
+             VALUES (?, 'worker_conversation_v1', ?, ?)`,
+          )
+          .run(h.runId, JSON.stringify(multipartConversation), nowIso);
+      });
+      const adapter = new BuiltinGeneralWorkerAdapter();
+      const res = await adapter.execute(
+        {
+          runId: h.runId,
+          threadId: 'thread_main',
+          traceId: 'tr_m3_resume',
+          title: '多段续跑与进度清空',
+          intent: '继续更新文件',
+          mode: 'react',
+          adapter: 'builtin',
+          acceptanceCriteria: [],
+          workspaceSubdir: `tasks/${h.runId}`,
+          maxRounds: 6,
+          maxCostUsd: 1.0,
+          timeoutMs: 60_000,
+          inputRefs: [],
+        },
+        {
+          db: h.db,
+          dataDir: h.dir,
+          gateway: h.gateway,
+          approvalGate: h.approvalGate,
+          abortSignal: new AbortController().signal,
+          drainSteers: () => [],
+          deskBridge: createSqliteFallbackDeskBridge(h.db, h.dir, () => undefined),
+        },
+      );
+      expect(res.status).toBe('completed');
+      const firstCallStr = JSON.stringify(capture[0]);
+      // Trailing multipart user content preserved alongside <resume_note>.
+      expect(firstCallStr).toContain('PRESERVED_MULTIPART_SEGMENT');
+      expect(firstCallStr).toContain('<resume_note>');
+      // Re-reading a.txt after writing it must NOT trigger <loop_breaker>.
+      expect(capture.some((call) => JSON.stringify(call).includes('<loop_breaker'))).toBe(false);
     } finally {
       h.cleanup();
     }

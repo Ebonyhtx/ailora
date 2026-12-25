@@ -251,6 +251,9 @@ export async function presentStructuredOutcome(
     effectiveEnvelopeStatus = 'failed';
     effectiveAcceptanceEnvelope = 'failed';
   }
+  const baselineAction = action;
+  const baselineSafeSummaryKey = safeSummaryKey;
+  const baselineIncludeDeliverables = includeDeliverables;
 
   persistStructuredHandoffRow(input.db, input.handoff, {
     runId: input.run.id,
@@ -291,27 +294,32 @@ export async function presentStructuredOutcome(
         ...(input.reminderDetail ? { reminderDetail: input.reminderDetail } : {}),
         agentRole: input.agentRole,
       });
-      action = presented.action;
-      safeSummaryKey = presented.safeSummaryKey;
       if (presented.errorState) {
+        // ADR-0089: presentation failure never retroactively downgrades a verified/completed
+        // run or strips deterministic deliverables, while preserving any prior defense-in-depth
+        // downgrade (`baselineAction`/`baselineSafeSummaryKey`).
         errorState = presented.errorState;
-        if (action === 'deliver') {
-          action = 'degrade';
-          safeSummaryKey = 'delivery_failed';
-        }
+        action = baselineAction;
+        safeSummaryKey = baselineSafeSummaryKey;
         presentationText = '';
-        includeDeliverables = false;
+        includeDeliverables =
+          baselineAction === 'deliver' &&
+          baselineIncludeDeliverables &&
+          input.handoff.presentation_context.has_deliverables;
         deliverToChat = false;
       } else if (presented.deliverToChat && !presented.presentationText.trim()) {
         errorState = { code: 'presentation_unavailable', retryable: true };
-        if (action === 'deliver') {
-          action = 'degrade';
-          safeSummaryKey = 'delivery_failed';
-        }
+        action = baselineAction;
+        safeSummaryKey = baselineSafeSummaryKey;
         presentationText = '';
-        includeDeliverables = false;
+        includeDeliverables =
+          baselineAction === 'deliver' &&
+          baselineIncludeDeliverables &&
+          input.handoff.presentation_context.has_deliverables;
         deliverToChat = false;
       } else {
+        action = presented.action;
+        safeSummaryKey = presented.safeSummaryKey;
         includeDeliverables = presented.includeDeliverables;
         presentationText = presented.presentationText;
         deliverToChat = presented.deliverToChat && presentationText.trim().length > 0;
@@ -323,21 +331,36 @@ export async function presentStructuredOutcome(
         goal: safeText(input.handoff.presentation_context.title, 120, '这件事'),
         status: effectiveEnvelopeStatus,
         acceptance: effectiveAcceptanceEnvelope,
-        summaryMd: errorState ? internalSummary : presentationText,
+        summaryMd: errorState ? '' : presentationText,
         nowIso: new Date().toISOString(),
       });
     } catch {
       errorState = { code: 'presentation_unavailable', retryable: true };
+      action = baselineAction;
+      safeSummaryKey = baselineSafeSummaryKey;
       presentationText = '';
-      includeDeliverables = false;
+      includeDeliverables =
+        baselineAction === 'deliver' &&
+        baselineIncludeDeliverables &&
+        input.handoff.presentation_context.has_deliverables;
       deliverToChat = false;
+      persistStructuredHandoffRow(input.db, input.handoff, {
+        runId: input.run.id,
+        parentRunId: input.run.parent_run_id,
+        threadId: input.run.thread_id,
+        goal: safeText(input.handoff.presentation_context.title, 120, '这件事'),
+        status: effectiveEnvelopeStatus,
+        acceptance: effectiveAcceptanceEnvelope,
+        summaryMd: '',
+        nowIso: new Date().toISOString(),
+      });
     }
   }
   if (silentNoReply) {
     presentationText = NO_REPLY_SILENT_SUMMARY;
     deliverToChat = false;
     includeDeliverables = false;
-  } else if (action !== input.action) {
+  } else if (action !== baselineAction) {
     if (action === 'degrade') {
       const deliveredPartial = includeDeliverables && input.handoff.artifacts.length > 0;
       input.handoff.status = deliveredPartial ? 'partial' : 'failed';

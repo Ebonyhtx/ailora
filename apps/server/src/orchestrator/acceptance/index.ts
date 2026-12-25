@@ -1272,7 +1272,12 @@ async function runWorkerAcceptancePipeline(
       return {
         res:
           resNow.status === 'failed' ? { ...resNow, summary: presented.presentationText } : resNow,
-        runStatus: resNow.status === 'failed' ? 'failed' : 'completed',
+        runStatus:
+          resNow.status === 'failed' ||
+          presented.action === 'degrade' ||
+          finalAcceptance === 'failed'
+            ? 'failed'
+            : 'completed',
         acceptanceStatus: finalAcceptance,
         handoff,
         routeDecision,
@@ -1591,7 +1596,7 @@ async function runWorkerAcceptancePipeline(
     safeSummaryKey: failedPresented.safeSummaryKey,
     presentationText: failedPresented.presentationText,
     deliverToChat: rootWorker && failedPresented.deliverToChat,
-    includeDeliverables: earlyPendingDeliverableIncluded,
+    includeDeliverables: failedPresented.includeDeliverables,
     repaired,
     roundsDelta,
     ...(failedPresented.errorState ? { errorState: failedPresented.errorState } : {}),

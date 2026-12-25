@@ -107,6 +107,11 @@ export function createCursorPageSchema<T extends z.ZodTypeAny>(itemSchema: T) {
 export const TurnErrorCodeSchema = z.enum([
   'turn_response_invalid',
   'model_unavailable',
+  'model_auth_failed',
+  'model_rate_limited',
+  'model_timeout',
+  'model_unconfigured',
+  'model_context_overflow',
   'presentation_unavailable',
   'internal_error',
 ]);

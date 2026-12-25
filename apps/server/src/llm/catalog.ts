@@ -318,6 +318,10 @@ export interface TokenCostInput {
   readonly timestamp?: string | undefined;
 }
 
+export const UNPRICED_FALLBACK_INPUT_COST_PER_1M = 3;
+export const UNPRICED_FALLBACK_OUTPUT_COST_PER_1M = 15;
+export const UNPRICED_FALLBACK_CACHE_READ_COST_PER_1M = 0.75;
+
 export function estimateCostUsd(route: ModelRouteCandidate, usage: TokenCostInput): number {
   const hasConfiguredPrice =
     route.inputCostPer1M > 0 || route.outputCostPer1M > 0 || (route.cacheReadCostPer1M ?? 0) > 0;
@@ -335,6 +339,17 @@ export function estimateCostUsd(route: ModelRouteCandidate, usage: TokenCostInpu
     if (fallback.status === 'priced') {
       return fallback.costUsd;
     }
+    if (fallback.status === 'free' || route.allowPrivateHost === true) {
+      return 0;
+    }
+    // ADR-0089: unpriced non-local / relay models use conservative fallback rates so they
+    // can never bypass hard USD run budgets (`max_cost_usd`).
+    const nonCachedInput = Math.max(0, usage.inputTokens - usage.cacheReadTokens);
+    const conservativeCost =
+      (nonCachedInput / 1_000_000) * UNPRICED_FALLBACK_INPUT_COST_PER_1M +
+      (Math.max(0, usage.cacheReadTokens) / 1_000_000) * UNPRICED_FALLBACK_CACHE_READ_COST_PER_1M +
+      (Math.max(0, usage.outputTokens) / 1_000_000) * UNPRICED_FALLBACK_OUTPUT_COST_PER_1M;
+    return Math.round(conservativeCost * 1_000_000) / 1_000_000;
   }
   const nonCachedInput = Math.max(0, usage.inputTokens - usage.cacheReadTokens);
   const cacheRate = route.cacheReadCostPer1M ?? route.inputCostPer1M * 0.25;
@@ -486,6 +501,7 @@ export function classifyErrorDetails(error: unknown, traceId?: string): Classifi
         error: new AiloraError('ERR_LLM_INVALID', error.message, {
           traceId,
           httpStatus: status,
+          details: { reason: 'context_overflow' },
           cause: error,
         }),
         errorClass: 'context_overflow',

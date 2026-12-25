@@ -135,7 +135,7 @@ export function buildSelfManifestText(db: DatabaseSync): string {
     lines.push(`extra_clip_asset_ids: ${manifest.extraAssetIds.join(', ')}`);
   }
   lines.push(
-    'present_media: asset_ids[] ("avatar:all", "avatar:<state>", extra clip ids), library_item_ids[] (unambiguous media/documents by MIME; HTML app items with an installed app preview are rejected here), blocks[] (text,image,gallery,video,audio,file,table,chart,board_preview,citation,comparison_table,slider,rating), asset_paths[] (/assets/companion/*). For a single-file HTML app send the file with an explicit file block carrying its library_item_id, or show any app with an explicit board_preview block. Never send an app_bundle (multi-file or backend-dependent app) as a file block; it has no single runnable HTML download and is shown only with board_preview. Validation is atomic: failed or ambiguous calls emit nothing and return concrete retry blocks. Declarative blocks are plain text/number data only; never include HTML/JS/JSX/URLs/expressions. Never invent URLs; only claim media shown after present_media succeeds this turn.',
+    'present_media: pass asset_ids[] ("avatar:all", "avatar:<state>", extra clip ids), library_item_ids[] (media/docs; HTML app items require explicit file or board_preview block; app_bundle uses board_preview only), blocks[] (file/board_preview/table/chart/comparison_table/slider/rating), or asset_paths[]. Never invent URLs.',
     '</self_manifest>',
   );
   return lines.join('\n');

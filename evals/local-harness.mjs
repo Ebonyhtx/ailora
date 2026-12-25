@@ -81,80 +81,66 @@ export const gates = {
 
   async action_receipt_contract() {
     const invariants = await importServer('interaction/receipt-invariants.js');
-    const { validateMainTurnResponse, buildStructuredTurnCorrectionPrompt } = invariants;
-    const receipt = {
-      receipt_id: 'rcpt_1',
-      turn_id: 'turn_1',
-      thread_id: 'thread_main',
-      tool_name: 'update_preference',
-      tool_call_id: 'tc_1',
-      status: 'ok',
-      effect_kind: 'preference_updated',
-      target_ref: '提醒时间',
-      safe_summary_key: 'preference_saved',
-      created_at: '2026-12-17T00:00:00.000Z',
-    };
-    const context = { turnId: 'turn_1', threadId: 'thread_main' };
-    const wrap = (claims, replyText = '好的。') =>
-      JSON.stringify({ action_claims: claims, reply_text: replyText });
-    const valid = validateMainTurnResponse(
-      wrap([{ receipt_id: 'rcpt_1', claim_kind: 'preference_updated' }]),
-      [receipt],
-      context,
-    );
-    const forged = validateMainTurnResponse(
-      wrap([{ receipt_id: 'rcpt_forged', claim_kind: 'preference_updated' }]),
-      [receipt],
-      context,
-    );
-    const failed = validateMainTurnResponse(
-      wrap([{ receipt_id: 'rcpt_1', claim_kind: 'preference_updated' }]),
-      [{ ...receipt, status: 'failed' }],
-      context,
-    );
-    const awaiting = validateMainTurnResponse(
-      wrap([{ receipt_id: 'rcpt_1', claim_kind: 'preference_updated' }]),
-      [{ ...receipt, status: 'awaiting_approval' }],
-      context,
-    );
-    const wrongOwner = validateMainTurnResponse(
-      wrap([{ receipt_id: 'rcpt_1', claim_kind: 'preference_updated' }]),
-      [{ ...receipt, thread_id: 'thread_other' }],
-      context,
-    );
-    const kindMismatch = validateMainTurnResponse(
-      wrap([{ receipt_id: 'rcpt_1', claim_kind: 'companion_renamed' }]),
-      [receipt],
-      context,
-    );
-    const malformed = validateMainTurnResponse('已经帮你写好了。', [receipt], context);
-    const correction = buildStructuredTurnCorrectionPrompt(['malformed_json'], [receipt]);
-    const issueStartsWith = (result, prefix) =>
-      result.ok === false &&
-      Array.isArray(result.issues) &&
-      result.issues.some((issue) => String(issue).startsWith(prefix));
-    return {
-      valid_ok: valid.ok === true,
-      forged_rejected:
-        forged.ok === false &&
-        Array.isArray(forged.issues) &&
-        forged.issues.includes('unknown_receipt:rcpt_forged'),
-      failed_status_rejected: issueStartsWith(failed, 'receipt_not_ok:'),
-      awaiting_status_rejected: issueStartsWith(awaiting, 'receipt_not_ok:'),
-      wrong_owner_rejected: issueStartsWith(wrongOwner, 'wrong_owner:'),
-      claim_kind_mismatch_rejected: issueStartsWith(kindMismatch, 'claim_kind_mismatch:'),
-      malformed_rejected:
-        malformed.ok === false &&
-        Array.isArray(malformed.issues) &&
-        malformed.issues.includes('malformed_json'),
-      runtime_confirmation_removed:
-        !('formatFinalTurnReply' in invariants) &&
-        !('buildSafeTurnFallback' in invariants) &&
-        !('renderRuntimeConfirmationSegment' in invariants),
-      structured_failure_guidance: correction.includes(
-        'state failures and waiting-for-confirmation outcomes honestly',
-      ),
-    };
+    const receiptsMod = await importServer('interaction/action-receipts.js');
+    const agentCore = await importServer('interaction/agent-core.js');
+    const { ActionReceiptLedger, wrapToolsWithActionReceipts } = receiptsMod;
+    return withMemoryDb(async (db) => {
+      const ledger = new ActionReceiptLedger({
+        db,
+        turnId: 'turn_eval_1',
+        threadId: 'thread_main',
+      });
+      const wrapped = wrapToolsWithActionReceipts(
+        {
+          update_preference: {
+            execute: async () => ({ ok: true, key: '提醒时间' }),
+          },
+          propose_personality_edit: {
+            execute: async () => ({ ok: true, doc_key: 'SOUL.md', requires_confirmation: true }),
+          },
+          manage_watch: {
+            execute: async () => ({ ok: false, error: 'not_found' }),
+          },
+          tidy_memory: {
+            execute: async () => ({ ok: true, dry_run: true }),
+          },
+        },
+        ledger,
+      );
+      const okRes = await wrapped.update_preference.execute(
+        { key: '提醒时间', value: '晚间' },
+        { toolCallId: 'tc_ok' },
+      );
+      const pendingRes = await wrapped.propose_personality_edit.execute(
+        { doc_key: 'SOUL.md', proposed_content_md: 'x' },
+        { toolCallId: 'tc_pending' },
+      );
+      const failRes = await wrapped.manage_watch.execute(
+        { action: 'update', goal_id: 'gol_missing' },
+        { toolCallId: 'tc_fail' },
+      );
+      const dryRunRes = await wrapped.tidy_memory.execute(
+        { dry_run: true },
+        { toolCallId: 'tc_dry' },
+      );
+      const persistedRows = db
+        .prepare('SELECT receipt_id, status, effect_kind FROM action_receipts WHERE turn_id = ?')
+        .all('turn_eval_1');
+      return {
+        ok_receipt_attached:
+          okRes?.action_receipt?.status === 'ok' &&
+          okRes?.action_receipt?.effect_kind === 'preference_updated',
+        awaiting_receipt_attached: pendingRes?.action_receipt?.status === 'awaiting_approval',
+        failed_receipt_attached: failRes?.action_receipt?.status === 'failed',
+        dry_run_skipped: dryRunRes?.action_receipt === undefined,
+        persisted_count_matches: persistedRows.length === 3 && ledger.list().length === 3,
+        runtime_confirmation_removed:
+          !('formatFinalTurnReply' in invariants) &&
+          !('buildSafeTurnFallback' in invariants) &&
+          !('renderRuntimeConfirmationSegment' in invariants),
+        direct_json_contract_removed: !('AILORA_DIRECT_TURN_RESPONSE_CONTRACT' in agentCore),
+      };
+    });
   },
 
   async chat_tool_boundary() {

@@ -660,11 +660,15 @@ describe('Phase 0 critical security, egress capability, and onboarding regressio
       expect(rawRes.headers.get('content-security-policy')).toContain('sandbox');
       expect(rawRes.headers.get('content-disposition')).toContain('attachment');
 
-      // SPA HTML includes configured bundle wildcard origin in connect-src and microphone=(self) in Permissions-Policy.
+      // SPA HTML includes configured bundle wildcard origin in connect-src, allows inline
+      // script inheritance for null-origin srcdoc micro-card previews without unsafe-eval,
+      // and exposes microphone=(self) in Permissions-Policy.
       const indexRes = await ctx.app.request('/');
       expect(indexRes.status).toBe(200);
       const csp = indexRes.headers.get('content-security-policy') ?? '';
       expect(csp).toContain('https://*.bundles.example.com');
+      expect(csp).toContain("script-src 'self' 'unsafe-inline'");
+      expect(csp).not.toContain('unsafe-eval');
       expect(indexRes.headers.get('permissions-policy')).toContain('microphone=(self)');
     } finally {
       ctx.cleanup();

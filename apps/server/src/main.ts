@@ -702,10 +702,10 @@ export function startAiloraServer(
           });
           return {
             deliverToChat: false,
-            action: presented.action,
-            safeSummaryKey: presented.safeSummaryKey,
+            action: request.runtimeAction,
+            safeSummaryKey: request.runtimeSafeSummaryKey,
             presentationText: '',
-            includeDeliverables: false,
+            includeDeliverables: presented.includeDeliverables,
             errorState: presented.errorState,
           };
         }
@@ -1030,6 +1030,7 @@ export function startAiloraServer(
     runControl,
     quiesceRunSandboxJobs,
     progress,
+    logger,
     runtimeProfiles: () => workerRuntimeRegistry.listProfiles(),
     sandboxStatus: () => sandboxStatusProbe.awaitStatus({ maxAgeMs: 15_000 }),
     pluginFetchArchive: (input) =>

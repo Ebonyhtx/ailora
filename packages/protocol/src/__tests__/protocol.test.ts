@@ -1513,9 +1513,27 @@ describe('@ailora/protocol ADR-0041/0042 verification contracts', () => {
       artifact_kinds: ['markdown_document', 'markdown_document', 'markdown_document'],
       acceptance_criteria: [],
     });
-    expect(multi.route).toBe('independent_eval');
-    expect(multi.matched_rule_id).toBe('R-EVAL-01');
-    expect(multi.reason_codes).toEqual(['multi_artifact']);
+    expect(multi.route).toBe('surface_only');
+    expect(multi.matched_rule_id).toBe('R-SURFACE-01');
+    expect(multi.reason_codes).toEqual(['surface_only_multi_artifact']);
+
+    const multiMixed = deriveRouteDecision({
+      deliverable_count: 2,
+      artifact_kinds: ['markdown_document', 'code_patch'],
+      acceptance_criteria: [],
+    });
+    expect(multiMixed.route).toBe('independent_eval');
+    expect(multiMixed.matched_rule_id).toBe('R-EVAL-01');
+    expect(multiMixed.reason_codes).toEqual(['multi_artifact', 'artifact_kind_not_allowlisted']);
+
+    const multiHeterogeneousSurface = deriveRouteDecision({
+      deliverable_count: 2,
+      artifact_kinds: ['csv_data', 'markdown_document'],
+      acceptance_criteria: [],
+    });
+    expect(multiHeterogeneousSurface.route).toBe('independent_eval');
+    expect(multiHeterogeneousSurface.matched_rule_id).toBe('R-EVAL-01');
+    expect(multiHeterogeneousSurface.reason_codes).toEqual(['multi_artifact']);
 
     const codePatch = deriveRouteDecision({
       deliverable_count: 1,

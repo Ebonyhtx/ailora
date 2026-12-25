@@ -3002,7 +3002,9 @@ export class RunWorker {
             baseRev: boundGoalBaseRev,
             runId: run.id,
             artifacts: pipelineResult.res.artifacts ?? [],
-            summary: pipelineResult.presentationText || pipelineResult.res.summary,
+            summary: pipelineResult.errorState
+              ? run.title
+              : pipelineResult.presentationText || pipelineResult.res.summary,
             attentionGate: this.options?.attentionGate,
           });
         }
@@ -3036,19 +3038,36 @@ export class RunWorker {
       const presentationError = pipelineResult.errorState;
       const finalSummary = pipelineResult.presentationText || pipelineResult.res.summary;
       if (finalSummary && !presentationError) persistSummary(finalSummary);
-      if (presentationError) {
+      const preserveCompletedOnPresentationError =
+        pipelineResult.runStatus === 'completed' &&
+        pipelineResult.action === 'deliver' &&
+        pipelineResult.res.status === 'completed';
+      if (
+        pipelineResult.runStatus === 'completed' &&
+        (!presentationError || preserveCompletedOnPresentationError)
+      ) {
+        // ADR-0089: a presentation prose failure never retroactively fails an already-completed
+        // verified deliverable run; keep the true completion/acceptance status and still deliver
+        // deterministic deliverable cards below, while clearing raw worker summary_md so
+        // unvetted subagent prose never leaks to Goal/Footprint surfaces.
+        this.store.transitionRun(run.id, 'completed', {
+          currentRound: Math.max(1, roundsSeen),
+          reason: presentationError
+            ? 'worker_completed_presentation_unavailable'
+            : 'worker_completed',
+          acceptanceStatus: pipelineResult.acceptanceStatus,
+        });
+        if (presentationError) {
+          this.db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run('', run.id);
+        }
+      } else if (presentationError) {
         this.store.transitionRun(run.id, 'failed', {
           currentRound: Math.max(1, roundsSeen),
           reason: 'presentation_unavailable',
-          acceptanceStatus: 'failed',
+          acceptanceStatus:
+            pipelineResult.acceptanceStatus === 'env_unavailable' ? 'env_unavailable' : 'failed',
         });
         this.db.prepare('UPDATE runs SET summary_md = ? WHERE id = ?').run('', run.id);
-      } else if (pipelineResult.runStatus === 'completed') {
-        this.store.transitionRun(run.id, 'completed', {
-          currentRound: Math.max(1, roundsSeen),
-          reason: 'worker_completed',
-          acceptanceStatus: pipelineResult.acceptanceStatus,
-        });
       } else if (
         pipelineResult.safeSummaryKey === 'budget_checkpoint' &&
         !latestRun.parent_run_id
@@ -3087,6 +3106,20 @@ export class RunWorker {
         this.postRunReplyToThread(deliveryThreadId, run.id, finalSummary, nowIso, {
           includeDeliverables: pipelineResult.includeDeliverables,
           messageRunId: rootWorkerRun ? run.id : null,
+          acceptanceStatus: pipelineResult.acceptanceStatus,
+        });
+      } else if (
+        presentationError &&
+        preserveCompletedOnPresentationError &&
+        pipelineResult.includeDeliverables &&
+        !isReminderRun &&
+        !isRoutineRun &&
+        rootWorkerRun
+      ) {
+        // Deliver deterministic board_preview / delivery_group blocks with zero fabricated prose.
+        this.postRunReplyToThread(deliveryThreadId, run.id, '', nowIso, {
+          includeDeliverables: true,
+          messageRunId: run.id,
           acceptanceStatus: pipelineResult.acceptanceStatus,
         });
       }

@@ -13,14 +13,14 @@ const PLAIN_TOOL_PATTERN = CANONICAL_TOOL_NAMES.filter((name) => !name.includes(
   .join('|');
 
 /**
- * ADR-0041 §6/§8: `containsInternalFailureLeak` is demoted to a last-resort fail-closed guard
- * on final output only. Vocabulary is narrowed to internal identifiers/error codes/paths and
- * tool identifiers; ordinary product words (浏览器/验证/校验/不可用/循环/超时...) are allowed so
- * legitimate model prose is not replaced by fallback. A new leak means the upstream handoff /
- * presentation boundary failed and must be fixed there with a regression test.
+ * ADR-0041 §6/§8 & ADR-0089: `containsInternalFailureLeak` is a last-resort fail-closed guard
+ * on final presentation output only. Vocabulary is restricted strictly to unambiguous internal
+ * runtime identifiers, error codes, vault URIs, internal paths, and tool names; ordinary
+ * technical/domain words (worker, sandbox, 沙箱, acceptance, 验收, SQLite, Vault, Router,
+ * Exception, TypeError, etc.) are permitted so legitimate user-topic answers are never rejected.
  */
 const FORBIDDEN_USER_FACING_RE = new RegExp(
-  '(?:ERR_[A-Z0-9_]+|errorCode|error_code|worker|sidecar|CDP|loop_guard|loop guard|managed browser|沙箱|sandbox|tool_call|工具调用|acceptance|验收|SQLite|Vault|Router|Steward|Outbox|Prompt Cache|Exception|Traceback|TypeError|ReferenceError|错误码|退出码|堆栈|崩溃|internal_(?:worker_report|failure_note)|\\b(?:run|brd|lib|gol|rtn|msg|thread|card|dg|tr)_[A-Za-z0-9-]{4,}\\b|\\b(?:tasks|library|memory|notes|vault|workspace|logs)/[^\\s]+' +
+  '(?:ERR_[A-Z0-9_]+|errorCode|error_code|loop_guard|WorkerAdapter|Outbox|Prompt Cache|cred://|internal_(?:worker_report|failure_note)|\\b(?:run|brd|lib|gol|rtn|msg|thread|card|dg|tr)_[A-Za-z0-9-]{4,}\\b|\\b(?:tasks|library|memory|notes|vault|workspace|logs)/[^\\s]+' +
     (SNAKE_CASE_TOOL_PATTERN ? `|\\b(?:${SNAKE_CASE_TOOL_PATTERN})\\b` : '') +
     ')',
   'i',

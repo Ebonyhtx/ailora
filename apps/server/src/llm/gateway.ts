@@ -24,7 +24,6 @@ import {
   assertCandidateEndpointSafe,
   buildProviderOptionsForRoute,
   classifyErrorDetails,
-  classifyModelError,
   compactPromptCacheToolInputHistory,
   createEmbeddingModelForRoute,
   createLanguageModelForRoute,
@@ -340,8 +339,8 @@ export class ModelGateway {
   private readonly admission: ModelRequestAdmission;
 
   constructor(private readonly options: ModelGatewayOptions) {
-    this.maxAttemptsPerRoute = options.maxAttemptsPerRoute ?? 2;
-    this.baseBackoffMs = options.baseBackoffMs ?? 150;
+    this.maxAttemptsPerRoute = options.maxAttemptsPerRoute ?? 3;
+    this.baseBackoffMs = options.baseBackoffMs ?? 250;
     this.rateLimitBackoffMs = options.rateLimitBackoffMs ?? 2_000;
     this.admission =
       options.admission ??
@@ -1277,14 +1276,63 @@ export class ModelGateway {
     return `${candidate.provider}:${candidate.baseUrl ?? ''}:${candidate.modelId}`;
   }
 
-  private cooldownSignature(candidate: ModelRouteCandidate): string {
-    // Account/credential-scoped: an exhausted balance or invalid key applies to every model
-    // profile sharing that credential, so cooling the whole route pool avoids hammering it.
-    return `${candidate.provider}:${candidate.baseUrl ?? ''}:${candidate.credentialHandle}`;
+  private credentialCooldownSignature(candidate: ModelRouteCandidate): string {
+    // Account/credential-scoped: invalid key or exhausted balance applies to every model
+    // profile sharing that credential.
+    return `cred:${candidate.provider}:${candidate.baseUrl ?? ''}:${candidate.credentialHandle}`;
   }
 
-  private isRouteCooling(candidate: ModelRouteCandidate): boolean {
-    return (this.providerCooldownUntil.get(this.cooldownSignature(candidate)) ?? 0) > Date.now();
+  private modelCooldownSignature(candidate: ModelRouteCandidate): string {
+    // Model-scoped: rate limits, overload, timeouts, or network blips on one model on a
+    // shared relay key must not block failover to sibling models on the same key.
+    return `route:${candidate.provider}:${candidate.baseUrl ?? ''}:${candidate.modelId}:${candidate.credentialHandle}`;
+  }
+
+  private cooldownSignatureForError(
+    candidate: ModelRouteCandidate,
+    errorClass: ReturnType<typeof classifyErrorDetails>['errorClass'],
+  ): string {
+    if (errorClass === 'auth' || errorClass === 'billing') {
+      return this.credentialCooldownSignature(candidate);
+    }
+    return this.modelCooldownSignature(candidate);
+  }
+
+  private isRouteCooling(candidate: ModelRouteCandidate, now = Date.now()): boolean {
+    return (
+      (this.providerCooldownUntil.get(this.credentialCooldownSignature(candidate)) ?? 0) > now ||
+      (this.providerCooldownUntil.get(this.modelCooldownSignature(candidate)) ?? 0) > now
+    );
+  }
+
+  private clearRouteCooldown(candidate: ModelRouteCandidate): void {
+    this.providerCooldownUntil.delete(this.modelCooldownSignature(candidate));
+    this.providerCooldownUntil.delete(this.credentialCooldownSignature(candidate));
+  }
+
+  private hasFailedCandidateSignature(
+    failedSignatures: ReadonlySet<string>,
+    candidate: ModelRouteCandidate,
+  ): boolean {
+    return (
+      failedSignatures.has(this.credentialCooldownSignature(candidate)) ||
+      failedSignatures.has(this.modelCooldownSignature(candidate))
+    );
+  }
+
+  private computeRetryDelayMs(
+    attempt: number,
+    details: ReturnType<typeof classifyErrorDetails>,
+  ): number {
+    const expMs =
+      this.baseBackoffMs > 0
+        ? Math.min(30_000, this.baseBackoffMs * 2 ** Math.max(0, attempt - 1))
+        : 0;
+    const jitteredMs = expMs > 0 ? Math.round(expMs * (0.75 + Math.random() * 0.5)) : 0;
+    if (details.errorClass === 'rate_limit') {
+      return Math.max(jitteredMs, details.retryAfterMs ?? this.rateLimitBackoffMs);
+    }
+    return Math.max(jitteredMs, details.retryAfterMs ?? 0);
   }
 
   private getStripFieldsForRoute(candidate: ModelRouteCandidate): Set<string> {
@@ -1313,11 +1361,16 @@ export class ModelGateway {
     bindings: readonly ResolvedModelBinding[],
   ): readonly ResolvedModelBinding[] {
     const now = Date.now();
-    const healthy = bindings.filter((binding) => {
-      const until = this.providerCooldownUntil.get(this.cooldownSignature(binding.candidate)) ?? 0;
-      return until <= now;
-    });
+    const healthy = bindings.filter((binding) => !this.isRouteCooling(binding.candidate, now));
     return healthy.length > 0 ? healthy : bindings;
+  }
+
+  private filterCandidatesByCooldown(
+    candidates: readonly ModelRouteCandidate[],
+  ): readonly ModelRouteCandidate[] {
+    const now = Date.now();
+    const healthy = candidates.filter((candidate) => !this.isRouteCooling(candidate, now));
+    return healthy.length > 0 ? healthy : candidates;
   }
 
   private computePrefixBreakAndStatus(params: {
@@ -1380,10 +1433,14 @@ export class ModelGateway {
 
     for (const binding of candidates) {
       const candidate = binding.candidate;
-      // Auth/billing/quota cooldowns apply to the provider credential; skip sibling profiles
-      // that share a credential that just failed in this call.
-      const signature = this.cooldownSignature(candidate);
-      if (failedSignatures.has(signature) && this.isRouteCooling(candidate)) continue;
+      // Skip profiles whose credential (auth/billing) or exact model route already failed and
+      // is cooling down during this call.
+      if (
+        this.hasFailedCandidateSignature(failedSignatures, candidate) &&
+        this.isRouteCooling(candidate)
+      ) {
+        continue;
+      }
       let didRepairReasoning = false;
       for (let attempt = 1; attempt <= this.maxAttemptsPerRoute; attempt++) {
         const startedAt = performance.now();
@@ -1778,6 +1835,7 @@ export class ModelGateway {
           const costUsd = usageRecord.costUsd;
           const thinkStats = usageRecord.thinkingTokens;
 
+          this.clearRouteCooldown(candidate);
           return {
             text: cleanText,
             provider: candidate.provider,
@@ -1802,17 +1860,20 @@ export class ModelGateway {
             throw rawErr;
           }
           const details = classifyErrorDetails(rawErr, req.traceId);
+          if (req.abortSignal?.aborted) {
+            throw details.error;
+          }
           lastError = details.error;
           if (details.cooldownMs > 0) {
-            const signature = this.cooldownSignature(candidate);
+            const signature = this.cooldownSignatureForError(candidate, details.errorClass);
             failedSignatures.add(signature);
             this.providerCooldownUntil.set(signature, Date.now() + details.cooldownMs);
           }
 
           // Route-level failures (auth, billing, quota, invalid request, network, etc.) fall
           // through to the next configured candidate profile instead of aborting the whole
-          // tier. Only transient rate/overload/timeout errors retry the same route; auth,
-          // billing and quota are intentionally not hammered again on the broken credential.
+          // tier. Only transient rate/overload/timeout/network errors retry the same route;
+          // auth, billing and quota are intentionally not hammered again on the broken credential.
           const retrySameRoute =
             details.error.retryable &&
             details.errorClass !== 'auth' &&
@@ -1820,13 +1881,7 @@ export class ModelGateway {
             details.errorClass !== 'quota' &&
             attempt < this.maxAttemptsPerRoute;
           if (retrySameRoute) {
-            const retryDelayMs =
-              details.errorClass === 'rate_limit'
-                ? Math.max(
-                    this.baseBackoffMs * attempt,
-                    details.retryAfterMs ?? this.rateLimitBackoffMs,
-                  )
-                : Math.max(this.baseBackoffMs * attempt, details.retryAfterMs ?? 0);
+            const retryDelayMs = this.computeRetryDelayMs(attempt, details);
             await sleepWithAbort(retryDelayMs, req.abortSignal);
             continue;
           }
@@ -1835,7 +1890,12 @@ export class ModelGateway {
       }
     }
 
-    throw lastError ?? new AiloraError('ERR_LLM_INVALID', 'No candidate model routes succeeded');
+    throw (
+      lastError ??
+      new AiloraError('ERR_LLM_INVALID', 'No candidate model routes succeeded', {
+        ...(candidates.length === 0 ? { details: { reason: 'unconfigured' } } : {}),
+      })
+    );
   }
 
   async streamText(req: GenerateChatRequest): Promise<StreamChatHandle> {
@@ -1858,7 +1918,9 @@ export class ModelGateway {
     }
     const candidates = this.filterBindingsByCooldown(visionBindings);
     if (candidates.length === 0) {
-      throw new AiloraError('ERR_LLM_INVALID', `No model configured for tier "${req.tier}"`);
+      throw new AiloraError('ERR_LLM_INVALID', `No model configured for tier "${req.tier}"`, {
+        details: { reason: 'unconfigured' },
+      });
     }
 
     const layer = resolveLayerFromRequest(req.layer, req.plane);
@@ -1876,8 +1938,9 @@ export class ModelGateway {
       candidate: ModelRouteCandidate,
       details: ReturnType<typeof classifyErrorDetails>,
     ): void => {
+      if (req.abortSignal?.aborted) return;
       if (details.cooldownMs > 0) {
-        const signature = this.cooldownSignature(candidate);
+        const signature = this.cooldownSignatureForError(candidate, details.errorClass);
         failedSignatures.add(signature);
         this.providerCooldownUntil.set(signature, Date.now() + details.cooldownMs);
       }
@@ -2031,16 +2094,33 @@ export class ModelGateway {
 
     let activeSlot: Slot = createSlot(candidates[0]!);
     let activeResult!: OpenedStream;
-    // If the chosen profile rejects the initial request (e.g. exhausted account balance, bad
-    // API key, unsupported body field), try the next configured route before surfacing an error.
+    let initialOpenAttempt = 1;
+    // If the chosen profile rejects the initial request (e.g. transient rate/network error,
+    // exhausted balance, bad key, unsupported field), retry transient errors with backoff on
+    // the same route before failing over to the next configured candidate.
     for (;;) {
       try {
         activeResult = await activeSlot.open(activeSlot.stripFields);
         break;
       } catch (err) {
         const details = classifyErrorDetails(err, req.traceId);
+        if (req.abortSignal?.aborted) {
+          throw details.error;
+        }
         recordFailure(activeSlot.candidate, details);
         if (details.reasoningReplayRejected && !sawStepActivity && activeSlot.repairReasoning()) {
+          continue;
+        }
+        const transientOpenRetryable =
+          details.error.retryable &&
+          details.errorClass !== 'auth' &&
+          details.errorClass !== 'billing' &&
+          details.errorClass !== 'quota' &&
+          initialOpenAttempt < this.maxAttemptsPerRoute;
+        if (transientOpenRetryable) {
+          const retryDelayMs = this.computeRetryDelayMs(initialOpenAttempt, details);
+          initialOpenAttempt += 1;
+          await sleepWithAbort(retryDelayMs, req.abortSignal);
           continue;
         }
         let nextSlot: Slot | null = null;
@@ -2048,12 +2128,13 @@ export class ModelGateway {
           candidateIndex += 1;
           const nextBinding = candidates[candidateIndex]!;
           if (
-            failedSignatures.has(this.cooldownSignature(nextBinding.candidate)) &&
+            this.hasFailedCandidateSignature(failedSignatures, nextBinding.candidate) &&
             this.isRouteCooling(nextBinding.candidate)
           ) {
             continue;
           }
           nextSlot = createSlot(nextBinding);
+          initialOpenAttempt = 1;
           break;
         }
         if (!nextSlot) throw details.error;
@@ -2083,28 +2164,46 @@ export class ModelGateway {
             }
           }
           while (candidateIndex + 1 < candidates.length) {
+            if (req.abortSignal?.aborted) return false;
             candidateIndex += 1;
             const nextBinding = candidates[candidateIndex]!;
             if (
-              failedSignatures.has(this.cooldownSignature(nextBinding.candidate)) &&
+              this.hasFailedCandidateSignature(failedSignatures, nextBinding.candidate) &&
               this.isRouteCooling(nextBinding.candidate)
             ) {
               continue;
             }
             const nextSlot = createSlot(nextBinding);
-            try {
-              activeResult = await nextSlot.open(nextSlot.stripFields);
-              activeSlot = nextSlot;
-              innerIter = activeResult.textStream[Symbol.asyncIterator]();
-              streamProjector = createStreamProjector();
-              retriedOn400 = false;
-              flushedRemainder = false;
-              sawStepActivity = false;
-              sameRouteAttempt = 1;
-              return true;
-            } catch (openErr) {
-              const openDetails = classifyErrorDetails(openErr, req.traceId);
-              recordFailure(nextSlot.candidate, openDetails);
+            for (let openAttempt = 1; openAttempt <= this.maxAttemptsPerRoute; openAttempt += 1) {
+              try {
+                activeResult = await nextSlot.open(nextSlot.stripFields);
+                activeSlot = nextSlot;
+                innerIter = activeResult.textStream[Symbol.asyncIterator]();
+                streamProjector = createStreamProjector();
+                retriedOn400 = false;
+                flushedRemainder = false;
+                sawStepActivity = false;
+                sameRouteAttempt = 1;
+                return true;
+              } catch (openErr) {
+                const openDetails = classifyErrorDetails(openErr, req.traceId);
+                if (req.abortSignal?.aborted) throw openDetails.error;
+                recordFailure(nextSlot.candidate, openDetails);
+                const retryNextOpen =
+                  openDetails.error.retryable &&
+                  openDetails.errorClass !== 'auth' &&
+                  openDetails.errorClass !== 'billing' &&
+                  openDetails.errorClass !== 'quota' &&
+                  openAttempt < this.maxAttemptsPerRoute;
+                if (retryNextOpen) {
+                  await sleepWithAbort(
+                    this.computeRetryDelayMs(openAttempt, openDetails),
+                    req.abortSignal,
+                  );
+                  continue;
+                }
+                break;
+              }
             }
           }
           return false;
@@ -2120,6 +2219,7 @@ export class ModelGateway {
                   if (slotError !== null) {
                     throw slotError;
                   }
+                  this.clearRouteCooldown(activeSlot.candidate);
                   if (!flushedRemainder) {
                     flushedRemainder = true;
                     const tail = streamProjector.flush();
@@ -2129,6 +2229,7 @@ export class ModelGateway {
                   }
                   return { value: undefined, done: true };
                 }
+                this.clearRouteCooldown(activeSlot.candidate);
                 const sanitizedDelta = streamProjector.push(step.value ?? '');
                 if (!sanitizedDelta) {
                   continue;
@@ -2137,6 +2238,9 @@ export class ModelGateway {
                 return { value: sanitizedDelta, done: false };
               } catch (err) {
                 const details = classifyErrorDetails(err, req.traceId);
+                if (req.abortSignal?.aborted) {
+                  throw details.error;
+                }
                 recordFailure(activeSlot.candidate, details);
                 if (details.error.code === 'ERR_LLM_OUTPUT_BUDGET') {
                   throw details.error;
@@ -2157,6 +2261,7 @@ export class ModelGateway {
                       continue;
                     } catch (retryErr) {
                       const retryDetails = classifyErrorDetails(retryErr, req.traceId);
+                      if (req.abortSignal?.aborted) throw retryDetails.error;
                       recordFailure(activeSlot.candidate, retryDetails);
                       if (!emittedAny && !sawStepActivity && (await advanceCandidate())) {
                         continue;
@@ -2187,6 +2292,7 @@ export class ModelGateway {
                     continue;
                   } catch (retryErr) {
                     const retryDetails = classifyErrorDetails(retryErr, req.traceId);
+                    if (req.abortSignal?.aborted) throw retryDetails.error;
                     recordFailure(activeSlot.candidate, retryDetails);
                     if (!emittedAny && !sawStepActivity && (await advanceCandidate())) {
                       continue;
@@ -2208,14 +2314,8 @@ export class ModelGateway {
                   transientRetryable &&
                   sameRouteAttempt < this.maxAttemptsPerRoute
                 ) {
+                  const retryDelayMs = this.computeRetryDelayMs(sameRouteAttempt, details);
                   sameRouteAttempt += 1;
-                  const retryDelayMs =
-                    details.errorClass === 'rate_limit'
-                      ? Math.max(
-                          this.baseBackoffMs * sameRouteAttempt,
-                          details.retryAfterMs ?? this.rateLimitBackoffMs,
-                        )
-                      : Math.max(this.baseBackoffMs * sameRouteAttempt, details.retryAfterMs ?? 0);
                   await sleepWithAbort(retryDelayMs, req.abortSignal);
                   try {
                     activeResult = await activeSlot.open(activeSlot.stripFields);
@@ -2225,6 +2325,7 @@ export class ModelGateway {
                     continue;
                   } catch (retryErr) {
                     const retryDetails = classifyErrorDetails(retryErr, req.traceId);
+                    if (req.abortSignal?.aborted) throw retryDetails.error;
                     recordFailure(activeSlot.candidate, retryDetails);
                     if (!emittedAny && !sawStepActivity && (await advanceCandidate())) {
                       continue;
@@ -2287,6 +2388,7 @@ export class ModelGateway {
           const costUsd = usageRecord.costUsd;
           const thinkStats = usageRecord.thinkingTokens;
 
+          this.clearRouteCooldown(activeSlot.candidate);
           return {
             text,
             provider: activeSlot.candidate.provider,
@@ -2301,7 +2403,9 @@ export class ModelGateway {
           };
         } catch (err) {
           const details = classifyErrorDetails(err, req.traceId);
-          recordFailure(activeSlot.candidate, details);
+          if (!req.abortSignal?.aborted) {
+            recordFailure(activeSlot.candidate, details);
+          }
           throw details.error;
         }
       },
@@ -2310,59 +2414,96 @@ export class ModelGateway {
 
   async embed(req: EmbedRequest): Promise<EmbedResponse> {
     this.assertModelConfigHealthy();
-    const candidates = this.getCandidates('embedding');
-    const primary = candidates[0];
-    if (!primary) {
-      throw new AiloraError('ERR_LLM_INVALID', 'No embedding model configured');
+    const candidates = this.filterCandidatesByCooldown(this.getCandidates('embedding'));
+    if (candidates.length === 0) {
+      throw new AiloraError('ERR_LLM_INVALID', 'No embedding model configured', {
+        details: { reason: 'unconfigured' },
+      });
     }
 
     const layer = resolveLayerFromRequest(req.layer, req.plane);
-    const startedAt = performance.now();
-    try {
-      const model = await this.getEmbeddingModel(primary);
-      const res = await embed({
-        model,
-        value: req.value,
-        maxRetries: 0,
-        ...(req.dimensions !== undefined ? { providerOptions: {} } : {}),
-        ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
-      });
+    let lastError: AiloraError | null = null;
+    const failedSignatures = new Set<string>();
 
-      const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
-      const inputTokens = res.usage.tokens;
-      const costUsd = estimateCostUsd(primary, {
-        inputTokens,
-        outputTokens: 0,
-        cacheReadTokens: 0,
-        timestamp: new Date().toISOString(),
-      });
+    for (const candidate of candidates) {
+      if (
+        this.hasFailedCandidateSignature(failedSignatures, candidate) &&
+        this.isRouteCooling(candidate)
+      ) {
+        continue;
+      }
+      for (let attempt = 1; attempt <= this.maxAttemptsPerRoute; attempt++) {
+        const startedAt = performance.now();
+        try {
+          const model = await this.getEmbeddingModel(candidate);
+          const res = await embed({
+            model,
+            value: req.value,
+            maxRetries: 0,
+            ...(req.dimensions !== undefined ? { providerOptions: {} } : {}),
+            ...(req.abortSignal !== undefined ? { abortSignal: req.abortSignal } : {}),
+          });
 
-      this.recordUsageRow({
-        runId: req.runId,
-        plane: req.plane,
-        layer,
-        usageScope: deriveUsageScope(req, layer),
-        provider: primary.provider,
-        model: primary.modelId,
-        inputTokens,
-        outputTokens: 0,
-        cacheReadTokens: 0,
-        cacheStatus: 'unknown',
-        latencyMs,
-        costUsd,
-      });
+          const latencyMs = Math.max(1, Math.round(performance.now() - startedAt));
+          const inputTokens = res.usage.tokens;
+          const costUsd = estimateCostUsd(candidate, {
+            inputTokens,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            timestamp: new Date().toISOString(),
+          });
 
-      return {
-        embedding: res.embedding,
-        provider: primary.provider,
-        model: primary.modelId,
-        inputTokens,
-        costUsd,
-        latencyMs,
-      };
-    } catch (err) {
-      throw classifyModelError(err, req.traceId);
+          this.recordUsageRow({
+            runId: req.runId,
+            plane: req.plane,
+            layer,
+            usageScope: deriveUsageScope(req, layer),
+            provider: candidate.provider,
+            model: candidate.modelId,
+            inputTokens,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheStatus: 'unknown',
+            latencyMs,
+            costUsd,
+          });
+
+          this.clearRouteCooldown(candidate);
+          return {
+            embedding: res.embedding,
+            provider: candidate.provider,
+            model: candidate.modelId,
+            inputTokens,
+            costUsd,
+            latencyMs,
+          };
+        } catch (err) {
+          const details = classifyErrorDetails(err, req.traceId);
+          if (req.abortSignal?.aborted) {
+            throw details.error;
+          }
+          lastError = details.error;
+          if (details.cooldownMs > 0) {
+            const signature = this.cooldownSignatureForError(candidate, details.errorClass);
+            failedSignatures.add(signature);
+            this.providerCooldownUntil.set(signature, Date.now() + details.cooldownMs);
+          }
+          const retrySameRoute =
+            details.error.retryable &&
+            details.errorClass !== 'auth' &&
+            details.errorClass !== 'billing' &&
+            details.errorClass !== 'quota' &&
+            attempt < this.maxAttemptsPerRoute;
+          if (retrySameRoute) {
+            await sleepWithAbort(this.computeRetryDelayMs(attempt, details), req.abortSignal);
+            continue;
+          }
+          break;
+        }
+      }
     }
+
+    throw lastError ?? new AiloraError('ERR_LLM_INVALID', 'No embedding model routes succeeded');
   }
 
   getUsageSummary(sinceIso?: string): readonly UsageSummaryRow[] {

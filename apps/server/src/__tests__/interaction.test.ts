@@ -111,9 +111,9 @@ function createTestServer(
               {
                 type: 'text-delta',
                 id: 'm1',
-                delta: '{"action_claims":[],"reply_text":"Good morning, ',
+                delta: 'Good morning, ',
               },
-              { type: 'text-delta', id: 'm1', delta: 'desk is quiet."}' },
+              { type: 'text-delta', id: 'm1', delta: 'desk is quiet.' },
               { type: 'text-end', id: 'm1' },
               {
                 type: 'finish',
@@ -1433,10 +1433,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
                     {
                       type: 'text-delta',
                       id: 'm_order',
-                      delta: JSON.stringify({
-                        action_claims: [],
-                        reply_text: '好的，卡片放在下面，你随时点一下。',
-                      }),
+                      delta: '好的，卡片放在下面，你随时点一下。',
                     },
                     { type: 'text-end', id: 'm_order' },
                     {
@@ -2281,10 +2278,7 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
                     {
                       type: 'text-delta',
                       id: 'm_time',
-                      delta: JSON.stringify({
-                        action_claims: [],
-                        reply_text: '是三月一日上午发的。',
-                      }),
+                      delta: '是三月一日上午发的。',
                     },
                     { type: 'text-end', id: 'm_time' },
                     {
@@ -6216,6 +6210,14 @@ describe('Audit regressions (2026-12): goal lifecycle, attention unification, lo
       expect(containsInternalFailureLeak('读取 memory/notes.md 失败')).toBe(true);
       expect(containsInternalFailureLeak('see run_abcdef123456 for details')).toBe(true);
       expect(containsInternalFailureLeak('saved at tasks/run_abc/app/index.html')).toBe(true);
+      // ADR-0089: ordinary technical/domain vocabulary must NOT trigger false-positive leaks.
+      expect(containsInternalFailureLeak('在沙箱环境里调试 SQLite 与 TypeError 报错')).toBe(false);
+      expect(
+        containsInternalFailureLeak(
+          'Explain worker pools, sandbox isolation, Vault, and Exception handling',
+        ),
+      ).toBe(false);
+      expect(containsInternalFailureLeak('这份报告已经完成验收。')).toBe(false);
 
       const makeHandoff = (
         overrides: Partial<{

@@ -872,7 +872,7 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(h.store.requireRun(verificationRow.verifier_run_id).status).toBe('failed');
 
       const after = h.store.requireRun(run.id);
-      expect(after.acceptance_status).toBe('failed');
+      expect(after.acceptance_status).toBe('env_unavailable');
       const handoffRow = h.db
         .prepare('SELECT structured_json, acceptance FROM subagent_handoffs WHERE run_id = ?')
         .get(run.id) as { structured_json: string; acceptance: string };
@@ -3801,6 +3801,130 @@ describe('ADR-0041/0042 Phase 2 graded verification and acceptance pipeline', ()
       expect(bounded.reasons.every((entry) => entry.length === 500)).toBe(true);
       expect(bounded.required_changes).toHaveLength(16);
       expect(bounded.required_changes.every((entry) => entry.length === 500)).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('ADR-0089: preserves surface_only_unverified completed status and posts deterministic deliverables when presentation fails, while keeping crashed/downgraded runs failed (B2)', async () => {
+    const h = createPhase2Harness(() => textResponse('unused'));
+    try {
+      const adapterState = { calls: 0 };
+      const registry = new WorkerRegistry();
+      registry.register(makeMarkdownAdapter(adapterState));
+      const run = spawnPhase2Run(h.store, {
+        key: 'p2:adr0089-present-fail',
+        title: '验证通过但文案失败的交付',
+        intent: '写一份简短笔记',
+        brief: {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+        },
+      });
+      const worker = new RunWorker(h.db, h.store, h.gateway, undefined, {
+        dataDir: h.dir,
+        workerRegistry: registry,
+        onPresentation: async (request) => ({
+          deliverToChat: false,
+          action: request.runtimeAction,
+          safeSummaryKey: request.runtimeSafeSummaryKey,
+          presentationText: '',
+          includeDeliverables: request.includeDeliverables,
+          errorState: { code: 'presentation_unavailable', retryable: true },
+        }),
+      });
+      await worker.drainQueuedRuns(3);
+
+      const finalRun = h.store.requireRun(run.id);
+      expect(finalRun.status).toBe('completed');
+      expect(finalRun.acceptance_status).toBe('surface_only_unverified');
+      // R2-M1: raw worker res.summary must be cleared from runs.summary_md when presentation fails.
+      expect(finalRun.summary_md).toBe('');
+      const messages = h.db
+        .prepare("SELECT content_json FROM messages WHERE role = 'ailora' ORDER BY created_at ASC")
+        .all() as Array<{ content_json: string }>;
+      expect(messages).toHaveLength(1);
+      const payload = JSON.parse(messages[0]!.content_json) as {
+        text: string;
+        blocks?: Array<{ type: string }>;
+      };
+      // Zero fabricated runtime prose; deterministic delivery_group card still delivered.
+      expect(payload.text).toBe('');
+      expect(payload.blocks?.some((b) => b.type === 'delivery_group')).toBe(true);
+
+      // B2 regression: crashed worker (transient_provider -> blocked_needs_user / env_unavailable)
+      // that left a partial draft artifact + presentation failure MUST stay `failed` and NEVER
+      // post unverified crashed-worker drafts to chat.
+      const crashedRegistry = new WorkerRegistry();
+      crashedRegistry.register({
+        kind: 'builtin',
+        label: 'Crashed Draft Worker',
+        isAvailable: () => true,
+        execute: async (spec, ctx) => {
+          const draftBytes = Buffer.from('未写完的草稿', 'utf8');
+          const pub = ctx.deskBridge?.publishLibraryItem({
+            runId: spec.runId,
+            title: '半成品草稿.md',
+            artifactKind: 'markdown',
+            mimeType: 'text/markdown',
+            bytes: draftBytes,
+            tags: ['worker_deliverable'],
+            sourcePath: '半成品草稿.md',
+          });
+          ctx.deskBridge?.flushEvents();
+          const artifacts: WorkerDeliverable[] = pub
+            ? [
+                {
+                  path: pub.storagePath,
+                  title: '半成品草稿.md',
+                  artifactKind: 'markdown',
+                  mimeType: 'text/markdown',
+                  bytes: draftBytes.byteLength,
+                  libraryItemId: pub.libraryItemId,
+                },
+              ]
+            : [];
+          return {
+            status: 'failed',
+            summary: '模型超时中断',
+            artifacts,
+            acceptancePassed: false,
+            errorCode: 'ERR_LLM_TIMEOUT',
+            errorMessage: 'provider outage during worker turn',
+          };
+        },
+      });
+      const crashedRun = spawnPhase2Run(h.store, {
+        key: 'p2:adr0089-crashed-present-fail',
+        title: '中断的草稿任务',
+        intent: '写一份报告',
+        brief: {
+          deliverable_count: 1,
+          artifact_kind: 'markdown_document',
+          artifact_kinds: ['markdown_document'],
+        },
+      });
+      const crashedWorker = new RunWorker(h.db, h.store, h.gateway, undefined, {
+        dataDir: h.dir,
+        workerRegistry: crashedRegistry,
+        onPresentation: async (request) => ({
+          deliverToChat: false,
+          action: request.runtimeAction,
+          safeSummaryKey: request.runtimeSafeSummaryKey,
+          presentationText: '',
+          includeDeliverables: request.includeDeliverables,
+          errorState: { code: 'presentation_unavailable', retryable: true },
+        }),
+      });
+      await crashedWorker.drainQueuedRuns(3);
+
+      const crashedAfter = h.store.requireRun(crashedRun.id);
+      expect(crashedAfter.status).toBe('failed');
+      const crashedMessages = h.db
+        .prepare("SELECT content_json FROM messages WHERE run_id = ? AND role = 'ailora'")
+        .all(crashedRun.id) as Array<{ content_json: string }>;
+      expect(crashedMessages).toHaveLength(0);
     } finally {
       h.cleanup();
     }

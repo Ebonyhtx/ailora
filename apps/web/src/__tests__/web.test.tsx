@@ -7226,4 +7226,25 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
     expect(screen.queryByRole('button', { name: '恢复' })).toBeNull();
     expect(screen.queryByRole('button', { name: '恢复上一版本' })).toBeNull();
   });
+
+  it('ADR-0089: provides localized ZH/EN plain-language copy for every differentiated TurnErrorCode', () => {
+    const newCodes = [
+      'model_auth_failed',
+      'model_rate_limited',
+      'model_timeout',
+      'model_unconfigured',
+      'model_context_overflow',
+    ] as const;
+    for (const locale of ['zh-CN', 'en-US'] as const) {
+      const copy = getCopy(locale);
+      const rendered = new Set<string>();
+      for (const code of newCodes) {
+        const text = copy.turnErrorCopy[code];
+        expect(text.trim().length).toBeGreaterThan(5);
+        expect(text).not.toMatch(/ERR_|SQLite|Router|Outbox|WebSocket/i);
+        rendered.add(text);
+      }
+      expect(rendered.size).toBe(newCodes.length);
+    }
+  });
 });

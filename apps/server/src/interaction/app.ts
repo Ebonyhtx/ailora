@@ -672,9 +672,14 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
             }`,
           ].join(' ')
         : '';
+      // W3C CSP3: `<iframe sandbox="allow-scripts" srcdoc="...">` micro-card previews inherit the
+      // parent document's CSP intersected with their own micro-card CSP meta tag. Keeping
+      // `'unsafe-inline'` in `script-src` (without `'unsafe-eval'` or external origins) allows
+      // null-origin `srcdoc` micro-cards to execute their inline script while still blocking
+      // external scripts, `eval`, plugins, base-URI hijacking, and framing on the host shell.
       const mainAppCsp = [
         "default-src 'self'",
-        "script-src 'self'",
+        "script-src 'self' 'unsafe-inline'",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
         "media-src 'self' blob: data:",

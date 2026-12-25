@@ -154,6 +154,33 @@ export const ContentBlockSchema = z.union([CoreContentBlockSchema, DeclarativeUi
 
 export type ContentBlock = z.infer<typeof ContentBlockSchema>;
 
+/**
+ * Compact LLM tool-calling schema for `present_media.blocks[]` (ADR-0089).
+ * Excludes server-only `delivery_group` and avoids duplicating the 14-branch discriminated union
+ * JSON schema on every direct turn; the runtime still enforces full `ContentBlockSchema` and
+ * `DeclarativeUiComponentSchema` validation atomically before emitting any block.
+ */
+export const PresentMediaBlockSchema = z
+  .object({
+    type: z.enum([
+      'text',
+      'image',
+      'gallery',
+      'video',
+      'audio',
+      'file',
+      'table',
+      'chart',
+      'board_preview',
+      'citation',
+      'comparison_table',
+      'slider',
+      'rating',
+    ]),
+  })
+  .passthrough();
+export type PresentMediaBlock = z.infer<typeof PresentMediaBlockSchema>;
+
 export const InteractionQuestionOptionSchema = z
   .object({
     id: z.string().min(1).max(80),

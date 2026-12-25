@@ -22,18 +22,16 @@ const cases = [
       r.ordinary_kind === 'direct',
   },
   {
-    name: '02 Action receipt contract rejects forged/failed/awaiting/wrong-owner/mismatched claims and malformed output; runtime fallback copy stays removed',
+    name: '02 Action receipt ledger records unforgeable ok/awaiting/failed receipts, skips dry runs, and drops strict JSON direct-turn wrapper & runtime fallback copy',
     gate: 'action_receipt_contract',
     check: (r) =>
-      r.valid_ok === true &&
-      r.forged_rejected === true &&
-      r.failed_status_rejected === true &&
-      r.awaiting_status_rejected === true &&
-      r.wrong_owner_rejected === true &&
-      r.claim_kind_mismatch_rejected === true &&
-      r.malformed_rejected === true &&
+      r.ok_receipt_attached === true &&
+      r.awaiting_receipt_attached === true &&
+      r.failed_receipt_attached === true &&
+      r.dry_run_skipped === true &&
+      r.persisted_count_matches === true &&
       r.runtime_confirmation_removed === true &&
-      r.structured_failure_guidance === true,
+      r.direct_json_contract_removed === true,
   },
   {
     name: '03 Turn tool profile stays read/present/delegate only (no write/edit/shell/external)',

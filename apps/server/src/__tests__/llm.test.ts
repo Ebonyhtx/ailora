@@ -4595,4 +4595,417 @@ describe('ADR-0075 user-authoritative reasoning binding', () => {
       db.close();
     }
   });
+
+  it('ADR-0089: estimates conservative non-zero fallback cost for unpriced remote/relay models while keeping local private hosts free', () => {
+    const remoteUnpriced = estimateCostUsd(
+      {
+        provider: 'openai_compatible',
+        modelId: 'my-relay-unknown-model',
+        credentialHandle: 'cred://relay',
+        baseUrl: 'https://relay.example.com/v1',
+        inputCostPer1M: 0,
+        outputCostPer1M: 0,
+        allowPrivateHost: false,
+      },
+      { inputTokens: 1_000_000, outputTokens: 100_000, cacheReadTokens: 0 },
+    );
+    // Conservative fallback: $3/1M input + $15/1M output => $3.00 + $1.50 = $4.50
+    expect(remoteUnpriced).toBeCloseTo(4.5, 4);
+
+    const localOllama = estimateCostUsd(
+      {
+        provider: 'openai_compatible',
+        modelId: 'my-local-llama',
+        credentialHandle: 'cred://ollama',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        inputCostPer1M: 0,
+        outputCostPer1M: 0,
+        allowPrivateHost: true,
+      },
+      { inputTokens: 1_000_000, outputTokens: 100_000, cacheReadTokens: 0 },
+    );
+    expect(localOllama).toBe(0);
+  });
+
+  it('ADR-0089: scopes rate-limit cooldown per model (allowing sibling relay failover) and retries streamText open and embed() cleanly', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    runMigrations(db);
+    const tv = createTempVault();
+    try {
+      tv.vault.setSecret('cred://shared-relay', 'relay-key-12345');
+      const rateLimitErr = new APICallError({
+        message: 'Rate limit exceeded for model-a',
+        url: 'https://relay.example.com/v1/chat/completions',
+        requestBodyValues: {},
+        statusCode: 429,
+        responseHeaders: {},
+        isRetryable: true,
+      });
+      const authErr = new APICallError({
+        message: 'Invalid API key',
+        url: 'https://relay.example.com/v1/chat/completions',
+        requestBodyValues: {},
+        statusCode: 401,
+        responseHeaders: {},
+        isRetryable: false,
+      });
+
+      const modelCalls: string[] = [];
+      let streamOpenAttempts = 0;
+      let embedAttempts = 0;
+      const gateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai_compatible',
+              modelId: 'model-a',
+              credentialHandle: 'cred://shared-relay',
+              baseUrl: 'https://relay.example.com/v1',
+              inputCostPer1M: 1,
+              outputCostPer1M: 2,
+            },
+            {
+              provider: 'openai_compatible',
+              modelId: 'model-b',
+              credentialHandle: 'cred://shared-relay',
+              baseUrl: 'https://relay.example.com/v1',
+              inputCostPer1M: 1,
+              outputCostPer1M: 2,
+            },
+          ],
+          fast_cheap: [],
+          embedding: [
+            {
+              provider: 'openai_compatible',
+              modelId: 'embed-a',
+              credentialHandle: 'cred://shared-relay',
+              baseUrl: 'https://relay.example.com/v1',
+              inputCostPer1M: 0.1,
+              outputCostPer1M: 0,
+            },
+            {
+              provider: 'openai_compatible',
+              modelId: 'embed-b',
+              credentialHandle: 'cred://shared-relay',
+              baseUrl: 'https://relay.example.com/v1',
+              inputCostPer1M: 0.1,
+              outputCostPer1M: 0,
+            },
+          ],
+        },
+        baseBackoffMs: 0,
+        rateLimitBackoffMs: 0,
+        maxAttemptsPerRoute: 2,
+        resolveLanguageModel: (route) =>
+          new MockLanguageModelV4({
+            doGenerate: async () => {
+              modelCalls.push(route.modelId);
+              if (route.modelId === 'model-a') throw rateLimitErr;
+              return {
+                content: [{ type: 'text', text: 'served by sibling model-b' }],
+                finishReason: { unified: 'stop', raw: 'stop' },
+                usage: {
+                  inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 5, text: 5, reasoning: 0 },
+                },
+                warnings: [],
+              };
+            },
+            doStream: async () => {
+              streamOpenAttempts += 1;
+              if (streamOpenAttempts === 1) throw rateLimitErr;
+              return {
+                stream: simulateReadableStream({
+                  chunks: [
+                    { type: 'text-start', id: 's1' },
+                    { type: 'text-delta', id: 's1', delta: 'stream recovered' },
+                    { type: 'text-end', id: 's1' },
+                    {
+                      type: 'finish',
+                      finishReason: { unified: 'stop', raw: 'stop' },
+                      usage: {
+                        inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                        outputTokens: { total: 4, text: 4, reasoning: 0 },
+                      },
+                    },
+                  ],
+                }),
+              };
+            },
+          }),
+        resolveEmbeddingModel: (route) =>
+          new MockEmbeddingModelV4({
+            doEmbed: async () => {
+              embedAttempts += 1;
+              if (route.modelId === 'embed-a') throw rateLimitErr;
+              return {
+                embeddings: [[0.1, 0.2, 0.3]],
+                usage: { tokens: 8 },
+                warnings: [],
+              };
+            },
+          }),
+      });
+
+      // 1. 429 on model-a retries same route, then fails over to sibling model-b sharing cred://shared-relay.
+      const res = await gateway.generateText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr_sibling_failover',
+        prompt: 'hello',
+      });
+      expect(res.text).toBe('served by sibling model-b');
+      expect(modelCalls).toEqual(['model-a', 'model-a', 'model-b']);
+
+      // 2. streamText retries transient open failure on model-b (model-a is cooling, model-b succeeds on attempt 2).
+      const streamHandle = await gateway.streamText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr_stream_retry',
+        prompt: 'hello stream',
+      });
+      let streamed = '';
+      for await (const delta of streamHandle.textStream) streamed += delta;
+      await streamHandle.finalize();
+      expect(streamed).toBe('stream recovered');
+      expect(streamOpenAttempts).toBe(2);
+
+      // 3. embed() retries transient failure on embed-a and fails over to embed-b.
+      const vec = await gateway.embed({
+        value: 'hello',
+        plane: 'steward',
+        traceId: 'tr_embed_failover',
+      });
+      expect(vec.embedding).toEqual([0.1, 0.2, 0.3]);
+      expect(embedAttempts).toBe(3);
+
+      // 4. Auth 401 cools the shared credential so sibling model-b is skipped immediately too.
+      const authCalls: string[] = [];
+      const authGateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai_compatible',
+              modelId: 'model-a',
+              credentialHandle: 'cred://shared-relay',
+              baseUrl: 'https://relay.example.com/v1',
+              inputCostPer1M: 1,
+              outputCostPer1M: 2,
+            },
+            {
+              provider: 'openai_compatible',
+              modelId: 'model-b',
+              credentialHandle: 'cred://shared-relay',
+              baseUrl: 'https://relay.example.com/v1',
+              inputCostPer1M: 1,
+              outputCostPer1M: 2,
+            },
+          ],
+          fast_cheap: [],
+          embedding: [],
+        },
+        baseBackoffMs: 0,
+        rateLimitBackoffMs: 0,
+        maxAttemptsPerRoute: 2,
+        resolveLanguageModel: (route) =>
+          new MockLanguageModelV4({
+            doGenerate: async () => {
+              authCalls.push(route.modelId);
+              throw authErr;
+            },
+          }),
+      });
+      await expect(
+        authGateway.generateText({
+          tier: 'balanced',
+          plane: 'interaction',
+          traceId: 'tr_auth_cool',
+          prompt: 'hi',
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_LLM_AUTH' });
+      // model-b shares the cooling credential so it is skipped without wasting an extra call.
+      expect(authCalls).toEqual(['model-a']);
+
+      // 5. M4: caller AbortSignal abort never poisons route cooldown or fails over, and
+      // recovering on attempt 2 clears cooldown so the next request still hits primary model-a.
+      const abortCalls: string[] = [];
+      let primaryFlakes = 1;
+      const m4Gateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai_compatible',
+              modelId: 'primary-a',
+              credentialHandle: 'cred://shared-relay',
+              baseUrl: 'https://relay.example.com/v1',
+              inputCostPer1M: 1,
+              outputCostPer1M: 2,
+            },
+            {
+              provider: 'openai_compatible',
+              modelId: 'fallback-b',
+              credentialHandle: 'cred://shared-relay',
+              baseUrl: 'https://relay.example.com/v1',
+              inputCostPer1M: 1,
+              outputCostPer1M: 2,
+            },
+          ],
+          fast_cheap: [],
+          embedding: [],
+        },
+        baseBackoffMs: 0,
+        rateLimitBackoffMs: 0,
+        maxAttemptsPerRoute: 2,
+        resolveLanguageModel: (route) =>
+          new MockLanguageModelV4({
+            doGenerate: async () => {
+              abortCalls.push(route.modelId);
+              if (abortCalls.length === 1) {
+                throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+              }
+              if (route.modelId === 'primary-a' && primaryFlakes > 0) {
+                primaryFlakes -= 1;
+                throw rateLimitErr;
+              }
+              return {
+                content: [{ type: 'text', text: `served by ${route.modelId}` }],
+                finishReason: { unified: 'stop', raw: 'stop' },
+                usage: {
+                  inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 5, text: 5, reasoning: 0 },
+                },
+                warnings: [],
+              };
+            },
+          }),
+      });
+      const abortedController = new AbortController();
+      abortedController.abort();
+      await expect(
+        m4Gateway.generateText({
+          tier: 'balanced',
+          plane: 'interaction',
+          traceId: 'tr_m4_abort',
+          prompt: 'stop',
+          abortSignal: abortedController.signal,
+        }),
+      ).rejects.toMatchObject({ code: 'ERR_LLM_TIMEOUT' });
+      // Aborted call must NOT fail over to fallback-b.
+      expect(abortCalls).toEqual(['primary-a']);
+
+      // Next call still routes to primary-a (not cooled down by abort), flakes once on 429,
+      // recovers on attempt 2, AND clears cooldown so the following call also hits primary-a.
+      const recovered = await m4Gateway.generateText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr_m4_recover',
+        prompt: 'recover',
+      });
+      expect(recovered.model).toBe('primary-a');
+      const subsequent = await m4Gateway.generateText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr_m4_after_recover',
+        prompt: 'still primary',
+      });
+      expect(subsequent.model).toBe('primary-a');
+      expect(abortCalls).toEqual(['primary-a', 'primary-a', 'primary-a', 'primary-a']);
+
+      // 6. R2-M2: credentialCooldownSignature clears on recovery (so primary isn't stuck for 10 min),
+      // and streamText open() followed by a 400 error in next() does NOT clear an active cooldown.
+      const credCalls: string[] = [];
+      let failAuthOnce = true;
+      const credRecoveryGateway = new ModelGateway({
+        db,
+        vault: tv.vault,
+        catalog: {
+          balanced: [
+            {
+              provider: 'openai_compatible',
+              modelId: 'cred-primary',
+              credentialHandle: 'cred://shared-relay',
+              baseUrl: 'https://relay.example.com/v1',
+              inputCostPer1M: 1,
+              outputCostPer1M: 2,
+            },
+            {
+              provider: 'openai_compatible',
+              modelId: 'cred-fallback',
+              credentialHandle: 'cred://other-relay',
+              baseUrl: 'https://other.example.com/v1',
+              inputCostPer1M: 1,
+              outputCostPer1M: 2,
+            },
+          ],
+          fast_cheap: [
+            {
+              provider: 'openai_compatible',
+              modelId: 'cred-primary',
+              credentialHandle: 'cred://shared-relay',
+              baseUrl: 'https://relay.example.com/v1',
+              inputCostPer1M: 1,
+              outputCostPer1M: 2,
+            },
+          ],
+          embedding: [],
+        },
+        baseBackoffMs: 0,
+        rateLimitBackoffMs: 0,
+        maxAttemptsPerRoute: 1,
+        resolveLanguageModel: (route) =>
+          new MockLanguageModelV4({
+            doGenerate: async () => {
+              credCalls.push(route.modelId);
+              if (route.modelId === 'cred-primary' && failAuthOnce) {
+                failAuthOnce = false;
+                throw authErr;
+              }
+              return {
+                content: [{ type: 'text', text: `ok:${route.modelId}` }],
+                finishReason: { unified: 'stop', raw: 'stop' },
+                usage: {
+                  inputTokens: { total: 5, noCache: 5, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 3, text: 3, reasoning: 0 },
+                },
+                warnings: [],
+              };
+            },
+          }),
+      });
+      // First call on balanced hits 401 on cred-primary -> cools cred://shared-relay -> falls over to cred-fallback.
+      const r1 = await credRecoveryGateway.generateText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr_r2_cred_1',
+        prompt: '1',
+      });
+      expect(r1.model).toBe('cred-fallback');
+      // Single-route fast_cheap forces cred-primary which now succeeds -> clears credentialCooldownSignature.
+      const r2 = await credRecoveryGateway.generateText({
+        tier: 'fast_cheap',
+        plane: 'interaction',
+        traceId: 'tr_r2_cred_2',
+        prompt: '2',
+      });
+      expect(r2.model).toBe('cred-primary');
+      // Subsequent balanced call MUST return to cred-primary (credential cooldown cleared!).
+      const r3 = await credRecoveryGateway.generateText({
+        tier: 'balanced',
+        plane: 'interaction',
+        traceId: 'tr_r2_cred_3',
+        prompt: '3',
+      });
+      expect(r3.model).toBe('cred-primary');
+      expect(credCalls).toEqual(['cred-primary', 'cred-fallback', 'cred-primary', 'cred-primary']);
+    } finally {
+      tv.cleanup();
+      db.close();
+    }
+  });
 });

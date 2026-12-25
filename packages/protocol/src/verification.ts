@@ -83,6 +83,7 @@ export const ACTIVE_ROUTE_RULE_IDS = [
 export const ROUTE_REASON_CODES = [
   'no_deliverable_no_external_commitment',
   'single_surface_only_artifact',
+  'surface_only_multi_artifact',
   'single_allowlisted_artifact_all_criteria_mapped',
   'external_commitment',
   'semantic_criteria',
@@ -899,11 +900,14 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
     flags.interactive_semantics === true ||
     flags.user_intent_alignment === true;
 
+  // ADR-0089: allow single OR homogeneous multi-document sets whose kinds are all in
+  // SURFACE_ONLY_ARTIFACT_KINDS (markdown/plain_text/json/csv) to stay `surface_only`
+  // when no criteria or complex flags (such as cross_artifact_consistency) are declared.
   const surfaceCandidate =
-    count === 1 &&
-    kindsRaw.length === 1 &&
-    singleKind !== undefined &&
-    isSurfaceOnlyArtifactKind(singleKind) &&
+    count >= 1 &&
+    kindsRaw.length === count &&
+    new Set(kindsRaw).size === 1 &&
+    kindsRaw.every((kind) => isSurfaceOnlyArtifactKind(kind)) &&
     acceptanceText.length === 0 &&
     rawCriteria.length === 0 &&
     !flagsComplex;
@@ -912,10 +916,10 @@ export function deriveRouteDecision(input: RouteBriefInput): RouteDecision {
       ...base,
       route: 'surface_only',
       matched_rule_id: 'R-SURFACE-01',
-      artifact_kind: singleKind,
+      ...(singleKind ? { artifact_kind: singleKind } : {}),
       criterion_check_ids: [],
       reason_codes: uniqueCodes<RouteReasonCode>([
-        'single_surface_only_artifact',
+        count === 1 ? 'single_surface_only_artifact' : 'surface_only_multi_artifact',
         ...humanRouteCodes,
       ]),
       ...humanRouteFields,

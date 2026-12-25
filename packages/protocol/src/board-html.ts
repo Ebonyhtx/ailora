@@ -52,10 +52,10 @@ export const APP_DELIVERY_CONTRACT = {
 
 export function formatAppDeliveryContractForMain(): string {
   return (
-    'App delivery contract (shared runtime law): interactive apps execute in a sandboxed iframe under strict CSP with zero external scripts, zero CDN URLs, zero remote fonts/stylesheets, and zero runtime outbound network requests. ' +
-    'Two delivery forms are supported: a self-contained single-file HTML (`html_path`, <= 1 MiB) or a multi-file local relative-asset bundle (`bundle_dir` with `index.html` entry). ' +
-    'Third-party libraries (such as Three.js, Vite, ESM packages, or build-time generators) MUST be queried and installed at build time inside the isolated task sandbox (`shell` / `run_build`) and bundled or inlined into the offline deliverable — NEVER instruct a worker to fall back to a CDN URL. ' +
-    'Check `runtime_capabilities` in the current turn context before promising external build-time packages: when `sandbox=unavailable` or `build_network=disabled`, explain the deployment setting honestly and offer concrete options (enable sandbox build network or build self-contained code without external packages) instead of promising downloads or CDN fallback.'
+    'App delivery contract: apps run in a sandboxed iframe under strict CSP (zero CDN/external scripts or runtime network). ' +
+    'Deliver single-file HTML (`html_path`, <= 1 MiB) or relative-asset `bundle_dir` (`index.html`). ' +
+    'Install libraries at build time in the task sandbox (`shell`/`run_build`) and bundle/inline offline — never CDN. ' +
+    'Check `runtime_capabilities`: if `sandbox=unavailable` or `build_network=disabled`, report honestly.'
   );
 }
 

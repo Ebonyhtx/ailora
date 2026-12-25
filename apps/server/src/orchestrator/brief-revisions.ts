@@ -40,6 +40,7 @@ const UPDATABLE_BRIEF_STATUSES = new Set<string>([
 const ROUTE_ONLY_REASON: Partial<Record<RouteReasonCode, VerificationRoute>> = {
   no_deliverable_no_external_commitment: 'none',
   single_surface_only_artifact: 'surface_only',
+  surface_only_multi_artifact: 'surface_only',
   single_allowlisted_artifact_all_criteria_mapped: 'surface_only',
   external_commitment: 'independent_eval',
 };
@@ -273,6 +274,7 @@ export function combineNoDowngradeRoutes(
       code === 'semantic_criteria' ||
       code === 'single_allowlisted_artifact_all_criteria_mapped' ||
       code === 'single_surface_only_artifact' ||
+      code === 'surface_only_multi_artifact' ||
       code === 'no_deliverable_no_external_commitment' ||
       code === 'external_commitment'
     ) {
