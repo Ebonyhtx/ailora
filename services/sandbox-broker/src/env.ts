@@ -15,6 +15,13 @@ export const BrokerEnvSchema = z.object({
   AILORA_BROKER_IMAGE: z.string().min(1).default('ghcr.io/ebonyhtx/ailora-sandbox-broker:latest'),
   AILORA_DATA_HOST_DIR: z.string().min(1).default('/var/lib/ailora'),
   AILORA_DATA_CONTAINER_DIR: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  AILORA_SANDBOX_ALLOW_BUILD_NETWORK: z.enum(['true', 'false']).default('true'),
+  AILORA_SANDBOX_BUILD_EGRESS_ALLOWLIST: z.preprocess(
+    emptyToUndefined,
+    z.string().min(1).optional(),
+  ),
+  AILORA_SANDBOX_BUILD_EGRESS_PORTS: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  AILORA_SANDBOX_CACHE_DIR: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK: z.enum(['true', 'false']).default('false'),
   AILORA_SANDBOX_PACKAGE_CACHE_DIR: z.preprocess(
     emptyToUndefined,

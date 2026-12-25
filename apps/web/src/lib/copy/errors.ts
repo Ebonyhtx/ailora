@@ -44,6 +44,8 @@ export const ERRORS_ZH: ErrorsCopy = {
     ERR_VAULT_LOCKED: '安全箱暂未解锁，请先检查配置状态',
     ERR_SANDBOX_BROKER_UNAVAILABLE: '隔离沙盒暂时不可用，请稍后再试',
     ERR_SANDBOX_IMAGE_MISSING: '隔离沙盒镜像尚未就绪，请联系管理员稍后再试',
+    ERR_SANDBOX_BUILD_NETWORK_DISABLED:
+      '当前部署关闭了隔离沙盒的联网构建功能，暂时无法从网络获取依赖或工具',
     ERR_SANDBOX_PACKAGE_NETWORK_DISABLED: '当前部署未开启沙盒依赖安装网络，无法联网安装依赖',
     ERR_SANDBOX_PACKAGE_REGISTRY_MISSING: '沙盒依赖镜像源尚未配置，暂时无法安装依赖',
     ERR_SANDBOX_PACKAGE_REGISTRY_INVALID: '沙盒依赖镜像源配置有误，暂时无法安装依赖',
@@ -88,6 +90,8 @@ export const ERRORS_EN: ErrorsCopy = {
       'The isolated sandbox is temporarily unavailable. Please try again.',
     ERR_SANDBOX_IMAGE_MISSING:
       'The isolated sandbox image is not ready yet. Please try again later.',
+    ERR_SANDBOX_BUILD_NETWORK_DISABLED:
+      'Build network access is disabled in this deployment, so external dependencies and tools cannot be fetched right now.',
     ERR_SANDBOX_PACKAGE_NETWORK_DISABLED:
       'Package network is disabled in this deployment, so dependencies cannot be installed from the network.',
     ERR_SANDBOX_PACKAGE_REGISTRY_MISSING:

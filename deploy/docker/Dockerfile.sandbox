@@ -1,25 +1,26 @@
 # syntax=docker/dockerfile:1.7
-# Ailora Ephemeral Untrusted Compute Sandbox Image
-# Invoked strictly by sandbox-broker with hardened flags (--read-only, --cap-drop=ALL, internal or no network).
+# Ailora Ephemeral Untrusted Compute Sandbox Image (default convenience base; replaceable via AILORA_SANDBOX_IMAGE)
+# Invoked strictly by sandbox-broker with hardened flags (--read-only, --cap-drop=ALL, internal egress proxy or --network=none).
 
 FROM node:24-slim AS runtime
 
 RUN groupadd -g 10001 sandbox \
-  && useradd -u 10001 -g sandbox -d /workspace -s /usr/sbin/nologin sandbox \
+  && useradd -u 10001 -g sandbox -d /sandbox-home -m -s /usr/sbin/nologin sandbox \
   && apt-get update \
-  && apt-get install -y --no-install-recommends jq python3 ca-certificates \
+  && apt-get install -y --no-install-recommends ca-certificates curl git jq python3 python3-venv \
   && rm -rf /var/lib/apt/lists/* \
-  && rm -f /usr/bin/curl /usr/bin/wget /usr/bin/nc || true
+  && rm -f /usr/bin/nc || true
 
-# Controlled package-install contract (ADR-0086): Node package managers supported by the default
-# sandbox image. npm and yarn ship with node:24-slim; pin pnpm and bun at image build so runtime
-# installs never self-download a package manager through the restricted egress proxy.
-RUN npm install -g pnpm@10.33.2 bun@1.5.0 \
+# Convenience baseline package managers; custom deployments can replace or extend this image via
+# AILORA_SANDBOX_IMAGE with any language toolchain (Rust, Go, Python/uv, Java, C/C++, etc.) without
+# changing Ailora runtime code (ADR-0088).
+RUN npm install -g pnpm bun \
   && npm cache clean --force \
   && rm -rf /root/.npm /root/.bun
 
 WORKDIR /workspace
 USER 10001:10001
-ENV HOME=/tmp
+ENV HOME=/sandbox-home
+ENV PATH=/sandbox-home/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 CMD ["node", "--version"]

@@ -31,7 +31,7 @@ export const WorkspaceSubdirSchema = z
 export const SandboxProfileSchema = z.enum(['light', 'build', 'browser']);
 export type SandboxProfile = z.infer<typeof SandboxProfileSchema>;
 
-export const BrokerNetworkProfileSchema = z.enum(['none', 'package', 'egress']);
+export const BrokerNetworkProfileSchema = z.enum(['none', 'build', 'package', 'egress']);
 export type BrokerNetworkProfile = z.infer<typeof BrokerNetworkProfileSchema>;
 
 export const SANDBOX_PROFILE_PRESETS = {
@@ -81,18 +81,19 @@ const EgressHostSchema = z
   .string()
   .min(1)
   .max(253)
-  .regex(
-    /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/,
-  )
   .refine(
     (value) =>
-      !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(value.replace(/^\*\./, '')) &&
-      !value.includes(':') &&
-      !value.endsWith('.'),
-    'egress_allowlist entries must be normalized lowercase hostnames (no IP literals)',
+      value === '*' ||
+      (/^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(
+        value,
+      ) &&
+        !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(value.replace(/^\*\./, '')) &&
+        !value.includes(':') &&
+        !value.endsWith('.')),
+    'egress_allowlist entries must be "*" or normalized lowercase hostnames (no IP literals)',
   );
 
-export const EgressAllowlistSchema = z.array(EgressHostSchema).min(1).max(32);
+export const EgressAllowlistSchema = z.array(EgressHostSchema).min(1).max(64);
 
 /** ADR-0062: controlled plugin snapshot read-only mount + persistent plugin-data mount. */
 export const PluginMountSchema = z
@@ -560,11 +561,21 @@ export type BrokerBrowserStateResponse = z.infer<typeof BrokerBrowserStateRespon
 export const BrokerDegradedReasonSchema = z.enum([
   'docker_unavailable',
   'sandbox_image_missing',
+  'build_egress_invalid',
   'package_registry_missing',
   'package_registry_invalid',
   'egress_proxy_unavailable',
 ]);
 export type BrokerDegradedReason = z.infer<typeof BrokerDegradedReasonSchema>;
+
+export const BrokerBuildProfileSchema = z
+  .object({
+    enabled: z.boolean(),
+    mode: z.enum(['public', 'allowlist', 'disabled']),
+    cache_dir: z.string().nullable(),
+  })
+  .strict();
+export type BrokerBuildProfile = z.infer<typeof BrokerBuildProfileSchema>;
 
 export const BrokerPackageProfileSchema = z
   .object({
@@ -606,6 +617,7 @@ export const BrokerHealthResponseSchema = z
     docker_ready: z.boolean(),
     sandbox_image_present: z.boolean(),
     degraded_reasons: z.array(BrokerDegradedReasonSchema),
+    build_profile: BrokerBuildProfileSchema.optional(),
     package_profile: BrokerPackageProfileSchema,
     browser_profile: BrokerBrowserProfileSchema,
     egress_profile: BrokerEgressProfileSchema,
@@ -632,6 +644,7 @@ export const SandboxRuntimeStatusSchema = z
     docker_ready: z.boolean().nullable(),
     sandbox_image_present: z.boolean().nullable(),
     degraded_reasons: z.array(z.string()),
+    build_profile: BrokerBuildProfileSchema.nullable().optional(),
     package_profile: BrokerPackageProfileSchema.nullable(),
     last_checked_at: z.string().nullable(),
   })

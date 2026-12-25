@@ -47,6 +47,21 @@ function findPowerShell(): string | null {
   return null;
 }
 
+function findBash(): string {
+  if (process.platform === 'win32') {
+    const gitBashCandidates = [
+      'C:\\Program Files\\Git\\bin\\bash.exe',
+      'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
+    ];
+    for (const candidate of gitBashCandidates) {
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return 'bash';
+}
+
+const BASH_RUNTIME = findBash();
+
 const POWERSHELL_RUNTIME = findPowerShell();
 
 function runBootstrapWithFakeDocker(
@@ -127,7 +142,7 @@ exit 0
     delete childEnv.DOCKER_GID;
     if (env.DOCKER_GID !== undefined) childEnv.DOCKER_GID = env.DOCKER_GID;
     execFileSync(
-      'bash',
+      BASH_RUNTIME,
       [
         '-c',
         'export PATH="$1:$PATH"; exec bash "$2"',
@@ -468,7 +483,7 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
     expect(result.stderr).toContain('AILORA_BROWSER_CDP_TOKEN');
   });
 
-  it('enables SwiftShader software WebGL in browser sidecar and keeps controlled package registry fail-closed by default (ADR-0086)', () => {
+  it('enables SwiftShader software WebGL in browser sidecar and configures generic isolated build sandbox defaults (ADR-0086/ADR-0088)', () => {
     const sidecar = read('deploy/browser-sidecar/server.mjs');
     expect(sidecar).toContain('--use-gl=angle');
     expect(sidecar).toContain('--use-angle=swiftshader-webgl');
@@ -477,18 +492,21 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
     expect(sidecar).not.toContain("'--disable-gpu'");
 
     const envExample = read('.env.example');
-    expect(envExample).toMatch(/^AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=false$/m);
-    expect(envExample).toMatch(/^AILORA_SANDBOX_PACKAGE_REGISTRY=$/m);
+    expect(envExample).toMatch(/^AILORA_SANDBOX_ALLOW_BUILD_NETWORK=true$/m);
+    expect(envExample).toMatch(/^AILORA_SANDBOX_CACHE_DIR=\/var\/lib\/ailora\/cache\/packages$/m);
     expect(envExample).not.toMatch(/^AILORA_SANDBOX_PACKAGE_REGISTRY=https?:\/\//m);
 
     const compose = read('deploy/compose.yaml');
-    expect(compose).toContain('AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK:-false');
-    expect(compose).toContain('AILORA_SANDBOX_PACKAGE_REGISTRY:-');
+    expect(compose).toContain('AILORA_SANDBOX_ALLOW_BUILD_NETWORK:-true');
+    expect(compose).toContain('AILORA_SANDBOX_CACHE_DIR:-/var/lib/ailora/cache/packages');
     expect(compose).not.toContain('registry.npmjs.org');
 
     const sandboxDockerfile = read('deploy/docker/Dockerfile.sandbox');
-    expect(sandboxDockerfile).toContain('npm install -g pnpm@10.33.2 bun@1.5.0');
-    expect(compose).not.toContain('pypi.org');
+    expect(sandboxDockerfile).toContain('ca-certificates curl git jq python3 python3-venv');
+    expect(sandboxDockerfile).not.toContain('rm -f /usr/bin/curl');
+    expect(sandboxDockerfile).not.toContain('pnpm@10.33.2');
+    expect(sandboxDockerfile).not.toContain('bun@1.5.0');
+    expect(sandboxDockerfile).toContain('ENV HOME=/sandbox-home');
   });
 
   (POWERSHELL_RUNTIME ? it : it.skip)(

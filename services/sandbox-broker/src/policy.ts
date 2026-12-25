@@ -197,10 +197,52 @@ export function validatePackageRegistryUrl(raw: string | undefined): string {
   return parsed.toString();
 }
 
+export function parseBuildEgressAllowlist(raw: string | undefined): readonly string[] | null {
+  if (!raw || raw.trim().length === 0) return ['*'];
+  const entries = raw
+    .split(',')
+    .map((item) => item.trim().toLowerCase())
+    .filter((item) => item.length > 0);
+  if (entries.length === 0 || entries.length > 64) return null;
+  const normalized: string[] = [];
+  for (const entry of entries) {
+    if (entry === '*') {
+      if (!normalized.includes('*')) normalized.push('*');
+      continue;
+    }
+    const wildcard = entry.startsWith('*.');
+    const hostCandidate = normalizeEgressHostname(wildcard ? entry.slice(2) : entry);
+    if (!isEgressEligibleHostname(hostCandidate)) return null;
+    const finalEntry = wildcard ? `*.${hostCandidate}` : hostCandidate;
+    if (!normalized.includes(finalEntry)) normalized.push(finalEntry);
+  }
+  return normalized;
+}
+
+export function parseBuildEgressPorts(raw: string | undefined): readonly number[] | null {
+  if (!raw || raw.trim().length === 0) return [80, 443];
+  const tokens = raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  if (tokens.length === 0 || tokens.length > 8) return null;
+  const ports: number[] = [];
+  for (const token of tokens) {
+    if (!/^\d{1,5}$/.test(token)) return null;
+    const port = Number.parseInt(token, 10);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    if (!ports.includes(port)) ports.push(port);
+  }
+  return ports;
+}
+
 export interface NetworkProfilePreflightInput {
-  readonly networkProfile: 'none' | 'package' | 'egress';
+  readonly networkProfile: 'none' | 'build' | 'package' | 'egress';
   readonly packageCache?: boolean | undefined;
   readonly egressAllowlist?: readonly string[] | undefined;
+  readonly allowBuildNetwork?: boolean | undefined;
+  readonly buildEgressAllowlist?: readonly string[] | undefined;
+  readonly buildEgressPorts?: readonly number[] | undefined;
   readonly allowPackageNetwork: boolean;
   readonly packageRegistryUrl?: string | undefined;
   readonly packageCacheHostDir?: string | undefined;
@@ -213,9 +255,9 @@ export interface NetworkProfilePreflightResult {
 }
 
 /**
- * Single ordered network-profile preflight (ADR-0086): runs before egress token issuance and
- * Docker arg assembly so a disabled package network or misconfigured registry/cache is never
- * masked by egress-proxy unavailability or downstream errors.
+ * Single ordered network-profile preflight (ADR-0086/ADR-0088): runs before egress token issuance
+ * and Docker arg assembly so a disabled build/package network is never masked by egress-proxy
+ * unavailability or downstream errors.
  */
 export function preflightNetworkProfile(
   input: NetworkProfilePreflightInput,
@@ -224,7 +266,23 @@ export function preflightNetworkProfile(
   let allowedPorts: number[] | undefined;
   let packageRegistryUrl: string | undefined;
 
-  if (input.networkProfile === 'package') {
+  if (input.networkProfile === 'build') {
+    if (input.allowBuildNetwork !== true) {
+      throw new AiloraError(
+        'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
+        'Build network profile is disabled by broker configuration',
+      );
+    }
+    const configuredAllowlist =
+      input.buildEgressAllowlist && input.buildEgressAllowlist.length > 0
+        ? [...input.buildEgressAllowlist]
+        : ['*'];
+    allowlist = configuredAllowlist;
+    allowedPorts =
+      input.buildEgressPorts && input.buildEgressPorts.length > 0
+        ? [...input.buildEgressPorts]
+        : [80, 443];
+  } else if (input.networkProfile === 'package') {
     if (input.allowPackageNetwork !== true) {
       throw new AiloraError(
         'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
@@ -691,14 +749,17 @@ export interface SandboxPolicyOptions {
   /** Container-local view of the same data tree (defaults to dataHostDir outside compose). */
   readonly dataContainerDir?: string | undefined;
   readonly allowedImages: readonly string[];
+  readonly allowBuildNetwork?: boolean | undefined;
+  readonly cacheHostDir?: string | undefined;
+  readonly cacheBindHostDir?: string | undefined;
   readonly allowPackageNetwork?: boolean | undefined;
   readonly packageCacheHostDir?: string | undefined;
   /** Host path Docker daemon resolves for the package cache bind (defaults to the local dir). */
   readonly packageCacheBindHostDir?: string | undefined;
   readonly packageRegistryUrl?: string | undefined;
-  /** Singleton internal network jobs attach to for package/egress profiles. */
+  /** Singleton internal network jobs attach to for build/package/egress profiles. */
   readonly egressNetworkName?: string | undefined;
-  /** Per-job proxy URL (includes one-time credentials) when network_profile is package/egress. */
+  /** Per-job proxy URL (includes one-time credentials) when network_profile is build/package/egress. */
   readonly egressProxyUrl?: string | undefined;
   /** Evidence directory quota in MB (default 64, range 1..512). */
   readonly evidenceQuotaMb?: number | undefined;
@@ -728,6 +789,9 @@ interface DockerSpecOptions {
   readonly dataHostDir: string;
   readonly dataContainerDir?: string | undefined;
   readonly allowedImages: readonly string[];
+  readonly allowBuildNetwork?: boolean | undefined;
+  readonly cacheHostDir?: string | undefined;
+  readonly cacheBindHostDir?: string | undefined;
   readonly allowPackageNetwork?: boolean | undefined;
   readonly packageCacheHostDir?: string | undefined;
   readonly packageCacheBindHostDir?: string | undefined;
@@ -849,6 +913,56 @@ function buildSandboxContainerSpec(
     });
     volumeFlags.push('-v', `${workspace.hostDir}:/workspace:rw`);
     containerWorkdir = '/workspace';
+
+    // ADR-0088: persistent per-task writable & executable HOME sibling (`tasks/<run-id>-home`)
+    // outside `/workspace` so user-space toolchains (`~/.local/bin`, `~/.cargo`, `~/.npmrc`,
+    // `~/.gitconfig`, build helpers) survive across shell calls without hitting `/tmp` (64 MiB
+    // noexec). Symlinks always fail closed; read-only fixtures without a pre-created `-home`
+    // fall back to `/scratch/.ailora-home` (`exec`-enabled tmpfs).
+    if (!req.plugin_mount) {
+      const homeRel = `${normalizedSubdir}-home`;
+      const inspectedHome = inspectContainedDirPath(containerDir, homeRel, 'Home');
+      let mountedHome: ContainedDirResult | null = null;
+      if (inspectedHome.exists) {
+        mountedHome = resolveContainedMountDir({
+          containerRoot: containerDir,
+          realContainerRoot,
+          hostRoot: hostDirClean,
+          relPath: homeRel,
+          mustExist: true,
+          create: false,
+          label: 'Home',
+        });
+      } else {
+        try {
+          mountedHome = resolveContainedMountDir({
+            containerRoot: containerDir,
+            realContainerRoot,
+            hostRoot: hostDirClean,
+            relPath: homeRel,
+            mustExist: false,
+            create: true,
+            label: 'Home',
+          });
+        } catch {
+          mountedHome = null;
+        }
+      }
+      if (mountedHome) {
+        volumeFlags.push('-v', `${mountedHome.hostDir}:/sandbox-home:rw`);
+        if (req.env_safe['HOME'] === undefined) {
+          envFlags.push('-e', 'HOME=/sandbox-home');
+        }
+        if (req.env_safe['PATH'] === undefined) {
+          envFlags.push(
+            '-e',
+            'PATH=/sandbox-home/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+          );
+        }
+      } else if (req.env_safe['HOME'] === undefined) {
+        envFlags.push('-e', 'HOME=/scratch/.ailora-home');
+      }
+    }
   }
 
   // /artifact — read-only snapshot with pre/post manifest verification.
@@ -909,10 +1023,10 @@ function buildSandboxContainerSpec(
 
   let pluginDataGuard: BuiltExecContainer['pluginDataGuard'];
   if (req.plugin_mount) {
-    if (req.network_profile === 'package') {
+    if (req.network_profile === 'package' || req.network_profile === 'build') {
       throw new AiloraError(
         'ERR_SANDBOX_PATH_VIOLATION',
-        'Plugin stdio execution cannot use the package network profile',
+        'Plugin stdio execution cannot use the build or package network profile',
       );
     }
     const pluginName = req.plugin_mount.name;
@@ -984,7 +1098,14 @@ function buildSandboxContainerSpec(
 
   const networkArgs: string[] = [];
   let packageRegistryUrl: string | undefined;
-  if (req.network_profile === 'package') {
+  if (req.network_profile === 'build') {
+    if (options.allowBuildNetwork !== true) {
+      throw new AiloraError(
+        'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
+        'Build network profile is disabled by broker configuration',
+      );
+    }
+  } else if (req.network_profile === 'package') {
     if (options.allowPackageNetwork !== true) {
       throw new AiloraError(
         'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
@@ -994,26 +1115,39 @@ function buildSandboxContainerSpec(
     packageRegistryUrl = validatePackageRegistryUrl(options.packageRegistryUrl);
   }
 
-  if (req.package_cache === true) {
-    if (!options.packageCacheHostDir) {
+  const effectiveCacheHostDir = options.cacheHostDir ?? options.packageCacheHostDir;
+  const effectiveCacheBindHostDir =
+    options.cacheBindHostDir ?? options.packageCacheBindHostDir ?? effectiveCacheHostDir;
+  if (req.package_cache === true || (req.network_profile === 'build' && effectiveCacheHostDir)) {
+    if (!effectiveCacheHostDir) {
       throw new AiloraError(
         'ERR_SANDBOX_PACKAGE_CACHE_MISSING',
         'Package cache volume is not configured on this broker',
       );
     }
-    const bindDir = options.packageCacheBindHostDir ?? options.packageCacheHostDir;
+    const bindDir = effectiveCacheBindHostDir ?? effectiveCacheHostDir;
     try {
-      mkdirSync(options.packageCacheHostDir, { recursive: true });
-      if (req.network_profile === 'package') {
-        prepareSandboxWritableDir(options.packageCacheHostDir);
+      mkdirSync(effectiveCacheHostDir, { recursive: true });
+      if (req.network_profile === 'package' || req.network_profile === 'build') {
+        prepareSandboxWritableDir(effectiveCacheHostDir);
       }
     } catch {
       // Cache directory creation is best-effort; jobs fail closed if bind is unavailable.
     }
-    // Package installs need a writable cache; evaluation/prewarmed reads mount it read-only.
-    const cacheMode = req.network_profile === 'package' ? 'rw' : 'ro';
+    // Build/package jobs mount shared cache writable; evaluation/prewarmed reads mount read-only.
+    const cacheMode =
+      req.network_profile === 'package' || req.network_profile === 'build' ? 'rw' : 'ro';
     volumeFlags.push('-v', `${bindDir}:/cache:${cacheMode}`);
-    envFlags.push('-e', 'AILORA_PACKAGE_CACHE=/cache');
+    if (req.network_profile === 'build') {
+      if (req.env_safe['AILORA_CACHE_DIR'] === undefined) {
+        envFlags.push('-e', 'AILORA_CACHE_DIR=/cache');
+      }
+      if (req.env_safe['XDG_CACHE_HOME'] === undefined) {
+        envFlags.push('-e', 'XDG_CACHE_HOME=/cache/xdg');
+      }
+    } else {
+      envFlags.push('-e', 'AILORA_PACKAGE_CACHE=/cache');
+    }
   }
 
   if (req.network_profile === 'none') {

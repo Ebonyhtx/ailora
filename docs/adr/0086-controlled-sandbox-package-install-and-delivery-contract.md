@@ -1,6 +1,6 @@
 # ADR-0086: Controlled Sandbox Package Installation, Single App Delivery Contract & Run Lifecycle Hardening
 
-- **Status**: Accepted and implemented (2026-12-25)
+- **Status**: Accepted and implemented (2026-12-25); **amended by ADR-0088 (2026-12-25)** — W1–W3 (`package_install`, single npm-compatible registry, and Node manifest/lockfile identity gate) are superseded by generic `network_profile: 'build'`, persistent `/sandbox-home` + `/cache`, and standard `shell` toolchain execution; W4 (`APP_DELIVERY_CONTRACT` runtime offline CSP/bundling law, updated to `2026-12-25.v2`) and W5 (state-based loop guard, separated verifier lifecycle budgets, headless WebGL) remain active
 - **Date**: 2026-12-25
 - **Domains**: Protocol / Sandbox Broker / Approval / Capabilities / Orchestrator / Worker / Interaction / Deploy / Web UI / Docs / Testing
 - **Amends**: ADR-0034 (narrows default sandbox package-install/run-tests/run-build toolchain support to the Node managers shipped in the default image: npm/pnpm/yarn/bun), ADR-0046 §4 (moves `worker_package_install` back to own-workspace reversible auto-allow under controlled registry + manifest identity; retires per-package approval and package-scoped grants), ADR-0066 §2.2 (adds unified preflight error precedence, frozen `package_profile` run context, and removes per-package approval), ADR-0083 (retires `package_set` grant creation, runtime matching, offers, and Settings display while preserving read/backup compatibility for historical rows)

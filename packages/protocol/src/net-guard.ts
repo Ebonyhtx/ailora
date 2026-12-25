@@ -179,17 +179,20 @@ export function isEgressEligibleHostname(hostname: string): boolean {
 }
 
 /**
- * Matches a normalized hostname against an exact hostname or controlled `*.suffix` rule.
- * Wildcards match subdomains only (not the apex) and never IP literals or localhost.
+ * Matches a normalized hostname against `'*'` (any egress-eligible public DNS hostname),
+ * an exact hostname, or a controlled `*.suffix` rule. Wildcards and `'*'` never match IP
+ * literals or internal/localhost hostnames.
  */
 export function hostMatchesEgressAllowlist(
   hostname: string,
   allowlist: readonly string[],
 ): boolean {
   const host = normalizeEgressHostname(hostname);
-  if (!host) return false;
+  if (!isEgressEligibleHostname(host)) return false;
   for (const rawEntry of allowlist) {
-    const entry = normalizeEgressHostname(rawEntry);
+    const trimmed = rawEntry.trim();
+    if (trimmed === '*') return true;
+    const entry = normalizeEgressHostname(trimmed);
     if (!entry) continue;
     if (entry.startsWith('*.')) {
       const suffix = entry.slice(1); // ".example.com"

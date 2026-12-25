@@ -66,6 +66,8 @@ export interface EgressProxyOptions {
     | { readonly kind: 'tcp'; readonly host: string; readonly port: number };
   readonly dnsLookup?: EgressProxyDnsLookup | undefined;
   readonly dnsServers?: readonly string[] | undefined;
+  readonly connectSocket?:
+    ((address: string, family: 4 | 6, port: number) => Promise<Socket>) | undefined;
   readonly maxConnections?: number | undefined;
   readonly now?: (() => number) | undefined;
 }
@@ -181,7 +183,7 @@ function validateGrant(raw: unknown): EgressTokenGrant {
   if (typeof runId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(runId)) {
     throw new Error('Invalid run_id');
   }
-  if (!Array.isArray(allowlist) || allowlist.length < 1 || allowlist.length > 32) {
+  if (!Array.isArray(allowlist) || allowlist.length < 1 || allowlist.length > 64) {
     throw new Error('Invalid allowlist');
   }
   for (const entry of allowlist) {
@@ -341,7 +343,11 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     hostRaw: string,
     port: number,
   ): Promise<
-    | { readonly ok: true; readonly host: string; readonly address: string; readonly family: 4 | 6 }
+    | {
+        readonly ok: true;
+        readonly host: string;
+        readonly addresses: readonly EgressResolvedAddress[];
+      }
     | {
         readonly ok: false;
         readonly status: number;
@@ -377,8 +383,13 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         return { ok: false, status: 403, reason: 'blocked_address', host };
       }
     }
-    const pinned = resolved[0]!;
-    return { ok: true, host, address: pinned.address, family: pinned.family };
+    // Prefer IPv4 before IPv6 across already-validated pinned addresses so dual-stack
+    // public hosts succeed cleanly inside IPv4-only Docker bridge networks (ADR-0088).
+    const ordered = [
+      ...resolved.filter((record) => record.family === 4),
+      ...resolved.filter((record) => record.family === 6),
+    ];
+    return { ok: true, host, addresses: ordered };
   };
 
   const writeRawResponse = (
@@ -450,6 +461,23 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       });
     });
 
+  const connectFirstPinned = async (
+    addresses: readonly EgressResolvedAddress[],
+    port: number,
+  ): Promise<{ readonly socket: Socket; readonly address: string; readonly family: 4 | 6 }> => {
+    let lastError: unknown = new Error('no validated addresses');
+    const dial = options.connectSocket ?? connectPinned;
+    for (const candidate of addresses) {
+      try {
+        const socket = await dial(candidate.address, candidate.family, port);
+        return { socket, address: candidate.address, family: candidate.family };
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('connect failed');
+  };
+
   const proxyServer: Server = createHttpServer((req, res) => {
     void handleHttpRequest(req, res).catch(() => {
       if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
@@ -488,9 +516,11 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       res.writeHead(status, {
         'content-type': 'text/plain; charset=utf-8',
         'cache-control': 'no-store',
+        connection: 'close',
       });
       if (status === 407) res.setHeader('Proxy-Authenticate', 'Basic realm="ailora-egress"');
       res.end();
+      req.resume();
     };
 
     if (!stored) {
@@ -515,8 +545,11 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       return;
     }
     let upstream: Socket;
+    let pinnedAddress: string;
     try {
-      upstream = await connectPinned(decision.address, decision.family, port);
+      const connected = await connectFirstPinned(decision.addresses, port);
+      upstream = connected.socket;
+      pinnedAddress = connected.address;
     } catch {
       denyHttp(502, 'connect_failed');
       return;
@@ -544,13 +577,15 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     clientSocket.once('close', cleanup);
 
     const headers = buildUpstreamRequestHeaders(req.headers, targetUrl.host);
+    // Omit `agent` when passing `createConnection`: in Node `_http_client`, `agent: false`
+    // instantiates a fresh `http.Agent` whose `.createConnection` silently overrides
+    // `options.createConnection` and opens an unpinned second socket.
     const upstreamReq = httpRequest({
-      host: decision.address,
+      host: pinnedAddress,
       port,
       method: req.method,
       path: `${targetUrl.pathname}${targetUrl.search}`,
       headers,
-      agent: false,
       createConnection: () => upstream,
     });
     upstreamReq.once('response', (upstreamRes) => {
@@ -565,7 +600,11 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       upstreamReq.destroy();
       upstream.destroy();
     });
-    req.pipe(upstreamReq);
+    if (req.readableEnded) {
+      upstreamReq.end();
+    } else {
+      req.pipe(upstreamReq);
+    }
   };
 
   proxyServer.on('connect', (req: IncomingMessage, clientSocket: Socket, head: Buffer) => {
@@ -601,7 +640,8 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       }
       let upstream: Socket;
       try {
-        upstream = await connectPinned(decision.address, decision.family, port);
+        const connected = await connectFirstPinned(decision.addresses, port);
+        upstream = connected.socket;
       } catch {
         denySocket(clientSocket, 502, 'connect_failed', decision.host, port, stored.job_id);
         return;

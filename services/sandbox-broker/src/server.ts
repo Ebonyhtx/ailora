@@ -1,5 +1,9 @@
 import { createBrokerHttpServer } from './app.js';
-import { isValidPackageRegistryUrl } from './policy.js';
+import {
+  isValidPackageRegistryUrl,
+  parseBuildEgressAllowlist,
+  parseBuildEgressPorts,
+} from './policy.js';
 import { SandboxBrokerRuntime } from './runtime.js';
 import { DockerEgressManager, type EgressProxyManager } from './egress-manager.js';
 import { DockerBrowserLifecycleDriver } from './browser-lifecycle.js';
@@ -14,6 +18,32 @@ if (!parsed.success) {
 }
 
 const env = parsed.data;
+const allowBuildNetwork = env.AILORA_SANDBOX_ALLOW_BUILD_NETWORK === 'true';
+const buildEgressAllowlist = parseBuildEgressAllowlist(env.AILORA_SANDBOX_BUILD_EGRESS_ALLOWLIST);
+if (!buildEgressAllowlist) {
+  process.stderr.write(
+    `${JSON.stringify({
+      level: 'fatal',
+      event: 'broker.build_egress_allowlist_invalid',
+      message:
+        'AILORA_SANDBOX_BUILD_EGRESS_ALLOWLIST must contain "*" or comma-separated egress-eligible DNS hostnames/wildcards',
+    })}\n`,
+  );
+  process.exit(1);
+}
+const buildEgressPorts = parseBuildEgressPorts(env.AILORA_SANDBOX_BUILD_EGRESS_PORTS);
+if (!buildEgressPorts) {
+  process.stderr.write(
+    `${JSON.stringify({
+      level: 'fatal',
+      event: 'broker.build_egress_ports_invalid',
+      message:
+        'AILORA_SANDBOX_BUILD_EGRESS_PORTS must be 1..8 comma-separated TCP ports (1..65535)',
+    })}\n`,
+  );
+  process.exit(1);
+}
+const cacheHostDir = env.AILORA_SANDBOX_CACHE_DIR ?? env.AILORA_SANDBOX_PACKAGE_CACHE_DIR;
 const allowPackageNetwork = env.AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK === 'true';
 if (allowPackageNetwork && !env.AILORA_SANDBOX_PACKAGE_REGISTRY) {
   process.stderr.write(
@@ -79,8 +109,12 @@ const runtime = new SandboxBrokerRuntime({
   dataHostDir: env.AILORA_DATA_HOST_DIR,
   ...(env.AILORA_DATA_CONTAINER_DIR ? { dataContainerDir: env.AILORA_DATA_CONTAINER_DIR } : {}),
   allowedImages: [env.SANDBOX_IMAGE],
+  allowBuildNetwork,
+  buildEgressAllowlist,
+  buildEgressPorts,
+  cacheHostDir,
   allowPackageNetwork,
-  packageCacheHostDir: env.AILORA_SANDBOX_PACKAGE_CACHE_DIR,
+  packageCacheHostDir: cacheHostDir,
   ...(env.AILORA_SANDBOX_PACKAGE_REGISTRY
     ? { packageRegistryUrl: env.AILORA_SANDBOX_PACKAGE_REGISTRY }
     : {}),
@@ -108,9 +142,16 @@ server.listen(env.BROKER_PORT, env.BROKER_HOST, () => {
       event: 'broker.listening',
       port: env.BROKER_PORT,
       host: env.BROKER_HOST,
+      build_network_enabled: allowBuildNetwork,
+      build_egress_mode: !allowBuildNetwork
+        ? 'disabled'
+        : buildEgressAllowlist.includes('*')
+          ? 'public'
+          : 'allowlist',
+      cache_dir: cacheHostDir,
       package_network_enabled: allowPackageNetwork,
       package_registry_configured: Boolean(env.AILORA_SANDBOX_PACKAGE_REGISTRY),
-      package_cache_dir: env.AILORA_SANDBOX_PACKAGE_CACHE_DIR,
+      package_cache_dir: cacheHostDir,
       browser_enabled: browserEnabled,
       egress_network: env.AILORA_SANDBOX_EGRESS_NETWORK,
     })}\n`,

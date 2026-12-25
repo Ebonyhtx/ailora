@@ -244,7 +244,7 @@ $brokerCheck = "fetch('http://127.0.0.1:9000/v1/health',{headers:{'x-ailora-brok
 & docker compose --env-file $EnvFile -f $ComposeFile exec -T sandbox-broker /nodejs/bin/node -e $brokerCheck
 if ($LASTEXITCODE -ne 0) {
   [Console]::Error.WriteLine('error: sandbox-broker is reachable but not ready.')
-  [Console]::Error.WriteLine("hints: ensure Docker Desktop is running and /var/run/docker.sock is accessible; pull/build $SandboxImage; if package network is enabled, set AILORA_SANDBOX_PACKAGE_REGISTRY to a valid controlled mirror URL.")
+  [Console]::Error.WriteLine("hints: ensure Docker Desktop is running and /var/run/docker.sock is accessible; pull/build $SandboxImage; check egress proxy logs if build network is enabled.")
   exit 1
 }
 
@@ -261,4 +261,4 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host 'Ailora is ready. Open http://localhost (or your configured AILORA_DOMAIN) and pair your first device.'
 Write-Host 'sandbox-broker starts automatically with the core stack; no Settings switch is needed.'
 Write-Host 'If Docker or the sandbox image becomes unavailable, core stays usable and hides sandbox-only worker tools.'
-Write-Host "Package installation stays disabled by default (fail-closed); set AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=true and AILORA_SANDBOX_PACKAGE_REGISTRY=<controlled-mirror-url> in $EnvFile to enable controlled build-time dependency installation."
+Write-Host "Isolated build-sandbox network is enabled by default behind the SSRF-guarded egress proxy; set AILORA_SANDBOX_ALLOW_BUILD_NETWORK=false in $EnvFile for strict offline builds, or customize toolchains via AILORA_SANDBOX_IMAGE."

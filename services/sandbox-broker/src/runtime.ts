@@ -415,6 +415,11 @@ export interface BrokerRuntimeOptions {
   readonly maxConcurrentJobs?: number | undefined;
   readonly maxConcurrentPersistentJobs?: number | undefined;
   readonly maxConcurrentBuildJobs?: number | undefined;
+  readonly allowBuildNetwork?: boolean | undefined;
+  readonly buildEgressAllowlist?: readonly string[] | undefined;
+  readonly buildEgressPorts?: readonly number[] | undefined;
+  readonly cacheHostDir?: string | undefined;
+  readonly cacheBindHostDir?: string | undefined;
   readonly allowPackageNetwork?: boolean | undefined;
   readonly packageCacheHostDir?: string | undefined;
   readonly packageCacheBindHostDir?: string | undefined;
@@ -508,6 +513,8 @@ export class SandboxBrokerRuntime {
   private readonly allowedImages: readonly string[];
   private readonly dataHostDir: string;
   private readonly dataContainerDir: string;
+  private readonly cacheHostDir: string | undefined;
+  private readonly cacheBindHostDir: string | undefined;
   private readonly packageCacheBindHostDir: string | undefined;
   private readonly maxConcurrentJobs: number;
   private readonly maxConcurrentPersistentJobs: number;
@@ -556,6 +563,13 @@ export class SandboxBrokerRuntime {
     this.dataHostDir = options.dataHostDir.replace(/\/+$/, '') || '/var/lib/ailora';
     this.dataContainerDir =
       (options.dataContainerDir ?? options.dataHostDir).replace(/\/+$/, '') || '/var/lib/ailora';
+    this.cacheHostDir = options.cacheHostDir ?? options.packageCacheHostDir;
+    this.cacheBindHostDir =
+      options.cacheBindHostDir ??
+      options.packageCacheBindHostDir ??
+      (this.cacheHostDir
+        ? mapDataPathToHost(this.cacheHostDir, this.dataContainerDir, this.dataHostDir)
+        : undefined);
     this.packageCacheBindHostDir =
       options.packageCacheBindHostDir ??
       (options.packageCacheHostDir
@@ -574,11 +588,11 @@ export class SandboxBrokerRuntime {
     this.now = options.now ?? Date.now;
     this.dockerHealthProbe = options.dockerHealthProbe ?? defaultDockerHealthProbe;
     this.healthProbeCacheMs = options.healthProbeCacheMs ?? DOCKER_HEALTH_CACHE_MS;
-    if (options.packageCacheHostDir) {
+    if (this.cacheHostDir) {
       try {
-        prepareSandboxWritableDir(options.packageCacheHostDir);
+        prepareSandboxWritableDir(this.cacheHostDir);
       } catch {
-        // Cache directory creation is best-effort; package jobs fail closed if bind is unavailable.
+        // Cache directory creation is best-effort; jobs fail closed if bind is unavailable.
       }
     }
     const runner = options.runner ?? new DockerCliRunner();
@@ -588,11 +602,16 @@ export class SandboxBrokerRuntime {
     this.browserDriver = options.browserDriver;
   }
 
-  private activeBuildJobCount(): number {
+  private activeOneShotBuildJobCount(): number {
     let count = 0;
     for (const job of this.activeJobs.values()) {
       if (job.profile === 'build') count += 1;
     }
+    return count;
+  }
+
+  private activeBuildJobCount(): number {
+    let count = this.activeOneShotBuildJobCount();
     for (const job of this.persistentJobs.values()) {
       if (job.profile === 'build' && isActivePersistentStatus(job.status)) count += 1;
     }
@@ -603,6 +622,9 @@ export class SandboxBrokerRuntime {
     readonly dataHostDir: string;
     readonly dataContainerDir: string;
     readonly allowedImages: readonly string[];
+    readonly allowBuildNetwork: boolean;
+    readonly cacheHostDir?: string | undefined;
+    readonly cacheBindHostDir?: string | undefined;
     readonly allowPackageNetwork: boolean;
     readonly packageCacheHostDir?: string | undefined;
     readonly packageCacheBindHostDir?: string | undefined;
@@ -615,6 +637,9 @@ export class SandboxBrokerRuntime {
       dataHostDir: this.dataHostDir,
       dataContainerDir: this.dataContainerDir,
       allowedImages: this.allowedImages,
+      allowBuildNetwork: this.options.allowBuildNetwork === true,
+      ...(this.cacheHostDir ? { cacheHostDir: this.cacheHostDir } : {}),
+      ...(this.cacheBindHostDir ? { cacheBindHostDir: this.cacheBindHostDir } : {}),
       allowPackageNetwork: this.options.allowPackageNetwork === true,
       ...(this.options.packageCacheHostDir
         ? { packageCacheHostDir: this.options.packageCacheHostDir }
@@ -638,7 +663,7 @@ export class SandboxBrokerRuntime {
   private async issueEgressForJob(input: {
     readonly jobId: string;
     readonly runId: string;
-    readonly networkProfile: 'none' | 'package' | 'egress';
+    readonly networkProfile: 'none' | 'build' | 'package' | 'egress';
     readonly allowlist: readonly string[];
     readonly allowedPorts?: readonly number[] | undefined;
     readonly ttlMs: number;
@@ -834,6 +859,23 @@ export class SandboxBrokerRuntime {
       registry_configured: registryConfigured,
       cache_dir: this.options.packageCacheHostDir ?? null,
     };
+    const allowBuildNetwork = this.options.allowBuildNetwork === true;
+    const buildAllowlist =
+      this.options.buildEgressAllowlist && this.options.buildEgressAllowlist.length > 0
+        ? this.options.buildEgressAllowlist
+        : ['*'];
+    const buildProfile =
+      this.options.allowBuildNetwork !== undefined
+        ? {
+            enabled: allowBuildNetwork,
+            mode: (!allowBuildNetwork
+              ? 'disabled'
+              : buildAllowlist.includes('*')
+                ? 'public'
+                : 'allowlist') as 'public' | 'allowlist' | 'disabled',
+            cache_dir: this.cacheHostDir ?? null,
+          }
+        : undefined;
     let egressProfile: BrokerHealthResponse['egress_profile'];
     try {
       egressProfile = await this.egressManager.health();
@@ -859,6 +901,11 @@ export class SandboxBrokerRuntime {
         degradedReasons.push('egress_proxy_unavailable');
       }
     }
+    if (allowBuildNetwork && (!egressProfile.enabled || !egressProfile.proxy_running)) {
+      if (!degradedReasons.includes('egress_proxy_unavailable')) {
+        degradedReasons.push('egress_proxy_unavailable');
+      }
+    }
     if (
       egressProfile.enabled &&
       !egressProfile.proxy_running &&
@@ -881,6 +928,7 @@ export class SandboxBrokerRuntime {
       docker_ready: probe.dockerReady,
       sandbox_image_present: probe.sandboxImagePresent,
       degraded_reasons: degradedReasons,
+      ...(buildProfile ? { build_profile: buildProfile } : {}),
       package_profile: packageProfile,
       browser_profile: browserProfile,
       egress_profile: egressProfile,
@@ -910,7 +958,7 @@ export class SandboxBrokerRuntime {
         { httpStatus: 429 },
       );
     }
-    if (profile === 'build' && this.activeBuildJobCount() >= this.maxConcurrentBuildJobs) {
+    if (profile === 'build' && this.activeOneShotBuildJobCount() >= this.maxConcurrentBuildJobs) {
       throw new AiloraError(
         'ERR_CONFLICT',
         `Build concurrency cap reached (${this.maxConcurrentBuildJobs} active build jobs)`,
@@ -918,14 +966,17 @@ export class SandboxBrokerRuntime {
       );
     }
 
-    // ADR-0086: unified network-profile preflight before egress token issuance or Docker args.
+    // ADR-0086/0088: unified network-profile preflight before egress token issuance or Docker args.
     const netPreflight = preflightNetworkProfile({
       networkProfile: preflight.network_profile,
       packageCache: preflight.package_cache,
       egressAllowlist: preflight.egress_allowlist,
+      allowBuildNetwork: this.options.allowBuildNetwork === true,
+      buildEgressAllowlist: this.options.buildEgressAllowlist,
+      buildEgressPorts: this.options.buildEgressPorts,
       allowPackageNetwork: this.options.allowPackageNetwork === true,
       packageRegistryUrl: this.options.packageRegistryUrl,
-      packageCacheHostDir: this.options.packageCacheHostDir,
+      packageCacheHostDir: this.cacheHostDir,
     });
 
     let egressToken: { readonly tokenId: string; readonly proxyUrl: string } | null = null;
@@ -970,7 +1021,7 @@ export class SandboxBrokerRuntime {
     }
     if (
       (request.sandbox_profile ?? 'light') === 'build' &&
-      this.activeBuildJobCount() >= this.maxConcurrentBuildJobs
+      this.activeOneShotBuildJobCount() >= this.maxConcurrentBuildJobs
     ) {
       await this.revokeEgressToken(egressToken?.tokenId ?? null);
       throw new AiloraError(
@@ -1112,14 +1163,17 @@ export class SandboxBrokerRuntime {
       );
     }
 
-    // ADR-0086: unified network-profile preflight before egress token issuance or Docker args.
+    // ADR-0086/0088: unified network-profile preflight before egress token issuance or Docker args.
     const netPreflight = preflightNetworkProfile({
       networkProfile: preflight.network_profile,
       packageCache: preflight.package_cache,
       egressAllowlist: preflight.egress_allowlist,
+      allowBuildNetwork: this.options.allowBuildNetwork === true,
+      buildEgressAllowlist: this.options.buildEgressAllowlist,
+      buildEgressPorts: this.options.buildEgressPorts,
       allowPackageNetwork: this.options.allowPackageNetwork === true,
       packageRegistryUrl: this.options.packageRegistryUrl,
-      packageCacheHostDir: this.options.packageCacheHostDir,
+      packageCacheHostDir: this.cacheHostDir,
     });
 
     let egressToken: { readonly tokenId: string; readonly proxyUrl: string } | null = null;

@@ -202,7 +202,7 @@ wait_healthy ailora-core 90 || exit 1
 
 if ! compose exec -T sandbox-broker /nodejs/bin/node -e "fetch('http://127.0.0.1:9000/v1/health',{headers:{'x-ailora-broker-token':process.env.AILORA_BROKER_SECRET||''}}).then(async r=>{const j=await r.json();if(j.status==='ok')process.exit(0);console.error('degraded: '+(j.degraded_reasons||[]).join(', ')+' (docker_ready='+j.docker_ready+', sandbox_image_present='+j.sandbox_image_present+')');process.exit(2)}).catch(e=>{console.error(String(e));process.exit(1)})"; then
   echo "error: sandbox-broker is reachable but not ready." >&2
-  echo "hints: start Docker Engine/Desktop; check /var/run/docker.sock access (DOCKER_GID=$DOCKER_GID); pull/build $SANDBOX_IMAGE; if package network is enabled, set AILORA_SANDBOX_PACKAGE_REGISTRY to a valid controlled mirror URL." >&2
+  echo "hints: start Docker Engine/Desktop; check /var/run/docker.sock access (DOCKER_GID=$DOCKER_GID); pull/build $SANDBOX_IMAGE; check egress proxy logs if build network is enabled." >&2
   exit 1
 fi
 
@@ -216,4 +216,4 @@ compose ps
 echo "Ailora is ready. Open http://localhost (or https://${AILORA_DOMAIN:-localhost} per your AILORA_DOMAIN) and pair your first device."
 echo "sandbox-broker starts automatically with the core stack; no Settings switch is needed."
 echo "If Docker or the sandbox image becomes unavailable, core stays usable and hides sandbox-only worker tools."
-echo "Package installation stays disabled by default (fail-closed); set AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=true and AILORA_SANDBOX_PACKAGE_REGISTRY=<controlled-mirror-url> in $ENV_FILE to enable controlled build-time dependency installation."
+echo "Isolated build-sandbox network is enabled by default behind the SSRF-guarded egress proxy; set AILORA_SANDBOX_ALLOW_BUILD_NETWORK=false in $ENV_FILE for strict offline builds, or customize toolchains via AILORA_SANDBOX_IMAGE."

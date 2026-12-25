@@ -1675,5 +1675,160 @@ describe('ADR-0069 Phase 2 minor browser token validation', () => {
     const empty = BrokerEnvSchema.safeParse({ ...base, AILORA_BROWSER_CDP_TOKEN: '   ' });
     expect(empty.success).toBe(true);
     if (empty.success) expect(empty.data.AILORA_BROWSER_CDP_TOKEN).toBeUndefined();
+    expect(min.success && min.data.AILORA_SANDBOX_ALLOW_BUILD_NETWORK).toBe('true');
+  });
+
+  it('supports generic network_profile=build, persistent /sandbox-home, shared /cache, and decouples persistent jobs from build slots (ADR-0088)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-broker-build-profile-'));
+    const cacheDir = join(dir, 'cache', 'packages');
+    mkdirSync(cacheDir, { recursive: true });
+    try {
+      // Disabled build network fails closed with ERR_SANDBOX_BUILD_NETWORK_DISABLED (403).
+      const disabledErr = captureError(() =>
+        buildHardenedDockerArgs(makeExecRequest({ overrides: { network_profile: 'build' } }), {
+          dataHostDir: dir,
+          allowedImages: [DEFAULT_SANDBOX_IMAGE],
+          allowBuildNetwork: false,
+          cacheHostDir: cacheDir,
+        }),
+      );
+      expect(disabledErr.code).toBe('ERR_SANDBOX_BUILD_NETWORK_DISABLED');
+      expect(disabledErr.httpStatus).toBe(403);
+
+      // Enabled build network mounts /sandbox-home:rw and /cache:rw with XDG_CACHE_HOME and zero Node registry lock-in.
+      const built = buildHardenedDockerArgs(
+        makeExecRequest({ overrides: { network_profile: 'build', sandbox_profile: 'build' } }),
+        {
+          dataHostDir: dir,
+          allowedImages: [DEFAULT_SANDBOX_IMAGE],
+          allowBuildNetwork: true,
+          cacheHostDir: cacheDir,
+          egressNetworkName: 'ailora-egress-net',
+          egressProxyUrl: 'http://tok:x@ailora-egress-proxy:3128',
+        },
+      );
+      expect(built.dockerArgs).toContain('--network=ailora-egress-net');
+      expect(built.dockerArgs).toContain('HTTPS_PROXY=http://tok:x@ailora-egress-proxy:3128');
+      expect(built.dockerArgs).toContain(`${join(dir, 'tasks', 'run_001-home')}:/sandbox-home:rw`);
+      expect(built.dockerArgs).toContain('HOME=/sandbox-home');
+      expect(built.dockerArgs).toContain(`${cacheDir}:/cache:rw`);
+      expect(built.dockerArgs).toContain('AILORA_CACHE_DIR=/cache');
+      expect(built.dockerArgs).toContain('XDG_CACHE_HOME=/cache/xdg');
+      expect(built.dockerArgs.some((arg) => arg.startsWith('NPM_CONFIG_REGISTRY='))).toBe(false);
+      expect(built.dockerArgs.some((arg) => arg.startsWith('YARN_REGISTRY='))).toBe(false);
+
+      // Plugin stdio execution cannot use network_profile=build.
+      mkdirSync(join(dir, 'workspace', 'plugins', 'p1'), { recursive: true });
+      writeFileSync(join(dir, 'workspace', 'plugins', 'p1', 'plugin.json'), '{}');
+      expect(
+        captureError(() =>
+          buildHardenedDockerArgs(
+            makeExecRequest({
+              overrides: {
+                network_profile: 'build',
+                plugin_mount: { name: 'p1', data_quota_mb: 8 },
+              },
+            }),
+            {
+              dataHostDir: dir,
+              allowedImages: [DEFAULT_SANDBOX_IMAGE],
+              allowBuildNetwork: true,
+              egressNetworkName: 'ailora-egress-net',
+              egressProxyUrl: 'http://tok:x@ailora-egress-proxy:3128',
+            },
+          ),
+        ).code,
+      ).toBe('ERR_SANDBOX_PATH_VIOLATION');
+
+      // Runtime issues wildcard '*' allowlist + [80, 443] ports and running a persistent light job does not block a one-shot build job.
+      const issued: Array<{
+        readonly allowlist: readonly string[];
+        readonly allowedPorts?: readonly number[];
+      }> = [];
+      const runtime = new SandboxBrokerRuntime({
+        dataHostDir: dir,
+        allowedImages: [DEFAULT_SANDBOX_IMAGE],
+        allowBuildNetwork: true,
+        cacheHostDir: cacheDir,
+        dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
+        egressManager: {
+          enabled: true,
+          async ensureReady() {},
+          getNetworkName: () => 'ailora-egress-net',
+          async issueToken(req) {
+            issued.push({
+              allowlist: req.allowlist,
+              ...(req.allowedPorts ? { allowedPorts: req.allowedPorts } : {}),
+            });
+            return {
+              tokenId: `tok_${req.jobId}`,
+              proxyUrl: 'http://tok:x@ailora-egress-proxy:3128',
+              expiresAtMs: Date.now() + 60_000,
+            };
+          },
+          async revokeToken() {},
+          activeTokenCount: () => 0,
+          async health() {
+            return {
+              enabled: true,
+              network_name: 'ailora-egress-net',
+              proxy_container: 'ailora-egress-proxy',
+              proxy_running: true,
+              active_tokens: 0,
+            };
+          },
+          async shutdown() {},
+        },
+        runner: {
+          async runContainer() {
+            return {
+              exitCode: 0,
+              timedOut: false,
+              oomKilled: false,
+              stdout: 'build-ok',
+              stderr: '',
+              truncated: false,
+            };
+          },
+          async killContainer() {},
+        },
+        persistentRunner: new FakePersistentRunner(),
+      });
+      try {
+        const health = await runtime.health();
+        expect(health.status).toBe('ok');
+        expect(health.build_profile).toEqual({
+          enabled: true,
+          mode: 'public',
+          cache_dir: cacheDir,
+        });
+        await runtime.startJob(
+          makeJobStartRequest({
+            overrides: {
+              job_id: 'job_bg_watcher',
+              network_profile: 'build',
+            },
+          }),
+        );
+        const execRes = await runtime.execJob(
+          makeExecRequest({
+            overrides: {
+              job_id: 'job_oneshot_build',
+              sandbox_profile: 'build',
+              network_profile: 'build',
+            },
+          }),
+        );
+        expect(execRes.exit_code).toBe(0);
+        expect(issued).toEqual([
+          { allowlist: ['*'], allowedPorts: [80, 443] },
+          { allowlist: ['*'], allowedPorts: [80, 443] },
+        ]);
+      } finally {
+        runtime.shutdown();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

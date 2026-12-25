@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer as createHttpServer, request as createHttpRequest } from 'node:http';
-import { createServer as createNetServer } from 'node:net';
+import { createConnection as createNetConnection, createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -959,6 +959,171 @@ describe('sandbox-broker egress proxy control and fail-closed policy', () => {
       expect((await proxyRequest('http://allowed.test/', token)).status).toBe(407);
     } finally {
       await proxy.close();
+    }
+  });
+
+  it('allows public wildcard "*" egress with IPv4-first dual-stack fallback while blocking private/metadata/multi-answer SSRF (ADR-0088)', async () => {
+    const upstreamServer = createHttpServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('upstream-ok');
+    });
+    await new Promise<void>((resolveListen) =>
+      upstreamServer.listen(0, '127.0.0.1', resolveListen),
+    );
+    const upstreamAddr = upstreamServer.address();
+    const upstreamPort = typeof upstreamAddr === 'object' && upstreamAddr ? upstreamAddr.port : 0;
+
+    // Test dual-stack fallback + wildcard SSRF rejection via a mock DNS lookup:
+    // - `dualstack.public.test` returns an unreachable IPv6 AAAA first + a public IPv4 second;
+    // - `rebinding.public.test` returns a public IPv4 + a private 10.0.0.5 (must fail closed 403);
+    // - `meta.public.test` returns 169.254.169.254 (must fail closed 403).
+    const controlPort = await getFreePort();
+    const proxyPort = await getFreePort();
+    const controlSecret = 's'.repeat(32);
+    const dialAttempts: Array<{ readonly address: string; readonly family: 4 | 6 }> = [];
+    const proxy = await startEgressProxy({
+      proxyHost: '127.0.0.1',
+      proxyPort,
+      controlSecret,
+      control: { kind: 'tcp', host: '127.0.0.1', port: controlPort },
+      dnsLookup: async (hostname) => {
+        if (hostname === 'rebinding.public.test') {
+          return [
+            { address: '93.184.216.34', family: 4 },
+            { address: '10.0.0.5', family: 4 },
+          ];
+        }
+        if (hostname === 'meta.public.test') {
+          return [{ address: '169.254.169.254', family: 4 }];
+        }
+        if (hostname === 'nat64.public.test') {
+          return [{ address: '64:ff9b::a9fe:a9fe', family: 6 }];
+        }
+        return [
+          { address: '2001:db8::dead:beef', family: 6 },
+          { address: '198.51.100.1', family: 4 },
+          { address: '93.184.216.34', family: 4 },
+        ];
+      },
+      connectSocket: async (address, family) => {
+        dialAttempts.push({ address, family });
+        if (address === '2001:db8::dead:beef' || address === '198.51.100.1') {
+          throw new Error('ENETUNREACH');
+        }
+        return await new Promise((resolveSocket, rejectSocket) => {
+          const sock = createNetConnection({ host: '127.0.0.1', port: upstreamPort }, () =>
+            resolveSocket(sock),
+          );
+          sock.once('error', rejectSocket);
+        });
+      },
+    });
+    try {
+      const token = 'b'.repeat(64);
+      const issued = await new Promise<number>((resolveStatus, reject) => {
+        const body = JSON.stringify({
+          token_id: 'egt_wildcard_1',
+          token_sha256: createHash('sha256').update(token).digest('hex'),
+          job_id: 'job_wild_1',
+          run_id: 'run_wild_1',
+          allowlist: ['*'],
+          allowed_ports: [80, 443],
+          expires_at_ms: Date.now() + 60_000,
+        });
+        const req = createHttpRequest(
+          {
+            host: '127.0.0.1',
+            port: controlPort,
+            method: 'POST',
+            path: '/tokens',
+            headers: {
+              'x-ailora-egress-control-token': controlSecret,
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(body),
+            },
+          },
+          (res) => {
+            res.resume();
+            res.on('end', () => resolveStatus(res.statusCode ?? 0));
+          },
+        );
+        req.once('error', reject);
+        req.end(body);
+      });
+      expect(issued).toBe(201);
+
+      const askProxy = (targetUrl: string): Promise<number> =>
+        new Promise((resolveStatus, reject) => {
+          const parsed = new URL(targetUrl);
+          const req = createHttpRequest(
+            {
+              host: '127.0.0.1',
+              port: proxy.proxyPort,
+              method: 'GET',
+              path: targetUrl,
+              agent: false,
+              headers: {
+                host: parsed.host,
+                connection: 'close',
+                'proxy-authorization': `Basic ${Buffer.from(`${token}:x`).toString('base64')}`,
+              },
+            },
+            (res) => {
+              res.resume();
+              res.on('end', () => resolveStatus(res.statusCode ?? 0));
+            },
+          );
+          req.once('error', reject);
+          req.end();
+        });
+
+      // Even under wildcard '*', internal hostnames, IP literals, non-allowed ports, metadata, NAT64-private, and multi-answer DNS rebinding all fail closed with 403!
+      expect(await askProxy('http://127.0.0.1/')).toBe(403);
+      expect(await askProxy('http://169.254.169.254/latest/meta-data/')).toBe(403);
+      expect(await askProxy('http://localhost/')).toBe(403);
+      expect(await askProxy('http://metadata.google.internal/')).toBe(403);
+      expect(await askProxy('http://service.local/')).toBe(403);
+      expect(await askProxy('http://rebinding.public.test/')).toBe(403);
+      expect(await askProxy('http://meta.public.test/')).toBe(403);
+      expect(await askProxy('http://nat64.public.test/')).toBe(403);
+      expect(await askProxy(`http://dualstack.public.test:${upstreamPort || 22}/`)).toBe(403);
+
+      // Dual-stack host returning IPv6 first + unreachable first IPv4 + working second IPv4
+      // tries IPv4 candidates first and succeeds with 200 without attempting unreachable IPv6.
+      expect(await askProxy('http://dualstack.public.test/')).toBe(200);
+      expect(dialAttempts).toEqual([
+        { address: '198.51.100.1', family: 4 },
+        { address: '93.184.216.34', family: 4 },
+      ]);
+
+      // HTTPS CONNECT tunnel uses the exact same IPv4-first validated candidate dialer.
+      dialAttempts.length = 0;
+      const connectResult = await new Promise<number>((resolveStatus, reject) => {
+        const req = createHttpRequest({
+          host: '127.0.0.1',
+          port: proxy.proxyPort,
+          method: 'CONNECT',
+          path: 'dualstack.public.test:443',
+          headers: {
+            host: 'dualstack.public.test:443',
+            'proxy-authorization': `Basic ${Buffer.from(`${token}:x`).toString('base64')}`,
+          },
+        });
+        req.once('connect', (res, tunnelSocket) => {
+          tunnelSocket.destroy();
+          resolveStatus(res.statusCode ?? 0);
+        });
+        req.once('error', reject);
+        req.end();
+      });
+      expect(connectResult).toBe(200);
+      expect(dialAttempts).toEqual([
+        { address: '198.51.100.1', family: 4 },
+        { address: '93.184.216.34', family: 4 },
+      ]);
+    } finally {
+      await proxy.close();
+      upstreamServer.close();
     }
   });
 
