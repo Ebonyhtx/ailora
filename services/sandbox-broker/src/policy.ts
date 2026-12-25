@@ -18,6 +18,8 @@ import {
   DEFAULT_SANDBOX_IMAGE,
   SANDBOX_APPROVAL_TOKEN_MAX_TTL_MS,
   SANDBOX_PROFILE_PRESETS,
+  isEgressEligibleHostname,
+  normalizeEgressHostname,
   resolveBrokerExecRequest,
   resolveBrokerJobStartRequest,
   type BrokerExecRequest,
@@ -146,22 +148,36 @@ export function verifyApprovalEnvelope(
 }
 
 /**
- * Validates a controlled package registry mirror URL. Empty values are a distinct configuration
- * error from malformed URLs so startup/health can explain the missing setting (ADR-0066).
+ * Parses and validates a controlled package registry mirror URL. The URL must be a
+ * credential-free http(s) origin that the hardened egress proxy can actually reach:
+ * DNS-eligible hostname (no IP literals / localhost / `.local` / `.internal` / `.home.arpa`)
+ * and a real port. Empty values are a distinct configuration error from malformed URLs so
+ * startup/health can explain the missing setting (ADR-0066/ADR-0086).
  */
-export function isValidPackageRegistryUrl(raw: string | undefined): boolean {
-  if (!raw || raw.trim().length === 0) return false;
+function parseEligiblePackageRegistryUrl(raw: string | undefined): URL | null {
+  if (!raw || raw.trim().length === 0) return null;
   try {
-    const parsed = new URL(raw.trim());
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    const host = parsed.hostname.toLowerCase();
-    if (!host || host.startsWith('[') || host === 'localhost' || host.endsWith('.localhost')) {
-      return false;
-    }
-    return true;
+    const trimmed = raw.trim();
+    if (trimmed.includes('?') || trimmed.includes('#')) return null;
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+    const host = normalizeEgressHostname(parsed.hostname);
+    if (!isEgressEligibleHostname(host)) return null;
+    const port = parsed.port
+      ? Number.parseInt(parsed.port, 10)
+      : parsed.protocol === 'http:'
+        ? 80
+        : 443;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    return parsed;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function isValidPackageRegistryUrl(raw: string | undefined): boolean {
+  return parseEligiblePackageRegistryUrl(raw) !== null;
 }
 
 export function validatePackageRegistryUrl(raw: string | undefined): string {
@@ -171,23 +187,11 @@ export function validatePackageRegistryUrl(raw: string | undefined): string {
       'Package network profile requires AILORA_SANDBOX_PACKAGE_REGISTRY to be configured',
     );
   }
-  let parsed: URL;
-  try {
-    parsed = new URL(raw.trim());
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      throw new Error('unsupported protocol');
-    }
-  } catch {
+  const parsed = parseEligiblePackageRegistryUrl(raw);
+  if (!parsed) {
     throw new AiloraError(
       'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID',
-      'Package registry mirror URL is invalid',
-    );
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (!host || host.startsWith('[') || host === 'localhost' || host.endsWith('.localhost')) {
-    throw new AiloraError(
-      'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID',
-      'Package registry hostname is not eligible for controlled egress',
+      'Package registry must be a credential-free http(s) URL with an egress-eligible hostname, valid port, and no query or fragment',
     );
   }
   return parsed.toString();
@@ -1047,11 +1051,12 @@ function buildSandboxContainerSpec(
   }
 
   if (req.network_profile === 'package' && packageRegistryUrl) {
+    // ADR-0086: Node manager contract; all supported managers consume the same
+    // npm-compatible controlled registry (npm/pnpm/bun honor NPM_CONFIG_REGISTRY,
+    // yarn v1 honors YARN_REGISTRY).
     envFlags.push('-e', `AILORA_PACKAGE_REGISTRY=${packageRegistryUrl}`);
     envFlags.push('-e', `NPM_CONFIG_REGISTRY=${packageRegistryUrl}`);
-    envFlags.push('-e', `PIP_INDEX_URL=${packageRegistryUrl}`);
-    envFlags.push('-e', `UV_INDEX_URL=${packageRegistryUrl}`);
-    envFlags.push('-e', `GOPROXY=${packageRegistryUrl}`);
+    envFlags.push('-e', `YARN_REGISTRY=${packageRegistryUrl}`);
   }
 
   const brokerGid = typeof process.getgid === 'function' ? process.getgid() : undefined;

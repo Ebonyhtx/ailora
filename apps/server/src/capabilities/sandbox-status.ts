@@ -155,11 +155,16 @@ export class SandboxStatusProbe {
    * cold-start `unchecked` snapshot (ADR-0036/ADR-0066/ADR-0086).
    */
   async awaitStatus(
-    options: { readonly timeoutMs?: number; readonly retryTimeoutMs?: number } = {},
+    options: {
+      readonly timeoutMs?: number;
+      readonly retryTimeoutMs?: number;
+      readonly maxAgeMs?: number;
+    } = {},
   ): Promise<SandboxRuntimeStatus> {
     if (!this.client) return this.snapshotValue;
     const timeoutMs = options.timeoutMs ?? 2_500;
     const retryTimeoutMs = options.retryTimeoutMs ?? 1_600;
+    const maxAgeMs = options.maxAgeMs ?? 15_000;
     const raced = async (promise: Promise<SandboxRuntimeStatus>, ms: number): Promise<void> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -181,6 +186,19 @@ export class SandboxStatusProbe {
       // One immediate retry distinguishes a transient startup failure from a real outage.
       await raced(this.refresh(), retryTimeoutMs);
     }
+    const lastCheckedMs = this.snapshotValue.last_checked_at
+      ? Date.parse(this.snapshotValue.last_checked_at)
+      : Number.NaN;
+    if (
+      this.snapshotValue.broker_status !== 'unchecked' &&
+      this.snapshotValue.broker_status !== 'unavailable' &&
+      Number.isFinite(lastCheckedMs) &&
+      Date.now() - lastCheckedMs > maxAgeMs
+    ) {
+      // Run freezing needs fresh capability truth; the background interval (60s) is too stale
+      // for a broker configuration change to be reflected in a brand-new Run (ADR-0086).
+      await raced(this.refresh(), timeoutMs);
+    }
     return this.snapshotValue;
   }
 
@@ -191,7 +209,11 @@ export class SandboxStatusProbe {
    * sandbox-less prompt/tool schema (ADR-0036/ADR-0066).
    */
   async awaitDecision(
-    options: { readonly timeoutMs?: number; readonly retryTimeoutMs?: number } = {},
+    options: {
+      readonly timeoutMs?: number;
+      readonly retryTimeoutMs?: number;
+      readonly maxAgeMs?: number;
+    } = {},
   ): Promise<boolean> {
     const status = await this.awaitStatus(options);
     return status.sandbox_ready;

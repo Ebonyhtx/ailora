@@ -1016,7 +1016,7 @@ export function startAiloraServer(
     runControl,
     progress,
     runtimeProfiles: () => workerRuntimeRegistry.listProfiles(),
-    sandboxStatus: () => sandboxStatusProbe.snapshot,
+    sandboxStatus: () => sandboxStatusProbe.awaitStatus({ maxAgeMs: 15_000 }),
     pluginFetchArchive: (input) =>
       fetchPluginArchiveFromUrl(input, { allowPrivateHosts: config.allowPrivateEgressHosts }),
   });

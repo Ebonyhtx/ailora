@@ -485,6 +485,9 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
     expect(compose).toContain('AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK:-false');
     expect(compose).toContain('AILORA_SANDBOX_PACKAGE_REGISTRY:-');
     expect(compose).not.toContain('registry.npmjs.org');
+
+    const sandboxDockerfile = read('deploy/docker/Dockerfile.sandbox');
+    expect(sandboxDockerfile).toContain('npm install -g pnpm@10.33.2 bun@1.5.0');
     expect(compose).not.toContain('pypi.org');
   });
 

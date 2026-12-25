@@ -81,6 +81,37 @@ describe('@ailora/sandbox-broker image integration', () => {
   );
 
   (integrationReady ? it : it.skip)(
+    'ships the supported Node package managers in the hardened sandbox image (npm/yarn/pnpm/bun offline)',
+    () => {
+      const probe = execFileSync(
+        'docker',
+        [
+          'run',
+          '--rm',
+          '--network=none',
+          '--read-only',
+          '--user',
+          '10001:10001',
+          '--env',
+          'HOME=/tmp',
+          '--entrypoint',
+          'sh',
+          DEFAULT_SANDBOX_IMAGE,
+          '-c',
+          'for b in node npm yarn pnpm bun; do printf "%s=" "$b"; "$b" --version 2>&1 | head -n 1; done',
+        ],
+        { encoding: 'utf8', timeout: 30_000 },
+      );
+      expect(probe).toMatch(/^node=v\d+\.\d+\.\d+/m);
+      expect(probe).toMatch(/^npm=\d+\.\d+\.\d+/m);
+      expect(probe).toMatch(/^yarn=\d+\.\d+\.\d+/m);
+      expect(probe).toMatch(/^pnpm=\d+\.\d+\.\d+/m);
+      expect(probe).toMatch(/^bun=\d+\.\d+\.\d+/m);
+    },
+    60_000,
+  );
+
+  (integrationReady ? it : it.skip)(
     'runs a real clean-room job: artifact read-only + SHA unchanged, scratch exec + quota, evidence persist, network none',
     async () => {
       const hostDataDir = mkdtempSync(join(tmpdir(), 'ailora-sbx-cleanroom-'));

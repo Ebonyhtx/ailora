@@ -390,7 +390,10 @@ export class MainTurnRouter {
   private readonly progress?: ThreadProgressCoordinator | undefined;
   private readonly runtimeProfiles?:
     (() => Promise<readonly AgentProfileCard[]> | readonly AgentProfileCard[]) | undefined;
-  private readonly sandboxStatus?: (() => SandboxRuntimeStatus | null | undefined) | undefined;
+  private readonly sandboxStatus?:
+    | (() =>
+        SandboxRuntimeStatus | null | undefined | Promise<SandboxRuntimeStatus | null | undefined>)
+    | undefined;
   private readonly compactor: ThreadCompactor;
   private donePresenceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -412,7 +415,13 @@ export class MainTurnRouter {
         ((input: { readonly url: string; readonly sha256: string }) => Promise<Buffer>) | undefined;
       readonly runtimeProfiles?:
         (() => Promise<readonly AgentProfileCard[]> | readonly AgentProfileCard[]) | undefined;
-      readonly sandboxStatus?: (() => SandboxRuntimeStatus | null | undefined) | undefined;
+      readonly sandboxStatus?:
+        | (() =>
+            | SandboxRuntimeStatus
+            | null
+            | undefined
+            | Promise<SandboxRuntimeStatus | null | undefined>)
+        | undefined;
     },
   ) {
     this.runtimeDataDir = options?.dataDir ?? mkdtempSync(join(tmpdir(), 'ailora-router-data-'));
@@ -996,6 +1005,14 @@ export class MainTurnRouter {
       // ADR-0070 Tier 0: assess the full context ledger (frozen prefix, tools, episodes,
       // pinned facts, raw history, recalled claims, memory delta, attachments, current turn),
       // compact at the 75% high-water mark toward the 40% low-water target, then re-check.
+      // ADR-0086: resolve fresh async sandbox/package capability truth instead of freezing a
+      // stale synchronous probe snapshot into the main Agent prompt.
+      let runtimeSandboxStatus: SandboxRuntimeStatus | null | undefined;
+      try {
+        runtimeSandboxStatus = await this.sandboxStatus?.();
+      } catch {
+        runtimeSandboxStatus = undefined;
+      }
       const loadCurrentContext = () =>
         loadTurnAgentContext(
           this.db,
@@ -1009,7 +1026,7 @@ export class MainTurnRouter {
           userMsg.id,
           routeMeta.inferred.contextWindow,
           toolDefinitionsText,
-          this.sandboxStatus?.() ?? undefined,
+          runtimeSandboxStatus,
         );
       let context = loadCurrentContext();
       let compactionAttempts = 0;

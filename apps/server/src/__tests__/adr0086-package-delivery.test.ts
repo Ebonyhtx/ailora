@@ -10,6 +10,7 @@ import {
   formatAppDeliveryContractForMain,
   formatAppDeliveryContractForVerifier,
   formatAppDeliveryContractForWorker,
+  isEgressEligibleHostname,
   type BrokerExecRequest,
   type BrokerHealthResponse,
   type SandboxRuntimeStatus,
@@ -38,6 +39,7 @@ import {
 import {
   AILORA_SELF_KNOWLEDGE_CONTRACT,
   buildLiveWorkspaceSnapshot,
+  formatRuntimeCapabilitiesLine,
 } from '../interaction/agent-core.js';
 import { exportBackupZip, planAndRestoreBackup } from '../interaction/backup.js';
 import { AILORA_HANDBOOK_VERSION, AILORA_SELF_HANDBOOK } from '../interaction/self-handbook.js';
@@ -51,9 +53,11 @@ import {
   enforceWatchdogFindings,
   inspectActiveRunsReadOnly,
   setRunAcceptancePhase,
+  setRunRepairPhase,
 } from '../orchestrator/index.js';
 import {
   RUN_PACKAGE_PROFILE_CONTEXT_KEY,
+  combineRunPackageCapability,
   resolveFrozenRunPackageProfile,
   resolveFrozenRunPackageProfileAsync,
 } from '../orchestrator/run-worker.js';
@@ -454,7 +458,19 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       }),
     );
     expect(disabledSnapshot).toContain('package_install=unavailable (disabled_by_deployment');
-    expect(disabledSnapshot).toContain('do not promise installing npm/pip packages');
+    expect(disabledSnapshot).toContain('do not promise installing npm/pnpm/yarn/bun packages');
+    expect(
+      formatRuntimeCapabilitiesLine({
+        configured: true,
+        sandbox_ready: false,
+        broker_status: 'unchecked',
+        docker_ready: null,
+        sandbox_image_present: null,
+        degraded_reasons: [],
+        package_profile: null,
+        last_checked_at: null,
+      }),
+    ).toBeNull();
   });
 
   it('freezes worker.package_profile.v1 per run, hides/blocks package_install when disabled without approval cards, and auto-allows when enabled', async () => {
@@ -1521,13 +1537,15 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       abortSignal: controller.signal,
       executeAttempt: async () => {
         attemptCalls += 1;
-        // Watchdog terminates the run while the worker retry is in flight.
-        const findings = inspectActiveRunsReadOnly(h.db, Date.parse('2026-12-25T00:02:00.000Z'));
+        // Watchdog terminates the run while the worker retry is in flight once its own
+        // repair phase budget elapses (the original worker timeout must not preempt it).
+        const timeoutCheckMs = Date.now() + 200_000;
+        const findings = inspectActiveRunsReadOnly(h.db, timeoutCheckMs);
         const timeoutFinding = findings.find(
           (f) => f.runId === run.id && f.reason === 'timeout_exceeded',
         );
-        expect(timeoutFinding).toBeDefined();
-        enforceWatchdogFindings(h.store, [timeoutFinding!], '2026-12-25T00:02:00.000Z');
+        expect(timeoutFinding?.detail).toContain('repair');
+        enforceWatchdogFindings(h.store, [timeoutFinding!], new Date(timeoutCheckMs).toISOString());
         controller.abort();
         // Worker unwinds with a stale completed summary.
         return {
@@ -2425,5 +2443,116 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(narratedRes.errorCode).toBe('ERR_WORKER_CAPABILITY_BLOCKED');
     expect(narratedRes.summary).toContain('未开启受控包源');
     expect(narratedCalls).toBe(9);
+  });
+
+  it('keeps late repair attempts under an independent phase budget, denies non-running plan reopen, and shares egress hostname eligibility', () => {
+    const h = createHarness();
+    const startMs = Date.parse('2026-12-25T00:00:00.000Z');
+    const run = spawnWorkerRun(h.store, 'lifecycle:repair:budget', {
+      createdAt: '2026-12-25T00:00:00.000Z',
+      timeoutMs: 60_000,
+    });
+    h.store.transitionRun(run.id, 'running', {
+      leaseOwner: 'worker-1',
+      leaseExpiresAt: '2026-12-25T02:00:00.000Z',
+      nowIso: '2026-12-25T00:00:01.000Z',
+    });
+    // Worker timeout (created_at + 60s) has already elapsed, but a legitimate repair attempt
+    // restarted its own 60s worker loop at 00:01:50 and gets its own phase budget.
+    setRunRepairPhase(h.db, run.id, run.timeout_ms, startMs + 110_000);
+    const duringRepair = inspectActiveRunsReadOnly(h.db, startMs + 150_000);
+    expect(
+      duringRepair.some(
+        (finding) => finding.runId === run.id && finding.reason === 'timeout_exceeded',
+      ),
+    ).toBe(false);
+    const afterRepairBudget = inspectActiveRunsReadOnly(h.db, startMs + 230_001);
+    const repairTimeout = afterRepairBudget.find(
+      (finding) => finding.runId === run.id && finding.reason === 'timeout_exceeded',
+    );
+    expect(repairTimeout?.detail).toContain('repair');
+    clearRunAcceptancePhase(h.db, run.id);
+
+    // Paused/awaiting runs are not live workers: acceptance must never reopen a plan step.
+    applyWorkerPlanUpdate(h.db, {
+      runId: run.id,
+      input: { steps: [{ title: '修复并重试' }] },
+      nowIso: '2026-12-25T00:00:02.000Z',
+    });
+    const stepId = listRunPlanSteps(h.db, run.id)[0]!.id;
+    h.db.prepare("UPDATE run_plan_steps SET status = 'done' WHERE id = ?").run(stepId);
+    for (const status of ['paused', 'awaiting_approval', 'awaiting_user', 'queued']) {
+      h.db.prepare('UPDATE runs SET status = ? WHERE id = ?').run(status, run.id);
+      reopenLastPlanStepForAcceptance(h.db, run.id, '2026-12-25T00:00:03.000Z');
+      expect(listRunPlanSteps(h.db, run.id).some((step) => step.status === 'running')).toBe(false);
+    }
+
+    // Shared eligibility helper matches what the egress proxy rejects/accepts.
+    expect(isEgressEligibleHostname('registry.npmjs.org')).toBe(true);
+    expect(isEgressEligibleHostname('127.0.0.1')).toBe(false);
+    expect(isEgressEligibleHostname('mirror.internal')).toBe(false);
+    expect(isEgressEligibleHostname('mirror.local')).toBe(false);
+    expect(isEgressEligibleHostname('registry.home.arpa')).toBe(false);
+
+    // Frozen sandbox unavailability wins over a stale available package profile.
+    expect(
+      combineRunPackageCapability(false, {
+        available: true,
+        enabled: true,
+        registry_configured: true,
+        cache_configured: true,
+      }),
+    ).toEqual({
+      packageProfileAvailable: false,
+      packageProfileUnavailableCode: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
+    });
+    expect(
+      combineRunPackageCapability(true, {
+        available: false,
+        enabled: false,
+        registry_configured: false,
+        cache_configured: true,
+        unavailable_code: 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
+      }),
+    ).toEqual({
+      packageProfileAvailable: false,
+      packageProfileUnavailableCode: 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
+    });
+    expect(
+      combineRunPackageCapability(true, {
+        available: true,
+        enabled: true,
+        registry_configured: true,
+        cache_configured: true,
+      }),
+    ).toEqual({ packageProfileAvailable: true });
+    expect(combineRunPackageCapability(true, null)).toEqual({});
+  });
+
+  it('recognizes bun.lock as a declared Node lockfile and keeps non-Node manifests outside the package contract', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-toolchain-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({ name: 'bun-app', dependencies: { three: '^0.180.0' } }),
+      'utf8',
+    );
+    writeFileSync(join(dir, 'bun.lock'), '{"lockfileVersion":1}\n', 'utf8');
+    expect(detectWorkspaceToolchain(dir)).toMatchObject({
+      package_manager: 'bun',
+      package_manager_declared: true,
+      language: 'node',
+      lockfile: 'bun.lock',
+    });
+    expect(resolvePackageInstallIdentity(dir, 'bun').destination).toMatch(/^package:bun:bun-app@/);
+
+    const pyDir = mkdtempSync(join(tmpdir(), 'ailora-toolchain-py-'));
+    cleanups.push(() => rmSync(pyDir, { recursive: true, force: true }));
+    writeFileSync(join(pyDir, 'requirements.txt'), 'requests==2.32.0\n', 'utf8');
+    expect(detectWorkspaceToolchain(pyDir)).toMatchObject({
+      package_manager: null,
+      package_manager_declared: false,
+      language: 'unknown',
+    });
   });
 });

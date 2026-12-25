@@ -606,5 +606,28 @@ describe('SandboxStatusProbe (ADR-0066)', () => {
     );
     expect(await degradedProbe.awaitDecision()).toBe(false);
     expect(degradedProbe.snapshot.broker_status).toBe('degraded');
+
+    let staleCalls = 0;
+    const staleProbe = new SandboxStatusProbe(
+      fakeClient(async () => {
+        staleCalls += 1;
+        return {
+          ...okResponse,
+          package_profile: {
+            enabled: staleCalls > 1,
+            registry_configured: staleCalls > 1,
+            cache_dir: '/cache',
+          },
+        };
+      }),
+      { intervalMs: 0 },
+    );
+    const firstSnapshot = await staleProbe.awaitStatus();
+    expect(firstSnapshot.package_profile?.enabled).toBe(false);
+    expect(staleCalls).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const refreshedSnapshot = await staleProbe.awaitStatus({ maxAgeMs: 1 });
+    expect(staleCalls).toBe(2);
+    expect(refreshedSnapshot.package_profile?.enabled).toBe(true);
   });
 });

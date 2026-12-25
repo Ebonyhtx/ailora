@@ -1164,6 +1164,7 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
       expect(steps.map((s) => s.status)).toEqual(['done', 'done', 'running']);
 
       applyWorkerPlanUpdate(h.db, { runId: run.id, input: { complete_current: true } });
+      runStore.transitionRun(run.id, 'running');
       reopenLastPlanStepForAcceptance(h.db, run.id);
       steps = listRunPlanSteps(h.db, run.id);
       expect(steps.map((s) => s.status)).toEqual(['done', 'done', 'running']);
@@ -1195,7 +1196,6 @@ describe('Wave 2 — plan state machine, WATCH projection & delivery groups', ()
         }),
       ).not.toThrow();
 
-      runStore.transitionRun(run.id, 'running');
       runStore.transitionRun(run.id, 'failed', { reason: 'boom' });
       steps = listRunPlanSteps(h.db, run.id);
       expect(steps.map((s) => s.status)).toEqual(['done', 'done', 'failed']);

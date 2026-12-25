@@ -62,6 +62,7 @@ describe('Skill runtime read/save authorization', () => {
         'read_library',
         'browser',
         'shell',
+        'package_install',
         'run_tests',
         'run_build',
         'update_plan',
@@ -70,6 +71,7 @@ describe('Skill runtime read/save authorization', () => {
       expect(interactive?.egress_domains).toEqual([]);
       expect(SYSTEM_SKILL_ACCESS_SCOPES.get('interactive-app')).toEqual(interactive);
 
+      expect(() => assertWorkerSkillAuthorized(interactive!, 'package_install')).not.toThrow();
       expect(() => assertWorkerSkillAuthorized(interactive!, 'run_tests')).not.toThrow();
       expect(() => assertWorkerSkillAuthorized(interactive!, 'mcp_call')).toThrowError(AiloraError);
     } finally {

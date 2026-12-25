@@ -449,7 +449,8 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     expect(built.dockerArgs).toContain('--cap-drop=ALL');
     expect(built.dockerArgs).toContain(`${join(TEST_DATA_ROOT, 'cache', 'packages')}:/cache:rw`);
     expect(built.dockerArgs).toContain('NPM_CONFIG_REGISTRY=https://mirror.example.test/npm/');
-    expect(built.dockerArgs).toContain('PIP_INDEX_URL=https://mirror.example.test/npm/');
+    expect(built.dockerArgs).toContain('YARN_REGISTRY=https://mirror.example.test/npm/');
+    expect(built.dockerArgs.some((arg) => arg.startsWith('PIP_INDEX_URL='))).toBe(false);
     expect(built.dockerArgs).toContain('AILORA_PACKAGE_CACHE=/cache');
   });
 
@@ -776,12 +777,23 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
       );
       expect(issuedTokens).toHaveLength(0);
 
-      // 3. Enabled but registry invalid (localhost / malformed / bracketed IPv6) -> ERR_SANDBOX_PACKAGE_REGISTRY_INVALID
+      // 3. Enabled but registry invalid (localhost / malformed / IP literal / internal host /
+      // embedded credentials / port 0 / bracketed IPv6) -> ERR_SANDBOX_PACKAGE_REGISTRY_INVALID
       for (const badRegistry of [
         'http://localhost:4873',
         'https://mirror.localhost/npm',
-        'ftp://mirror.example.internal/npm',
+        'ftp://mirror.example.test/npm',
         'https://[::1]:4873/npm',
+        'http://127.0.0.1:4873',
+        'http://192.168.1.10:4873',
+        'https://mirror.internal/npm',
+        'https://mirror.local/npm',
+        'https://registry.home.arpa/npm',
+        'https://user:pass@mirror.example.test/npm',
+        'https://mirror.example.test/npm?token=SECRET',
+        'https://mirror.example.test/npm#fragment',
+        'https://mirror.example.test/npm?',
+        'https://mirror.example.test:0/npm',
         'not-a-url',
       ]) {
         const invalidRegistryRuntime = new SandboxBrokerRuntime({
@@ -809,7 +821,7 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
       const missingCacheRuntime = new SandboxBrokerRuntime({
         dataHostDir: dir,
         allowPackageNetwork: true,
-        packageRegistryUrl: 'https://mirror.example.internal:8443/npm',
+        packageRegistryUrl: 'https://mirror.example.test:8443/npm',
         runner,
         persistentRunner: new FakePersistentRunner(),
         egressManager: makeTrackingDisabledEgress(),
@@ -829,7 +841,7 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
       const noEgressRuntime = new SandboxBrokerRuntime({
         dataHostDir: dir,
         allowPackageNetwork: true,
-        packageRegistryUrl: 'https://mirror.example.internal:8443/npm',
+        packageRegistryUrl: 'https://mirror.example.test:8443/npm',
         packageCacheHostDir: cacheDir,
         runner,
         persistentRunner: new FakePersistentRunner(),
@@ -891,7 +903,7 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
       const readyRuntime = new SandboxBrokerRuntime({
         dataHostDir: dir,
         allowPackageNetwork: true,
-        packageRegistryUrl: 'https://mirror.example.internal:8443/npm',
+        packageRegistryUrl: 'https://mirror.example.test:8443/npm',
         packageCacheHostDir: cacheDir,
         runner,
         persistentRunner: fakePersistent,
@@ -910,7 +922,7 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
         enabled: true,
         proxy_running: true,
       });
-      expect(JSON.stringify(health)).not.toContain('mirror.example.internal');
+      expect(JSON.stringify(health)).not.toContain('mirror.example.test');
 
       const execResult = await readyRuntime.execJob(pkgExecReq('job_pkg_ready', true));
       expect(execResult.exit_code).toBe(0);
@@ -918,15 +930,13 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
       expect(issuedTokens).toHaveLength(1);
       expect(issuedTokens[0]).toMatchObject({
         jobId: 'job_pkg_ready',
-        allowlist: ['mirror.example.internal'],
+        allowlist: ['mirror.example.test'],
         allowedPorts: [8443],
       });
       expect(lastExecArgs).toContain('--network=ailora-egress-net');
-      expect(lastExecArgs).toContain(
-        'NPM_CONFIG_REGISTRY=https://mirror.example.internal:8443/npm',
-      );
-      expect(lastExecArgs).toContain('PIP_INDEX_URL=https://mirror.example.internal:8443/npm');
-      expect(lastExecArgs).toContain('UV_INDEX_URL=https://mirror.example.internal:8443/npm');
+      expect(lastExecArgs).toContain('NPM_CONFIG_REGISTRY=https://mirror.example.test:8443/npm');
+      expect(lastExecArgs).toContain('YARN_REGISTRY=https://mirror.example.test:8443/npm');
+      expect(lastExecArgs.some((arg) => arg.startsWith('PIP_INDEX_URL='))).toBe(false);
       expect(lastExecArgs).toContain('HTTPS_PROXY=http://jobuser:secretpass@egress-proxy:3128');
       expect(revokedTokens).toContain('tok_job_pkg_ready');
     } finally {

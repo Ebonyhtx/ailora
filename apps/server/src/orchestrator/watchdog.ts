@@ -13,9 +13,10 @@ export type WatchdogReason =
   | 'reopen_limit_exceeded';
 
 export const ACCEPTANCE_PHASE_CONTEXT_KEY = 'acceptance.phase_state.v1';
+export const ACCEPTANCE_PHASE_BUDGET_MS = 180_000;
 
 export interface AcceptancePhaseState {
-  readonly phase: 'acceptance' | 'verifier';
+  readonly phase: 'acceptance' | 'repair' | 'verifier';
   readonly started_at: string;
   readonly budget_ms: number;
   readonly verifier_run_id?: string | undefined;
@@ -54,6 +55,28 @@ export function clearRunAcceptancePhase(db: DatabaseSync, runId: string): void {
   }
 }
 
+/**
+ * Repair/retry attempts restart a full worker loop with their own `timeout_ms` budget inside
+ * the same Run. Keep that phase outside the original `runs.created_at + timeout_ms` window so
+ * the watchdog does not kill a legitimate late acceptance repair (ADR-0086).
+ */
+export function setRunRepairPhase(
+  db: DatabaseSync,
+  runId: string,
+  workerTimeoutMs: number,
+  nowMs: number = Date.now(),
+): void {
+  const workerBudget =
+    Number.isFinite(workerTimeoutMs) && workerTimeoutMs > 0
+      ? workerTimeoutMs + 60_000
+      : ACCEPTANCE_PHASE_BUDGET_MS;
+  setRunAcceptancePhase(db, runId, {
+    phase: 'repair',
+    started_at: new Date(nowMs).toISOString(),
+    budget_ms: Math.max(120_000, workerBudget),
+  });
+}
+
 function readAcceptancePhaseReadOnly(db: DatabaseSync, runId: string): AcceptancePhaseState | null {
   try {
     const row = db
@@ -62,7 +85,9 @@ function readAcceptancePhaseReadOnly(db: DatabaseSync, runId: string): Acceptanc
     if (typeof row?.value_json !== 'string') return null;
     const parsed = JSON.parse(row.value_json) as Record<string, unknown>;
     if (
-      (parsed['phase'] !== 'acceptance' && parsed['phase'] !== 'verifier') ||
+      (parsed['phase'] !== 'acceptance' &&
+        parsed['phase'] !== 'repair' &&
+        parsed['phase'] !== 'verifier') ||
       typeof parsed['started_at'] !== 'string' ||
       !Number.isFinite(Date.parse(parsed['started_at'])) ||
       typeof parsed['budget_ms'] !== 'number' ||

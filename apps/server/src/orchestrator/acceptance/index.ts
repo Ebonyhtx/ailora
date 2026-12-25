@@ -18,7 +18,12 @@ import {
 } from '../../worker/evaluator/index.js';
 import type { RunRow } from '../checkpointer.js';
 import { normalizeRunAgentRole } from '../agent-roles.js';
-import { clearRunAcceptancePhase, setRunAcceptancePhase } from '../watchdog.js';
+import {
+  ACCEPTANCE_PHASE_BUDGET_MS,
+  clearRunAcceptancePhase,
+  setRunAcceptancePhase,
+  setRunRepairPhase,
+} from '../watchdog.js';
 import {
   ACCEPTANCE_BUDGET_RESUME_DELIVERABLES_KEY,
   ACCEPTANCE_PENDING_GATE_DELIVERABLES_KEY,
@@ -148,7 +153,7 @@ export async function runAcceptancePipeline(
     setRunAcceptancePhase(input.db, input.run.id, {
       phase: 'acceptance',
       started_at: new Date().toISOString(),
-      budget_ms: 180_000,
+      budget_ms: ACCEPTANCE_PHASE_BUDGET_MS,
     });
   }
   try {
@@ -640,7 +645,7 @@ async function runWorkerAcceptancePipeline(
             ? 'missing_artifact'
             : 'deliverable_defect';
         allEvidence = evidenceFromInspection(inspection.acceptance_evidence, allEvidence);
-        clearRunAcceptancePhase(db, run.id);
+        setRunRepairPhase(db, run.id, run.timeout_ms);
         const repairOutcome = await runReservedDefectRepair({
           db,
           store,
@@ -666,7 +671,7 @@ async function runWorkerAcceptancePipeline(
         setRunAcceptancePhase(db, run.id, {
           phase: 'acceptance',
           started_at: new Date().toISOString(),
-          budget_ms: 180_000,
+          budget_ms: ACCEPTANCE_PHASE_BUDGET_MS,
         });
         if (!repairOutcome.reserved) {
           if (repairOutcome.oscillating) {
@@ -920,7 +925,7 @@ async function runWorkerAcceptancePipeline(
 
       // needs_fix / reject → defect repair under cost hard gate + fuses.
       failureClass = 'deliverable_defect';
-      clearRunAcceptancePhase(db, run.id);
+      setRunRepairPhase(db, run.id, run.timeout_ms);
       const repairOutcome = await runReservedDefectRepair({
         db,
         store,
@@ -946,7 +951,7 @@ async function runWorkerAcceptancePipeline(
       setRunAcceptancePhase(db, run.id, {
         phase: 'acceptance',
         started_at: new Date().toISOString(),
-        budget_ms: 180_000,
+        budget_ms: ACCEPTANCE_PHASE_BUDGET_MS,
       });
       if (!repairOutcome.reserved) {
         if (repairOutcome.oscillating) {
@@ -1433,7 +1438,7 @@ async function runWorkerAcceptancePipeline(
   if (workerRetryReservation) {
     taskState = workerRetryReservation.state;
     input.onProgress?.({ state: 'working', reason: 'worker_retry' });
-    clearRunAcceptancePhase(db, run.id);
+    setRunRepairPhase(db, run.id, run.timeout_ms);
     const retryRes = await runOneAttempt({ idempotencyKey: workerRetryReservation.key });
     if (isRunTerminatedOrAborted()) {
       return makeCancelledResult();
@@ -1441,7 +1446,7 @@ async function runWorkerAcceptancePipeline(
     setRunAcceptancePhase(db, run.id, {
       phase: 'acceptance',
       started_at: new Date().toISOString(),
-      budget_ms: 180_000,
+      budget_ms: ACCEPTANCE_PHASE_BUDGET_MS,
     });
     if (retryRes.status === 'interrupted') {
       return makeBlockedInterruptionResult(

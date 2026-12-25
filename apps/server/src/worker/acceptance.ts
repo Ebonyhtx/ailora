@@ -1,6 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { basename, join, sep } from 'node:path';
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
+import { basename, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { AiloraError, DEFAULT_SANDBOX_IMAGE } from '@ailora/protocol';
 import type { SandboxBrokerClient, SandboxAuthorizationReceipt } from '../capabilities/index.js';
@@ -10,11 +18,15 @@ import { spillLargeToolOutput } from './tool-contracts.js';
 
 export type DeclaredCheckName = 'test' | 'typecheck' | 'lint' | 'build' | 'custom';
 
-export type WorkspacePackageManager =
-  'npm' | 'pnpm' | 'yarn' | 'bun' | 'pip' | 'uv' | 'cargo' | 'go';
+/**
+ * ADR-0086: the default sandbox image ships Node package managers only (npm/yarn from
+ * node:24-slim, pnpm/bun pinned at image build), and `AILORA_SANDBOX_PACKAGE_REGISTRY` is an
+ * npm-compatible controlled registry. Non-Node ecosystems are intentionally outside this contract.
+ */
+export type WorkspacePackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
 
 export interface WorkspaceToolchain {
-  /** Null means no manifest/toolchain was recognized at all. */
+  /** Null means no package.json manifest/toolchain was recognized at all. */
   readonly package_manager: WorkspacePackageManager | null;
   /**
    * True only when the package manager came from a declared packageManager field or a
@@ -22,7 +34,7 @@ export interface WorkspaceToolchain {
    * identity; package installation fails closed when this is false (ADR-0083 / D15).
    */
   readonly package_manager_declared: boolean;
-  readonly language: 'node' | 'python' | 'rust' | 'go' | 'unknown';
+  readonly language: 'node' | 'unknown';
   readonly has_test_script: boolean;
   readonly has_build_script: boolean;
   readonly lockfile: string | null;
@@ -40,32 +52,101 @@ function isSafeNonSymlinkDir(dirPath: string): boolean {
 }
 
 /**
- * Resolves a direct regular file inside `workspaceAbs` without following symlinks so a
- * symlinked manifest/lockfile inside `tasks/<run-id>/` can never read an out-of-workspace
- * host file during toolchain detection or package identity hashing (ADR-0086).
+ * Opens a direct regular file inside `workspaceAbs` with O_NOFOLLOW, using a stable directory
+ * descriptor (`/proc/self/fd/<rootFd>/<filename>`) on Linux and then verifying that the opened
+ * descriptor's identity still matches the workspace root and candidate path entries. This closes
+ * symlink traversal and the lstat/realpath-then-read TOCTOU race for a concurrent persistent shell
+ * job during toolchain detection or package identity hashing (ADR-0086). Fails closed on any
+ * mismatch or unverifiable platform state.
  */
-function resolveSafeWorkspaceRegularFile(workspaceAbs: string, filename: string): string | null {
+function openSafeWorkspaceRegularFile(workspaceAbs: string, filename: string): number | null {
+  let rootFd: number | null = null;
+  let fd: number | null = null;
   try {
-    const dirStat = lstatSync(workspaceAbs);
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
+    if (!filename || filename !== basename(filename)) return null;
+    const rootFlags =
+      fsConstants.O_RDONLY | (fsConstants.O_DIRECTORY ?? 0) | (fsConstants.O_NOFOLLOW ?? 0);
+    rootFd = openSync(workspaceAbs, rootFlags);
+    const rootFdStat = fstatSync(rootFd);
+    if (!rootFdStat.isDirectory()) return null;
     const candidate = join(workspaceAbs, filename);
-    const stat = lstatSync(candidate);
-    if (stat.isSymbolicLink() || !stat.isFile()) return null;
-    const rootReal = realpathSync(workspaceAbs);
-    const fileReal = realpathSync(candidate);
-    const prefix = rootReal.endsWith(sep) ? rootReal : `${rootReal}${sep}`;
-    if (!fileReal.startsWith(prefix)) return null;
-    return fileReal;
+    const openPath =
+      process.platform === 'linux' ? `/proc/self/fd/${rootFd}/${filename}` : candidate;
+    fd = openSync(openPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const fdStat = fstatSync(fd);
+    if (!fdStat.isFile()) return null;
+    // Verify the path entries still refer to the exact opened directory/file identities so a
+    // concurrent rename/replace cannot redirect the read outside the intended workspace.
+    const rootPathStat = lstatSync(workspaceAbs);
+    if (
+      rootPathStat.isSymbolicLink() ||
+      !rootPathStat.isDirectory() ||
+      rootPathStat.ino !== rootFdStat.ino ||
+      rootPathStat.dev !== rootFdStat.dev
+    ) {
+      return null;
+    }
+    const candidatePathStat = lstatSync(candidate);
+    if (
+      candidatePathStat.isSymbolicLink() ||
+      !candidatePathStat.isFile() ||
+      candidatePathStat.ino !== fdStat.ino ||
+      candidatePathStat.dev !== fdStat.dev
+    ) {
+      return null;
+    }
+    const expectedReal = join(realpathSync(workspaceAbs), filename);
+    const openedReal =
+      process.platform === 'linux' ? realpathSync(`/proc/self/fd/${fd}`) : realpathSync(candidate);
+    if (openedReal !== expectedReal) return null;
+    const openedFd = fd;
+    fd = null;
+    return openedFd;
   } catch {
     return null;
+  } finally {
+    closeSafeFd(fd);
+    closeSafeFd(rootFd);
+  }
+}
+
+function closeSafeFd(fd: number | null): void {
+  if (fd === null) return;
+  try {
+    closeSync(fd);
+  } catch {
+    // best-effort close of a safe probe descriptor
+  }
+}
+
+interface SafeWorkspaceFileRead {
+  /** Null when the regular file exists safely but could not be read (fail-closed). */
+  readonly content: string | null;
+}
+
+function readSafeWorkspaceRegularFile(
+  workspaceAbs: string,
+  filename: string,
+): SafeWorkspaceFileRead | null {
+  const fd = openSafeWorkspaceRegularFile(workspaceAbs, filename);
+  if (fd === null) return null;
+  try {
+    return { content: readFileSync(fd, 'utf8') };
+  } catch {
+    return { content: null };
+  } finally {
+    closeSafeFd(fd);
   }
 }
 
 function hasSafeRegularFile(workspaceAbs: string, filename: string): boolean {
-  return resolveSafeWorkspaceRegularFile(workspaceAbs, filename) !== null;
+  const fd = openSafeWorkspaceRegularFile(workspaceAbs, filename);
+  if (fd === null) return false;
+  closeSafeFd(fd);
+  return true;
 }
 
-/** Detects the project toolchain/package manager from declared manifests and lockfiles. */
+/** Detects the Node project package manager from package.json declarations and lockfiles. */
 export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolchain {
   if (!isSafeNonSymlinkDir(workspaceAbs)) {
     return {
@@ -77,13 +158,23 @@ export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolcha
       lockfile: null,
     };
   }
-  const pkgPath = resolveSafeWorkspaceRegularFile(workspaceAbs, 'package.json');
-  if (pkgPath) {
-    let packageManagerField: string | undefined;
-    let scripts: Record<string, unknown> = {};
-    let validManifest = false;
+  const pkgFile = readSafeWorkspaceRegularFile(workspaceAbs, 'package.json');
+  if (!pkgFile) {
+    return {
+      package_manager: null,
+      package_manager_declared: false,
+      language: 'unknown',
+      has_test_script: false,
+      has_build_script: false,
+      lockfile: null,
+    };
+  }
+  let packageManagerField: string | undefined;
+  let scripts: Record<string, unknown> = {};
+  let validManifest = false;
+  if (pkgFile.content !== null) {
     try {
-      const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
+      const parsed = JSON.parse(pkgFile.content) as {
         packageManager?: unknown;
         scripts?: unknown;
       };
@@ -95,105 +186,51 @@ export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolcha
     } catch {
       validManifest = false;
     }
-    if (!validManifest) {
-      return {
-        package_manager: null,
-        package_manager_declared: false,
-        language: 'node',
-        has_test_script: false,
-        has_build_script: false,
-        lockfile: null,
-      };
-    }
-    const lockCandidates: Array<{ readonly file: string; readonly pm: WorkspacePackageManager }> = [
-      { file: 'pnpm-lock.yaml', pm: 'pnpm' },
-      { file: 'yarn.lock', pm: 'yarn' },
-      { file: 'bun.lockb', pm: 'bun' },
-      { file: 'package-lock.json', pm: 'npm' },
-    ];
-    const lock = lockCandidates.find((candidate) =>
-      hasSafeRegularFile(workspaceAbs, candidate.file),
-    );
-    const fieldName = packageManagerField?.split('@')[0];
-    let pm: WorkspacePackageManager | null;
-    let declared = false;
-    if (fieldName !== undefined) {
-      if (NODE_MANAGERS.includes(fieldName as WorkspacePackageManager)) {
-        pm = fieldName as WorkspacePackageManager;
-        declared = true;
-      } else {
-        pm = null;
-      }
-    } else if (lock) {
-      pm = lock.pm;
+  }
+  if (!validManifest) {
+    return {
+      package_manager: null,
+      package_manager_declared: false,
+      language: 'node',
+      has_test_script: false,
+      has_build_script: false,
+      lockfile: null,
+    };
+  }
+  const lockCandidates: Array<{ readonly file: string; readonly pm: WorkspacePackageManager }> = [
+    { file: 'pnpm-lock.yaml', pm: 'pnpm' },
+    { file: 'yarn.lock', pm: 'yarn' },
+    { file: 'bun.lockb', pm: 'bun' },
+    { file: 'bun.lock', pm: 'bun' },
+    { file: 'package-lock.json', pm: 'npm' },
+  ];
+  const lock = lockCandidates.find((candidate) => hasSafeRegularFile(workspaceAbs, candidate.file));
+  const fieldName = packageManagerField?.split('@')[0];
+  let pm: WorkspacePackageManager | null;
+  let declared = false;
+  if (fieldName !== undefined) {
+    if (NODE_MANAGERS.includes(fieldName as WorkspacePackageManager)) {
+      pm = fieldName as WorkspacePackageManager;
       declared = true;
     } else {
-      // Script execution keeps the historical npm convenience fallback, but this is not a
-      // declared ecosystem identity: package installation rejects it fail-closed (D15).
-      pm = 'npm';
+      pm = null;
     }
-    return {
-      package_manager: pm,
-      package_manager_declared: declared,
-      language: 'node',
-      has_test_script:
-        typeof scripts['test'] === 'string' && Boolean(String(scripts['test']).trim()),
-      has_build_script:
-        typeof scripts['build'] === 'string' && Boolean(String(scripts['build']).trim()),
-      lockfile: lock?.file ?? null,
-    };
-  }
-  if (
-    hasSafeRegularFile(workspaceAbs, 'uv.lock') ||
-    hasSafeRegularFile(workspaceAbs, 'pyproject.toml')
-  ) {
-    const usesUv = hasSafeRegularFile(workspaceAbs, 'uv.lock');
-    return {
-      package_manager: usesUv ? 'uv' : 'pip',
-      package_manager_declared: true,
-      language: 'python',
-      has_test_script: isSafeNonSymlinkDir(join(workspaceAbs, 'tests')),
-      has_build_script: hasSafeRegularFile(workspaceAbs, 'pyproject.toml'),
-      lockfile: usesUv ? 'uv.lock' : null,
-    };
-  }
-  if (hasSafeRegularFile(workspaceAbs, 'requirements.txt')) {
-    return {
-      package_manager: 'pip',
-      package_manager_declared: true,
-      language: 'python',
-      has_test_script: isSafeNonSymlinkDir(join(workspaceAbs, 'tests')),
-      has_build_script: false,
-      lockfile: 'requirements.txt',
-    };
-  }
-  if (hasSafeRegularFile(workspaceAbs, 'Cargo.toml')) {
-    return {
-      package_manager: 'cargo',
-      package_manager_declared: true,
-      language: 'rust',
-      has_test_script: true,
-      has_build_script: true,
-      lockfile: hasSafeRegularFile(workspaceAbs, 'Cargo.lock') ? 'Cargo.lock' : null,
-    };
-  }
-  if (hasSafeRegularFile(workspaceAbs, 'go.mod')) {
-    return {
-      package_manager: 'go',
-      package_manager_declared: true,
-      language: 'go',
-      has_test_script: true,
-      has_build_script: true,
-      lockfile: 'go.mod',
-    };
+  } else if (lock) {
+    pm = lock.pm;
+    declared = true;
+  } else {
+    // Script execution keeps the historical npm convenience fallback, but this is not a
+    // declared ecosystem identity: package installation rejects it fail-closed (D15).
+    pm = 'npm';
   }
   return {
-    package_manager: null,
-    package_manager_declared: false,
-    language: 'unknown',
-    has_test_script: false,
-    has_build_script: false,
-    lockfile: null,
+    package_manager: pm,
+    package_manager_declared: declared,
+    language: 'node',
+    has_test_script: typeof scripts['test'] === 'string' && Boolean(String(scripts['test']).trim()),
+    has_build_script:
+      typeof scripts['build'] === 'string' && Boolean(String(scripts['build']).trim()),
+    lockfile: lock?.file ?? null,
   };
 }
 
@@ -205,13 +242,7 @@ export interface PackageInstallIdentity {
 }
 
 function readOptionalText(workspaceAbs: string, filename: string): string {
-  const safePath = resolveSafeWorkspaceRegularFile(workspaceAbs, filename);
-  if (!safePath) return '';
-  try {
-    return readFileSync(safePath, 'utf8');
-  } catch {
-    return '';
-  }
+  return readSafeWorkspaceRegularFile(workspaceAbs, filename)?.content ?? '';
 }
 
 function fileDigest(workspaceAbs: string, filename: string): string {
@@ -243,100 +274,47 @@ export function resolvePackageInstallIdentity(
   }
   let projectName = '';
   let identityMaterial = '';
-  const read = (name: string): string => readOptionalText(workspaceAbs, name);
-  if (manager === 'npm' || manager === 'pnpm' || manager === 'yarn' || manager === 'bun') {
-    const raw = read('package.json');
-    if (!raw.trim()) {
-      throw new AiloraError(
-        'ERR_VALIDATION',
-        'No package.json manifest found; cannot compute a declared dependency identity.',
-      );
+  const raw = readOptionalText(workspaceAbs, 'package.json');
+  if (!raw.trim()) {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'No package.json manifest found; cannot compute a declared dependency identity.',
+    );
+  }
+  const deps: Record<string, string> = {};
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('not an object');
     }
-    const deps: Record<string, string> = {};
-    try {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('not an object');
-      }
-      if (typeof parsed['name'] === 'string') projectName = parsed['name'];
-      for (const field of [
-        'dependencies',
-        'devDependencies',
-        'optionalDependencies',
-        'peerDependencies',
-      ] as const) {
-        const block = parsed[field];
-        if (block && typeof block === 'object' && !Array.isArray(block)) {
-          for (const [key, value] of Object.entries(block as Record<string, unknown>).sort(
-            ([a], [b]) => a.localeCompare(b),
-          )) {
-            deps[`${field}:${key}`] = String(value);
-          }
+    if (typeof parsed['name'] === 'string') projectName = parsed['name'];
+    for (const field of [
+      'dependencies',
+      'devDependencies',
+      'optionalDependencies',
+      'peerDependencies',
+    ] as const) {
+      const block = parsed[field];
+      if (block && typeof block === 'object' && !Array.isArray(block)) {
+        for (const [key, value] of Object.entries(block as Record<string, unknown>).sort(
+          ([a], [b]) => a.localeCompare(b),
+        )) {
+          deps[`${field}:${key}`] = String(value);
         }
       }
-    } catch {
-      throw new AiloraError(
-        'ERR_VALIDATION',
-        'package.json could not be parsed; cannot compute a declared dependency identity.',
-      );
     }
-    const lockDigests = [
-      'pnpm-lock.yaml',
-      'yarn.lock',
-      'bun.lockb',
-      'bun.lock',
-      'package-lock.json',
-    ]
-      .map((name) => fileDigest(workspaceAbs, name))
-      .filter(Boolean)
-      .sort()
-      .join('|');
-    identityMaterial = JSON.stringify({ manager, projectName, deps, lockDigests });
-  } else if (manager === 'pip' || manager === 'uv') {
-    const pyproject = read('pyproject.toml');
-    const requirements = read('requirements.txt');
-    const uvLock = read('uv.lock');
-    if (!pyproject.trim() && !requirements.trim() && !uvLock.trim()) {
-      throw new AiloraError(
-        'ERR_VALIDATION',
-        'No pyproject.toml, requirements.txt, or uv.lock manifest found; cannot compute a declared dependency identity.',
-      );
-    }
-    const nameMatch = /^\s*name\s*=\s*["']([^"']+)["']/m.exec(pyproject);
-    if (nameMatch?.[1]) projectName = nameMatch[1];
-    identityMaterial = ['pyproject.toml', 'requirements.txt', 'uv.lock']
-      .map((name) => fileDigest(workspaceAbs, name))
-      .filter(Boolean)
-      .join('|');
-  } else if (manager === 'cargo') {
-    const cargo = read('Cargo.toml');
-    if (!cargo.trim()) {
-      throw new AiloraError(
-        'ERR_VALIDATION',
-        'No Cargo.toml manifest found; cannot compute a declared dependency identity.',
-      );
-    }
-    const nameMatch = /^\s*name\s*=\s*["']([^"']+)["']/m.exec(cargo);
-    if (nameMatch?.[1]) projectName = nameMatch[1];
-    identityMaterial = ['Cargo.toml', 'Cargo.lock']
-      .map((name) => fileDigest(workspaceAbs, name))
-      .filter(Boolean)
-      .join('|');
-  } else {
-    const goMod = read('go.mod');
-    if (!goMod.trim()) {
-      throw new AiloraError(
-        'ERR_VALIDATION',
-        'No go.mod manifest found; cannot compute a declared dependency identity.',
-      );
-    }
-    const moduleMatch = /^\s*module\s+(\S+)/m.exec(goMod);
-    if (moduleMatch?.[1]) projectName = moduleMatch[1];
-    identityMaterial = ['go.mod', 'go.sum']
-      .map((name) => fileDigest(workspaceAbs, name))
-      .filter(Boolean)
-      .join('|');
+  } catch {
+    throw new AiloraError(
+      'ERR_VALIDATION',
+      'package.json could not be parsed; cannot compute a declared dependency identity.',
+    );
   }
+  const lockDigests = ['pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock', 'package-lock.json']
+    .map((name) => fileDigest(workspaceAbs, name))
+    .filter(Boolean)
+    .sort()
+    .join('|');
+  identityMaterial = JSON.stringify({ manager, projectName, deps, lockDigests });
   if (!identityMaterial) {
     throw new AiloraError(
       'ERR_VALIDATION',
@@ -422,11 +400,11 @@ function resolveCheckTimeoutMs(
  * Only canonical script names (`test`, `typecheck`, `lint`, `build`) are executed.
  */
 export function findDeclaredWorkspaceChecks(workspaceAbs: string): DeclaredWorkspaceCheck[] {
-  const pkgPath = resolveSafeWorkspaceRegularFile(workspaceAbs, 'package.json');
-  if (!pkgPath) return [];
+  const pkgFile = readSafeWorkspaceRegularFile(workspaceAbs, 'package.json');
+  if (!pkgFile || pkgFile.content === null) return [];
   let scripts: Record<string, unknown>;
   try {
-    const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { scripts?: unknown };
+    const parsed = JSON.parse(pkgFile.content) as { scripts?: unknown };
     if (!parsed.scripts || typeof parsed.scripts !== 'object' || Array.isArray(parsed.scripts)) {
       return [];
     }

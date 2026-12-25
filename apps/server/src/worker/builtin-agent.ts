@@ -132,7 +132,7 @@ export function buildBuiltinWorkerSystemPrefix(
     '8. Prefer exact `edit` hunks; only pass `fuzzy: true` when whitespace drift is real, and inspect the returned `diff`. If `edit` reports a stale target (even fuzzy matching cannot find it), re-read the exact current lines and correct the hunk before retrying — never repeat identical failed hunks. Use `apply_patch` for multi-file unified diffs after reading target files (read-before-modify is enforced).',
     sandboxTools
       ? effectivePackageInstall
-        ? '9. Declared project checks (detected from package.json / pnpm / yarn / bun / Python / Cargo / Go manifests: `test`, `typecheck`, `lint`, `build`) run automatically inside the sandbox on `finish`; use `package_install`, `run_tests`, and `run_build` for project work. Fix failures before the final attempt.'
+        ? '9. Declared project checks (detected from `package.json` scripts: `test`, `typecheck`, `lint`, `build`) run automatically inside the sandbox on `finish`; use `package_install`, `run_tests`, and `run_build` for Node project work (`package.json` with a declared package manager/lockfile: npm/pnpm/yarn/bun). Fix failures before the final attempt.'
         : '9. Declared project checks (`test`, `typecheck`, `lint`, `build`) run offline inside the sandbox on `finish` using already-present workspace files; `package_install` is disabled on this desk, so do not try to download dependencies via shell or `package_install`.'
       : '9. Declared project checks (`test`, `typecheck`, `lint`, `build`) cannot run without an isolated sandbox on this desk; focus on producing complete, correct deliverables with file tools and call `finish`.',
     sandboxTools

@@ -1107,7 +1107,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   package_install: workerTool({
     name: 'package_install',
     description:
-      'Install project dependencies declared by the workspace manifest through its detected package manager inside the isolated sandbox broker using the controlled package registry and cache. Reversible installs inside the task workspace run automatically without an approval card when the deployment has a controlled package registry enabled; fails closed when no declared manifest or package manager is recognized (never defaults to npm) or when the broker package network is disabled or unconfigured.',
+      'Install Node project dependencies declared by package.json and a declared package manager/lockfile (npm/pnpm/yarn/bun) inside the isolated sandbox broker using the controlled package registry and cache. Reversible installs inside the task workspace run automatically without an approval card when the deployment has a controlled package registry enabled; fails closed when no declared Node manifest/package manager is recognized (never defaults to npm) or when the broker package network is disabled or unconfigured.',
     inputSchema: z.object({
       workspace_path: z.string().max(200).optional(),
       timeout_sec: z.number().int().min(10).max(600).default(300),

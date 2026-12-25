@@ -156,6 +156,29 @@ export function isIpLiteralHostname(hostname: string): boolean {
 }
 
 /**
+ * Local-only hostname suffixes that the egress proxy never allows as outbound targets.
+ * Shared with package-registry preflight so configuration truth cannot drift from the
+ * runtime egress decision (ADR-0086).
+ */
+export function isInternalEgressHostname(hostname: string): boolean {
+  const host = normalizeEgressHostname(hostname);
+  return (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal' ||
+    host.endsWith('.home.arpa')
+  );
+}
+
+/** True only for a normalized DNS hostname eligible as a controlled egress target. */
+export function isEgressEligibleHostname(hostname: string): boolean {
+  const host = normalizeEgressHostname(hostname);
+  return Boolean(host) && !isIpLiteralHostname(host) && !isInternalEgressHostname(host);
+}
+
+/**
  * Matches a normalized hostname against an exact hostname or controlled `*.suffix` rule.
  * Wildcards match subdomains only (not the apex) and never IP literals or localhost.
  */

@@ -75,6 +75,7 @@ import {
   sanitizeBoardHtml,
   type WorkerDeliverable,
   type WorkerDeskBridge,
+  type WorkerExecutionContext,
   type WorkerMcpBridge,
   type WorkerRunResult,
   type WorkerSteerMessage,
@@ -354,6 +355,30 @@ export const RUN_PACKAGE_PROFILE_CONTEXT_KEY = 'worker.package_profile.v1';
 
 export interface FrozenRunPackageProfile extends PackageProfileCapability {
   readonly frozen_at?: string | undefined;
+}
+
+/**
+ * Combines the frozen sandbox readiness with the frozen package capability. When the sandbox
+ * itself is unavailable, package installation must report a broker-unavailable capability
+ * block even if a stale profile row said the registry was configured (ADR-0086).
+ */
+export function combineRunPackageCapability(
+  sandboxAvailable: boolean,
+  profile: FrozenRunPackageProfile | null,
+): Pick<WorkerExecutionContext, 'packageProfileAvailable' | 'packageProfileUnavailableCode'> {
+  if (!sandboxAvailable) {
+    return {
+      packageProfileAvailable: false,
+      packageProfileUnavailableCode: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
+    };
+  }
+  if (!profile) return {};
+  return {
+    packageProfileAvailable: profile.available,
+    ...(profile.unavailable_code
+      ? { packageProfileUnavailableCode: profile.unavailable_code }
+      : {}),
+  };
 }
 
 function readRunContextValue(db: DatabaseSync, runId: string, key: string): string | null {
@@ -2131,19 +2156,7 @@ export class RunWorker {
         sandboxClient: this.options?.sandboxClient ?? undefined,
         sandboxImage: this.options?.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
         sandboxAvailable,
-        ...(frozenPackageProfile
-          ? {
-              packageProfileAvailable: sandboxAvailable && frozenPackageProfile.available,
-              ...(frozenPackageProfile.unavailable_code
-                ? { packageProfileUnavailableCode: frozenPackageProfile.unavailable_code }
-                : {}),
-            }
-          : !sandboxAvailable
-            ? {
-                packageProfileAvailable: false,
-                packageProfileUnavailableCode: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
-              }
-            : {}),
+        ...combineRunPackageCapability(sandboxAvailable, frozenPackageProfile),
         mcpManager: this.options?.mcpManager,
         browserSessionManager: this.options?.browserSessionManager,
         emailConnector: this.options?.emailConnector,

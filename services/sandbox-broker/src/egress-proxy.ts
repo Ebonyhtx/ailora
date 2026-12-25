@@ -13,7 +13,7 @@ import { createConnection, type Socket } from 'node:net';
 import {
   hostMatchesEgressAllowlist,
   isBlockedIpAddress,
-  isIpLiteralHostname,
+  isEgressEligibleHostname,
   normalizeEgressHostname,
 } from '@ailora/protocol';
 
@@ -82,17 +82,6 @@ function sha256Hex(value: string): string {
 function safeEqualHex(a: string, b: string): boolean {
   if (!SHA256_HEX_PATTERN.test(a) || !SHA256_HEX_PATTERN.test(b)) return false;
   return timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
-}
-
-function isInternalHostname(host: string): boolean {
-  return (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host === 'metadata.google.internal' ||
-    host.endsWith('.home.arpa')
-  );
 }
 
 function parseProxyToken(header: string | undefined): string | null {
@@ -361,7 +350,7 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       }
   > => {
     const host = normalizeEgressHostname(hostRaw);
-    if (!host || isIpLiteralHostname(host) || isInternalHostname(host)) {
+    if (!isEgressEligibleHostname(host)) {
       return { ok: false, status: 403, reason: 'forbidden_host', host };
     }
     if (!hostMatchesEgressAllowlist(host, stored.allowlist)) {

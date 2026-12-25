@@ -894,7 +894,7 @@ describe('sandbox-broker egress proxy control and fail-closed policy', () => {
         token_sha256: createHash('sha256').update(token).digest('hex'),
         job_id: 'job_clean_1',
         run_id: 'run_clean_1',
-        allowlist: ['allowed.test'],
+        allowlist: ['allowed.test', '127.0.0.1', 'mirror.internal'],
         allowed_ports: [80, 443],
         expires_at_ms: nowMs + 60_000,
       };
@@ -942,6 +942,9 @@ describe('sandbox-broker egress proxy control and fail-closed policy', () => {
       // Host outside allowlist is denied.
       const notAllowed = await proxyRequest('http://other.test/', token);
       expect(notAllowed.status).toBe(403);
+      // Even if an allowlist names them, IP literals and internal-only hostnames are forbidden.
+      expect((await proxyRequest('http://127.0.0.1/', token)).status).toBe(403);
+      expect((await proxyRequest('http://mirror.internal/', token)).status).toBe(403);
 
       // Token expiry is checked at request time.
       nowMs += 60_001;

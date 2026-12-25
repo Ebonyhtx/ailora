@@ -269,7 +269,7 @@ export function buildUserContentParts(
 export function formatRuntimeCapabilitiesLine(
   sandboxStatus: SandboxRuntimeStatus | null | undefined,
 ): string | null {
-  if (!sandboxStatus) return null;
+  if (!sandboxStatus || sandboxStatus.broker_status === 'unchecked') return null;
   if (!sandboxStatus.sandbox_ready) {
     return 'runtime_capabilities: sandbox=unavailable, package_install=unavailable (no isolated sandbox ready; workers use file/web tools only and cannot run shell or install packages; apps still forbid external CDN URLs)';
   }
@@ -291,7 +291,7 @@ export function formatRuntimeCapabilitiesLine(
         : !pkg.cache_dir
           ? 'cache_not_configured'
           : 'egress_proxy_unavailable';
-  return `runtime_capabilities: sandbox=ready, package_install=unavailable (${reason}; no controlled package registry is active; do not promise installing npm/pip packages or falling back to CDN; explain the deployment blocker honestly or offer building without third-party packages)`;
+  return `runtime_capabilities: sandbox=ready, package_install=unavailable (${reason}; no controlled package registry is active; do not promise installing npm/pnpm/yarn/bun packages or falling back to CDN; explain the deployment blocker honestly or offer building without third-party packages)`;
 }
 
 export function buildLiveWorkspaceSnapshot(

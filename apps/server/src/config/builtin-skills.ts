@@ -68,6 +68,7 @@ export const SYSTEM_SKILL_SCOPE_OVERRIDES: Readonly<Record<string, SystemSkillSc
       'read_library',
       'browser',
       'shell',
+      'package_install',
       'run_tests',
       'run_build',
       'update_plan',

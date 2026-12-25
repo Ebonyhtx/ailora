@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -233,6 +234,29 @@ describe('ADR-0069 managed browser sidecar + PlaywrightCdpBrowserEngine integrat
         expect(verified.ok).toBe(true);
         expect(verified.errors).toEqual([]);
         expect(verified.interactive_count).toBeGreaterThanOrEqual(1);
+        // ADR-0086: real sidecar Chromium must expose software WebGL (ANGLE SwiftShader) for
+        // Three.js/WebGL apps through the clean-room artifact verifier, not only via mocked
+        // `webgl_available` unit tests.
+        const webglHtml =
+          '<!doctype html><html><body><canvas id="webgl-probe" width="64" height="64"></canvas><script>const c = document.getElementById("webgl-probe"); const gl = c.getContext("webgl2") || c.getContext("webgl"); if (!gl) { throw new Error("webgl unavailable"); }</script></body></html>';
+        const webglBytes = Buffer.from(webglHtml, 'utf8');
+        const webglVerified = await engine.verifyArtifact('verify_cdp_integration', {
+          runId: 'run_cdp_integration',
+          bundleId: 'bundle_webgl_integration',
+          entry: 'index.html',
+          presentation_surface: 'micro_card',
+          files: [
+            {
+              path: 'index.html',
+              mime_type: 'text/html',
+              bytes: webglBytes,
+              sha256: createHash('sha256').update(webglBytes).digest('hex'),
+            },
+          ],
+        });
+        expect(webglVerified.ok).toBe(true);
+        expect(webglVerified.page_errors).toEqual([]);
+        expect(webglVerified.webgl_available).toBe(true);
         await engine.close('verify_cdp_integration');
       } finally {
         await engine.close('verify_cdp_integration').catch(() => undefined);

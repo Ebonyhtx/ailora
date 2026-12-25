@@ -89,7 +89,11 @@ function workerDisplayPath(relPosix: string, workspaceSubdir: string): string {
   const prefix = workspaceSubdir.replace(/^\/+|\/+$/g, '') + '/';
   return clean.startsWith(prefix) ? clean.slice(prefix.length) : clean;
 }
-import { detectWorkspaceToolchain, resolvePackageInstallIdentity } from './acceptance.js';
+import {
+  detectWorkspaceToolchain,
+  resolvePackageInstallIdentity,
+  type WorkspacePackageManager,
+} from './acceptance.js';
 import { atomicWriteUtf8, verifyReadHash, writeFilesAtomically } from './file-ops.js';
 import { runUnifiedGitAction } from './git-tool.js';
 import { searchWorkspace } from './search-engine.js';
@@ -3473,18 +3477,11 @@ export function createBuiltinWorkerTools(
             extra: { toolchain: tc },
           });
         }
-        const commands: Record<typeof pm, string> = {
+        const commands: Record<WorkspacePackageManager, string> = {
           npm: 'npm install --no-audit --no-fund',
           pnpm: 'pnpm install',
           yarn: 'yarn install',
           bun: 'bun install',
-          pip:
-            tc.lockfile === 'requirements.txt'
-              ? 'pip install -r requirements.txt'
-              : 'pip install .',
-          uv: 'uv sync',
-          cargo: 'cargo fetch',
-          go: 'go mod download',
         };
         const cmd = `${workspaceRel ? `cd ${workspaceRel} && ` : ''}${commands[pm]}`;
         return runSandboxToolCommand({
@@ -3502,10 +3499,7 @@ export function createBuiltinWorkerTools(
             CI: '1',
             NPM_CONFIG_CACHE: '/cache/npm',
             YARN_CACHE_FOLDER: '/cache/yarn',
-            PIP_CACHE_DIR: '/cache/pip',
-            UV_CACHE_DIR: '/cache/uv',
-            CARGO_HOME: '/cache/cargo',
-            GOMODCACHE: '/cache/go',
+            BUN_INSTALL_CACHE_DIR: '/cache/bun',
           },
           network_profile: 'package',
           package_cache: true,
@@ -3516,7 +3510,7 @@ export function createBuiltinWorkerTools(
 
     run_tests: tool({
       description:
-        'Run project tests inside the isolated task sandbox with the detected toolchain (npm/pnpm/yarn/bun/pytest/cargo/go), optional test filter and sub-workspace path; returns structured exit code/output/timeout fields.',
+        'Run Node project tests inside the isolated task sandbox with the detected package manager (npm/pnpm/yarn/bun), optional test filter and sub-workspace path; returns structured exit code/output/timeout fields.',
       inputSchema: z.object({
         filter: z.string().max(160).optional(),
         workspace_path: z.string().max(200).optional(),
@@ -3542,41 +3536,23 @@ export function createBuiltinWorkerTools(
             toolchain: tc,
           };
         }
-        let cmd: string;
-        if (tc.language === 'node') {
-          if (!tc.has_test_script) {
-            return {
-              ok: false,
-              error:
-                'No "test" script declared in package.json. Add one or use shell for a custom test command.',
-              toolchain: tc,
-            };
-          }
-          const runPrefix =
-            tc.package_manager === 'pnpm'
-              ? 'pnpm run --silent test'
-              : tc.package_manager === 'yarn'
-                ? 'yarn run --silent test'
-                : tc.package_manager === 'bun'
-                  ? 'bun run test'
-                  : 'npm run --silent test';
-          cmd = `${runPrefix}${cleanFilter ? ` -- ${cleanFilter}` : ''}`;
-        } else if (tc.language === 'python') {
-          cmd =
-            tc.has_test_script || tc.package_manager === 'uv'
-              ? `${tc.package_manager === 'uv' ? 'uv run ' : ''}pytest${cleanFilter ? ` ${cleanFilter}` : ''}`
-              : `python3 -m pytest${cleanFilter ? ` ${cleanFilter}` : ''}`;
-        } else if (tc.language === 'rust') {
-          cmd = `cargo test${cleanFilter ? ` ${cleanFilter}` : ''}`;
-        } else if (tc.language === 'go') {
-          cmd = `go test ./...${cleanFilter ? ` -run ${cleanFilter}` : ''}`;
-        } else {
+        if (!tc.has_test_script) {
           return {
             ok: false,
-            error: 'Unable to detect a supported project test runner.',
+            error:
+              'No "test" script declared in package.json. Add one or use shell for a custom test command.',
             toolchain: tc,
           };
         }
+        const runPrefix =
+          tc.package_manager === 'pnpm'
+            ? 'pnpm run --silent test'
+            : tc.package_manager === 'yarn'
+              ? 'yarn run --silent test'
+              : tc.package_manager === 'bun'
+                ? 'bun run test'
+                : 'npm run --silent test';
+        const cmd = `${runPrefix}${cleanFilter ? ` -- ${cleanFilter}` : ''}`;
         const fullCmd = `${workspaceRel ? `cd ${workspaceRel} && ` : ''}${cmd}`;
         const res = await runSandboxToolCommand({
           toolName: 'run_tests',
@@ -3614,36 +3590,21 @@ export function createBuiltinWorkerTools(
             toolchain: tc,
           };
         }
-        let cmd: string;
-        if (tc.language === 'node') {
-          if (!tc.has_build_script) {
-            return {
-              ok: false,
-              error: 'No "build" script declared in package.json.',
-              toolchain: tc,
-            };
-          }
-          cmd =
-            tc.package_manager === 'pnpm'
-              ? 'pnpm run --silent build'
-              : tc.package_manager === 'yarn'
-                ? 'yarn run --silent build'
-                : tc.package_manager === 'bun'
-                  ? 'bun run build'
-                  : 'npm run --silent build';
-        } else if (tc.language === 'rust') {
-          cmd = 'cargo build';
-        } else if (tc.language === 'go') {
-          cmd = 'go build ./...';
-        } else if (tc.language === 'python') {
-          cmd = `${tc.package_manager === 'uv' ? 'uv run ' : ''}python3 -m compileall -q .`;
-        } else {
+        if (!tc.has_build_script) {
           return {
             ok: false,
-            error: 'Unable to detect a supported project build command.',
+            error: 'No "build" script declared in package.json.',
             toolchain: tc,
           };
         }
+        const cmd =
+          tc.package_manager === 'pnpm'
+            ? 'pnpm run --silent build'
+            : tc.package_manager === 'yarn'
+              ? 'yarn run --silent build'
+              : tc.package_manager === 'bun'
+                ? 'bun run build'
+                : 'npm run --silent build';
         const fullCmd = `${workspaceRel ? `cd ${workspaceRel} && ` : ''}${cmd}`;
         const res = await runSandboxToolCommand({
           toolName: 'run_build',
