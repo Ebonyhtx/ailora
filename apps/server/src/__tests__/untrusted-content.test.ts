@@ -126,14 +126,37 @@ describe('ADR-0045 untrusted external content ingress boundaries', () => {
           return { content: [{ type: 'text', text: injection }] };
         },
       };
-      db.prepare(
-        `INSERT INTO mcp_servers (
-           id, name, transport, endpoint_or_cmd, manifest_sha256, allowlist_json,
-           tool_policies_json, enabled, created_at, updated_at
-         ) VALUES ('srv_1', 'External MCP', 'streamable_http', 'https://mcp.example.com',
-           'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '[]', '{}', 1, ?, ?)`,
-      ).run(new Date().toISOString(), new Date().toISOString());
       const nowIso = new Date().toISOString();
+      const mcpDigest = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      db.prepare(
+        `INSERT INTO plugins (
+           name, display_name, description, version, source_type, source_ref,
+           archive_sha256, manifest_sha256, enabled, status, error_json, installed_at, updated_at
+         ) VALUES ('legacy-mcp-srv-1', 'External MCP', '', '1.0.0', 'legacy-mcp', 'srv_1',
+                   NULL, ?, 1, 'ready', '{}', ?, ?)`,
+      ).run(mcpDigest, nowIso, nowIso);
+      db.prepare(
+        `INSERT INTO plugin_components (
+           plugin_name, component_type, component_key, source_path, display_name, digest,
+           enabled, status, config_json, allowed_tools_json, egress_domains_json,
+           approval_state, approved_digest, approved_at, approval_id, created_at, updated_at
+         ) VALUES ('legacy-mcp-srv-1', 'mcp', 'srv_1', 'mcp.json#srv_1', 'External MCP', ?,
+                   1, 'ready', ?, '[]', '[]', 'approved', ?, ?, 'user', ?, ?)`,
+      ).run(
+        mcpDigest,
+        JSON.stringify({
+          id: 'srv_1',
+          name: 'External MCP',
+          transport: 'streamable_http',
+          command_or_url: 'https://mcp.example.com',
+          manifest_sha256: mcpDigest,
+          egress_allowlist: [],
+        }),
+        mcpDigest,
+        nowIso,
+        nowIso,
+        nowIso,
+      );
       db.prepare(
         `INSERT INTO runs (
            id, thread_id, idempotency_key, trace_id, title, mode, status,

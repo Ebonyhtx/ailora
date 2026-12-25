@@ -533,13 +533,6 @@ function writeMainNoticeOnce(
        VALUES (?, 'thread_main', 'ailora', ?, NULL, NULL, 1, ?)`,
     ).run(msgId, JSON.stringify({ text }), nowIso);
     try {
-      db.prepare(
-        'INSERT INTO messages_fts (message_id, thread_id, body_text) VALUES (?, ?, ?)',
-      ).run(msgId, 'thread_main', text);
-    } catch {
-      // FTS is best-effort.
-    }
-    try {
       appendEventLog(db, {
         eventType: 'message.created',
         entityType: 'message',
@@ -1337,9 +1330,6 @@ function cleanupWorkspaceThreadSideRows(
   if (input.threadIds.length === 0 && input.runIds.length === 0) return;
   if (input.threadIds.length > 0) {
     const placeholders = input.threadIds.map(() => '?').join(',');
-    db.prepare(`DELETE FROM messages_fts WHERE thread_id IN (${placeholders})`).run(
-      ...input.threadIds,
-    );
     db.prepare(`DELETE FROM messages_search_fts WHERE thread_id IN (${placeholders})`).run(
       ...input.threadIds,
     );

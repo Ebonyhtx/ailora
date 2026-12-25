@@ -1,8 +1,7 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   buildSearchFtsQuery,
@@ -16,8 +15,6 @@ import {
 import { exportBackupZip, planAndRestoreBackup } from '../interaction/backup.js';
 import { recallMessages } from '../interaction/message-recall.js';
 import { MemorySteward } from '../steward/index.js';
-
-const sourceMigrationsDir = fileURLToPath(new URL('../db/migrations', import.meta.url));
 
 function insertDialogueMessage(
   db: DatabaseSync,
@@ -249,11 +246,16 @@ describe('ADR-0077 CJK bigram FTS search projections', () => {
         ),
       ).toBe(true);
 
-      // Legacy unicode61 tables were never populated by the direct message insert, proving the
-      // projection tables (not legacy FTS or LIKE alone) produced the match.
+      // Retired legacy unicode61 messages_fts table no longer exists; CJK projection produced the match.
       expect(
-        (db.prepare('SELECT COUNT(*) AS cnt FROM messages_fts').get() as { cnt: number }).cnt,
-      ).toBe(0);
+        db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts'")
+          .get(),
+      ).toBeUndefined();
+      expect(
+        (db.prepare('SELECT COUNT(*) AS cnt FROM messages_search_fts').get() as { cnt: number })
+          .cnt,
+      ).toBe(1);
     } finally {
       db.close();
     }
@@ -416,15 +418,8 @@ describe('ADR-0077 CJK bigram FTS search projections', () => {
     }
   });
 
-  it('upgrades a legacy 0042 database, backfills existing rows, and restores projections from backup', async () => {
+  it('flushes baseline CJK projections and restores projections cleanly from backup', async () => {
     const root = mkdtempSync(join(tmpdir(), 'ailora-cjk-search-'));
-    const legacyMigrations = join(root, 'legacy-migrations');
-    mkdirSync(legacyMigrations, { recursive: true });
-    for (const name of readdirSync(sourceMigrationsDir).filter((n) => /^\d{4}_.+\.sql$/.test(n))) {
-      if (Number.parseInt(name.slice(0, 4), 10) >= 43) continue;
-      copyFileSync(join(sourceMigrationsDir, name), join(legacyMigrations, name));
-    }
-
     const sourceDb = openAiloraDatabase({ dbPath: ':memory:' });
     const targetDb = openAiloraDatabase({ dbPath: ':memory:' });
     const srcDir = join(root, 'src');
@@ -432,14 +427,7 @@ describe('ADR-0077 CJK bigram FTS search projections', () => {
     mkdirSync(srcDir, { recursive: true });
     mkdirSync(targetDir, { recursive: true });
     try {
-      runMigrations(sourceDb, legacyMigrations);
-      expect(
-        (
-          sourceDb.prepare("SELECT value FROM system_meta WHERE key = 'schema_version'").get() as {
-            value: string;
-          }
-        ).value,
-      ).toBe('0042');
+      runMigrations(sourceDb);
 
       insertDialogueMessage(sourceDb, {
         id: 'm_legacy_cn',
@@ -456,8 +444,7 @@ describe('ADR-0077 CJK bigram FTS search projections', () => {
         )
         .run('2026-12-19T00:00:00.000Z', '2026-12-19T00:00:00.000Z', '2026-12-19T00:00:00.000Z');
 
-      const applied = runMigrations(sourceDb);
-      expect(applied.map((m) => m.version)).toContain('0043');
+      flushSearchIndex(sourceDb);
       expect(
         (
           sourceDb.prepare('SELECT COUNT(*) AS cnt FROM search_index_pending').get() as {

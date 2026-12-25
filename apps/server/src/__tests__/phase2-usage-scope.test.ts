@@ -1,7 +1,6 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { MockLanguageModelV4 } from 'ai/test';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openAiloraDatabase, runMigrations } from '../db/index.js';
@@ -30,39 +29,18 @@ function createTempVault() {
   return vault;
 }
 
-describe('ADR-0075 Phase 2 migration 0042_model_usage_usage_scope', () => {
-  it('applies 0001→0042 additively preserving rows and v_run_cost', () => {
-    const migrationsSource = join(process.cwd(), 'src/db/migrations');
-    const temp = makeTempDir('ailora-0042-test-');
-    const migrationsDir = join(temp, 'migrations');
-    mkdirSync(migrationsDir, { recursive: true });
-    const allMigrations = readdirSync(migrationsSource)
-      .filter((name) => /^\d{4}_.+\.sql$/.test(name))
-      .sort();
-    expect(allMigrations.some((name) => name.startsWith('0042_'))).toBe(true);
-    for (const name of allMigrations) {
-      if (
-        name.startsWith('0042_') ||
-        name.startsWith('0043_') ||
-        name.startsWith('0044_') ||
-        name.startsWith('0045_') ||
-        name.startsWith('0046_') ||
-        name.startsWith('0047_')
-      )
-        continue;
-      copyFileSync(join(migrationsSource, name), join(migrationsDir, name));
-    }
-
-    const db = new DatabaseSync(':memory:');
+describe('ADR-0075 Phase 2 baseline model_usage.usage_scope', () => {
+  it('supports nullable usage_scope on model_usage alongside v_run_cost', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
     cleanups.push(() => db.close());
-    runMigrations(db, migrationsDir);
+    runMigrations(db);
     expect(
       (
         db.prepare("SELECT value FROM system_meta WHERE key = 'schema_version'").get() as {
           value: string;
         }
       ).value,
-    ).toBe('0041');
+    ).toBe('0001');
 
     db.prepare(
       `INSERT INTO model_usage (
@@ -72,36 +50,14 @@ describe('ADR-0075 Phase 2 migration 0042_model_usage_usage_scope', () => {
        ) VALUES ('use_legacy', NULL, 'interaction', 'main', 'openai', 'gpt-5',
                  100, 20, 50, 0, 10, 'hit', NULL, 'high', 25, 0.001, ?)`,
     ).run(NOW);
-    const before = db
-      .prepare('SELECT rowid, id, plane, layer, provider, model FROM model_usage ORDER BY rowid')
-      .all();
-    expect(before).toHaveLength(1);
-
-    copyFileSync(
-      join(migrationsSource, '0042_model_usage_usage_scope.sql'),
-      join(migrationsDir, '0042_model_usage_usage_scope.sql'),
-    );
-    runMigrations(db, migrationsDir);
-    expect(runMigrations(db, migrationsDir)).toEqual([]);
-
-    expect(
-      (
-        db.prepare("SELECT version FROM schema_migrations WHERE version = '0042'").get() as
-          { version: string } | undefined
-      )?.version,
-    ).toBe('0042');
-    expect(
-      (
-        db.prepare("SELECT value FROM system_meta WHERE key = 'schema_version'").get() as {
-          value: string;
-        }
-      ).value,
-    ).toBe('0042');
 
     const columns = db
       .prepare('SELECT name, "notnull" AS nn FROM pragma_table_info(\'model_usage\') ORDER BY cid')
       .all() as Array<{ name: string; nn: number }>;
-    expect(columns.at(-1)).toEqual({ name: 'usage_scope', nn: 0 });
+    expect(columns.find((col) => col.name === 'usage_scope')).toEqual({
+      name: 'usage_scope',
+      nn: 0,
+    });
     const after = db
       .prepare('SELECT rowid, id, plane, layer, provider, model, usage_scope FROM model_usage')
       .all() as Array<Record<string, unknown>>;

@@ -129,17 +129,7 @@ async function main() {
   if (opts.prodPreview) {
     runSyncPnpm(['build']);
   } else {
-    runSyncPnpm([
-      '--filter',
-      '@ailora/protocol',
-      '--filter',
-      '@ailora/design-tokens',
-      '--filter',
-      '@ailora/model-option-map',
-      '--filter',
-      '@ailora/server',
-      'build',
-    ]);
+    runSyncPnpm(['--filter', '@ailora/server...', 'build']);
   }
 
   const uiOrigin = opts.prodPreview

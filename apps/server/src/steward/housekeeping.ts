@@ -421,14 +421,6 @@ export function runNightlyHousekeeping(input: {
       )
       .run(nowIso, nowIso);
 
-    if (expiredRes.changes > 0) {
-      input.db
-        .prepare(
-          "DELETE FROM claims_fts WHERE claim_id IN (SELECT id FROM claims WHERE status != 'active')",
-        )
-        .run();
-    }
-
     const decayedRes = input.db
       .prepare(
         `UPDATE claims
@@ -462,7 +454,6 @@ export function runNightlyHousekeeping(input: {
              WHERE id = ?`,
           )
           .run(nowIso, nowIso, c.id);
-        input.db.prepare('DELETE FROM claims_fts WHERE claim_id = ?').run(c.id);
         prunedNoiseClaims += 1;
         continue;
       }
@@ -478,7 +469,6 @@ export function runNightlyHousekeeping(input: {
              WHERE id = ?`,
           )
           .run(nowIso, nowIso, c.id);
-        input.db.prepare('DELETE FROM claims_fts WHERE claim_id = ?').run(c.id);
         prunedNoiseClaims += 1;
         continue;
       }
@@ -502,7 +492,6 @@ export function runNightlyHousekeeping(input: {
              WHERE id = ?`,
           )
           .run(nowIso, canonicalId, nowIso, c.id);
-        input.db.prepare('DELETE FROM claims_fts WHERE claim_id = ?').run(c.id);
         deduplicatedClaims += 1;
         appendAuditLog(input.db, {
           actor: 'system:housekeeper',

@@ -31,12 +31,10 @@ function applyMigrationMetadata(db: DatabaseSync, version: string, appliedAt: st
     metaStmt.run('embedding_model', 'default-local', appliedAt);
     metaStmt.run('embedding_dim', '768', appliedAt);
 
-    const today = appliedAt.slice(0, 10);
     db.prepare(
-      `INSERT OR IGNORE INTO user_state
-       (id, focus_mode, timezone, locale, memory_paused, interruption_budget_daily, interrupts_today, budget_reset_date, updated_at)
-       VALUES (1, 'life', 'UTC', 'zh-CN', 0, 3, 0, ?, ?)`,
-    ).run(today, appliedAt);
+      `INSERT OR IGNORE INTO user_state (id, timezone, locale, memory_paused, updated_at)
+       VALUES (1, 'UTC', 'zh-CN', 0, ?)`,
+    ).run(appliedAt);
 
     db.prepare(
       `INSERT OR IGNORE INTO threads (id, kind, title, pinned, created_at, updated_at)
@@ -51,16 +49,6 @@ function applyMigrationMetadata(db: DatabaseSync, version: string, appliedAt: st
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
     ).run(version, appliedAt);
   }
-}
-
-function registerMigrationFunctions(db: DatabaseSync): void {
-  // Migration-only deterministic helper for SQL backfills. Node's built-in SQLite has no
-  // sha3()/digest function, so 0037 computes episode_hash via this scalar function; the
-  // TypeScript writer uses the identical canonical preimage and UTF-8 byte lengths.
-  db.function('ailora_sha256_hex', { deterministic: true }, (value: unknown) => {
-    const text = value === null || value === undefined ? '' : String(value);
-    return createHash('sha256').update(text, 'utf8').digest('hex');
-  });
 }
 
 /**
@@ -131,7 +119,6 @@ export function runMigrations(
   db: DatabaseSync,
   migrationsDir: string = resolveDefaultMigrationsDir(),
 ): readonly AppliedMigration[] {
-  registerMigrationFunctions(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version TEXT PRIMARY KEY,
@@ -177,8 +164,8 @@ export function runMigrations(
     newlyApplied.push({ version, sha256, appliedAt });
   }
 
-  // ADR-0077: drain any trigger-queued CJK search projection rows (including the
-  // migration-0043 backfill) before the database is handed back to callers.
+  // ADR-0077: drain any trigger-queued CJK search projection rows before the
+  // database is handed back to callers.
   flushSearchIndex(db);
 
   return newlyApplied;

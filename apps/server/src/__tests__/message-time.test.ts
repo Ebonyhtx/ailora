@@ -138,9 +138,6 @@ describe('interaction message timestamps and read-only recall', () => {
         `INSERT INTO messages (id, thread_id, role, content_json, created_at)
          VALUES (?, ?, ?, ?, ?)`,
       );
-      const insertFts = db.prepare(
-        'INSERT INTO messages_fts (message_id, thread_id, body_text) VALUES (?, ?, ?)',
-      );
       withImmediateTx(db, () => {
         db.prepare(
           `INSERT INTO threads (id, kind, title, pinned, created_at, updated_at)
@@ -153,7 +150,6 @@ describe('interaction message timestamps and read-only recall', () => {
           JSON.stringify({ text: 'Please draft the launch note.' }),
           '2026-01-01T08:00:00.000Z',
         );
-        insertFts.run('m_old_1', 'thread_main', 'Please draft the launch note.');
         insert.run(
           'm_old_2',
           'thread_main',
@@ -161,7 +157,6 @@ describe('interaction message timestamps and read-only recall', () => {
           JSON.stringify({ text: '好的，我先写提纲。' }),
           '2026-01-01T08:05:00.000Z',
         );
-        insertFts.run('m_old_2', 'thread_main', '好的，我先写提纲。');
         insert.run(
           'm_other_thread',
           'thread_branch',
@@ -169,7 +164,6 @@ describe('interaction message timestamps and read-only recall', () => {
           JSON.stringify({ text: '很久以前的安排。' }),
           '2025-12-31T23:00:00.000Z',
         );
-        insertFts.run('m_other_thread', 'thread_branch', '很久以前的安排。');
         insert.run(
           'm_card',
           'thread_main',
@@ -177,7 +171,6 @@ describe('interaction message timestamps and read-only recall', () => {
           JSON.stringify({ text: 'Please draft the launch note.' }),
           '2026-01-01T08:06:00.000Z',
         );
-        insertFts.run('m_card', 'thread_main', 'Please draft the launch note.');
       });
       const before = (db.prepare('SELECT COUNT(*) AS cnt FROM messages').get() as { cnt: number })
         .cnt;

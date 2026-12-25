@@ -193,13 +193,6 @@ describe('ADR-0072 Phase 4 HTTP routes', () => {
         JSON.stringify({ text: 'workspaceleak hidden message' }),
         NOW,
       );
-    h.db
-      .prepare(
-        `INSERT INTO messages_fts (message_id, thread_id, body_text)
-         VALUES ('msg_search_visible', 'thr_search_visible', 'workspaceleak visible message'),
-                ('msg_search_ws', 'thr_search_ws', 'workspaceleak hidden message')`,
-      )
-      .run();
     const res = await h.app.request('/api/search?q=workspaceleak', { headers: h.headers });
     expect(res.status).toBe(200);
     const body = (await res.json()) as {

@@ -220,13 +220,6 @@ export function computeBackupPreview(db: DatabaseSync, dataDir: string): BackupP
       'SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(content_json)), 0) AS bytes FROM messages',
     )
     .get() as { cnt: number; bytes: number };
-  const sumBytes = (
-    db
-      .prepare('SELECT COALESCE(SUM(LENGTH(summary_md)), 0) AS bytes FROM thread_summaries')
-      .get() as {
-      bytes: number;
-    }
-  ).bytes;
   const episodeAgg = db
     .prepare(
       'SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(summary_md) + LENGTH(summary_json) + LENGTH(entities_json)), 0) AS bytes FROM thread_episodes',
@@ -309,7 +302,7 @@ export function computeBackupPreview(db: DatabaseSync, dataDir: string): BackupP
     {
       scope: 'conversations',
       count: threadCnt + msgAgg.cnt + episodeAgg.cnt + pinnedFactCnt,
-      estimated_bytes: Math.max(0, msgAgg.bytes + sumBytes + episodeAgg.bytes + threadCnt * 256),
+      estimated_bytes: Math.max(0, msgAgg.bytes + episodeAgg.bytes + threadCnt * 256),
     },
     {
       scope: 'memories',
@@ -373,9 +366,7 @@ export function buildScopedSnapshot(
     snapshot.conversations = {
       threads: db.prepare('SELECT * FROM threads').all() as Array<Record<string, unknown>>,
       messages: db.prepare('SELECT * FROM messages').all() as Array<Record<string, unknown>>,
-      thread_summaries: db.prepare('SELECT * FROM thread_summaries').all() as Array<
-        Record<string, unknown>
-      >,
+      thread_summaries: [],
       thread_episodes: db
         .prepare('SELECT * FROM thread_episodes ORDER BY thread_id ASC, seq ASC')
         .all() as Array<Record<string, unknown>>,
@@ -2240,32 +2231,6 @@ export async function planAndRestoreBackup(
           Number(m['unread'] ?? 0),
           String(m['created_at'] ?? nowIso),
         );
-        try {
-          const parsed = JSON.parse(contentJson) as { text?: string };
-          if (typeof parsed.text === 'string' && parsed.text.length > 0) {
-            db.prepare('DELETE FROM messages_fts WHERE message_id = ?').run(msgId);
-            db.prepare(
-              'INSERT INTO messages_fts (message_id, thread_id, body_text) VALUES (?, ?, ?)',
-            ).run(msgId, threadId, parsed.text);
-          }
-        } catch {
-          // Ignore non-JSON bodies
-        }
-      }
-
-      for (const s of summaries) {
-        db.prepare(
-          `INSERT INTO thread_summaries (id, thread_id, up_to_message_id, summary_md, token_count, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO NOTHING`,
-        ).run(
-          String(s['id']),
-          String(s['thread_id'] ?? 'thread_main'),
-          String(s['up_to_message_id'] ?? ''),
-          String(s['summary_md'] ?? ''),
-          Number(s['token_count'] ?? 0),
-          String(s['created_at'] ?? nowIso),
-        );
       }
 
       // Restore immutable episodes by merge/skip only. Never UPDATE rows and never issue a
@@ -2706,14 +2671,6 @@ export async function planAndRestoreBackup(
           String(c['created_at'] ?? nowIso),
           String(c['updated_at'] ?? nowIso),
         );
-        if (status === 'active') {
-          db.prepare('DELETE FROM claims_fts WHERE claim_id = ?').run(claimId);
-          db.prepare('INSERT INTO claims_fts (claim_id, topic, text) VALUES (?, ?, ?)').run(
-            claimId,
-            topic,
-            text,
-          );
-        }
       }
 
       for (const doc of identityDocs) {

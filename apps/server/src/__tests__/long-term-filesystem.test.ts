@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import {
-  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,7 +12,6 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ApprovalGate } from '../approval/index.js';
@@ -60,7 +58,6 @@ import {
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 
 const NOW = '2026-12-23T10:00:00.000Z';
-const sourceMigrationsDir = fileURLToPath(new URL('../db/migrations', import.meta.url));
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -1040,27 +1037,14 @@ describe('ADR-0079 A3-2/A3-3 CJK document search, unified API, migration and Day
     expect(savedSearch.library_items.some((row) => row.id === saved.id)).toBe(true);
   });
 
-  it('migrates 0043 to 0044/0045, backfills CJK document projections, and restores/rebuilds from backup', async () => {
+  it('indexes baseline CJK document projections and restores/rebuilds cleanly from backup', async () => {
     const root = mkdtempSync(join(tmpdir(), 'ailora-lt-fs-mig-'));
     cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-    const legacyMigrations = join(root, 'legacy-migrations');
-    mkdirSync(legacyMigrations, { recursive: true });
-    for (const name of readdirSync(sourceMigrationsDir).filter((n) => /^\d{4}_.+\.sql$/.test(n))) {
-      if (Number.parseInt(name.slice(0, 4), 10) >= 44) continue;
-      copyFileSync(join(sourceMigrationsDir, name), join(legacyMigrations, name));
-    }
     const srcDir = join(root, 'src');
     mkdirSync(join(srcDir, 'library'), { recursive: true });
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     cleanups.push(() => db.close());
-    runMigrations(db, legacyMigrations);
-    expect(
-      (
-        db.prepare("SELECT value FROM system_meta WHERE key = 'schema_version'").get() as {
-          value: string;
-        }
-      ).value,
-    ).toBe('0043');
+    runMigrations(db);
 
     const legacyText = '旧库里的京都a笔记，包含都a行程。';
     writeFileSync(join(srcDir, 'library', 'legacy.md'), legacyText);
@@ -1103,9 +1087,7 @@ describe('ADR-0079 A3-2/A3-3 CJK document search, unified API, migration and Day
       `INSERT INTO goal_workspaces (goal_id, head_rev, updated_at) VALUES ('gol_legacy', 1, ?)`,
     ).run(NOW);
 
-    const applied = runMigrations(db);
-    expect(applied.map((m) => m.version)).toEqual(expect.arrayContaining(['0044', '0045']));
-    // Migrations queue documents; startup flush with dataDir drains them.
+    // Triggers queue documents; flushSearchIndex with dataDir drains them.
     flushSearchIndex(db, srcDir);
     expect(
       (

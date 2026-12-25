@@ -12,7 +12,12 @@ import { join } from 'node:path';
 import { MockLanguageModelV4 } from 'ai/test';
 import { describe, expect, it } from 'vitest';
 import { AiloraError } from '@ailora/protocol';
-import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
+import {
+  flushSearchIndex,
+  openAiloraDatabase,
+  runMigrations,
+  withImmediateTx,
+} from '../db/index.js';
 import { ModelGateway } from '../llm/index.js';
 import {
   AttentionGate,
@@ -437,14 +442,14 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       expect(episodes[1]?.summary_md).toContain('后续补充内容');
       expect(episodes[1]?.summary_md).toContain('2026-12-12');
       expect(episodes[1]?.source).toBe('extractive');
-      // thread_summaries is a read-only archive after 0037 and is never written by new code.
+      // thread_summaries was retired and dropped in baseline schema (ADR-0091).
       expect(
-        (
-          db
-            .prepare("SELECT COUNT(*) AS c FROM thread_summaries WHERE thread_id = 'thread_main'")
-            .get() as { c: number }
-        ).c,
-      ).toBe(0);
+        db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'thread_summaries'",
+          )
+          .get(),
+      ).toBeUndefined();
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
@@ -774,6 +779,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       });
 
       runNightlyHousekeeping({ db, dataDir });
+      flushSearchIndex(db);
       const corruptRow = db
         .prepare('SELECT text, status FROM claims WHERE id = ?')
         .get('clm_corrupt_1') as { text: string; status: string };
@@ -781,7 +787,7 @@ describe('apps/server MemorySteward, Bi-Temporal Claims, Markdown Projector & Ho
       expect(
         (
           db
-            .prepare('SELECT COUNT(*) AS cnt FROM claims_fts WHERE claim_id = ?')
+            .prepare('SELECT COUNT(*) AS cnt FROM claims_search_fts WHERE claim_id = ?')
             .get('clm_corrupt_1') as { cnt: number }
         ).cnt,
       ).toBe(0);

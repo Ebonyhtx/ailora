@@ -1582,7 +1582,6 @@ export class MainTurnRouter {
             return cleaned === rawText ? content : { ...content, text: cleaned };
           })()
         : content;
-    const bodyText = typeof projectedContent['text'] === 'string' ? projectedContent['text'] : '';
 
     return withImmediateTx(this.db, () => {
       this.db
@@ -1602,12 +1601,6 @@ export class MainTurnRouter {
           nowIso,
           JSON.stringify(options.citedClaimIds ?? []),
         );
-
-      if (bodyText) {
-        this.db
-          .prepare('INSERT INTO messages_fts (message_id, thread_id, body_text) VALUES (?, ?, ?)')
-          .run(id, threadId, bodyText);
-      }
 
       this.db.prepare('UPDATE threads SET updated_at = ? WHERE id = ?').run(nowIso, threadId);
 

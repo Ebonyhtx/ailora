@@ -1,13 +1,5 @@
 import { createHash } from 'node:crypto';
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -974,44 +966,28 @@ describe('ADR-0072 backup/restore/Day-0 workspace protections', () => {
     expect(cycleTarget.db.prepare('SELECT COUNT(*) AS cnt FROM goals').get()).toEqual({ cnt: 0 });
   });
 
-  it('round-trips oversized legacy board state left inline by migration 0040', async () => {
-    const migrationsSource = join(process.cwd(), 'src/db/migrations');
+  it('round-trips oversized inline app_kv board state by spilling cleanly during backup export and restore', async () => {
     const temp = mkdtempSync(join(tmpdir(), 'ailora-phase4-legacy-bak-'));
     cleanups.push(() => rmSync(temp, { recursive: true, force: true }));
-    const migrationsDir = join(temp, 'migrations');
-    mkdirSync(migrationsDir, { recursive: true });
-    const allMigrations = readdirSync(migrationsSource)
-      .filter((name) => /^\d{4}_.+\.sql$/.test(name))
-      .sort();
-    for (const name of allMigrations) {
-      if (
-        name.startsWith('0040_') ||
-        name.startsWith('0041_') ||
-        name.startsWith('0042_') ||
-        name.startsWith('0043_') ||
-        name.startsWith('0044_') ||
-        name.startsWith('0045_')
-      ) {
-        continue;
-      }
-      copyFileSync(join(migrationsSource, name), join(migrationsDir, name));
-    }
     const sourceDb = openAiloraDatabase({ dbPath: ':memory:' });
     cleanups.push(() => sourceDb.close());
-    runMigrations(sourceDb, migrationsDir);
+    runMigrations(sourceDb);
     const huge = 'L'.repeat(530 * 1024);
+    const hugeJson = JSON.stringify(huge);
     sourceDb
       .prepare(
         `INSERT INTO boards (
            id, slug, title, icon, kind, pinned_to_rail, sort_order, config_json, created_at, updated_at
          ) VALUES ('brd_legacy_big', 'legacy-big', '旧大状态应用', 'check', 'html_app', 1, 0, ?, ?, ?)`,
       )
-      .run(JSON.stringify({ html: '<p>legacy</p>', state: { huge } }), NOW, NOW);
-    copyFileSync(
-      join(migrationsSource, '0040_goal_workspaces.sql'),
-      join(migrationsDir, '0040_goal_workspaces.sql'),
-    );
-    runMigrations(sourceDb, migrationsDir);
+      .run(JSON.stringify({ html: '<p>legacy</p>' }), NOW, NOW);
+    sourceDb
+      .prepare(
+        `INSERT INTO app_kv (
+           owner_kind, owner_id, key, value_json, version, bytes, data_class, updated_at
+         ) VALUES ('board', 'brd_legacy_big', 'huge', ?, 1, ?, 'user_data', ?)`,
+      )
+      .run(hugeJson, Buffer.byteLength(hugeJson, 'utf8'), NOW);
     const inlineRow = sourceDb
       .prepare(
         "SELECT value_json, bytes FROM app_kv WHERE owner_kind = 'board' AND owner_id = 'brd_legacy_big' AND key = 'huge'",

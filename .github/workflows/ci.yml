@@ -54,12 +54,16 @@ jobs:
             node scripts/check-commit-message.mjs --all
           fi
 
-      - name: Full verification gate (pnpm verify)
-        run: pnpm verify
-
-      - name: Workspace Code Gates (build / typecheck / lint / test)
+      - name: Workspace Build & Verification Gates
         run: |
           pnpm build
+          pnpm verify
           pnpm typecheck
           pnpm lint
           pnpm test
+
+      - name: Runtime Invariants, Restore Drill & Offline Evals
+        run: |
+          pnpm e2e:phase2
+          node scripts/restore-drill.mjs --self-test
+          node evals/run-evals.mjs

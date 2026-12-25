@@ -32,7 +32,6 @@ import {
   runStartupRecovery,
 } from '../orchestrator/index.js';
 import { containsInternalFailureLeak } from '../interaction/run-feedback.js';
-import { runCompatCutover } from '../interaction/compat-cutover-migration.js';
 import {
   createInteractionAgentTools,
   deriveDelegatedTitle,
@@ -2242,16 +2241,10 @@ describe('apps/server Interaction Gateway (Auth, Pairing, Turn Routing, WS, Sync
         insert.run(
           'm_hist_ailora',
           'ailora',
-          JSON.stringify({ text: '[2026-03-01 09:31] 好，提纲已经摆在案头。' }),
+          JSON.stringify({ text: '好，提纲已经摆在案头。' }),
           '2026-03-01T01:31:00.000Z',
         );
       });
-      // Simulate startup cutover canonicalizing the legacy timestamp-prefixed Ailora row.
-      runCompatCutover(db);
-      const canonicalHistRow = db
-        .prepare("SELECT content_json FROM messages WHERE id = 'm_hist_ailora'")
-        .get() as { content_json: string };
-      expect(JSON.parse(canonicalHistRow.content_json).text).toBe('好，提纲已经摆在案头。');
 
       const gateway = new ModelGateway({
         db,

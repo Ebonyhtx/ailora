@@ -17,7 +17,9 @@ import { ApprovalGate } from '../approval/index.js';
 import { McpRuntimeManager } from '../capabilities/mcp-manager.js';
 import { fetchPluginArchiveFromUrl } from '../capabilities/plugin-fetch.js';
 import {
+  computeMcpComponentDigest,
   expandPluginRuntimeValue,
+  mcpDigestInputFromConfig,
   parsePluginFiles,
   readPluginArchiveToFiles,
   readPluginDirectoryToFiles,
@@ -2224,41 +2226,60 @@ describe('ADR-0062 Agent Plugins lifecycle, approvals and chat management', () =
     ).toThrowError(/traversal/i);
   });
 
-  it('migrates legacy MCP once, preserves approvals on audit, prevents resurrection after removal, and keeps GETs read-only', async () => {
+  it('preserves MCP plugin approvals on audit, deletes via compat endpoint without resurrection, and keeps GETs read-only', async () => {
     const h = createAppHarness();
     try {
       const nowIso = new Date().toISOString();
       const endpoint = 'https://legacy.example.com/mcp';
       const manifestHash = createHash('sha256').update(`streamable_http:${endpoint}`).digest('hex');
+      const config = {
+        id: 'legacy_docs',
+        name: 'Legacy Docs',
+        transport: 'streamable_http',
+        command_or_url: endpoint,
+        manifest_sha256: manifestHash,
+        egress_allowlist: ['legacy.example.com'],
+        default_risk_tier: 'low',
+        elicitation_policy: 'deny',
+      };
+      const digest = computeMcpComponentDigest(
+        '1.0.0',
+        mcpDigestInputFromConfig('legacy_docs', config),
+      );
       withImmediateTx(h.db, () => {
         h.db
           .prepare(
-            `INSERT INTO mcp_servers (
-               id, name, transport, endpoint_or_cmd, manifest_sha256, allowlist_json,
-               tool_policies_json, enabled, created_at, updated_at
-             ) VALUES ('legacy_docs', 'Legacy Docs', 'streamable_http', ?, ?, ?, ?, 1, ?, ?)`,
+            `INSERT INTO plugins (
+               name, display_name, description, version, source_type, source_ref,
+               archive_sha256, manifest_sha256, enabled, status, error_json, installed_at, updated_at
+             ) VALUES ('legacy-mcp-legacy-docs', 'Legacy Docs', '', '1.0.0', 'legacy-mcp', 'legacy_docs',
+                       NULL, ?, 1, 'ready', '{}', ?, ?)`,
+          )
+          .run(digest, nowIso, nowIso);
+        h.db
+          .prepare(
+            `INSERT INTO plugin_components (
+               plugin_name, component_type, component_key, source_path, display_name, digest,
+               enabled, status, config_json, allowed_tools_json, egress_domains_json,
+               approval_state, approved_digest, approved_at, approval_id, created_at, updated_at
+             ) VALUES ('legacy-mcp-legacy-docs', 'mcp', 'legacy_docs', 'mcp.json#legacy_docs',
+                       'Legacy Docs', ?, 1, 'ready', ?, '[]', ?, 'approved', ?, ?, 'user', ?, ?)`,
           )
           .run(
-            endpoint,
-            manifestHash,
+            digest,
+            JSON.stringify(config),
             JSON.stringify(['legacy.example.com']),
-            JSON.stringify({ default_risk_tier: 'low', elicitation_policy: 'deny' }),
+            digest,
+            nowIso,
             nowIso,
             nowIso,
           );
       });
-      h.db.prepare("DELETE FROM system_meta WHERE key = 'plugins_legacy_migration_v1'").run();
-      PluginService.resetMigrationCacheForTests(h.db);
       const svc = new PluginService(h.db, h.dir);
-      svc.ensureMigrated(nowIso);
-      const migrated = svc.listPlugins().filter((plugin) => plugin.source_type === 'legacy-mcp');
-      expect(migrated).toHaveLength(1);
-      const legacyPlugin = migrated[0]!;
-      const mcpComp = legacyPlugin.components.find((c) => c.component_type === 'mcp')!;
-      expect(mcpComp.approval_state).toBe('approved');
-      expect(mcpComp.status).toBe('ready');
+      const legacyPlugin = svc.getPlugin('legacy-mcp-legacy-docs')!;
+      expect(legacyPlugin).toBeTruthy();
 
-      // Audit recomputes digests with the standard formula and must not reset legacy approval.
+      // Audit recomputes digests with the standard formula and must not reset approved MCP plugin.
       const audit = svc.audit('dev_test');
       expect(audit.ok).toBe(true);
       const afterAudit = svc.getPlugin(legacyPlugin.name)!;
@@ -2267,17 +2288,15 @@ describe('ADR-0062 Agent Plugins lifecycle, approvals and chat management', () =
       expect(afterAuditComp.status).toBe('ready');
       expect(afterAuditComp.approved_digest).toBe(afterAuditComp.digest);
 
-      // Legacy compatibility DELETE removes the migrated plugin and its archived legacy row.
+      // Compatibility DELETE removes the plugin cleanly.
       const del = await h.app.request('/api/mcp-servers/legacy_docs', {
         method: 'DELETE',
         headers: h.headers,
       });
       expect(del.status).toBe(200);
       expect(svc.getPlugin(legacyPlugin.name)).toBeNull();
-      const legacyRow = h.db.prepare("SELECT id FROM mcp_servers WHERE id = 'legacy_docs'").get();
-      expect(legacyRow).toBeUndefined();
 
-      // Even if the migration marker is cleared, removal must not resurrect from legacy data.
+      // Re-running startup migration does not resurrect removed plugins.
       h.db.prepare("DELETE FROM system_meta WHERE key = 'plugins_legacy_migration_v1'").run();
       PluginService.resetMigrationCacheForTests(h.db);
       new PluginService(h.db, h.dir).ensureMigrated(nowIso);
@@ -2296,8 +2315,6 @@ describe('ADR-0062 Agent Plugins lifecycle, approvals and chat management', () =
               'SELECT * FROM plugin_components ORDER BY plugin_name, component_type, component_key',
             )
             .all(),
-          legacyMcp: h.db.prepare('SELECT * FROM mcp_servers ORDER BY id').all(),
-          legacySkills: h.db.prepare('SELECT * FROM skill_registry ORDER BY slug').all(),
           marker: h.db
             .prepare("SELECT value FROM system_meta WHERE key = 'plugins_legacy_migration_v1'")
             .all(),
@@ -2574,12 +2591,11 @@ describe('ADR-0062 Agent Plugins lifecycle, approvals and chat management', () =
     }
   });
 
-  it('preserves legacy MCP auth, OAuth and policy configuration across backup and restore while resetting approvals', async () => {
+  it('preserves MCP auth, OAuth and policy configuration across backup and restore while resetting approvals', async () => {
     const h = createServiceHarness();
     try {
       const nowIso = new Date().toISOString();
       const endpoint = 'https://mcp.example.com/mcp';
-      const manifestHash = createHash('sha256').update(`streamable_http:${endpoint}`).digest('hex');
       const policies = {
         auth_mode: 'oauth2_pkce',
         oauth: {
@@ -2598,27 +2614,64 @@ describe('ADR-0062 Agent Plugins lifecycle, approvals and chat management', () =
           search: { risk_tier: 'high', disabled: false, read_only_hint: true },
         },
       };
-      withImmediateTx(h.db, () => {
-        h.db
-          .prepare(
-            `INSERT INTO mcp_servers (
-               id, name, transport, endpoint_or_cmd, manifest_sha256, allowlist_json,
-               tool_policies_json, enabled, created_at, updated_at
-             ) VALUES ('legacy_auth', 'Legacy Auth MCP', 'streamable_http', ?, ?, ?, ?, 1, ?, ?)`,
-          )
-          .run(
-            endpoint,
-            manifestHash,
-            JSON.stringify(['mcp.example.com']),
-            JSON.stringify(policies),
-            nowIso,
-            nowIso,
-          );
-      });
-      h.db.prepare("DELETE FROM system_meta WHERE key = 'plugins_legacy_migration_v1'").run();
-      PluginService.resetMigrationCacheForTests(h.db);
+      const { tool_overrides, ...mcpJsonPolicies } = policies;
       const svc = new PluginService(h.db, h.dir);
-      svc.ensureMigrated(nowIso);
+      const files = new Map<string, Buffer>([
+        [
+          'plugin.json',
+          Buffer.from(
+            JSON.stringify({
+              $schema: AGENT_PLUGIN_SCHEMA_URL,
+              name: 'legacy-mcp-legacy-auth',
+              version: '1.0.0',
+              description: 'Legacy Auth MCP',
+              displayName: 'Legacy Auth MCP',
+            }),
+          ),
+        ],
+        [
+          'mcp.json',
+          Buffer.from(
+            JSON.stringify({
+              $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+              mcpServers: {
+                legacy_auth: {
+                  type: 'streamable-http',
+                  url: endpoint,
+                  allowlist: ['mcp.example.com'],
+                  ...mcpJsonPolicies,
+                },
+              },
+            }),
+          ),
+        ],
+      ]);
+      const installed = svc.installFiles(
+        files,
+        { sourceType: 'legacy-mcp', sourceRef: 'legacy_auth' },
+        'dev_test',
+        nowIso,
+      );
+      const installedComp = installed.components.find((c) => c.component_type === 'mcp')!;
+      h.db
+        .prepare(
+          `UPDATE plugin_components
+           SET config_json = ?
+           WHERE plugin_name = ? AND component_type = 'mcp' AND component_key = ?`,
+        )
+        .run(
+          JSON.stringify({ ...installedComp.config, tool_overrides }),
+          installed.name,
+          installedComp.component_key,
+        );
+      svc.approveComponent(
+        installed.name,
+        'mcp',
+        installedComp.component_key,
+        'dev_test',
+        'apr_legacy_auth',
+        nowIso,
+      );
       const migrated = svc.listPlugins().find((plugin) => plugin.source_type === 'legacy-mcp')!;
       expect(migrated).toBeTruthy();
       const migratedComp = migrated.components.find((c) => c.component_type === 'mcp')!;

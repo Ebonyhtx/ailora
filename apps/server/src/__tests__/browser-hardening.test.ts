@@ -27,6 +27,7 @@ import {
   type SandboxBrokerClient,
 } from '../capabilities/index.js';
 import { openAiloraDatabase, PluginService, runMigrations, withImmediateTx } from '../db/index.js';
+import { computeMcpComponentDigest, mcpDigestInputFromConfig } from '../config/plugin-format.js';
 import {
   AuthAndPairingService,
   MainTurnRouter,
@@ -2069,35 +2070,85 @@ describe('Wave 5 — Encrypted backup, MCP hardening, skill load vetting & red-t
         protocol_version: '2025-06-18',
         args: ['server.py'],
       });
+      const httpConfig = {
+        id: 'mcp_http',
+        name: 'Docs HTTP MCP',
+        transport: 'streamable_http',
+        command_or_url: 'https://mcp.example.com/mcp',
+        manifest_sha256: httpHash,
+        egress_allowlist: ['mcp.example.com', 'auth.example.com'],
+        ...JSON.parse(httpPolicies),
+      };
+      const httpDigest = computeMcpComponentDigest(
+        '1.0.0',
+        mcpDigestInputFromConfig('mcp_http', httpConfig),
+      );
+      const stdioConfig = {
+        id: 'mcp_stdio',
+        name: 'Local stdio MCP',
+        transport: 'stdio_sandbox',
+        command_or_url: 'python3',
+        manifest_sha256: stdioHash,
+        egress_allowlist: [],
+        ...JSON.parse(stdioPolicies),
+      };
+      const stdioDigest = computeMcpComponentDigest(
+        '1.0.0',
+        mcpDigestInputFromConfig('mcp_stdio', stdioConfig),
+      );
       withImmediateTx(db, () => {
-        db.prepare(
-          `INSERT INTO mcp_servers (
-             id, name, transport, endpoint_or_cmd, manifest_sha256, allowlist_json,
-             tool_policies_json, enabled, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-        ).run(
-          'mcp_http',
+        const insertPlugin = db.prepare(
+          `INSERT INTO plugins (
+             name, display_name, description, version, source_type, source_ref,
+             archive_sha256, manifest_sha256, enabled, status, error_json, installed_at, updated_at
+           ) VALUES (?, ?, '', '1.0.0', 'legacy-mcp', ?, NULL, ?, 1, 'ready', '{}', ?, ?)`,
+        );
+        const insertComp = db.prepare(
+          `INSERT INTO plugin_components (
+             plugin_name, component_type, component_key, source_path, display_name, digest,
+             enabled, status, config_json, allowed_tools_json, egress_domains_json,
+             approval_state, approved_digest, approved_at, approval_id, created_at, updated_at
+           ) VALUES (?, 'mcp', ?, ?, ?, ?, 1, 'ready', ?, '[]', ?, 'approved', ?, ?, 'user', ?, ?)`,
+        );
+        insertPlugin.run(
+          'legacy-mcp-http',
           'Docs HTTP MCP',
-          'streamable_http',
-          'https://mcp.example.com/mcp',
-          httpHash,
-          JSON.stringify(['mcp.example.com', 'auth.example.com']),
-          httpPolicies,
+          'mcp_http',
+          httpDigest,
           nowIso,
           nowIso,
         );
-        db.prepare(
-          `INSERT INTO mcp_servers (
-             id, name, transport, endpoint_or_cmd, manifest_sha256, allowlist_json,
-             tool_policies_json, enabled, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, '[]', ?, 1, ?, ?)`,
-        ).run(
-          'mcp_stdio',
+        insertComp.run(
+          'legacy-mcp-http',
+          'mcp_http',
+          'mcp.json#mcp_http',
+          'Docs HTTP MCP',
+          httpDigest,
+          JSON.stringify(httpConfig),
+          JSON.stringify(['mcp.example.com', 'auth.example.com']),
+          httpDigest,
+          nowIso,
+          nowIso,
+          nowIso,
+        );
+        insertPlugin.run(
+          'legacy-mcp-stdio',
           'Local stdio MCP',
-          'stdio_sandbox',
-          'python3',
-          stdioHash,
-          stdioPolicies,
+          'mcp_stdio',
+          stdioDigest,
+          nowIso,
+          nowIso,
+        );
+        insertComp.run(
+          'legacy-mcp-stdio',
+          'mcp_stdio',
+          'mcp.json#mcp_stdio',
+          'Local stdio MCP',
+          stdioDigest,
+          JSON.stringify(stdioConfig),
+          '[]',
+          stdioDigest,
+          nowIso,
           nowIso,
           nowIso,
         );

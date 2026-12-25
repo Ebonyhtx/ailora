@@ -8,7 +8,6 @@ import {
   bundleSnapshotDigest,
 } from '../config/bundle-static.js';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
-import { runCompatCutover } from '../interaction/compat-cutover-migration.js';
 import {
   RunStore,
   enforceWatchdogFindings,
@@ -541,7 +540,7 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
     }
   });
 
-  it('canonicalizes legacy plan and step markup through the cutover before the read-only footprint projection', () => {
+  it('projects persisted plan steps and step evidence cleanly in read-only footprint projection', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
@@ -552,8 +551,8 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
         trace_id: 'tr_fp_plan_projection',
         thread_id: 'thread_main',
         session_key: 'ailora:web:thread_main',
-        title: '旧计划投影',
-        intent: '投影旧计划',
+        title: '计划投影',
+        intent: '投影计划',
         acceptance_criteria: [],
         mode: 'react',
         credential_scope: [],
@@ -561,26 +560,20 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
         input_refs: [],
       }).run;
       const nowIso = '2026-12-17T01:00:00.000Z';
-      const legacyTitle = '计划标题。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
-      const legacySummary = '计划说明。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
-      const legacyCriterion = '验收条件。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
-      const legacyName = '读取文件。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
-      const legacyDetail = '步骤详情。</summary>\n<｜｜DSML｜｜ parameter name="x">["a"]';
       withImmediateTx(db, () => {
         db.prepare(
           `INSERT INTO run_plan_steps (
              id, run_id, seq, title, summary, status, acceptance_criterion, updated_at
-           ) VALUES ('plan_proj_1', ?, 1, ?, ?, 'done', ?, ?)`,
-        ).run(run.id, legacyTitle, legacySummary, legacyCriterion, nowIso);
+           ) VALUES ('plan_proj_1', ?, 1, '计划标题。', '计划说明。', 'done', '验收条件。', ?)`,
+        ).run(run.id, nowIso);
         db.prepare(
           `INSERT INTO run_steps (
              id, run_id, step_index, name, capability, status, idempotency_key,
              started_at, finished_at, detail_md, plan_step_id
-           ) VALUES ('step_proj_1', ?, 0, ?, 'worker.read', 'succeeded', 'idem_plan_proj_1', ?, ?, ?, 'plan_proj_1')`,
-        ).run(run.id, legacyName, nowIso, nowIso, legacyDetail);
+           ) VALUES ('step_proj_1', ?, 0, '读取文件。', 'worker.read', 'succeeded', 'idem_plan_proj_1', ?, ?, '步骤详情。', 'plan_proj_1')`,
+        ).run(run.id, nowIso, nowIso);
       });
 
-      runCompatCutover(db);
       const projection = projectRunFootprint(db, run.id);
       expect(projection?.has_plan).toBe(true);
       expect(projection?.steps[0]?.title).toBe('计划标题。');
@@ -590,21 +583,6 @@ describe('apps/server READ-ONLY WATCH Observer (4 concerns + zero side mutations
       expect(projection?.steps[0]?.evidence[0]?.detail_md).toBe('步骤详情。');
       expect(projection?.legacy_steps[0]?.name).toBe('读取文件。');
       expect(projection?.legacy_steps[0]?.detail_md).toBe('步骤详情。');
-
-      const rawPlan = db
-        .prepare(
-          "SELECT title, summary, acceptance_criterion FROM run_plan_steps WHERE id = 'plan_proj_1'",
-        )
-        .get() as { title: string; summary: string; acceptance_criterion: string };
-      expect(rawPlan).toEqual({
-        title: '计划标题。',
-        summary: '计划说明。',
-        acceptance_criterion: '验收条件。',
-      });
-      const rawStep = db
-        .prepare("SELECT name, detail_md FROM run_steps WHERE id = 'step_proj_1'")
-        .get() as { name: string; detail_md: string };
-      expect(rawStep).toEqual({ name: '读取文件。', detail_md: '步骤详情。' });
     } finally {
       db.close();
     }

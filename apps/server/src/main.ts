@@ -91,7 +91,6 @@ import {
   alignPresentedHandoffOutcome,
   createInteractionApp,
   presentMainAcceptance,
-  runCompatCutover,
   ThreadProgressCoordinator,
   type CapabilityBridge,
 } from './interaction/index.js';
@@ -221,20 +220,6 @@ export function startAiloraServer(
   } else if (outboundProxy.error) {
     logger.warn({ err: outboundProxy.error }, 'network.outbound_proxy_invalid');
   }
-
-  // ADR-0043: fail-closed release-N cutover before any request is served or background work
-  // starts. Archives/backfills legacy shapes, verifies completeness, and checks the stage.
-  const compatCutover = runCompatCutover(db);
-  logger.info(
-    {
-      stage: compatCutover.status.stage,
-      archived: compatCutover.archived,
-      canonicalized: compatCutover.canonicalized,
-      drained_signals: compatCutover.drainedSignals,
-      legacy_handoff_rows: compatCutover.legacyHandoffRows,
-    },
-    'compat.cutover_completed',
-  );
 
   // ADR-0041 / Phase 5: immediately account for unfinished work before any request or
   // background worker starts. Never auto-resumes or calls a model.

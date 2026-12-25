@@ -246,7 +246,6 @@ export async function runMemoryDreaming(input: {
               "UPDATE claims SET status = 'superseded', invalid_at = ?, updated_at = ? WHERE id = ?",
             )
             .run(nowIso, nowIso, c.id);
-          input.db.prepare('DELETE FROM claims_fts WHERE claim_id = ?').run(c.id);
           localPruned += 1;
         } else {
           seen.add(key);

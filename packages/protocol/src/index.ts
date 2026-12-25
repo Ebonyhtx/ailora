@@ -22,7 +22,6 @@ export * from './browser.js';
 export * from './board-html.js';
 export * from './hardening.js';
 export * from './tool-registry.js';
-export * from './compat.js';
 export * from './untrusted-content.js';
 export * from './checkpoints.js';
 export * from './plugins.js';

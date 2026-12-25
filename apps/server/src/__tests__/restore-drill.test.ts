@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
+import { appendAuditLog, openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 
 const scriptPath = fileURLToPath(new URL('../../../../scripts/restore-drill.mjs', import.meta.url));
 
@@ -160,5 +161,45 @@ describe('restore drill script (ADR-0068)', () => {
     const result = runScript(['--litestream-config', join(tmpdir(), 'ailora-no-such-config.yml')]);
     expect(result.status).not.toBe(0);
     expect(JSON.parse(result.stderr).error).toContain('Litestream config');
+  });
+
+  it('verifies a real migrated baseline database in WAL mode', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-restore-baseline-'));
+    const dbPath = join(dir, 'ailora.db');
+    const db = openAiloraDatabase({ dbPath });
+    try {
+      runMigrations(db);
+      const now = '2026-12-26T00:00:00.000Z';
+      withImmediateTx(db, () => {
+        db.prepare(
+          `INSERT INTO claims (
+             id, topic, tier, text, salience, sensitivity, source_quote, status,
+             version, last_accessed_at, created_at, updated_at
+           ) VALUES ('clm_drill_1', 'fact', 'core', 'Restore drill claim', 0.8,
+                     'normal', 'quote', 'active', 1, ?, ?, ?)`,
+        ).run(now, now, now);
+        appendAuditLog(db, {
+          actor: 'test',
+          plane: 'db',
+          action: 'restore.drill.fixture',
+          targetRef: 'thread_main',
+          timestamp: now,
+        });
+      });
+      const result = runScript(['--db', dbPath]);
+      expect(result.status).toBe(0);
+      const parsed = JSON.parse(result.stdout) as Record<string, unknown>;
+      expect(parsed).toMatchObject({
+        ok: true,
+        mode: 'sqlite_file',
+        integrity: 'ok',
+        foreign_keys: 'ok',
+        counts: { threads: 1, claims: 1, audit_logs: 1 },
+        cleaned: true,
+      });
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

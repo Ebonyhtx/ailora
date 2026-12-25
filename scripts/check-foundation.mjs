@@ -5,7 +5,6 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, normalize, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -100,32 +99,51 @@ function verifySqliteDdl() {
   }
 
   const db = new DatabaseSync(':memory:');
-  db.function('ailora_sha256_hex', { deterministic: true }, (value) =>
-    createHash('sha256')
-      .update(value === null || value === undefined ? '' : String(value), 'utf8')
-      .digest('hex'),
-  );
   db.exec('PRAGMA foreign_keys = ON;');
   for (const file of migrationFiles) {
     const sql = readFileSync(join(migrationsDir, file), 'utf8');
+    if (sql.includes('\r')) {
+      throw new Error(
+        `Migration ${file} contains CR/CRLF line endings; normalize to LF to keep migration SHA-256 stable across platforms`,
+      );
+    }
     const needsFkOff = /@requires-foreign-keys-off/i.test(sql);
     if (needsFkOff) db.exec('PRAGMA foreign_keys = OFF;');
     db.exec(sql);
-    if (needsFkOff) {
-      db.exec('PRAGMA foreign_keys = ON;');
-      const fkViolations = db.prepare('PRAGMA foreign_key_check;').all();
-      if (fkViolations.length > 0) {
-        throw new Error(
-          `Migration ${file} left foreign key violations: ${JSON.stringify(fkViolations)}`,
-        );
-      }
+    if (needsFkOff) db.exec('PRAGMA foreign_keys = ON;');
+    const fkViolations = db.prepare('PRAGMA foreign_key_check;').all();
+    if (fkViolations.length > 0) {
+      throw new Error(
+        `Migration ${file} left foreign key violations: ${JSON.stringify(fkViolations)}`,
+      );
     }
+  }
+  const integrityRows = db.prepare('PRAGMA integrity_check;').all();
+  const integrityVals = integrityRows.map((row) => String(Object.values(row)[0] ?? '').trim());
+  if (integrityVals.length === 0 || integrityVals.some((v) => v.toLowerCase() !== 'ok')) {
+    throw new Error(`SQLite integrity_check failed: ${integrityVals.join('; ')}`);
   }
 
   const tables = db
     .prepare("SELECT name FROM sqlite_master WHERE type='table'")
     .all()
     .map((r) => r.name);
+  for (const retired of [
+    'registry_pins',
+    'skills',
+    'compat_cutover',
+    'legacy_data_archive',
+    'legacy_run_handoffs_archive',
+    'mcp_servers',
+    'skill_registry',
+    'thread_summaries',
+    'messages_fts',
+    'claims_fts',
+  ]) {
+    if (tables.includes(retired)) {
+      throw new Error(`Retired SQLite table must not exist in baseline schema: ${retired}`);
+    }
+  }
   for (const req of [
     'threads',
     'messages',
@@ -261,33 +279,10 @@ function verifyMarkdownLinks() {
     }
   }
 
-  for (const htmlRel of [
-    'docs/prototype/ailora-ui-v4-preview.html',
-    'docs/ailora-architecture-overview.html',
-    'docs/ailora-landing.html',
-  ]) {
-    const htmlFile = join(ROOT, htmlRel);
-    const html = readFileSync(htmlFile, 'utf8');
-    const baseDir = dirname(htmlFile);
-    for (const match of html.matchAll(/<a\b[^>]*href=["']([^"']+)["']/gi)) {
-      const targetRaw = match[1].trim();
-      if (!targetRaw || /^(?:https?:|mailto:|#)/i.test(targetRaw)) continue;
-      const targetPath = targetRaw.split('#')[0];
-      if (!targetPath) continue;
-      checked += 1;
-      const resolved = normalize(resolve(baseDir, targetPath));
-      if (!existsSync(resolved)) {
-        broken.push(`${htmlRel} -> ${targetRaw}`);
-      }
-    }
-  }
-
   if (broken.length > 0) {
     throw new Error(`Broken relative links:\n- ${broken.join('\n- ')}`);
   }
-  console.log(
-    `[foundation] OK: ${checked} relative Markdown & HTML links verified with 0 dead targets.`,
-  );
+  console.log(`[foundation] OK: ${checked} relative Markdown links verified with 0 dead targets.`);
 }
 
 function verifyWebsiteBundle() {

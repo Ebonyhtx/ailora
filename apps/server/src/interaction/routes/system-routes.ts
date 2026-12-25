@@ -15,7 +15,6 @@ import {
   withImmediateTx,
   workspaceDataRootsForReset,
 } from '../../db/index.js';
-import { resetCompatCutoverState } from '../compat-cutover-migration.js';
 import {
   getDiskHealth,
   getSqliteFileMetrics,
@@ -376,8 +375,6 @@ export function registerSystemRoutes(
     withImmediateTx(deps.db, () => {
       deps.db.exec(`
       DELETE FROM thread_pinned_facts;
-      DELETE FROM thread_summaries;
-      DELETE FROM messages_fts;
       DELETE FROM messages;
       DELETE FROM active_streams;
       DELETE FROM interaction_cards;
@@ -411,7 +408,6 @@ export function registerSystemRoutes(
       DELETE FROM library_items;
       DELETE FROM model_usage;
       DELETE FROM routines;
-      DELETE FROM claims_fts;
       DELETE FROM claim_versions;
       DELETE FROM claims;
       DELETE FROM personality_proposals;
@@ -419,8 +415,6 @@ export function registerSystemRoutes(
       DELETE FROM plugin_components;
       DELETE FROM plugins;
       DELETE FROM mcp_oauth_sessions;
-      DELETE FROM mcp_servers;
-      DELETE FROM skill_registry;
       DELETE FROM steward_jobs;
       -- thread_episodes is immutable and its delete guard forbids direct DELETE while the
       -- thread exists; deleting threads last cascades and clears thread_episodes.
@@ -434,7 +428,6 @@ export function registerSystemRoutes(
       DELETE FROM library_item_revisions;
       DELETE FROM search_index_pending;
     `);
-      resetCompatCutoverState(deps.db, nowIso);
 
       if (!body.keep_vault) {
         deps.db.prepare('DELETE FROM personal_vault_items').run();

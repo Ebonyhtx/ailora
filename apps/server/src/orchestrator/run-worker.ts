@@ -3470,20 +3470,18 @@ export class RunWorker {
     const outgoing: Array<{
       readonly text: string;
       readonly blocks?: typeof blocks | undefined;
-      readonly ftsText: string;
     }> = [];
     if (trimmedText) {
-      outgoing.push({ text: trimmedText, ftsText: trimmedText });
+      outgoing.push({ text: trimmedText });
     }
     if (includeDeliverables && blocks.length > 0) {
       outgoing.push({
         text: '',
         blocks,
-        ftsText: deliveryRows.map((a) => a.title).join(' '),
       });
     }
     if (outgoing.length === 0 && trimmedText) {
-      outgoing.push({ text: trimmedText, ftsText: trimmedText });
+      outgoing.push({ text: trimmedText });
     }
     if (outgoing.length === 0) return;
 
@@ -3503,9 +3501,6 @@ export class RunWorker {
              ) VALUES (?, ?, 'ailora', ?, NULL, ?, 1, ?)`,
           )
           .run(msgId, threadId, JSON.stringify(contentPayload), messageRunId, createdAt);
-        this.db
-          .prepare('INSERT INTO messages_fts (message_id, thread_id, body_text) VALUES (?, ?, ?)')
-          .run(msgId, threadId, item.ftsText);
         appendEventLog(this.db, {
           eventType: 'message.created',
           entityType: 'message',

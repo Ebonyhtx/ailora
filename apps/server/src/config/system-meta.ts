@@ -19,7 +19,6 @@ export const SYSTEM_META_KEYS = {
   llmCatalog: 'llm_catalog_v1',
   llmProfiles: 'llm_profiles_v1',
   llmProvidersV2: 'llm_providers_v2',
-  migration0023Report: 'migration_0023_report',
 } as const;
 
 export type SystemMetaKey = (typeof SYSTEM_META_KEYS)[keyof typeof SYSTEM_META_KEYS];

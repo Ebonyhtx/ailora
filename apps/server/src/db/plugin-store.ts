@@ -328,7 +328,7 @@ export class PluginService {
     } catch {
       throw new AiloraError(
         'ERR_TX_INVARIANT',
-        'Plugin tables are not migrated (0034_plugins.sql)',
+        'Plugin tables are not migrated (0001_baseline.sql)',
       );
     }
   }
@@ -958,168 +958,6 @@ export class PluginService {
     return candidate;
   }
 
-  private migrateLegacyMcp(nowIso: string): void {
-    let rows: Array<Record<string, unknown>> = [];
-    try {
-      rows = this.db.prepare('SELECT * FROM mcp_servers ORDER BY created_at ASC').all() as Array<
-        Record<string, unknown>
-      >;
-    } catch {
-      return;
-    }
-    for (const row of rows) {
-      const id = String(row['id']);
-      const existing = this.db
-        .prepare("SELECT name FROM plugins WHERE source_type = 'legacy-mcp' AND source_ref = ?")
-        .get(id) as { name: string } | undefined;
-      if (existing) continue;
-      const policies = parseJson<Record<string, unknown>>(
-        String(row['tool_policies_json'] ?? '{}'),
-        {},
-      );
-      const allowlist = parseJson<string[]>(String(row['allowlist_json'] ?? '[]'), []);
-      const transport = row['transport'] === 'stdio_sandbox' ? 'stdio_sandbox' : 'streamable_http';
-      const endpoint = String(row['endpoint_or_cmd']);
-      const pluginName = this.uniquePluginName(`legacy-mcp-${id}`, 'legacy-mcp', id);
-      const authModeRaw = policies['auth_mode'];
-      const authMode =
-        authModeRaw === 'none' ||
-        authModeRaw === 'oauth2_pkce' ||
-        authModeRaw === 'surrogate_header'
-          ? authModeRaw
-          : 'none';
-      const defaultRiskRaw = policies['default_risk_tier'];
-      const defaultRisk =
-        defaultRiskRaw === 'low' || defaultRiskRaw === 'medium' || defaultRiskRaw === 'high'
-          ? defaultRiskRaw
-          : 'medium';
-      const elicitationPolicy =
-        policies['elicitation_policy'] === 'deny' ? 'deny' : 'approval_gated';
-      const credHandles = Array.isArray(policies['credential_handles'])
-        ? policies['credential_handles'].map((v) => String(v))
-        : undefined;
-      const args = Array.isArray(policies['args'])
-        ? policies['args'].map((v) => String(v))
-        : undefined;
-      const protocolVersion =
-        typeof policies['protocol_version'] === 'string' ? policies['protocol_version'] : undefined;
-      const oauth =
-        policies['oauth'] && typeof policies['oauth'] === 'object'
-          ? (policies['oauth'] as Record<string, unknown>)
-          : undefined;
-      const toolOverrides =
-        policies['tool_overrides'] && typeof policies['tool_overrides'] === 'object'
-          ? policies['tool_overrides']
-          : undefined;
-      const stateless = typeof policies['stateless'] === 'boolean' ? policies['stateless'] : true;
-      const config: Record<string, unknown> = {
-        id,
-        name: String(row['name'] ?? id),
-        transport,
-        stateless,
-        command_or_url: endpoint,
-        manifest_sha256: String(row['manifest_sha256']),
-        egress_allowlist: allowlist,
-        auth_mode: authMode,
-        elicitation_policy: elicitationPolicy,
-        default_risk_tier: defaultRisk,
-        ...(protocolVersion ? { protocol_version: protocolVersion } : {}),
-        ...(args && args.length > 0 ? { args } : {}),
-        ...(credHandles && credHandles.length > 0 ? { credential_handles: credHandles } : {}),
-        ...(oauth ? { oauth } : {}),
-        ...(toolOverrides ? { tool_overrides: toolOverrides } : {}),
-        plugin_name: pluginName,
-        component_key: id,
-        plugin_version: '1.0.0',
-        legacy: true,
-        legacy_server_id: id,
-      };
-      const digest = computeMcpComponentDigest('1.0.0', mcpDigestInputFromConfig(id, config));
-      const enabled = Number(row['enabled']) === 1;
-      const nowRowIso = nowIso;
-      const manifestFiles = new Map<string, Buffer>();
-      manifestFiles.set(
-        'plugin.json',
-        Buffer.from(
-          JSON.stringify({
-            $schema: AGENT_PLUGIN_SCHEMA_URL,
-            name: pluginName,
-            version: '1.0.0',
-            description: `Imported legacy MCP server ${String(row['name'] ?? id)}`,
-            displayName: String(row['name'] ?? id),
-          }),
-        ),
-      );
-      const mcpEntry =
-        transport === 'streamable_http'
-          ? {
-              type: 'streamable-http',
-              url: endpoint,
-              ...(allowlist.length > 0 ? { allowlist } : {}),
-            }
-          : {
-              type: 'stdio',
-              command: endpoint,
-              ...(args && args.length > 0 ? { args } : {}),
-            };
-      manifestFiles.set(
-        'mcp.json',
-        Buffer.from(JSON.stringify({ mcpServers: { [id]: mcpEntry } })),
-      );
-      this.writeSnapshotFiles(pluginName, manifestFiles);
-      withImmediateTxIfNeeded(this.db, () => {
-        const enabledFlag = enabled ? 1 : 0;
-        const status: PluginStatus = enabled ? 'ready' : 'disabled';
-        this.upsertPluginRow({
-          name: pluginName,
-          displayName: String(row['name'] ?? id),
-          description: `从旧版 MCP 配置迁移（${transport}）`,
-          version: '1.0.0',
-          sourceType: 'legacy-mcp',
-          sourceRef: id,
-          archiveSha256: null,
-          manifestSha256: String(row['manifest_sha256']),
-          enabled,
-          status,
-          nowIso: nowRowIso,
-        });
-        this.db
-          .prepare(
-            `INSERT OR REPLACE INTO plugin_components (
-               plugin_name, component_type, component_key, source_path, display_name, digest,
-               enabled, status, config_json, allowed_tools_json, egress_domains_json,
-               vetting_status, quarantine_reason, approval_state, approved_digest,
-               approval_id, approved_at, error_json, usage_count, success_count,
-               failure_count, score, last_used_at, created_at, updated_at
-             ) VALUES (?, 'mcp', ?, ?, ?, ?, ?, ?, ?, '[]', ?, NULL, NULL, 'approved', ?, 'legacy-migration', ?, '{}', 0, 0, 0, 1.0, NULL, ?, ?)`,
-          )
-          .run(
-            pluginName,
-            id,
-            `mcp.json#mcpServers.${id}`,
-            String(row['name'] ?? id),
-            digest,
-            enabledFlag,
-            enabled ? 'ready' : 'disabled',
-            JSON.stringify(config),
-            JSON.stringify(allowlist),
-            digest,
-            nowRowIso,
-            String(row['created_at'] ?? nowRowIso),
-            nowRowIso,
-          );
-        appendAuditLog(this.db, {
-          actor: 'system:plugin-migration',
-          plane: 'db',
-          action: 'plugin.migrated_mcp',
-          targetRef: pluginName,
-          metadata: { legacy_id: id, transport },
-          timestamp: nowRowIso,
-        });
-      });
-    }
-  }
-
   private buildLegacySkillFiles(input: {
     readonly pluginName: string;
     readonly slug: string;
@@ -1189,25 +1027,6 @@ export class PluginService {
       } catch {
         continue;
       }
-      const registryRow = this.db
-        .prepare('SELECT * FROM skill_registry WHERE slug = ?')
-        .get(slug) as
-        | {
-            name: string;
-            description: string;
-            source: string;
-            status: string;
-            allowed_tools_json: string;
-            egress_domains_json: string;
-            usage_count: number;
-            success_count: number;
-            failure_count: number;
-            score: number;
-            last_used_at: string | null;
-            quarantine_reason: string | null;
-          }
-        | undefined;
-      if (registryRow?.source === 'system') continue;
       const front = parseSkillFrontmatter(content, slug);
       let manifest: Record<string, unknown> | null = null;
       try {
@@ -1218,21 +1037,18 @@ export class PluginService {
       } catch {
         manifest = null;
       }
-      const regTools = parseJson<string[]>(registryRow?.allowed_tools_json ?? '[]', []);
       const manifestTools = Array.isArray(manifest?.['allowed_tools'])
         ? (manifest!['allowed_tools'] as unknown[]).filter(
             (v): v is string => typeof v === 'string',
           )
         : [];
-      const allowedTools =
-        manifestTools.length > 0 ? manifestTools : regTools.length > 0 ? regTools : ['read'];
-      const regDomains = parseJson<string[]>(registryRow?.egress_domains_json ?? '[]', []);
+      const allowedTools = manifestTools.length > 0 ? manifestTools : ['read'];
       const manifestDomains = Array.isArray(manifest?.['egress_domains'])
         ? (manifest!['egress_domains'] as unknown[]).filter(
             (v): v is string => typeof v === 'string',
           )
         : [];
-      const egressDomains = manifestDomains.length > 0 ? manifestDomains : regDomains;
+      const egressDomains = manifestDomains;
       const computedSha = sha256Hex(content);
       let quarantineReason: string | null = null;
       if (!manifest) {
@@ -1256,10 +1072,11 @@ export class PluginService {
         quarantineReason = quarantineReason ?? 'unsafe_skill_pattern';
       }
       const pluginName = this.uniquePluginName(`legacy-skill-${slug}`, 'legacy-skill', slug);
-      const displayName = String(manifest?.['name'] ?? front.name ?? registryRow?.name ?? slug);
-      const description = String(
-        manifest?.['description'] ?? front.description ?? registryRow?.description ?? '',
-      ).slice(0, 1000);
+      const displayName = String(manifest?.['name'] ?? front.name ?? slug);
+      const description = String(manifest?.['description'] ?? front.description ?? '').slice(
+        0,
+        1000,
+      );
       const files = this.buildLegacySkillFiles({
         pluginName,
         slug,
@@ -1280,18 +1097,14 @@ export class PluginService {
       const broaderScope =
         allowedTools.some((t) => !DEFAULT_PLUGIN_SKILL_ALLOWED_TOOLS.includes(t)) ||
         egressDomains.length > 0;
-      const legacyStatus = registryRow?.status ?? 'active';
       let status: PluginComponentStatus;
       let approvalState: PluginApprovalState;
       let vettingStatus: 'verified' | 'untrusted_quarantined' | null = 'verified';
-      if (quarantineReason || legacyStatus === 'quarantined' || comp.status === 'quarantined') {
+      if (quarantineReason || comp.status === 'quarantined') {
         status = 'quarantined';
         approvalState = 'not_required';
         vettingStatus = 'untrusted_quarantined';
         quarantineReason = quarantineReason ?? comp.quarantineReason ?? 'legacy_quarantined';
-      } else if (legacyStatus === 'deprecated' || legacyStatus === 'candidate') {
-        status = 'disabled';
-        approvalState = broaderScope ? 'approved' : 'not_required';
       } else {
         status = 'ready';
         approvalState = broaderScope ? 'approved' : 'not_required';
@@ -1320,8 +1133,7 @@ export class PluginService {
           archiveSha256: null,
           manifestSha256: parsed.manifestSha256,
           enabled: true,
-          status:
-            status === 'quarantined' ? 'quarantined' : status === 'disabled' ? 'disabled' : 'ready',
+          status: status === 'quarantined' ? 'quarantined' : 'ready',
           nowIso,
         });
         this.db
@@ -1340,7 +1152,7 @@ export class PluginService {
             `skills/${slug}/SKILL.md`,
             displayName,
             comp.digest,
-            status === 'disabled' ? 0 : 1,
+            1,
             status,
             JSON.stringify(config),
             JSON.stringify(normalizedLegacyTools),
@@ -1352,11 +1164,11 @@ export class PluginService {
             approvalState === 'approved' ? 'legacy-migration' : null,
             approvalState === 'approved' ? nowIso : null,
             quarantineReason ? JSON.stringify({ reason: quarantineReason }) : '{}',
-            registryRow?.usage_count ?? 0,
-            registryRow?.success_count ?? 0,
-            registryRow?.failure_count ?? 0,
-            registryRow?.score ?? 1.0,
-            registryRow?.last_used_at ?? null,
+            0,
+            0,
+            0,
+            1.0,
+            null,
             nowIso,
             nowIso,
           );
@@ -1435,8 +1247,8 @@ export class PluginService {
   }
 
   /**
-   * Idempotently seeds built-ins and migrates legacy `mcp_servers` / `custom-skills` /
-   * `skill_registry` data into the unified plugins tables (single source of truth).
+   * Idempotently seeds built-ins and imports legacy disk `custom-skills/` directories
+   * into the unified plugins tables (single source of truth).
    */
   ensureMigrated(nowIso = new Date().toISOString()): void {
     if (MIGRATED_DBS.has(this.db)) return;
@@ -1452,7 +1264,6 @@ export class PluginService {
       legacyDone = false;
     }
     if (!legacyDone) {
-      this.migrateLegacyMcp(nowIso);
       this.migrateLegacySkills(nowIso);
       withImmediateTxIfNeeded(this.db, () => {
         this.db
@@ -2502,13 +2313,6 @@ export class PluginService {
       }
 
       this.db.prepare('DELETE FROM plugins WHERE name = ?').run(name);
-
-      // 4. Remove archival legacy rows so a removed migrated plugin cannot be resurrected.
-      if (plugin.source_type === 'legacy-mcp' && plugin.source_ref) {
-        this.db.prepare('DELETE FROM mcp_servers WHERE id = ?').run(plugin.source_ref);
-      } else if (plugin.source_type === 'legacy-skill' && plugin.source_ref) {
-        this.db.prepare('DELETE FROM skill_registry WHERE slug = ?').run(plugin.source_ref);
-      }
 
       appendAuditLog(this.db, {
         actor,

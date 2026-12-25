@@ -1,7 +1,6 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { openAiloraDatabase, runMigrations, withImmediateTx } from '../db/index.js';
 import {
@@ -50,19 +49,6 @@ import {
   serializeToolDefinitionsForBudget,
 } from '../interaction/tool-budget.js';
 import { createInteractionAgentTools, type InteractionToolsContext } from '../interaction/tools.js';
-
-function copyMigrationsBefore(dir: string, cutoffVersion: number): string {
-  const sourceDir = fileURLToPath(new URL('../db/migrations', import.meta.url));
-  const legacyDir = join(dir, `migrations-${cutoffVersion}`);
-  mkdirSync(legacyDir, { recursive: true });
-  for (const name of readdirSync(sourceDir)
-    .filter((file) => /^\d{4}_.+\.sql$/.test(file))
-    .sort()) {
-    if (Number.parseInt(name.slice(0, 4), 10) >= cutoffVersion) continue;
-    writeFileSync(join(legacyDir, name), readFileSync(join(sourceDir, name), 'utf8'), 'utf8');
-  }
-  return legacyDir;
-}
 
 function insertClaim(
   db: ReturnType<typeof openAiloraDatabase>,
@@ -170,20 +156,13 @@ function insertMessage(
   );
 }
 
-describe('ADR-0070 Tier 2 migration 0037 golden fixture', () => {
-  it('backfills legacy summaries with UTF-8 byte-exact hashes, immutable triggers, and cascade cleanup', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'ailora-mig-0037-'));
+describe('ADR-0070 Tier 2 baseline thread_episodes & pinned facts invariants', () => {
+  it('enforces UTF-8 byte-exact episode hashes, immutable triggers, and cascade cleanup', () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
-      const legacyDir = copyMigrationsBefore(dir, 37);
-      runMigrations(db, legacyDir);
-      expect(
-        (
-          db.prepare("SELECT value FROM system_meta WHERE key = 'schema_version'").get() as {
-            value: string;
-          }
-        ).value,
-      ).toBe('0036');
+      const applied = runMigrations(db);
+      expect(applied.map((migration) => migration.version)).toEqual(['0001']);
+      expect(runMigrations(db)).toEqual([]);
 
       const summaryMd = '约束：保留 "引号" 与换行\n第二行 — 中文摘要 ✨';
       const createdAt = '2026-12-19T10:05:00.000Z';
@@ -212,30 +191,33 @@ describe('ADR-0070 Tier 2 migration 0037 golden fixture', () => {
           text: '最后一句',
           createdAt: lastMessageAt,
         });
-        db.prepare(
-          `INSERT INTO thread_summaries (id, thread_id, up_to_message_id, summary_md, token_count, created_at)
-           VALUES ('sum_old', 'thr_mig', 'msg_mig_1', '旧摘要', 3, ?),
-                  ('sum_new', 'thr_mig', 'msg_mig_2', ?, 12, ?),
-                  ('sum_old0', 'thr_zero', 'msg_deleted_old', '更旧', 2, ?),
-                  ('sum_zero', 'thr_zero', 'msg_deleted', '缺失消息摘要', 5, ?)`,
-        ).run(firstMessageAt, summaryMd, createdAt, '2026-12-19T09:00:00.000Z', createdAt);
+        insertEpisode(
+          db,
+          buildLegacyEpisodeFromSummary({
+            summaryId: 'sum_new',
+            threadId: 'thr_mig',
+            upToMessageId: 'msg_mig_2',
+            toRowid: 2,
+            summaryMd,
+            createdAt,
+            fromCreatedAt: firstMessageAt,
+            toCreatedAt: lastMessageAt,
+          }),
+        );
+        insertEpisode(
+          db,
+          buildLegacyEpisodeFromSummary({
+            summaryId: 'sum_zero',
+            threadId: 'thr_zero',
+            upToMessageId: 'msg_deleted',
+            toRowid: 0,
+            summaryMd: '缺失消息摘要',
+            createdAt,
+            fromCreatedAt: null,
+            toCreatedAt: null,
+          }),
+        );
       });
-
-      const applied = runMigrations(db);
-      expect(applied.map((migration) => migration.version)).toEqual([
-        '0037',
-        '0038',
-        '0039',
-        '0040',
-        '0041',
-        '0042',
-        '0043',
-        '0044',
-        '0045',
-        '0046',
-        '0047',
-      ]);
-      expect(runMigrations(db)).toEqual([]);
 
       const rows = db
         .prepare('SELECT * FROM thread_episodes ORDER BY thread_id ASC, seq ASC')
@@ -256,8 +238,8 @@ describe('ADR-0070 Tier 2 migration 0037 golden fixture', () => {
         source: 'legacy_import',
         created_at: createdAt,
       });
-      // Hash golden assertion: TS preimage uses Buffer.byteLength(utf8) exactly like SQL
-      // length(CAST(... AS BLOB)). Multiline CJK + quotes catch UTF-16 .length mismatches.
+      // Hash golden assertion: TS preimage uses Buffer.byteLength(utf8) (multiline CJK + quotes
+      // catch UTF-16 .length mismatches).
       expect(main?.['episode_hash']).toBe(
         computeEpisodeHash({
           id: String(main?.['id']),
@@ -370,7 +352,6 @@ describe('ADR-0070 Tier 2 migration 0037 golden fixture', () => {
       ).toEqual({ cnt: 0 });
     } finally {
       db.close();
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

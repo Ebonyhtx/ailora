@@ -195,12 +195,12 @@ describe('ADR-0070 200-turn long-session context harness', () => {
         ).cnt,
       ).toBe(220);
       expect(
-        (
-          db
-            .prepare('SELECT COUNT(*) AS cnt FROM thread_summaries WHERE thread_id = ?')
-            .get(THREAD_ID) as { cnt: number }
-        ).cnt,
-      ).toBe(0);
+        db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'thread_summaries'",
+          )
+          .get(),
+      ).toBeUndefined();
 
       // Every persisted episode is immutable and its hash still matches its canonical content.
       const allEpisodes = listThreadEpisodes(db, THREAD_ID, 500);

@@ -145,7 +145,6 @@ export class MemorySteward {
              WHERE id = ? AND status = 'active'`,
           )
           .run(nowIso, nowIso, supersedesId);
-        this.db.prepare('DELETE FROM claims_fts WHERE claim_id = ?').run(supersedesId);
       }
 
       if (existing) {
@@ -202,11 +201,6 @@ export class MemorySteward {
             nowIso,
           );
       }
-
-      this.db.prepare('DELETE FROM claims_fts WHERE claim_id = ?').run(id);
-      this.db
-        .prepare('INSERT INTO claims_fts (claim_id, topic, text) VALUES (?, ?, ?)')
-        .run(id, input.topic, input.text.trim());
 
       const stored = this.db.prepare('SELECT * FROM claims WHERE id = ?').get(id) as
         ClaimRow | undefined;
@@ -282,8 +276,6 @@ export class MemorySteward {
            WHERE id = ?`,
         )
         .run(nowIso, nextVersion, nowIso, claimId);
-
-      this.db.prepare('DELETE FROM claims_fts WHERE claim_id = ?').run(claimId);
 
       const updated = this.db.prepare('SELECT * FROM claims WHERE id = ?').get(claimId) as
         ClaimRow | undefined;
@@ -378,13 +370,6 @@ export class MemorySteward {
           nowIso,
           claimId,
         );
-
-      this.db.prepare('DELETE FROM claims_fts WHERE claim_id = ?').run(claimId);
-      if (snap.status === 'active') {
-        this.db
-          .prepare('INSERT INTO claims_fts (claim_id, topic, text) VALUES (?, ?, ?)')
-          .run(claimId, snap.topic, snap.text);
-      }
 
       const restored = this.db.prepare('SELECT * FROM claims WHERE id = ?').get(claimId) as
         ClaimRow | undefined;
