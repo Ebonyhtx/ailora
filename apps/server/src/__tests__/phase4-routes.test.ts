@@ -656,7 +656,9 @@ describe('ADR-0072 Phase 4 HTTP routes', () => {
         { headers: h.headers },
       );
       expect(res.status, path).toBe(200);
-      expect(res.headers.get('content-security-policy'), path).toBe("default-src 'none'; sandbox");
+      expect(res.headers.get('content-security-policy'), path).toBe(
+        "sandbox; default-src 'none'; form-action 'none'; frame-ancestors 'none'",
+      );
       expect(res.headers.get('x-content-type-options'), path).toBe('nosniff');
       expect(res.headers.get('content-disposition'), path).toContain('attachment');
       if (path.endsWith('.xhtml')) {
@@ -692,7 +694,9 @@ describe('ADR-0072 Phase 4 HTTP routes', () => {
       { headers: h.headers },
     );
     expect(markdown.status).toBe(200);
-    expect(markdown.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+    expect(markdown.headers.get('content-security-policy')).toBe(
+      "sandbox; default-src 'none'; form-action 'none'; frame-ancestors 'none'",
+    );
     expect(markdown.headers.get('x-content-type-options')).toBe('nosniff');
     expect(await markdown.text()).toBe('# note');
 
@@ -702,7 +706,9 @@ describe('ADR-0072 Phase 4 HTTP routes', () => {
     );
     expect(download.status).toBe(200);
     expect(download.headers.get('content-disposition')).toContain('attachment');
-    expect(download.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+    expect(download.headers.get('content-security-policy')).toBe(
+      "sandbox; default-src 'none'; form-action 'none'; frame-ancestors 'none'",
+    );
     expect(download.headers.get('x-content-type-options')).toBe('nosniff');
     expect(await download.text()).toBe('plain');
   });

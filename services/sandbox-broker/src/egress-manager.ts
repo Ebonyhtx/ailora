@@ -257,6 +257,8 @@ export interface DockerEgressManagerOptions {
   readonly controlNetworkName?: string | undefined;
   readonly outboundNetworkName?: string | undefined;
   readonly proxyContainerName?: string | undefined;
+  /** Optional broker instance namespace isolating test/E2E proxies from the production singleton. */
+  readonly instanceId?: string | undefined;
   readonly controlMode: 'unix' | 'tcp';
   /** Broker-local socket path used in unix mode (e.g. shared Docker volume path). */
   readonly controlSocketPath?: string | undefined;
@@ -270,6 +272,8 @@ export interface DockerEgressManagerOptions {
 
 const MANAGED_LABEL = 'ailora.managed=true';
 const ROLE_LABEL = 'ailora.role';
+const INSTANCE_LABEL = 'ailora.instance';
+const HEALTH_HEAL_COOLDOWN_MS = 10_000;
 
 export class DockerEgressManager implements EgressProxyManager {
   readonly enabled = true;
@@ -279,6 +283,7 @@ export class DockerEgressManager implements EgressProxyManager {
   private readonly controlNetworkName: string;
   private readonly outboundNetworkName: string;
   private readonly proxyContainerName: string;
+  private readonly instanceId: string | undefined;
   private readonly controlVolumeName: string | undefined;
   private readonly controlSocketPath: string | undefined;
   private readonly dnsServers: readonly string[];
@@ -287,7 +292,9 @@ export class DockerEgressManager implements EgressProxyManager {
   private readonly controlMode: 'unix' | 'tcp';
   private transport: ControlTransport | null = null;
   private ready = false;
+  private closed = false;
   private ensureInFlight: Promise<void> | null = null;
+  private lastHealAttemptMs = 0;
   private ownsProxyContainer = false;
   private ownsEgressNetwork = false;
   private ownsControlNetwork = false;
@@ -304,6 +311,7 @@ export class DockerEgressManager implements EgressProxyManager {
     this.controlNetworkName = options.controlNetworkName ?? 'ailora-egress-control';
     this.outboundNetworkName = options.outboundNetworkName ?? 'bridge';
     this.proxyContainerName = options.proxyContainerName ?? EGRESS_PROXY_ALIAS;
+    this.instanceId = options.instanceId?.trim() || undefined;
     this.controlVolumeName = options.controlVolumeName ?? 'ailora_egress_control';
     this.controlSocketPath = options.controlSocketPath;
     this.dnsServers = options.dnsServers ?? [];
@@ -394,6 +402,7 @@ export class DockerEgressManager implements EgressProxyManager {
         `${ROLE_LABEL}=${role}`,
         '--label',
         MANAGED_LABEL,
+        ...(this.instanceId ? ['--label', `${INSTANCE_LABEL}=${this.instanceId}`] : []),
         name,
       ],
       { timeoutMs: 15_000 },
@@ -487,6 +496,12 @@ export class DockerEgressManager implements EgressProxyManager {
   }
 
   async ensureReady(): Promise<void> {
+    if (this.closed) {
+      throw new AiloraError(
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+        'Egress proxy manager is shutting down',
+      );
+    }
     if (this.ensureInFlight) return this.ensureInFlight;
     const pending = this.ensureReadyInternal().finally(() => {
       if (this.ensureInFlight === pending) this.ensureInFlight = null;
@@ -497,24 +512,25 @@ export class DockerEgressManager implements EgressProxyManager {
 
   private async ensureReadyInternal(): Promise<void> {
     try {
-      // Enforce singleton ownership: fail closed if multiple managed proxies exist.
-      const listed = await this.docker(
-        ['ps', '-aq', '--filter', `label=${ROLE_LABEL}=egress-proxy`],
-        { timeoutMs: 10_000 },
-      );
+      // Enforce singleton ownership within this broker's namespace: isolated test/E2E instances
+      // carry `ailora.instance=<id>` and never collide with or delete the production proxy.
+      const psArgs = ['ps', '-aq', '--filter', `label=${ROLE_LABEL}=egress-proxy`];
+      if (this.instanceId) {
+        psArgs.push('--filter', `label=${INSTANCE_LABEL}=${this.instanceId}`);
+      }
+      const listed = await this.docker(psArgs, { timeoutMs: 10_000 });
       if (listed.code === 0) {
         const ids = listed.stdout
           .split(/\r?\n/)
           .map((line) => line.trim())
           .filter((line) => line.length > 0);
-        if (ids.length > 1) {
-          throw new AiloraError(
-            'ERR_SANDBOX_BROKER_UNAVAILABLE',
-            'Multiple managed egress proxy containers exist; refusing to start another',
-          );
-        }
-        if (ids.length === 1) {
-          const labeled = await this.docker(['container', 'inspect', ids[0]!], {
+        const scopedPeers: Array<{
+          readonly name: string;
+          readonly role: string | undefined;
+          readonly managed: boolean;
+        }> = [];
+        for (const id of ids) {
+          const labeled = await this.docker(['container', 'inspect', id], {
             timeoutMs: 10_000,
           });
           const inspected = parseJsonObject<
@@ -524,12 +540,30 @@ export class DockerEgressManager implements EgressProxyManager {
             }>
           >(labeled.stdout);
           const info = labeled.code === 0 ? inspected?.[0] : undefined;
-          const name = (info?.Name ?? '').replace(/^\//, '');
+          const labels = info?.Config?.Labels ?? {};
+          const containerInstance = labels[INSTANCE_LABEL]?.trim() || undefined;
+          // Default (unscoped) production broker ignores isolated instance-labeled proxies.
+          if (!this.instanceId && containerInstance) {
+            continue;
+          }
+          scopedPeers.push({
+            name: (info?.Name ?? '').replace(/^\//, ''),
+            role: labels[ROLE_LABEL],
+            managed: labels['ailora.managed'] === 'true',
+          });
+        }
+        if (scopedPeers.length > 1) {
+          throw new AiloraError(
+            'ERR_SANDBOX_BROKER_UNAVAILABLE',
+            'Multiple managed egress proxy containers exist; refusing to start another',
+          );
+        }
+        if (scopedPeers.length === 1) {
+          const peer = scopedPeers[0]!;
           if (
-            !info ||
-            name !== this.proxyContainerName ||
-            info.Config?.Labels?.[ROLE_LABEL] !== 'egress-proxy' ||
-            info.Config?.Labels?.['ailora.managed'] !== 'true'
+            peer.name !== this.proxyContainerName ||
+            peer.role !== 'egress-proxy' ||
+            !peer.managed
           ) {
             throw new AiloraError(
               'ERR_SANDBOX_BROKER_UNAVAILABLE',
@@ -612,6 +646,7 @@ export class DockerEgressManager implements EgressProxyManager {
         `${ROLE_LABEL}=egress-proxy`,
         '--label',
         MANAGED_LABEL,
+        ...(this.instanceId ? ['--label', `${INSTANCE_LABEL}=${this.instanceId}`] : []),
         '-e',
         `AILORA_EGRESS_CONTROL_SECRET=${this.controlSecret}`,
         '-e',
@@ -688,8 +723,17 @@ export class DockerEgressManager implements EgressProxyManager {
 
       const deadline = this.now() + 10_000;
       while (this.now() < deadline) {
+        if (this.closed) {
+          await this.removeProxyContainer();
+          throw new AiloraError(
+            'ERR_SANDBOX_BROKER_UNAVAILABLE',
+            'Egress proxy manager shut down during startup',
+          );
+        }
         if (await this.controlHealth(1500)) {
-          // A newly started proxy has no prior token state, so pending revocations are moot.
+          // A newly started proxy has no prior token state, so clear stale broker-side token counts
+          // and pending revocations from any previous container incarnation.
+          this.activeTokens.clear();
           this.revokedHint.clear();
           this.ready = true;
           return;
@@ -743,7 +787,7 @@ export class DockerEgressManager implements EgressProxyManager {
           : [...DEFAULT_EGRESS_ALLOWED_PORTS],
       expires_at_ms: expiresAtMs,
     };
-    try {
+    const registerToken = async (): Promise<void> => {
       const res = await controlRequest(
         this.control(),
         this.controlSecret,
@@ -752,13 +796,23 @@ export class DockerEgressManager implements EgressProxyManager {
         grant,
       );
       if (res.status !== 201) throw new Error('token registration rejected');
-    } catch (error) {
+    };
+    try {
+      await registerToken();
+    } catch (firstErr) {
+      // Self-heal once if the proxy container died or lost its control channel after startup.
       this.ready = false;
-      throw new AiloraError(
-        'ERR_SANDBOX_BROKER_UNAVAILABLE',
-        'Egress proxy rejected job token registration',
-        { cause: error },
-      );
+      try {
+        await this.ensureReady();
+        await registerToken();
+      } catch (retryErr) {
+        this.ready = false;
+        throw new AiloraError(
+          'ERR_SANDBOX_BROKER_UNAVAILABLE',
+          'Egress proxy rejected job token registration',
+          { cause: retryErr ?? firstErr },
+        );
+      }
     }
     this.activeTokens.set(tokenId, { expiresAtMs });
     this.revokedHint.delete(tokenId);
@@ -811,10 +865,27 @@ export class DockerEgressManager implements EgressProxyManager {
   }
 
   async health(): Promise<EgressProfileHealth> {
-    let running = false;
+    let channelHealthy = false;
     if (this.transport) {
+      channelHealthy = await this.controlHealth(1000);
+    }
+    if (!channelHealthy) {
+      this.ready = false;
+      const nowMs = this.now();
+      if (!this.ensureInFlight && nowMs - this.lastHealAttemptMs >= HEALTH_HEAL_COOLDOWN_MS) {
+        this.lastHealAttemptMs = nowMs;
+        try {
+          await this.ensureReady();
+          channelHealthy = this.transport ? await this.controlHealth(1000) : false;
+        } catch {
+          channelHealthy = false;
+        }
+      }
+    }
+    let running = false;
+    if (channelHealthy) {
       const flushed = await this.flushRevokedTokens();
-      running = flushed && (await this.controlHealth(1000));
+      running = flushed;
       if (!running) this.ready = false;
     }
     return {
@@ -844,7 +915,11 @@ export class DockerEgressManager implements EgressProxyManager {
   }
 
   async shutdown(): Promise<void> {
+    this.closed = true;
     this.ready = false;
+    if (this.ensureInFlight) {
+      await this.ensureInFlight.catch(() => undefined);
+    }
     if (this.ownsProxyContainer) {
       await this.removeProxyContainer();
       this.ownsProxyContainer = false;

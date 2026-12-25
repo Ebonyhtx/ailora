@@ -126,6 +126,7 @@ function parseAuthority(
     }
   }
   if (!hostname) return null;
+  if (portText !== null && !/^\d{1,5}$/.test(portText)) return null;
   const port = portText === null ? defaultPort : Number.parseInt(portText, 10);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   return { host: hostname, port };
@@ -288,6 +289,38 @@ export function buildUpstreamRequestHeaders(
   }
   headers['host'] = targetAuthority;
   headers['connection'] = 'close';
+  return headers;
+}
+
+/**
+ * Strips hop-by-hop response headers (including upstream `Connection: close` and any tokens
+ * named in `Connection`) before writing the proxied response back to the client so HTTP/1.1
+ * client keep-alive reuse works cleanly while the upstream leg remains `Connection: close`.
+ */
+export function buildDownstreamResponseHeaders(
+  rawHeaders: IncomingHttpHeaders,
+): Record<string, string | string[] | undefined> {
+  const connectionTokens = new Set<string>();
+  for (const [key, value] of Object.entries(rawHeaders)) {
+    if (key.toLowerCase() !== 'connection' || value === undefined) continue;
+    const values = Array.isArray(value) ? value : [value];
+    for (const part of values.join(',').split(',')) {
+      const token = part.trim().toLowerCase();
+      if (token) connectionTokens.add(token);
+    }
+  }
+  const headers: Record<string, string | string[] | undefined> = {};
+  for (const [key, value] of Object.entries(rawHeaders)) {
+    const lower = key.toLowerCase();
+    if (
+      lower.startsWith('proxy-') ||
+      HOP_BY_HOP_HEADERS.has(lower) ||
+      connectionTokens.has(lower)
+    ) {
+      continue;
+    }
+    headers[key] = value;
+  }
   return headers;
 }
 
@@ -485,6 +518,9 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
     });
   });
 
+  const MAX_SOCKETS_PER_JOB = 128; // 64 bidirectional tunnels (client + upstream)
+  const SOCKET_IDLE_TIMEOUT_MS = 60_000;
+
   const handleHttpRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const startedAt = now();
     const stored = authenticate(req.headers['proxy-authorization']);
@@ -531,6 +567,10 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       denyHttp(429, 'too_many_connections');
       return;
     }
+    if (stored.activeSockets.size >= MAX_SOCKETS_PER_JOB) {
+      denyHttp(429, 'too_many_job_connections');
+      return;
+    }
     if (!targetUrl || targetUrl.protocol !== 'http:' || rawUrl.startsWith('https://')) {
       denyHttp(400, 'unsupported_request');
       return;
@@ -554,12 +594,50 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
       denyHttp(502, 'connect_failed');
       return;
     }
-    activeConnections += 1;
     const clientSocket = req.socket;
+    if (clientSocket.destroyed || res.destroyed) {
+      upstream.destroy();
+      return;
+    }
+    activeConnections += 1;
     stored.activeSockets.add(upstream);
+    let cleaned = false;
+    const onClientTimeout = (): void => {
+      clientSocket.destroy();
+      upstream.destroy();
+    };
+    const onUpstreamTimeout = (): void => {
+      upstream.destroy();
+      clientSocket.destroy();
+    };
+    clientSocket.setTimeout(SOCKET_IDLE_TIMEOUT_MS, onClientTimeout);
+    upstream.setTimeout(SOCKET_IDLE_TIMEOUT_MS, onUpstreamTimeout);
+
+    const headers = buildUpstreamRequestHeaders(req.headers, targetUrl.host);
+    // Omit `agent` when passing `createConnection`: in Node `_http_client`, `agent: false`
+    // instantiates a fresh `http.Agent` whose `.createConnection` silently overrides
+    // `options.createConnection` and opens an unpinned second socket.
+    const upstreamReq = httpRequest({
+      host: pinnedAddress,
+      port,
+      method: req.method,
+      path: `${targetUrl.pathname}${targetUrl.search}`,
+      headers,
+      createConnection: () => upstream,
+    });
+    const onClientClose = (): void => {
+      upstreamReq.destroy();
+      upstream.destroy();
+      cleanup();
+    };
     const cleanup = (): void => {
+      if (cleaned) return;
+      cleaned = true;
       activeConnections = Math.max(0, activeConnections - 1);
       stored.activeSockets.delete(upstream);
+      clientSocket.off('timeout', onClientTimeout);
+      clientSocket.off('close', onClientClose);
+      upstream.off('timeout', onUpstreamTimeout);
       const bytes =
         typeof clientSocket.bytesRead === 'number' && typeof clientSocket.bytesWritten === 'number'
           ? clientSocket.bytesRead + clientSocket.bytesWritten
@@ -574,31 +652,46 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         duration_ms: Math.max(0, now() - startedAt),
       });
     };
-    clientSocket.once('close', cleanup);
-
-    const headers = buildUpstreamRequestHeaders(req.headers, targetUrl.host);
-    // Omit `agent` when passing `createConnection`: in Node `_http_client`, `agent: false`
-    // instantiates a fresh `http.Agent` whose `.createConnection` silently overrides
-    // `options.createConnection` and opens an unpinned second socket.
-    const upstreamReq = httpRequest({
-      host: pinnedAddress,
-      port,
-      method: req.method,
-      path: `${targetUrl.pathname}${targetUrl.search}`,
-      headers,
-      createConnection: () => upstream,
-    });
+    res.once('finish', cleanup);
+    res.once('close', cleanup);
+    upstream.once('close', cleanup);
+    clientSocket.once('close', onClientClose);
     upstreamReq.once('response', (upstreamRes) => {
-      res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
+      res.writeHead(
+        upstreamRes.statusCode ?? 502,
+        buildDownstreamResponseHeaders(upstreamRes.headers),
+      );
+      upstreamRes.once('error', () => {
+        res.destroy();
+        upstream.destroy();
+        cleanup();
+      });
+      upstreamRes.once('aborted', () => {
+        if (!res.writableEnded) res.destroy();
+        upstream.destroy();
+        cleanup();
+      });
+      upstreamRes.once('close', () => {
+        if (!upstreamRes.complete && !res.writableEnded) {
+          res.destroy();
+        }
+        cleanup();
+      });
       upstreamRes.pipe(res);
     });
     upstreamReq.once('error', () => {
-      if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end();
-    });
-    clientSocket.once('close', () => {
-      upstreamReq.destroy();
+      if (!res.headersSent) {
+        res.writeHead(502, {
+          'content-type': 'text/plain; charset=utf-8',
+          'cache-control': 'no-store',
+          connection: 'close',
+        });
+        res.end();
+      } else {
+        res.destroy();
+      }
       upstream.destroy();
+      cleanup();
     });
     if (req.readableEnded) {
       upstreamReq.end();
@@ -608,7 +701,15 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
   };
 
   proxyServer.on('connect', (req: IncomingMessage, clientSocket: Socket, head: Buffer) => {
+    // Synchronously attach an error handler BEFORE any await so a client RST during DNS/connect
+    // never throws an uncaught ECONNRESET and crashes the egress proxy container.
+    let upstream: Socket | null = null;
+    clientSocket.on('error', () => {
+      upstream?.destroy();
+      clientSocket.destroy();
+    });
     void (async () => {
+      if (clientSocket.destroyed) return;
       const startedAt = now();
       const stored = authenticate(req.headers['proxy-authorization']);
       const authority = parseAuthority(req.url ?? '', 443);
@@ -626,7 +727,12 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         denySocket(clientSocket, 429, 'too_many_connections', hostRaw, port, stored.job_id);
         return;
       }
+      if (stored.activeSockets.size >= MAX_SOCKETS_PER_JOB) {
+        denySocket(clientSocket, 429, 'too_many_job_connections', hostRaw, port, stored.job_id);
+        return;
+      }
       const decision = await evaluateTarget(stored, hostRaw, port);
+      if (clientSocket.destroyed) return;
       if (!decision.ok) {
         denySocket(
           clientSocket,
@@ -638,21 +744,23 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         );
         return;
       }
-      let upstream: Socket;
       try {
         const connected = await connectFirstPinned(decision.addresses, port);
         upstream = connected.socket;
       } catch {
-        denySocket(clientSocket, 502, 'connect_failed', decision.host, port, stored.job_id);
+        if (!clientSocket.destroyed) {
+          denySocket(clientSocket, 502, 'connect_failed', decision.host, port, stored.job_id);
+        }
         return;
       }
       if (clientSocket.destroyed) {
         upstream.destroy();
         return;
       }
+      const upstreamSock = upstream;
       activeConnections += 1;
       stored.activeSockets.add(clientSocket);
-      stored.activeSockets.add(upstream);
+      stored.activeSockets.add(upstreamSock);
       let bytes = 0;
       const onClientData = (chunk: Buffer): void => {
         bytes += chunk.length;
@@ -661,11 +769,14 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
         bytes += chunk.length;
       };
       clientSocket.on('data', onClientData);
-      upstream.on('data', onUpstreamData);
+      upstreamSock.on('data', onUpstreamData);
+      let cleaned = false;
       const cleanup = (): void => {
+        if (cleaned) return;
+        cleaned = true;
         activeConnections = Math.max(0, activeConnections - 1);
         stored.activeSockets.delete(clientSocket);
-        stored.activeSockets.delete(upstream);
+        stored.activeSockets.delete(upstreamSock);
         recordAudit({
           ts: new Date(now()).toISOString(),
           job_id: stored.job_id,
@@ -676,18 +787,32 @@ export async function startEgressProxy(options: EgressProxyOptions): Promise<Egr
           duration_ms: Math.max(0, now() - startedAt),
         });
       };
-      clientSocket.once('close', cleanup);
-      clientSocket.once('error', () => {
-        upstream.destroy();
+      clientSocket.setTimeout(SOCKET_IDLE_TIMEOUT_MS, () => {
+        clientSocket.destroy();
+        upstreamSock.destroy();
       });
-      upstream.once('error', () => {
+      upstreamSock.setTimeout(SOCKET_IDLE_TIMEOUT_MS, () => {
+        upstreamSock.destroy();
         clientSocket.destroy();
       });
+      clientSocket.once('close', () => {
+        upstreamSock.destroy();
+        cleanup();
+      });
+      upstreamSock.once('close', () => {
+        clientSocket.destroy();
+        cleanup();
+      });
+      upstreamSock.on('error', () => {
+        clientSocket.destroy();
+        upstreamSock.destroy();
+      });
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-      if (head.length > 0) upstream.write(head);
-      clientSocket.pipe(upstream);
-      upstream.pipe(clientSocket);
+      if (head.length > 0) upstreamSock.write(head);
+      clientSocket.pipe(upstreamSock);
+      upstreamSock.pipe(clientSocket);
     })().catch(() => {
+      upstream?.destroy();
       try {
         clientSocket.destroy();
       } catch {

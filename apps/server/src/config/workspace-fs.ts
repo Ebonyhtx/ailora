@@ -199,6 +199,7 @@ function normalizePosixRel(requestedPath: string): string {
 export function resolveSafeDataPath(
   rootDir: string,
   requestedPath: string,
+  options?: { readonly symlinkErrorCode?: ConstructorParameters<typeof AiloraError>[0] },
 ): { readonly absPath: string; readonly relPosix: string } {
   if (requestedPath.includes('\0')) {
     throw new AiloraError('ERR_AUTH_FORBIDDEN', 'Null byte forbidden in path', {
@@ -230,6 +231,53 @@ export function resolveSafeDataPath(
     throw new AiloraError('ERR_AUTH_FORBIDDEN', 'Protected credential path cannot be accessed', {
       details: { reason_code: 'protected_path_forbidden' },
     });
+  }
+
+  // Structural symlink containment: walk every existing segment below rootResolved so a
+  // sandbox-created symlink inside tasks/<run-id>/ can never escape to vault.enc, ailora.db,
+  // or host files such as /proc/self/environ.
+  if (rel) {
+    let cursor = rootResolved;
+    for (const seg of rel.split('/').filter(Boolean)) {
+      cursor = join(cursor, seg);
+      let segStat;
+      try {
+        segStat = lstatSync(cursor);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') break;
+        throw new AiloraError(
+          'ERR_AUTH_FORBIDDEN',
+          'Workspace path could not be inspected safely',
+          {
+            details: { reason_code: 'workspace_path_outside' },
+          },
+        );
+      }
+      if (segStat.isSymbolicLink()) {
+        throw new AiloraError(
+          options?.symlinkErrorCode ?? 'ERR_AUTH_FORBIDDEN',
+          'Workspace path cannot be or traverse a symbolic link',
+          { details: { reason_code: 'workspace_symlink_forbidden' } },
+        );
+      }
+    }
+  }
+
+  if (existsSync(rootResolved) && existsSync(absResolved)) {
+    const rootReal = realpathSync(rootResolved);
+    const absReal = realpathSync(absResolved);
+    if (absReal !== rootReal && !absReal.startsWith(rootReal + sep)) {
+      throw new AiloraError('ERR_AUTH_FORBIDDEN', 'Resolved path escapes workspace root', {
+        details: { reason_code: 'workspace_path_outside' },
+      });
+    }
+    const realRel =
+      absReal === rootReal ? '' : absReal.slice(rootReal.length + 1).replace(/\\/g, '/');
+    if (isBlockedFsPath(realRel)) {
+      throw new AiloraError('ERR_AUTH_FORBIDDEN', 'Protected credential path cannot be accessed', {
+        details: { reason_code: 'protected_path_forbidden' },
+      });
+    }
   }
 
   return { absPath: absResolved, relPosix: rel ? `/${rel}` : '/' };
@@ -281,7 +329,9 @@ function assertNoSymlinkDirectoryPath(rootDir: string, relPosix: string): void {
 }
 
 function prepareSiblingSandboxDir(rootDir: string, siblingRel: string, label: string): string {
-  const siblingTarget = resolveSafeDataPath(rootDir, siblingRel);
+  const siblingTarget = resolveSafeDataPath(rootDir, siblingRel, {
+    symlinkErrorCode: 'ERR_SANDBOX_PATH_VIOLATION',
+  });
   assertNoSymlinkDirectoryPath(rootDir, siblingRel);
   const siblingPath = siblingTarget.absPath;
   let siblingExists = true;
@@ -332,7 +382,9 @@ function prepareSiblingSandboxDir(rootDir: string, siblingRel: string, label: st
 }
 
 export function prepareSandboxWorkspaceDir(rootDir: string, requestedPath: string): string {
-  const target = resolveSafeDataPath(rootDir, requestedPath);
+  const target = resolveSafeDataPath(rootDir, requestedPath, {
+    symlinkErrorCode: 'ERR_SANDBOX_PATH_VIOLATION',
+  });
   assertNoSymlinkDirectoryPath(rootDir, target.relPosix);
   mkdirSync(target.absPath, { recursive: true });
   const targetStat = lstatSync(target.absPath);

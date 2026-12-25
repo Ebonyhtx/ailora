@@ -10,16 +10,16 @@ import {
 } from '@ailora/model-option-map';
 import { SYSTEM_META_KEYS } from '../config/system-meta.js';
 import { appendAuditLog, withImmediateTx } from '../db/index.js';
-import { validateOutboundUrl } from '../vault/index.js';
 import { scenarioRequestedReasoning } from './model-binding.js';
-import type {
-  ApiProtocol,
-  ModelCapabilities,
-  ModelKind,
-  ModelRouteCandidate,
-  ModelTier,
-  ReasoningEffort,
-  TierCatalog,
+import {
+  assertCandidateEndpointSafe,
+  type ApiProtocol,
+  type ModelCapabilities,
+  type ModelKind,
+  type ModelRouteCandidate,
+  type ModelTier,
+  type ReasoningEffort,
+  type TierCatalog,
 } from './catalog.js';
 
 export const CATALOG_META_KEY = SYSTEM_META_KEYS.llmCatalog;
@@ -1049,11 +1049,7 @@ async function assertRoutesOutboundSafe(
 ): Promise<void> {
   for (const route of routes) {
     if (!route.baseUrl) continue;
-    const host = new URL(route.baseUrl).hostname.toLowerCase();
-    const allowedHosts = route.allowPrivateHost
-      ? [...allowPrivateEgressHosts, host]
-      : allowPrivateEgressHosts;
-    await validateOutboundUrl(route.baseUrl, { allowPrivateHosts: allowedHosts });
+    await assertCandidateEndpointSafe(route, allowPrivateEgressHosts);
   }
 }
 

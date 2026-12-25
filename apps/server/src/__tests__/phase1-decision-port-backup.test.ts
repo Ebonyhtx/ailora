@@ -91,7 +91,7 @@ describe('ADR-0070 thin DecisionPort', () => {
       runMigrations(db);
       const vault = new SealedVault(join(dir, 'vault.enc'));
       vault.create('decision-port-master-key-1234');
-      vault.setSecret('cred://decision', 'sk-decision-secret-value');
+      vault.setSecret('cred://decision', 'sk-decision-secret-value', { namespace: 'model' });
 
       expect(createDecisionPort({ db, vault })).toBeNull();
 
@@ -312,7 +312,7 @@ describe('ADR-0070 thin DecisionPort', () => {
       runMigrations(db);
       const vault = new SealedVault(join(dir, 'vault.enc'));
       vault.create('decision-port-master-key-1234');
-      vault.setSecret('cred://decision', 'sk-redirect-secret-value');
+      vault.setSecret('cred://decision', 'sk-redirect-secret-value', { namespace: 'model' });
       const calls: Array<{ readonly url: string; readonly init: RequestInit }> = [];
       let redirectBodyCancelled = 0;
       const transport: TransportFetchFn = async (target, init) => {
@@ -490,7 +490,7 @@ function createAppHarness() {
   runMigrations(db);
   const vault = new SealedVault(join(dir, 'vault.enc'));
   vault.create('phase1-routes-master-key-1234');
-  vault.setSecret('cred://decision', 'sk-routes-secret');
+  vault.setSecret('cred://decision', 'sk-routes-secret', { namespace: 'model' });
   let streamCalls = 0;
   const gateway = new ModelGateway({
     db,

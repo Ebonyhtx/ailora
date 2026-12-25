@@ -318,6 +318,10 @@ export interface ChatCopy {
   readonly endpointUrlLabel: string;
   readonly localKeyHint: string;
   readonly saveEnterDesk: string;
+  readonly saveAnyway: string;
+  readonly testingConnection: string;
+  readonly connectionOk: (latencyMs?: number) => string;
+  readonly connectionFailed: string;
   readonly skipForNow: string;
   readonly modelPresetLabels: Readonly<Record<string, string>>;
   readonly quizPrevious: string;
@@ -738,6 +742,11 @@ export const CHAT_ZH: ChatCopy = {
   endpointUrlLabel: '接口地址',
   localKeyHint: '密钥加密保存在本机，解锁钥匙放在用户配置目录，不放在数据目录里。',
   saveEnterDesk: '填好了，走进桌前',
+  saveAnyway: '仍然保存并进入',
+  testingConnection: '正在核验连接…',
+  connectionOk: (latencyMs) =>
+    latencyMs ? `连接顺畅（${latencyMs} ms），正在进入…` : '连接顺畅，正在进入…',
+  connectionFailed: '没连上这个模型，请检查密钥、模型名称或接口地址。',
   skipForNow: '稍后再配，先看看',
   modelPresetLabels: {
     deepseek: 'DeepSeek',
@@ -1146,6 +1155,11 @@ export const CHAT_EN: ChatCopy = {
   localKeyHint:
     'The key is encrypted on this device; its unlock key stays in your user config folder, not in the data folder.',
   saveEnterDesk: 'Save & Enter Desk',
+  saveAnyway: 'Save anyway',
+  testingConnection: 'Checking connection…',
+  connectionOk: (latencyMs) =>
+    latencyMs ? `Connected (${latencyMs} ms), entering…` : 'Connected, entering…',
+  connectionFailed: 'Could not reach this model. Check your key, model name, or endpoint URL.',
   skipForNow: 'Skip for now',
   modelPresetLabels: {
     deepseek: 'DeepSeek',

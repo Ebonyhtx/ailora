@@ -38,9 +38,6 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Public-repository hygiene gate (check-public-repo)
-        run: node scripts/check-public-repo.mjs
-
       - name: Commit history & message hygiene gate
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -57,26 +54,12 @@ jobs:
             node scripts/check-commit-message.mjs --all
           fi
 
-      - name: Architecture boundary gate (check-boundaries)
-        run: |
-          node scripts/check-boundaries.mjs --self-test
-          node scripts/check-boundaries.mjs
-
-      - name: Foundation contracts, SQLite DDL & prototype gate (check-foundation)
-        run: node scripts/check-foundation.mjs
-
-      - name: i18n guard (domain copy parity / no inline locale branches)
-        run: |
-          node scripts/check-i18n.mjs --self-test
-          node scripts/check-i18n.mjs
+      - name: Full verification gate (pnpm verify)
+        run: pnpm verify
 
       - name: Workspace Code Gates (build / typecheck / lint / test)
         run: |
-          if [ -d "apps/server" ] || [ -d "packages/protocol" ]; then
-            pnpm build
-            pnpm typecheck
-            pnpm lint
-            pnpm test
-          else
-            echo "Foundation phase: no app/package workspaces scaffolded yet; skipping code gates."
-          fi
+          pnpm build
+          pnpm typecheck
+          pnpm lint
+          pnpm test

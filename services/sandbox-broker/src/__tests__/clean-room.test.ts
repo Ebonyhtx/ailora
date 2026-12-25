@@ -10,7 +10,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { createServer as createHttpServer, request as createHttpRequest } from 'node:http';
+import {
+  Agent as HttpAgent,
+  createServer as createHttpServer,
+  request as createHttpRequest,
+} from 'node:http';
 import { createConnection as createNetConnection, createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,6 +33,7 @@ import {
   DockerEgressManager,
   SandboxBrokerRuntime,
   artifactManifestSha256,
+  createBrokerHttpServer,
   directoryBytes,
   directorySafetyViolation,
   buildHardenedDockerArgs,
@@ -1507,6 +1512,449 @@ describe('sandbox-broker browser queue and lifecycle driver', () => {
         readinessFetch: (async () => new Response(body, { status: 200 })) as typeof fetch,
       });
       await captureRejection(driver.start(), 'ERR_SANDBOX_BROKER_UNAVAILABLE');
+    }
+  });
+
+  it('isolates instance-scoped E2E egress proxy from default production proxy without deleting it', async () => {
+    const calls: string[][] = [];
+    const prodManager = new DockerEgressManager({
+      brokerSecret: 'prod-broker-secret-1234567890',
+      proxyImage: 'ghcr.io/ebonyhtx/ailora-sandbox-broker:latest',
+      controlMode: 'unix',
+      controlSocketPath: '/tmp/ailora-prod-egress.sock',
+      docker: async (args: readonly string[]) => {
+        calls.push([...args]);
+        if (args[0] === 'ps') {
+          return { code: 0, stdout: 'e2e-proxy-id\n', stderr: '' };
+        }
+        if (args[0] === 'container' && args[1] === 'inspect' && args[2] === 'e2e-proxy-id') {
+          return {
+            code: 0,
+            stdout: JSON.stringify([
+              {
+                Name: '/ailora-egress-proxy-e2e-123',
+                Config: {
+                  Labels: {
+                    'ailora.role': 'egress-proxy',
+                    'ailora.managed': 'true',
+                    'ailora.instance': 'e2e-123',
+                  },
+                },
+              },
+            ]),
+            stderr: '',
+          };
+        }
+        if (args[0] === 'container' && args[1] === 'inspect' && args[2] === 'ailora-egress-proxy') {
+          return { code: 1, stdout: '', stderr: 'No such container' };
+        }
+        if (args[0] === 'network' && args[1] === 'inspect') {
+          return { code: 1, stdout: '', stderr: 'No such network' };
+        }
+        if (args[0] === 'network' && args[1] === 'create') {
+          return { code: 0, stdout: 'net-id\n', stderr: '' };
+        }
+        if (args[0] === 'run') {
+          // Stop before polling health to assert we did NOT reject or delete the isolated e2e container
+          return { code: 1, stdout: '', stderr: 'stop-after-run-check' };
+        }
+        return { code: 0, stdout: '', stderr: '' };
+      },
+    });
+    await captureRejection(prodManager.ensureReady(), 'ERR_SANDBOX_BROKER_UNAVAILABLE');
+    // Production broker ignored the instance-labeled E2E container and proceeded to start its own proxy
+    expect(calls.some((args) => args[0] === 'run' && args.includes('ailora-egress-proxy'))).toBe(
+      true,
+    );
+    expect(calls.some((args) => args[0] === 'rm' && args.includes('e2e-proxy-id'))).toBe(false);
+  });
+
+  it('self-heals egress proxy on health() when transport is initially missing', async () => {
+    let ensureCalls = 0;
+    const manager = new DockerEgressManager({
+      brokerSecret: 'self-heal-secret-1234567890',
+      proxyImage: 'ghcr.io/ebonyhtx/ailora-sandbox-broker:latest',
+      controlMode: 'tcp',
+      now: () => 1_700_000_020_000,
+    });
+    // Stub ensureReady to verify health() invokes self-healing when transport is null
+    (manager as unknown as { ensureReady: () => Promise<void> }).ensureReady = async () => {
+      ensureCalls += 1;
+    };
+    const status = await manager.health();
+    expect(ensureCalls).toBe(1);
+    expect(status.proxy_running).toBe(false);
+  });
+
+  it('M2: gates POST /v1/shutdown behind broker token and onShutdown option with Connection: close', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ailora-broker-shutdown-'));
+    const runtime = new SandboxBrokerRuntime({
+      dataHostDir: root,
+      allowedImages: [DEFAULT_SANDBOX_IMAGE],
+    });
+    let shutdownCalls = 0;
+    const disabledServer = createBrokerHttpServer({
+      runtime,
+      brokerSecret: BROKER_SECRET,
+    });
+    const enabledServer = createBrokerHttpServer({
+      runtime,
+      brokerSecret: BROKER_SECRET,
+      onShutdown: async () => {
+        shutdownCalls += 1;
+      },
+    });
+    await new Promise<void>((resolveListen) =>
+      disabledServer.listen(0, '127.0.0.1', resolveListen),
+    );
+    await new Promise<void>((resolveListen) => enabledServer.listen(0, '127.0.0.1', resolveListen));
+    const disabledPort = (disabledServer.address() as { port: number }).port;
+    const enabledPort = (enabledServer.address() as { port: number }).port;
+    try {
+      const requestShutdown = (port: number, token?: string) =>
+        new Promise<{ status: number; connection: string | undefined }>((resolve, reject) => {
+          const req = createHttpRequest(
+            {
+              host: '127.0.0.1',
+              port,
+              method: 'POST',
+              path: '/v1/shutdown',
+              headers: token ? { 'x-ailora-broker-token': token } : {},
+            },
+            (res) => {
+              res.resume();
+              res.once('end', () =>
+                resolve({
+                  status: res.statusCode ?? 0,
+                  connection: res.headers['connection'],
+                }),
+              );
+            },
+          );
+          req.once('error', reject);
+          req.end();
+        });
+
+      // Without token -> 401.
+      expect((await requestShutdown(enabledPort)).status).toBe(401);
+      // With valid token when onShutdown disabled -> 404.
+      expect((await requestShutdown(disabledPort, BROKER_SECRET)).status).toBe(404);
+      // With valid token when enabled -> 200 + Connection: close + hook invoked.
+      const ok = await requestShutdown(enabledPort, BROKER_SECRET);
+      expect(ok.status).toBe(200);
+      expect(ok.connection?.toLowerCase()).toBe('close');
+      expect(shutdownCalls).toBe(1);
+    } finally {
+      await new Promise<void>((r) => disabledServer.close(() => r()));
+      await new Promise<void>((r) => enabledServer.close(() => r()));
+      runtime.shutdown();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('M2: DockerEgressManager.shutdown awaits in-flight ensureReady before removing owned container', async () => {
+    const events: string[] = [];
+    let releaseRun!: () => void;
+    const runBlocked = new Promise<void>((resolve) => {
+      releaseRun = resolve;
+    });
+    const manager = new DockerEgressManager({
+      brokerSecret: 'shutdown-race-secret-1234567890',
+      proxyImage: 'ghcr.io/ebonyhtx/ailora-sandbox-broker:latest',
+      controlMode: 'unix',
+      controlSocketPath: '/tmp/ailora-shutdown-race.sock',
+      docker: async (args: readonly string[]) => {
+        if (args[0] === 'ps') return { code: 0, stdout: '', stderr: '' };
+        if (args[0] === 'container' && args[1] === 'inspect') {
+          if (events.includes('run_done') && !events.includes('rm_done')) {
+            return {
+              code: 0,
+              stdout: JSON.stringify([
+                {
+                  Id: 'proxy-1',
+                  State: { Running: true },
+                  Config: {
+                    Labels: { 'ailora.role': 'egress-proxy', 'ailora.managed': 'true' },
+                  },
+                },
+              ]),
+              stderr: '',
+            };
+          }
+          return { code: 1, stdout: '', stderr: 'No such container' };
+        }
+        if (args[0] === 'network' && args[1] === 'inspect') {
+          return { code: 1, stdout: '', stderr: 'No such network' };
+        }
+        if (args[0] === 'network' && args[1] === 'create') {
+          return { code: 0, stdout: 'net-id\n', stderr: '' };
+        }
+        if (args[0] === 'run') {
+          events.push('run_started');
+          await runBlocked;
+          events.push('run_done');
+          return { code: 0, stdout: 'proxy-1\n', stderr: '' };
+        }
+        if (args[0] === 'network' && args[1] === 'connect') {
+          return { code: 0, stdout: '', stderr: '' };
+        }
+        if (args[0] === 'rm') {
+          events.push('rm_done');
+          return { code: 0, stdout: '', stderr: '' };
+        }
+        return { code: 0, stdout: '', stderr: '' };
+      },
+    });
+
+    const ensurePromise = manager.ensureReady().catch(() => undefined);
+    // Wait until docker run is in flight.
+    while (!events.includes('run_started')) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const shutdownPromise = manager.shutdown();
+    // Shutdown must wait for ensureReady to observe closed=true and remove the container.
+    releaseRun();
+    await Promise.all([ensurePromise, shutdownPromise]);
+    expect(events).toEqual(['run_started', 'run_done', 'rm_done']);
+  });
+
+  it('R2-M4: cleans up per-request sockets and timeout listeners across >128 keep-alive HTTP requests without false 429', async () => {
+    const upstreamServer = createHttpServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain', 'content-length': '2' });
+      res.end('ok');
+    });
+    await new Promise<void>((resolveListen) =>
+      upstreamServer.listen(0, '127.0.0.1', resolveListen),
+    );
+    const upstreamPort = (upstreamServer.address() as { port: number }).port;
+    const controlPort = await getFreePort();
+    const proxyPort = await getFreePort();
+    const controlSecret = 'k'.repeat(32);
+    const publicIp = ['93', '184', '216', '34'].join('.');
+    const proxy = await startEgressProxy({
+      proxyHost: '127.0.0.1',
+      proxyPort,
+      controlSecret,
+      control: { kind: 'tcp', host: '127.0.0.1', port: controlPort },
+      dnsLookup: async () => [{ address: publicIp, family: 4 }],
+      connectSocket: async () =>
+        await new Promise((resolveSocket, rejectSocket) => {
+          const sock = createNetConnection({ host: '127.0.0.1', port: upstreamPort }, () =>
+            resolveSocket(sock),
+          );
+          sock.once('error', rejectSocket);
+        }),
+    });
+    const keepAliveAgent = new HttpAgent({ keepAlive: true, maxSockets: 1 });
+    try {
+      const token = 'c'.repeat(64);
+      const tokenBody = JSON.stringify({
+        token_id: 'egt_keepalive_1',
+        token_sha256: createHash('sha256').update(token).digest('hex'),
+        job_id: 'job_keepalive_1',
+        run_id: 'run_keepalive_1',
+        allowlist: ['keepalive.public.test'],
+        allowed_ports: [80],
+        expires_at_ms: Date.now() + 60_000,
+      });
+      const issued = await new Promise<number>((resolveStatus, reject) => {
+        const req = createHttpRequest(
+          {
+            host: '127.0.0.1',
+            port: controlPort,
+            method: 'POST',
+            path: '/tokens',
+            headers: {
+              'x-ailora-egress-control-token': controlSecret,
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(tokenBody),
+            },
+          },
+          (res) => {
+            res.resume();
+            res.once('end', () => resolveStatus(res.statusCode ?? 0));
+          },
+        );
+        req.once('error', reject);
+        req.end(tokenBody);
+      });
+      expect(issued).toBe(201);
+
+      const authHeader = `Basic ${Buffer.from(`${token}:x`).toString('base64')}`;
+      const clientLocalPorts = new Set<number>();
+      for (let i = 0; i < 135; i++) {
+        const status = await new Promise<number>((resolveStatus, reject) => {
+          const req = createHttpRequest(
+            {
+              host: '127.0.0.1',
+              port: proxyPort,
+              agent: keepAliveAgent,
+              method: 'GET',
+              path: `http://keepalive.public.test/item/${i}`,
+              headers: {
+                host: 'keepalive.public.test',
+                'proxy-authorization': authHeader,
+                connection: 'keep-alive',
+              },
+            },
+            (res) => {
+              if (req.socket?.localPort) clientLocalPorts.add(req.socket.localPort);
+              res.resume();
+              res.once('end', () => resolveStatus(res.statusCode ?? 0));
+            },
+          );
+          req.once('error', reject);
+          req.end();
+        });
+        expect(status).toBe(200);
+      }
+      // Prove all 135 sequential requests actually reused ONE single TCP socket.
+      expect(clientLocalPorts.size).toBe(1);
+    } finally {
+      keepAliveAgent.destroy();
+      await proxy.close();
+      await new Promise<void>((resolveClose) => upstreamServer.close(() => resolveClose()));
+    }
+  });
+
+  it('R4-B1/M2: egress-proxy survives client RST during CONNECT DNS and propagates mid-body chunked upstream RST without silent truncation', async () => {
+    let releaseDns!: () => void;
+    let hitDns!: () => void;
+    const dnsHitPromise = new Promise<void>((r) => {
+      hitDns = r;
+    });
+    const dnsGatePromise = new Promise<void>((r) => {
+      releaseDns = r;
+    });
+    const upstreamServer = createHttpServer((req, res) => {
+      if (req.url === '/chunked-rst') {
+        res.writeHead(200, { 'transfer-encoding': 'chunked', 'content-type': 'text/plain' });
+        res.write('partial');
+        setTimeout(() => {
+          res.socket?.resetAndDestroy?.();
+          if (!res.socket?.destroyed) res.socket?.destroy();
+        }, 20);
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('ok');
+    });
+    await new Promise<void>((r) => upstreamServer.listen(0, '127.0.0.1', r));
+    const upstreamPort = (upstreamServer.address() as { port: number }).port;
+    const controlPort = await getFreePort();
+    const proxyPort = await getFreePort();
+    const controlSecret = 'r'.repeat(32);
+    const publicIp = ['93', '184', '216', '34'].join('.');
+    const proxy = await startEgressProxy({
+      proxyHost: '127.0.0.1',
+      proxyPort,
+      controlSecret,
+      control: { kind: 'tcp', host: '127.0.0.1', port: controlPort },
+      dnsLookup: async (hostname) => {
+        if (hostname === 'slow-connect.public.test') {
+          hitDns();
+          await dnsGatePromise;
+        }
+        return [{ address: publicIp, family: 4 }];
+      },
+      connectSocket: async () =>
+        await new Promise((resolveSocket, rejectSocket) => {
+          const sock = createNetConnection({ host: '127.0.0.1', port: upstreamPort }, () =>
+            resolveSocket(sock),
+          );
+          sock.once('error', rejectSocket);
+        }),
+    });
+    try {
+      const token = 'd'.repeat(64);
+      const tokenBody = JSON.stringify({
+        token_id: 'egt_rst_1',
+        token_sha256: createHash('sha256').update(token).digest('hex'),
+        job_id: 'job_rst_1',
+        run_id: 'run_rst_1',
+        allowlist: ['*'],
+        allowed_ports: [80, 443],
+        expires_at_ms: Date.now() + 60_000,
+      });
+      await new Promise<void>((resolveIssued, rejectIssued) => {
+        const req = createHttpRequest(
+          {
+            host: '127.0.0.1',
+            port: controlPort,
+            method: 'POST',
+            path: '/tokens',
+            headers: {
+              'x-ailora-egress-control-token': controlSecret,
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(tokenBody),
+            },
+          },
+          (res) => {
+            res.resume();
+            res.once('end', () => resolveIssued());
+          },
+        );
+        req.once('error', rejectIssued);
+        req.end(tokenBody);
+      });
+
+      const authHeader = `Basic ${Buffer.from(`${token}:x`).toString('base64')}`;
+      // 1. CONNECT client RST while DNS is in flight must not crash the process.
+      const rstSock = createNetConnection({ host: '127.0.0.1', port: proxyPort }, () => {
+        rstSock.write(
+          'CONNECT slow-connect.public.test:443 HTTP/1.1\r\n' +
+            'Host: slow-connect.public.test:443\r\n' +
+            `Proxy-Authorization: ${authHeader}\r\n\r\n`,
+        );
+      });
+      rstSock.on('error', () => undefined);
+      await dnsHitPromise;
+      rstSock.resetAndDestroy();
+      releaseDns();
+      await new Promise((r) => setTimeout(r, 30));
+
+      // 2. Mid-body chunked upstream RST must NOT produce complete=true silent truncation.
+      const abortOutcome = await new Promise<{ complete: boolean }>((resolveRes) => {
+        let settled = false;
+        const done = (val: { complete: boolean }) => {
+          if (settled) return;
+          settled = true;
+          resolveRes(val);
+        };
+        const timer = setTimeout(() => done({ complete: true }), 3000);
+        const req = createHttpRequest(
+          {
+            host: '127.0.0.1',
+            port: proxyPort,
+            method: 'GET',
+            path: 'http://abort.public.test/chunked-rst',
+            headers: {
+              host: 'abort.public.test',
+              'proxy-authorization': authHeader,
+            },
+          },
+          (res) => {
+            res.resume();
+            res.once('error', () => {
+              clearTimeout(timer);
+              done({ complete: false });
+            });
+            res.once('close', () => {
+              clearTimeout(timer);
+              done({ complete: res.complete });
+            });
+          },
+        );
+        req.once('error', () => {
+          clearTimeout(timer);
+          done({ complete: false });
+        });
+        req.end();
+      });
+      expect(abortOutcome.complete).toBe(false);
+    } finally {
+      await proxy.close();
+      await new Promise<void>((r) => upstreamServer.close(() => r()));
     }
   });
 });

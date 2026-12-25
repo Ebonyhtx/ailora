@@ -7,13 +7,14 @@ import {
   AnimatedShieldCheck as ShieldCheck,
 } from './motion/icons/index.js';
 import { getCopy } from '../lib/i18n.js';
-import type { LocaleCode, ProviderKind } from '../lib/types.js';
+import type { ApiProtocol, LocaleCode, ProviderKind } from '../lib/types.js';
 import { ProviderLogo } from './ProviderLogo.js';
 import { Field, FieldLabel } from './ui/Field.js';
 
 export interface ModelPreset {
   readonly id: string;
   readonly provider: ProviderKind;
+  readonly apiProtocol?: ApiProtocol | undefined;
   readonly baseUrl: string;
   readonly defaultModel: string;
   readonly allowPrivateHost?: boolean | undefined;
@@ -24,6 +25,7 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
   {
     id: 'deepseek',
     provider: 'openai_compatible',
+    apiProtocol: 'anthropic_messages',
     baseUrl: 'https://api.deepseek.com/anthropic',
     defaultModel: 'deepseek-flash',
     needsKey: true,
@@ -31,6 +33,7 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
   {
     id: 'bigmodel',
     provider: 'openai_compatible',
+    apiProtocol: 'anthropic_messages',
     baseUrl: 'https://open.bigmodel.cn/api/anthropic',
     defaultModel: 'GLM-5.4',
     needsKey: true,
@@ -38,6 +41,7 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
   {
     id: 'kimi',
     provider: 'openai_compatible',
+    apiProtocol: 'anthropic_messages',
     baseUrl: 'https://api.moonshot.cn/anthropic',
     defaultModel: 'kimi-k3',
     needsKey: true,
@@ -66,6 +70,7 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
   {
     id: 'openrouter',
     provider: 'openai_compatible',
+    apiProtocol: 'openai_chat',
     baseUrl: 'https://openrouter.ai/api/v1',
     defaultModel: 'anthropic/claude-sonnet-5.5',
     needsKey: true,
@@ -73,6 +78,7 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
   {
     id: 'ollama',
     provider: 'openai_compatible',
+    apiProtocol: 'openai_chat',
     baseUrl: 'http://127.0.0.1:11434/v1',
     defaultModel: 'qwen3.8-flash',
     allowPrivateHost: true,
@@ -90,6 +96,7 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
 export interface OnboardingHeroProps {
   readonly locale: LocaleCode;
   readonly canBootstrap: boolean;
+  readonly initialStep?: 'hero' | 'model' | undefined;
   readonly prefillInviteId?: string | undefined;
   readonly prefillSecret?: string | undefined;
   readonly errorText: string | null;
@@ -104,11 +111,24 @@ export interface OnboardingHeroProps {
   ) => Promise<boolean>;
   readonly onQuickModelSetup?: (input: {
     provider: ProviderKind;
+    api_protocol?: ApiProtocol | undefined;
     api_key?: string | undefined;
     model_id: string;
     base_url?: string | undefined;
     allow_private_host?: boolean | undefined;
   }) => Promise<void>;
+  readonly onTestModelConnection?: (input: {
+    provider: ProviderKind;
+    api_protocol?: ApiProtocol | undefined;
+    api_key?: string | undefined;
+    model_id: string;
+    base_url?: string | undefined;
+    allow_private_host?: boolean | undefined;
+  }) => Promise<{
+    ok: boolean;
+    latency_ms?: number | undefined;
+    message?: string | undefined;
+  }>;
   readonly onEnterDeskAfterModel?: () => void;
 }
 
@@ -153,12 +173,14 @@ function detectPresetIdFromKey(raw: string): string | null {
 export function OnboardingHero({
   locale,
   canBootstrap,
+  initialStep = 'hero',
   prefillInviteId = '',
   prefillSecret = '',
   errorText,
   onBootstrapComplete,
   onRedeemInvite,
   onQuickModelSetup,
+  onTestModelConnection,
   onEnterDeskAfterModel,
 }: OnboardingHeroProps) {
   const copy = getCopy(locale);
@@ -167,7 +189,7 @@ export function OnboardingHero({
       ? copy.chat.devicePhone
       : copy.chat.deviceDesktop;
 
-  const [step, setStep] = useState<'hero' | 'model'>('hero');
+  const [step, setStep] = useState<'hero' | 'model'>(initialStep);
   const [companionName, setCompanionName] = useState('Ailora');
   const [deviceName, setDeviceName] = useState(defaultDeviceLabel);
   const [inviteId, setInviteId] = useState(prefillInviteId);
@@ -187,10 +209,17 @@ export function OnboardingHero({
   const [baseUrl, setBaseUrl] = useState('https://api.deepseek.com/anthropic');
   const [apiKey, setApiKey] = useState('');
   const [modelNotice, setModelNotice] = useState<string | null>(null);
+  const [modelOkNotice, setModelOkNotice] = useState<string | null>(null);
+  const [lastTestFailed, setLastTestFailed] = useState(false);
+  const [testingModel, setTestingModel] = useState(false);
   const [showModelAdvanced, setShowModelAdvanced] = useState(false);
 
   const hasLinkedPrefill = Boolean(prefillInviteId && prefillSecret);
   const activePreset = MODEL_PRESETS.find((p) => p.id === selectedPreset) ?? MODEL_PRESETS[0]!;
+
+  useEffect(() => {
+    if (initialStep === 'model') setStep('model');
+  }, [initialStep]);
 
   useEffect(() => {
     if (!prefillInviteId || !prefillSecret) return;
@@ -206,6 +235,8 @@ export function OnboardingHero({
     setModelId(preset.defaultModel);
     setBaseUrl(preset.baseUrl);
     setModelNotice(null);
+    setModelOkNotice(null);
+    setLastTestFailed(false);
   };
 
   const handleStart = async () => {
@@ -245,21 +276,48 @@ export function OnboardingHero({
     setPairLinkNotice(copy.chat.pairLinkFilled);
   };
 
-  const handleSaveModelStep = async (e: React.FormEvent) => {
+  const buildModelDraft = () => {
+    const trimmedBaseUrl = baseUrl.trim();
+    const keepPresetProtocol =
+      Boolean(activePreset.apiProtocol) && trimmedBaseUrl === activePreset.baseUrl;
+    return {
+      provider: activePreset.provider,
+      ...(keepPresetProtocol && activePreset.apiProtocol
+        ? { api_protocol: activePreset.apiProtocol }
+        : {}),
+      api_key: apiKey.trim() || undefined,
+      model_id: modelId.trim(),
+      base_url: trimmedBaseUrl || undefined,
+      allow_private_host: activePreset.allowPrivateHost,
+    };
+  };
+
+  const handleSaveModelStep = async (e: React.FormEvent, skipLiveTest = false) => {
     e.preventDefault();
     if (!onQuickModelSetup || !modelId.trim()) return;
     setBusy(true);
     setModelNotice(null);
+    setModelOkNotice(null);
+    const draft = buildModelDraft();
     try {
-      await onQuickModelSetup({
-        provider: activePreset.provider,
-        api_key: apiKey.trim() || undefined,
-        model_id: modelId.trim(),
-        base_url: baseUrl.trim() || undefined,
-        allow_private_host: activePreset.allowPrivateHost,
-      });
+      if (onTestModelConnection && !skipLiveTest) {
+        setTestingModel(true);
+        const testResult = await onTestModelConnection(draft);
+        setTestingModel(false);
+        if (!testResult.ok) {
+          setLastTestFailed(true);
+          setModelNotice(testResult.message?.trim() || copy.chat.connectionFailed);
+          return;
+        }
+        setLastTestFailed(false);
+        setModelOkNotice(copy.chat.connectionOk(testResult.latency_ms));
+      }
+      await onQuickModelSetup(draft);
       onEnterDeskAfterModel?.();
     } catch (err) {
+      setTestingModel(false);
+      setModelOkNotice(null);
+      setLastTestFailed(true);
       setModelNotice(err instanceof Error ? err.message : copy.chat.saveFailed);
     } finally {
       setBusy(false);
@@ -645,6 +703,11 @@ export function OnboardingHero({
                 {modelNotice}
               </div>
             ) : null}
+            {modelOkNotice ? (
+              <div role="status" className="onboarding-inline-note">
+                {modelOkNotice}
+              </div>
+            ) : null}
 
             <div className="onboarding-form-grid">
               {activePreset.needsKey ? (
@@ -658,10 +721,14 @@ export function OnboardingHero({
                     onChange={(e) => {
                       const next = e.target.value;
                       setApiKey(next);
-                      const detected = detectPresetIdFromKey(next);
-                      if (detected && detected !== selectedPreset) {
-                        const preset = MODEL_PRESETS.find((p) => p.id === detected);
-                        if (preset) handleSelectPreset(preset);
+                      setLastTestFailed(false);
+                      setModelNotice(null);
+                      if (selectedPreset !== 'custom') {
+                        const detected = detectPresetIdFromKey(next);
+                        if (detected && detected !== selectedPreset) {
+                          const preset = MODEL_PRESETS.find((p) => p.id === detected);
+                          if (preset) handleSelectPreset(preset);
+                        }
                       }
                     }}
                     placeholder={keyPlaceholder}
@@ -672,7 +739,7 @@ export function OnboardingHero({
             </div>
 
             <div className="onboarding-model-advanced">
-              {selectedPreset === 'custom' ? null : (
+              {selectedPreset === 'custom' || !activePreset.needsKey ? null : (
                 <button
                   type="button"
                   aria-expanded={showModelAdvanced}
@@ -682,14 +749,17 @@ export function OnboardingHero({
                   {copy.onboardingMoreOptions}
                 </button>
               )}
-              {showModelAdvanced || selectedPreset === 'custom' ? (
+              {showModelAdvanced || selectedPreset === 'custom' || !activePreset.needsKey ? (
                 <div className="onboarding-form-grid pt-2">
                   <label className="onboarding-field">
                     <span>{copy.chat.modelNameLabel}</span>
                     <input
                       type="text"
                       value={modelId}
-                      onChange={(e) => setModelId(e.target.value)}
+                      onChange={(e) => {
+                        setModelId(e.target.value);
+                        setLastTestFailed(false);
+                      }}
                       className="ailora-field ailora-mono"
                     />
                   </label>
@@ -700,7 +770,10 @@ export function OnboardingHero({
                       <input
                         type="url"
                         value={baseUrl}
-                        onChange={(e) => setBaseUrl(e.target.value)}
+                        onChange={(e) => {
+                          setBaseUrl(e.target.value);
+                          setLastTestFailed(false);
+                        }}
                         placeholder="https://api.example.com/v1"
                         className="ailora-field ailora-mono"
                       />
@@ -731,8 +804,18 @@ export function OnboardingHero({
                     className="animate-spin motion-reduce:animate-none"
                   />
                 ) : null}
-                {copy.chat.saveEnterDesk}
+                {testingModel ? copy.chat.testingConnection : copy.chat.saveEnterDesk}
               </button>
+              {lastTestFailed && onTestModelConnection ? (
+                <button
+                  type="button"
+                  disabled={busy || !modelId.trim() || (activePreset.needsKey && !apiKey.trim())}
+                  onClick={(e) => void handleSaveModelStep(e, true)}
+                  className="onboarding-secondary-link"
+                >
+                  {copy.chat.saveAnyway}
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={() => onEnterDeskAfterModel?.()}

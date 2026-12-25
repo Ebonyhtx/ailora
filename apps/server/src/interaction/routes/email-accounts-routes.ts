@@ -39,7 +39,7 @@ export function registerEmailAccountRoutes(app: Hono<HonoEnv>, deps: Interaction
     const body = await parseJsonRequest(c, EmailAccountCreateSchema);
     ensureVaultUnlocked();
     const handle = `cred://email_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
-    deps.gateway.setCredential(handle, body.auth_code);
+    deps.gateway.setCredential(handle, body.auth_code, { namespace: 'email' });
     let row;
     try {
       row = store.create({
@@ -74,7 +74,7 @@ export function registerEmailAccountRoutes(app: Hono<HonoEnv>, deps: Interaction
       ...(authCode !== undefined
         ? {
             rotateSecret: () => {
-              deps.gateway.setCredential(existing.vault_handle, authCode);
+              deps.gateway.setCredential(existing.vault_handle, authCode, { namespace: 'email' });
             },
           }
         : {}),

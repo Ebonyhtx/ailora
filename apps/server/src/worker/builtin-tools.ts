@@ -1365,7 +1365,9 @@ export function createBuiltinWorkerTools(
         exit_code: job.exit_code,
         timed_out: job.timed_out,
         oom_killed: job.oom_killed,
-        output: budgeted.text,
+        output: budgeted.text
+          ? wrapUntrustedExternalContent(`sandbox://${spec.runId}/${input.toolName}`, budgeted.text)
+          : '',
         ...(budgeted.workspaceRelPath ? { spill_path: budgeted.workspaceRelPath } : {}),
         duration_ms: job.duration_ms,
       };
@@ -3387,7 +3389,9 @@ export function createBuiltinWorkerTools(
           const result = {
             ok,
             exit_code: job.exit_code,
-            output: budgeted.text,
+            output: budgeted.text
+              ? wrapUntrustedExternalContent(`sandbox://${spec.runId}/shell`, budgeted.text)
+              : '',
             ...(budgeted.workspaceRelPath ? { spill_path: budgeted.workspaceRelPath } : {}),
           };
           if (ok) rememberIdempotentResult(idemKey, 'shell', result);
@@ -3751,6 +3755,10 @@ export function createBuiltinWorkerTools(
           state.activeSkillScope,
         );
         if (scopeDenial) return { ...scopeDenial, job_id: row.id };
+        const wrapJobTail = (raw: string): string =>
+          raw
+            ? wrapUntrustedExternalContent(`sandbox://${spec.runId}/shell_job/${row.id}`, raw)
+            : '';
         if (!ctx.sandboxClient) {
           return {
             ok: false,
@@ -3758,7 +3766,7 @@ export function createBuiltinWorkerTools(
             error:
               'No isolated sandbox is attached on this desk. shell and all shell_job_*/run_tests/run_build/package tools are unavailable; do not retry any sandbox tool. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats.',
             status: row.status,
-            output_tail: row.output.slice(-tail_chars),
+            output_tail: wrapJobTail(row.output.slice(-tail_chars)),
           };
         }
         try {
@@ -3796,7 +3804,7 @@ export function createBuiltinWorkerTools(
             broker_job_id: row.broker_job_id,
             status: polled.status,
             exit_code: polled.exit_code,
-            output_tail: polled.output.slice(-tail_chars),
+            output_tail: wrapJobTail(polled.output.slice(-tail_chars)),
             output_bytes: polled.output_bytes,
             output_truncated: polled.output_truncated,
             ports: polled.ports,
@@ -3822,7 +3830,7 @@ export function createBuiltinWorkerTools(
               job_id: row.id,
               status: row.status,
               exit_code: row.exit_code,
-              output_tail: row.output.slice(-tail_chars),
+              output_tail: wrapJobTail(row.output.slice(-tail_chars)),
             };
           }
           return {
@@ -3831,7 +3839,7 @@ export function createBuiltinWorkerTools(
             job_id: row.id,
             status: row.status,
             exit_code: row.exit_code,
-            output_tail: row.output.slice(-tail_chars),
+            output_tail: wrapJobTail(row.output.slice(-tail_chars)),
           };
         }
       },
@@ -4215,6 +4223,15 @@ export function createBuiltinWorkerTools(
             method: 'GET',
             runId: spec.runId,
             useCase: 'worker_web_fetch',
+            onRedirect: (nextUrl) => {
+              const hopHost =
+                normalizeReadDestination('http', nextUrl.toString()) ??
+                nextUrl.hostname.toLowerCase();
+              const hopDenied = checkActiveSkill('web_fetch', hopHost);
+              if (hopDenied) {
+                throw new AiloraError('ERR_SSRF_BLOCKED', hopDenied);
+              }
+            },
           });
           const plain = wrapUntrustedExternalContent(res.finalUrl, res.bodyText, {
             maxContentChars: max_chars,

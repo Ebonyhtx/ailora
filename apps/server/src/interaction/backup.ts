@@ -641,7 +641,16 @@ export function exportBackupZip(
       let safe: ReturnType<typeof resolveSafeDataPath>;
       try {
         safe = resolveSafeDataPath(dataDir, storagePath);
-      } catch {
+      } catch (err) {
+        if (
+          err instanceof AiloraError &&
+          err.details?.['reason_code'] === 'workspace_symlink_forbidden'
+        ) {
+          throw new AiloraError(
+            'ERR_VALIDATION',
+            `Backup Collection revision snapshot "${itemId}:${rev}" traverses a symbolic link`,
+          );
+        }
         throw new AiloraError(
           'ERR_VALIDATION',
           `Backup is missing Collection revision snapshot "${itemId}:${rev}"`,

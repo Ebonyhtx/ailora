@@ -113,8 +113,13 @@ services:
       dockerfile: deploy/docker/Dockerfile.broker
     image: ghcr.io/ebonyhtx/ailora-sandbox-broker:${AILORA_IMAGE_TAG:-latest}
     restart: unless-stopped
+    read_only: true
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
     group_add:
       - '${DOCKER_GID:-0}'
     environment:

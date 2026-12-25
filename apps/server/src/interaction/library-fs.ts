@@ -51,11 +51,13 @@ export function listSafeDirectory(
   const items: FsEntrySummary[] = [];
 
   for (const ent of rawEntries) {
+    if (ent.isSymbolicLink()) continue;
     if (isBlockedFsPath(ent.name)) continue;
     const childRel = `${prefix}/${ent.name}`;
     try {
       const childAbs = join(absPath, ent.name);
-      const cst = statSync(childAbs);
+      const cst = lstatSync(childAbs);
+      if (cst.isSymbolicLink()) continue;
       const kind = ent.isDirectory() ? 'dir' : 'file';
       items.push({
         name: ent.name,
@@ -156,6 +158,53 @@ export function writeLibraryFile(rootDir: string, storageRelPath: string, bytes:
   mkdirSync(resolve(absPath, '..'), { recursive: true });
   writeFileSync(absPath, bytes);
   return absPath;
+}
+
+export const RAW_FILE_ISOLATION_CSP =
+  "sandbox; default-src 'none'; form-action 'none'; frame-ancestors 'none'";
+
+export const PDF_INLINE_ISOLATION_CSP =
+  "default-src 'none'; script-src 'none'; object-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
+
+function safeAttachmentFilename(rawName?: string | undefined): string {
+  const cleaned = (rawName ?? 'download')
+    .replace(/[\r\n"\\]/g, '_')
+    .replace(/[^\x20-\x7e]/g, '_')
+    .trim();
+  return cleaned.length > 0 ? cleaned.slice(0, 120) : 'download';
+}
+
+/**
+ * Structural main-origin isolation headers for raw workspace/library downloads.
+ * Every non-PDF response is unconditionally sandboxed with `default-src 'none'` and forced
+ * to `Content-Disposition: attachment` so active document types (HTML, SVG, XML, MathML, JS)
+ * can never execute in the main Ailora origin. `<img>`, `<audio>`, `<video>`, and `fetch()`
+ * ignore Content-Disposition and response CSP, keeping media previews intact without relying
+ * on a MIME blacklist.
+ */
+export function buildRawFileSecurityHeaders(
+  mimeType: string,
+  options?: {
+    readonly filename?: string | undefined;
+    readonly forceDownload?: boolean | undefined;
+  },
+): Record<string, string> {
+  const isPdf = /^application\/pdf(?:\s*;.*)?$/i.test((mimeType ?? '').trim());
+  if (isPdf && !options?.forceDownload) {
+    return {
+      'content-security-policy': PDF_INLINE_ISOLATION_CSP,
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'SAMEORIGIN',
+    };
+  }
+  const safeName = safeAttachmentFilename(options?.filename);
+  const utf8Name = encodeURIComponent(options?.filename?.trim() || safeName);
+  return {
+    'content-security-policy': RAW_FILE_ISOLATION_CSP,
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'content-disposition': `attachment; filename="${safeName}"; filename*=UTF-8''${utf8Name}`,
+  };
 }
 
 export function buildRangedFileResponse(

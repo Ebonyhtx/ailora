@@ -203,6 +203,20 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     } else {
       throw new AiloraError('ERR_VALIDATION', 'Model configuration payload is required');
     }
+    // Structural namespace check BEFORE persisting to SQLite so rejected handles never commit.
+    for (const prv of nextV2.providers) {
+      deps.gateway.assertModelCredentialHandle(prv.credentialHandle, { allowUnboundNew: true });
+    }
+    if (nextV2.mediaGeneration?.credentialHandle) {
+      deps.gateway.assertModelCredentialHandle(nextV2.mediaGeneration.credentialHandle, {
+        allowUnboundNew: true,
+      });
+    }
+    if (body.inline_secrets) {
+      for (const handle of Object.keys(body.inline_secrets)) {
+        deps.gateway.assertModelCredentialHandle(handle, { allowUnboundNew: true });
+      }
+    }
     const saved = await deps.gateway.updateProvidersV2Config(nextV2);
     const activeHandles = new Set<string>([
       ...saved.providersV2.providers.map((p) => p.credentialHandle),
@@ -216,26 +230,22 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         if (!activeHandles.has(handle)) continue;
         const clean = secret.trim();
         if (clean) {
-          deps.gateway.setCredential(handle, clean);
+          deps.gateway.setCredential(handle, clean, { namespace: 'model' });
         }
       }
     }
-    const personalHandles = new Set(
-      (
-        deps.db.prepare('SELECT credential_handle FROM personal_vault_items').all() as Array<{
-          credential_handle: string;
-        }>
-      ).map((r) => r.credential_handle),
-    );
     const removedHandles: string[] = [];
     for (const prevPrv of priorProviders) {
       if (
         !activeHandles.has(prevPrv.credentialHandle) &&
-        !personalHandles.has(prevPrv.credentialHandle) &&
         deps.gateway.getVaultStatus().configured_handles.includes(prevPrv.credentialHandle)
       ) {
-        if (deps.gateway.deleteCredential(prevPrv.credentialHandle)) {
-          removedHandles.push(prevPrv.credentialHandle);
+        try {
+          if (deps.gateway.deleteCredential(prevPrv.credentialHandle, { namespace: 'model' })) {
+            removedHandles.push(prevPrv.credentialHandle);
+          }
+        } catch {
+          // Never delete credentials belonging to non-model vault namespaces.
         }
       }
     }
@@ -302,13 +312,14 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         })
         .strict(),
     );
-    const handles = deps.gateway.setCredential(body.handle, body.secret);
+    ensureVaultUnlocked();
+    const handles = deps.gateway.setCredential(body.handle, body.secret, { namespace: 'model' });
     return c.json({ ok: true, configured_handles: handles });
   });
 
   app.delete('/api/models/credentials/:alias', (c) => {
     const handle = CredentialHandleSchema.parse(`cred://${c.req.param('alias')}`);
-    const deleted = deps.gateway.deleteCredential(handle);
+    const deleted = deps.gateway.deleteCredential(handle, { namespace: 'model' });
     if (!deleted) {
       throw new AiloraError('ERR_NOT_FOUND', `Credential handle "${handle}" not found`);
     }
@@ -328,14 +339,6 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
 
     ensureVaultUnlocked();
 
-    if (body.api_key && body.api_key.trim().length > 0) {
-      deps.gateway.setCredential(credHandle, body.api_key.trim());
-    } else if (body.base_url && body.allow_private_host) {
-      if (!deps.gateway.getVaultStatus().configured_handles.includes(credHandle)) {
-        deps.gateway.setCredential(credHandle, 'local-ollama');
-      }
-    }
-
     const baseUrl = body.base_url?.trim() ? body.base_url.trim() : undefined;
     const inferred = inferModelCapabilities({
       provider: body.provider,
@@ -343,13 +346,14 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       ...(baseUrl ? { baseUrl } : {}),
       ...(body.api_protocol !== undefined ? { apiProtocol: body.api_protocol } : {}),
     });
+    const resolvedProtocol = body.api_protocol ?? inferred.protocol;
     const candidate = {
       provider: body.provider,
       modelId: body.model_id.trim(),
       credentialHandle: credHandle,
       ...(baseUrl ? { baseUrl } : {}),
       ...(body.allow_private_host ? { allowPrivateHost: true } : {}),
-      ...(body.api_protocol !== undefined ? { apiProtocol: body.api_protocol } : {}),
+      ...(resolvedProtocol !== undefined ? { apiProtocol: resolvedProtocol } : {}),
       ...(body.reasoning_effort !== undefined ? { reasoningEffort: body.reasoning_effort } : {}),
       contextWindow: inferred.contextWindow,
       maxOutputTokens: inferred.maxOutputTokens,
@@ -365,12 +369,19 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       fast_cheap: [candidate],
       deep: [candidate],
     };
-    // Keep the editable studio profiles in sync with the onboarding quick-setup choice,
-    // including inferred model metadata (context window / output budget / capabilities) so
-    // readiness checks and worker runs use the selected model instead of stale Day-0 defaults.
+    // Validate & persist provider config BEFORE mutating the vault credential so a rejected
+    // SSRF or invalid base_url never overwrites an existing key.
     await deps.gateway.updateProvidersV2Config(
       synthesizeProvidersV2FromStudio(synthesizeStudioFromCatalog(nextCatalog)),
     );
+
+    if (body.api_key && body.api_key.trim().length > 0) {
+      deps.gateway.setCredential(credHandle, body.api_key.trim(), { namespace: 'model' });
+    } else if (body.base_url && body.allow_private_host) {
+      if (!deps.gateway.getVaultStatus().configured_handles.includes(credHandle)) {
+        deps.gateway.setCredential(credHandle, 'local-ollama', { namespace: 'model' });
+      }
+    }
     return c.json({ ok: true, ...modelConfigPayload() });
   });
 
@@ -417,7 +428,7 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     const handle = `cred://pvault_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     const nowIso = new Date().toISOString();
 
-    deps.gateway.setCredential(handle, body.secret);
+    deps.gateway.setCredential(handle, body.secret, { namespace: 'personal' });
     withImmediateTx(deps.db, () => {
       deps.db
         .prepare(
@@ -470,7 +481,9 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
           };
     ensureVaultUnlocked();
     if (body.secret !== undefined) {
-      deps.gateway.setCredential(existing.credential_handle, body.secret);
+      deps.gateway.setCredential(existing.credential_handle, body.secret, {
+        namespace: 'personal',
+      });
     }
     const nowIso = new Date().toISOString();
     withImmediateTx(deps.db, () => {
@@ -548,6 +561,12 @@ export function registerModelsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
   app.put('/api/settings/decision-port', async (c) => {
     const body = await parseJsonRequest(c, DecisionPortConfigSchema);
     const config = DecisionPortConfigSchema.parse(body);
+    if (config.api_key_ref) {
+      if (!deps.gateway.getVaultStatus().vault_unlocked && deps.ensureVaultMasterKey) {
+        deps.gateway.unlockOrInitializeVault(deps.ensureVaultMasterKey());
+      }
+      deps.gateway.assertModelCredentialHandle(config.api_key_ref, { allowUnboundNew: true });
+    }
     const nowIso = new Date().toISOString();
     withImmediateTx(deps.db, () => {
       deps.db

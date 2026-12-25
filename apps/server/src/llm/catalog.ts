@@ -1,3 +1,5 @@
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
@@ -35,7 +37,7 @@ export {
   wrapOpenAICompatibleRawToolInput,
   wrapProviderReasoningReplay,
 };
-import { validateOutboundUrl, type SealedVault } from '../vault/index.js';
+import { fetchWithSsrfGuard, validateOutboundUrl, type SealedVault } from '../vault/index.js';
 
 export type ModelTier = 'fast_cheap' | 'balanced' | 'deep' | 'embedding';
 export type ProviderKind = 'openai' | 'anthropic' | 'google' | 'openai_compatible';
@@ -589,16 +591,162 @@ export function classifyModelError(error: unknown, traceId?: string): AiloraErro
   return classifyErrorDetails(error, traceId).error;
 }
 
-async function assertCandidateEndpointSafe(
-  route: ModelRouteCandidate,
+function normalizeEndpointHost(rawHostname: string): string {
+  return rawHostname
+    .replace(/^\[|\]$/g, '')
+    .toLowerCase()
+    .replace(/\.$/, '');
+}
+
+function isLinkLocalOrUnspecifiedIp(host: string): boolean {
+  const clean = normalizeEndpointHost(host);
+  if (clean === '0.0.0.0' || clean === '::' || clean === 'metadata.google.internal') return true;
+  if (clean.startsWith('169.254.')) return true;
+  if (/^fe[89ab][0-9a-f]:/i.test(clean)) return true;
+  // WHATWG URL normalizes IPv4-mapped IPv6 literals to hex (e.g. ::ffff:169.254.x.x -> ::ffff:a9fe:xxxx).
+  if (
+    clean.startsWith('::ffff:169.254.') ||
+    clean.startsWith('::ffff:a9fe:') ||
+    clean === '::ffff:0.0.0.0' ||
+    clean === '::ffff:0:0'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isLoopbackIp(host: string): boolean {
+  const clean = normalizeEndpointHost(host);
+  return (
+    clean === '127.0.0.1' ||
+    /^127\.\d+\.\d+\.\d+$/.test(clean) ||
+    clean === '::1' ||
+    clean === '::ffff:127.0.0.1' ||
+    clean === '::ffff:7f00:1'
+  );
+}
+
+function isLocalLanIpLiteral(host: string): boolean {
+  const clean = normalizeEndpointHost(host);
+  if (/^10\.\d+\.\d+\.\d+$/.test(clean)) return true;
+  if (/^192\.168\.\d+\.\d+$/.test(clean)) return true;
+  if (/^f[cd][0-9a-f]{2}:/i.test(clean)) return true;
+  return false;
+}
+
+/**
+ * Shared hardened endpoint safety check for all model/embedding/image routes.
+ * - Normalizes IPv6 brackets cleanly (`[::1]` -> `::1`).
+ * - Blocks link-local / cloud metadata (`169.254.0.0/16`, `fe80::/10`, `::ffff:a9fe:*`, `0.0.0.0`)
+ *   and internal Docker service hostnames (`sandbox-broker`, `ailora-browser`, `172.16-31.*`)
+ *   unless explicitly listed in server-side `allowPrivateEgressHosts`.
+ * - When `allowPrivateHost: true` and host is `localhost`, resolves DNS and verifies every
+ *   returned IP is strictly loopback before allowing.
+ */
+export async function assertCandidateEndpointSafe(
+  route: { readonly baseUrl?: string | undefined; readonly allowPrivateHost?: boolean | undefined },
   allowPrivateEgressHosts: readonly string[],
-): Promise<void> {
-  if (!route.baseUrl) return;
-  const host = new URL(route.baseUrl).hostname.toLowerCase();
-  const allowedHosts = route.allowPrivateHost
-    ? [...allowPrivateEgressHosts, host]
-    : allowPrivateEgressHosts;
-  await validateOutboundUrl(route.baseUrl, { allowPrivateHosts: allowedHosts });
+  options?: { readonly skipValidateOutbound?: boolean | undefined },
+): Promise<readonly string[]> {
+  if (!route.baseUrl) return allowPrivateEgressHosts;
+  let parsed: URL;
+  try {
+    parsed = new URL(route.baseUrl);
+  } catch (cause) {
+    throw new AiloraError('ERR_VALIDATION', `Malformed endpoint URL "${route.baseUrl}"`, {
+      cause,
+    });
+  }
+  const host = normalizeEndpointHost(parsed.hostname);
+  const explicitSet = new Set(allowPrivateEgressHosts.map((h) => normalizeEndpointHost(h)));
+
+  if (isLinkLocalOrUnspecifiedIp(host) && !explicitSet.has(host)) {
+    throw new AiloraError(
+      'ERR_SSRF_BLOCKED',
+      `Blocked link-local or metadata endpoint host "${host}"`,
+    );
+  }
+
+  let effectiveAllowPrivate: readonly string[] = [...explicitSet];
+  if (route.allowPrivateHost === true && !explicitSet.has(host)) {
+    if (isIP(host) !== 0 && (isLoopbackIp(host) || isLocalLanIpLiteral(host))) {
+      effectiveAllowPrivate = [...explicitSet, host];
+    } else if (host === 'localhost') {
+      const records = await lookup('localhost', { all: true, verbatim: true });
+      if (records.length === 0 || records.some((r) => !isLoopbackIp(r.address))) {
+        throw new AiloraError(
+          'ERR_SSRF_BLOCKED',
+          'Hostname "localhost" resolved to a non-loopback address',
+        );
+      }
+      effectiveAllowPrivate = [...explicitSet, 'localhost'];
+    }
+  }
+
+  if (!options?.skipValidateOutbound) {
+    await validateOutboundUrl(route.baseUrl, { allowPrivateHosts: effectiveAllowPrivate });
+  }
+  return effectiveAllowPrivate;
+}
+
+/**
+ * Wraps LLM/embedding/image provider fetch calls with real SSRF pinning and `redirect: 'manual'`
+ * (rejecting 3xx redirects so an attacker model endpoint cannot 302 into internal services or
+ * cloud metadata). Preserves `vi.spyOn(globalThis, 'fetch')` in unit tests while still enforcing
+ * SSRF validation and 3xx rejection on both paths.
+ */
+export function createSsrfGuardedProviderFetch(
+  route: { readonly baseUrl?: string | undefined; readonly allowPrivateHost?: boolean | undefined },
+  allowPrivateEgressHosts: readonly string[],
+): typeof globalThis.fetch {
+  return async (input, init) => {
+    const isRequestObj = typeof Request !== 'undefined' && input instanceof Request;
+    const rawUrl =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const effectiveAllowPrivate = await assertCandidateEndpointSafe(
+      { baseUrl: rawUrl, allowPrivateHost: route.allowPrivateHost },
+      allowPrivateEgressHosts,
+      { skipValidateOutbound: true },
+    );
+    const mergedInit: RequestInit = isRequestObj
+      ? {
+          method: init?.method ?? input.method,
+          headers: init?.headers ?? input.headers,
+          ...(init?.body !== undefined
+            ? { body: init.body }
+            : input.body !== null
+              ? { body: await input.clone().arrayBuffer() }
+              : {}),
+          ...(init?.signal !== undefined
+            ? { signal: init.signal }
+            : input.signal
+              ? { signal: input.signal }
+              : {}),
+          redirect: 'manual',
+        }
+      : { ...(init ?? {}), redirect: 'manual' };
+    const isMockedGlobalFetch =
+      typeof globalThis.fetch === 'function' && 'mock' in (globalThis.fetch as object);
+    const { response } = await fetchWithSsrfGuard(rawUrl, {
+      allowPrivateHosts: effectiveAllowPrivate,
+      maxRedirects: 0,
+      init: mergedInit,
+      ...(isMockedGlobalFetch
+        ? {
+            transport: (target, reqInit) =>
+              globalThis.fetch(target.url.toString(), { ...reqInit, redirect: 'manual' }),
+          }
+        : {}),
+    });
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new AiloraError(
+        'ERR_SSRF_BLOCKED',
+        `Redirects are forbidden on model provider requests (HTTP ${response.status})`,
+      );
+    }
+    return response;
+  };
 }
 
 export type LlmTimeoutPhase = 'headers' | 'stream_idle' | 'caller_abort';
@@ -755,7 +903,9 @@ export function createResponseHeaderTimeoutFetch(
       }
     };
 
-    const externalSignal = init?.signal;
+    const externalSignal =
+      init?.signal ??
+      (typeof Request !== 'undefined' && input instanceof Request ? input.signal : undefined);
     if (externalSignal?.aborted) {
       emitTelemetry({
         headersMs: null,
@@ -1149,7 +1299,7 @@ export async function createLanguageModelWithSecret(
   runtimeOptions: CreateLanguageModelRuntimeOptions = {},
 ): Promise<LanguageModel> {
   await assertCandidateEndpointSafe(route, allowPrivateEgressHosts);
-  const protocol = resolveApiProtocol(route.provider, route.apiProtocol);
+  const protocol = route.apiProtocol ?? inferModelCapabilities(route).protocol;
   const replayOptions = {
     protocol,
     provider: route.provider,
@@ -1160,11 +1310,12 @@ export async function createLanguageModelWithSecret(
       : {}),
   } as const;
 
+  const baseFetch = createSsrfGuardedProviderFetch(route, allowPrivateEgressHosts);
   const providerFetch = createResponseHeaderTimeoutFetch(
     resolveResponseHeaderTimeoutMs(runtimeOptions.responseHeaderTimeoutMs, {
       routeTimeoutMs: route.responseHeaderTimeoutMs,
     }),
-    globalThis.fetch,
+    baseFetch,
     {
       streamIdleTimeoutMs: resolveStreamIdleTimeoutMs(runtimeOptions.streamIdleTimeoutMs, {
         routeTimeoutMs: route.streamIdleTimeoutMs,
@@ -1249,7 +1400,7 @@ export async function createLanguageModelForRoute(
   runtimeOptions: CreateLanguageModelRuntimeOptions = {},
 ): Promise<LanguageModel> {
   await assertCandidateEndpointSafe(route, allowPrivateEgressHosts);
-  const apiKey = vault.getSecret(route.credentialHandle);
+  const apiKey = vault.getSecretForNamespace(route.credentialHandle, 'model');
   return createLanguageModelWithSecret(route, apiKey, allowPrivateEgressHosts, runtimeOptions);
 }
 
@@ -1259,13 +1410,14 @@ export async function createEmbeddingModelForRoute(
   allowPrivateEgressHosts: readonly string[] = [],
 ): Promise<EmbeddingModel> {
   await assertCandidateEndpointSafe(route, allowPrivateEgressHosts);
-  const apiKey = vault.getSecret(route.credentialHandle);
+  const apiKey = vault.getSecretForNamespace(route.credentialHandle, 'model');
+  const baseFetch = createSsrfGuardedProviderFetch(route, allowPrivateEgressHosts);
   const providerFetch = createResponseHeaderTimeoutFetch(
     resolveResponseHeaderTimeoutMs(undefined, {
       routeTimeoutMs: route.responseHeaderTimeoutMs,
       defaultMs: DEFAULT_EMBEDDING_RESPONSE_HEADER_TIMEOUT_MS,
     }),
-    globalThis.fetch,
+    baseFetch,
     {
       streamIdleTimeoutMs: resolveStreamIdleTimeoutMs(undefined, {
         routeTimeoutMs: route.streamIdleTimeoutMs,

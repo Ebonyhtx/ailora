@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { AiloraError } from '@ailora/protocol';
@@ -14,6 +14,8 @@ import {
 } from '../../steward/index.js';
 import {
   buildRangedFileResponse,
+  buildRawFileSecurityHeaders,
+  guessMimeType,
   listSafeDirectory,
   readSafeFilePreview,
   resolveSafeDataPath,
@@ -57,9 +59,25 @@ export function registerIdentityMemoryRoutes(app: Hono<HonoEnv>, deps: Interacti
   app.get('/api/fs/raw', (c) => {
     const reqPath = c.req.query('path') ?? '';
     if (!reqPath) throw new AiloraError('ERR_VALIDATION', 'Query param "path" is required');
-    const preview = readSafeFilePreview(workspaceDataDir, reqPath);
-    const { absPath } = resolveSafeDataPath(workspaceDataDir, reqPath);
-    return buildRangedFileResponse(absPath, preview.mime_type, c.req.header('range'));
+    const { absPath, relPosix } = resolveSafeDataPath(workspaceDataDir, reqPath);
+    if (!existsSync(absPath)) {
+      throw new AiloraError('ERR_NOT_FOUND', `File "${relPosix}" not found`);
+    }
+    const st = statSync(absPath);
+    if (!st.isFile()) {
+      throw new AiloraError('ERR_VALIDATION', `Path "${relPosix}" is not a file`);
+    }
+    const name = basename(absPath);
+    const mimeType = guessMimeType(name);
+    return buildRangedFileResponse(
+      absPath,
+      mimeType,
+      c.req.header('range'),
+      buildRawFileSecurityHeaders(mimeType, {
+        filename: name,
+        forceDownload: c.req.query('download') === '1',
+      }),
+    );
   });
 
   app.get('/api/identity/files', (c) => {

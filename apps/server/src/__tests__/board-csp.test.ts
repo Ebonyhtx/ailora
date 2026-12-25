@@ -43,9 +43,12 @@ describe('ADR-0069 shared micro-card CSP constants', () => {
       .sort();
     expect(usingConstant).toEqual([
       'apps/server/src/capabilities/browser-engine.ts',
-      'apps/server/src/interaction/routes/library-routes.ts',
       'apps/web/src/lib/board-bridge.ts',
     ]);
+    // Raw library downloads must use sandboxed attachment isolation, never same-origin MICRO_CARD_CSP.
+    const libraryRoutes = read(join(serverSrc, 'interaction', 'routes', 'library-routes.ts'));
+    expect(libraryRoutes).toContain('buildRawFileSecurityHeaders');
+    expect(libraryRoutes).not.toContain('MICRO_CARD_CSP');
 
     // No second hardcoded copy of the full micro-card CSP may exist outside protocol.
     const hardcoded = files

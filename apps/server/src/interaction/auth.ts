@@ -248,11 +248,19 @@ export class AuthAndPairingService {
   } {
     const nowMs = input.nowMs ?? Date.now();
     const nowIso = new Date(nowMs).toISOString();
+    this.pruneExpiredIpFailures(nowMs);
     const rateKey = `${input.inviteId}:${input.clientIp}`;
+    const inviteRateKey = `${input.inviteId}:*`;
     const recentFails = (this.ipFailures.get(rateKey) ?? []).filter(
       (ts) => nowMs - ts < RATE_WINDOW_MS,
     );
-    if (recentFails.length >= MAX_PAIR_ATTEMPTS_PER_IP) {
+    const recentInviteFails = (this.ipFailures.get(inviteRateKey) ?? []).filter(
+      (ts) => nowMs - ts < RATE_WINDOW_MS,
+    );
+    if (
+      recentFails.length >= MAX_PAIR_ATTEMPTS_PER_IP ||
+      recentInviteFails.length >= MAX_PAIR_ATTEMPTS_PER_IP * 3
+    ) {
       throw new AiloraError(
         'ERR_AUTH_RATE_LIMITED',
         'Too many pairing attempts from this client address',
@@ -264,7 +272,7 @@ export class AuthAndPairingService {
       .get(input.inviteId) as PairingInviteRow | undefined;
 
     if (!invite) {
-      this.recordIpFailure(rateKey, nowMs);
+      this.recordIpFailure(input.inviteId, input.clientIp, nowMs);
       throw new AiloraError('ERR_AUTH_INVITE_INVALID', 'Pairing invite not found');
     }
 
@@ -283,7 +291,7 @@ export class AuthAndPairingService {
 
     const providedHash = sha256Hex(input.oneTimeSecret);
     if (!constantTimeHexEqual(providedHash, invite.secret_hash)) {
-      this.recordIpFailure(rateKey, nowMs);
+      this.recordIpFailure(input.inviteId, input.clientIp, nowMs);
       const nextAttempts = invite.attempts + 1;
       const shouldRevoke = nextAttempts >= MAX_INVALID_INVITE_SECRETS;
 
@@ -543,10 +551,51 @@ export class AuthAndPairingService {
       throw new AiloraError('ERR_AUTH_ORIGIN_MISMATCH', 'Malformed Origin header');
     }
 
-    if (allowedOrigins && allowedOrigins.includes(parsedOrigin.origin)) {
-      return;
+    if (allowedOrigins && allowedOrigins.length > 0) {
+      if (allowedOrigins.includes(parsedOrigin.origin)) {
+        return;
+      }
+      // If allowedOrigins are explicitly configured, enforce per-hostname scheme matching
+      // so configuring `http://localhost:5173` alongside `https://app.example.com` never
+      // permits an `http://app.example.com` downgrade on the same host.
+      if (hostHeader && parsedOrigin.host.toLowerCase() === hostHeader.toLowerCase()) {
+        const sameHostnameSchemes = new Set<string>();
+        let anyConfiguredForHostname = false;
+        let anyConfiguredHttp = false;
+        const originHostname = parsedOrigin.hostname.toLowerCase();
+        for (const allowed of allowedOrigins) {
+          try {
+            const parsedAllowed = new URL(allowed);
+            if (parsedAllowed.protocol === 'http:') anyConfiguredHttp = true;
+            if (parsedAllowed.hostname.toLowerCase() === originHostname) {
+              anyConfiguredForHostname = true;
+              sameHostnameSchemes.add(parsedAllowed.protocol);
+            }
+          } catch {
+            // ignore malformed configured origin
+          }
+        }
+        if (anyConfiguredForHostname) {
+          if (sameHostnameSchemes.has(parsedOrigin.protocol)) {
+            return;
+          }
+        } else if (
+          parsedOrigin.protocol === 'https:' ||
+          (parsedOrigin.protocol === 'http:' && anyConfiguredHttp)
+        ) {
+          return;
+        }
+      }
+      throw new AiloraError(
+        'ERR_AUTH_ORIGIN_MISMATCH',
+        `Origin "${parsedOrigin.origin}" does not match allowed origin`,
+      );
     }
-    if (hostHeader && parsedOrigin.host.toLowerCase() === hostHeader.toLowerCase()) {
+    if (
+      (parsedOrigin.protocol === 'http:' || parsedOrigin.protocol === 'https:') &&
+      hostHeader &&
+      parsedOrigin.host.toLowerCase() === hostHeader.toLowerCase()
+    ) {
       return;
     }
     throw new AiloraError(
@@ -555,10 +604,35 @@ export class AuthAndPairingService {
     );
   }
 
-  private recordIpFailure(rateKey: string, nowMs: number): void {
+  private pruneExpiredIpFailures(nowMs: number): void {
+    for (const [key, timestamps] of this.ipFailures.entries()) {
+      const fresh = timestamps.filter((ts) => nowMs - ts < RATE_WINDOW_MS);
+      if (fresh.length === 0) {
+        this.ipFailures.delete(key);
+      } else {
+        this.ipFailures.set(key, fresh);
+      }
+    }
+    const MAX_IP_FAILURE_KEYS = 2048;
+    while (this.ipFailures.size > MAX_IP_FAILURE_KEYS) {
+      const oldest = this.ipFailures.keys().next().value;
+      if (oldest === undefined) break;
+      this.ipFailures.delete(oldest);
+    }
+  }
+
+  private recordIpFailure(inviteId: string, clientIp: string, nowMs: number): void {
+    this.pruneExpiredIpFailures(nowMs);
+    const rateKey = `${inviteId}:${clientIp}`;
     const recent = (this.ipFailures.get(rateKey) ?? []).filter((ts) => nowMs - ts < RATE_WINDOW_MS);
     recent.push(nowMs);
     this.ipFailures.set(rateKey, recent);
+    const inviteKey = `${inviteId}:*`;
+    const inviteRecent = (this.ipFailures.get(inviteKey) ?? []).filter(
+      (ts) => nowMs - ts < RATE_WINDOW_MS,
+    );
+    inviteRecent.push(nowMs);
+    this.ipFailures.set(inviteKey, inviteRecent);
   }
 
   private pruneExpiredTickets(nowMs: number): void {

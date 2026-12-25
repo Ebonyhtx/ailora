@@ -14,7 +14,6 @@ import { APICallError, type ToolSet } from 'ai';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import {
   MAX_BOARD_HTML_BYTES,
-  MICRO_CARD_CSP,
   type BrowserSessionPort,
   type DiskHealth,
   type LitestreamHealth,
@@ -2511,7 +2510,9 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         headers: ctx.headers,
       });
       expect(rawFileRes.status).toBe(200);
-      expect(rawFileRes.headers.get('content-security-policy')).toBe(MICRO_CARD_CSP);
+      expect(rawFileRes.headers.get('content-security-policy')).toContain('sandbox');
+      expect(rawFileRes.headers.get('content-security-policy')).toContain("default-src 'none'");
+      expect(rawFileRes.headers.get('content-disposition')).toContain('attachment');
       expect(rawFileRes.headers.get('x-content-type-options')).toBe('nosniff');
 
       const promoteRes = await ctx.app.request(`/api/library/${htmlLib.id}/promote-board`, {
@@ -2529,13 +2530,15 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(promotedBoard.pinned_to_rail).toBe(1);
 
       // Removing the stored file falls back to the linked board config, which must still
-      // carry the shared micro-card CSP and nosniff headers.
+      // carry the strict sandboxed raw-download CSP, attachment disposition, and nosniff headers.
       rmSync(join(ctx.dir, htmlLib.storage_path), { force: true });
       const rawBoardRes = await ctx.app.request(`/api/library/${htmlLib.id}/raw`, {
         headers: ctx.headers,
       });
       expect(rawBoardRes.status).toBe(200);
-      expect(rawBoardRes.headers.get('content-security-policy')).toBe(MICRO_CARD_CSP);
+      expect(rawBoardRes.headers.get('content-security-policy')).toContain('sandbox');
+      expect(rawBoardRes.headers.get('content-security-policy')).toContain("default-src 'none'");
+      expect(rawBoardRes.headers.get('content-disposition')).toContain('attachment');
       expect(rawBoardRes.headers.get('x-content-type-options')).toBe('nosniff');
       expect(await rawBoardRes.text()).toContain('Phone Spec');
 

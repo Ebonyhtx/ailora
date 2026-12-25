@@ -1210,7 +1210,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
     });
     const snapshot = buildLiveWorkspaceSnapshot(h.db, status);
-    expect(snapshot).toContain('sandbox=ready, build_network=disabled (egress_proxy_unavailable');
+    expect(snapshot).toContain('sandbox=ready, build_network=degraded (egress_proxy_unavailable');
     probe.stop();
   });
 

@@ -28,6 +28,7 @@ import {
 } from './lib/theme.js';
 import { AiloraMotionProvider } from './lib/motion-runtime.js';
 import type {
+  ApiProtocol,
   AutonomyGrantView,
   PermissionActivityView,
   ApprovalPolicyState,
@@ -1214,12 +1215,28 @@ export function App() {
         if (modelRes.status === 'fulfilled') {
           setModelConfig(modelRes.value);
           setModelConfigError(null);
+          const configuredHandles = modelRes.value?.configured_handles ?? [];
+          const hasConfiguredModel =
+            modelRes.value?.providers_v2?.providers?.some(
+              (provider) =>
+                provider.enabled !== false && configuredHandles.includes(provider.credentialHandle),
+            ) ?? false;
+          if (hasConfiguredModel) {
+            if (typeof sessionStorage !== 'undefined') {
+              sessionStorage.removeItem('ailora_onboarding_model_pending');
+            }
+            setAuthStatus((prev) => (prev === 'onboarding_model' ? 'paired' : prev));
+          }
         } else if (
           modelRes.reason instanceof ApiRequestError &&
           modelRes.reason.code === 'ERR_MODEL_CONFIG_CORRUPT'
         ) {
           setModelConfig(null);
           setModelConfigError(modelRes.reason.code);
+          if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.removeItem('ailora_onboarding_model_pending');
+          }
+          setAuthStatus((prev) => (prev === 'onboarding_model' ? 'paired' : prev));
         }
         if (eventsRes.status === 'fulfilled') {
           sinceSeqRef.current = eventsRes.value.next_seq;
@@ -1263,7 +1280,13 @@ export function App() {
         setCanBootstrap(session.can_bootstrap);
         setCurrentDeviceId(session.device_id ?? null);
         if (session.paired) {
-          setAuthStatus('paired');
+          const pendingId =
+            typeof sessionStorage !== 'undefined'
+              ? sessionStorage.getItem('ailora_onboarding_model_pending')
+              : null;
+          const pendingOnboardingModel =
+            Boolean(pendingId) && (!session.device_id || pendingId === session.device_id);
+          setAuthStatus(pendingOnboardingModel ? 'onboarding_model' : 'paired');
           await hydrateDeskData();
         } else {
           setDeskHydrated(false);
@@ -1729,6 +1752,9 @@ export function App() {
         const cleanName = input.companionName.trim() || 'Ailora';
         await ailoraApi.patchCharacter({ display_name: cleanName });
         setDisplayName(cleanName);
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem('ailora_onboarding_model_pending', redeemed.device_id || '1');
+        }
         setAuthStatus('onboarding_model');
         void hydrateDeskData();
         return true;
@@ -1768,12 +1794,16 @@ export function App() {
   const handleQuickModelSetup = useCallback(
     async (input: {
       provider: ProviderKind;
+      api_protocol?: ApiProtocol | undefined;
       api_key?: string | undefined;
       model_id: string;
       base_url?: string | undefined;
       allow_private_host?: boolean | undefined;
     }) => {
       await ailoraApi.quickSetupModel(input);
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem('ailora_onboarding_model_pending');
+      }
       const cfg = await ailoraApi.getModelConfig();
       setModelConfig(cfg);
       setModelConfigError(null);
@@ -1781,7 +1811,24 @@ export function App() {
     [],
   );
 
+  const handleTestOnboardingModel = useCallback(
+    async (input: {
+      provider: ProviderKind;
+      api_protocol?: ApiProtocol | undefined;
+      api_key?: string | undefined;
+      model_id: string;
+      base_url?: string | undefined;
+      allow_private_host?: boolean | undefined;
+    }) => {
+      return ailoraApi.testModelConnection(input);
+    },
+    [],
+  );
+
   const handleEnterDeskAfterModel = useCallback(() => {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem('ailora_onboarding_model_pending');
+    }
     runCalmViewTransition(() => setAuthStatus('paired'));
   }, []);
 
@@ -2829,12 +2876,14 @@ export function App() {
           <OnboardingHero
             locale={locale}
             canBootstrap={canBootstrap}
+            initialStep={authStatus === 'onboarding_model' ? 'model' : 'hero'}
             prefillInviteId={pairPrefill.inviteId || undefined}
             prefillSecret={pairPrefill.secret || undefined}
             errorText={authError}
             onBootstrapComplete={handleBootstrapComplete}
             onRedeemInvite={handleRedeemInvite}
             onQuickModelSetup={handleQuickModelSetup}
+            onTestModelConnection={handleTestOnboardingModel}
             onEnterDeskAfterModel={handleEnterDeskAfterModel}
           />
         </SurfaceBoundary>

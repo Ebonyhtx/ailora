@@ -70,6 +70,8 @@ export interface HostHttpRequest {
   readonly body?: string | undefined;
   readonly maxBytes?: number | undefined;
   readonly abortSignal?: AbortSignal | undefined;
+  /** Optional per-hop redirect validator (e.g., active skill egress_domains enforcement). */
+  readonly onRedirect?: ((nextUrl: URL, hop: number) => void | Promise<void>) | undefined;
   /** Policy/approval connector namespace; defaults to `http`. Typed host connectors pass `github` etc. */
   readonly connector?: string | undefined;
 }
@@ -118,7 +120,7 @@ export class HostHttpConnector {
         ...(req.approvalId ? { approval_id: req.approvalId } : {}),
         ...(req.routineId ? { routine_id: req.routineId } : {}),
         ...(req.permissionMode ? { permission_mode: req.permissionMode } : {}),
-        risk_tier: 'medium',
+        risk_tier: method === 'DELETE' ? 'high' : 'medium',
         impact_summary:
           method === 'GET'
             ? `读取 ${parsedUrl.hostname} 的页面内容`
@@ -185,12 +187,14 @@ export class HostHttpConnector {
   private async performHttp(req: HostHttpRequest): Promise<HostHttpResponse> {
     const method = req.method ?? 'GET';
     const outboundHeaders = new Headers(req.headers ?? {});
+    const sensitiveHeaders: string[] = [];
     if (req.credentialHandle !== undefined) {
       const handle = CredentialHandleSchema.parse(req.credentialHandle);
       const rawSecret = this.options.vault.getSecret(handle);
       this.options.redactor.registerSecret(rawSecret);
 
       const headerName = req.credentialHeader ?? 'authorization';
+      sensitiveHeaders.push(headerName);
       const prefix =
         req.credentialPrefix ?? (headerName.toLowerCase() === 'authorization' ? 'Bearer ' : '');
       outboundHeaders.set(headerName, `${prefix}${rawSecret}`);
@@ -200,6 +204,12 @@ export class HostHttpConnector {
       allowPrivateHosts: this.options.allowPrivateHosts,
       dnsLookup: this.options.dnsLookup,
       transport: this.options.transport,
+      sensitiveHeaders,
+      ...(req.onRedirect
+        ? {
+            onRedirect: (nextTarget, hop) => req.onRedirect?.(nextTarget.url, hop),
+          }
+        : {}),
       init: {
         method,
         headers: outboundHeaders,
@@ -229,10 +239,40 @@ export class HostHttpConnector {
     }
 
     const maxBytes = req.maxBytes ?? 512 * 1024;
-    const rawText = await response.text();
-    const rawBuf = Buffer.from(rawText, 'utf8');
-    const truncated = rawBuf.length > maxBytes;
-    const boundedText = truncated ? sliceUtf8Boundary(rawBuf, maxBytes) : rawText;
+    let rawBuf: Buffer;
+    let truncated = false;
+    if (response.body) {
+      const reader = response.body.getReader();
+      const chunks: Buffer[] = [];
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          const remaining = maxBytes - total;
+          if (remaining > 0) {
+            const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+            chunks.push(Buffer.from(slice.buffer, slice.byteOffset, slice.byteLength));
+            total += slice.byteLength;
+          }
+          if (total >= maxBytes && value.byteLength > remaining) {
+            truncated = true;
+            await reader.cancel().catch(() => undefined);
+            break;
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      rawBuf = Buffer.concat(chunks);
+    } else {
+      const rawText = await response.text();
+      const fullBuf = Buffer.from(rawText, 'utf8');
+      truncated = fullBuf.length > maxBytes;
+      rawBuf = truncated ? fullBuf.subarray(0, maxBytes) : fullBuf;
+    }
+    const boundedText = truncated ? sliceUtf8Boundary(rawBuf, maxBytes) : rawBuf.toString('utf8');
     const redactedBody = this.options.redactor.redactString(boundedText);
 
     const sanitizedHeaders: Record<string, string> = {};

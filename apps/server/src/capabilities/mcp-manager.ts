@@ -656,7 +656,7 @@ export class McpRuntimeManager {
         throw new AiloraError('ERR_VALIDATION', 'OAuth token response missing access_token');
       }
       const tokenHandle = mcpOAuthTokenHandle(entry.id);
-      this.options.vault.setSecret(tokenHandle, parsed.access_token);
+      this.options.vault.setSecret(tokenHandle, parsed.access_token, { namespace: 'mcp' });
       const expiresIn = typeof parsed.expires_in === 'number' ? parsed.expires_in : null;
       this.options.db
         .prepare('UPDATE mcp_oauth_sessions SET consumed_at = ?, token_handle = ? WHERE id = ?')

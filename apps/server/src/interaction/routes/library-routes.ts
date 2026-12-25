@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { AiloraError, AppIconSpecSchema, MICRO_CARD_CSP } from '@ailora/protocol';
+import { AiloraError, AppIconSpecSchema } from '@ailora/protocol';
 import { validateMicroCardHtml } from '../../config/board-static.js';
 import {
   appendEventLog,
@@ -27,6 +27,7 @@ import {
 } from '../../db/index.js';
 import {
   buildRangedFileResponse,
+  buildRawFileSecurityHeaders,
   resolveSafeDataPath,
   purgeUnreferencedLibraryPaths,
   resolveUploadExt,
@@ -850,20 +851,18 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
       );
     }
 
-    const isHtmlMime = /^(?:text\/html|application\/xhtml\+xml)\b/i.test(
-      (item.mime_type ?? '').trim(),
-    );
-    const htmlSecurityHeaders = {
-      'content-security-policy': MICRO_CARD_CSP,
-      'x-content-type-options': 'nosniff',
-    };
+    const forceDownload = c.req.query('download') === '1';
+    const rawSecurityHeaders = buildRawFileSecurityHeaders(item.mime_type, {
+      filename: item.storage_path.split('/').at(-1) ?? item.id,
+      forceDownload,
+    });
     const safe = resolveSafeDataPath(workspaceDataDir, item.storage_path);
     if (existsSync(safe.absPath) && statSync(safe.absPath).isFile()) {
       return buildRangedFileResponse(
         safe.absPath,
         item.mime_type,
         c.req.header('range'),
-        isHtmlMime ? htmlSecurityHeaders : undefined,
+        rawSecurityHeaders,
       );
     }
 
@@ -881,7 +880,10 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
             status: 200,
             headers: {
               'content-type': 'text/html; charset=utf-8',
-              ...htmlSecurityHeaders,
+              ...buildRawFileSecurityHeaders('text/html', {
+                filename: `${item.id}.html`,
+                forceDownload: true,
+              }),
             },
           });
         }
@@ -902,7 +904,13 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
           if (parsed.text) {
             return new Response(parsed.text, {
               status: 200,
-              headers: { 'content-type': 'text/markdown; charset=utf-8' },
+              headers: {
+                'content-type': 'text/markdown; charset=utf-8',
+                ...buildRawFileSecurityHeaders('text/markdown', {
+                  filename: `${item.id}.md`,
+                  forceDownload: true,
+                }),
+              },
             });
           }
         } catch {
@@ -913,9 +921,10 @@ export function registerLibraryRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
 
     return new Response('', {
       status: 200,
-      headers: isHtmlMime
-        ? { 'content-type': 'text/html; charset=utf-8', ...htmlSecurityHeaders }
-        : { 'content-type': item.mime_type || 'text/plain; charset=utf-8' },
+      headers: {
+        'content-type': item.mime_type || 'text/plain; charset=utf-8',
+        ...rawSecurityHeaders,
+      },
     });
   });
 

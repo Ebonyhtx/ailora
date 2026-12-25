@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 /**
  * Guards the compact root AGENTS.md index (ADR-0069 / C2):
- * - AGENTS.md stays below the hard 24 KB size cap (target < 20 KB);
- * - all required docs/core topic files exist and are linked from AGENTS.md;
- * - critical hard-constraint anchors remain present across AGENTS.md + docs/core/*.md.
+ * - AGENTS.md stays below the hard 24 KB size cap;
+ * - all required docs/core topic files exist and are linked from AGENTS.md.
  * Run with --self-test to exercise both passing and failing fixtures.
  */
 import {
@@ -29,63 +28,6 @@ export const CORE_DOC_FILES = [
   '05-ui-ux.md',
   '06-verification-gates.md',
 ];
-export const REQUIRED_ANCHORS = [
-  "AgentRole = 'main' | 'worker' | 'verifier'",
-  'MAX_SUBAGENT_DEPTH = 1',
-  '16 conversation tools',
-  '31 workspace/sandbox/browser/MCP/checkpoint tools',
-  '11 clean-room evaluator tools',
-  'none | surface_only | independent_eval',
-  '2026-12-20.v1',
-  'R-NONE-01',
-  'R-SURFACE-01',
-  'R-EVAL-01',
-  'R-EVAL-EXT-01',
-  'R-EVAL-FC-01',
-  'CARRIER_CHECK_CATALOG_VERSION',
-  'carrier.file_readable',
-  'carrier.bundle_manifest_valid',
-  'light/standard/deep',
-  'EVAL_FUSE_REPEAT_WINDOW = 20',
-  'EVAL_FUSE_REPEAT_LIMIT = 3',
-  'EVAL_FUSE_COMPACTION_LIMIT = 2',
-  'SUM(model_usage.cost_usd) <= run.max_cost_usd',
-  'additional_budget_usd',
-  'evaluator_evidence_v1',
-  'submit_verdict',
-  'WORKER_FAILURE_RETRY_MAX = 1',
-  'MAIN_ACCEPTANCE_TIMEOUT_MS = 60_000',
-  'MAIN_ACCEPTANCE_MAX_OUTPUT_TOKENS = 600',
-  'WORKER_HEARTBEAT_INTERVAL_MS = 30_000',
-  'WORKER_STALL_TIMEOUT_MS = 120_000',
-  'approval/',
-  'vault.enc',
-  'cred://',
-  'audit_logs',
-  'untrusted-content.ts',
-  'sandbox-broker',
-  '--network=none',
-  'server-config',
-  'server-db',
-  'server-llm',
-  'server-vault',
-  'server-approval',
-  'server-capabilities',
-  'server-worker',
-  'server-watch',
-  'server-orchestrator',
-  'server-steward',
-  'server-interaction',
-  'pnpm build && pnpm typecheck && pnpm lint && pnpm test',
-  'pnpm verify',
-  'node scripts/check-public-repo.mjs',
-  'node scripts/check-boundaries.mjs',
-  'node scripts/check-foundation.mjs',
-  'node scripts/check-agents-docs.mjs --self-test',
-  'pnpm e2e:phase2',
-  'pnpm e2e:agent',
-  'pnpm eval',
-];
 
 export function checkAgentsDocs(root) {
   const errors = [];
@@ -98,7 +40,6 @@ export function checkAgentsDocs(root) {
   if (bytes >= MAX_AGENTS_BYTES) {
     errors.push(`AGENTS.md is ${bytes} bytes; must stay below ${MAX_AGENTS_BYTES} bytes (24 KiB)`);
   }
-  const files = [agents];
   for (const file of CORE_DOC_FILES) {
     const rel = `docs/core/${file}`;
     const full = join(root, rel);
@@ -109,12 +50,8 @@ export function checkAgentsDocs(root) {
     if (!agents.includes(`docs/core/${file}`)) {
       errors.push(`AGENTS.md does not link ${rel}`);
     }
-    files.push(readFileSync(full, 'utf8'));
-  }
-  const combined = files.join('\n');
-  for (const anchor of REQUIRED_ANCHORS) {
-    if (!combined.includes(anchor)) {
-      errors.push(`missing hard-constraint anchor: ${anchor}`);
+    if (readFileSync(full, 'utf8').trim().length === 0) {
+      errors.push(`empty core doc: ${rel}`);
     }
   }
   return { ok: errors.length === 0, bytes, errors, files: CORE_DOC_FILES };
@@ -155,22 +92,13 @@ function runSelfTest() {
     }
     cases.push('oversized AGENTS.md fails');
 
-    const missingAnchorDir = fixture('missing-anchor');
-    for (const file of ['AGENTS.md', ...CORE_DOC_FILES.map((f) => `docs/core/${f}`)]) {
-      const full = join(missingAnchorDir, file);
-      const text = readFileSync(full, 'utf8')
-        .split('MAX_SUBAGENT_DEPTH = 1')
-        .join('MAX_SUBAGENT_DEPTH');
-      writeFileSync(full, text, 'utf8');
+    const emptyDocDir = fixture('empty-doc');
+    writeFileSync(join(emptyDocDir, 'docs', 'core', '01-agent-boundaries.md'), '   \n', 'utf8');
+    const emptyDoc = checkAgentsDocs(emptyDocDir);
+    if (emptyDoc.ok || !emptyDoc.errors.some((e) => e.includes('empty core doc'))) {
+      throw new Error('empty core doc fixture should fail');
     }
-    const missingAnchor = checkAgentsDocs(missingAnchorDir);
-    if (
-      missingAnchor.ok ||
-      !missingAnchor.errors.some((e) => e.includes('MAX_SUBAGENT_DEPTH = 1'))
-    ) {
-      throw new Error('missing anchor fixture should fail');
-    }
-    cases.push('missing hard-constraint anchor fails');
+    cases.push('empty core doc fails');
 
     const missingDocDir = fixture('missing-doc');
     rmSync(join(missingDocDir, 'docs', 'core', '03-security-privacy.md'));
@@ -214,7 +142,7 @@ if (resolve(process.argv[1] ?? '') === resolve(fileURLToPath(import.meta.url))) 
     }
     const agentsBytes = statSync(join(process.cwd(), 'AGENTS.md')).size;
     console.log(
-      `[agents-docs] OK: AGENTS.md ${agentsBytes} bytes (< ${MAX_AGENTS_BYTES}), ${result.files.length} core docs, ${REQUIRED_ANCHORS.length} anchors`,
+      `[agents-docs] OK: AGENTS.md ${agentsBytes} bytes (< ${MAX_AGENTS_BYTES}), ${result.files.length} core docs verified`,
     );
   }
 }

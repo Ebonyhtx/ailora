@@ -229,8 +229,10 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     } else {
       resHeaders.set('X-Content-Type-Options', 'nosniff');
       resHeaders.set('Referrer-Policy', 'strict-origin-when-cross-origin');
-      resHeaders.set('Permissions-Policy', 'camera=(), geolocation=(), microphone=()');
-      resHeaders.set('X-Frame-Options', 'DENY');
+      resHeaders.set('Permissions-Policy', 'camera=(), geolocation=(), microphone=(self)');
+      if (!resHeaders.has('X-Frame-Options')) {
+        resHeaders.set('X-Frame-Options', 'DENY');
+      }
       resHeaders.set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     }
     logger.info({
@@ -255,11 +257,9 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
       return c.json(err.toEnvelope(traceId), err.httpStatus as 400);
     }
     logger.error({ trace_id: traceId, err }, 'Unhandled interaction gateway error');
-    const wrapped = new AiloraError(
-      'ERR_INTERNAL',
-      err instanceof Error ? err.message : 'Internal server error',
-      { traceId },
-    );
+    const wrapped = new AiloraError('ERR_INTERNAL', 'Internal server error', {
+      traceId,
+    });
     return c.json(wrapped.toEnvelope(traceId), 500);
   });
 
@@ -663,6 +663,31 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         fileToServe.endsWith(`${sep}manifest.webmanifest`) ||
         fileToServe.endsWith(`${sep}theme-init.js`);
       const bytes = readFileSync(fileToServe);
+      const isHtmlDoc = ext === '.html';
+      const bundleConnectSources = deps.bundleOrigin
+        ? [
+            deps.bundleOrigin.origin,
+            `${deps.bundleOrigin.protocol}//*.${deps.bundleOrigin.hostname}${
+              deps.bundleOrigin.port ? `:${deps.bundleOrigin.port}` : ''
+            }`,
+          ].join(' ')
+        : '';
+      const mainAppCsp = [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "media-src 'self' blob: data:",
+        "font-src 'self' data:",
+        bundleConnectSources
+          ? `connect-src 'self' ws: wss: ${bundleConnectSources}`
+          : "connect-src 'self' ws: wss:",
+        "frame-src 'self' blob: https: http:",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+      ].join('; ');
 
       return new Response(bytes, {
         status: 200,
@@ -672,6 +697,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
             ? 'no-cache, no-store, must-revalidate'
             : 'public, max-age=31536000, immutable',
           'cross-origin-resource-policy': 'same-origin',
+          ...(isHtmlDoc ? { 'content-security-policy': mainAppCsp } : {}),
         },
       });
     });

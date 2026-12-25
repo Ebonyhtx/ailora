@@ -28,7 +28,7 @@ import {
   writeCurrentLibraryFileAtomic,
 } from '../../db/index.js';
 import { prepareBoardActionTrigger, RoutineScheduler } from '../../orchestrator/index.js';
-import { guessMimeType, resolveUploadExt } from '../library-fs.js';
+import { buildRawFileSecurityHeaders, guessMimeType, resolveUploadExt } from '../library-fs.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 const AppKvPutSchema = z
@@ -375,23 +375,16 @@ export function registerWorkspaceRoutes(app: Hono<HonoEnv>, deps: InteractionRou
       ...(rev !== undefined ? { rev } : {}),
     });
     const mime = guessMimeType(file.path);
-    const activeMime =
-      /^(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|(?:application|text)\/xml|(?:application|text)\/javascript)\b/i.test(
-        mime,
-      );
     const headers: Record<string, string> = {
       'content-type': mime,
       'content-length': String(file.bytes),
       'cache-control': 'no-cache',
-      'x-content-type-options': 'nosniff',
-      'content-security-policy': "default-src 'none'; sandbox",
       'x-ailora-sha256': file.sha256,
+      ...buildRawFileSecurityHeaders(mime, {
+        filename: file.path.split('/').at(-1) ?? 'file',
+        forceDownload: c.req.query('download') === '1',
+      }),
     };
-    if (c.req.query('download') === '1' || activeMime) {
-      headers['content-disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(
-        file.path.split('/').at(-1) ?? 'file',
-      )}`;
-    }
     return new Response(new Uint8Array(file.data), { status: 200, headers });
   });
 

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { SYSTEM_META_KEYS } from './config/system-meta.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
@@ -1101,7 +1101,11 @@ export function startAiloraServer(
     ...(config.bundlePreviewSecret !== undefined
       ? { bundlePreviewSecret: config.bundlePreviewSecret }
       : config.masterKey !== undefined
-        ? { bundlePreviewSecret: config.masterKey }
+        ? {
+            bundlePreviewSecret: createHash('sha256')
+              .update(`ailora-bundle-preview:v1:${config.masterKey}`, 'utf8')
+              .digest('hex'),
+          }
         : {}),
     bundleMainOrigin: config.publicOrigin,
   });

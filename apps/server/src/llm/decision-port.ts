@@ -129,7 +129,7 @@ export function createDecisionPort(options: DecisionPortFactoryOptions): Decisio
       const headers: Record<string, string> = { 'content-type': 'application/json' };
       if (cfg.api_key_ref) {
         try {
-          const secret = options.vault.getSecret(cfg.api_key_ref);
+          const secret = options.vault.getSecretForNamespace(cfg.api_key_ref, 'model');
           headers['authorization'] = `Bearer ${secret}`;
         } catch {
           return { selected_id: null };

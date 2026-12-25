@@ -475,6 +475,7 @@ async function startSandboxBroker(outDir, dataDir) {
   }
   const brokerPort = await allocateLoopbackPort();
   const brokerSecret = randomBytes(32).toString('hex');
+  const egressInstanceId = `e2e-${process.pid}-${randomBytes(3).toString('hex')}`;
   updateRuntimeSecrets([brokerSecret]);
   const packagesDir = join(dataDir, 'cache', 'packages');
   mkdirSync(packagesDir, { recursive: true });
@@ -489,6 +490,7 @@ async function startSandboxBroker(outDir, dataDir) {
       ...process.env,
       BROKER_HOST: '127.0.0.1',
       BROKER_PORT: String(brokerPort),
+      BROKER_ALLOW_SHUTDOWN_RPC: 'true',
       AILORA_BROKER_SECRET: brokerSecret,
       SANDBOX_IMAGE: sandboxImage,
       AILORA_BROKER_IMAGE: brokerImage,
@@ -499,6 +501,10 @@ async function startSandboxBroker(outDir, dataDir) {
       AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK: 'false',
       AILORA_SANDBOX_PACKAGE_CACHE_DIR: packagesDir,
       AILORA_SANDBOX_EGRESS_MODE: 'tcp',
+      AILORA_EGRESS_INSTANCE_ID: egressInstanceId,
+      AILORA_EGRESS_PROXY_CONTAINER: `ailora-egress-proxy-${egressInstanceId}`,
+      AILORA_SANDBOX_EGRESS_NETWORK: `ailora-egress-net-${egressInstanceId}`,
+      AILORA_EGRESS_CONTROL_NETWORK: `ailora-egress-ctrl-${egressInstanceId}`,
       AILORA_BROWSER_ENABLED: 'false',
       AILORA_SANDBOX_EVIDENCE_QUOTA_MB: '64',
     },
@@ -535,17 +541,69 @@ async function startSandboxBroker(outDir, dataDir) {
     const tail = [...stdoutChunks, ...stderrChunks].join('').slice(-2000);
     throw new Error(`Sandbox broker did not become ready at ${baseUrl}${tail ? `: ${tail}` : ''}`);
   }
+  let stopBrokerPromise = null;
+  const stopBroker = () => {
+    if (!stopBrokerPromise) {
+      stopBrokerPromise = (async () => {
+        if (child.exitCode === null) {
+          try {
+            await fetch(`${baseUrl}/v1/shutdown`, {
+              method: 'POST',
+              headers: { 'x-ailora-broker-token': brokerSecret },
+              signal: AbortSignal.timeout(8_000),
+            });
+          } catch {
+            // Fallback to process signal below if RPC shutdown is unreachable.
+          }
+          const exitWait = new Promise((resolveExit) => {
+            if (child.exitCode !== null) {
+              resolveExit();
+              return;
+            }
+            const timer = setTimeout(resolveExit, 5_000);
+            child.once('exit', () => {
+              clearTimeout(timer);
+              resolveExit();
+            });
+          });
+          await exitWait;
+          if (child.exitCode === null) {
+            try {
+              child.kill('SIGTERM');
+            } catch {
+              // ignore
+            }
+            await sleep(500);
+          }
+        }
+        // Best-effort verification cleanup strictly scoped to this E2E instance's unique names.
+        for (const args of [
+          ['rm', '-f', `ailora-egress-proxy-${egressInstanceId}`],
+          ['network', 'rm', `ailora-egress-ctrl-${egressInstanceId}`],
+          ['network', 'rm', `ailora-egress-net-${egressInstanceId}`],
+        ]) {
+          spawnSync('docker', args, { cwd: ROOT, stdio: 'ignore', timeout: 8_000 });
+        }
+      })();
+    }
+    return stopBrokerPromise;
+  };
+  const onParentSignal = (signal) => {
+    void stopBroker().finally(() => {
+      process.exit(signal === 'SIGINT' ? 130 : 143);
+    });
+  };
+  process.once('SIGINT', onParentSignal);
+  process.once('SIGTERM', onParentSignal);
   return {
     baseUrl,
     secret: brokerSecret,
     sandboxImage,
     brokerImage,
-    stop: () => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
+    stop: async () => {
+      process.off('SIGINT', onParentSignal);
+      process.off('SIGTERM', onParentSignal);
+      await stopBroker();
     },
     writeLogs: () => {
       writeRedactedArtifact(brokerLogPath, stdoutChunks.join(''), 'broker.jsonl');
@@ -5781,7 +5839,7 @@ async function main() {
     child.kill('SIGTERM');
     await sleep(500);
     browserSidecar?.stop();
-    sandboxBroker?.stop();
+    await sandboxBroker?.stop();
     sandboxBroker?.writeLogs();
     writeRedactedArtifact(serverJsonlPath, serverLogChunks.join(''), 'server.jsonl');
     writeRedactedArtifact(serverErrPath, serverErrChunks.join(''), 'server.err.log');

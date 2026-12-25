@@ -1831,7 +1831,8 @@ export class SandboxBrokerRuntime {
     };
   }
 
-  shutdown(): void {
+  private shutdownCleanupTasks(): Promise<unknown>[] {
+    const tasks: Promise<unknown>[] = [];
     if (this.browserIdleTimer !== null) {
       clearTimeout(this.browserIdleTimer);
       this.browserIdleTimer = null;
@@ -1855,7 +1856,7 @@ export class SandboxBrokerRuntime {
       job.handle = null;
       if (handle) {
         try {
-          void Promise.resolve(handle.kill()).catch(() => undefined);
+          tasks.push(Promise.resolve(handle.kill()).catch(() => undefined));
         } catch {
           // ignore kill failures during shutdown
         }
@@ -1866,14 +1867,20 @@ export class SandboxBrokerRuntime {
     this.browserLeases.clear();
     if (this.browserActive) {
       this.browserActive = false;
-      void this.browserDriver?.stop().catch(() => undefined);
+      if (this.browserDriver) {
+        tasks.push(this.browserDriver.stop().catch(() => undefined));
+      }
     }
-    void this.egressManager.shutdown().catch(() => undefined);
+    tasks.push(this.egressManager.shutdown().catch(() => undefined));
+    return tasks;
+  }
+
+  shutdown(): void {
+    void Promise.allSettled(this.shutdownCleanupTasks());
   }
 
   async shutdownAsync(): Promise<void> {
-    this.shutdown();
-    await this.egressManager.shutdown().catch(() => undefined);
+    await Promise.allSettled(this.shutdownCleanupTasks());
   }
 
   private countActivePersistentJobs(): number {

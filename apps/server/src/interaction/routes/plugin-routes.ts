@@ -1,3 +1,4 @@
+import { isAbsolute, resolve, sep } from 'node:path';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
@@ -12,6 +13,7 @@ import {
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../../db/index.js';
 import { PluginService } from '../../db/plugin-store.js';
 import { runPluginComponentDryRun } from '../../orchestrator/plugin-dry-run.js';
+import { resolveSafeDataPath } from '../library-fs.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 const MAX_UPLOAD_BASE64_CHARS = Math.ceil((50 * 1024 * 1024) / 3) * 4 + 64;
@@ -123,7 +125,24 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     if (body.directory_path.includes('\0')) {
       throw new AiloraError('ERR_VALIDATION', 'Invalid directory path');
     }
-    const preview = service().stageDirectory(body.directory_path, 'directory');
+    const rawDirPath = body.directory_path.trim();
+    let relDirPath = rawDirPath;
+    if (isAbsolute(rawDirPath)) {
+      const rootResolved = resolve(deps.workspaceDataDir);
+      const candidateResolved = resolve(rawDirPath);
+      const rootCmp = process.platform === 'win32' ? rootResolved.toLowerCase() : rootResolved;
+      const candCmp =
+        process.platform === 'win32' ? candidateResolved.toLowerCase() : candidateResolved;
+      if (candCmp !== rootCmp && !candCmp.startsWith(`${rootCmp}${sep}`)) {
+        throw new AiloraError(
+          'ERR_AUTH_FORBIDDEN',
+          'Plugin directory import must stay inside the workspace data directory',
+        );
+      }
+      relDirPath = candCmp === rootCmp ? '' : candidateResolved.slice(rootResolved.length + 1);
+    }
+    const safeDir = resolveSafeDataPath(deps.workspaceDataDir, relDirPath);
+    const preview = service().stageDirectory(safeDir.absPath, 'directory');
     appendAuditLog(deps.db, {
       actor,
       plane: 'capabilities',

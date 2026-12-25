@@ -1875,7 +1875,7 @@ describe('apps/server Gateway protocols, capability matrix, caching & scenario r
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     try {
       runMigrations(db);
-      tv.vault.setSecret('cred://primary', 'sk-primary-test-key');
+      tv.vault.setSecret('cred://primary', 'sk-primary-test-key', { namespace: 'model' });
 
       const gateway = new ModelGateway({
         db,

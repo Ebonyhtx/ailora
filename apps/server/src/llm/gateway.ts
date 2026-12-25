@@ -19,8 +19,9 @@ import { AiloraError, CredentialHandleSchema } from '@ailora/protocol';
 import type { ExplicitReasoningLevel } from '@ailora/model-option-map';
 
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
-import { validateOutboundUrl, type SealedVault } from '../vault/index.js';
+import { fetchWithSsrfGuard, type SealedVault } from '../vault/index.js';
 import {
+  assertCandidateEndpointSafe,
   buildProviderOptionsForRoute,
   classifyErrorDetails,
   classifyModelError,
@@ -28,6 +29,7 @@ import {
   createEmbeddingModelForRoute,
   createLanguageModelForRoute,
   createLanguageModelWithSecret,
+  createSsrfGuardedProviderFetch,
   estimateCostUsd,
   getBundledCatalogView,
   inferModelCapabilities,
@@ -582,13 +584,24 @@ export class ModelGateway {
     return this.getVaultStatus();
   }
 
-  setCredential(handle: string, plaintextSecret: string): readonly string[] {
+  assertModelCredentialHandle(
+    handle: string,
+    options?: { readonly allowUnboundNew?: boolean | undefined },
+  ): void {
+    this.options.vault.assertHandleUsableInNamespace(handle, 'model', options);
+  }
+
+  setCredential(
+    handle: string,
+    plaintextSecret: string,
+    options?: { readonly namespace?: import('../vault/index.js').CredentialNamespace | undefined },
+  ): readonly string[] {
     const validatedHandle = CredentialHandleSchema.parse(handle);
     const trimmed = plaintextSecret.trim();
     if (!trimmed) {
       throw new AiloraError('ERR_VALIDATION', 'API credential cannot be empty');
     }
-    this.options.vault.setSecret(validatedHandle, trimmed);
+    this.options.vault.setSecret(validatedHandle, trimmed, options);
     appendAuditLog(this.options.db, {
       actor: 'user',
       plane: 'vault',
@@ -609,7 +622,7 @@ export class ModelGateway {
     if (!plaintextSecret || plaintextSecret.length === 0) {
       throw new AiloraError('ERR_VALIDATION', 'Transient secret cannot be empty');
     }
-    this.options.vault.setSecret(validatedHandle, plaintextSecret);
+    this.options.vault.setSecret(validatedHandle, plaintextSecret, { namespace: 'mcp' });
     appendAuditLog(this.options.db, {
       actor: 'user',
       plane: 'vault',
@@ -624,9 +637,14 @@ export class ModelGateway {
     return this.options.vault.deleteSecret(validatedHandle);
   }
 
-  deleteCredential(handle: string): boolean {
+  deleteCredential(
+    handle: string,
+    options?: { readonly namespace?: import('../vault/index.js').CredentialNamespace | undefined },
+  ): boolean {
     const validatedHandle = CredentialHandleSchema.parse(handle);
-    const deleted = this.options.vault.deleteSecret(validatedHandle);
+    const deleted = options?.namespace
+      ? this.options.vault.deleteSecretForNamespace(validatedHandle, options.namespace)
+      : this.options.vault.deleteSecret(validatedHandle);
     if (deleted) {
       appendAuditLog(this.options.db, {
         actor: 'user',
@@ -640,6 +658,19 @@ export class ModelGateway {
   }
 
   async updateProvidersV2Config(newV2: ProvidersConfigV2): Promise<PersistedModelConfig> {
+    // Structural namespace gate BEFORE persisting to SQLite so forbidden handles never commit.
+    for (const prv of newV2.providers) {
+      this.options.vault.assertHandleUsableInNamespace(prv.credentialHandle, 'model', {
+        allowUnboundNew: true,
+      });
+    }
+    if (newV2.mediaGeneration?.credentialHandle) {
+      this.options.vault.assertHandleUsableInNamespace(
+        newV2.mediaGeneration.credentialHandle,
+        'model',
+        { allowUnboundNew: true },
+      );
+    }
     const saved = await validateAndPersistProvidersV2(
       this.options.db,
       newV2,
@@ -667,10 +698,18 @@ export class ModelGateway {
         if (found) candidate = profileToCandidate(found);
       }
 
+      let explicitDraftWithoutSecret = false;
       if (!candidate && input.provider && input.modelId) {
+        const inferredMeta = inferModelCapabilities({
+          provider: input.provider,
+          modelId: input.modelId,
+          ...(input.baseUrl ? { baseUrl: input.baseUrl } : {}),
+          ...(input.apiProtocol !== undefined ? { apiProtocol: input.apiProtocol } : {}),
+        });
+        explicitDraftWithoutSecret = !input.apiKey?.trim() && !input.credentialHandle;
         candidate = {
           provider: input.provider,
-          apiProtocol: input.apiProtocol,
+          apiProtocol: input.apiProtocol ?? inferredMeta.protocol,
           modelId: input.modelId,
           credentialHandle: input.credentialHandle ?? 'cred://custom',
           baseUrl: input.baseUrl,
@@ -711,12 +750,56 @@ export class ModelGateway {
       }
 
       const inlineSecret = input.apiKey?.trim();
+      const keylessLocalRuntime =
+        explicitDraftWithoutSecret &&
+        candidate.allowPrivateHost === true &&
+        Boolean(candidate.baseUrl);
+
+      if (!inlineSecret && !keylessLocalRuntime) {
+        if (explicitDraftWithoutSecret) {
+          throw new AiloraError(
+            'ERR_AUTH_FORBIDDEN',
+            'Supply an inline api_key or a saved provider credential_handle to test a custom model endpoint',
+          );
+        }
+        this.options.vault.assertHandleUsableInNamespace(candidate.credentialHandle, 'model', {
+          allowUnboundNew: true,
+        });
+        if (input.baseUrl?.trim()) {
+          const normalizeEp = (raw: string | undefined): string | null => {
+            if (!raw?.trim()) return null;
+            try {
+              const u = new URL(raw.trim());
+              return `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, '') || '/'}`;
+            } catch {
+              return null;
+            }
+          };
+          const requestedEp = normalizeEp(input.baseUrl);
+          const savedProviders = this.modelConfig.providersV2.providers.filter(
+            (p) => p.credentialHandle === candidate!.credentialHandle,
+          );
+          const epAllowed =
+            requestedEp !== null &&
+            savedProviders.length > 0 &&
+            savedProviders.some((p) => normalizeEp(p.baseUrl) === requestedEp);
+          if (!epAllowed) {
+            throw new AiloraError(
+              'ERR_AUTH_FORBIDDEN',
+              'Stored model credentials can only be tested against their saved provider endpoint; supply an inline api_key to test a new endpoint URL',
+            );
+          }
+        }
+      }
+
+      const effectiveInlineSecret =
+        inlineSecret || (keylessLocalRuntime ? 'local-ollama' : undefined);
       const model = this.options.resolveLanguageModel
         ? await this.options.resolveLanguageModel(candidate)
-        : inlineSecret
+        : effectiveInlineSecret
           ? await createLanguageModelWithSecret(
               candidate,
-              inlineSecret,
+              effectiveInlineSecret,
               this.options.allowPrivateEgressHosts,
             )
           : await createLanguageModelForRoute(
@@ -750,6 +833,9 @@ export class ModelGateway {
         latency_ms: latencyMs,
       };
     } catch (err) {
+      if (err instanceof AiloraError && err.code === 'ERR_AUTH_FORBIDDEN') {
+        throw err;
+      }
       const latencyMs = Math.max(1, Math.round(performance.now() - started));
       return {
         ok: false,
@@ -778,18 +864,17 @@ export class ModelGateway {
     const resolvedProvider = linkedProfile?.provider ?? media.provider;
     const resolvedAllowPrivate = linkedProfile?.allowPrivateHost ?? media.allowPrivateHost ?? false;
 
-    const apiKey = this.options.vault.getSecret(resolvedHandle);
+    const apiKey = this.options.vault.getSecretForNamespace(resolvedHandle, 'model');
     const rawBase =
       media.baseUrl?.trim() || linkedProfile?.baseUrl?.trim() || 'https://api.openai.com/v1';
     const endpoint = `${rawBase.replace(/\/+$/, '')}/images/generations`;
-    const host = new URL(endpoint).hostname.toLowerCase();
-    const allowedHosts = resolvedAllowPrivate
-      ? [...(this.options.allowPrivateEgressHosts ?? []), host]
-      : (this.options.allowPrivateEgressHosts ?? []);
-    await validateOutboundUrl(endpoint, { allowPrivateHosts: allowedHosts });
+    const guardedFetch = createSsrfGuardedProviderFetch(
+      { baseUrl: endpoint, allowPrivateHost: resolvedAllowPrivate },
+      this.options.allowPrivateEgressHosts ?? [],
+    );
 
     const startedAt = performance.now();
-    const res = await fetch(endpoint, {
+    const res = await guardedFetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -817,17 +902,103 @@ export class ModelGateway {
     const first = payload.data?.[0];
     let bytes: Buffer | null = null;
     let mimeType = 'image/png';
+    const MAX_AVATAR_IMAGE_BYTES = 20 * 1024 * 1024;
     if (first?.b64_json) {
+      const pad = first.b64_json.endsWith('==') ? 2 : first.b64_json.endsWith('=') ? 1 : 0;
+      const estimatedBytes = Math.floor((first.b64_json.length * 3) / 4) - pad;
+      if (estimatedBytes > MAX_AVATAR_IMAGE_BYTES) {
+        throw new AiloraError(
+          'ERR_LLM_INVALID',
+          `Generated image exceeded ${MAX_AVATAR_IMAGE_BYTES} byte limit`,
+          { traceId: params.traceId },
+        );
+      }
       bytes = Buffer.from(first.b64_json, 'base64');
+      if (bytes.byteLength > MAX_AVATAR_IMAGE_BYTES) {
+        throw new AiloraError(
+          'ERR_LLM_INVALID',
+          `Generated image exceeded ${MAX_AVATAR_IMAGE_BYTES} byte limit`,
+          { traceId: params.traceId },
+        );
+      }
     } else if (first?.url) {
-      const imgHost = new URL(first.url).hostname.toLowerCase();
-      await validateOutboundUrl(first.url, {
-        allowPrivateHosts: media.allowPrivateHost ? [...allowedHosts, imgHost] : allowedHosts,
+      const normalizeOrigin = (rawUrl: string): string => {
+        try {
+          const parsed = new URL(rawUrl);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+          return parsed.origin.toLowerCase();
+        } catch {
+          return '';
+        }
+      };
+      const configuredMediaOrigin = normalizeOrigin(rawBase);
+      const imageOrigin = normalizeOrigin(first.url);
+      // Never let a local/LAN image provider pivot image downloads to another port or host
+      // (for example http://127.0.0.1:8188 -> http://127.0.0.1:9222/json): only inherit
+      // allowPrivateHost when the image URL stays on the exact configured provider origin.
+      const allowImagePrivateHost =
+        resolvedAllowPrivate &&
+        Boolean(configuredMediaOrigin) &&
+        imageOrigin === configuredMediaOrigin;
+      const effectiveImageAllow = await assertCandidateEndpointSafe(
+        { baseUrl: first.url, allowPrivateHost: allowImagePrivateHost },
+        this.options.allowPrivateEgressHosts ?? [],
+        { skipValidateOutbound: true },
+      );
+      const { response: imgRes } = await fetchWithSsrfGuard(first.url, {
+        allowPrivateHosts: effectiveImageAllow,
+        maxRedirects: 2,
+        onRedirect: async (nextTarget) => {
+          const nextOrigin = normalizeOrigin(nextTarget.url.toString());
+          const allowRedirectPrivate =
+            resolvedAllowPrivate &&
+            Boolean(configuredMediaOrigin) &&
+            nextOrigin === configuredMediaOrigin;
+          await assertCandidateEndpointSafe(
+            { baseUrl: nextTarget.url.toString(), allowPrivateHost: allowRedirectPrivate },
+            this.options.allowPrivateEgressHosts ?? [],
+          );
+        },
       });
-      const imgRes = await fetch(first.url);
-      if (imgRes.ok) {
+      if (!imgRes.ok) {
+        await imgRes.body?.cancel().catch(() => undefined);
+      } else {
         mimeType = imgRes.headers.get('content-type')?.split(';')[0] ?? 'image/png';
-        bytes = Buffer.from(await imgRes.arrayBuffer());
+        if (imgRes.body) {
+          const reader = imgRes.body.getReader();
+          const chunks: Buffer[] = [];
+          let total = 0;
+          try {
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value) {
+                total += value.byteLength;
+                if (total > MAX_AVATAR_IMAGE_BYTES) {
+                  await reader.cancel().catch(() => undefined);
+                  throw new AiloraError(
+                    'ERR_LLM_INVALID',
+                    `Generated image exceeded ${MAX_AVATAR_IMAGE_BYTES} byte limit`,
+                    { traceId: params.traceId },
+                  );
+                }
+                chunks.push(Buffer.from(value));
+              }
+            }
+          } finally {
+            reader.releaseLock();
+          }
+          bytes = Buffer.concat(chunks, total);
+        } else {
+          bytes = Buffer.from(await imgRes.arrayBuffer());
+          if (bytes.byteLength > MAX_AVATAR_IMAGE_BYTES) {
+            throw new AiloraError(
+              'ERR_LLM_INVALID',
+              `Generated image exceeded ${MAX_AVATAR_IMAGE_BYTES} byte limit`,
+              { traceId: params.traceId },
+            );
+          }
+        }
       }
     }
 

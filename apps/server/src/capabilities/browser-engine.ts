@@ -1,4 +1,5 @@
 import { readFileSync, statSync } from 'node:fs';
+import { isIP } from 'node:net';
 import {
   AiloraError,
   MICRO_CARD_CSP,
@@ -14,7 +15,48 @@ import {
   type BrowserStructuredEffect,
 } from '@ailora/protocol';
 import { guessMimeType } from '../config/workspace-fs.js';
+import { validateOutboundUrl } from '../vault/index.js';
 import { extractSemanticDom, saveQuarantinedDownload } from './quarantine.js';
+
+/**
+ * Structural DNS-resolved SSRF guard for managed browser network requests.
+ * Rejects private/loopback/link-local/CGNAT/IPv6-ULA/metadata IPs and single-label internal
+ * hostnames (such as Docker service names `ailora-core` or `sandbox-broker`) on every main-frame,
+ * redirect, and subresource request.
+ */
+export async function validateBrowserRequestUrl(rawUrl: string): Promise<void> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new AiloraError('ERR_SSRF_BLOCKED', 'Malformed browser request URL');
+  }
+  if (parsed.protocol === 'about:' || parsed.protocol === 'data:' || parsed.protocol === 'blob:') {
+    return;
+  }
+  let httpEquivalentUrl = rawUrl;
+  if (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') {
+    const httpUrl = new URL(rawUrl);
+    httpUrl.protocol = parsed.protocol === 'wss:' ? 'https:' : 'http:';
+    httpEquivalentUrl = httpUrl.toString();
+  } else if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new AiloraError('ERR_SSRF_BLOCKED', `Blocked browser URL scheme "${parsed.protocol}"`);
+  }
+  const host = parsed.hostname
+    .replace(/^\[|\]$/g, '')
+    .toLowerCase()
+    .replace(/\.$/, '');
+  if (!host) {
+    throw new AiloraError('ERR_SSRF_BLOCKED', 'Blocked empty browser host');
+  }
+  if (
+    isIP(host) === 0 &&
+    (!host.includes('.') || host.endsWith('.local') || host.endsWith('.internal'))
+  ) {
+    throw new AiloraError('ERR_SSRF_BLOCKED', `Blocked internal browser hostname "${host}"`);
+  }
+  await validateOutboundUrl(httpEquivalentUrl);
+}
 
 type PlaywrightPage = {
   goto(
@@ -92,6 +134,7 @@ type PlaywrightRoute = {
 type PlaywrightRouteHandler = (route: PlaywrightRoute) => Promise<void> | void;
 
 type PlaywrightWebSocketRoute = {
+  url?(): string;
   connectToServer?(): unknown;
   close(options?: { readonly code?: number; readonly reason?: string }): Promise<void>;
 };
@@ -193,6 +236,8 @@ export interface ManagedBrowserEngine {
     readonly allowedDomains?: readonly string[] | undefined;
     readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
     readonly onConnected?: (() => void) | undefined;
+    /** Optional per-request network SSRF guard invoked on every live browser HTTP(S) request. */
+    readonly validateRequestUrl?: ((url: string) => Promise<void>) | undefined;
   }): Promise<void>;
   navigate(sessionId: string, url: string): Promise<BrowserNavigateResult>;
   snapshot(sessionId: string): Promise<BrowserSnapshot>;
@@ -529,6 +574,7 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
     readonly allowedDomains?: readonly string[] | undefined;
     readonly onDownload?: ((download: BrowserDownload) => void) | undefined;
     readonly onConnected?: (() => void) | undefined;
+    readonly validateRequestUrl?: ((url: string) => Promise<void>) | undefined;
   }): Promise<void> {
     if (!input.cdpUrl) {
       throw new AiloraError(
@@ -639,9 +685,17 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
         }
         void this.handleDownload(input.sessionId, download);
       });
+      const requestValidator = input.validateRequestUrl ?? validateBrowserRequestUrl;
       if (typeof context.route === 'function') {
         try {
           await context.route('**/*', async (route) => {
+            const requestUrl = route.request().url();
+            try {
+              await requestValidator(requestUrl);
+            } catch {
+              await route.abort('blockedbyclient').catch(() => undefined);
+              return;
+            }
             const method = route.request().method().toUpperCase();
             if (!SAFE_HTTP_METHODS.has(method)) {
               const allowed = this.recordHostEffect(active, 'unsafe_http_method');
@@ -650,12 +704,15 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
                 return;
               }
             }
-            const requestUrl = route.request().url();
             if (active.blockedNavigationUrls.has(requestUrl)) {
               active.blockedNavigationUrls.delete(requestUrl);
               await route.abort('blockedbyclient').catch(() => undefined);
               return;
             }
+            // Let Chromium execute redirects, SOP/CORS, cookies, page.url(), streaming, and
+            // downloads natively via route.continue(): multi-hop redirect & DNS-rebinding SSRF
+            // enforcement lives structurally in ailora-browser's loopback DNS-pinned SSRF proxy
+            // (`deploy/browser-sidecar/ssrf-proxy.mjs`), avoiding cross-origin fulfillment UXSS.
             await route.continue().catch(() => undefined);
           });
           routeBoundaryReady = true;
@@ -664,24 +721,38 @@ export class PlaywrightCdpBrowserEngine implements ManagedBrowserEngine {
         }
       }
       // WebSocket handshakes are GET upgrades and never hit the non-safe HTTP method route.
-      // Route every WebSocket as an unknown external channel; without an explicit guard allow
-      // it is closed instead of connecting to the server. Route registration is awaited so a
-      // failed boundary setup makes structured guards unavailable (fail closed).
+      // Fail closed if the target URL is missing or violates SSRF (even in unguarded human
+      // takeover mode so pages cannot connect to local CDP ports), then apply the effect guard.
       if (typeof context.routeWebSocket === 'function') {
         try {
-          await context.routeWebSocket('**/*', (webSocket) => {
+          await context.routeWebSocket('**/*', async (webSocket) => {
+            const wsUrl = typeof webSocket.url === 'function' ? webSocket.url() : '';
+            if (!wsUrl) {
+              await webSocket
+                .close({ code: 1008, reason: 'blocked by ssrf policy' })
+                .catch(() => undefined);
+              return;
+            }
+            try {
+              await requestValidator(wsUrl);
+            } catch {
+              await webSocket
+                .close({ code: 1008, reason: 'blocked by ssrf policy' })
+                .catch(() => undefined);
+              return;
+            }
             const allowed = this.recordHostEffect(active, 'unknown');
             if (!allowed) {
-              return webSocket
+              await webSocket
                 .close({ code: 1008, reason: 'blocked by policy' })
                 .catch(() => undefined);
+              return;
             }
             try {
               webSocket.connectToServer?.();
             } catch {
-              void webSocket.close().catch(() => undefined);
+              await webSocket.close().catch(() => undefined);
             }
-            return undefined;
           });
           webSocketBoundaryReady = true;
         } catch {

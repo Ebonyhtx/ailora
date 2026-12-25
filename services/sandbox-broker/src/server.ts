@@ -86,7 +86,10 @@ const egressManager: EgressProxyManager = new DockerEgressManager({
   brokerSecret: env.AILORA_BROKER_SECRET,
   proxyImage: env.AILORA_BROKER_IMAGE,
   egressNetworkName: env.AILORA_SANDBOX_EGRESS_NETWORK,
+  controlNetworkName: env.AILORA_EGRESS_CONTROL_NETWORK,
   outboundNetworkName: env.AILORA_SANDBOX_EGRESS_OUTBOUND_NETWORK,
+  proxyContainerName: env.AILORA_EGRESS_PROXY_CONTAINER,
+  ...(env.AILORA_EGRESS_INSTANCE_ID ? { instanceId: env.AILORA_EGRESS_INSTANCE_ID } : {}),
   controlMode: env.AILORA_SANDBOX_EGRESS_MODE,
   ...(env.AILORA_EGRESS_CONTROL_SOCKET
     ? { controlSocketPath: env.AILORA_EGRESS_CONTROL_SOCKET }
@@ -127,14 +130,50 @@ const runtime = new SandboxBrokerRuntime({
   ...(browserDriver ? { browserDriver } : {}),
 });
 
-// Ensure singleton network/proxy on startup; failures surface as degraded health and fail-closed
-// package/egress jobs. The RPC server still starts so health can report the reason.
-void egressManager.ensureReady().catch(() => undefined);
+// Ensure egress network/proxy on startup; log failures instead of swallowing them silently,
+// and let subsequent health/token requests trigger debounced self-healing.
+void egressManager.ensureReady().catch((err) => {
+  process.stderr.write(
+    `${JSON.stringify({
+      level: 'warn',
+      event: 'broker.egress_startup_failed',
+      proxy_container: env.AILORA_EGRESS_PROXY_CONTAINER,
+      egress_network: env.AILORA_SANDBOX_EGRESS_NETWORK,
+      message: err instanceof Error ? err.message : 'Egress proxy startup failed',
+    })}\n`,
+  );
+});
+
+let shutdownPromise: Promise<void> | null = null;
+let serverRef: ReturnType<typeof createBrokerHttpServer> | null = null;
+
+const performShutdown = (): Promise<void> => {
+  if (!shutdownPromise) {
+    shutdownPromise = runtime.shutdownAsync();
+  }
+  return shutdownPromise;
+};
+
+const closeServerAndExit = (): void => {
+  serverRef?.closeIdleConnections?.();
+  serverRef?.close(() => {
+    process.exit(0);
+  });
+};
 
 const server = createBrokerHttpServer({
   runtime,
   brokerSecret: env.AILORA_BROKER_SECRET,
+  ...(env.BROKER_ALLOW_SHUTDOWN_RPC === 'true'
+    ? {
+        onShutdown: async () => {
+          await performShutdown();
+          setImmediate(closeServerAndExit);
+        },
+      }
+    : {}),
 });
+serverRef = server;
 
 server.listen(env.BROKER_PORT, env.BROKER_HOST, () => {
   process.stdout.write(
@@ -160,11 +199,7 @@ server.listen(env.BROKER_PORT, env.BROKER_HOST, () => {
 });
 
 const closeGracefully = () => {
-  void runtime.shutdownAsync().finally(() => {
-    server.close(() => {
-      process.exit(0);
-    });
-  });
+  void performShutdown().finally(closeServerAndExit);
 };
 
 process.once('SIGTERM', closeGracefully);

@@ -468,13 +468,40 @@ export function resolveEffectiveReasoningLevels(
   return resolveModelMeta(input).reasoningLevels;
 }
 
+function inferProtocolFromTemplateOrUrl(
+  input: Pick<ResolveModelMetaInput, 'provider' | 'templateId' | 'baseUrl' | 'apiProtocol'>,
+  template: ProviderTemplate | null,
+): ApiProtocol {
+  if (input.apiProtocol !== undefined) return input.apiProtocol;
+  const normalizedUrl = input.baseUrl?.trim().replace(/\/+$/, '').toLowerCase();
+  if (template) {
+    if (input.templateId && !normalizedUrl) {
+      return template.defaultProtocol;
+    }
+    const templateUrl = template.defaultBaseUrl.trim().replace(/\/+$/, '').toLowerCase();
+    if (normalizedUrl && templateUrl && normalizedUrl === templateUrl) {
+      return template.defaultProtocol;
+    }
+  }
+  if (normalizedUrl && input.provider === 'openai_compatible') {
+    try {
+      const pathname = new URL(normalizedUrl).pathname.replace(/\/+$/, '').toLowerCase();
+      if (pathname === '/anthropic' || pathname.endsWith('/anthropic')) {
+        return 'anthropic_messages';
+      }
+    } catch {
+      // Ignore malformed URL here; validation rejects it downstream.
+    }
+  }
+  return defaultProtocolForProvider(input.provider);
+}
+
 /**
  * Resolves full model capabilities, real context/output bounds (unconstrained beyond 256K),
  * and valid per-model reasoning levels from the 5-tier cascading catalog.
  */
 export function resolveModelMeta(input: ResolveModelMetaInput): ResolvedModelMeta {
   const catalog = input.catalog ?? BUNDLED_CATALOG;
-  const protocol = resolveApiProtocol(input.provider, input.apiProtocol);
   const template = findProviderTemplate(
     {
       templateId: input.templateId,
@@ -483,6 +510,7 @@ export function resolveModelMeta(input: ResolveModelMetaInput): ResolvedModelMet
     },
     catalog,
   );
+  const protocol = inferProtocolFromTemplateOrUrl(input, template);
   const cascade = evaluateCascadingRules({
     rules: catalog.cascadingRules,
     modelId: input.modelId,

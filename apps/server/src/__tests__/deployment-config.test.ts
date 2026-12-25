@@ -271,7 +271,7 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
 
     const caddy = read('deploy/Caddyfile');
     expect(caddy).toContain('@mainApp not path /bundle-preview /bundle-preview/*');
-    expect(caddy).toContain('header @mainApp X-Frame-Options "DENY"');
+    expect(caddy).toContain('header @mainApp ?X-Frame-Options "DENY"');
     expect(caddy).not.toMatch(/header\s*\{[^}]*X-Frame-Options/m);
     const bundleCaddy = read('deploy/Caddyfile.bundle.example');
     expect(bundleCaddy).toContain('*.bundle.{$AILORA_DOMAIN:example.com}');

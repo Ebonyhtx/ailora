@@ -16,13 +16,19 @@ import type { SandboxBrokerRuntime } from './runtime.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
 
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+function sendJson(
+  res: ServerResponse,
+  status: number,
+  payload: unknown,
+  extraHeaders?: Readonly<Record<string, string>>,
+): void {
   if (res.writableEnded || res.destroyed) return;
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(body),
     'cache-control': 'no-store',
+    ...extraHeaders,
   });
   res.end(body);
 }
@@ -62,6 +68,8 @@ export interface CreateBrokerServerOptions {
   readonly runtime: SandboxBrokerRuntime;
   readonly brokerSecret: string;
   readonly now?: (() => number) | undefined;
+  /** Optional authenticated graceful-shutdown hook (enabled for isolated test/local harnesses). */
+  readonly onShutdown?: (() => Promise<void>) | undefined;
 }
 
 /**
@@ -90,6 +98,12 @@ export function createBrokerHttpServer(options: CreateBrokerServerOptions): Serv
 
       if (method === 'GET' && path === '/v1/health') {
         sendJson(res, 200, await options.runtime.health());
+        return;
+      }
+
+      if (method === 'POST' && path === '/v1/shutdown' && options.onShutdown) {
+        await options.onShutdown();
+        sendJson(res, 200, { ok: true }, { connection: 'close' });
         return;
       }
 

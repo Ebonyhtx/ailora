@@ -228,6 +228,15 @@ export async function createPinnedMcpHttpClient(
       allowPrivateHosts: options.allowPrivateHosts,
       dnsLookup: options.dnsLookup,
       transport: options.transportFetch,
+      sensitiveHeaders: ['authorization', ...Object.keys(options.extraHeaders ?? {})],
+      onRedirect: (nextTarget) => {
+        if (!hostnameMatchesAllowlist(nextTarget.url.hostname, entry.egress_allowlist)) {
+          throw new AiloraError(
+            'ERR_SSRF_BLOCKED',
+            `MCP redirect host "${nextTarget.url.hostname}" is outside egress_allowlist`,
+          );
+        }
+      },
       init: {
         ...init,
         headers,

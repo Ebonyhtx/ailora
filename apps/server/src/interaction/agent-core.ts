@@ -280,8 +280,10 @@ export function formatRuntimeCapabilitiesLine(
   if (buildEnabled && !egressUnavailable) {
     return 'runtime_capabilities: sandbox=ready, build_network=enabled (isolated build sandbox with hardened egress proxy and cache is ready; workers can probe toolchains, query live package versions, install build-time dependencies across languages via shell, and bundle/inline libraries into offline apps; app runtime still forbids CDN/external scripts)';
   }
-  const reason = !buildEnabled ? 'disabled_by_deployment' : 'egress_proxy_unavailable';
-  return `runtime_capabilities: sandbox=ready, build_network=disabled (${reason}; task sandbox runs offline with --network=none; do not promise downloading external packages or falling back to CDN; explain the deployment setting honestly or offer building without external packages)`;
+  if (!buildEnabled) {
+    return 'runtime_capabilities: sandbox=ready, build_network=disabled (disabled_by_deployment; task sandbox runs offline with --network=none; do not promise downloading external packages or falling back to CDN; explain the deployment setting honestly or offer building without external packages)';
+  }
+  return 'runtime_capabilities: sandbox=ready, build_network=degraded (egress_proxy_unavailable; temporary infrastructure issue — the broker is configured for build network and will self-heal on next check/job; do NOT tell the user this machine is permanently offline and do NOT hardcode permanent offline constraints into worker briefs; retry or report the temporary proxy issue honestly)';
 }
 
 function hasRedoneAsRunId(recoveryStateJson: string | null | undefined): boolean {

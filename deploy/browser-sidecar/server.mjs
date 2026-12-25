@@ -19,6 +19,7 @@ import { connect as netConnect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildChromiumEnv } from './sanitized-env.mjs';
+import { startBrowserSsrfProxy } from './ssrf-proxy.mjs';
 
 const publicPort = Number.parseInt(process.env.AILORA_BROWSER_CDP_PORT ?? '9222', 10);
 const internalPort = Number.parseInt(process.env.AILORA_BROWSER_INTERNAL_CDP_PORT ?? '9223', 10);
@@ -128,8 +129,10 @@ function rewriteAuthority(value, authority) {
   return value;
 }
 
+let ssrfProxy;
 let chromium;
 try {
+  ssrfProxy = await startBrowserSsrfProxy();
   const executable = findChromium();
   const profileDir = mkdtempSync(join(tmpdir(), 'ailora-browser-profile-'));
   const allowedOriginsArg = [...allowedOrigins].join(',');
@@ -138,9 +141,17 @@ try {
     // The Playwright image ships no SUID sandbox helper and Docker blocks Chromium's user
     // namespace sandbox; the container still runs non-root, read-only, cap_drop=ALL, and
     // no-new-privileges with no published host port, and CDP requires the shared token.
+    // Route all outbound HTTP/HTTPS/WS/redirect traffic through our loopback DNS-pinned SSRF
+    // proxy so Chromium keeps native SOP/CORS/cookies/redirects while private/internal/metadata
+    // IPs and DNS rebinding are blocked structurally at the socket boundary.
     // ADR-0086: use ANGLE SwiftShader software WebGL instead of `--disable-gpu` so headless
     // clean-room verification can render legitimate Three.js / WebGL 3D apps.
     '--no-sandbox',
+    `--proxy-server=http://127.0.0.1:${ssrfProxy.port}`,
+    '--proxy-bypass-list=<-loopback>',
+    '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1',
+    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    '--disable-quic',
     '--use-gl=angle',
     '--use-angle=swiftshader-webgl',
     '--enable-unsafe-swiftshader',
@@ -181,6 +192,7 @@ function shutdown() {
   } catch {
     // ignore shutdown races
   }
+  void ssrfProxy?.close().catch(() => undefined);
   setTimeout(() => process.exit(0), 500).unref();
 }
 process.once('SIGTERM', shutdown);

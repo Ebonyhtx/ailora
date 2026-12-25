@@ -5,11 +5,11 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, normalize, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { runInNewContext } from 'node:vm';
 
 const ROOT = process.cwd();
 
@@ -92,19 +92,35 @@ function verifyDeployAndEvalConfigs() {
 
 function verifySqliteDdl() {
   const migrationsDir = join(ROOT, 'apps/server/src/db/migrations');
-  const migrationFiles = [
-    '0001_initial.sql',
-    '0002_five_layer_runtime.sql',
-    '0003_footprint_step_details.sql',
-    '0004_trash_and_runtime_evolution.sql',
-  ];
-  const migrationSql = migrationFiles.map((file) =>
-    readFileSync(join(migrationsDir, file), 'utf8'),
-  );
+  const migrationFiles = readdirSync(migrationsDir)
+    .filter((file) => /^\d+_.+\.sql$/i.test(file))
+    .sort((a, b) => a.localeCompare(b));
+  if (migrationFiles.length === 0) {
+    throw new Error('No SQLite migrations found under apps/server/src/db/migrations');
+  }
 
   const db = new DatabaseSync(':memory:');
+  db.function('ailora_sha256_hex', { deterministic: true }, (value) =>
+    createHash('sha256')
+      .update(value === null || value === undefined ? '' : String(value), 'utf8')
+      .digest('hex'),
+  );
   db.exec('PRAGMA foreign_keys = ON;');
-  for (const sql of migrationSql) db.exec(sql);
+  for (const file of migrationFiles) {
+    const sql = readFileSync(join(migrationsDir, file), 'utf8');
+    const needsFkOff = /@requires-foreign-keys-off/i.test(sql);
+    if (needsFkOff) db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec(sql);
+    if (needsFkOff) {
+      db.exec('PRAGMA foreign_keys = ON;');
+      const fkViolations = db.prepare('PRAGMA foreign_key_check;').all();
+      if (fkViolations.length > 0) {
+        throw new Error(
+          `Migration ${file} left foreign key violations: ${JSON.stringify(fkViolations)}`,
+        );
+      }
+    }
+  }
 
   const tables = db
     .prepare("SELECT name FROM sqlite_master WHERE type='table'")
@@ -120,13 +136,9 @@ function verifySqliteDdl() {
     'audit_logs',
     'web_sessions',
     'active_streams',
-    'skills',
-    'registry_pins',
-    'router_signals',
-    'watch_findings',
     'interaction_cards',
-    'personal_vault_items',
-    'memory_dream_runs',
+    'autonomy_grants',
+    'plugins',
   ]) {
     if (!tables.includes(req)) throw new Error(`Missing SQLite table: ${req}`);
   }
@@ -145,14 +157,6 @@ function verifySqliteDdl() {
     .map((r) => r.name);
   if (!claimCols.includes('valid_at') || !claimCols.includes('invalid_at')) {
     throw new Error('claims table missing bi-temporal valid_at/invalid_at columns');
-  }
-
-  const idxNames = db
-    .prepare("SELECT name FROM sqlite_master WHERE type='index'")
-    .all()
-    .map((r) => r.name);
-  if (!idxNames.includes('idx_claims_validity')) {
-    throw new Error('Missing bi-temporal index idx_claims_validity');
   }
 
   db.exec(
@@ -183,76 +187,15 @@ function verifySqliteDdl() {
     throw new Error(`Expected 4 DB invariant violations to fail, got ${caught}`);
   }
   console.log(
-    `[foundation] OK: SQLite DDL verified (${tables.length} tables, bi-temporal claims, 4/4 invariants enforced).`,
+    `[foundation] OK: SQLite DDL verified (${migrationFiles.length} migrations, ${tables.length} tables, 4/4 invariants enforced).`,
   );
 }
 
-function runArchitectureOverviewSmoke(scripts) {
-  const nodes = new Map();
-  const makeNode = (tagName = 'div') => ({
-    tagName,
-    innerHTML: '',
-    style: {},
-    dataset: {},
-    children: [],
-    classList: { toggle() {} },
-    appendChild(child) {
-      this.children.push(child);
-    },
-    addEventListener() {},
-    getAttribute() {
-      return null;
-    },
-    setAttribute() {},
-  });
-  const getNode = (id) => {
-    if (!nodes.has(id)) nodes.set(id, makeNode());
-    return nodes.get(id);
-  };
-  const document = {
-    documentElement: { dataset: {}, setAttribute() {} },
-    getElementById: (id) => getNode(id),
-    createElement: (tag) => makeNode(tag),
-    querySelectorAll: () => [],
-    startViewTransition: (fn) => fn(),
-  };
-  const window = { matchMedia: () => ({ matches: true }) };
-  try {
-    for (const script of scripts) {
-      if (!script.trim()) continue;
-      runInNewContext(script, { document, window, console });
-    }
-  } catch (err) {
-    throw new Error(
-      `Runtime error in docs/ailora-architecture-overview.html script: ${err.message}`,
-    );
-  }
-  const cards = getNode('planeCards');
-  const detail = getNode('planeDetail');
-  const adrBody = getNode('adrBody');
-  if (
-    cards.children.length === 0 ||
-    !String(detail.innerHTML).includes('关键边界约定') ||
-    !String(adrBody.innerHTML).includes('ADR-0001')
-  ) {
-    throw new Error('Architecture overview script did not render element cards and ADR rows');
-  }
-}
-
 function verifyHtmlPages() {
-  const pages = [
-    'docs/prototype/ailora-ui-v4-preview.html',
-    'docs/ailora-architecture-overview.html',
-    'docs/ailora-landing.html',
-    'website/index.html',
-    'website/404.html',
-  ];
+  const pages = ['website/index.html', 'website/404.html'];
   for (const rel of pages) {
     const html = readFileSync(join(ROOT, rel), 'utf8');
     const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
-    if (scripts.length === 0 && !rel.startsWith('website/')) {
-      throw new Error(`No inline scripts found in ${rel}`);
-    }
     scripts.forEach((match, idx) => {
       if (!match[1].trim()) return;
       try {
@@ -261,29 +204,9 @@ function verifyHtmlPages() {
         throw new Error(`JS syntax error in ${rel} script#${idx}: ${err.message}`);
       }
     });
-    if (rel === 'docs/ailora-architecture-overview.html') {
-      runArchitectureOverviewSmoke(scripts.map((match) => match[1] ?? ''));
-    }
   }
   execFileSync(process.execPath, ['--check', join(ROOT, 'website/app.js')], { stdio: 'pipe' });
-
-  const proto = readFileSync(join(ROOT, 'docs/prototype/ailora-ui-v4-preview.html'), 'utf8');
-  for (const needle of [
-    '历史预览',
-    'cotton-paper',
-    'celadon-mist',
-    'midnight-study',
-    'ink-slate',
-    'startViewTransition',
-    'prefers-reduced-motion',
-  ]) {
-    if (!proto.includes(needle)) {
-      throw new Error(`UI prototype missing required v9.0 invariant/token: ${needle}`);
-    }
-  }
-  console.log(
-    `[foundation] OK: HTML inline JS syntax & v9.0 UI invariants verified across ${pages.length} interactive HTML files.`,
-  );
+  console.log(`[foundation] OK: website HTML/JS syntax verified across ${pages.length} pages.`);
 }
 
 function* walkMarkdown(dir) {

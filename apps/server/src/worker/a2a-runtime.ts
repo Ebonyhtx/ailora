@@ -998,7 +998,9 @@ export class A2aWorkerBackend implements WorkerRuntimeBackend {
       throw new AiloraError('ERR_A2A_ARTIFACT_LIMIT', 'A2A task returned too many artifacts');
     }
     prepareSandboxWorkspaceDir(ctx.dataDir, spec.workspaceSubdir);
-    const workspaceRoot = resolveSafeDataPath(ctx.dataDir, spec.workspaceSubdir).absPath;
+    const workspaceRoot = resolveSafeDataPath(ctx.dataDir, spec.workspaceSubdir, {
+      symlinkErrorCode: 'ERR_A2A_WORKSPACE_UNSAFE',
+    }).absPath;
     const deliverables: WorkerDeliverable[] = [];
     const usedNames = new Set<string>();
     artifacts.forEach((artifact, index) => {
@@ -1026,7 +1028,9 @@ export class A2aWorkerBackend implements WorkerRuntimeBackend {
       const bytes = Buffer.concat(chunks);
       if (bytes.byteLength === 0) return;
       const rel = filename;
-      const dest = resolveSafeDataPath(ctx.dataDir, `${spec.workspaceSubdir}/${rel}`);
+      const dest = resolveSafeDataPath(ctx.dataDir, `${spec.workspaceSubdir}/${rel}`, {
+        symlinkErrorCode: 'ERR_A2A_WORKSPACE_UNSAFE',
+      });
       assertNoWorkspaceSymlinkPath(workspaceRoot, dest.absPath, 'ERR_A2A_WORKSPACE_UNSAFE');
       mkdirSync(dirname(dest.absPath), { recursive: true });
       assertNoWorkspaceSymlinkPath(workspaceRoot, dest.absPath, 'ERR_A2A_WORKSPACE_UNSAFE');

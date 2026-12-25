@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { AiloraError, BrowserActionRequestSchema, BrowserProviderSchema } from '@ailora/protocol';
+import { resolveSafeDataPath } from '../library-fs.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
 export function registerBrowserRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps): void {
@@ -133,13 +133,17 @@ export function registerBrowserRoutes(app: Hono<HonoEnv>, deps: InteractionRoute
     if (!session?.last_screenshot_path) {
       throw new AiloraError('ERR_NOT_FOUND', 'Screenshot not found');
     }
-    const abs = resolve(workspaceDataDir, session.last_screenshot_path);
-    if (!abs.startsWith(`${workspaceDataDir}${sep}`) || !existsSync(abs)) {
+    const { absPath } = resolveSafeDataPath(workspaceDataDir, session.last_screenshot_path);
+    if (!existsSync(absPath)) {
       throw new AiloraError('ERR_NOT_FOUND', 'Screenshot not found');
     }
-    return new Response(new Uint8Array(readFileSync(abs)), {
+    return new Response(new Uint8Array(readFileSync(absPath)), {
       status: 200,
-      headers: { 'content-type': 'image/png', 'cache-control': 'no-store' },
+      headers: {
+        'content-type': 'image/png',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      },
     });
   });
 

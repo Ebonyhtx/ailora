@@ -1038,6 +1038,7 @@ export const ailoraApi = {
     model_id: string;
     base_url?: string | undefined;
     allow_private_host?: boolean | undefined;
+    api_protocol?: ApiProtocol | undefined;
     reasoning_effort?: ReasoningEffort | undefined;
   }): Promise<{ ok: boolean } & ModelConfigState> {
     return requestJson('/api/models/quick-setup', {

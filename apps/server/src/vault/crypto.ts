@@ -55,9 +55,41 @@ export const VaultEnvelopeSchema = z
 
 export type VaultEnvelope = z.infer<typeof VaultEnvelopeSchema>;
 
+export const CredentialNamespaceSchema = z.enum([
+  'model',
+  'personal',
+  'email',
+  'mcp',
+  'connector',
+  'general',
+]);
+export type CredentialNamespace = z.infer<typeof CredentialNamespaceSchema>;
+
+const CANONICAL_MODEL_ALIASES = new Set(['openai', 'anthropic', 'google', 'custom', 'media_gen']);
+
+export function inferDefaultCredentialNamespace(handle: string): CredentialNamespace {
+  const lower = handle.trim().toLowerCase();
+  if (lower.startsWith('cred://pvault_')) return 'personal';
+  if (lower.startsWith('cred://email_')) return 'email';
+  if (lower.startsWith('cred://mcp-oauth-') || lower.startsWith('cred://mcp-elicitation-')) {
+    return 'mcp';
+  }
+  const alias = lower.replace(/^cred:\/\//, '');
+  if (
+    CANONICAL_MODEL_ALIASES.has(alias) ||
+    alias.startsWith('prof_') ||
+    alias.startsWith('prv_') ||
+    alias.startsWith('model_')
+  ) {
+    return 'model';
+  }
+  return 'general';
+}
+
 const VaultPayloadSchema = z
   .object({
     secrets: z.record(CredentialHandleSchema, z.string()),
+    namespaces: z.record(CredentialHandleSchema, CredentialNamespaceSchema).optional(),
     updated_at: z.string().datetime({ offset: true }),
   })
   .strict();
@@ -135,6 +167,7 @@ export class SealedVault {
   private wrappedDekBox: AesGcmBox | null = null;
   private kdfParams: VaultEnvelope['kdf'] | null = null;
   private secrets = new Map<string, string>();
+  private namespaces = new Map<string, CredentialNamespace>();
   private unlocked = false;
 
   constructor(
@@ -193,6 +226,7 @@ export class SealedVault {
       this.wrappedDekBox = wrappedDek;
       this.kdfParams = kdf;
       this.secrets = new Map();
+      this.namespaces = new Map();
       this.unlocked = true;
     } catch (error) {
       newDek.fill(0);
@@ -234,6 +268,7 @@ export class SealedVault {
       this.wrappedDekBox = envelope.wrapped_dek;
       this.kdfParams = envelope.kdf;
       this.secrets = new Map(Object.entries(payloadJson.secrets));
+      this.namespaces = new Map(Object.entries(payloadJson.namespaces ?? {}));
       this.unlocked = true;
 
       for (const value of this.secrets.values()) {
@@ -247,10 +282,76 @@ export class SealedVault {
     }
   }
 
-  setSecret(handle: string, plaintext: string): void {
+  getNamespace(handle: string): CredentialNamespace {
+    const validatedHandle = CredentialHandleSchema.parse(handle);
+    return this.namespaces.get(validatedHandle) ?? inferDefaultCredentialNamespace(validatedHandle);
+  }
+
+  /**
+   * Structural namespace ownership guard: prevents one subsystem (for example `model`) from
+   * reading, overwriting, binding, or deleting a secret owned by another subsystem (`personal`,
+   * `email`, `mcp`, `connector`, or an existing non-model `general` handle like `cred://github`).
+   */
+  assertHandleUsableInNamespace(
+    handle: string,
+    expected: CredentialNamespace,
+    options?: { readonly allowUnboundNew?: boolean | undefined },
+  ): void {
+    const validatedHandle = CredentialHandleSchema.parse(handle);
+    const inferred = inferDefaultCredentialNamespace(validatedHandle);
+    if (inferred !== 'general' && inferred !== expected) {
+      throw new AiloraError(
+        'ERR_AUTH_FORBIDDEN',
+        `Credential handle "${validatedHandle}" belongs to the "${inferred}" vault namespace, not "${expected}"`,
+      );
+    }
+    if (!this.isUnlocked) {
+      if (expected === 'model' && inferred !== 'model' && !options?.allowUnboundNew) {
+        throw new AiloraError(
+          'ERR_AUTH_FORBIDDEN',
+          `Credential handle "${validatedHandle}" is outside the "${expected}" vault namespace`,
+        );
+      }
+      return;
+    }
+    const exists = this.secrets.has(validatedHandle);
+    const explicitNs = this.namespaces.get(validatedHandle);
+    if (explicitNs !== undefined && explicitNs !== expected) {
+      throw new AiloraError(
+        'ERR_AUTH_FORBIDDEN',
+        `Credential handle "${validatedHandle}" belongs to the "${explicitNs}" vault namespace, not "${expected}"`,
+      );
+    }
+    if (exists && explicitNs === undefined && inferred !== expected) {
+      throw new AiloraError(
+        'ERR_AUTH_FORBIDDEN',
+        `Credential handle "${validatedHandle}" is already bound outside the "${expected}" vault namespace`,
+      );
+    }
+    if (!exists && !options?.allowUnboundNew && inferred !== expected && explicitNs !== expected) {
+      throw new AiloraError(
+        'ERR_AUTH_FORBIDDEN',
+        `Credential handle "${validatedHandle}" is not bound in the "${expected}" vault namespace`,
+      );
+    }
+  }
+
+  setSecret(
+    handle: string,
+    plaintext: string,
+    options?: { readonly namespace?: CredentialNamespace | undefined },
+  ): void {
     const validatedHandle = CredentialHandleSchema.parse(handle);
     if (!this.isUnlocked || !this.dek || !this.wrappedDekBox || !this.kdfParams) {
       throw new AiloraError('ERR_VAULT_LOCKED', 'Vault is locked');
+    }
+    if (options?.namespace) {
+      this.assertHandleUsableInNamespace(validatedHandle, options.namespace, {
+        allowUnboundNew: true,
+      });
+      this.namespaces.set(validatedHandle, options.namespace);
+    } else if (!this.namespaces.has(validatedHandle)) {
+      this.namespaces.set(validatedHandle, inferDefaultCredentialNamespace(validatedHandle));
     }
     this.secrets.set(validatedHandle, plaintext);
     this.observer?.registerSecret(plaintext);
@@ -272,16 +373,27 @@ export class SealedVault {
     return secret;
   }
 
+  getSecretForNamespace(handle: string, expected: CredentialNamespace): string {
+    this.assertHandleUsableInNamespace(handle, expected);
+    return this.getSecret(handle);
+  }
+
   deleteSecret(handle: string): boolean {
     const validatedHandle = CredentialHandleSchema.parse(handle);
     if (!this.isUnlocked || !this.dek) {
       throw new AiloraError('ERR_VAULT_LOCKED', 'Vault is locked');
     }
     const existed = this.secrets.delete(validatedHandle);
+    this.namespaces.delete(validatedHandle);
     if (existed) {
       this.persistCurrentPayload();
     }
     return existed;
+  }
+
+  deleteSecretForNamespace(handle: string, expected: CredentialNamespace): boolean {
+    this.assertHandleUsableInNamespace(handle, expected, { allowUnboundNew: true });
+    return this.deleteSecret(handle);
   }
 
   listHandles(): readonly string[] {
@@ -344,6 +456,7 @@ export class SealedVault {
     this.wrappedDekBox = null;
     this.kdfParams = null;
     this.secrets.clear();
+    this.namespaces.clear();
     this.unlocked = false;
   }
 
@@ -353,6 +466,9 @@ export class SealedVault {
     }
     const payload = VaultPayloadSchema.parse({
       secrets: Object.fromEntries(this.secrets.entries()),
+      ...(this.namespaces.size > 0
+        ? { namespaces: Object.fromEntries(this.namespaces.entries()) }
+        : {}),
       updated_at: new Date().toISOString(),
     });
     const payloadBuf = Buffer.from(JSON.stringify(payload), 'utf8');

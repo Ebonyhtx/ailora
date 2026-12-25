@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
@@ -8,6 +9,7 @@ import {
   BrowserFillCredentialRequestSchema,
   BrowserHtmlVerificationResultSchema,
   BrowserSessionRecordSchema,
+  isBlockedIpAddress,
   normalizeOrigin,
   originFromUrl,
   redactBrowserSnapshotSecret,
@@ -43,6 +45,7 @@ import {
 } from '../approval/index.js';
 import {
   PlaywrightCdpBrowserEngine,
+  validateBrowserRequestUrl,
   type BrowserHtmlEngineVerification,
   type ManagedBrowserEngine,
 } from '../capabilities/index.js';
@@ -110,6 +113,8 @@ export interface BrowserSessionManagerOptions {
   readonly resolveCredentialSecret?: ((handle: string) => string) | undefined;
   /** Defense-in-depth registration of a filled secret with the logger redactor. */
   readonly registerSecret?: ((secret: string) => void) | undefined;
+  /** Optional override for DNS-resolved browser URL validation (defaults to validateBrowserRequestUrl in production). */
+  readonly validateRequestUrl?: ((url: string) => Promise<void>) | undefined;
 }
 
 /**
@@ -127,9 +132,6 @@ const SITE_ATTEMPT_EFFECTS: readonly BrowserStructuredEffect[] = [
   'download',
   'unsafe_http_method',
 ];
-
-const PRIVATE_HOST_RE =
-  /^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|\[?::1\]?|.*\.local)$/i;
 
 function parseStringArray(raw: string): string[] {
   try {
@@ -199,8 +201,24 @@ export function isPrivateOrLocalUrl(rawUrl: string): boolean {
   try {
     const u = new URL(rawUrl);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return true;
-    const host = u.hostname.toLowerCase();
-    return PRIVATE_HOST_RE.test(host) || host.endsWith('.internal') || host.endsWith('.localhost');
+    const host = u.hostname
+      .replace(/^\[|\]$/g, '')
+      .toLowerCase()
+      .replace(/\.$/, '');
+    if (!host) return true;
+    if (isIP(host) !== 0) {
+      return isBlockedIpAddress(host);
+    }
+    if (
+      !host.includes('.') ||
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal')
+    ) {
+      return true;
+    }
+    return false;
   } catch {
     return true;
   }
@@ -722,6 +740,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
           ...(this.options.cdpToken ? { cdpToken: this.options.cdpToken } : {}),
           ...(input.profileKey ? { profileKey: input.profileKey } : {}),
           ...(allowedDomains.length > 0 ? { allowedDomains } : {}),
+          validateRequestUrl: this.options.validateRequestUrl ?? validateBrowserRequestUrl,
           onDownload: (download) => {
             const dlIso = new Date(this.nowMs()).toISOString();
             this.recordEvent(
@@ -793,7 +812,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
     }
   }
 
-  private assertUrlAllowed(session: BrowserSessionRow, rawUrl: string): string {
+  private async assertUrlAllowed(session: BrowserSessionRow, rawUrl: string): Promise<string> {
     if (isPrivateOrLocalUrl(rawUrl)) {
       throw new AiloraError(
         'ERR_SSRF_BLOCKED',
@@ -809,6 +828,12 @@ export class BrowserSessionManager implements BrowserSessionPort {
         `Browser navigation to "${origin ?? url.hostname.toLowerCase()}" is outside allowed_domains`,
         { details: { origin, allowed_domains: allowed } },
       );
+    }
+    const dnsValidator =
+      this.options.validateRequestUrl ??
+      (!this.options.managedEngine ? validateBrowserRequestUrl : undefined);
+    if (dnsValidator) {
+      await dnsValidator(url.toString());
     }
     return url.toString();
   }
@@ -1224,11 +1249,11 @@ export class BrowserSessionManager implements BrowserSessionPort {
     switch (input.action) {
       case 'navigate': {
         if (!input.url) throw new AiloraError('ERR_VALIDATION', 'navigate requires url');
-        const safeUrl = this.assertUrlAllowed(session, input.url);
+        const safeUrl = await this.assertUrlAllowed(session, input.url);
         try {
           const nav = await this.engine.navigate(sessionId, safeUrl);
           if (nav.url && nav.url !== 'about:blank') {
-            this.assertUrlAllowed(session, nav.url);
+            await this.assertUrlAllowed(session, nav.url);
           }
           snapshot = nav.snapshot;
           extra = { url: nav.url, title: nav.title };
@@ -1580,7 +1605,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
         'Current browser page origin does not exactly match the saved credential origin',
       );
     }
-    this.assertUrlAllowed(row, row.url);
+    await this.assertUrlAllowed(row, row.url);
     if (!this.options.resolveCredentialSecret) {
       throw new AiloraError(
         'ERR_VAULT_LOCKED',
@@ -1903,7 +1928,7 @@ export class BrowserSessionManager implements BrowserSessionPort {
     let validatedNavigateUrl: string | undefined;
     if (input.action === 'navigate') {
       if (!input.url) throw new AiloraError('ERR_VALIDATION', 'navigate requires url');
-      validatedNavigateUrl = this.assertUrlAllowed(row, input.url);
+      validatedNavigateUrl = await this.assertUrlAllowed(row, input.url);
     }
     const snapshot = parseSnapshot(row.last_snapshot_json);
     const destination = siteFromUrl(row.url) || row.site || 'browser';

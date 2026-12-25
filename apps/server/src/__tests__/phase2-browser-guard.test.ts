@@ -21,6 +21,7 @@ function createFakeBrowserRuntime(options: { readonly withCdp?: boolean } = {}) 
   let routeHandler: ((route: unknown) => Promise<void> | void) | null = null;
   let webSocketHandler:
     | ((route: {
+        url?(): string;
         connectToServer?(): unknown;
         close(options?: { code?: number; reason?: string }): Promise<void>;
       }) => Promise<void> | void)
@@ -129,6 +130,7 @@ function createFakeBrowserRuntime(options: { readonly withCdp?: boolean } = {}) 
     async routeWebSocket(
       _pattern: string,
       handler: (route: {
+        url?(): string;
         connectToServer?(): unknown;
         close(options?: { code?: number; reason?: string }): Promise<void>;
       }) => Promise<void> | void,
@@ -164,11 +166,13 @@ function createFakeBrowserRuntime(options: { readonly withCdp?: boolean } = {}) 
     evaluateCalls,
     routeRequest,
     async openWebSocket(handlers: {
+      readonly url?: string;
       readonly onConnect?: () => void;
       readonly onClose?: (options?: { readonly code?: number; readonly reason?: string }) => void;
     }): Promise<void> {
       if (!webSocketHandler) return;
       await webSocketHandler({
+        url: () => handlers.url ?? 'wss://example.com/ws',
         connectToServer() {
           handlers.onConnect?.();
         },
