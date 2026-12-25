@@ -11,6 +11,7 @@ import {
   canonicalSpendFingerprint,
   formatApprovalDestinationLabel,
   normalizeEmailAddress,
+  USER_PAUSE_ABORT_REASON,
   WORKER_HEARTBEAT_INTERVAL_MS,
   type BrowserSessionPort,
   type ProgressState,
@@ -75,6 +76,7 @@ import {
   extractCleanBoardHtml,
   generateBoardHtmlDetailed,
   sanitizeBoardHtml,
+  terminateActiveSandboxJobsForRun,
   type WorkerDeliverable,
   type WorkerDeskBridge,
   type WorkerExecutionContext,
@@ -615,20 +617,18 @@ function readStoredFrozenBuildOrLegacyProfile(
     readRunContextValue(db, runId, RUN_BUILD_PROFILE_CONTEXT_KEY),
   );
   if (storedBuild !== null) return storedBuild;
-  // Historical compatibility: runs frozen under ADR-0086 retain their stored network decision.
+  // Historical compatibility: runs frozen under ADR-0086 keep their stored cache decision but
+  // fail closed offline for the new generic build network (old package-profile network/registry
+  // authorization must not silently widen into public build egress on resume).
   const legacyPkg = parseFrozenPackageProfile(
     readRunContextValue(db, runId, RUN_PACKAGE_PROFILE_CONTEXT_KEY),
   );
   if (legacyPkg !== null) {
     return {
-      available: legacyPkg.available,
-      enabled: legacyPkg.enabled,
+      available: false,
+      enabled: false,
       cache_configured: legacyPkg.cache_configured,
-      ...(legacyPkg.unavailable_code === 'ERR_SANDBOX_BROKER_UNAVAILABLE'
-        ? { unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE' as const }
-        : !legacyPkg.available
-          ? { unavailable_code: 'ERR_SANDBOX_BUILD_NETWORK_DISABLED' as const }
-          : {}),
+      unavailable_code: 'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
       ...(legacyPkg.frozen_at ? { frozen_at: legacyPkg.frozen_at } : {}),
     };
   }
@@ -1492,6 +1492,9 @@ export class RunWorker {
     readonly nowIso: string;
   }): void {
     this.pool.cancelRun(input.run.id);
+    // Suspended awaiting_approval runs have no active pool controller, so cancelRun is a no-op;
+    // quiesce retained persistent jobs on every watchdog terminal transition as well.
+    void this.quiesceRunSandboxJobs(input.run.id).catch(() => undefined);
     const role = normalizeRunAgentRole(input.run.agent_role);
     if (input.run.parent_run_id || role !== 'worker') return;
     if (input.run.sop_id === 'sop.reminder.deliver') return;
@@ -1560,6 +1563,25 @@ export class RunWorker {
           : undefined,
       };
     }, limit);
+  }
+
+  /**
+   * Explicit cancellation of a run that is not currently executing (for example an
+   * approval/checkpoint-suspended run whose persistent jobs were intentionally retained) still
+   * quiesces its active persistent sandbox jobs. Failures leave rows active so retry seeding
+   * refuses to copy a still-written workspace.
+   */
+  async quiesceRunSandboxJobs(runId: string): Promise<void> {
+    try {
+      await terminateActiveSandboxJobsForRun({
+        db: this.db,
+        runId,
+        ...(this.options?.sandboxClient ? { sandboxClient: this.options.sandboxClient } : {}),
+        signal: AbortSignal.timeout(5_000),
+      });
+    } catch {
+      // Best-effort; active rows remain fail-closed for seeding.
+    }
   }
 
   private async executeRun(
@@ -3115,6 +3137,7 @@ export class RunWorker {
       this.onEventsFlushed?.();
     } catch (err) {
       const message = err instanceof Error ? err.message : '任务执行异常';
+      const pauseAborted = abortSignal.reason === USER_PAUSE_ABORT_REASON;
       let cancelledOrAborted = abortSignal.aborted;
       const failNowIso = new Date().toISOString();
       const safeFailTitle =
@@ -3137,7 +3160,7 @@ export class RunWorker {
           // have aborted the pool slot; preserve needs_attention instead of clobbering to idle.
           cancelledOrAborted = false;
         }
-        if (current && current.status === 'running') {
+        if (current && current.status === 'running' && !pauseAborted) {
           persistSummary(userFailSummary);
           this.store.transitionRun(run.id, 'failed', {
             reason: message.slice(0, 300),

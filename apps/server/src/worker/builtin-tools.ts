@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { relative } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import {
@@ -72,9 +73,15 @@ import {
 import {
   assertWorkerSkillAuthorized,
   readSkillForWorker,
+  resolveSkillAccessScope,
   saveSkillForWorker,
   type SkillAccessScope,
 } from './skill-catalog.js';
+import {
+  isSandboxJobNotFoundError,
+  reconcileMissingSandboxJob,
+  terminateActiveSandboxJobsForRun,
+} from './sandbox-jobs.js';
 import { spillLargeToolOutput } from './tool-contracts.js';
 
 // Arbitrary command output is streamed back into the worker's tool loop, where every new
@@ -179,6 +186,8 @@ export interface WorkerToolsSessionState {
   pendingCheckpoint: PendingCheckpointState | null;
   pendingPaymentReconfirm: PendingPaymentReconfirmState | null;
   activeSkillScope: SkillAccessScope | null;
+  /** Fail-closed latch when a scope change could not quiesce prior persistent sandbox jobs. */
+  sandboxScopeCleanupFailed: boolean;
   toolCalls: number;
   readonly capabilityBlockedEvents: Array<{ readonly code: string; readonly detail: string }>;
 }
@@ -209,6 +218,46 @@ const SKILL_SCOPE_EXEMPT_TOOLS = new Set([
   'finish',
   'update_plan',
   'request_human_checkpoint',
+]);
+
+// Scope activation and every sandbox/persistent-job control call share one per-session mutex so
+// AI SDK parallel tool calls cannot capture a wider scope before read_skill narrows it.
+const TOOL_SCOPE_MUTEX_NAMES = new Set([
+  'read_skill',
+  'shell',
+  'shell_job_start',
+  'shell_job_poll',
+  'shell_job_write',
+  'shell_job_kill',
+  'run_tests',
+  'run_build',
+]);
+
+const SANDBOX_TOOLS_BLOCKED_ON_SCOPE_CLEANUP_FAILURE = new Set([
+  'shell',
+  'shell_job_start',
+  'shell_job_poll',
+  'shell_job_write',
+  'run_tests',
+  'run_build',
+]);
+
+const SCOPE_POSTCHECK_TOOLS = new Set(['shell', 'run_tests', 'run_build']);
+
+const SANDBOX_JOB_SCOPE_CONTEXT_PREFIX = 'sandbox_job_scope:';
+const SANDBOX_SCOPE_CLEANUP_LATCH_CONTEXT_KEY = 'sandbox_scope_cleanup_latch';
+
+// Typed pre-start rejections occur before the broker captures a persistent job handle; the
+// durable row is closed without attempting a broker kill that would only fail policy again.
+const SANDBOX_PRE_START_REJECTION_CODES = new Set([
+  'ERR_POLICY_DENIED',
+  'ERR_APPROVAL_DENIED',
+  'ERR_APPROVAL_REQUIRED',
+  'ERR_APPROVAL_EXPIRED',
+  'ERR_APPROVAL_MISMATCH',
+  'ERR_VALIDATION',
+  'ERR_SANDBOX_PATH_VIOLATION',
+  'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
 ]);
 
 /**
@@ -281,6 +330,12 @@ const WORKER_POLICY_DENIAL_COPY: Readonly<
     agentFeedback:
       'The approval you supplied is no longer valid for this action. Do not reuse approval ids; request a fresh confirmation or report back to the user.',
     userSummary: '这次操作引用的确认已经失效或不可用，已经拦下。',
+  },
+  skill_scope_changed: {
+    message: 'The active skill scope changed after this sandbox job started',
+    agentFeedback:
+      'The active skill/egress scope changed after this sandbox job started, so it can no longer be driven. Start a new job under the current scope or report back to the user.',
+    userSummary: '技能范围已经变化，之前启动的后台任务不再允许继续操作，已经拦下。',
   },
   policy_denied: {
     message: 'This action is not allowed by the current permission scope',
@@ -356,6 +411,282 @@ export interface BuiltinWorkerToolsOptions {
   }) => void;
 }
 
+const ACTIVE_SKILL_SCOPE_CONTEXT_KEY = 'active_skill_scope';
+
+function intersectStringLists(
+  previous: readonly string[],
+  next: readonly string[],
+): readonly string[] {
+  const allowed = new Set(next);
+  return [...new Set(previous)].filter((entry) => allowed.has(entry));
+}
+
+/**
+ * Skill activation is monotonic within a run: reading another playbook can only intersect the
+ * active `allowed_tools`/`egress_domains`, never widen a custom or system scope back to the
+ * unrestricted worker surface (ADR-0034/0062/0088).
+ */
+function mergeSkillScopes(
+  previous: SkillAccessScope | null,
+  next: SkillAccessScope,
+): SkillAccessScope {
+  if (!previous) return next;
+  return {
+    slug: next.slug,
+    name: next.name,
+    allowed_tools: intersectStringLists(previous.allowed_tools, next.allowed_tools),
+    egress_domains: intersectStringLists(previous.egress_domains, next.egress_domains),
+    verified: previous.verified && next.verified,
+    custom: previous.custom || next.custom,
+  };
+}
+
+function skillScopeFingerprint(scope: SkillAccessScope | null): string {
+  if (!scope) return 'none';
+  return JSON.stringify({
+    allowed_tools: [...new Set(scope.allowed_tools)].sort(),
+    egress_domains: [...new Set(scope.egress_domains)].sort(),
+    verified: scope.verified,
+    custom: scope.custom,
+  });
+}
+
+function parsePersistedSkillScope(raw: string): SkillAccessScope | null {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const slug = parsed['slug'];
+    const name = parsed['name'];
+    const allowedTools = parsed['allowed_tools'];
+    const egressDomains = parsed['egress_domains'];
+    const verified = parsed['verified'];
+    const custom = parsed['custom'];
+    if (
+      typeof slug !== 'string' ||
+      typeof name !== 'string' ||
+      !Array.isArray(allowedTools) ||
+      !allowedTools.every((entry) => typeof entry === 'string') ||
+      !Array.isArray(egressDomains) ||
+      !egressDomains.every((entry) => typeof entry === 'string') ||
+      typeof verified !== 'boolean' ||
+      typeof custom !== 'boolean'
+    ) {
+      return null;
+    }
+    return {
+      slug: slug.slice(0, 64),
+      name: name.slice(0, 120),
+      allowed_tools: allowedTools.slice(0, 64).map((entry) => entry.slice(0, 128)),
+      egress_domains: egressDomains.slice(0, 64).map((entry) => entry.slice(0, 255)),
+      verified,
+      custom,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function unavailableSkillScope(label: string): SkillAccessScope {
+  return {
+    slug: label.slice(0, 64),
+    name: `Unavailable skill ${label}`.slice(0, 120),
+    allowed_tools: [],
+    egress_domains: [],
+    verified: true,
+    custom: true,
+  };
+}
+
+function loadRestoredActiveSkillScope(
+  db: DatabaseSync,
+  runId: string,
+  dataDir: string,
+): SkillAccessScope | null {
+  try {
+    const stored = db
+      .prepare('SELECT value_json FROM run_context WHERE run_id = ? AND key = ?')
+      .get(runId, ACTIVE_SKILL_SCOPE_CONTEXT_KEY) as { value_json: string } | undefined;
+    if (stored) {
+      const parsed = parsePersistedSkillScope(stored.value_json);
+      // A persisted scope that cannot be decoded must not widen back to the full toolbox.
+      return parsed ?? unavailableSkillScope('corrupt-active-scope');
+    }
+    // Upgrade compatibility: older runs persisted only the slug. Restore custom-skill
+    // containment from the live catalog; system playbook slugs stay non-restrictive as before.
+    const legacy = db
+      .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'active_skill_slug'")
+      .get(runId) as { value_json: string } | undefined;
+    if (!legacy) return null;
+    let parsedLegacy: unknown;
+    try {
+      parsedLegacy = JSON.parse(legacy.value_json);
+    } catch {
+      return unavailableSkillScope('corrupt-active-skill');
+    }
+    if (
+      !parsedLegacy ||
+      typeof parsedLegacy !== 'object' ||
+      Array.isArray(parsedLegacy) ||
+      typeof (parsedLegacy as { slug?: unknown }).slug !== 'string' ||
+      !(parsedLegacy as { slug: string }).slug.trim()
+    ) {
+      return unavailableSkillScope('corrupt-active-skill');
+    }
+    const slug = (parsedLegacy as { slug: string }).slug.trim();
+    const resolved = resolveSkillAccessScope({
+      dataDir,
+      db,
+      slug,
+    });
+    if (resolved) return resolved.custom ? resolved : null;
+    // Upgrade compatibility fail-closed: a legacy run that activated a now-missing custom
+    // skill must not silently regain the unrestricted worker surface on resume.
+    return unavailableSkillScope(slug);
+  } catch (error) {
+    // Minimal test harnesses without run_context tables behave as before; any other read
+    // failure must not widen a run back to the full toolbox.
+    if (error instanceof Error && /no such table:\s*run_context/i.test(error.message)) return null;
+    return unavailableSkillScope('active-scope-read-error');
+  }
+}
+
+function persistActiveSkillActivation(
+  db: DatabaseSync,
+  runId: string,
+  scope: SkillAccessScope,
+): void {
+  try {
+    const nowIso = new Date().toISOString();
+    withImmediateTx(db, () => {
+      db.prepare(
+        `INSERT INTO run_context (run_id, key, value_json, updated_at)
+         VALUES (?, 'active_skill_slug', ?, ?)
+         ON CONFLICT(run_id, key) DO UPDATE SET
+           value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      ).run(runId, JSON.stringify({ slug: scope.slug }), nowIso);
+      db.prepare(
+        `INSERT INTO run_context (run_id, key, value_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(run_id, key) DO UPDATE SET
+           value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      ).run(runId, ACTIVE_SKILL_SCOPE_CONTEXT_KEY, JSON.stringify(scope), nowIso);
+    });
+  } catch {
+    // Best-effort outcome attribution/continuity; never block skill activation.
+  }
+}
+
+function persistSandboxJobScope(
+  db: DatabaseSync,
+  runId: string,
+  jobId: string,
+  fingerprint: string,
+): void {
+  db.prepare(
+    `INSERT INTO run_context (run_id, key, value_json, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(run_id, key) DO UPDATE SET
+       value_json = excluded.value_json, updated_at = excluded.updated_at`,
+  ).run(
+    runId,
+    `${SANDBOX_JOB_SCOPE_CONTEXT_PREFIX}${jobId}`,
+    JSON.stringify({ fingerprint }),
+    new Date().toISOString(),
+  );
+}
+
+function persistSandboxScopeCleanupLatch(db: DatabaseSync, runId: string, failed: boolean): void {
+  try {
+    if (failed) {
+      db.prepare(
+        `INSERT INTO run_context (run_id, key, value_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(run_id, key) DO UPDATE SET
+           value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      ).run(
+        runId,
+        SANDBOX_SCOPE_CLEANUP_LATCH_CONTEXT_KEY,
+        JSON.stringify({ failed: true }),
+        new Date().toISOString(),
+      );
+      return;
+    }
+    db.prepare('DELETE FROM run_context WHERE run_id = ? AND key = ?').run(
+      runId,
+      SANDBOX_SCOPE_CLEANUP_LATCH_CONTEXT_KEY,
+    );
+  } catch {
+    // Best-effort durability; active mismatched rows are re-detected on restore.
+  }
+}
+
+function loadSandboxScopeCleanupLatch(db: DatabaseSync, runId: string): boolean {
+  try {
+    const row = db
+      .prepare('SELECT value_json FROM run_context WHERE run_id = ? AND key = ?')
+      .get(runId, SANDBOX_SCOPE_CLEANUP_LATCH_CONTEXT_KEY) as { value_json: string } | undefined;
+    if (!row) return false;
+    try {
+      const parsed = JSON.parse(row.value_json) as { failed?: unknown };
+      return parsed.failed !== false;
+    } catch {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+}
+
+function readSandboxJobScopeFingerprint(
+  db: DatabaseSync,
+  runId: string,
+  jobId: string,
+): { readonly found: boolean; readonly fingerprint: string | null } {
+  try {
+    const row = db
+      .prepare('SELECT value_json FROM run_context WHERE run_id = ? AND key = ?')
+      .get(runId, `${SANDBOX_JOB_SCOPE_CONTEXT_PREFIX}${jobId}`) as
+      { value_json: string } | undefined;
+    if (!row) return { found: false, fingerprint: null };
+    const parsed = JSON.parse(row.value_json) as { fingerprint?: unknown };
+    return {
+      found: true,
+      fingerprint: typeof parsed.fingerprint === 'string' ? parsed.fingerprint : null,
+    };
+  } catch {
+    return { found: true, fingerprint: null };
+  }
+}
+
+function sandboxJobScopeDenial(
+  db: DatabaseSync,
+  runId: string,
+  jobId: string,
+  activeSkillScope: SkillAccessScope | null,
+): Record<string, unknown> | null {
+  const current = skillScopeFingerprint(activeSkillScope);
+  const stored = readSandboxJobScopeFingerprint(db, runId, jobId);
+  if (!stored.found) {
+    // Jobs started before scope fingerprinting are only valid under the unrestricted surface.
+    if (activeSkillScope === null) return null;
+    return {
+      ok: false,
+      skill_scope_changed: true,
+      error:
+        'This sandbox job predates the active skill scope and cannot be driven under a narrowed scope.',
+    };
+  }
+  if (stored.fingerprint !== current) {
+    return {
+      ok: false,
+      skill_scope_changed: true,
+      error:
+        'The active skill/egress scope changed after this sandbox job started; start a new job or report back to the user.',
+    };
+  }
+  return null;
+}
+
 export function createBuiltinWorkerTools(
   spec: WorkerTaskSpec,
   ctx: WorkerExecutionContext,
@@ -371,6 +702,29 @@ export function createBuiltinWorkerTools(
       ? ctx.dataDir
       : prepareSandboxWorkspaceDir(ctx.dataDir, spec.workspaceSubdir);
 
+  const restoredActiveSkillScope =
+    role === 'worker' ? loadRestoredActiveSkillScope(ctx.db, spec.runId, ctx.dataDir) : null;
+  let restoredScopeCleanupFailed =
+    role === 'worker' ? loadSandboxScopeCleanupLatch(ctx.db, spec.runId) : false;
+  if (!restoredScopeCleanupFailed && role === 'worker' && restoredActiveSkillScope) {
+    try {
+      const activeJobs = ctx.db
+        .prepare(
+          "SELECT id FROM sandbox_jobs WHERE run_id = ? AND status IN ('starting', 'running')",
+        )
+        .all(spec.runId) as Array<{ id: string }>;
+      restoredScopeCleanupFailed = activeJobs.some(
+        (job) =>
+          sandboxJobScopeDenial(ctx.db, spec.runId, job.id, restoredActiveSkillScope) !== null,
+      );
+    } catch {
+      // Minimal fixtures without sandbox_jobs cannot have mismatched active jobs.
+    }
+    if (restoredScopeCleanupFailed) {
+      persistSandboxScopeCleanupLatch(ctx.db, spec.runId, true);
+    }
+  }
+
   const state: WorkerToolsSessionState = {
     readHashes: loadReadHashes(ctx.db, spec.runId),
     writtenPaths: new Set<string>(),
@@ -381,7 +735,8 @@ export function createBuiltinWorkerTools(
     pendingApproval: null,
     pendingCheckpoint: null,
     pendingPaymentReconfirm: null,
-    activeSkillScope: null,
+    activeSkillScope: restoredActiveSkillScope,
+    sandboxScopeCleanupFailed: restoredScopeCleanupFailed,
     toolCalls: 0,
     capabilityBlockedEvents: [],
   };
@@ -1663,25 +2018,45 @@ export function createBuiltinWorkerTools(
         if (!res.ok || !res.entry || !res.content) {
           return { ok: false, error: res.error ?? `Skill "${slug}" not found.` };
         }
+        let effectiveScope = res.scope ?? null;
+        let terminatedJobs = 0;
+        let jobCleanupFailed = 0;
         if (activate !== false && res.scope) {
-          state.activeSkillScope = res.scope;
-          try {
-            withImmediateTx(ctx.db, () => {
-              ctx.db
-                .prepare(
-                  `INSERT INTO run_context (run_id, key, value_json, updated_at)
-                   VALUES (?, 'active_skill_slug', ?, ?)
-                   ON CONFLICT(run_id, key) DO UPDATE SET
-                     value_json = excluded.value_json, updated_at = excluded.updated_at`,
-                )
-                .run(
-                  spec.runId,
-                  JSON.stringify({ slug: res.scope!.slug }),
-                  new Date().toISOString(),
-                );
-            });
-          } catch {
-            // Best-effort outcome attribution; never block skill activation.
+          const previousScope = state.activeSkillScope;
+          effectiveScope = mergeSkillScopes(previousScope, res.scope);
+          const scopeChanged =
+            skillScopeFingerprint(previousScope) !== skillScopeFingerprint(effectiveScope);
+          state.activeSkillScope = effectiveScope;
+          persistActiveSkillActivation(ctx.db, spec.runId, effectiveScope);
+          if (scopeChanged || state.sandboxScopeCleanupFailed) {
+            // Existing persistent jobs were authorized under the prior (wider) scope; stop them
+            // before the narrowed tool/egress policy takes effect for subsequent calls.
+            let cleanup: Awaited<ReturnType<typeof terminateActiveSandboxJobsForRun>>;
+            try {
+              cleanup = await terminateActiveSandboxJobsForRun({
+                db: ctx.db,
+                runId: spec.runId,
+                ...(ctx.sandboxClient ? { sandboxClient: ctx.sandboxClient } : {}),
+                signal: AbortSignal.timeout(5_000),
+              });
+            } catch {
+              cleanup = { killed: 0, reconciled: 0, failed: 1, remaining: 1 };
+            }
+            terminatedJobs = cleanup.killed + cleanup.reconciled;
+            jobCleanupFailed = Math.max(cleanup.failed, cleanup.remaining);
+            if (jobCleanupFailed > 0) {
+              state.sandboxScopeCleanupFailed = true;
+              persistSandboxScopeCleanupLatch(ctx.db, spec.runId, true);
+              return {
+                ok: false,
+                error: `Skill scope narrowed, but ${jobCleanupFailed} prior sandbox job(s) could not be stopped. All sandbox tools are blocked until cleanup succeeds; retry read_skill to clean up or report back to the user.`,
+                skill_scope_cleanup_failed: true,
+                job_cleanup_failed: jobCleanupFailed,
+                ...(terminatedJobs > 0 ? { terminated_jobs: terminatedJobs } : {}),
+              };
+            }
+            state.sandboxScopeCleanupFailed = false;
+            persistSandboxScopeCleanupLatch(ctx.db, spec.runId, false);
           }
         }
         const isCustomSkill = res.entry.source === 'custom';
@@ -1713,16 +2088,18 @@ export function createBuiltinWorkerTools(
           name: safeName,
           source: res.entry.source,
           content: safeContent,
-          activated: activate !== false && Boolean(res.scope),
-          ...(res.scope
+          activated: activate !== false && Boolean(effectiveScope),
+          ...(effectiveScope
             ? {
                 scope: {
-                  allowed_tools: res.scope.allowed_tools,
-                  egress_domains: res.scope.egress_domains,
-                  verified: res.scope.verified,
+                  allowed_tools: effectiveScope.allowed_tools,
+                  egress_domains: effectiveScope.egress_domains,
+                  verified: effectiveScope.verified,
                 },
               }
             : {}),
+          ...(terminatedJobs > 0 ? { terminated_jobs: terminatedJobs } : {}),
+          ...(jobCleanupFailed > 0 ? { job_cleanup_failed: jobCleanupFailed } : {}),
         };
       },
     }),
@@ -3141,7 +3518,100 @@ export function createBuiltinWorkerTools(
           `持久沙箱作业 \`${brokerJobId}\`${command ? `：${command.slice(0, 200)}` : ''}`,
           { command },
         );
+        const coreId = `sbj_${randomUUID().slice(0, 12)}`;
+        const jobScopeFingerprint = skillScopeFingerprint(state.activeSkillScope);
+        const markJobTerminal = (status: string): void => {
+          try {
+            const nowIso = new Date().toISOString();
+            withImmediateTx(ctx.db, () => {
+              ctx.db
+                .prepare(
+                  `UPDATE sandbox_jobs
+                   SET status = ?, ended_at = COALESCE(ended_at, ?), last_polled_at = ?
+                   WHERE id = ? AND run_id = ?`,
+                )
+                .run(status, nowIso, nowIso, coreId, spec.runId);
+            });
+          } catch {
+            // The pre-start row may not exist if its transactional insert failed.
+          }
+        };
+        const stopStartedBrokerJob = async (): Promise<{ stopped: boolean; status?: string }> => {
+          try {
+            const res = await sandbox.killPersistentJob(
+              {
+                job_id: brokerJobId,
+                run_id: spec.runId,
+                use_case: receipt.use_case,
+                approval_id: receipt.approval_id,
+              },
+              AbortSignal.timeout(5_000),
+            );
+            markJobTerminal(res.status);
+            return { stopped: true, status: res.status };
+          } catch (error) {
+            if (isSandboxJobNotFoundError(error)) {
+              markJobTerminal('exited');
+              return { stopped: true, status: 'exited' };
+            }
+            state.sandboxScopeCleanupFailed = true;
+            persistSandboxScopeCleanupLatch(ctx.db, spec.runId, true);
+            return { stopped: false };
+          }
+        };
+        const scopeChangedDuringStart = (): boolean =>
+          skillScopeFingerprint(state.activeSkillScope) !== jobScopeFingerprint;
+        const lateScopeFailure = async (): Promise<Record<string, unknown>> => {
+          const cleanup = await stopStartedBrokerJob();
+          const message =
+            'The active skill/egress scope changed while the sandbox job was starting, so the job was stopped before it could be used.';
+          endStep(
+            sid,
+            '启动后台进程时范围发生变化',
+            'worker.shell_job',
+            false,
+            message,
+            { skill_scope_changed: true },
+            { command },
+          );
+          return {
+            ok: false,
+            skill_scope_changed: true,
+            error: cleanup.stopped
+              ? message
+              : `${message} The started job could not be stopped; all sandbox tools are blocked until cleanup succeeds.`,
+            ...(cleanup.stopped ? {} : { skill_scope_cleanup_failed: true, job_cleanup_failed: 1 }),
+          };
+        };
+        let startAttempted = false;
         try {
+          const nowIso = new Date().toISOString();
+          // Persist the durable row before contacting the broker so a failed kill after a
+          // partial start (or an insert/scope-persist failure) can never leave an untracked
+          // live broker job outside cleanup and seeding guards.
+          withImmediateTx(ctx.db, () => {
+            ctx.db
+              .prepare(
+                `INSERT INTO sandbox_jobs (
+                   id, run_id, thread_id, broker_job_id, container_name, command_json, workspace_subdir,
+                   approval_id, status, exit_code, output, output_bytes, output_truncated, ports_json,
+                   started_at, last_polled_at, ended_at, expires_at
+                 ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'starting', NULL, '', 0, 0, '[]', ?, ?, NULL, NULL)`,
+              )
+              .run(
+                coreId,
+                spec.runId,
+                spec.threadId,
+                brokerJobId,
+                JSON.stringify([command]),
+                spec.workspaceSubdir,
+                receipt.approval_id,
+                nowIso,
+                nowIso,
+              );
+            persistSandboxJobScope(ctx.db, spec.runId, coreId, jobScopeFingerprint);
+          });
+          startAttempted = true;
           const netOpts = resolveSandboxNetworkOptions();
           const started = await sandbox.startJobWithReceipt(
             {
@@ -3163,6 +3633,7 @@ export function createBuiltinWorkerTools(
             receipt,
             ctx.abortSignal,
           );
+          if (scopeChangedDuringStart()) return await lateScopeFailure();
           if (command.trim()) {
             await sandbox.writeJob({
               job_id: brokerJobId,
@@ -3172,29 +3643,16 @@ export function createBuiltinWorkerTools(
               input_text: `${command}\n`,
             });
           }
-          const coreId = `sbj_${randomUUID().slice(0, 12)}`;
-          const nowIso = new Date().toISOString();
+          if (scopeChangedDuringStart()) return await lateScopeFailure();
+          const runningNow = new Date().toISOString();
           withImmediateTx(ctx.db, () => {
             ctx.db
               .prepare(
-                `INSERT INTO sandbox_jobs (
-                   id, run_id, thread_id, broker_job_id, container_name, command_json, workspace_subdir,
-                   approval_id, status, exit_code, output, output_bytes, output_truncated, ports_json,
-                   started_at, last_polled_at, ended_at, expires_at
-                 ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'running', NULL, '', 0, 0, '[]', ?, ?, NULL, ?)`,
+                `UPDATE sandbox_jobs
+                 SET status = 'running', started_at = ?, last_polled_at = ?, expires_at = ?
+                 WHERE id = ? AND run_id = ?`,
               )
-              .run(
-                coreId,
-                spec.runId,
-                spec.threadId,
-                brokerJobId,
-                JSON.stringify([command]),
-                spec.workspaceSubdir,
-                receipt.approval_id,
-                nowIso,
-                nowIso,
-                started.expires_at,
-              );
+              .run(started.started_at, runningNow, started.expires_at, coreId, spec.runId);
           });
           endStep(
             sid,
@@ -3214,6 +3672,17 @@ export function createBuiltinWorkerTools(
             expires_at: started.expires_at,
           };
         } catch (err) {
+          let cleanupFailed = false;
+          if (startAttempted) {
+            const preStartRejected =
+              err instanceof AiloraError && SANDBOX_PRE_START_REJECTION_CODES.has(err.code);
+            if (preStartRejected) {
+              markJobTerminal('failed');
+            } else {
+              const cleanup = await stopStartedBrokerJob();
+              cleanupFailed = !cleanup.stopped;
+            }
+          }
           const denial = policyDenialFromCaught('shell_job_start', err, {
             ...(command ? { command: command.slice(0, 400) } : {}),
           });
@@ -3227,11 +3696,20 @@ export function createBuiltinWorkerTools(
               { policy_denied: true, reason_code: denial['reason_code'] },
               { command },
             );
-            return denial;
+            return cleanupFailed
+              ? { ...denial, skill_scope_cleanup_failed: true, job_cleanup_failed: 1 }
+              : denial;
           }
-          const msg = err instanceof Error ? err.message : 'Failed to start sandbox job';
+          const baseMsg = err instanceof Error ? err.message : 'Failed to start sandbox job';
+          const msg = cleanupFailed
+            ? `${baseMsg} The started job could not be stopped; all sandbox tools are blocked until cleanup succeeds.`
+            : baseMsg;
           endStep(sid, '启动后台进程失败', 'worker.shell_job', false, msg, {}, {});
-          return { ok: false, error: msg };
+          return {
+            ok: false,
+            error: msg,
+            ...(cleanupFailed ? { skill_scope_cleanup_failed: true, job_cleanup_failed: 1 } : {}),
+          };
         }
       },
     }),
@@ -3266,6 +3744,13 @@ export function createBuiltinWorkerTools(
           )
           .get(job_id, spec.runId) as JobRow | undefined;
         if (!row) return { ok: false, error: `Sandbox job "${job_id}" not found.` };
+        const scopeDenial = sandboxJobScopeDenial(
+          ctx.db,
+          spec.runId,
+          row.id,
+          state.activeSkillScope,
+        );
+        if (scopeDenial) return { ...scopeDenial, job_id: row.id };
         if (!ctx.sandboxClient) {
           return {
             ok: false,
@@ -3320,6 +3805,16 @@ export function createBuiltinWorkerTools(
             expires_at: polled.expires_at,
           };
         } catch (err) {
+          if (isSandboxJobNotFoundError(err)) {
+            reconcileMissingSandboxJob(ctx.db, spec.runId, row.id);
+            return {
+              ok: false,
+              job_missing: true,
+              job_id: row.id,
+              status: 'exited',
+              error: `Sandbox job "${row.id}" is no longer tracked by the sandbox broker (expired or broker restarted); it is no longer running.`,
+            };
+          }
           const denial = policyDenialFromCaught('shell_job_poll', err, { job_id: row.id });
           if (denial) {
             return {
@@ -3357,6 +3852,22 @@ export function createBuiltinWorkerTools(
           .get(job_id, spec.runId) as
           { id: string; broker_job_id: string; approval_id: string; status: string } | undefined;
         if (!row) return { ok: false, error: `Sandbox job "${job_id}" not found.` };
+        const scopeDenial = sandboxJobScopeDenial(
+          ctx.db,
+          spec.runId,
+          row.id,
+          state.activeSkillScope,
+        );
+        if (scopeDenial) return { ...scopeDenial, job_id: row.id };
+        if (!['starting', 'running'].includes(row.status)) {
+          return {
+            ok: false,
+            job_not_running: true,
+            job_id: row.id,
+            status: row.status,
+            error: `Sandbox job "${row.id}" is not running (status: ${row.status}); start a new job instead.`,
+          };
+        }
         if (!ctx.sandboxClient) {
           return {
             ok: false,
@@ -3375,6 +3886,16 @@ export function createBuiltinWorkerTools(
           });
           return { ok: true, job_id: row.id, written_bytes: res.written_bytes };
         } catch (err) {
+          if (isSandboxJobNotFoundError(err)) {
+            reconcileMissingSandboxJob(ctx.db, spec.runId, row.id);
+            return {
+              ok: false,
+              job_missing: true,
+              job_id: row.id,
+              status: 'exited',
+              error: `Sandbox job "${row.id}" is no longer tracked by the sandbox broker (expired or broker restarted); it is no longer running.`,
+            };
+          }
           const denial = policyDenialFromCaught('shell_job_write', err, { job_id: row.id });
           if (denial) return denial;
           return {
@@ -3422,8 +3943,42 @@ export function createBuiltinWorkerTools(
               )
               .run(res.status, nowIso, nowIso, row.id);
           });
+          if (state.sandboxScopeCleanupFailed) {
+            const active = ctx.db
+              .prepare(
+                `SELECT COUNT(*) AS count FROM sandbox_jobs
+                 WHERE run_id = ? AND status IN ('starting', 'running')`,
+              )
+              .get(spec.runId) as { count: number };
+            if (!active.count) {
+              state.sandboxScopeCleanupFailed = false;
+              persistSandboxScopeCleanupLatch(ctx.db, spec.runId, false);
+            }
+          }
           return { ok: true, job_id: row.id, killed: res.killed, status: res.status };
         } catch (err) {
+          if (isSandboxJobNotFoundError(err)) {
+            reconcileMissingSandboxJob(ctx.db, spec.runId, row.id);
+            if (state.sandboxScopeCleanupFailed) {
+              const active = ctx.db
+                .prepare(
+                  `SELECT COUNT(*) AS count FROM sandbox_jobs
+                   WHERE run_id = ? AND status IN ('starting', 'running')`,
+                )
+                .get(spec.runId) as { count: number };
+              if (!active.count) {
+                state.sandboxScopeCleanupFailed = false;
+                persistSandboxScopeCleanupLatch(ctx.db, spec.runId, false);
+              }
+            }
+            return {
+              ok: true,
+              job_id: row.id,
+              killed: false,
+              status: 'exited',
+              reconciled: true,
+            };
+          }
           const denial = policyDenialFromCaught('shell_job_kill', err, { job_id: row.id });
           if (denial) return denial;
           return {
@@ -5692,7 +6247,6 @@ export function createBuiltinWorkerTools(
     'shell_job_poll',
     'shell_job_write',
     'shell_job_kill',
-    'package_install',
     'run_tests',
     'run_build',
     'browser',
@@ -5702,6 +6256,20 @@ export function createBuiltinWorkerTools(
     'finish',
   ]);
   const guarded: Record<string, unknown> = {};
+  let scopeMutexTail: Promise<void> = Promise.resolve();
+  const withScopeMutex = async <T>(run: () => Promise<T>): Promise<T> => {
+    const previous = scopeMutexTail;
+    let release!: () => void;
+    scopeMutexTail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await run();
+    } finally {
+      release();
+    }
+  };
   const goalBound = typeof spec.metadata?.['goal_id'] === 'string';
   for (const [name, entry] of Object.entries(tools)) {
     // ADR-0040 structural profile boundary + defense in depth: tools outside the role
@@ -5719,12 +6287,6 @@ export function createBuiltinWorkerTools(
     ) {
       continue;
     }
-    // ADR-0086: when the frozen package profile reports controlled package installation is
-    // disabled or unconfigured, hide `package_install` from the worker tool schema so the model
-    // sees the true capability boundary upfront (direct handler calls still fail closed).
-    if (name === 'package_install' && role === 'worker' && ctx.packageProfileAvailable === false) {
-      continue;
-    }
     const toolEntry = entry as {
       readonly execute?: (...args: unknown[]) => Promise<unknown>;
     };
@@ -5733,59 +6295,90 @@ export function createBuiltinWorkerTools(
       continue;
     }
     const originalExecute = toolEntry.execute.bind(toolEntry);
+    const invokeGuarded = async (...args: unknown[]): Promise<unknown> => {
+      if (state.pendingApproval || state.pendingCheckpoint || state.pendingPaymentReconfirm) {
+        return {
+          ok: false,
+          skipped: true,
+          ...(state.pendingApproval ? { needs_approval: true } : { awaiting_checkpoint: true }),
+          error: 'Waiting for the user before continuing.',
+        };
+      }
+      if (
+        state.sandboxScopeCleanupFailed &&
+        SANDBOX_TOOLS_BLOCKED_ON_SCOPE_CLEANUP_FAILURE.has(name)
+      ) {
+        return {
+          ok: false,
+          skill_scope_cleanup_failed: true,
+          error:
+            'Sandbox tools are blocked until earlier sandbox jobs are confirmed stopped. Retry read_skill (or shell_job_kill) to finish cleanup, or report back to the user.',
+        };
+      }
+      if (!SKILL_SCOPE_EXEMPT_TOOLS.has(name)) {
+        const skillDenied = checkActiveSkill(name);
+        if (skillDenied) {
+          return {
+            ok: false,
+            skill_scope_denied: true,
+            error: skillDenied,
+          };
+        }
+      }
+      const observeCapabilityBlocked = (result: unknown): unknown => {
+        if (
+          result &&
+          typeof result === 'object' &&
+          (result as Record<string, unknown>)['capability_blocked'] === true
+        ) {
+          const obj = result as Record<string, unknown>;
+          options?.onCapabilityBlocked?.({
+            toolName: name,
+            ...(typeof obj['error_code'] === 'string' ? { code: obj['error_code'] } : {}),
+            ...(typeof obj['error'] === 'string' ? { detail: obj['error'] } : {}),
+          });
+        }
+        return result;
+      };
+      const scopeBefore = SCOPE_POSTCHECK_TOOLS.has(name)
+        ? skillScopeFingerprint(state.activeSkillScope)
+        : null;
+      const verifyScopeUnchanged = (result: unknown): unknown => {
+        if (scopeBefore !== null && skillScopeFingerprint(state.activeSkillScope) !== scopeBefore) {
+          return {
+            ok: false,
+            skill_scope_changed: true,
+            error:
+              'The active skill/egress scope changed while this sandbox command was running; the result is rejected. Re-run it under the current scope.',
+          };
+        }
+        return result;
+      };
+      if (repairIdempotencyKey && repairReplayToolNames.has(name)) {
+        const idemKey = toolIdemKey(name, undefined, {});
+        const replayed = cachedIdempotentResult(idemKey);
+        if (replayed) return observeCapabilityBlocked(replayed);
+        const result = verifyScopeUnchanged(await originalExecute(...args));
+        if (
+          result &&
+          typeof result === 'object' &&
+          (result as Record<string, unknown>)['ok'] !== false
+        ) {
+          rememberIdempotentResult(idemKey, name, result as Record<string, unknown>);
+        }
+        return observeCapabilityBlocked(result);
+      }
+      return observeCapabilityBlocked(verifyScopeUnchanged(await originalExecute(...args)));
+    };
     guarded[name] = {
       ...toolEntry,
       execute: async (...args: unknown[]) => {
         // Defense in depth: every invocation is authorized against the caller's role profile.
         assertToolAllowedForRole(role, name);
-        if (state.pendingApproval || state.pendingCheckpoint || state.pendingPaymentReconfirm) {
-          return {
-            ok: false,
-            skipped: true,
-            ...(state.pendingApproval ? { needs_approval: true } : { awaiting_checkpoint: true }),
-            error: 'Waiting for the user before continuing.',
-          };
+        if (TOOL_SCOPE_MUTEX_NAMES.has(name)) {
+          return withScopeMutex(() => invokeGuarded(...args));
         }
-        if (!SKILL_SCOPE_EXEMPT_TOOLS.has(name)) {
-          const skillDenied = checkActiveSkill(name);
-          if (skillDenied) {
-            return {
-              ok: false,
-              skill_scope_denied: true,
-              error: skillDenied,
-            };
-          }
-        }
-        const observeCapabilityBlocked = (result: unknown): unknown => {
-          if (
-            result &&
-            typeof result === 'object' &&
-            (result as Record<string, unknown>)['capability_blocked'] === true
-          ) {
-            const obj = result as Record<string, unknown>;
-            options?.onCapabilityBlocked?.({
-              toolName: name,
-              ...(typeof obj['error_code'] === 'string' ? { code: obj['error_code'] } : {}),
-              ...(typeof obj['error'] === 'string' ? { detail: obj['error'] } : {}),
-            });
-          }
-          return result;
-        };
-        if (repairIdempotencyKey && repairReplayToolNames.has(name)) {
-          const idemKey = toolIdemKey(name, undefined, {});
-          const replayed = cachedIdempotentResult(idemKey);
-          if (replayed) return observeCapabilityBlocked(replayed);
-          const result = await originalExecute(...args);
-          if (
-            result &&
-            typeof result === 'object' &&
-            (result as Record<string, unknown>)['ok'] !== false
-          ) {
-            rememberIdempotentResult(idemKey, name, result as Record<string, unknown>);
-          }
-          return observeCapabilityBlocked(result);
-        }
-        return observeCapabilityBlocked(await originalExecute(...args));
+        return invokeGuarded(...args);
       },
     };
   }

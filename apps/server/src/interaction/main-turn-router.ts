@@ -51,6 +51,7 @@ import {
 import { toolMetadataFor, toolRequiresRecordedRun, toolsForProfile } from './tool-metadata.js';
 import { serializeToolDefinitionsForBudget } from './tool-budget.js';
 import { createInteractionAgentTools, type DeferredTurnCard, type RunControlFn } from './tools.js';
+import type { QuiesceRunSandboxJobsFn } from '../orchestrator/index.js';
 import type { AgentProfileCard } from '@ailora/protocol';
 import type { ThreadProgressCoordinator } from './progress.js';
 import { resolveTurnControl } from './turn-control.js';
@@ -387,6 +388,7 @@ export class MainTurnRouter {
   private readonly pluginFetchArchive?:
     ((input: { readonly url: string; readonly sha256: string }) => Promise<Buffer>) | undefined;
   private readonly runControl?: RunControlFn | undefined;
+  private readonly quiesceRunSandboxJobs?: QuiesceRunSandboxJobsFn | undefined;
   private readonly progress?: ThreadProgressCoordinator | undefined;
   private readonly runtimeProfiles?:
     (() => Promise<readonly AgentProfileCard[]> | readonly AgentProfileCard[]) | undefined;
@@ -410,6 +412,7 @@ export class MainTurnRouter {
       readonly capabilityBridge?: CapabilityBridge | undefined;
       readonly compactor?: ThreadCompactor | undefined;
       readonly runControl?: RunControlFn | undefined;
+      readonly quiesceRunSandboxJobs?: QuiesceRunSandboxJobsFn | undefined;
       readonly progress?: ThreadProgressCoordinator | undefined;
       readonly pluginFetchArchive?:
         ((input: { readonly url: string; readonly sha256: string }) => Promise<Buffer>) | undefined;
@@ -428,6 +431,7 @@ export class MainTurnRouter {
     this.runtimeProjector = options?.projector;
     this.capabilityBridge = options?.capabilityBridge;
     this.runControl = options?.runControl;
+    this.quiesceRunSandboxJobs = options?.quiesceRunSandboxJobs;
     this.progress = options?.progress;
     this.pluginFetchArchive = options?.pluginFetchArchive;
     this.runtimeProfiles = options?.runtimeProfiles;
@@ -702,6 +706,7 @@ export class MainTurnRouter {
           }
         }
         this.runStore.requestExplicitStop(runIdToStop);
+        await this.quiesceRunSandboxJobs?.([runIdToStop]);
       };
       for (const ar of activeRuns) {
         try {
@@ -962,6 +967,9 @@ export class MainTurnRouter {
         projector: this.runtimeProjector,
         onRunSpawned: this.onRunSpawned,
         runControl: this.runControl,
+        ...(this.quiesceRunSandboxJobs
+          ? { quiesceRunSandboxJobs: this.quiesceRunSandboxJobs }
+          : {}),
         onProgress: (event) => this.progress?.note(event),
         deferCardPersistence: true,
         onDeferredCard: (card) => {

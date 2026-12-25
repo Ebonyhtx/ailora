@@ -73,7 +73,12 @@ import { runAcceptancePipeline } from '../orchestrator/acceptance/index.js';
 import { WatchObserver } from '../watch/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import { buildBuiltinWorkerSystemPrefix } from '../worker/builtin-agent.js';
-import { BuiltinGeneralWorkerAdapter, createBuiltinWorkerTools } from '../worker/index.js';
+import {
+  BuiltinGeneralWorkerAdapter,
+  createBuiltinWorkerTools,
+  hasActiveSandboxJobsForRun,
+  terminateActiveSandboxJobsForRun,
+} from '../worker/index.js';
 import { detectWorkspaceToolchain } from '../worker/acceptance.js';
 import { buildEvaluatorSystemPrompt } from '../worker/evaluator/agent.js';
 import { verifyInteractiveAppHtml } from '../worker/skills/interactive-app.js';
@@ -228,6 +233,8 @@ function createBlockedBuildSandboxClient(h: ReturnType<typeof createHarness>): S
   });
 }
 
+type FakeBrokerFailure = number | { readonly status: number; readonly code: string } | void;
+
 function createFakeSandboxClient(
   h: ReturnType<typeof createHarness>,
   options: {
@@ -236,13 +243,97 @@ function createFakeSandboxClient(
       readonly stdout?: string;
       readonly stderr?: string;
     } | void;
+    readonly onKill?: (jobId: string) => FakeBrokerFailure;
+    readonly onPoll?: (jobId: string) => FakeBrokerFailure;
+    readonly onWrite?: (jobId: string) => FakeBrokerFailure;
+    readonly onStart?: (req: Record<string, unknown>) => void;
     readonly healthResponse?: BrokerHealthResponse;
   } = {},
 ) {
   const execRequests: BrokerExecRequest[] = [];
+  const killRequests: string[] = [];
+  const startRequests: Array<Record<string, unknown>> = [];
+  const writeRequests: Array<Record<string, unknown>> = [];
+  const failureResponse = (outcome: FakeBrokerFailure): Response | null => {
+    if (!outcome) return null;
+    const status = typeof outcome === 'number' ? outcome : outcome.status;
+    if (status < 400) return null;
+    const code = typeof outcome === 'number' ? 'ERR_SANDBOX_BROKER_UNAVAILABLE' : outcome.code;
+    return new Response(
+      JSON.stringify({
+        error: {
+          code,
+          message: 'simulated broker failure',
+          retryable: false,
+          trace_id: 'tr_fake_broker',
+        },
+      }),
+      { status, headers: { 'Content-Type': 'application/json' } },
+    );
+  };
   const fetchFn: typeof fetch = async (input, init) => {
     const url = String(input);
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+    if (url.endsWith('/terminate')) {
+      const jobId = String(body?.job_id ?? '');
+      killRequests.push(jobId);
+      const failure = failureResponse(options.onKill?.(jobId));
+      if (failure) return failure;
+      return new Response(JSON.stringify({ job_id: jobId, killed: true, status: 'killed' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.endsWith('/v1/jobs/start')) {
+      const req = body as Record<string, unknown>;
+      startRequests.push(req);
+      options.onStart?.(req);
+      const nowMs = Date.now();
+      const ttlMs = typeof req['ttl_ms'] === 'number' ? req['ttl_ms'] : 60_000;
+      return new Response(
+        JSON.stringify({
+          job_id: req['job_id'],
+          status: 'running',
+          started_at: new Date(nowMs).toISOString(),
+          expires_at: new Date(nowMs + ttlMs).toISOString(),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.endsWith('/write')) {
+      const req = body as Record<string, unknown>;
+      writeRequests.push(req);
+      const failure = failureResponse(options.onWrite?.(String(req['job_id'] ?? '')));
+      if (failure) return failure;
+      return new Response(
+        JSON.stringify({
+          job_id: req['job_id'],
+          written_bytes: Buffer.byteLength(String(req['input_text'] ?? ''), 'utf8'),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.endsWith('/poll')) {
+      const req = body as Record<string, unknown>;
+      const failure = failureResponse(options.onPoll?.(String(req['job_id'] ?? '')));
+      if (failure) return failure;
+      const nowIso = new Date().toISOString();
+      return new Response(
+        JSON.stringify({
+          job_id: req['job_id'],
+          status: 'running',
+          exit_code: null,
+          output: 'server listening on 8000\n',
+          output_bytes: 25,
+          output_truncated: false,
+          ports: [8000],
+          started_at: nowIso,
+          ended_at: null,
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
     if (url.endsWith('/v1/health')) {
       return new Response(
         JSON.stringify(
@@ -319,7 +410,7 @@ function createFakeSandboxClient(
       .digest('hex');
     return approval_token === expected;
   };
-  return { client, execRequests, verifyExecToken };
+  return { client, execRequests, killRequests, startRequests, writeRequests, verifyExecToken };
 }
 
 function spawnWorkerRun(
@@ -377,6 +468,35 @@ function makeWorkerSpec(runId: string, title: string, intent: string) {
   };
 }
 
+function insertActiveSandboxJob(
+  h: ReturnType<typeof createHarness>,
+  runId: string,
+  id: string,
+  brokerJobId = `sj_${id}`,
+): void {
+  const nowIso = '2026-12-25T00:00:00.000Z';
+  h.db
+    .prepare(
+      `INSERT INTO sandbox_jobs (
+         id, run_id, thread_id, broker_job_id, container_name, command_json, workspace_subdir,
+         approval_id, status, exit_code, output, output_bytes, output_truncated, ports_json,
+         started_at, last_polled_at, ended_at, expires_at
+       ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'running', NULL, '', 0, 0, '[]', ?, ?, NULL, ?)`,
+    )
+    .run(
+      id,
+      runId,
+      'thread_main',
+      brokerJobId,
+      JSON.stringify(['sh']),
+      `tasks/${runId}`,
+      `apr_${id}`,
+      nowIso,
+      nowIso,
+      '2026-12-25T00:10:00.000Z',
+    );
+}
+
 describe('ADR-0086: controlled sandbox package install, single app contract, loop guard & lifecycle', () => {
   it('derives accurate build_profile capability truth across broker health states while keeping historical package_profile helpers compatible (ADR-0088)', async () => {
     expect(deriveBuildProfileCapability(makeSandboxStatus())).toEqual({
@@ -421,8 +541,14 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       available: false,
       unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
     });
-    // Historical package_profile helper stays read-compatible.
+    // Historical package_profile helper stays read-compatible, but an older broker without
+    // build_profile must not be sent network_profile:'build' by new core.
     expect(derivePackageProfileCapability(makeSandboxStatus()).available).toBe(true);
+    expect(deriveBuildProfileCapability(makeSandboxStatus({ build_profile: null }))).toMatchObject({
+      available: false,
+      enabled: false,
+      unavailable_code: 'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
+    });
 
     const h = createHarness();
     const rig = createFakeSandboxClient(h);
@@ -467,6 +593,20 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         last_checked_at: null,
       }),
     ).toBeNull();
+    // Mixed-version broker shape: sandbox ready but build_profile omitted (legacy package_profile true)
+    // must NOT advertise build network to the main model.
+    expect(
+      formatRuntimeCapabilitiesLine(
+        makeSandboxStatus({
+          build_profile: null,
+          package_profile: {
+            enabled: true,
+            registry_configured: true,
+            cache_dir: '/var/lib/ailora/cache/packages',
+          },
+        }),
+      ),
+    ).toContain('build_network=disabled (disabled_by_deployment');
   });
 
   it('freezes worker.build_profile.v1 per run, honors historical worker.package_profile.v1 rows, scopes custom-skill egress, and serializes build slots via FIFO queue (ADR-0088)', async () => {
@@ -506,7 +646,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       .get(runDisabled.id, RUN_BUILD_PROFILE_CONTEXT_KEY) as { value_json: string } | undefined;
     expect(storedRow).toBeTruthy();
 
-    // Historical ADR-0086 run_context row (`worker.package_profile.v1`) falls back cleanly on resume.
+    // Historical ADR-0086 run_context row (`worker.package_profile.v1`) stays on its cache
+    // decision but fails closed offline for the new generic build network on resume.
     const legacyRun = spawnWorkerRun(h.store, 'build:legacy:pkg-profile');
     h.db
       .prepare(
@@ -517,17 +658,19 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         legacyRun.id,
         RUN_PACKAGE_PROFILE_CONTEXT_KEY,
         JSON.stringify({
-          available: false,
-          enabled: false,
-          registry_configured: false,
+          available: true,
+          enabled: true,
+          registry_configured: true,
           cache_configured: true,
-          unavailable_code: 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
+          unavailable_code: undefined,
         }),
       );
     const legacyResolved = resolveFrozenRunBuildProfile(h.db, legacyRun.id, () =>
       deriveBuildProfileCapability(makeSandboxStatus()),
     );
     expect(legacyResolved.available).toBe(false);
+    expect(legacyResolved.enabled).toBe(false);
+    expect(legacyResolved.cache_configured).toBe(true);
     expect(legacyResolved.unavailable_code).toBe('ERR_SANDBOX_BUILD_NETWORK_DISABLED');
 
     const rig = createFakeSandboxClient(h);
@@ -2849,5 +2992,876 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     const resA = await pA;
     expect(resA['ok']).toBe(true);
     expect(dispatchedCount).toBe(1);
+  });
+
+  it('keeps later build waiters behind the active slot when a middle waiter aborts', async () => {
+    const gates = new Map<string, () => void>();
+    const started: string[] = [];
+    let active = 0;
+    let maxActive = 0;
+    const client = new SandboxBrokerClient({
+      baseUrl: 'http://sandbox-broker.test:9001',
+      brokerSecret: BROKER_SECRET,
+      fetchFn: async (_input, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { job_id: string };
+        started.push(body.job_id);
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        try {
+          await new Promise<void>((resolve) => gates.set(body.job_id, resolve));
+          return new Response(
+            JSON.stringify({
+              job_id: body.job_id,
+              exit_code: 0,
+              timed_out: false,
+              oom_killed: false,
+              stdout: 'ok\n',
+              stderr: '',
+              truncated: false,
+              duration_ms: 1,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        } finally {
+          active -= 1;
+        }
+      },
+    });
+    const runBuild = (jobId: string, abortController?: AbortController) =>
+      client.execJobWithReceipt(
+        {
+          job_id: jobId,
+          run_id: 'run_queue_test',
+          image: 'ghcr.io/ebonyhtx/ailora-sandbox:latest',
+          command: ['true'],
+          env_safe: {},
+          memory_mb: 512,
+          cpus: 1,
+          pids_limit: 64,
+          timeout_ms: 1000,
+          workspace_subdir: 'tasks/run_queue_test',
+          sandbox_profile: 'build',
+          network_profile: 'build',
+        },
+        {
+          approval_id: 'auto:own_workspace:worker_build_run:run_queue_test',
+          use_case: 'worker_build_run',
+          destination: 'tasks/run_queue_test',
+          run_id: 'run_queue_test',
+        },
+        abortController?.signal,
+      );
+
+    const pA = runBuild('job_build_a');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(started).toEqual(['job_build_a']);
+    const abortB = new AbortController();
+    const pB = runBuild('job_build_b', abortB);
+    await new Promise((r) => setTimeout(r, 10));
+    const pC = runBuild('job_build_c');
+    await new Promise((r) => setTimeout(r, 10));
+    abortB.abort(new Error('cancelled'));
+    await expect(pB).rejects.toThrow('cancelled');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(started).toEqual(['job_build_a']);
+    expect(active).toBe(1);
+
+    gates.get('job_build_a')!();
+    await pA;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(started).toEqual(['job_build_a', 'job_build_c']);
+    expect(active).toBe(1);
+    gates.get('job_build_c')!();
+    await pC;
+    expect(maxActive).toBe(1);
+  });
+
+  it('keeps custom skill containment sticky across read_skill activation and restore, terminating active jobs on narrowing (ADR-0088)', async () => {
+    const h = createHarness();
+    const run = spawnWorkerRun(h.store, 'build:scope:sticky');
+    const rig = createFakeSandboxClient(h);
+    const nowIso = '2026-12-25T00:00:00.000Z';
+    h.db
+      .prepare(
+        `INSERT INTO sandbox_jobs (
+           id, run_id, thread_id, broker_job_id, container_name, command_json, workspace_subdir,
+           approval_id, status, exit_code, output, output_bytes, output_truncated, ports_json,
+           started_at, last_polled_at, ended_at, expires_at
+         ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'running', NULL, '', 0, 0, '[]', ?, ?, NULL, ?)`,
+      )
+      .run(
+        'sbj_scope_kill',
+        run.id,
+        'thread_main',
+        'sj_scope_kill',
+        JSON.stringify(['sh']),
+        `tasks/${run.id}`,
+        'apr_scope_kill',
+        nowIso,
+        nowIso,
+        '2026-12-25T00:10:00.000Z',
+      );
+    const spec = makeWorkerSpec(run.id, 'Sticky custom scope', 'Keep containment');
+    const toolset = createBuiltinWorkerTools(spec, {
+      db: h.db,
+      dataDir: h.dir,
+      gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
+      approvalGate: h.approvalGate,
+      sandboxClient: rig.client,
+      sandboxAvailable: true,
+      buildProfileAvailable: true,
+      abortSignal: new AbortController().signal,
+      drainSteers: () => [],
+    });
+    toolset.state.activeSkillScope = {
+      slug: 'custom-wide',
+      name: 'Custom Wide',
+      allowed_tools: ['shell', 'web_fetch', 'finish'],
+      egress_domains: ['api.example.com'],
+      verified: true,
+      custom: true,
+    };
+    type Exec = (input: unknown) => Promise<Record<string, unknown>>;
+    const execTool = (name: string, input: unknown) =>
+      (toolset.tools[name as keyof typeof toolset.tools] as unknown as { execute: Exec }).execute(
+        input,
+      );
+
+    const loaded = await execTool('read_skill', { slug: 'interactive-app' });
+    expect(loaded['ok']).toBe(true);
+    expect(loaded['activated']).toBe(true);
+    expect(loaded['terminated_jobs']).toBe(1);
+    expect(rig.killRequests).toEqual(['sj_scope_kill']);
+    const killedRow = h.db
+      .prepare('SELECT status FROM sandbox_jobs WHERE id = ?')
+      .get('sbj_scope_kill') as { status: string };
+    expect(killedRow.status).toBe('killed');
+    expect(toolset.state.activeSkillScope).toMatchObject({
+      allowed_tools: ['shell', 'finish'],
+      egress_domains: [],
+      verified: true,
+      custom: true,
+    });
+
+    // Narrowed custom scope keeps shell offline even though the deployment build network is on.
+    const shellRes = await execTool('shell', { command: 'echo narrowed', timeout_sec: 15 });
+    expect(shellRes['ok']).toBe(true);
+    expect(rig.execRequests.at(-1)?.network_profile).toBe('none');
+
+    // A new tool session for the same run (pause/checkpoint resume) restores the persisted scope.
+    const resumed = createBuiltinWorkerTools(spec, {
+      db: h.db,
+      dataDir: h.dir,
+      gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
+      approvalGate: h.approvalGate,
+      sandboxClient: rig.client,
+      sandboxAvailable: true,
+      buildProfileAvailable: true,
+      abortSignal: new AbortController().signal,
+      drainSteers: () => [],
+    });
+    expect(resumed.state.activeSkillScope).toMatchObject({
+      allowed_tools: ['shell', 'finish'],
+      egress_domains: [],
+      verified: true,
+      custom: true,
+    });
+  });
+
+  it('serializes read_skill against concurrent sandbox tool calls so a job cannot start under a stale wider scope (ADR-0088)', async () => {
+    const h = createHarness();
+    const run = spawnWorkerRun(h.store, 'build:scope:race');
+    const rig = createFakeSandboxClient(h);
+    const spec = makeWorkerSpec(run.id, 'Concurrent scope race', 'No wider egress job');
+    const toolset = createBuiltinWorkerTools(spec, {
+      db: h.db,
+      dataDir: h.dir,
+      gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
+      approvalGate: h.approvalGate,
+      sandboxClient: rig.client,
+      sandboxAvailable: true,
+      buildProfileAvailable: true,
+      abortSignal: new AbortController().signal,
+      drainSteers: () => [],
+    });
+    toolset.state.activeSkillScope = {
+      slug: 'custom-wide',
+      name: 'Custom Wide',
+      allowed_tools: ['shell', 'shell_job_start', 'finish'],
+      egress_domains: ['api.example.com'],
+      verified: true,
+      custom: true,
+    };
+    type Exec = (input: unknown) => Promise<Record<string, unknown>>;
+    const execTool = (name: string, input: unknown) =>
+      (toolset.tools[name as keyof typeof toolset.tools] as unknown as { execute: Exec }).execute(
+        input,
+      );
+
+    // Same-step parallel calls: shell_job_start was invoked first and would otherwise capture the
+    // wider custom scope before read_skill narrows and cleans up.
+    const startPromise = execTool('shell_job_start', {
+      command: 'python3 -m http.server 8000',
+      ttl_sec: 60,
+    });
+    const readPromise = execTool('read_skill', { slug: 'interactive-app' });
+    const [startRes, readRes] = await Promise.all([startPromise, readPromise]);
+    expect(startRes['ok']).toBe(true);
+    expect(readRes['ok']).toBe(true);
+    expect(readRes['terminated_jobs']).toBe(1);
+    expect(rig.startRequests).toHaveLength(1);
+    expect(rig.startRequests[0]?.['network_profile']).toBe('build');
+    expect(rig.startRequests[0]?.['egress_allowlist']).toEqual(
+      expect.arrayContaining(['api.example.com', '*.api.example.com']),
+    );
+    expect(rig.killRequests).toHaveLength(1);
+    const row = h.db
+      .prepare('SELECT status FROM sandbox_jobs WHERE id = ?')
+      .get(String(startRes['job_id'])) as { status: string };
+    expect(row.status).toBe('killed');
+  });
+
+  it('fails closed when scope narrowing cannot stop old jobs and rejects jobs whose stored scope no longer matches (ADR-0088)', async () => {
+    const h = createHarness();
+    const run = spawnWorkerRun(h.store, 'build:scope:cleanup-fail');
+    let failKill = true;
+    const rig = createFakeSandboxClient(h, { onKill: () => (failKill ? 503 : undefined) });
+    const nowIso = '2026-12-25T00:00:00.000Z';
+    h.db
+      .prepare(
+        `INSERT INTO sandbox_jobs (
+           id, run_id, thread_id, broker_job_id, container_name, command_json, workspace_subdir,
+           approval_id, status, exit_code, output, output_bytes, output_truncated, ports_json,
+           started_at, last_polled_at, ended_at, expires_at
+         ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'running', NULL, '', 0, 0, '[]', ?, ?, NULL, ?)`,
+      )
+      .run(
+        'sbj_scope_stuck',
+        run.id,
+        'thread_main',
+        'sj_scope_stuck',
+        JSON.stringify(['sh']),
+        `tasks/${run.id}`,
+        'apr_scope_stuck',
+        nowIso,
+        nowIso,
+        '2026-12-25T00:10:00.000Z',
+      );
+    const spec = makeWorkerSpec(run.id, 'Scope cleanup failure', 'Fail closed on stuck jobs');
+    const toolset = createBuiltinWorkerTools(spec, {
+      db: h.db,
+      dataDir: h.dir,
+      gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
+      approvalGate: h.approvalGate,
+      sandboxClient: rig.client,
+      sandboxAvailable: true,
+      buildProfileAvailable: true,
+      abortSignal: new AbortController().signal,
+      drainSteers: () => [],
+    });
+    toolset.state.activeSkillScope = {
+      slug: 'custom-wide',
+      name: 'Custom Wide',
+      allowed_tools: [
+        'shell',
+        'shell_job_start',
+        'shell_job_poll',
+        'shell_job_write',
+        'shell_job_kill',
+        'finish',
+      ],
+      egress_domains: ['api.example.com'],
+      verified: true,
+      custom: true,
+    };
+    type Exec = (input: unknown) => Promise<Record<string, unknown>>;
+    const execTool = (name: string, input: unknown) =>
+      (toolset.tools[name as keyof typeof toolset.tools] as unknown as { execute: Exec }).execute(
+        input,
+      );
+
+    const loaded = await execTool('read_skill', { slug: 'interactive-app' });
+    expect(loaded['ok']).toBe(false);
+    expect(loaded['skill_scope_cleanup_failed']).toBe(true);
+    expect(toolset.state.sandboxScopeCleanupFailed).toBe(true);
+    const stuck = h.db
+      .prepare('SELECT status FROM sandbox_jobs WHERE id = ?')
+      .get('sbj_scope_stuck') as { status: string };
+    expect(stuck.status).toBe('running');
+
+    const blocked = await execTool('shell', { command: 'echo blocked', timeout_sec: 15 });
+    expect(blocked).toMatchObject({ ok: false, skill_scope_cleanup_failed: true });
+
+    // Once the operator/model confirms the kill, the latch clears and sandbox tools resume.
+    failKill = false;
+    const killed = await execTool('shell_job_kill', { job_id: 'sbj_scope_stuck' });
+    expect(killed['ok']).toBe(true);
+    expect(toolset.state.sandboxScopeCleanupFailed).toBe(false);
+    const allowedAgain = await execTool('shell', { command: 'echo allowed', timeout_sec: 15 });
+    expect(allowedAgain['ok']).toBe(true);
+
+    // A job started under another scope fingerprint cannot be polled/written after narrowing.
+    const started = await execTool('shell_job_start', { command: 'sleep 30', ttl_sec: 60 });
+    expect(started['ok']).toBe(true);
+    const jobId = String(started['job_id']);
+    const pollOk = await execTool('shell_job_poll', { job_id: jobId, tail_chars: 200 });
+    expect(pollOk['ok']).toBe(true);
+    toolset.state.activeSkillScope = {
+      ...toolset.state.activeSkillScope!,
+      egress_domains: ['narrow.example.com'],
+    };
+    const pollDenied = await execTool('shell_job_poll', { job_id: jobId, tail_chars: 200 });
+    expect(pollDenied).toMatchObject({ ok: false, skill_scope_changed: true });
+    const writeDenied = await execTool('shell_job_write', {
+      job_id: jobId,
+      input_text: 'exit\n',
+    });
+    expect(writeDenied).toMatchObject({ ok: false, skill_scope_changed: true });
+    await execTool('shell_job_kill', { job_id: jobId });
+    toolset.state.activeSkillScope = {
+      ...toolset.state.activeSkillScope!,
+      egress_domains: [],
+    };
+    const writeEnded = await execTool('shell_job_write', {
+      job_id: jobId,
+      input_text: 'exit\n',
+    });
+    expect(writeEnded).toMatchObject({ ok: false, job_not_running: true });
+  });
+
+  it('fails closed when a legacy run only persisted a skill slug that no longer resolves (ADR-0088)', () => {
+    const h = createHarness();
+    const run = spawnWorkerRun(h.store, 'build:scope:legacy-missing');
+    h.db
+      .prepare(
+        `INSERT INTO run_context (run_id, key, value_json, updated_at)
+         VALUES (?, 'active_skill_slug', ?, ?)`,
+      )
+      .run(run.id, JSON.stringify({ slug: 'deleted-custom-skill' }), '2026-12-25T00:00:00.000Z');
+    const spec = makeWorkerSpec(run.id, 'Legacy missing skill', 'Deny all tools');
+    const toolset = createBuiltinWorkerTools(spec, {
+      db: h.db,
+      dataDir: h.dir,
+      gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
+      approvalGate: h.approvalGate,
+      abortSignal: new AbortController().signal,
+      drainSteers: () => [],
+    });
+    expect(toolset.state.activeSkillScope).toMatchObject({
+      allowed_tools: [],
+      egress_domains: [],
+      verified: true,
+      custom: true,
+    });
+    expect(toolset.state.activeSkillScope?.name).toContain('Unavailable skill');
+  });
+
+  it('keeps persistent sandbox jobs alive for user-paused runs but quiesces terminal cancellations (ADR-0088)', async () => {
+    const h = createHarness();
+    const runPaused = spawnWorkerRun(h.store, 'build:pause:keep');
+    const runCancelled = spawnWorkerRun(h.store, 'build:pause:cancel');
+    h.db.prepare("UPDATE runs SET status = 'paused' WHERE id = ?").run(runPaused.id);
+    h.db.prepare("UPDATE runs SET status = 'cancelled' WHERE id = ?").run(runCancelled.id);
+    const nowIso = '2026-12-25T00:00:00.000Z';
+    const insertJob = (id: string, runId: string, brokerId: string) => {
+      h.db
+        .prepare(
+          `INSERT INTO sandbox_jobs (
+             id, run_id, thread_id, broker_job_id, container_name, command_json, workspace_subdir,
+             approval_id, status, exit_code, output, output_bytes, output_truncated, ports_json,
+             started_at, last_polled_at, ended_at, expires_at
+           ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'running', NULL, '', 0, 0, '[]', ?, ?, NULL, ?)`,
+        )
+        .run(
+          id,
+          runId,
+          'thread_main',
+          brokerId,
+          JSON.stringify(['sh']),
+          `tasks/${runId}`,
+          `apr_${id}`,
+          nowIso,
+          nowIso,
+          '2026-12-25T00:10:00.000Z',
+        );
+    };
+    insertJob('sbj_paused_keep', runPaused.id, 'sj_paused_keep');
+    insertJob('sbj_cancelled_kill', runCancelled.id, 'sj_cancelled_kill');
+    const rig = createFakeSandboxClient(h);
+    const adapter = new BuiltinGeneralWorkerAdapter();
+    const pausedAbort = new AbortController();
+    pausedAbort.abort();
+    const pausedResult = await adapter.execute(
+      makeWorkerSpec(runPaused.id, 'Paused run', 'Keep jobs'),
+      {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
+        approvalGate: h.approvalGate,
+        sandboxClient: rig.client,
+        abortSignal: pausedAbort.signal,
+        drainSteers: () => [],
+      },
+    );
+    expect(pausedResult.status).toBe('cancelled');
+    expect(rig.killRequests).toEqual([]);
+    const kept = h.db
+      .prepare('SELECT status FROM sandbox_jobs WHERE id = ?')
+      .get('sbj_paused_keep') as { status: string };
+    expect(kept.status).toBe('running');
+
+    const cancelledAbort = new AbortController();
+    cancelledAbort.abort();
+    const cancelledResult = await adapter.execute(
+      makeWorkerSpec(runCancelled.id, 'Cancelled run', 'Quiesce jobs'),
+      {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
+        approvalGate: h.approvalGate,
+        sandboxClient: rig.client,
+        abortSignal: cancelledAbort.signal,
+        drainSteers: () => [],
+      },
+    );
+    expect(cancelledResult.status).toBe('cancelled');
+    expect(rig.killRequests).toEqual(['sj_cancelled_kill']);
+    const killed = h.db
+      .prepare('SELECT status FROM sandbox_jobs WHERE id = ?')
+      .get('sbj_cancelled_kill') as { status: string };
+    expect(killed.status).toBe('killed');
+  });
+
+  it('keeps persistent jobs when user pause aborts an in-flight model call, including pause→resume race (ADR-0088)', async () => {
+    const h = createHarness();
+    const rig = createFakeSandboxClient(h);
+    const runScenario = async (
+      key: string,
+      jobId: string,
+      resumeImmediately: boolean,
+    ): Promise<{ readonly runId: string; readonly jobId: string }> => {
+      const run = spawnWorkerRun(h.store, key);
+      insertActiveSandboxJob(h, run.id, jobId);
+      let markStarted!: () => void;
+      const startedPromise = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const gateway = createMockGateway(h, async () => {
+        markStarted();
+        await gate;
+        const abortErr = new Error('The operation was aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      });
+      const worker = new RunWorker(h.db, h.store, gateway, undefined, {
+        dataDir: h.dir,
+        approvalGate: h.approvalGate,
+        sandboxClient: rig.client,
+      });
+      const drain = worker.drainQueuedRuns(1);
+      await startedPromise;
+      worker.getPool().interruptRun(run.id, 'user_paused');
+      if (resumeImmediately) {
+        worker.getPool().resumeRun(run.id, 'resumed');
+      }
+      release();
+      await drain;
+      return { runId: run.id, jobId };
+    };
+
+    const paused = await runScenario('pause:inflight:abort', 'sbj_pause_inflight', false);
+    expect(h.store.requireRun(paused.runId).status).toBe('paused');
+    const pausedJob = h.db
+      .prepare('SELECT status FROM sandbox_jobs WHERE id = ?')
+      .get(paused.jobId) as { status: string };
+    expect(pausedJob.status).toBe('running');
+
+    const resumed = await runScenario('pause:resume:race', 'sbj_pause_resume', true);
+    expect(h.store.requireRun(resumed.runId).status).toBe('running');
+    const resumedJob = h.db
+      .prepare('SELECT status FROM sandbox_jobs WHERE id = ?')
+      .get(resumed.jobId) as { status: string };
+    expect(resumedJob.status).toBe('running');
+    expect(rig.killRequests).toEqual([]);
+  });
+
+  it('quiesces retained persistent jobs when a suspended run is explicitly cancelled (ADR-0088)', async () => {
+    const h = createHarness();
+    const run = spawnWorkerRun(h.store, 'suspend:explicit-cancel');
+    h.db.prepare("UPDATE runs SET status = 'awaiting_approval' WHERE id = ?").run(run.id);
+    insertActiveSandboxJob(h, run.id, 'sbj_suspended_cancel', 'sj_suspended_cancel');
+    const rig = createFakeSandboxClient(h);
+    const worker = new RunWorker(
+      h.db,
+      h.store,
+      createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
+      undefined,
+      {
+        dataDir: h.dir,
+        approvalGate: h.approvalGate,
+        sandboxClient: rig.client,
+      },
+    );
+    const stopped = h.store.requestExplicitStop(run.id, '2026-12-25T00:00:00.000Z');
+    expect(stopped.status).toBe('cancelled');
+    await worker.quiesceRunSandboxJobs(run.id);
+    expect(rig.killRequests).toEqual(['sj_suspended_cancel']);
+    const row = h.db
+      .prepare('SELECT status FROM sandbox_jobs WHERE id = ?')
+      .get('sbj_suspended_cancel') as { status: string };
+    expect(row.status).toBe('killed');
+  });
+
+  it('quiesces retained persistent jobs when watchdog escalates a suspended run (ADR-0088)', async () => {
+    const h = createHarness();
+    const run = spawnWorkerRun(h.store, 'watchdog:suspended-quiesce', {
+      createdAt: '2026-12-25T00:00:00.000Z',
+      timeoutMs: 60_000,
+    });
+    h.store.transitionRun(run.id, 'running', {
+      leaseOwner: 'worker-1',
+      leaseExpiresAt: '2026-12-25T00:10:00.000Z',
+      nowIso: '2026-12-25T00:00:01.000Z',
+    });
+    h.store.transitionRun(run.id, 'awaiting_approval', {
+      reason: 'approval_required',
+      nowIso: '2026-12-25T00:00:02.000Z',
+    });
+    insertActiveSandboxJob(h, run.id, 'sbj_watchdog_suspend', 'sj_watchdog_suspend');
+    const rig = createFakeSandboxClient(h);
+    const worker = new RunWorker(
+      h.db,
+      h.store,
+      createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
+      undefined,
+      {
+        dataDir: h.dir,
+        approvalGate: h.approvalGate,
+        sandboxClient: rig.client,
+      },
+    );
+    const nowIso = '2026-12-25T00:05:00.000Z';
+    const finding = inspectActiveRunsReadOnly(h.db, Date.parse(nowIso)).find(
+      (item) => item.runId === run.id && item.reason === 'timeout_exceeded',
+    );
+    expect(finding).toBeDefined();
+    const transitioned = enforceWatchdogFindings(h.store, [finding!], nowIso, {
+      onRunTransitioned: (event) => {
+        worker.notifyWatchdogFailure({
+          run: event.run,
+          failureSummary: event.failureSummary,
+          nowIso: event.nowIso,
+        });
+      },
+    });
+    expect(transitioned).toBe(1);
+    expect(h.store.requireRun(run.id).status).toBe('escalated');
+    for (let attempt = 0; attempt < 100 && rig.killRequests.length === 0; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(rig.killRequests).toEqual(['sj_watchdog_suspend']);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(hasActiveSandboxJobsForRun(h.db, run.id)).toBe(false);
+    const row = h.db
+      .prepare('SELECT status FROM sandbox_jobs WHERE id = ?')
+      .get('sbj_watchdog_suspend') as { status: string };
+    expect(row.status).toBe('killed');
+  });
+
+  it('reconciles broker-confirmed missing jobs as terminal instead of blocking cleanup and seeding forever (ADR-0088)', async () => {
+    const h = createHarness();
+    const run = spawnWorkerRun(h.store, 'jobs:not-found:reconcile');
+    insertActiveSandboxJob(h, run.id, 'sbj_gone_poll', 'sj_gone_poll');
+    const rig = createFakeSandboxClient(h, {
+      onPoll: () => ({ status: 404, code: 'ERR_NOT_FOUND' }),
+      onKill: () => ({ status: 404, code: 'ERR_NOT_FOUND' }),
+    });
+    const spec = makeWorkerSpec(run.id, 'Missing broker job', 'Reconcile absence');
+    const toolset = createBuiltinWorkerTools(spec, {
+      db: h.db,
+      dataDir: h.dir,
+      gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
+      approvalGate: h.approvalGate,
+      sandboxClient: rig.client,
+      sandboxAvailable: true,
+      buildProfileAvailable: true,
+      abortSignal: new AbortController().signal,
+      drainSteers: () => [],
+    });
+    type Exec = (input: unknown) => Promise<Record<string, unknown>>;
+    const execTool = (name: string, input: unknown) =>
+      (toolset.tools[name as keyof typeof toolset.tools] as unknown as { execute: Exec }).execute(
+        input,
+      );
+    const polled = await execTool('shell_job_poll', {
+      job_id: 'sbj_gone_poll',
+      tail_chars: 200,
+    });
+    expect(polled).toMatchObject({ ok: false, job_missing: true, status: 'exited' });
+    expect(hasActiveSandboxJobsForRun(h.db, run.id)).toBe(false);
+
+    insertActiveSandboxJob(h, run.id, 'sbj_gone_kill', 'sj_gone_kill');
+    toolset.state.sandboxScopeCleanupFailed = true;
+    const killed = await execTool('shell_job_kill', { job_id: 'sbj_gone_kill' });
+    expect(killed).toMatchObject({
+      ok: true,
+      reconciled: true,
+      killed: false,
+      status: 'exited',
+    });
+    expect(toolset.state.sandboxScopeCleanupFailed).toBe(false);
+
+    insertActiveSandboxJob(h, run.id, 'sbj_gone_cleanup', 'sj_gone_cleanup');
+    const cleanup = await terminateActiveSandboxJobsForRun({
+      db: h.db,
+      runId: run.id,
+      sandboxClient: rig.client,
+    });
+    expect(cleanup).toMatchObject({ killed: 0, reconciled: 1, failed: 0, remaining: 0 });
+    expect(hasActiveSandboxJobsForRun(h.db, run.id)).toBe(false);
+  });
+
+  it('persists the cleanup latch across sessions and tracks partial-start jobs before broker contact (ADR-0088)', async () => {
+    const h = createHarness();
+    const run = spawnWorkerRun(h.store, 'scope:durable-latch');
+    const scope = {
+      slug: 'custom-wide',
+      name: 'Custom Wide',
+      allowed_tools: ['shell', 'shell_job_start', 'finish'],
+      egress_domains: ['api.example.com'],
+      verified: true,
+      custom: true,
+    };
+    h.db
+      .prepare(
+        `INSERT INTO run_context (run_id, key, value_json, updated_at)
+         VALUES (?, 'active_skill_scope', ?, ?)`,
+      )
+      .run(run.id, JSON.stringify(scope), '2026-12-25T00:00:00.000Z');
+    const sessionRef: { current?: ReturnType<typeof createBuiltinWorkerTools> } = {};
+    let failKill = true;
+    const rig = createFakeSandboxClient(h, {
+      onStart: () => {
+        const current = sessionRef.current;
+        if (current?.state.activeSkillScope) {
+          current.state.activeSkillScope = {
+            ...current.state.activeSkillScope,
+            egress_domains: ['narrow.example.com'],
+          };
+        }
+      },
+      onKill: () => (failKill ? 503 : { status: 404, code: 'ERR_NOT_FOUND' }),
+    });
+    const spec = makeWorkerSpec(run.id, 'Partial start cleanup', 'Track pre-start row');
+    const makeCtx = () => ({
+      db: h.db,
+      dataDir: h.dir,
+      gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
+      approvalGate: h.approvalGate,
+      sandboxClient: rig.client,
+      sandboxAvailable: true,
+      buildProfileAvailable: true,
+      abortSignal: new AbortController().signal,
+      drainSteers: () => [],
+    });
+    type Exec = (input: unknown) => Promise<Record<string, unknown>>;
+    const execToolFor = (
+      session: ReturnType<typeof createBuiltinWorkerTools>,
+      name: string,
+      input: unknown,
+    ) =>
+      (session.tools[name as keyof typeof session.tools] as unknown as { execute: Exec }).execute(
+        input,
+      );
+
+    const toolset = createBuiltinWorkerTools(spec, makeCtx());
+    sessionRef.current = toolset;
+    const startRes = await execToolFor(toolset, 'shell_job_start', {
+      command: 'sleep 30',
+      ttl_sec: 60,
+    });
+    expect(startRes).toMatchObject({
+      ok: false,
+      skill_scope_changed: true,
+      skill_scope_cleanup_failed: true,
+    });
+    expect(toolset.state.sandboxScopeCleanupFailed).toBe(true);
+    const rows = h.db
+      .prepare('SELECT id, status FROM sandbox_jobs WHERE run_id = ?')
+      .all(run.id) as Array<{ id: string; status: string }>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.status).toBe('starting');
+    expect(hasActiveSandboxJobsForRun(h.db, run.id)).toBe(true);
+
+    const resumed = createBuiltinWorkerTools(spec, makeCtx());
+    expect(resumed.state.sandboxScopeCleanupFailed).toBe(true);
+    failKill = false;
+    const loaded = await execToolFor(resumed, 'read_skill', { slug: 'interactive-app' });
+    expect(loaded['ok']).toBe(true);
+    expect(loaded['terminated_jobs']).toBe(1);
+    expect(resumed.state.sandboxScopeCleanupFailed).toBe(false);
+    expect(hasActiveSandboxJobsForRun(h.db, run.id)).toBe(false);
+    const marker = h.db
+      .prepare(
+        "SELECT value_json FROM run_context WHERE run_id = ? AND key = 'sandbox_scope_cleanup_latch'",
+      )
+      .get(run.id) as { value_json: string } | undefined;
+    expect(marker).toBeUndefined();
+  });
+
+  it('fails closed on malformed legacy skill context while keeping legacy system playbooks non-restrictive (ADR-0088)', () => {
+    const h = createHarness();
+    const badLegacyValues = ['{}', '[]', 'null', '{"slug":42}', '{"slug":""}', '{broken'];
+    for (const [index, value] of badLegacyValues.entries()) {
+      const run = spawnWorkerRun(h.store, `legacy:bad:${index}`);
+      h.db
+        .prepare(
+          `INSERT INTO run_context (run_id, key, value_json, updated_at)
+           VALUES (?, 'active_skill_slug', ?, ?)`,
+        )
+        .run(run.id, value, '2026-12-25T00:00:00.000Z');
+      const toolset = createBuiltinWorkerTools(makeWorkerSpec(run.id, 'Bad legacy', 'Deny'), {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+      });
+      expect(toolset.state.activeSkillScope).toMatchObject({
+        allowed_tools: [],
+        egress_domains: [],
+        custom: true,
+      });
+    }
+
+    const corruptScopeRun = spawnWorkerRun(h.store, 'legacy:corrupt-scope');
+    h.db
+      .prepare(
+        `INSERT INTO run_context (run_id, key, value_json, updated_at)
+         VALUES (?, 'active_skill_scope', ?, ?)`,
+      )
+      .run(corruptScopeRun.id, '{"slug":1}', '2026-12-25T00:00:00.000Z');
+    const corruptTools = createBuiltinWorkerTools(
+      makeWorkerSpec(corruptScopeRun.id, 'Corrupt scope', 'Deny'),
+      {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+      },
+    );
+    expect(corruptTools.state.activeSkillScope?.allowed_tools).toEqual([]);
+
+    const systemRun = spawnWorkerRun(h.store, 'legacy:system-skill');
+    h.db
+      .prepare(
+        `INSERT INTO run_context (run_id, key, value_json, updated_at)
+         VALUES (?, 'active_skill_slug', ?, ?)`,
+      )
+      .run(systemRun.id, JSON.stringify({ slug: 'interactive-app' }), '2026-12-25T00:00:00.000Z');
+    const systemTools = createBuiltinWorkerTools(
+      makeWorkerSpec(systemRun.id, 'Legacy system skill', 'Keep accessible'),
+      {
+        db: h.db,
+        dataDir: h.dir,
+        gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
+        approvalGate: h.approvalGate,
+        abortSignal: new AbortController().signal,
+        drainSteers: () => [],
+      },
+    );
+    expect(systemTools.state.activeSkillScope).toBeNull();
+  });
+
+  it('releases the build slot when an active request aborts and keeps a later waiter FIFO (ADR-0088)', async () => {
+    const h = createHarness();
+    const started: string[] = [];
+    const gates = new Map<string, () => void>();
+    let active = 0;
+    let maxActive = 0;
+    const client = new SandboxBrokerClient({
+      baseUrl: 'http://sandbox-broker.test:9001',
+      brokerSecret: BROKER_SECRET,
+      approvalGate: h.approvalGate,
+      fetchFn: async (_input, init) => {
+        const req = JSON.parse(String(init?.body ?? '{}')) as BrokerExecRequest;
+        started.push(req.job_id);
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        try {
+          const gate = new Promise<void>((resolve) => {
+            gates.set(req.job_id, resolve);
+          });
+          const signal = init?.signal;
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = (): void => {
+              const err = new Error('aborted');
+              err.name = 'AbortError';
+              reject(err);
+            };
+            if (signal?.aborted) {
+              onAbort();
+              return;
+            }
+            signal?.addEventListener('abort', onAbort, { once: true });
+            void gate.then(() => {
+              signal?.removeEventListener('abort', onAbort);
+              resolve();
+            });
+          });
+          return new Response(
+            JSON.stringify({
+              job_id: req.job_id,
+              exit_code: 0,
+              timed_out: false,
+              oom_killed: false,
+              duration_ms: 1,
+              stdout: req.job_id,
+              stderr: '',
+              truncated: false,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        } finally {
+          active -= 1;
+        }
+      },
+    });
+    const runBuild = (jobId: string, signal?: AbortSignal) =>
+      client.execJob(
+        {
+          job_id: jobId,
+          run_id: 'run_active_abort',
+          image: 'ghcr.io/ebonyhtx/ailora-sandbox:latest',
+          command: ['/bin/sh', '-lc', 'echo hi'],
+          env_safe: {},
+          timeout_ms: 30_000,
+          sandbox_profile: 'build',
+          workspace_subdir: 'tasks/run_active_abort',
+        },
+        { use_case: 'worker_build_run' },
+        signal,
+      );
+    const abortActive = new AbortController();
+    const pActive = runBuild('job_active_abort', abortActive.signal);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(started).toEqual(['job_active_abort']);
+    const pNext = runBuild('job_after_active_abort');
+    await new Promise((r) => setTimeout(r, 10));
+    abortActive.abort(new Error('cancel active'));
+    await expect(pActive).rejects.toThrow();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(started).toEqual(['job_active_abort', 'job_after_active_abort']);
+    expect(maxActive).toBe(1);
+    gates.get('job_after_active_abort')!();
+    await expect(pNext).resolves.toMatchObject({ stdout: 'job_after_active_abort' });
+    expect(maxActive).toBe(1);
   });
 });

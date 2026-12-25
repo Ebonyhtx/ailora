@@ -15,6 +15,7 @@ import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js'
 import { cancelPendingCheckpointsForRun, CheckpointStore } from '../approval/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
 import { enqueueSteer } from './signal-bus.js';
+import { hasActiveSandboxJobsForRun } from '../worker/sandbox-jobs.js';
 
 function parseJsonObject(raw: string | null | undefined): Record<string, unknown> {
   if (!raw) return {};
@@ -217,6 +218,14 @@ export function runStartupRecovery(input: {
   });
 }
 
+const redoInProgress = new Set<string>();
+
+function redoInProgressError(runId: string): AiloraError {
+  return new AiloraError('ERR_CONFLICT', `Run "${runId}" is being redone and cannot be resumed`, {
+    details: { reason: 'redo_in_progress', run_id: runId },
+  });
+}
+
 function collectInterruptedDescendantIds(db: DatabaseSync, parentRunId: string): string[] {
   const rows = db
     .prepare(
@@ -272,6 +281,7 @@ export function resumeInterruptedRun(input: {
   readonly instruction?: string | undefined;
   readonly nowIso?: string | undefined;
 }): RunRow {
+  if (redoInProgress.has(input.runId)) throw redoInProgressError(input.runId);
   const nowIso = input.nowIso ?? new Date().toISOString();
   return withImmediateTx(input.db, () => {
     const run = input.store.requireRun(input.runId);
@@ -347,6 +357,7 @@ export function resumePausedRun(input: {
   readonly instruction?: string | undefined;
   readonly nowIso?: string | undefined;
 }): RunRow {
+  if (redoInProgress.has(input.runId)) throw redoInProgressError(input.runId);
   const nowIso = input.nowIso ?? new Date().toISOString();
   return withImmediateTx(input.db, () => {
     const run = input.store.requireRun(input.runId);
@@ -394,6 +405,8 @@ export interface RedoInterruptedRunResult {
   readonly workspaceSeed?: SeedWorkspaceResult | undefined;
 }
 
+export type QuiesceRunSandboxJobsFn = (runIds: readonly string[]) => Promise<void> | void;
+
 /**
  * Redoes an interrupted or failed Run as a brand-new protocol Run (new id, new workspace,
  * fresh checkpoints) reusing the original intent/acceptance criteria/input refs/session key and
@@ -401,7 +414,7 @@ export interface RedoInterruptedRunResult {
  * `dataDir` is supplied (ADR-0088). An `interrupted` source Run transitions to `cancelled`; a
  * `failed` source Run preserves its honest `failed` status while recording `redone_as_run_id`.
  */
-export function redoInterruptedRun(input: {
+export async function redoInterruptedRun(input: {
   readonly db: DatabaseSync;
   readonly store: RunStore;
   readonly runId: string;
@@ -409,273 +422,306 @@ export function redoInterruptedRun(input: {
   readonly instruction?: string | undefined;
   readonly traceId?: string | undefined;
   readonly nowIso?: string | undefined;
-}): RedoInterruptedRunResult {
+  readonly quiesceRunSandboxJobs?: QuiesceRunSandboxJobsFn | undefined;
+}): Promise<RedoInterruptedRunResult> {
   const nowIso = input.nowIso ?? new Date().toISOString();
-  const txResult = withImmediateTx(input.db, () => {
-    const source = input.store.requireRun(input.runId);
-    rejectNonWorkerRecoveryRun(source, 'redo');
-    if (source.status !== 'interrupted' && source.status !== 'failed') {
-      throw new AiloraError(
-        'ERR_CONFLICT',
-        `Run "${source.id}" is ${source.status} and cannot be redone`,
-      );
-    }
-
-    const initialCheckpointRow = input.db
-      .prepare(
-        `SELECT state_json FROM run_checkpoints
-         WHERE run_id = ? ORDER BY rowid ASC LIMIT 1`,
-      )
-      .get(source.id) as { state_json: string } | undefined;
-    const initialCheckpoint = parseJsonObject(initialCheckpointRow?.state_json);
-    const taskMetaRow = input.db
-      .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
-      .get(source.id) as { value_json: string } | undefined;
-    const sourceTaskMeta = parseJsonObject(taskMetaRow?.value_json);
-
-    const baseIntent =
-      (typeof initialCheckpoint['intent'] === 'string' && initialCheckpoint['intent'].trim()) ||
-      (typeof sourceTaskMeta['intent'] === 'string' && sourceTaskMeta['intent'].trim()) ||
-      source.title;
-    const instruction = input.instruction?.trim();
-    const instructionSuffix = instruction ? `\n\n补充要求：\n${instruction.slice(0, 2000)}` : '';
-    const intentBudget = Math.max(0, 4000 - instructionSuffix.length);
-    const intent = `${baseIntent.slice(0, intentBudget)}${instructionSuffix}`;
-
-    const checkpointCriteria = Array.isArray(initialCheckpoint['acceptance_criteria'])
-      ? (initialCheckpoint['acceptance_criteria'] as unknown[])
-          .map((entry) => String(entry))
-          .filter((entry) => entry.trim().length > 0)
-      : [];
-    const rowCriteria = parseJsonArray(source.acceptance_criteria_json)
-      .map((entry) => String(entry))
-      .filter((entry) => entry.trim().length > 0);
-    const acceptanceCriteria = (
-      checkpointCriteria.length > 0 ? checkpointCriteria : rowCriteria
-    ).slice(0, 24);
-
-    const checkpointInputRefs = Array.isArray(initialCheckpoint['input_refs'])
-      ? (initialCheckpoint['input_refs'] as unknown[]).map((entry) => String(entry))
-      : Array.isArray(sourceTaskMeta['input_refs'])
-        ? (sourceTaskMeta['input_refs'] as unknown[]).map((entry) => String(entry))
-        : [];
-
-    const sessionKey =
-      (typeof initialCheckpoint['session_key'] === 'string' &&
-        initialCheckpoint['session_key'].trim()) ||
-      `ailora:web:${source.thread_id}`;
-
-    const credentialScope = parseJsonArray(source.credential_scope_json).filter(
-      (entry): entry is string =>
-        typeof entry === 'string' && /^cred:\/\/[a-z0-9._-]+$/.test(entry),
+  const sourceBefore = input.store.requireRun(input.runId);
+  rejectNonWorkerRecoveryRun(sourceBefore, 'redo');
+  if (sourceBefore.status !== 'interrupted' && sourceBefore.status !== 'failed') {
+    throw new AiloraError(
+      'ERR_CONFLICT',
+      `Run "${sourceBefore.id}" is ${sourceBefore.status} and cannot be redone`,
     );
-
-    const agentRole = 'worker' as const;
-    const workerRole =
-      source.worker_role === 'lead' ||
-      source.worker_role === 'subagent' ||
-      source.worker_role === 'scheduled' ||
-      source.worker_role === 'sop'
-        ? source.worker_role
-        : undefined;
-
-    const verificationBriefRaw = parseJsonObject(source.verification_brief_json);
-    const briefCandidate = VerificationBriefSchema.safeParse(verificationBriefRaw);
-    const verificationBrief = briefCandidate.success ? briefCandidate.data : undefined;
-
-    const sourceExecution = input.db
-      .prepare('SELECT worker_adapter, routine_id, goal_id, dispatch_mode FROM runs WHERE id = ?')
-      .get(source.id) as
-      | {
-          worker_adapter: string | null;
-          routine_id: string | null;
-          goal_id: string | null;
-          dispatch_mode: string | null;
-        }
-      | undefined;
-    const workerAdapter =
-      sourceExecution?.worker_adapter &&
-      ['builtin', 'codex', 'claude_code', 'acp', 'http_agent'].includes(
-        sourceExecution.worker_adapter,
-      )
-        ? sourceExecution.worker_adapter
-        : 'builtin';
-    const dispatchMode =
-      sourceExecution?.dispatch_mode === 'steer' || sourceExecution?.dispatch_mode === 'queue'
-        ? sourceExecution.dispatch_mode
-        : 'auto';
-
-    const rawCommand: SpawnRunCommand = {
-      schema_version: '1.0',
-      idempotency_key: `redo:${source.id}:${randomUUID()}`,
-      trace_id: input.traceId ?? source.trace_id,
-      thread_id: source.thread_id,
-      session_key: sessionKey,
-      title: source.title,
-      intent,
-      acceptance_criteria: acceptanceCriteria,
-      mode: source.mode === 'sop' && source.sop_id ? 'sop' : 'react',
-      ...(source.mode === 'sop' && source.sop_id ? { sop_id: source.sop_id } : {}),
-      credential_scope: credentialScope,
-      constraints: {
-        max_rounds: source.max_rounds,
-        max_cost_usd: source.max_cost_usd,
-        timeout_ms: source.timeout_ms,
-        durability: source.durability,
-      },
-      input_refs: checkpointInputRefs,
-      ...(source.worker_label ? { worker_label: source.worker_label } : {}),
-      ...(workerRole ? { worker_role: workerRole } : {}),
-      agent_role: agentRole,
-      ...(source.parent_run_id ? { parent_run_id: source.parent_run_id } : {}),
-      ...(verificationBrief ? { verification_brief: verificationBrief } : {}),
-    };
-
-    const spawned = input.store.spawnRun(rawCommand, nowIso);
-    const newRun = spawned.run;
-    const recoveryState = buildRecoveryState(newRun.recovery_state_json, {
-      redo_of_run_id: source.id,
-      reason: 'redo_requested',
-    });
-
-    const nextTaskMeta: Record<string, unknown> = {
-      ...sourceTaskMeta,
-      intent,
-      input_refs: checkpointInputRefs,
-    };
-    if (
-      sourceTaskMeta['delegate'] &&
-      typeof sourceTaskMeta['delegate'] === 'object' &&
-      !Array.isArray(sourceTaskMeta['delegate'])
-    ) {
-      nextTaskMeta['delegate'] = {
-        ...(sourceTaskMeta['delegate'] as Record<string, unknown>),
-        goal: intent,
-      };
+  }
+  if (redoInProgress.has(sourceBefore.id)) throw redoInProgressError(sourceBefore.id);
+  redoInProgress.add(sourceBefore.id);
+  try {
+    // Quiesce before the transaction commits a drainable queued Run so no drain pass can start
+    // the new Run while workspace seeding is still pending. Kill failures leave active rows,
+    // which keep seedWorkspaceFromPriorRun fail-closed below.
+    if (input.quiesceRunSandboxJobs) {
+      const quiesceRunIds = [
+        sourceBefore.id,
+        ...collectInterruptedDescendantIds(input.db, sourceBefore.id),
+      ];
+      try {
+        await input.quiesceRunSandboxJobs(quiesceRunIds);
+      } catch {
+        // Best-effort: active sandbox_jobs rows still block workspace seeding below.
+      }
     }
-    input.db
-      .prepare(
-        `INSERT INTO run_context (run_id, key, value_json, updated_at)
-         VALUES (?, 'task_meta', ?, ?)
-         ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-      )
-      .run(newRun.id, JSON.stringify(nextTaskMeta), nowIso);
+    const txResult = withImmediateTx(input.db, () => {
+      const source = input.store.requireRun(input.runId);
+      rejectNonWorkerRecoveryRun(source, 'redo');
+      if (source.status !== 'interrupted' && source.status !== 'failed') {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          `Run "${source.id}" is ${source.status} and cannot be redone`,
+        );
+      }
 
-    const skillRow = input.db
-      .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'active_skill_slug'")
-      .get(source.id) as { value_json: string } | undefined;
-    if (skillRow) {
+      const initialCheckpointRow = input.db
+        .prepare(
+          `SELECT state_json FROM run_checkpoints
+         WHERE run_id = ? ORDER BY rowid ASC LIMIT 1`,
+        )
+        .get(source.id) as { state_json: string } | undefined;
+      const initialCheckpoint = parseJsonObject(initialCheckpointRow?.state_json);
+      const taskMetaRow = input.db
+        .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'task_meta'")
+        .get(source.id) as { value_json: string } | undefined;
+      const sourceTaskMeta = parseJsonObject(taskMetaRow?.value_json);
+
+      const baseIntent =
+        (typeof initialCheckpoint['intent'] === 'string' && initialCheckpoint['intent'].trim()) ||
+        (typeof sourceTaskMeta['intent'] === 'string' && sourceTaskMeta['intent'].trim()) ||
+        source.title;
+      const instruction = input.instruction?.trim();
+      const instructionSuffix = instruction ? `\n\n补充要求：\n${instruction.slice(0, 2000)}` : '';
+      const intentBudget = Math.max(0, 4000 - instructionSuffix.length);
+      const intent = `${baseIntent.slice(0, intentBudget)}${instructionSuffix}`;
+
+      const checkpointCriteria = Array.isArray(initialCheckpoint['acceptance_criteria'])
+        ? (initialCheckpoint['acceptance_criteria'] as unknown[])
+            .map((entry) => String(entry))
+            .filter((entry) => entry.trim().length > 0)
+        : [];
+      const rowCriteria = parseJsonArray(source.acceptance_criteria_json)
+        .map((entry) => String(entry))
+        .filter((entry) => entry.trim().length > 0);
+      const acceptanceCriteria = (
+        checkpointCriteria.length > 0 ? checkpointCriteria : rowCriteria
+      ).slice(0, 24);
+
+      const checkpointInputRefs = Array.isArray(initialCheckpoint['input_refs'])
+        ? (initialCheckpoint['input_refs'] as unknown[]).map((entry) => String(entry))
+        : Array.isArray(sourceTaskMeta['input_refs'])
+          ? (sourceTaskMeta['input_refs'] as unknown[]).map((entry) => String(entry))
+          : [];
+
+      const sessionKey =
+        (typeof initialCheckpoint['session_key'] === 'string' &&
+          initialCheckpoint['session_key'].trim()) ||
+        `ailora:web:${source.thread_id}`;
+
+      const credentialScope = parseJsonArray(source.credential_scope_json).filter(
+        (entry): entry is string =>
+          typeof entry === 'string' && /^cred:\/\/[a-z0-9._-]+$/.test(entry),
+      );
+
+      const agentRole = 'worker' as const;
+      const workerRole =
+        source.worker_role === 'lead' ||
+        source.worker_role === 'subagent' ||
+        source.worker_role === 'scheduled' ||
+        source.worker_role === 'sop'
+          ? source.worker_role
+          : undefined;
+
+      const verificationBriefRaw = parseJsonObject(source.verification_brief_json);
+      const briefCandidate = VerificationBriefSchema.safeParse(verificationBriefRaw);
+      const verificationBrief = briefCandidate.success ? briefCandidate.data : undefined;
+
+      const sourceExecution = input.db
+        .prepare('SELECT worker_adapter, routine_id, goal_id, dispatch_mode FROM runs WHERE id = ?')
+        .get(source.id) as
+        | {
+            worker_adapter: string | null;
+            routine_id: string | null;
+            goal_id: string | null;
+            dispatch_mode: string | null;
+          }
+        | undefined;
+      const workerAdapter =
+        sourceExecution?.worker_adapter &&
+        ['builtin', 'codex', 'claude_code', 'acp', 'http_agent'].includes(
+          sourceExecution.worker_adapter,
+        )
+          ? sourceExecution.worker_adapter
+          : 'builtin';
+      const dispatchMode =
+        sourceExecution?.dispatch_mode === 'steer' || sourceExecution?.dispatch_mode === 'queue'
+          ? sourceExecution.dispatch_mode
+          : 'auto';
+
+      const rawCommand: SpawnRunCommand = {
+        schema_version: '1.0',
+        idempotency_key: `redo:${source.id}:${randomUUID()}`,
+        trace_id: input.traceId ?? source.trace_id,
+        thread_id: source.thread_id,
+        session_key: sessionKey,
+        title: source.title,
+        intent,
+        acceptance_criteria: acceptanceCriteria,
+        mode: source.mode === 'sop' && source.sop_id ? 'sop' : 'react',
+        ...(source.mode === 'sop' && source.sop_id ? { sop_id: source.sop_id } : {}),
+        credential_scope: credentialScope,
+        constraints: {
+          max_rounds: source.max_rounds,
+          max_cost_usd: source.max_cost_usd,
+          timeout_ms: source.timeout_ms,
+          durability: source.durability,
+        },
+        input_refs: checkpointInputRefs,
+        ...(source.worker_label ? { worker_label: source.worker_label } : {}),
+        ...(workerRole ? { worker_role: workerRole } : {}),
+        agent_role: agentRole,
+        ...(source.parent_run_id ? { parent_run_id: source.parent_run_id } : {}),
+        ...(verificationBrief ? { verification_brief: verificationBrief } : {}),
+      };
+
+      const spawned = input.store.spawnRun(rawCommand, nowIso);
+      const newRun = spawned.run;
+      const recoveryState = buildRecoveryState(newRun.recovery_state_json, {
+        redo_of_run_id: source.id,
+        reason: 'redo_requested',
+      });
+
+      const nextTaskMeta: Record<string, unknown> = {
+        ...sourceTaskMeta,
+        intent,
+        input_refs: checkpointInputRefs,
+      };
+      if (
+        sourceTaskMeta['delegate'] &&
+        typeof sourceTaskMeta['delegate'] === 'object' &&
+        !Array.isArray(sourceTaskMeta['delegate'])
+      ) {
+        nextTaskMeta['delegate'] = {
+          ...(sourceTaskMeta['delegate'] as Record<string, unknown>),
+          goal: intent,
+        };
+      }
       input.db
         .prepare(
           `INSERT INTO run_context (run_id, key, value_json, updated_at)
-           VALUES (?, 'active_skill_slug', ?, ?)
-           ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+         VALUES (?, 'task_meta', ?, ?)
+         ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
         )
-        .run(newRun.id, skillRow.value_json, nowIso);
-    }
+        .run(newRun.id, JSON.stringify(nextTaskMeta), nowIso);
 
-    input.db
-      .prepare(
-        `UPDATE runs
-         SET worker_adapter = ?, routine_id = ?, goal_id = ?, dispatch_mode = ?,
-             recovery_state_json = ?, updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(
-        workerAdapter,
-        sourceExecution?.routine_id ?? null,
-        sourceExecution?.goal_id ?? null,
-        dispatchMode,
-        JSON.stringify(recoveryState),
-        nowIso,
-        newRun.id,
-      );
-
-    appendAuditLog(input.db, {
-      actor: 'system:recovery',
-      plane: 'orchestrator',
-      action: 'run.redo_requested',
-      targetRef: newRun.id,
-      metadata: {
-        source_run_id: source.id,
-        instruction: instruction ? instruction.slice(0, 500) : null,
-      },
-      timestamp: nowIso,
-    });
-
-    const sourceRecoveryState = buildRecoveryState(source.recovery_state_json, {
-      reason: 'redo_requested',
-      redone_as_run_id: newRun.id,
-    });
-    let updatedSource: RunRow;
-    if (source.status === 'interrupted') {
-      updatedSource = input.store.transitionRun(source.id, 'cancelled', {
-        reason: 'redo_requested',
-        recoveryState: { ...sourceRecoveryState },
-        nowIso,
-      });
-    } else {
-      input.db
-        .prepare('UPDATE runs SET recovery_state_json = ?, updated_at = ? WHERE id = ?')
-        .run(JSON.stringify(sourceRecoveryState), nowIso, source.id);
-      updatedSource = input.store.requireRun(source.id);
-    }
-    cancelPendingCheckpointsForRun(input.db, source.id, {
-      reason: 'redo_requested',
-      nowMs: Date.parse(nowIso),
-    });
-    for (const childId of collectInterruptedDescendantIds(input.db, source.id)) {
-      const child = input.store.getRunById(childId);
-      if (!child || child.status !== 'interrupted') continue;
-      input.store.transitionRun(child.id, 'cancelled', {
-        reason: 'parent_redo_requested',
-        recoveryState: buildRecoveryState(child.recovery_state_json, {
-          reason: 'redo_requested',
-          redone_as_run_id: newRun.id,
-        }),
-        nowIso,
-      });
-      cancelPendingCheckpointsForRun(input.db, child.id, {
-        reason: 'parent_redo_requested',
-        nowMs: Date.parse(nowIso),
-      });
-    }
-
-    return {
-      newRun: input.store.requireRun(newRun.id),
-      sourceRun: updatedSource,
-    };
-  });
-
-  if (!input.dataDir) return txResult;
-  const workspaceSeed = seedWorkspaceFromPriorRun({
-    dataDir: input.dataDir,
-    sourceRunId: txResult.sourceRun.id,
-    targetRunId: txResult.newRun.id,
-    mode: 'full',
-  });
-  if (workspaceSeed.seeded) {
-    try {
-      withImmediateTx(input.db, () => {
+      const skillRows = input.db
+        .prepare(
+          `SELECT key, value_json FROM run_context
+         WHERE run_id = ? AND key IN ('active_skill_slug', 'active_skill_scope')`,
+        )
+        .all(source.id) as Array<{ key: string; value_json: string }>;
+      for (const skillRow of skillRows) {
         input.db
           .prepare(
             `INSERT INTO run_context (run_id, key, value_json, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+          )
+          .run(newRun.id, skillRow.key, skillRow.value_json, nowIso);
+      }
+
+      input.db
+        .prepare(
+          `UPDATE runs
+         SET worker_adapter = ?, routine_id = ?, goal_id = ?, dispatch_mode = ?,
+             recovery_state_json = ?, updated_at = ?
+         WHERE id = ?`,
+        )
+        .run(
+          workerAdapter,
+          sourceExecution?.routine_id ?? null,
+          sourceExecution?.goal_id ?? null,
+          dispatchMode,
+          JSON.stringify(recoveryState),
+          nowIso,
+          newRun.id,
+        );
+
+      appendAuditLog(input.db, {
+        actor: 'system:recovery',
+        plane: 'orchestrator',
+        action: 'run.redo_requested',
+        targetRef: newRun.id,
+        metadata: {
+          source_run_id: source.id,
+          instruction: instruction ? instruction.slice(0, 500) : null,
+        },
+        timestamp: nowIso,
+      });
+
+      const sourceRecoveryState = buildRecoveryState(source.recovery_state_json, {
+        reason: 'redo_requested',
+        redone_as_run_id: newRun.id,
+      });
+      let updatedSource: RunRow;
+      if (source.status === 'interrupted') {
+        updatedSource = input.store.transitionRun(source.id, 'cancelled', {
+          reason: 'redo_requested',
+          recoveryState: { ...sourceRecoveryState },
+          nowIso,
+        });
+      } else {
+        input.db
+          .prepare('UPDATE runs SET recovery_state_json = ?, updated_at = ? WHERE id = ?')
+          .run(JSON.stringify(sourceRecoveryState), nowIso, source.id);
+        updatedSource = input.store.requireRun(source.id);
+      }
+      cancelPendingCheckpointsForRun(input.db, source.id, {
+        reason: 'redo_requested',
+        nowMs: Date.parse(nowIso),
+      });
+      for (const childId of collectInterruptedDescendantIds(input.db, source.id)) {
+        const child = input.store.getRunById(childId);
+        if (!child || child.status !== 'interrupted') continue;
+        input.store.transitionRun(child.id, 'cancelled', {
+          reason: 'parent_redo_requested',
+          recoveryState: buildRecoveryState(child.recovery_state_json, {
+            reason: 'redo_requested',
+            redone_as_run_id: newRun.id,
+          }),
+          nowIso,
+        });
+        cancelPendingCheckpointsForRun(input.db, child.id, {
+          reason: 'parent_redo_requested',
+          nowMs: Date.parse(nowIso),
+        });
+      }
+
+      return {
+        newRun: input.store.requireRun(newRun.id),
+        sourceRun: updatedSource,
+      };
+    });
+
+    if (!input.dataDir) return txResult;
+    const workspaceSeed = seedWorkspaceFromPriorRun({
+      dataDir: input.dataDir,
+      sourceRunId: txResult.sourceRun.id,
+      targetRunId: txResult.newRun.id,
+      mode: 'full',
+      sourceHasActiveJobs: hasActiveSandboxJobsForRun(input.db, txResult.sourceRun.id),
+    });
+    if (workspaceSeed.seeded) {
+      try {
+        withImmediateTx(input.db, () => {
+          input.db
+            .prepare(
+              `INSERT INTO run_context (run_id, key, value_json, updated_at)
              VALUES (?, 'workspace_seed', ?, ?)
              ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-          )
-          .run(
-            txResult.newRun.id,
-            JSON.stringify({
-              source_run_id: txResult.sourceRun.id,
-              ...workspaceSeed,
-              seeded_at: nowIso,
-            }),
-            nowIso,
-          );
-      });
-    } catch {
-      // Non-fatal metadata record.
+            )
+            .run(
+              txResult.newRun.id,
+              JSON.stringify({
+                source_run_id: txResult.sourceRun.id,
+                ...workspaceSeed,
+                seeded_at: nowIso,
+              }),
+              nowIso,
+            );
+        });
+      } catch {
+        // Non-fatal metadata record.
+      }
     }
+    return { ...txResult, workspaceSeed };
+  } finally {
+    redoInProgress.delete(sourceBefore.id);
   }
-  return { ...txResult, workspaceSeed };
 }

@@ -52,6 +52,7 @@ import {
   enforceWatchdogFindings,
   inspectActiveRunsReadOnly,
   redoInterruptedRun,
+  type QuiesceRunSandboxJobsFn,
   resumeInterruptedRun,
   resumePausedRun,
   runStartupRecovery,
@@ -405,6 +406,12 @@ export function startAiloraServer(
   const scheduler = new RoutineScheduler(db, runStore);
 
   let runWorker: RunWorker | null = null;
+  const quiesceRunSandboxJobs: QuiesceRunSandboxJobsFn = async (runIds) => {
+    if (!runWorker) return;
+    for (const runId of runIds) {
+      await runWorker.quiesceRunSandboxJobs(runId);
+    }
+  };
   const triggerRunDrain = () => {
     setImmediate(() => {
       void runWorker
@@ -876,7 +883,7 @@ export function startAiloraServer(
       : {}),
   };
 
-  const runControl: RunControlFn = (input) => {
+  const runControl: RunControlFn = async (input) => {
     const existing = runStore.getRunById(input.runId);
     if (!existing) return { ok: false, error: 'Task no longer exists.' };
     if (!runWorker) return { ok: false, error: 'Run worker is not initialized yet.' };
@@ -886,6 +893,8 @@ export function startAiloraServer(
       runnerRegistry.cancelRun(existing.id, 'user_cancelled');
       cancelA2aRun(existing.id);
       const stopped = runStore.requestExplicitStop(existing.id);
+      // Suspended runs have no live adapter finally; still quiesce retained persistent jobs.
+      await runWorker.quiesceRunSandboxJobs(existing.id);
       progress.note({
         threadId: existing.thread_id,
         runId: existing.id,
@@ -926,12 +935,13 @@ export function startAiloraServer(
     ) {
       try {
         if (input.mode === 'redo') {
-          const result = redoInterruptedRun({
+          const result = await redoInterruptedRun({
             db,
             store: runStore,
             runId: existing.id,
             dataDir: config.dataDir,
             ...(input.instruction !== undefined ? { instruction: input.instruction } : {}),
+            quiesceRunSandboxJobs,
           });
           progress.note({
             threadId: existing.thread_id,
@@ -1018,6 +1028,7 @@ export function startAiloraServer(
     projector,
     capabilityBridge,
     runControl,
+    quiesceRunSandboxJobs,
     progress,
     runtimeProfiles: () => workerRuntimeRegistry.listProfiles(),
     sandboxStatus: () => sandboxStatusProbe.awaitStatus({ maxAgeMs: 15_000 }),
@@ -1065,6 +1076,7 @@ export function startAiloraServer(
     ...(sandboxClient ? { pluginDryRunSandbox: sandboxClient } : {}),
     onRunSpawned: triggerRunDrain,
     runControl,
+    quiesceRunSandboxJobs,
     ensureVaultMasterKey: () => resolvedVaultKey.key,
     progress,
     onApprovalDecided: triggerRunDrain,
@@ -1072,6 +1084,9 @@ export function startAiloraServer(
     onRunCancelled: (runId, reason) => {
       runnerRegistry.cancelRun(runId, reason ?? 'run_cancelled');
       cancelA2aRun(runId);
+      if (runWorker) {
+        void runWorker.quiesceRunSandboxJobs(runId).catch(() => undefined);
+      }
     },
     runnerEnabled: config.runnerEnabled,
     runnerRegistry,

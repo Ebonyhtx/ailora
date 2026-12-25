@@ -17,6 +17,7 @@ import type { SandboxBrokerRuntime } from './runtime.js';
 const MAX_BODY_BYTES = 1024 * 1024;
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  if (res.writableEnded || res.destroyed) return;
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
@@ -108,29 +109,56 @@ export function createBrokerHttpServer(options: CreateBrokerServerOptions): Serv
           },
           now(),
         );
-        const result = await options.runtime.execJob(execReq);
-        sendJson(res, 200, result);
+        const abortController = new AbortController();
+        const onClientAbort = (): void => {
+          if (!res.writableEnded) abortController.abort();
+        };
+        req.once('aborted', onClientAbort);
+        res.once('close', onClientAbort);
+        try {
+          const result = await options.runtime.execJob(execReq, abortController.signal);
+          sendJson(res, 200, result);
+        } finally {
+          req.off('aborted', onClientAbort);
+          res.off('close', onClientAbort);
+        }
         return;
       }
 
       if (method === 'POST' && path === '/v1/jobs/start') {
-        const body = await readJsonBody(req);
-        const startReq = parseOrThrow(
-          BrokerJobStartRequestSchema.safeParse(body),
-          'Invalid job start payload',
-          traceId,
-        );
-        verifyApprovalEnvelope(
-          options.brokerSecret,
-          buildBrokerJobStartApprovalPayload(startReq),
-          {
-            token: startReq.approval_token,
-            expiresAtMs: startReq.approval_expires_at_ms,
-          },
-          now(),
-        );
-        const result = await options.runtime.startJob(startReq);
-        sendJson(res, 200, result);
+        const abortController = new AbortController();
+        const onClientAbort = (): void => {
+          if (!res.writableEnded) abortController.abort();
+        };
+        req.once('aborted', onClientAbort);
+        res.once('close', onClientAbort);
+        try {
+          const body = await readJsonBody(req);
+          if (abortController.signal.aborted) {
+            throw new AiloraError('ERR_CONFLICT', 'Sandbox job start was cancelled by the caller', {
+              traceId,
+            });
+          }
+          const startReq = parseOrThrow(
+            BrokerJobStartRequestSchema.safeParse(body),
+            'Invalid job start payload',
+            traceId,
+          );
+          verifyApprovalEnvelope(
+            options.brokerSecret,
+            buildBrokerJobStartApprovalPayload(startReq),
+            {
+              token: startReq.approval_token,
+              expiresAtMs: startReq.approval_expires_at_ms,
+            },
+            now(),
+          );
+          const result = await options.runtime.startJob(startReq, abortController.signal);
+          sendJson(res, 200, result);
+        } finally {
+          req.off('aborted', onClientAbort);
+          res.off('close', onClientAbort);
+        }
         return;
       }
 

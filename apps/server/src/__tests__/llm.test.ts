@@ -1278,6 +1278,19 @@ describe('apps/server ModelGateway billing, fallback & SSRF guards', () => {
     expect(inheritedCandidate.streamIdleTimeoutMs).toBe(180_000);
     expect(overriddenCandidate.responseHeaderTimeoutMs).toBe(420_000);
     expect(overriddenCandidate.streamIdleTimeoutMs).toBe(360_000);
+    // Studio -> V2 synthesis must round-trip both timeout overrides instead of dropping them.
+    const resynthesized = synthesizeProvidersV2FromStudio(compiledStudio);
+    const roundTrippedStudio = compileProvidersV2ToStudio(resynthesized);
+    const roundTrippedInherited = profileToCandidate(
+      roundTrippedStudio.profiles.find((p) => p.id === 'mdl_inherit')!,
+    );
+    const roundTrippedOverridden = profileToCandidate(
+      roundTrippedStudio.profiles.find((p) => p.id === 'mdl_override')!,
+    );
+    expect(roundTrippedInherited.responseHeaderTimeoutMs).toBe(240_000);
+    expect(roundTrippedInherited.streamIdleTimeoutMs).toBe(180_000);
+    expect(roundTrippedOverridden.responseHeaderTimeoutMs).toBe(420_000);
+    expect(roundTrippedOverridden.streamIdleTimeoutMs).toBe(360_000);
 
     // Stage telemetry + stream-idle timeout + 204 null-body status + secret non-leak.
     let seenRequest = false;

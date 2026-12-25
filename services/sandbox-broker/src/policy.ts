@@ -30,6 +30,16 @@ import {
 } from '@ailora/protocol';
 
 export { DEFAULT_SANDBOX_IMAGE };
+
+/**
+ * Deterministic Docker container name for persistent jobs. Shared with the runtime so a job
+ * record can be registered before any await (closing the start/terminate race) while Docker
+ * args are still resolved later with the per-job egress proxy URL.
+ */
+export function persistentJobContainerName(jobId: string): string {
+  return `ailora-job-${jobId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+}
+
 export const MAX_SANDBOX_OUTPUT_BYTES = 512 * 1024;
 export const MAX_CONCURRENT_SANDBOX_JOBS = 2;
 export const MAX_CONCURRENT_PERSISTENT_SANDBOX_JOBS = 4;
@@ -829,6 +839,8 @@ export interface SandboxPolicyOptions {
   /** Host path Docker daemon resolves for the package cache bind (defaults to the local dir). */
   readonly packageCacheBindHostDir?: string | undefined;
   readonly packageRegistryUrl?: string | undefined;
+  /** Legacy ADR-0086 controlled registry preserved into generic build jobs on upgrade. */
+  readonly buildPackageRegistryUrl?: string | undefined;
   /** Singleton internal network jobs attach to for build/package/egress profiles. */
   readonly egressNetworkName?: string | undefined;
   /** Per-job proxy URL (includes one-time credentials) when network_profile is build/package/egress. */
@@ -868,6 +880,8 @@ interface DockerSpecOptions {
   readonly packageCacheHostDir?: string | undefined;
   readonly packageCacheBindHostDir?: string | undefined;
   readonly packageRegistryUrl?: string | undefined;
+  /** Legacy ADR-0086 controlled registry preserved into generic build jobs on upgrade. */
+  readonly buildPackageRegistryUrl?: string | undefined;
   readonly egressNetworkName?: string | undefined;
   readonly egressProxyUrl?: string | undefined;
   readonly evidenceQuotaMb?: number | undefined;
@@ -946,7 +960,7 @@ function buildSandboxContainerSpec(
   const containerName =
     kind === 'exec'
       ? `ailora-sbx-${req.job_id.replace(/[^a-zA-Z0-9_-]/g, '')}`
-      : `ailora-job-${req.job_id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+      : persistentJobContainerName(req.job_id);
 
   const networkProfile = req.network_profile;
   const egressAllowlist = req.egress_allowlist ?? [];
@@ -1170,12 +1184,16 @@ function buildSandboxContainerSpec(
 
   const networkArgs: string[] = [];
   let packageRegistryUrl: string | undefined;
+  let buildPackageRegistryUrl: string | undefined;
   if (req.network_profile === 'build') {
     if (options.allowBuildNetwork !== true) {
       throw new AiloraError(
         'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
         'Build network profile is disabled by broker configuration',
       );
+    }
+    if (options.buildPackageRegistryUrl) {
+      buildPackageRegistryUrl = validatePackageRegistryUrl(options.buildPackageRegistryUrl);
     }
   } else if (req.network_profile === 'package') {
     if (options.allowPackageNetwork !== true) {
@@ -1263,6 +1281,13 @@ function buildSandboxContainerSpec(
     envFlags.push('-e', `AILORA_PACKAGE_REGISTRY=${packageRegistryUrl}`);
     envFlags.push('-e', `NPM_CONFIG_REGISTRY=${packageRegistryUrl}`);
     envFlags.push('-e', `YARN_REGISTRY=${packageRegistryUrl}`);
+  }
+  if (req.network_profile === 'build' && buildPackageRegistryUrl) {
+    // ADR-0088 upgrade compatibility: a legacy controlled registry deployment maps to a
+    // restricted host:port allowlist, so build jobs must target that registry by default.
+    envFlags.push('-e', `AILORA_PACKAGE_REGISTRY=${buildPackageRegistryUrl}`);
+    envFlags.push('-e', `NPM_CONFIG_REGISTRY=${buildPackageRegistryUrl}`);
+    envFlags.push('-e', `YARN_REGISTRY=${buildPackageRegistryUrl}`);
   }
 
   const brokerGid = typeof process.getgid === 'function' ? process.getgid() : undefined;

@@ -634,6 +634,12 @@ export function synthesizeProvidersV2FromStudio(studio: ModelStudioConfig): Prov
       ...(prof.cacheWriteCostPer1M !== undefined
         ? { cacheWriteCostPer1M: prof.cacheWriteCostPer1M }
         : {}),
+      ...(prof.responseHeaderTimeoutMs !== undefined
+        ? { responseHeaderTimeoutMs: prof.responseHeaderTimeoutMs }
+        : {}),
+      ...(prof.streamIdleTimeoutMs !== undefined
+        ? { streamIdleTimeoutMs: prof.streamIdleTimeoutMs }
+        : {}),
       enabled: true,
     };
     prv.models.push(modelEntry);

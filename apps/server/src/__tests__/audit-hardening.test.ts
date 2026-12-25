@@ -884,6 +884,20 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       });
       expect(allowedHost['skill_scope_denied']).toBeUndefined();
       expect(String(allowedHost['error'] ?? '')).toContain('connector unavailable');
+
+      // Activating a system playbook cannot widen the custom skill scope: the effective scope
+      // is intersected and custom containment remains sticky within the run.
+      const narrowed = await exec(session.tools.read_skill!, { slug: 'interactive-app' });
+      expect(narrowed['ok']).toBe(true);
+      expect(session.state.activeSkillScope?.custom).toBe(true);
+      expect(session.state.activeSkillScope?.allowed_tools).toEqual(['read']);
+      expect(session.state.activeSkillScope?.egress_domains).toEqual([]);
+
+      // A resumed/restarted tool session restores the persisted effective custom scope.
+      const resumedSession = makeWorkerTools(h, runId);
+      expect(resumedSession.state.activeSkillScope?.custom).toBe(true);
+      expect(resumedSession.state.activeSkillScope?.allowed_tools).toEqual(['read']);
+      expect(resumedSession.state.activeSkillScope?.egress_domains).toEqual([]);
     } finally {
       h.cleanup();
     }

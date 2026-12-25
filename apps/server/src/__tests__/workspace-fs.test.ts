@@ -249,4 +249,73 @@ describe('sandbox shared workspace permissions (ADR-0069)', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('preserves executable dependency files/venv interpreter links and refuses seeding while source jobs are active', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ailora-ws-seed-exec-'));
+    try {
+      const srcWs = prepareSandboxWorkspaceDir(root, 'tasks/run_exec_src');
+      mkdirSync(join(srcWs, '.venv', 'bin'), { recursive: true });
+      mkdirSync(join(srcWs, 'bin'), { recursive: true });
+      writeFileSync(join(srcWs, '.venv', 'bin', 'activate'), '#!/bin/sh\nexport VIRTUAL_ENV=1\n');
+      writeFileSync(join(srcWs, 'bin', 'tool'), '#!/bin/sh\necho tool\n');
+      if (process.platform !== 'win32') {
+        chmodSync(join(srcWs, '.venv', 'bin', 'activate'), 0o755);
+        chmodSync(join(srcWs, 'bin', 'tool'), 0o755);
+      }
+      let absoluteLinkSupported = false;
+      let relativeChainSupported = false;
+      let sourceInterpreterTarget = '';
+      try {
+        symlinkSync('/usr/local/bin/python3', join(srcWs, '.venv', 'bin', 'python3'));
+        sourceInterpreterTarget = readlinkSync(join(srcWs, '.venv', 'bin', 'python3'));
+        absoluteLinkSupported = true;
+        try {
+          symlinkSync('python3', join(srcWs, '.venv', 'bin', 'python'));
+          relativeChainSupported = true;
+        } catch {
+          relativeChainSupported = false;
+        }
+      } catch {
+        absoluteLinkSupported = false;
+      }
+
+      const res = seedWorkspaceFromPriorRun({
+        dataDir: root,
+        sourceRunId: 'run_exec_src',
+        targetRunId: 'run_exec_dst',
+        mode: 'full',
+      });
+      expect(res.seeded).toBe(true);
+      const dstWs = join(root, 'tasks', 'run_exec_dst');
+      // Tool-session creation refreshes workspace modes again; executable bits must survive.
+      prepareSandboxWorkspaceDir(root, 'tasks/run_exec_dst');
+      if (process.platform !== 'win32') {
+        expect(statSync(join(dstWs, '.venv', 'bin', 'activate')).mode & 0o111).not.toBe(0);
+        expect(statSync(join(dstWs, 'bin', 'tool')).mode & 0o111).not.toBe(0);
+      }
+      if (absoluteLinkSupported) {
+        const interpreterLink = join(dstWs, '.venv', 'bin', 'python3');
+        expect(lstatSync(interpreterLink).isSymbolicLink()).toBe(true);
+        expect(readlinkSync(interpreterLink)).toBe(sourceInterpreterTarget);
+        if (relativeChainSupported) {
+          const pythonAlias = join(dstWs, '.venv', 'bin', 'python');
+          expect(lstatSync(pythonAlias).isSymbolicLink()).toBe(true);
+          expect(readlinkSync(pythonAlias)).toBe('python3');
+        }
+      }
+
+      const blocked = seedWorkspaceFromPriorRun({
+        dataDir: root,
+        sourceRunId: 'run_exec_src',
+        targetRunId: 'run_exec_blocked',
+        mode: 'full',
+        sourceHasActiveJobs: true,
+      });
+      expect(blocked.seeded).toBe(false);
+      expect(blocked.skippedActiveJobs).toBe(true);
+      expect(existsSync(join(root, 'tasks', 'run_exec_blocked'))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

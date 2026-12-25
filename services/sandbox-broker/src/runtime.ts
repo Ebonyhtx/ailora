@@ -36,6 +36,7 @@ import {
   directoryBytes,
   directorySafetyViolation,
   isValidPackageRegistryUrl,
+  persistentJobContainerName,
   preflightNetworkProfile,
   prepareSandboxWritableDir,
 } from './policy.js';
@@ -113,7 +114,20 @@ export function classifyDockerRunFailure(
   );
 }
 
+export interface DockerCliRunnerOptions {
+  readonly spawnFn?: typeof spawn | undefined;
+  readonly execFileFn?: typeof execFile | undefined;
+}
+
 export class DockerCliRunner implements SandboxProcessRunner, PersistentSandboxProcessRunner {
+  private readonly spawnFn: typeof spawn;
+  private readonly execFileFn: typeof execFile;
+
+  constructor(options: DockerCliRunnerOptions = {}) {
+    this.spawnFn = options.spawnFn ?? spawn;
+    this.execFileFn = options.execFileFn ?? execFile;
+  }
+
   async runContainer(input: {
     readonly containerName: string;
     readonly dockerArgs: readonly string[];
@@ -174,6 +188,7 @@ export class DockerCliRunner implements SandboxProcessRunner, PersistentSandboxP
       };
 
       input.signal.addEventListener('abort', onAbort, { once: true });
+      if (input.signal.aborted) onAbort();
 
       const timer = setTimeout(() => {
         timedOut = true;
@@ -212,17 +227,46 @@ export class DockerCliRunner implements SandboxProcessRunner, PersistentSandboxP
     });
   }
 
+  private inspectContainerStatus(containerName: string): Promise<string | null> {
+    return new Promise((resolve) => {
+      try {
+        this.execFileFn(
+          'docker',
+          ['inspect', '--format', '{{.State.Status}}', containerName],
+          { timeout: 2000, env: dockerChildEnv() },
+          (err, stdout) => {
+            if (err) {
+              resolve(null);
+              return;
+            }
+            resolve(
+              String(stdout ?? '')
+                .trim()
+                .toLowerCase(),
+            );
+          },
+        );
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
   /**
    * Starts a long-lived hardened sandbox container with an open stdin pipe (`docker run -i`).
-   * Output is accumulated in arrival order and bounded to `maxOutputBytes`.
+   * Output is accumulated in arrival order and bounded to `maxOutputBytes`. The handle resolves
+   * only once Docker confirms the container exists (running or already exited); resolving on
+   * the CLI `spawn` event alone would let an immediate terminate observe "no such container"
+   * and report a false stop while the daemon is still creating the container.
    */
   async startPersistentContainer(input: {
     readonly containerName: string;
     readonly dockerArgs: readonly string[];
     readonly maxOutputBytes: number;
   }): Promise<PersistentContainerHandle> {
+    const CONFIRM_POLL_MS = 50;
     return new Promise((resolve, reject) => {
-      const child = spawn('docker', [...input.dockerArgs], {
+      const child = this.spawnFn('docker', [...input.dockerArgs], {
         env: dockerChildEnv(),
         stdio: ['pipe', 'pipe', 'pipe'],
       });
@@ -234,6 +278,8 @@ export class DockerCliRunner implements SandboxProcessRunner, PersistentSandboxP
       let closed = false;
       let failed = false;
       let settled = false;
+      let spawnSeen = false;
+      let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
       const appendBounded = (chunk: Buffer): void => {
         if (outputLen >= input.maxOutputBytes) {
@@ -290,18 +336,50 @@ export class DockerCliRunner implements SandboxProcessRunner, PersistentSandboxP
         },
       };
 
-      child.once('spawn', () => {
+      const settleResolve = (): void => {
         if (settled) return;
         settled = true;
+        if (pollTimer !== null) {
+          clearTimeout(pollTimer);
+          pollTimer = null;
+        }
         resolve(handle);
+      };
+      const settleReject = (error: AiloraError): void => {
+        if (settled) return;
+        settled = true;
+        if (pollTimer !== null) {
+          clearTimeout(pollTimer);
+          pollTimer = null;
+        }
+        reject(error);
+      };
+      const containerCreated = (status: string | null): boolean =>
+        status === 'running' || status === 'exited' || status === 'dead';
+      const pollCreation = (): void => {
+        if (settled) return;
+        void this.inspectContainerStatus(input.containerName).then((status) => {
+          if (settled) return;
+          if (containerCreated(status)) {
+            settleResolve();
+            return;
+          }
+          // Keep polling until Docker confirms the named container exists or the docker run CLI
+          // exits. Rejecting on a timeout would let the caller delete its tracked record while a
+          // slow daemon could still create the container afterward, leaving it untracked.
+          pollTimer = setTimeout(pollCreation, CONFIRM_POLL_MS);
+        });
+      };
+
+      child.once('spawn', () => {
+        spawnSeen = true;
+        pollCreation();
       });
 
       child.once('error', (err) => {
         failed = true;
         closed = true;
-        if (settled) return;
-        settled = true;
-        reject(
+        settleReject(
           new AiloraError(
             'ERR_SANDBOX_BROKER_UNAVAILABLE',
             'Failed to start persistent sandbox container',
@@ -316,26 +394,60 @@ export class DockerCliRunner implements SandboxProcessRunner, PersistentSandboxP
         if (code === 125) {
           failed = true;
         }
-        if (!settled) {
-          settled = true;
-          failed = true;
-          reject(
+        if (settled) return;
+        if (!spawnSeen || code === 125) {
+          settleReject(
             classifyDockerRunFailure(code, Buffer.concat(chunks).toString('utf8')) ??
               new AiloraError(
                 'ERR_SANDBOX_BROKER_UNAVAILABLE',
                 'Docker persistent sandbox exited before startup completed',
               ),
           );
+          return;
         }
+        // The docker run CLI exited after spawn without a daemon start failure; the container
+        // either already exited or startup completed and ended quickly. No live container is
+        // left behind, so resolve the handle with its terminal exit code for polling.
+        settleResolve();
       });
     });
   }
 
   async killContainer(containerName: string): Promise<void> {
-    await new Promise<void>((resolve) => {
-      execFile('docker', ['kill', containerName], { timeout: 5000, env: dockerChildEnv() }, () => {
-        resolve();
-      });
+    await new Promise<void>((resolve, reject) => {
+      this.execFileFn(
+        'docker',
+        ['kill', containerName],
+        { timeout: 5000, env: dockerChildEnv() },
+        (err, _stdout, stderr) => {
+          if (!err) {
+            resolve();
+            return;
+          }
+          const detail =
+            `${err.message ?? ''} ${typeof stderr === 'string' ? stderr : String(stderr ?? '')}`.toLowerCase();
+          // Already stopped/removed containers are the desired end state; every other Docker
+          // failure means the container may still be running and must not be reported stopped.
+          if (
+            detail.includes('no such container') ||
+            detail.includes('is not running') ||
+            detail.includes('is already stopped')
+          ) {
+            resolve();
+            return;
+          }
+          reject(
+            new AiloraError(
+              'ERR_SANDBOX_BROKER_UNAVAILABLE',
+              `Failed to stop persistent sandbox container "${containerName}"`,
+              {
+                cause: err,
+                details: { stderr: typeof stderr === 'string' ? stderr.slice(0, 500) : '' },
+              },
+            ),
+          );
+        },
+      );
     });
   }
 }
@@ -424,6 +536,8 @@ export interface BrokerRuntimeOptions {
   readonly packageCacheHostDir?: string | undefined;
   readonly packageCacheBindHostDir?: string | undefined;
   readonly packageRegistryUrl?: string | undefined;
+  /** Legacy ADR-0086 controlled registry injected into build jobs while upgrading. */
+  readonly buildPackageRegistryUrl?: string | undefined;
   readonly evidenceQuotaMb?: number | undefined;
   readonly egressManager?: EgressProxyManager | undefined;
   readonly browserIdleReapMs?: number | undefined;
@@ -442,6 +556,12 @@ interface QuotaGuardSpec {
   readonly dir: string;
   readonly quotaBytes: number;
   readonly label: string;
+}
+
+interface PersistentStartControl {
+  readonly abort: AbortController;
+  readonly done: Promise<void>;
+  readonly resolveDone: () => void;
 }
 
 interface PersistentJobRecord {
@@ -465,8 +585,10 @@ interface PersistentJobRecord {
   quotaGuards: readonly QuotaGuardSpec[];
   quotaTimer: ReturnType<typeof setInterval> | null;
   quotaExceeded: boolean;
-  readonly artifactGuard?:
-    { readonly localDir: string; readonly manifestSha256: string } | undefined;
+  artifactGuard: { readonly localDir: string; readonly manifestSha256: string } | undefined;
+  start: PersistentStartControl | null;
+  terminationRequested: boolean;
+  terminationPromise: Promise<BrokerJobStatus> | null;
 }
 
 function isActivePersistentStatus(status: BrokerJobStatus): boolean {
@@ -629,6 +751,7 @@ export class SandboxBrokerRuntime {
     readonly packageCacheHostDir?: string | undefined;
     readonly packageCacheBindHostDir?: string | undefined;
     readonly packageRegistryUrl?: string | undefined;
+    readonly buildPackageRegistryUrl?: string | undefined;
     readonly evidenceQuotaMb?: number | undefined;
     readonly egressNetworkName?: string | undefined;
     readonly egressProxyUrl?: string | undefined;
@@ -649,6 +772,9 @@ export class SandboxBrokerRuntime {
         : {}),
       ...(this.options.packageRegistryUrl
         ? { packageRegistryUrl: this.options.packageRegistryUrl }
+        : {}),
+      ...(this.options.buildPackageRegistryUrl
+        ? { buildPackageRegistryUrl: this.options.buildPackageRegistryUrl }
         : {}),
       ...(this.evidenceQuotaMb !== undefined ? { evidenceQuotaMb: this.evidenceQuotaMb } : {}),
       ...(egressProxyUrl
@@ -772,27 +898,6 @@ export class SandboxBrokerRuntime {
         ? error.message
         : 'Read-only artifact snapshot changed during job execution';
     }
-  }
-
-  private failActivePersistentJob(
-    job: PersistentJobRecord,
-    message: string,
-    nowMs: number,
-    killHandle: boolean,
-  ): void {
-    const handle = job.handle;
-    job.handle = null;
-    if (killHandle && handle) {
-      try {
-        void Promise.resolve(handle.kill()).catch(() => undefined);
-      } catch {
-        // ignore kill failure during guard enforcement
-      }
-    }
-    job.status = 'failed';
-    job.endedAtMs = nowMs;
-    this.appendPersistentOutput(job, message);
-    this.releasePersistentResources(job);
   }
 
   private async probeDockerHealth(
@@ -935,12 +1040,18 @@ export class SandboxBrokerRuntime {
     };
   }
 
-  async execJob(rawRequest: BrokerExecRequest): Promise<BrokerExecResponse> {
+  async execJob(
+    rawRequest: BrokerExecRequest,
+    clientSignal?: AbortSignal,
+  ): Promise<BrokerExecResponse> {
     const parsed = BrokerExecRequestSchema.safeParse(rawRequest);
     if (!parsed.success) {
       throw new AiloraError('ERR_VALIDATION', 'Invalid sandbox job execution request', {
         details: { issues: parsed.error.issues },
       });
+    }
+    if (clientSignal?.aborted) {
+      throw new AiloraError('ERR_CONFLICT', 'Sandbox job execution was cancelled by the caller');
     }
     const preflight = resolveBrokerExecRequest(parsed.data);
     const profile: SandboxProfile = preflight.sandbox_profile ?? 'light';
@@ -1006,6 +1117,10 @@ export class SandboxBrokerRuntime {
       await this.revokeEgressToken(egressToken?.tokenId ?? null);
       throw error;
     }
+    if (clientSignal?.aborted) {
+      await this.revokeEgressToken(egressToken?.tokenId ?? null);
+      throw new AiloraError('ERR_CONFLICT', 'Sandbox job execution was cancelled by the caller');
+    }
 
     if (this.activeJobs.has(request.job_id)) {
       await this.revokeEgressToken(egressToken?.tokenId ?? null);
@@ -1052,6 +1167,11 @@ export class SandboxBrokerRuntime {
         : []),
     ];
     const abortController = new AbortController();
+    const onClientAbort = (): void => abortController.abort();
+    if (clientSignal) {
+      if (clientSignal.aborted) abortController.abort();
+      else clientSignal.addEventListener('abort', onClientAbort, { once: true });
+    }
     this.activeJobs.set(request.job_id, {
       containerName,
       abortController,
@@ -1104,6 +1224,7 @@ export class SandboxBrokerRuntime {
       };
     } finally {
       if (quotaTimer) clearInterval(quotaTimer);
+      if (clientSignal) clientSignal.removeEventListener('abort', onClientAbort);
       this.activeJobs.delete(request.job_id);
       await this.revokeEgressToken(egressToken?.tokenId ?? null);
     }
@@ -1131,7 +1252,76 @@ export class SandboxBrokerRuntime {
     }
   }
 
-  async startJob(rawRequest: BrokerJobStartRequest): Promise<BrokerJobStartResponse> {
+  private clearPersistentExpiryTimer(job: PersistentJobRecord): void {
+    if (job.expiryTimer !== null) {
+      clearTimeout(job.expiryTimer);
+      job.expiryTimer = null;
+    }
+  }
+
+  /**
+   * Marks an active persistent job terminal only after its container was killed or confirmed
+   * absent. Callers must not invoke this while a kill failure is outstanding.
+   */
+  private completePersistentTermination(job: PersistentJobRecord): BrokerJobStatus {
+    this.clearPersistentExpiryTimer(job);
+    job.handle = null;
+    const violation = this.persistentGuardViolation(job);
+    job.status = violation ? 'failed' : 'killed';
+    job.endedAtMs = this.now();
+    if (violation) this.appendPersistentOutput(job, violation);
+    this.releasePersistentResources(job);
+    return job.status;
+  }
+
+  private requestPersistentTermination(job: PersistentJobRecord): Promise<BrokerJobStatus> {
+    job.terminationRequested = true;
+    if (!isActivePersistentStatus(job.status)) return Promise.resolve(job.status);
+    if (job.terminationPromise) return job.terminationPromise;
+    const promise = this.performPersistentTermination(job).finally(() => {
+      if (job.terminationPromise === promise) job.terminationPromise = null;
+    });
+    job.terminationPromise = promise;
+    return promise;
+  }
+
+  private async performPersistentTermination(job: PersistentJobRecord): Promise<BrokerJobStatus> {
+    const start = job.start;
+    if (start) {
+      start.abort.abort();
+      await start.done;
+    }
+    if (!isActivePersistentStatus(job.status)) return job.status;
+    const handle = job.handle;
+    if (handle) {
+      try {
+        this.applySnapshot(job, handle.poll());
+      } catch {
+        // retain last known output if polling the handle fails during termination
+      }
+      try {
+        await Promise.resolve(handle.kill());
+      } catch (error) {
+        // The live job may still be running: revoke egress immediately and keep the record
+        // active with its handle so callers can retry termination instead of trusting a false
+        // "killed" state.
+        const tokenId = job.egressTokenId;
+        job.egressTokenId = null;
+        await this.revokeEgressToken(tokenId);
+        throw new AiloraError(
+          'ERR_SANDBOX_BROKER_UNAVAILABLE',
+          `Failed to stop persistent sandbox job "${job.jobId}"`,
+          { cause: error },
+        );
+      }
+    }
+    return this.completePersistentTermination(job);
+  }
+
+  async startJob(
+    rawRequest: BrokerJobStartRequest,
+    clientSignal?: AbortSignal,
+  ): Promise<BrokerJobStartResponse> {
     const parsed = BrokerJobStartRequestSchema.safeParse(rawRequest);
     if (!parsed.success) {
       throw new AiloraError('ERR_VALIDATION', 'Invalid persistent sandbox job request', {
@@ -1140,8 +1330,16 @@ export class SandboxBrokerRuntime {
     }
     const preflight = resolveBrokerJobStartRequest(parsed.data);
     const profile: SandboxProfile = preflight.sandbox_profile ?? 'light';
+    const cancelledByCaller = (): AiloraError =>
+      new AiloraError('ERR_CONFLICT', 'Sandbox job start was cancelled by the caller');
+    if (clientSignal?.aborted) throw cancelledByCaller();
 
-    this.cleanupExpiredPersistentJobs();
+    // Start expired-job cleanup without awaiting: the new job record must be registered
+    // synchronously before the first await so a concurrent terminate request can never race
+    // into ERR_NOT_FOUND while this start is about to launch a container. Unconfirmed expired
+    // kills remain active and continue to count toward concurrency caps (fail-closed).
+    void this.cleanupExpiredPersistentJobs().catch(() => undefined);
+    if (clientSignal?.aborted) throw cancelledByCaller();
     if (this.persistentJobs.has(preflight.job_id)) {
       throw new AiloraError(
         'ERR_CONFLICT',
@@ -1176,93 +1374,26 @@ export class SandboxBrokerRuntime {
       packageCacheHostDir: this.cacheHostDir,
     });
 
-    let egressToken: { readonly tokenId: string; readonly proxyUrl: string } | null = null;
-    let built: ReturnType<typeof buildHardenedPersistentDockerArgs>;
-    try {
-      egressToken = await this.issueEgressForJob({
-        jobId: preflight.job_id,
-        runId: preflight.run_id,
-        networkProfile: preflight.network_profile,
-        allowlist: netPreflight.allowlist,
-        ...(netPreflight.allowedPorts ? { allowedPorts: netPreflight.allowedPorts } : {}),
-        ttlMs: preflight.ttl_ms,
-      });
-      built = buildHardenedPersistentDockerArgs(
-        parsed.data,
-        this.policyOptions(egressToken?.proxyUrl),
-      );
-    } catch (error) {
-      await this.revokeEgressToken(egressToken?.tokenId ?? null);
-      throw error;
-    }
-
-    const { request, containerName, dockerArgs, pluginDataGuard, evidenceGuard, artifactGuard } =
-      built;
-    try {
-      if (evidenceGuard) assertDirectorySafe(evidenceGuard.localDir, 'Evidence directory');
-      if (pluginDataGuard) assertDirectorySafe(pluginDataGuard.localDir, 'Plugin data directory');
-      await this.ensureSandboxReady(request.image);
-    } catch (error) {
-      await this.revokeEgressToken(egressToken?.tokenId ?? null);
-      throw error;
-    }
-
-    if (this.persistentJobs.has(request.job_id)) {
-      await this.revokeEgressToken(egressToken?.tokenId ?? null);
-      throw new AiloraError(
-        'ERR_CONFLICT',
-        `Persistent sandbox job "${request.job_id}" already exists`,
-      );
-    }
-    if (this.countActivePersistentJobs() >= this.maxConcurrentPersistentJobs) {
-      await this.revokeEgressToken(egressToken?.tokenId ?? null);
-      throw new AiloraError(
-        'ERR_CONFLICT',
-        `Persistent sandbox concurrency cap reached (${this.maxConcurrentPersistentJobs} active jobs)`,
-        { httpStatus: 429 },
-      );
-    }
-    if (
-      (request.sandbox_profile ?? 'light') === 'build' &&
-      this.activeBuildJobCount() >= this.maxConcurrentBuildJobs
-    ) {
-      await this.revokeEgressToken(egressToken?.tokenId ?? null);
-      throw new AiloraError(
-        'ERR_CONFLICT',
-        `Build concurrency cap reached (${this.maxConcurrentBuildJobs} active build jobs)`,
-        { httpStatus: 429 },
-      );
-    }
-
-    const quotaGuards: QuotaGuardSpec[] = [
-      ...(pluginDataGuard
-        ? [
-            {
-              dir: pluginDataGuard.localDir,
-              quotaBytes: pluginDataGuard.quotaBytes,
-              label: 'Plugin data directory',
-            },
-          ]
-        : []),
-      ...(evidenceGuard
-        ? [
-            {
-              dir: evidenceGuard.localDir,
-              quotaBytes: evidenceGuard.quotaBytes,
-              label: 'Evidence directory',
-            },
-          ]
-        : []),
-    ];
+    if (clientSignal?.aborted) throw cancelledByCaller();
     const nowMs = this.now();
+    let resolveStartDone!: () => void;
+    const startDone = new Promise<void>((resolve) => {
+      resolveStartDone = resolve;
+    });
+    const startAbort = new AbortController();
+    const startState: PersistentStartControl = {
+      abort: startAbort,
+      done: startDone,
+      resolveDone: resolveStartDone,
+    };
     const record: PersistentJobRecord = {
-      jobId: request.job_id,
-      runId: request.run_id,
-      workspaceSubdir: request.workspace_subdir,
-      profile: request.sandbox_profile ?? 'light',
-      containerName,
+      jobId: preflight.job_id,
+      runId: preflight.run_id,
+      workspaceSubdir: preflight.workspace_subdir,
+      profile,
+      containerName: persistentJobContainerName(preflight.job_id),
       startedAtMs: nowMs,
-      expiresAtMs: nowMs + request.ttl_ms,
+      expiresAtMs: nowMs + preflight.ttl_ms,
       status: 'starting',
       endedAtMs: null,
       exitCode: null,
@@ -1272,69 +1403,110 @@ export class SandboxBrokerRuntime {
       ports: [],
       handle: null,
       expiryTimer: null,
-      egressTokenId: egressToken?.tokenId ?? null,
-      quotaGuards,
+      egressTokenId: null,
+      quotaGuards: [],
       quotaTimer: null,
       quotaExceeded: false,
-      ...(artifactGuard ? { artifactGuard } : {}),
+      artifactGuard: undefined,
+      start: startState,
+      terminationRequested: false,
+      terminationPromise: null,
     };
 
+    const onClientAbort = (): void => {
+      startAbort.abort();
+    };
+    if (clientSignal) {
+      if (clientSignal.aborted) startAbort.abort();
+      else clientSignal.addEventListener('abort', onClientAbort, { once: true });
+    }
+    // Register the record before the first await so a concurrent terminate request or client
+    // disconnect can never leave a live startup container outside broker tracking.
+    this.persistentJobs.set(record.jobId, record);
     const expiryTimer = setTimeout(() => {
-      if (record.expiryTimer === expiryTimer) {
-        record.expiryTimer = null;
-      }
-      this.expirePersistentJob(record.jobId);
-    }, request.ttl_ms);
+      if (record.expiryTimer === expiryTimer) record.expiryTimer = null;
+      void this.expirePersistentJob(record.jobId).catch(() => undefined);
+    }, preflight.ttl_ms);
     expiryTimer.unref?.();
     record.expiryTimer = expiryTimer;
-    record.quotaTimer = this.startQuotaGuards(quotaGuards, () => {
-      record.quotaExceeded = true;
-      const message =
-        this.quotaExceededMessage(quotaGuards) ??
-        `${quotaGuards[0]?.label ?? 'Sandbox directory'} exceeded its quota`;
-      const nextOutput = `${record.output}${record.output ? '\n' : ''}${message}`;
-      record.output = nextOutput.slice(0, MAX_SANDBOX_OUTPUT_BYTES);
-      record.outputBytes = Buffer.byteLength(record.output, 'utf8');
-      record.outputTruncated = record.outputTruncated || nextOutput.length > record.output.length;
-      const handle = record.handle;
-      record.handle = null;
-      if (handle) {
-        try {
-          void Promise.resolve(handle.kill()).catch(() => undefined);
-        } catch {
-          // ignore kill failure during quota enforcement
-        }
-      }
-      if (isActivePersistentStatus(record.status)) {
-        record.status = 'failed';
-        record.endedAtMs = this.now();
-      }
-      this.releasePersistentResources(record);
-    });
-    this.persistentJobs.set(request.job_id, record);
 
+    const startCancelled = (): boolean =>
+      startAbort.signal.aborted ||
+      record.terminationRequested ||
+      this.persistentJobs.get(record.jobId) !== record ||
+      !isActivePersistentStatus(record.status);
+    const cancelledStartError = (): AiloraError =>
+      new AiloraError(
+        'ERR_CONFLICT',
+        `Persistent sandbox job "${record.jobId}" was cancelled during startup`,
+      );
+
+    let egressToken: { readonly tokenId: string; readonly proxyUrl: string } | null = null;
+    let handleStarted = false;
     try {
+      if (startCancelled()) throw cancelledStartError();
+      egressToken = await this.issueEgressForJob({
+        jobId: preflight.job_id,
+        runId: preflight.run_id,
+        networkProfile: preflight.network_profile,
+        allowlist: netPreflight.allowlist,
+        ...(netPreflight.allowedPorts ? { allowedPorts: netPreflight.allowedPorts } : {}),
+        ttlMs: preflight.ttl_ms,
+      });
+      record.egressTokenId = egressToken?.tokenId ?? null;
+      if (startCancelled()) throw cancelledStartError();
+
+      const built = buildHardenedPersistentDockerArgs(
+        parsed.data,
+        this.policyOptions(egressToken?.proxyUrl),
+      );
+      const { request, containerName, dockerArgs, pluginDataGuard, evidenceGuard, artifactGuard } =
+        built;
+      if (evidenceGuard) assertDirectorySafe(evidenceGuard.localDir, 'Evidence directory');
+      if (pluginDataGuard) assertDirectorySafe(pluginDataGuard.localDir, 'Plugin data directory');
+      if (startCancelled()) throw cancelledStartError();
+      await this.ensureSandboxReady(request.image);
+      if (startCancelled()) throw cancelledStartError();
+
+      const quotaGuards: QuotaGuardSpec[] = [
+        ...(pluginDataGuard
+          ? [
+              {
+                dir: pluginDataGuard.localDir,
+                quotaBytes: pluginDataGuard.quotaBytes,
+                label: 'Plugin data directory',
+              },
+            ]
+          : []),
+        ...(evidenceGuard
+          ? [
+              {
+                dir: evidenceGuard.localDir,
+                quotaBytes: evidenceGuard.quotaBytes,
+                label: 'Evidence directory',
+              },
+            ]
+          : []),
+      ];
+      record.quotaGuards = quotaGuards;
+      record.artifactGuard = artifactGuard;
+      record.quotaTimer = this.startQuotaGuards(quotaGuards, () => {
+        record.quotaExceeded = true;
+        void this.requestPersistentTermination(record).catch(() => undefined);
+      });
+
       const handle = await this.persistentRunner.startPersistentContainer({
         containerName,
         dockerArgs,
         maxOutputBytes: MAX_SANDBOX_OUTPUT_BYTES,
       });
-
-      if (this.persistentJobs.get(request.job_id) !== record || record.status !== 'starting') {
-        try {
-          await Promise.resolve(handle.kill());
-        } catch {
-          // ignore cleanup failure for an already cancelled startup
-        }
-        throw new AiloraError(
-          'ERR_CONFLICT',
-          `Persistent sandbox job "${request.job_id}" was cancelled during startup`,
-        );
-      }
-
+      // Track the handle immediately: a cancel/terminate racing startup must be able to find and
+      // stop this container, and a failed kill must remain retryable instead of reporting killed.
       record.handle = handle;
-      record.status = 'running';
+      handleStarted = true;
+      if (startCancelled()) throw cancelledStartError();
 
+      record.status = 'running';
       return {
         job_id: record.jobId,
         status: 'running',
@@ -1342,31 +1514,59 @@ export class SandboxBrokerRuntime {
         expires_at: new Date(record.expiresAtMs).toISOString(),
       };
     } catch (error) {
-      if (this.persistentJobs.get(request.job_id) === record && record.status === 'starting') {
-        if (record.expiryTimer !== null) {
-          clearTimeout(record.expiryTimer);
-          record.expiryTimer = null;
+      const cancelled = startCancelled();
+      if (handleStarted && record.handle) {
+        let stopped = false;
+        try {
+          await Promise.resolve(record.handle.kill());
+          stopped = true;
+        } catch {
+          stopped = false;
         }
-        if (record.quotaTimer !== null) {
-          clearInterval(record.quotaTimer);
-          record.quotaTimer = null;
+        if (stopped) {
+          this.completePersistentTermination(record);
+        } else {
+          // Keep the live handle and active record so terminate/expiry can retry; revoke egress
+          // immediately and stop quota polling while cleanup is pending.
+          const tokenId = record.egressTokenId;
+          record.egressTokenId = null;
+          await this.revokeEgressToken(tokenId);
+          if (record.quotaTimer !== null) {
+            clearInterval(record.quotaTimer);
+            record.quotaTimer = null;
+          }
         }
-        this.persistentJobs.delete(request.job_id);
+      } else if (cancelled) {
+        this.clearPersistentExpiryTimer(record);
+        record.status = 'killed';
+        record.endedAtMs = this.now();
+        this.releasePersistentResources(record);
+      } else {
+        this.clearPersistentExpiryTimer(record);
+        record.status = 'failed';
+        record.endedAtMs = this.now();
+        this.releasePersistentResources(record);
+        if (this.persistentJobs.get(record.jobId) === record) {
+          this.persistentJobs.delete(record.jobId);
+        }
       }
-      this.releasePersistentResources(record);
       if (error instanceof AiloraError) throw error;
       throw new AiloraError(
         'ERR_SANDBOX_BROKER_UNAVAILABLE',
         'Failed to start persistent sandbox job',
         { cause: error },
       );
+    } finally {
+      if (clientSignal) clientSignal.removeEventListener('abort', onClientAbort);
+      if (record.start === startState) record.start = null;
+      startState.resolveDone();
     }
   }
 
   async pollJob(rawRequest: BrokerJobControlRequest): Promise<BrokerJobPollResponse> {
-    this.cleanupExpiredPersistentJobs();
+    await this.cleanupExpiredPersistentJobs();
     const job = this.requirePersistentJob(rawRequest.job_id, rawRequest.run_id);
-    this.refreshPersistentJob(job, this.now());
+    await this.refreshPersistentJob(job, this.now());
 
     return {
       job_id: job.jobId,
@@ -1386,14 +1586,14 @@ export class SandboxBrokerRuntime {
     readonly job_id: string;
     readonly written_bytes: number;
   }> {
-    this.cleanupExpiredPersistentJobs();
+    await this.cleanupExpiredPersistentJobs();
     const job = this.requirePersistentJob(rawRequest.job_id, rawRequest.run_id);
     if (rawRequest.input_text === undefined) {
       throw new AiloraError('ERR_VALIDATION', 'Sandbox job write requires input_text');
     }
-    this.refreshPersistentJob(job, this.now());
+    await this.refreshPersistentJob(job, this.now());
     const handle = job.handle;
-    if (!isActivePersistentStatus(job.status) || !handle) {
+    if (job.status !== 'running' || !handle) {
       throw new AiloraError('ERR_CONFLICT', `Persistent sandbox job "${job.jobId}" is not running`);
     }
 
@@ -1408,7 +1608,7 @@ export class SandboxBrokerRuntime {
         { cause: error },
       );
     }
-    this.refreshPersistentJob(job, this.now());
+    await this.refreshPersistentJob(job, this.now());
     return {
       job_id: job.jobId,
       written_bytes: Buffer.byteLength(inputText, 'utf8'),
@@ -1416,40 +1616,17 @@ export class SandboxBrokerRuntime {
   }
 
   async killPersistentJob(rawRequest: BrokerJobControlRequest): Promise<BrokerJobKillResponse> {
-    this.cleanupExpiredPersistentJobs();
+    await this.cleanupExpiredPersistentJobs();
     const job = this.requirePersistentJob(rawRequest.job_id, rawRequest.run_id);
     if (!isActivePersistentStatus(job.status)) {
       return { job_id: job.jobId, killed: false, status: job.status };
     }
-
-    if (job.expiryTimer !== null) {
-      clearTimeout(job.expiryTimer);
-      job.expiryTimer = null;
-    }
-    const handle = job.handle;
-    job.handle = null;
-    if (handle) {
-      try {
-        this.applySnapshot(job, handle.poll());
-      } catch {
-        // retain last known output if polling the handle fails during termination
-      }
-      try {
-        await Promise.resolve(handle.kill());
-      } catch {
-        // termination is best-effort; the record is still marked killed
-      }
-    }
-    const violation = this.persistentGuardViolation(job);
-    job.status = violation ? 'failed' : 'killed';
-    job.endedAtMs = this.now();
-    if (violation) this.appendPersistentOutput(job, violation);
-    this.releasePersistentResources(job);
-    return { job_id: job.jobId, killed: true, status: job.status };
+    const status = await this.requestPersistentTermination(job);
+    return { job_id: job.jobId, killed: true, status };
   }
 
   async listPersistentJobs(rawRequest: BrokerJobControlRequest): Promise<BrokerJobListResponse> {
-    this.cleanupExpiredPersistentJobs();
+    await this.cleanupExpiredPersistentJobs();
     const nowMs = this.now();
     const callerWorkspace = `tasks/${rawRequest.run_id}`;
     const jobs: BrokerJobListResponse['jobs'] = [];
@@ -1457,7 +1634,12 @@ export class SandboxBrokerRuntime {
       if (job.runId !== rawRequest.run_id && job.workspaceSubdir !== callerWorkspace) {
         continue;
       }
-      this.refreshPersistentJob(job, nowMs);
+      try {
+        await this.refreshPersistentJob(job, nowMs);
+      } catch {
+        // Keep an active job listed when its guard/expiry termination could not be confirmed;
+        // callers can retry termination instead of trusting a false terminal state.
+      }
       jobs.push({
         job_id: job.jobId,
         run_id: job.runId,
@@ -1663,6 +1845,8 @@ export class SandboxBrokerRuntime {
     }
     this.activeJobs.clear();
     for (const job of this.persistentJobs.values()) {
+      job.terminationRequested = true;
+      job.start?.abort.abort();
       if (job.expiryTimer !== null) {
         clearTimeout(job.expiryTimer);
         job.expiryTimer = null;
@@ -1738,10 +1922,10 @@ export class SandboxBrokerRuntime {
     job.ports.sort((a, b) => a - b);
   }
 
-  private refreshPersistentJob(job: PersistentJobRecord, nowMs: number): void {
+  private async refreshPersistentJob(job: PersistentJobRecord, nowMs: number): Promise<void> {
     if (!isActivePersistentStatus(job.status)) return;
     if (job.expiresAtMs <= nowMs) {
-      this.expirePersistentJob(job.jobId);
+      await this.requestPersistentTermination(job);
       return;
     }
     const handle = job.handle;
@@ -1751,21 +1935,29 @@ export class SandboxBrokerRuntime {
     this.applySnapshot(job, snapshot);
     const violation = this.persistentGuardViolation(job);
     if (snapshot.failed === true) {
+      this.clearPersistentExpiryTimer(job);
       job.handle = null;
-      if (violation) {
-        this.failActivePersistentJob(job, violation, nowMs, false);
-      } else {
-        job.status = 'failed';
-        job.endedAtMs = nowMs;
-        this.releasePersistentResources(job);
-      }
+      job.status = 'failed';
+      job.endedAtMs = nowMs;
+      if (violation) this.appendPersistentOutput(job, violation);
+      this.releasePersistentResources(job);
       return;
     }
     if (violation) {
-      this.failActivePersistentJob(job, violation, nowMs, snapshot.exitCode === null);
+      if (snapshot.exitCode !== null) {
+        this.clearPersistentExpiryTimer(job);
+        job.handle = null;
+        job.status = 'failed';
+        job.endedAtMs = nowMs;
+        this.appendPersistentOutput(job, violation);
+        this.releasePersistentResources(job);
+        return;
+      }
+      await this.requestPersistentTermination(job);
       return;
     }
     if (snapshot.exitCode !== null) {
+      this.clearPersistentExpiryTimer(job);
       job.status = 'exited';
       job.endedAtMs = nowMs;
       job.handle = null;
@@ -1773,45 +1965,22 @@ export class SandboxBrokerRuntime {
     }
   }
 
-  private expirePersistentJob(jobId: string): void {
+  private async expirePersistentJob(jobId: string): Promise<void> {
     const job = this.persistentJobs.get(jobId);
-    if (!job) return;
-    if (job.expiryTimer !== null) {
-      clearTimeout(job.expiryTimer);
-      job.expiryTimer = null;
-    }
-    const nowMs = this.now();
-    const wasActive = isActivePersistentStatus(job.status);
-    const handle = job.handle;
-    if (handle) {
-      try {
-        this.applySnapshot(job, handle.poll());
-      } catch {
-        // keep last known output
-      }
-      job.handle = null;
-    }
-    if (wasActive) {
-      const violation = this.persistentGuardViolation(job);
-      job.status = violation ? 'failed' : 'killed';
-      job.endedAtMs = nowMs;
-      if (violation) this.appendPersistentOutput(job, violation);
-    }
-    if (handle) {
-      try {
-        void Promise.resolve(handle.kill()).catch(() => undefined);
-      } catch {
-        // ignore kill failures during expiry
-      }
-    }
-    this.releasePersistentResources(job);
+    if (!job || !isActivePersistentStatus(job.status)) return;
+    await this.requestPersistentTermination(job);
   }
 
-  private cleanupExpiredPersistentJobs(): void {
+  private async cleanupExpiredPersistentJobs(): Promise<void> {
     const nowMs = this.now();
     for (const job of [...this.persistentJobs.values()]) {
       if (isActivePersistentStatus(job.status) && job.expiresAtMs <= nowMs) {
-        this.expirePersistentJob(job.jobId);
+        try {
+          await this.requestPersistentTermination(job);
+        } catch {
+          // Kill failure keeps the record active with its handle so a later call can retry
+          // instead of reporting a false terminal state to the core cleanup latch.
+        }
       }
       const current = this.persistentJobs.get(job.jobId);
       if (
@@ -1819,10 +1988,7 @@ export class SandboxBrokerRuntime {
         !isActivePersistentStatus(current.status) &&
         current.expiresAtMs + PERSISTENT_JOB_EXPIRED_RETENTION_MS <= nowMs
       ) {
-        if (current.expiryTimer !== null) {
-          clearTimeout(current.expiryTimer);
-          current.expiryTimer = null;
-        }
+        this.clearPersistentExpiryTimer(current);
         this.releasePersistentResources(current);
         this.persistentJobs.delete(job.jobId);
       }

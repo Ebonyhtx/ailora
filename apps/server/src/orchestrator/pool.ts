@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { USER_PAUSE_ABORT_REASON } from '@ailora/protocol';
 import { withImmediateTx } from '../db/index.js';
 import { projectModelText } from '../llm/index.js';
 import type { WorkerSteerMessage } from '../worker/index.js';
@@ -59,7 +60,7 @@ export class ConcurrentRunPool {
   interruptRun(runId: string, reason = 'user_paused'): RunRow {
     const ac = this.activeControllers.get(runId);
     if (ac) {
-      ac.abort();
+      ac.abort(USER_PAUSE_ABORT_REASON);
     }
     const existing = this.store.requireRun(runId);
     if (existing.status === 'running' || existing.status === 'queued') {

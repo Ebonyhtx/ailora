@@ -1007,6 +1007,7 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
             reason: 'approval_denied',
             acceptanceStatus: 'not_applicable',
           });
+          deps.onRunCancelled?.(linkedRun.id, 'approval_denied');
           deps.progress?.note({
             threadId: linkedRun.thread_id,
             runId: linkedRun.id,
@@ -1051,6 +1052,7 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
       existing.status === 'pending' &&
       (!existing.expires_at || Date.parse(existing.expires_at) > Date.now())
     ) {
+      const linkedRunBefore = existing.run_id ? deps.runStore.getRunById(existing.run_id) : null;
       const cancelled = cancelPendingElicitationApproval(
         { db: deps.db, runStore: deps.runStore, approvalGate: deps.approvalGate, deleteSecret },
         {
@@ -1059,6 +1061,12 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
         },
       );
       const linkedRun = existing.run_id ? deps.runStore.getRunById(existing.run_id) : null;
+      if (
+        linkedRunBefore &&
+        (linkedRunBefore.status === 'awaiting_approval' || linkedRunBefore.status === 'interrupted')
+      ) {
+        deps.onRunCancelled?.(linkedRunBefore.id, 'approval_cancelled');
+      }
       deps.progress?.note({
         threadId: linkedRun?.thread_id ?? 'thread_main',
         runId: linkedRun?.id ?? existing.run_id ?? existing.id,

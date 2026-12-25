@@ -33,8 +33,10 @@ export interface BuildProfileCapability {
 
 /**
  * Derives non-secret generic build-sandbox network availability and fail-closed error code
- * from the broker runtime snapshot (ADR-0088). Falls back to historical `package_profile`
- * when talking to older status mocks that omit `build_profile`.
+ * from the broker runtime snapshot (ADR-0088). `build_profile` is required: an older broker
+ * that only reports `package_profile` does not understand `network_profile: 'build'`, so new
+ * core safely keeps build jobs offline during a mixed-version rollout instead of sending an
+ * unknown profile the older broker rejects.
  */
 export function deriveBuildProfileCapability(
   status: SandboxRuntimeStatus | null | undefined,
@@ -50,10 +52,7 @@ export function deriveBuildProfileCapability(
       unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
     };
   }
-  const buildEnabled =
-    status.build_profile !== undefined && status.build_profile !== null
-      ? status.build_profile.enabled === true
-      : status.package_profile?.enabled === true;
+  const buildEnabled = status.build_profile?.enabled === true;
   if (!buildEnabled) {
     return {
       available: false,

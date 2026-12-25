@@ -375,7 +375,7 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
     }
   });
 
-  it('redoes an interrupted legacy run as a fresh protocol run keeping the original brief and lineage, and cancels the source read-only', () => {
+  it('redoes an interrupted legacy run as a fresh protocol run keeping the original brief and lineage, and cancels the source read-only', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
@@ -429,7 +429,7 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
       runStartupRecovery({ db, nowIso });
 
       const redoIso = '2026-12-17T10:10:00.000Z';
-      const result = redoInterruptedRun({
+      const result = await redoInterruptedRun({
         db,
         store,
         runId: source.id,
@@ -488,13 +488,15 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
         result.newRun.id,
       );
 
-      expect(() => redoInterruptedRun({ db, store, runId: source.id })).toThrowError(AiloraError);
+      await expect(redoInterruptedRun({ db, store, runId: source.id })).rejects.toThrowError(
+        AiloraError,
+      );
     } finally {
       db.close();
     }
   });
 
-  it('rolls back resume and redo atomically when a late write fails', () => {
+  it('rolls back resume and redo atomically when a late write fails', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
@@ -554,7 +556,9 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
          WHEN NEW.id = '${redoSource.id}' AND NEW.status = 'cancelled'
          BEGIN SELECT RAISE(ABORT, 'boom_redo_cancel'); END;`,
       );
-      expect(() => redoInterruptedRun({ db, store, runId: redoSource.id, nowIso })).toThrow();
+      await expect(
+        redoInterruptedRun({ db, store, runId: redoSource.id, nowIso }),
+      ).rejects.toThrow();
       expect(store.requireRun(redoSource.id).status).toBe('interrupted');
       expect((db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }).cnt).toBe(
         runsBefore,
@@ -574,7 +578,7 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
     }
   });
 
-  it('redo preserves worker adapter, routine/goal lineage and dispatch mode, and caps long intents', () => {
+  it('redo preserves worker adapter, routine/goal lineage and dispatch mode, and caps long intents', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
@@ -609,7 +613,7 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
       runStartupRecovery({ db, nowIso });
 
       const instruction = '乙'.repeat(2000);
-      const result = redoInterruptedRun({
+      const result = await redoInterruptedRun({
         db,
         store,
         runId: source.id,
@@ -708,7 +712,7 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
     }
   });
 
-  it('keeps historical coordinator runs read-only by rejecting resume, paused resume and redo', () => {
+  it('keeps historical coordinator runs read-only by rejecting resume, paused resume and redo', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       runMigrations(db);
@@ -732,7 +736,7 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
       expect((resumeError as AiloraError).details?.['reason']).toBe('legacy_role_retired');
       let redoError: unknown;
       try {
-        redoInterruptedRun({ db, store, runId: legacy.id });
+        await redoInterruptedRun({ db, store, runId: legacy.id });
       } catch (err) {
         redoError = err;
       }
@@ -746,7 +750,7 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
     }
   });
 
-  it('allows redoInterruptedRun on failed worker runs while preserving failed source status and seeding workspace files (ADR-0088)', () => {
+  it('allows redoInterruptedRun on failed worker runs while preserving failed source status and seeding workspace files (ADR-0088)', async () => {
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     const dataDir = mkdtempSync(join(tmpdir(), 'ailora-recovery-failed-redo-'));
     try {
@@ -772,7 +776,7 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
       writeFileSync(join(srcWs, 'package.json'), '{"dependencies":{"three":"0.170.0"}}');
       writeFileSync(join(srcWs, 'node_modules', 'three', 'index.js'), 'export default {};\n');
 
-      const redone = redoInterruptedRun({
+      const redone = await redoInterruptedRun({
         db,
         store,
         runId: failedSource.id,
@@ -794,6 +798,49 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
         existsSync(join(dataDir, 'tasks', redone.newRun.id, 'node_modules', 'three', 'index.js')),
       ).toBe(true);
 
+      // A source run with an active persistent sandbox job must fail closed (no copy) so a live
+      // container cannot race host-side seeding.
+      const activeSource = store.spawnRun(
+        baseCommand({ idempotency_key: 'k_active_job_redo', title: '运行中作业重试' }),
+        nowIso,
+      ).run;
+      store.transitionRun(activeSource.id, 'running', { leaseOwner: 'worker-pool', nowIso });
+      store.transitionRun(activeSource.id, 'failed', {
+        reason: 'ERR_LLM_TIMEOUT',
+        nowIso: '2026-12-25T08:02:30.000Z',
+      });
+      const activeSrcWs = join(dataDir, 'tasks', activeSource.id);
+      mkdirSync(activeSrcWs, { recursive: true });
+      writeFileSync(join(activeSrcWs, 'partial.txt'), 'still writing');
+      db.prepare(
+        `INSERT INTO sandbox_jobs (
+           id, run_id, thread_id, broker_job_id, container_name, command_json, workspace_subdir,
+           approval_id, status, exit_code, output, output_bytes, output_truncated, ports_json,
+           started_at, last_polled_at, ended_at, expires_at
+         ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'running', NULL, '', 0, 0, '[]', ?, ?, NULL, ?)`,
+      ).run(
+        'sbj_active_seed_guard',
+        activeSource.id,
+        'thread_main',
+        'sj_active_seed_guard',
+        JSON.stringify(['sh']),
+        `tasks/${activeSource.id}`,
+        'apr_active_seed_guard',
+        nowIso,
+        nowIso,
+        '2026-12-25T08:20:00.000Z',
+      );
+      const blockedRedo = await redoInterruptedRun({
+        db,
+        store,
+        runId: activeSource.id,
+        dataDir,
+        nowIso: '2026-12-25T08:03:30.000Z',
+      });
+      expect(blockedRedo.workspaceSeed?.seeded).toBe(false);
+      expect(blockedRedo.workspaceSeed?.skippedActiveJobs).toBe(true);
+      expect(existsSync(join(dataDir, 'tasks', blockedRedo.newRun.id, 'partial.txt'))).toBe(false);
+
       // Interrupted, paused, and failed verifier runs are all rejected across resume/redo.
       const verifierInterrupted = store.spawnRun(
         {
@@ -807,9 +854,9 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
       ).run;
       runStartupRecovery({ db, nowIso: '2026-12-25T08:04:00.000Z' });
       expect(store.requireRun(verifierInterrupted.id).status).toBe('interrupted');
-      expect(() => redoInterruptedRun({ db, store, runId: verifierInterrupted.id })).toThrowError(
-        AiloraError,
-      );
+      await expect(
+        redoInterruptedRun({ db, store, runId: verifierInterrupted.id }),
+      ).rejects.toThrowError(AiloraError);
       expect(() => resumeInterruptedRun({ db, store, runId: verifierInterrupted.id })).toThrowError(
         AiloraError,
       );
@@ -831,6 +878,142 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
     } finally {
       db.close();
       rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('quiesces source and interrupted descendants before redo workspace seeding', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dataDir = mkdtempSync(join(tmpdir(), 'ailora-recovery-quiesce-redo-'));
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const nowIso = '2026-12-25T09:00:00.000Z';
+      const source = store.spawnRun(
+        baseCommand({ idempotency_key: 'k_quiesce_redo_source', title: '待重做源任务' }),
+        nowIso,
+      ).run;
+      store.transitionRun(source.id, 'running', { leaseOwner: 'worker-pool', nowIso });
+      const child = store.spawnRun(
+        baseCommand({
+          idempotency_key: 'k_quiesce_redo_child',
+          title: '待取消子任务',
+          worker_role: 'subagent',
+        }),
+        nowIso,
+      ).run;
+      db.prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?').run(source.id, child.id);
+      store.transitionRun(child.id, 'running', { leaseOwner: 'worker-pool', nowIso });
+      runStartupRecovery({ db, nowIso: '2026-12-25T09:01:00.000Z' });
+
+      const srcWs = join(dataDir, 'tasks', source.id);
+      mkdirSync(srcWs, { recursive: true });
+      writeFileSync(join(srcWs, 'index.js'), 'console.log("seed");\n');
+      for (const [id, runId] of [
+        ['sbj_quiesce_source', source.id],
+        ['sbj_quiesce_child', child.id],
+      ] as const) {
+        db.prepare(
+          `INSERT INTO sandbox_jobs (
+             id, run_id, thread_id, broker_job_id, container_name, command_json, workspace_subdir,
+             approval_id, status, exit_code, output, output_bytes, output_truncated, ports_json,
+             started_at, last_polled_at, ended_at, expires_at
+           ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'running', NULL, '', 0, 0, '[]', ?, ?, NULL, ?)`,
+        ).run(
+          id,
+          runId,
+          'thread_main',
+          `sj_${id}`,
+          JSON.stringify(['sh']),
+          `tasks/${runId}`,
+          `apr_${id}`,
+          nowIso,
+          nowIso,
+          '2026-12-25T09:30:00.000Z',
+        );
+      }
+
+      const seen: string[] = [];
+      const redone = await redoInterruptedRun({
+        db,
+        store,
+        runId: source.id,
+        dataDir,
+        nowIso: '2026-12-25T09:02:00.000Z',
+        quiesceRunSandboxJobs: async (runIds) => {
+          seen.push(...runIds);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          for (const runId of runIds) {
+            db.prepare(
+              `UPDATE sandbox_jobs SET status = 'killed', ended_at = ? WHERE run_id = ?`,
+            ).run('2026-12-25T09:02:00.000Z', runId);
+          }
+        },
+      });
+      expect(seen).toEqual([source.id, child.id]);
+      expect(redone.workspaceSeed?.seeded).toBe(true);
+      expect(existsSync(join(dataDir, 'tasks', redone.newRun.id, 'index.js'))).toBe(true);
+      const activeRows = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM sandbox_jobs
+           WHERE run_id IN (?, ?) AND status IN ('starting', 'running')`,
+        )
+        .get(source.id, child.id) as { cnt: number };
+      expect(activeRows.cnt).toBe(0);
+    } finally {
+      db.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not create a drainable redo run until quiescing completes and blocks concurrent resume', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const nowIso = '2026-12-25T09:30:00.000Z';
+      const source = store.spawnRun(
+        baseCommand({ idempotency_key: 'k_redo_drain_race', title: '并发重做任务' }),
+        nowIso,
+      ).run;
+      runStartupRecovery({ db, nowIso: '2026-12-25T09:31:00.000Z' });
+      let releaseQuiesce!: () => void;
+      let quiesceStartedResolve!: () => void;
+      const quiesceStarted = new Promise<void>((resolve) => {
+        quiesceStartedResolve = resolve;
+      });
+      const redoPromise = redoInterruptedRun({
+        db,
+        store,
+        runId: source.id,
+        nowIso: '2026-12-25T09:32:00.000Z',
+        quiesceRunSandboxJobs: async () => {
+          quiesceStartedResolve();
+          await new Promise<void>((resolve) => {
+            releaseQuiesce = resolve;
+          });
+        },
+      });
+      try {
+        await quiesceStarted;
+        const runsWhileQuiescing = (
+          db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number }
+        ).cnt;
+        expect(runsWhileQuiescing).toBe(1);
+        expect(() => resumeInterruptedRun({ db, store, runId: source.id })).toThrowError(
+          /being redone/,
+        );
+        releaseQuiesce();
+        const redone = await redoPromise;
+        expect(redone.newRun.status).toBe('queued');
+        const runsAfter = (db.prepare('SELECT COUNT(*) AS cnt FROM runs').get() as { cnt: number })
+          .cnt;
+        expect(runsAfter).toBe(2);
+      } finally {
+        releaseQuiesce?.();
+        await redoPromise.catch(() => undefined);
+      }
+    } finally {
+      db.close();
     }
   });
 });

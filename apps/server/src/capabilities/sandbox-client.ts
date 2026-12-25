@@ -274,36 +274,65 @@ export class SandboxBrokerClient {
       () => gate,
     );
 
+    let slotAcquired = false;
+    let released = false;
+    const releaseOnce = (): void => {
+      if (released) return;
+      released = true;
+      releaseSlot();
+    };
     try {
       if (signal) {
         await new Promise<void>((resolve, reject) => {
+          let settled = false;
           const onAbort = (): void => {
+            if (settled) return;
+            settled = true;
+            signal.removeEventListener('abort', onAbort);
             reject(abortError());
           };
           if (signal.aborted) {
-            onAbort();
+            settled = true;
+            reject(abortError());
             return;
           }
           signal.addEventListener('abort', onAbort, { once: true });
           prev.then(
             () => {
+              if (settled) return;
+              settled = true;
               signal.removeEventListener('abort', onAbort);
               if (signal.aborted) reject(abortError());
-              else resolve();
+              else {
+                slotAcquired = true;
+                resolve();
+              }
             },
             () => {
+              if (settled) return;
+              settled = true;
               signal.removeEventListener('abort', onAbort);
               if (signal.aborted) reject(abortError());
-              else resolve();
+              else {
+                slotAcquired = true;
+                resolve();
+              }
             },
           );
         });
       } else {
         await prev;
+        slotAcquired = true;
       }
       return await fn();
     } finally {
-      releaseSlot();
+      if (slotAcquired) {
+        releaseOnce();
+      } else {
+        // An aborted waiter must not resolve its own gate early: later waiters would then
+        // bypass the still-running predecessor and exceed the single build-slot cap.
+        void prev.then(releaseOnce, releaseOnce);
+      }
     }
   }
 

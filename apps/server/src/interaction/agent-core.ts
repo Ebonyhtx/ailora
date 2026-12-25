@@ -274,10 +274,9 @@ export function formatRuntimeCapabilitiesLine(
     return 'runtime_capabilities: sandbox=unavailable, build_network=unavailable (no isolated sandbox ready; workers use file/web tools only and cannot run shell or install build dependencies; apps still forbid external CDN URLs)';
   }
   const egressUnavailable = sandboxStatus.degraded_reasons.includes('egress_proxy_unavailable');
-  const buildEnabled =
-    sandboxStatus.build_profile !== undefined && sandboxStatus.build_profile !== null
-      ? sandboxStatus.build_profile.enabled === true
-      : sandboxStatus.package_profile?.enabled === true;
+  // Mixed-version contract: an older broker without build_profile is build-offline here too;
+  // never advertise the legacy package_profile fallback to the model.
+  const buildEnabled = sandboxStatus.build_profile?.enabled === true;
   if (buildEnabled && !egressUnavailable) {
     return 'runtime_capabilities: sandbox=ready, build_network=enabled (isolated build sandbox with hardened egress proxy and cache is ready; workers can probe toolchains, query live package versions, install build-time dependencies across languages via shell, and bundle/inline libraries into offline apps; app runtime still forbids CDN/external scripts)';
   }

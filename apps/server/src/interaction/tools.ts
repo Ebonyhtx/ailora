@@ -61,6 +61,7 @@ import {
   resumePausedRun,
   setGoalLifecycleStatus,
   updateRunBrief,
+  type QuiesceRunSandboxJobsFn,
   type RunRow,
   type RunStore,
   type RuntimeProgressEvent,
@@ -122,6 +123,7 @@ export interface InteractionToolsContext {
   readonly capabilityBridge?: CapabilityBridge | undefined;
   readonly onRunSpawned?: (() => void) | undefined;
   readonly runControl?: RunControlFn | undefined;
+  readonly quiesceRunSandboxJobs?: QuiesceRunSandboxJobsFn | undefined;
   readonly onProgress?: ((event: RuntimeProgressEvent) => void) | undefined;
   readonly onBlocksEmitted?: ((blocks: readonly ContentBlock[]) => void) | undefined;
   /** Turn-wide registry so repeated present_media calls cannot reuse a declarative block id. */
@@ -2346,11 +2348,25 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         });
         let seededWorkspace = false;
         if (retrySourceRun) {
+          let sourceHasActiveJobs = false;
+          try {
+            sourceHasActiveJobs = Boolean(
+              ctx.db
+                .prepare(
+                  `SELECT 1 AS active FROM sandbox_jobs
+                   WHERE run_id = ? AND status IN ('starting', 'running') LIMIT 1`,
+                )
+                .get(retrySourceRun.id),
+            );
+          } catch {
+            sourceHasActiveJobs = false;
+          }
           const seedResult = seedWorkspaceFromPriorRun({
             dataDir: ctx.dataDir,
             sourceRunId: retrySourceRun.id,
             targetRunId: spawnedSingle.runId,
             mode: 'full',
+            sourceHasActiveJobs,
           });
           seededWorkspace = seedResult.seeded;
           withImmediateTx(ctx.db, () => {
@@ -2624,13 +2640,16 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               };
             } else {
               try {
-                const redone = redoInterruptedRun({
+                const redone = await redoInterruptedRun({
                   db: ctx.db,
                   store: ctx.runStore,
                   runId: target.id,
                   dataDir: ctx.dataDir,
                   ...(trimmedInstruction ? { instruction: trimmedInstruction } : {}),
                   nowIso,
+                  ...(ctx.quiesceRunSandboxJobs
+                    ? { quiesceRunSandboxJobs: ctx.quiesceRunSandboxJobs }
+                    : {}),
                 });
                 result = {
                   ok: true,
@@ -2784,6 +2803,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               }
             }
             ctx.runStore.requestExplicitStop(runIdToStop);
+            await ctx.quiesceRunSandboxJobs?.([runIdToStop]);
           };
           await stopRun(target.id);
           const descendantRows = ctx.db

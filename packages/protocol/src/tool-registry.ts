@@ -550,7 +550,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   read_skill: workerTool({
     name: 'read_skill',
     description:
-      'Read a learned or system playbook (SKILL.md) by slug. By default activates that skill scope for subsequent tool calls and egress, enforcing its declared allowed_tools and egress_domains.',
+      'Read a learned or system playbook (SKILL.md) by slug. By default activates that skill scope for subsequent tool calls and egress, enforcing its declared allowed_tools and egress_domains; activation only narrows any already-active scope (intersection) and never widens it within the run.',
     inputSchema: z.object({
       slug: z.string().min(2).max(48),
       activate: z.boolean().default(true),

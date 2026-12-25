@@ -299,6 +299,7 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
         }
       }
       deps.runStore.requestExplicitStop(idToStop);
+      await deps.quiesceRunSandboxJobs?.([idToStop]);
     };
     await stopRun(runId);
     for (const child of treeRows) {
@@ -455,13 +456,16 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
       effectiveMode = res.mode ?? body.mode;
     } else if (run.status === 'interrupted' || (run.status === 'failed' && body.mode === 'redo')) {
       if (body.mode === 'redo') {
-        const redone = redoInterruptedRun({
+        const redone = await redoInterruptedRun({
           db: deps.db,
           store: deps.runStore,
           runId: id,
           dataDir: deps.workspaceDataDir,
           ...(instruction ? { instruction } : {}),
           nowIso,
+          ...(deps.quiesceRunSandboxJobs
+            ? { quiesceRunSandboxJobs: deps.quiesceRunSandboxJobs }
+            : {}),
         });
         resolvedRunId = redone.newRun.id;
         effectiveMode = 'redo';

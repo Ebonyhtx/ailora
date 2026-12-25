@@ -1,15 +1,20 @@
 import {
   chmodSync,
-  copyFileSync,
+  closeSync,
+  constants as fsConstants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readlinkSync,
+  readSync,
   realpathSync,
   rmdirSync,
   symlinkSync,
   unlinkSync,
+  writeSync,
 } from 'node:fs';
 import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { AiloraError } from '@ailora/protocol';
@@ -230,7 +235,15 @@ export function resolveSafeDataPath(
   return { absPath: absResolved, relPosix: rel ? `/${rel}` : '/' };
 }
 
-const SANDBOX_SHARED_SKIP_DIRS = new Set(['node_modules', '.git', 'dist']);
+const SANDBOX_SHARED_SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  '.venv',
+  'venv',
+  'vendor',
+  '.pnpm-store',
+]);
 
 /**
  * Makes a per-run sandbox workspace traversable and writable by the isolated sandbox process
@@ -363,7 +376,7 @@ export function prepareSandboxWorkspaceDir(rootDir: string, requestedPath: strin
         if (st.isDirectory()) {
           visit(child);
         } else if (st.isFile()) {
-          chmodSync(child, 0o660);
+          chmodSync(child, (st.mode & 0o111) !== 0 ? 0o770 : 0o660);
         }
       } catch {
         // Best-effort: ignore entries created by another uid we cannot chmod.
@@ -437,6 +450,12 @@ export interface SeedWorkspaceOptions {
   readonly overwriteExisting?: boolean | undefined;
   readonly maxEntries?: number | undefined;
   readonly maxBytes?: number | undefined;
+  /**
+   * Callers pass `true` when the source run still has active persistent sandbox jobs or a
+   * sandbox process that may be writing the source tree; seeding then fails closed instead of
+   * racing a live writer.
+   */
+  readonly sourceHasActiveJobs?: boolean | undefined;
 }
 
 export interface SeedWorkspaceResult {
@@ -447,6 +466,7 @@ export interface SeedWorkspaceResult {
   readonly copiedBytes: number;
   readonly skippedUnsafeSymlinks: number;
   readonly truncatedByCap: boolean;
+  readonly skippedActiveJobs?: boolean | undefined;
 }
 
 function isRelativeLinkTargetContained(
@@ -495,6 +515,180 @@ function removeSymlinkEntry(linkPath: string): boolean {
   }
 }
 
+const OPEN_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
+const OPEN_DIRECTORY = fsConstants.O_DIRECTORY ?? 0;
+const PROC_FD_ROOT =
+  process.platform === 'linux' && existsSync('/proc/self/fd') ? '/proc/self/fd' : null;
+
+function isAbsoluteLinkTarget(rawLinkTarget: string): boolean {
+  return (
+    isAbsolute(rawLinkTarget) ||
+    rawLinkTarget.startsWith('/') ||
+    rawLinkTarget.startsWith('\\') ||
+    /^[A-Za-z]:/.test(rawLinkTarget)
+  );
+}
+
+function allowsAbsoluteSeedSymlink(relPosix: string, isWorkspaceTree: boolean): boolean {
+  if (!isWorkspaceTree) return true;
+  const topSeg = relPosix.split('/')[0] ?? '';
+  return SEED_DEPENDENCY_TOP_DIRS.has(topSeg);
+}
+
+function isAllowedDependencySymlinkChain(input: {
+  readonly realSrcRoot: string;
+  readonly relPosix: string;
+  readonly lexicalTarget: string | undefined;
+  readonly isWorkspaceTree: boolean;
+  readonly mode: 'full' | 'dependencies_only';
+}): boolean {
+  const { lexicalTarget } = input;
+  if (!lexicalTarget || !allowsAbsoluteSeedSymlink(input.relPosix, input.isWorkspaceTree)) {
+    return false;
+  }
+  if (lexicalTarget === input.realSrcRoot || !lexicalTarget.startsWith(input.realSrcRoot + sep)) {
+    return false;
+  }
+  const targetRelPosix = lexicalTarget.slice(input.realSrcRoot.length + 1).replace(/\\/g, '/');
+  if (!isAllowedSeedRelTarget(targetRelPosix, input.isWorkspaceTree, input.mode)) return false;
+  try {
+    return lstatSync(lexicalTarget).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+interface OpenedSourceDir {
+  readonly browsePath: string;
+  close(): void;
+}
+
+/**
+ * Opens a source directory for traversal. On Linux, traversal happens relative to the pinned
+ * directory fd (`/proc/self/fd/<fd>` with `O_NOFOLLOW`), so a concurrent symlink swap in the
+ * source workspace cannot redirect host-side copying outside the source tree.
+ */
+function openSourceDirForRead(dirPath: string): OpenedSourceDir | null {
+  if (PROC_FD_ROOT) {
+    try {
+      const fd = openSync(dirPath, fsConstants.O_RDONLY | OPEN_DIRECTORY | OPEN_NOFOLLOW);
+      const st = fstatSync(fd);
+      if (!st.isDirectory()) {
+        closeSync(fd);
+        return null;
+      }
+      let closed = false;
+      return {
+        browsePath: `${PROC_FD_ROOT}/${fd}`,
+        close: () => {
+          if (closed) return;
+          closed = true;
+          try {
+            closeSync(fd);
+          } catch {
+            // best-effort fd cleanup
+          }
+        },
+      };
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const st = lstatSync(dirPath);
+    if (st.isSymbolicLink() || !st.isDirectory()) return null;
+    return { browsePath: dirPath, close: () => undefined };
+  } catch {
+    return null;
+  }
+}
+
+function copyRegularFileSafe(input: {
+  readonly srcPath: string;
+  readonly dstPath: string;
+  readonly expected: {
+    readonly dev: number;
+    readonly ino: number;
+    readonly size: number;
+    readonly mode: number;
+  };
+  readonly remainingBytes: number;
+  readonly overwriteExisting: boolean;
+}):
+  { readonly kind: 'copied'; readonly bytes: number } | { readonly kind: 'truncated' | 'skipped' } {
+  if (input.expected.size > input.remainingBytes) return { kind: 'truncated' };
+  let srcFd: number;
+  try {
+    srcFd = openSync(input.srcPath, fsConstants.O_RDONLY | OPEN_NOFOLLOW);
+  } catch {
+    return { kind: 'skipped' };
+  }
+  let dstFd: number | null = null;
+  let destCreated = false;
+  let completed = false;
+  try {
+    const fst = fstatSync(srcFd);
+    if (
+      !fst.isFile() ||
+      fst.dev !== input.expected.dev ||
+      fst.ino !== input.expected.ino ||
+      fst.size !== input.expected.size
+    ) {
+      return { kind: 'skipped' };
+    }
+    const flags =
+      fsConstants.O_WRONLY |
+      fsConstants.O_CREAT |
+      OPEN_NOFOLLOW |
+      (input.overwriteExisting ? fsConstants.O_TRUNC : fsConstants.O_EXCL);
+    try {
+      dstFd = openSync(input.dstPath, flags, 0o660);
+      destCreated = true;
+    } catch {
+      return { kind: 'skipped' };
+    }
+    const chunk = Buffer.allocUnsafe(1024 * 1024);
+    let total = 0;
+    for (;;) {
+      const read = readSync(srcFd, chunk, 0, chunk.length, null);
+      if (read === 0) break;
+      if (total + read > input.remainingBytes) {
+        return { kind: 'truncated' };
+      }
+      let written = 0;
+      while (written < read) {
+        written += writeSync(dstFd, chunk, written, read - written);
+      }
+      total += read;
+    }
+    if (total !== fst.size) return { kind: 'skipped' };
+    completed = true;
+    return { kind: 'copied', bytes: total };
+  } catch {
+    return { kind: 'skipped' };
+  } finally {
+    if (dstFd !== null) {
+      try {
+        closeSync(dstFd);
+      } catch {
+        // ignore close failure
+      }
+    }
+    try {
+      closeSync(srcFd);
+    } catch {
+      // ignore close failure
+    }
+    if (destCreated && !completed) {
+      try {
+        unlinkSync(input.dstPath);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+  }
+}
+
 /**
  * Seeds `tasks/<targetRunId>` and `tasks/<targetRunId>-home` from a prior terminal run so
  * retries and app iterations reuse installed dependency trees (`node_modules`, `.venv`,
@@ -522,6 +716,9 @@ export function seedWorkspaceFromPriorRun(options: SeedWorkspaceOptions): SeedWo
     sourceRunId === targetRunId
   ) {
     return emptyResult;
+  }
+  if (options.sourceHasActiveJobs === true) {
+    return { ...emptyResult, skippedActiveJobs: true };
   }
 
   let sourceWsAbs: string;
@@ -556,144 +753,202 @@ export function seedWorkspaceFromPriorRun(options: SeedWorkspaceOptions): SeedWo
     copiedDstLinks: string[],
   ): void => {
     if (truncatedByCap) return;
+    const sourceDir = openSourceDirForRead(srcDir);
+    if (!sourceDir) return;
     let entries;
+    let closed = false;
+    const closeSource = (): void => {
+      if (closed) return;
+      closed = true;
+      sourceDir.close();
+    };
     try {
-      entries = readdirSync(srcDir, { withFileTypes: true }).sort((a, b) =>
+      entries = readdirSync(sourceDir.browsePath, { withFileTypes: true }).sort((a, b) =>
         a.name.localeCompare(b.name),
       );
     } catch {
+      closeSource();
       return;
     }
-    for (const ent of entries) {
-      if (entriesVisited >= maxEntries) {
-        truncatedByCap = true;
-        return;
-      }
-      const relPosix = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
-      if (isWorkspaceTree && !relPrefix) {
-        if (SEED_SKIP_TOP_DIRS.has(ent.name)) continue;
-        if (mode === 'dependencies_only' && !SEED_DEPENDENCY_TOP_DIRS.has(ent.name)) continue;
-      }
-      if (isBlockedFsPath(relPosix)) continue;
-
-      const srcChild = join(srcDir, ent.name);
-      const dstChild = join(dstDir, ent.name);
-      let st;
-      try {
-        st = lstatSync(srcChild);
-      } catch {
-        continue;
-      }
-      entriesVisited += 1;
-
-      if (st.isSymbolicLink()) {
-        let rawLinkTarget: string;
-        try {
-          rawLinkTarget = readlinkSync(srcChild);
-        } catch {
-          skippedUnsafeSymlinks += 1;
-          continue;
-        }
-        if (!isRelativeLinkTargetContained(rawLinkTarget, dstChild, treeDstRoot)) {
-          skippedUnsafeSymlinks += 1;
-          continue;
-        }
-        let realSrcTarget: string;
-        try {
-          realSrcTarget = realpathSync(resolve(dirname(srcChild), rawLinkTarget));
-        } catch {
-          skippedUnsafeSymlinks += 1;
-          continue;
-        }
-        if (realSrcTarget !== realSrcRoot && !realSrcTarget.startsWith(realSrcRoot + sep)) {
-          skippedUnsafeSymlinks += 1;
-          continue;
-        }
-        if (realSrcTarget !== realSrcRoot) {
-          const targetRelPosix = realSrcTarget.slice(realSrcRoot.length + 1).replace(/\\/g, '/');
-          if (!isAllowedSeedRelTarget(targetRelPosix, isWorkspaceTree, mode)) {
-            skippedUnsafeSymlinks += 1;
-            continue;
-          }
-        }
-        try {
-          const existingDst = existsSync(dstChild) ? lstatSync(dstChild) : null;
-          if (existingDst) {
-            if (!overwriteExisting) continue;
-            continue;
-          }
-        } catch {
-          // dstChild does not exist
-        }
-        try {
-          let symlinkType: 'file' | 'dir' | undefined;
-          if (process.platform === 'win32') {
-            try {
-              if (lstatSync(realSrcTarget).isDirectory()) {
-                symlinkType = 'dir';
-              }
-            } catch {
-              symlinkType = undefined;
-            }
-          }
-          symlinkSync(rawLinkTarget, dstChild, symlinkType);
-          copiedSymlinks += 1;
-          copiedDstLinks.push(dstChild);
-        } catch {
-          // Best-effort on Windows hosts without symlink privilege.
-        }
-        continue;
-      }
-
-      if (st.isDirectory()) {
-        try {
-          if (existsSync(dstChild)) {
-            const dstStat = lstatSync(dstChild);
-            if (dstStat.isSymbolicLink() || !dstStat.isDirectory()) continue;
-          } else {
-            mkdirSync(dstChild, { recursive: true });
-          }
-          try {
-            chmodSync(dstChild, 0o770);
-          } catch {
-            // Best-effort on Windows.
-          }
-        } catch {
-          continue;
-        }
-        copyTree(
-          srcChild,
-          dstChild,
-          treeDstRoot,
-          realSrcRoot,
-          relPosix,
-          isWorkspaceTree,
-          copiedDstLinks,
-        );
-        if (truncatedByCap) return;
-        continue;
-      }
-
-      if (st.isFile()) {
-        if (copiedBytes + st.size > maxBytes) {
+    try {
+      for (const ent of entries) {
+        if (entriesVisited >= maxEntries) {
           truncatedByCap = true;
           return;
         }
+        const relPosix = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+        if (isWorkspaceTree && !relPrefix) {
+          if (SEED_SKIP_TOP_DIRS.has(ent.name)) continue;
+          if (mode === 'dependencies_only' && !SEED_DEPENDENCY_TOP_DIRS.has(ent.name)) continue;
+        }
+        if (isBlockedFsPath(relPosix)) continue;
+
+        const srcChild = join(sourceDir.browsePath, ent.name);
+        const dstChild = join(dstDir, ent.name);
+        let st;
         try {
-          if (!overwriteExisting && existsSync(dstChild)) continue;
-          copyFileSync(srcChild, dstChild);
-          const fileMode = (st.mode & 0o111) !== 0 ? 0o770 : 0o660;
-          try {
-            chmodSync(dstChild, fileMode);
-          } catch {
-            // Best-effort on Windows.
-          }
-          copiedFiles += 1;
-          copiedBytes += st.size;
+          st = lstatSync(srcChild);
         } catch {
-          // Skip unreadable transient entry without aborting run spawn.
+          continue;
+        }
+        entriesVisited += 1;
+
+        if (st.isSymbolicLink()) {
+          let rawLinkTarget: string;
+          try {
+            rawLinkTarget = readlinkSync(srcChild);
+          } catch {
+            skippedUnsafeSymlinks += 1;
+            continue;
+          }
+          const relativeContained = isRelativeLinkTargetContained(
+            rawLinkTarget,
+            dstChild,
+            treeDstRoot,
+          );
+          const absoluteAllowed =
+            !relativeContained &&
+            isAbsoluteLinkTarget(rawLinkTarget) &&
+            allowsAbsoluteSeedSymlink(relPosix, isWorkspaceTree);
+          if (!relativeContained && !absoluteAllowed) {
+            skippedUnsafeSymlinks += 1;
+            continue;
+          }
+          let realSrcTarget: string | undefined;
+          let skipPostCopyLinkCheck = false;
+          if (!absoluteAllowed) {
+            // Resolve relative links against the real source root + rel path: `srcChild` may be a
+            // `/proc/self/fd/<fd>/...` path whose `..` must not be lexically normalized away.
+            const realSrcChild = resolve(realSrcRoot, ...relPosix.split('/'));
+            const lexicalTarget = resolve(dirname(realSrcChild), rawLinkTarget);
+            try {
+              realSrcTarget = realpathSync(lexicalTarget);
+            } catch {
+              realSrcTarget = undefined;
+            }
+            if (
+              realSrcTarget === undefined ||
+              (realSrcTarget !== realSrcRoot && !realSrcTarget.startsWith(realSrcRoot + sep))
+            ) {
+              // Dependency trees (for example `.venv/bin/python -> python3` where `python3` is an
+              // absolute container interpreter link) may chain through an allowed absolute link
+              // (even one whose host-side target does not exist). Only allow a one-hop lexical
+              // link to a symlink that itself stays inside the allowed dependency tree.
+              const chainAllowed = isAllowedDependencySymlinkChain({
+                realSrcRoot,
+                relPosix,
+                lexicalTarget,
+                isWorkspaceTree,
+                mode,
+              });
+              if (!chainAllowed) {
+                skippedUnsafeSymlinks += 1;
+                continue;
+              }
+              skipPostCopyLinkCheck = true;
+              realSrcTarget = undefined;
+            } else if (realSrcTarget !== realSrcRoot) {
+              const targetRelPosix = realSrcTarget
+                .slice(realSrcRoot.length + 1)
+                .replace(/\\/g, '/');
+              if (!isAllowedSeedRelTarget(targetRelPosix, isWorkspaceTree, mode)) {
+                skippedUnsafeSymlinks += 1;
+                continue;
+              }
+            }
+          }
+          try {
+            const existingDst = existsSync(dstChild) ? lstatSync(dstChild) : null;
+            if (existingDst) continue;
+          } catch {
+            // dstChild does not exist
+          }
+          try {
+            let symlinkType: 'file' | 'dir' | undefined;
+            if (process.platform === 'win32' && realSrcTarget) {
+              try {
+                if (lstatSync(realSrcTarget).isDirectory()) {
+                  symlinkType = 'dir';
+                }
+              } catch {
+                symlinkType = undefined;
+              }
+            }
+            symlinkSync(rawLinkTarget, dstChild, symlinkType);
+            copiedSymlinks += 1;
+            // Absolute links in dependency trees/home are container-root paths (for example
+            // `.venv/bin/python3 -> /usr/local/bin/python3`) and must not be resolved on the host.
+            if (!absoluteAllowed && !skipPostCopyLinkCheck) copiedDstLinks.push(dstChild);
+          } catch {
+            // Best-effort on Windows hosts without symlink privilege.
+          }
+          continue;
+        }
+
+        if (st.isDirectory()) {
+          try {
+            if (existsSync(dstChild)) {
+              const dstStat = lstatSync(dstChild);
+              if (dstStat.isSymbolicLink() || !dstStat.isDirectory()) continue;
+            } else {
+              mkdirSync(dstChild, { recursive: true });
+            }
+            try {
+              chmodSync(dstChild, 0o770);
+            } catch {
+              // Best-effort on Windows.
+            }
+          } catch {
+            continue;
+          }
+          copyTree(
+            srcChild,
+            dstChild,
+            treeDstRoot,
+            realSrcRoot,
+            relPosix,
+            isWorkspaceTree,
+            copiedDstLinks,
+          );
+          if (truncatedByCap) return;
+          continue;
+        }
+
+        if (st.isFile()) {
+          if (copiedBytes + st.size > maxBytes) {
+            truncatedByCap = true;
+            return;
+          }
+          const copied = copyRegularFileSafe({
+            srcPath: srcChild,
+            dstPath: dstChild,
+            expected: {
+              dev: st.dev,
+              ino: st.ino,
+              size: st.size,
+              mode: st.mode,
+            },
+            remainingBytes: maxBytes - copiedBytes,
+            overwriteExisting,
+          });
+          if (copied.kind === 'truncated') {
+            truncatedByCap = true;
+            return;
+          }
+          if (copied.kind === 'copied') {
+            const fileMode = (st.mode & 0o111) !== 0 ? 0o770 : 0o660;
+            try {
+              chmodSync(dstChild, fileMode);
+            } catch {
+              // Best-effort on Windows.
+            }
+            copiedFiles += 1;
+            copiedBytes += copied.bytes;
+          }
         }
       }
+    } finally {
+      closeSource();
     }
   };
 

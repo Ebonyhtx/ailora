@@ -22,6 +22,9 @@ export const RunStatusSchema = z.enum([
 
 export type RunStatus = z.infer<typeof RunStatusSchema>;
 
+/** Abort reason attached by the run pool when a user pauses a run. */
+export const USER_PAUSE_ABORT_REASON = 'ailora:user_paused' as const;
+
 export const TERMINAL_RUN_STATUSES: ReadonlySet<RunStatus> = new Set([
   'completed',
   'escalated',

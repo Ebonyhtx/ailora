@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +21,7 @@ import {
   PERSISTENT_JOB_EXPIRED_RETENTION_MS,
   SANDBOX_GID,
   SANDBOX_UID,
+  DockerCliRunner,
   SandboxBrokerRuntime,
   buildHardenedDockerArgs,
   buildHardenedPersistentDockerArgs,
@@ -35,7 +37,7 @@ import {
   type PersistentSandboxProcessRunner,
   type SandboxProcessRunner,
 } from '../index.js';
-import { BrokerEnvSchema } from '../env.js';
+import { BrokerEnvSchema, resolveBrokerBuildNetworkConfig } from '../env.js';
 
 const BROKER_SECRET = 'broker_shared_secret_32_bytes_min';
 const TEST_DATA_ROOT = mkdtempSync(join(tmpdir(), 'ailora-broker-data-'));
@@ -206,6 +208,7 @@ class FakePersistentHandle implements PersistentContainerHandle {
   exitCode: number | null = null;
   failed = false;
   killed = 0;
+  killFailures = 0;
   readonly written: string[] = [];
 
   constructor(readonly containerName: string) {}
@@ -228,6 +231,10 @@ class FakePersistentHandle implements PersistentContainerHandle {
   }
 
   async kill(): Promise<void> {
+    if (this.killFailures > 0) {
+      this.killFailures -= 1;
+      throw new AiloraError('ERR_SANDBOX_BROKER_UNAVAILABLE', 'simulated container kill failure');
+    }
     this.killed += 1;
   }
 }
@@ -1543,6 +1550,77 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
     }
   });
 
+  it('keeps a persistent job active and revokes egress when container kill fails, then retries cleanly', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-broker-kill-fail-'));
+    mkdirSync(join(dir, 'tasks', 'run_001'), { recursive: true });
+    const cacheDir = join(dir, 'cache', 'packages');
+    mkdirSync(cacheDir, { recursive: true });
+    const fakeRunner = new FakePersistentRunner();
+    const revoked: string[] = [];
+    const runtime = new SandboxBrokerRuntime({
+      dataHostDir: dir,
+      cacheHostDir: cacheDir,
+      allowBuildNetwork: true,
+      dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
+      persistentRunner: fakeRunner,
+      egressManager: {
+        enabled: true,
+        async ensureReady() {},
+        getNetworkName: () => 'ailora-egress-net',
+        async issueToken(req) {
+          return {
+            tokenId: `tok_${req.jobId}`,
+            proxyUrl: 'http://tok:x@ailora-egress-proxy:3128',
+            expiresAtMs: Date.now() + 60_000,
+          };
+        },
+        async revokeToken(tokenId) {
+          revoked.push(tokenId);
+        },
+        activeTokenCount: () => 0,
+        async health() {
+          return {
+            enabled: true,
+            network_name: 'ailora-egress-net',
+            proxy_container: 'ailora-egress-proxy',
+            proxy_running: true,
+            active_tokens: 0,
+          };
+        },
+        async shutdown() {},
+      },
+    });
+    try {
+      await runtime.startJob(makeJobStartRequest({ overrides: { network_profile: 'build' } }));
+      const handle = fakeRunner.handles[0]!;
+      handle.killFailures = 1;
+      const err = await captureRejection(
+        runtime.killPersistentJob(
+          makeControlRequest('job_kill', { job_id: 'job_persist_1', run_id: 'run_001' }),
+        ),
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+      );
+      expect(err.code).toBe('ERR_SANDBOX_BROKER_UNAVAILABLE');
+      expect(revoked).toEqual(['tok_job_persist_1']);
+      expect(handle.killed).toBe(0);
+
+      const polled = await runtime.pollJob(
+        makeControlRequest('job_poll', { job_id: 'job_persist_1', run_id: 'run_001' }),
+      );
+      expect(polled.status).toBe('running');
+      expect(polled.ended_at).toBeNull();
+
+      const killed = await runtime.killPersistentJob(
+        makeControlRequest('job_kill', { job_id: 'job_persist_1', run_id: 'run_001' }),
+      );
+      expect(killed).toEqual({ job_id: 'job_persist_1', killed: true, status: 'killed' });
+      expect(handle.killed).toBe(1);
+    } finally {
+      runtime.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('auto-kills persistent jobs at TTL expiry and lazily cleans expired records', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-15T00:00:00.000Z'));
@@ -1661,6 +1739,10 @@ describe('@ailora/sandbox-broker policy & runtime', () => {
 });
 
 describe('ADR-0069 Phase 2 minor browser token validation', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('rejects 16–31 character tokens and accepts 32+ (or empty) in broker env schema', () => {
     const base = { AILORA_BROKER_SECRET: BROKER_SECRET } as const;
     for (const length of [16, 31]) {
@@ -1971,5 +2053,652 @@ describe('ADR-0069 Phase 2 minor browser token validation', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('resolves generic build network while preserving explicit legacy deployment intent', () => {
+    const base = { AILORA_BROKER_SECRET: BROKER_SECRET };
+    const legacyOfflineEnv = BrokerEnvSchema.parse({
+      ...base,
+      AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK: 'false',
+    });
+    const legacyOffline = resolveBrokerBuildNetworkConfig(legacyOfflineEnv, {
+      AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK: 'false',
+    });
+    expect(legacyOffline.allowBuildNetwork).toBe(false);
+    expect(legacyOffline.legacyCompatMode).toBe('disabled');
+
+    // A new explicit flag always takes precedence over legacy variables.
+    const explicitEnabled = resolveBrokerBuildNetworkConfig(legacyOfflineEnv, {
+      AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK: 'false',
+      AILORA_SANDBOX_ALLOW_BUILD_NETWORK: 'true',
+    });
+    expect(explicitEnabled.allowBuildNetwork).toBe(true);
+    expect(explicitEnabled.legacyCompatMode).toBeNull();
+
+    // Compose passes an unset new flag empty; it must not mask explicit legacy intent.
+    const composeUpgradeEnv = BrokerEnvSchema.parse({
+      ...base,
+      AILORA_SANDBOX_ALLOW_BUILD_NETWORK: '',
+      AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK: 'false',
+    });
+    const composeUpgrade = resolveBrokerBuildNetworkConfig(composeUpgradeEnv, {
+      AILORA_SANDBOX_ALLOW_BUILD_NETWORK: '',
+      AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK: 'false',
+    });
+    expect(composeUpgrade.allowBuildNetwork).toBe(false);
+    expect(composeUpgrade.legacyCompatMode).toBe('disabled');
+
+    const legacyRegistryEnv = BrokerEnvSchema.parse({
+      ...base,
+      AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK: 'true',
+      AILORA_SANDBOX_PACKAGE_REGISTRY: 'https://mirror.example.com:8443/',
+    });
+    const legacyRegistry = resolveBrokerBuildNetworkConfig(legacyRegistryEnv, {
+      AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK: 'true',
+    });
+    expect(legacyRegistry.allowBuildNetwork).toBe(true);
+    expect(legacyRegistry.buildEgressAllowlist).toEqual(['mirror.example.com']);
+    expect(legacyRegistry.buildEgressPorts).toEqual([8443]);
+    expect(legacyRegistry.legacyCompatMode).toBe('package_registry');
+
+    const legacyInvalidPortsEnv = BrokerEnvSchema.parse({
+      ...base,
+      AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK: 'true',
+      AILORA_SANDBOX_PACKAGE_REGISTRY: 'https://mirror.example.com:8443/',
+      AILORA_SANDBOX_BUILD_EGRESS_PORTS: 'not-a-port',
+    });
+    const legacyInvalidPorts = resolveBrokerBuildNetworkConfig(legacyInvalidPortsEnv, {
+      AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK: 'true',
+    });
+    expect(legacyInvalidPorts.buildEgressPorts).toBeNull();
+
+    const legacyOverCapEnv = BrokerEnvSchema.parse({
+      ...base,
+      AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK: 'true',
+      AILORA_SANDBOX_PACKAGE_REGISTRY: 'https://mirror.example.com:9443/',
+      AILORA_SANDBOX_BUILD_EGRESS_PORTS: '80,443,8080,8443,9000,9001,9002,9003',
+    });
+    const legacyOverCap = resolveBrokerBuildNetworkConfig(legacyOverCapEnv, {
+      AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK: 'true',
+    });
+    expect(legacyOverCap.buildEgressPorts).toBeNull();
+
+    const fresh = resolveBrokerBuildNetworkConfig(BrokerEnvSchema.parse(base), {});
+    expect(fresh.allowBuildNetwork).toBe(true);
+    expect(fresh.buildEgressAllowlist).toEqual(['*']);
+    expect(fresh.buildEgressPorts).toEqual([80, 443]);
+    expect(fresh.legacyCompatMode).toBeNull();
+  });
+
+  it('injects legacy ADR-0086 controlled registry settings into generic build containers on upgrade', () => {
+    const req = makeExecRequest({ overrides: { network_profile: 'build' } });
+    const common = {
+      dataHostDir: TEST_DATA_ROOT,
+      allowedImages: [DEFAULT_SANDBOX_IMAGE],
+      allowBuildNetwork: true,
+      egressNetworkName: 'ailora-egress-net',
+      egressProxyUrl: 'http://proxy:3128',
+    };
+    const built = buildHardenedDockerArgs(req, {
+      ...common,
+      buildPackageRegistryUrl: 'https://mirror.example.com:8443/',
+    });
+    const joined = built.dockerArgs.join(' ');
+    expect(joined).toContain('AILORA_PACKAGE_REGISTRY=https://mirror.example.com:8443/');
+    expect(joined).toContain('NPM_CONFIG_REGISTRY=https://mirror.example.com:8443/');
+    expect(joined).toContain('YARN_REGISTRY=https://mirror.example.com:8443/');
+
+    const ordinary = buildHardenedDockerArgs(req, common);
+    expect(ordinary.dockerArgs.join(' ')).not.toContain('NPM_CONFIG_REGISTRY=');
+  });
+
+  it('aborts an active broker exec job when its caller signal aborts (client disconnect)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-broker-abort-'));
+    try {
+      let aborted = false;
+      let signalSeen = false;
+      const runtime = new SandboxBrokerRuntime({
+        dataHostDir: dir,
+        dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
+        runner: {
+          async runContainer(input) {
+            signalSeen = true;
+            await new Promise<void>((resolve) => {
+              if (input.signal.aborted) {
+                aborted = true;
+                resolve();
+                return;
+              }
+              input.signal.addEventListener(
+                'abort',
+                () => {
+                  aborted = true;
+                  resolve();
+                },
+                { once: true },
+              );
+            });
+            return {
+              exitCode: 137,
+              timedOut: false,
+              oomKilled: false,
+              stdout: '',
+              stderr: '',
+              truncated: false,
+            };
+          },
+          async killContainer() {},
+        },
+      });
+      try {
+        const controller = new AbortController();
+        const promise = runtime.execJob(makeExecRequest(), controller.signal);
+        await new Promise((r) => setTimeout(r, 10));
+        controller.abort();
+        await promise;
+        expect(signalSeen).toBe(true);
+        expect(aborted).toBe(true);
+      } finally {
+        runtime.shutdown();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('aborts the running container when an HTTP broker client disconnects from /v1/jobs/exec', async () => {
+    let startedResolve!: () => void;
+    const started = new Promise<void>((resolve) => {
+      startedResolve = resolve;
+    });
+    let aborted = false;
+    const runtime = new SandboxBrokerRuntime({
+      dataHostDir: TEST_DATA_ROOT,
+      dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
+      runner: {
+        async runContainer(input) {
+          startedResolve();
+          await new Promise<void>((resolve) => {
+            if (input.signal.aborted) {
+              aborted = true;
+              resolve();
+              return;
+            }
+            input.signal.addEventListener(
+              'abort',
+              () => {
+                aborted = true;
+                resolve();
+              },
+              { once: true },
+            );
+          });
+          return {
+            exitCode: 137,
+            timedOut: false,
+            oomKilled: false,
+            stdout: '',
+            stderr: '',
+            truncated: false,
+          };
+        },
+        async killContainer() {},
+      },
+    });
+    const server = createBrokerHttpServer({ runtime, brokerSecret: BROKER_SECRET });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') throw new Error('Expected TCP address');
+      const controller = new AbortController();
+      const post = fetch(`http://127.0.0.1:${addr.port}/v1/jobs/exec`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-ailora-broker-token': BROKER_SECRET,
+        },
+        body: JSON.stringify(makeExecRequest()),
+        signal: controller.signal,
+      });
+      await started;
+      controller.abort();
+      await post.catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(aborted).toBe(true);
+    } finally {
+      runtime.shutdown();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('cancels an aborted HTTP persistent job start and kills the started container', async () => {
+    const handle = new FakePersistentHandle('ailora-job-job_abort_http');
+    let releaseStart!: () => void;
+    let startedResolve!: () => void;
+    const started = new Promise<void>((resolve) => {
+      startedResolve = resolve;
+    });
+    const runtime = new SandboxBrokerRuntime({
+      dataHostDir: TEST_DATA_ROOT,
+      dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
+      persistentRunner: {
+        async startPersistentContainer() {
+          startedResolve();
+          await new Promise<void>((resolve) => {
+            releaseStart = resolve;
+          });
+          return handle;
+        },
+      },
+    });
+    const server = createBrokerHttpServer({ runtime, brokerSecret: BROKER_SECRET });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') throw new Error('Expected TCP address');
+      const controller = new AbortController();
+      const post = fetch(`http://127.0.0.1:${addr.port}/v1/jobs/start`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-ailora-broker-token': BROKER_SECRET,
+        },
+        body: JSON.stringify(
+          makeJobStartRequest({ overrides: { job_id: 'job_abort_http', run_id: 'run_001' } }),
+        ),
+        signal: controller.signal,
+      });
+      await started;
+      controller.abort();
+      await post.catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      releaseStart();
+      for (let attempt = 0; attempt < 100 && handle.killed === 0; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(handle.killed).toBe(1);
+      const list = await runtime.listPersistentJobs(
+        makeControlRequest('job_list', { job_id: 'job_list_synthetic', run_id: 'run_001' }),
+      );
+      expect(list.jobs.find((job) => job.job_id === 'job_abort_http')?.status).toBe('killed');
+    } finally {
+      runtime.shutdown();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('terminates a persistent job during pending startup and retries startup kill failures', async () => {
+    const handle = new FakePersistentHandle('ailora-job-job_starting_kill');
+    let releaseStart!: () => void;
+    let startedResolve!: () => void;
+    const started = new Promise<void>((resolve) => {
+      startedResolve = resolve;
+    });
+    const runtime = new SandboxBrokerRuntime({
+      dataHostDir: TEST_DATA_ROOT,
+      dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
+      persistentRunner: {
+        async startPersistentContainer() {
+          startedResolve();
+          await new Promise<void>((resolve) => {
+            releaseStart = resolve;
+          });
+          return handle;
+        },
+      },
+    });
+    try {
+      const startOutcome = runtime
+        .startJob(makeJobStartRequest({ overrides: { job_id: 'job_starting_kill' } }))
+        .then(
+          () => 'resolved',
+          (error: unknown) => error,
+        );
+      await started;
+      const killPromise = runtime.killPersistentJob(
+        makeControlRequest('job_kill', { job_id: 'job_starting_kill', run_id: 'run_001' }),
+      );
+      let killSettled = false;
+      void killPromise.then(
+        () => {
+          killSettled = true;
+        },
+        () => {
+          killSettled = true;
+        },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      expect(killSettled).toBe(false);
+
+      handle.killFailures = 2;
+      releaseStart();
+      const startError = await startOutcome;
+      expect(startError).toBeInstanceOf(AiloraError);
+      expect((startError as AiloraError).code).toBe('ERR_CONFLICT');
+      await captureRejection(killPromise, 'ERR_SANDBOX_BROKER_UNAVAILABLE');
+      expect(handle.killed).toBe(0);
+
+      const polled = await runtime.pollJob(
+        makeControlRequest('job_poll', { job_id: 'job_starting_kill', run_id: 'run_001' }),
+      );
+      expect(polled.status).toBe('starting');
+      expect(handle.killed).toBe(0);
+
+      const killed = await runtime.killPersistentJob(
+        makeControlRequest('job_kill', { job_id: 'job_starting_kill', run_id: 'run_001' }),
+      );
+      expect(killed).toEqual({
+        job_id: 'job_starting_kill',
+        killed: true,
+        status: 'killed',
+      });
+      expect(handle.killed).toBe(1);
+    } finally {
+      runtime.shutdown();
+    }
+  });
+
+  it('retains a tracked active record when an aborted start cannot kill its container', async () => {
+    const handle = new FakePersistentHandle('ailora-job-job_abort_kill_fail');
+    let releaseStart!: () => void;
+    let startedResolve!: () => void;
+    const started = new Promise<void>((resolve) => {
+      startedResolve = resolve;
+    });
+    const runtime = new SandboxBrokerRuntime({
+      dataHostDir: TEST_DATA_ROOT,
+      dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
+      persistentRunner: {
+        async startPersistentContainer() {
+          startedResolve();
+          await new Promise<void>((resolve) => {
+            releaseStart = resolve;
+          });
+          return handle;
+        },
+      },
+    });
+    try {
+      const controller = new AbortController();
+      const startOutcome = runtime
+        .startJob(
+          makeJobStartRequest({ overrides: { job_id: 'job_abort_kill_fail' } }),
+          controller.signal,
+        )
+        .then(
+          () => 'resolved',
+          (error: unknown) => error,
+        );
+      await started;
+      controller.abort();
+      handle.killFailures = 1;
+      releaseStart();
+      const startError = await startOutcome;
+      expect(startError).toBeInstanceOf(AiloraError);
+      expect((startError as AiloraError).code).toBe('ERR_CONFLICT');
+      expect(handle.killed).toBe(0);
+
+      const polled = await runtime.pollJob(
+        makeControlRequest('job_poll', { job_id: 'job_abort_kill_fail', run_id: 'run_001' }),
+      );
+      expect(polled.status).toBe('starting');
+      expect(handle.killed).toBe(0);
+
+      const killed = await runtime.killPersistentJob(
+        makeControlRequest('job_kill', { job_id: 'job_abort_kill_fail', run_id: 'run_001' }),
+      );
+      expect(killed).toEqual({
+        job_id: 'job_abort_kill_fail',
+        killed: true,
+        status: 'killed',
+      });
+      expect(handle.killed).toBe(1);
+    } finally {
+      runtime.shutdown();
+    }
+  });
+
+  it('keeps an expired persistent job active when kill fails and marks terminal only after confirmation', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-15T00:00:00.000Z'));
+    const handle = new FakePersistentHandle('ailora-job-job_expire_fail');
+    handle.killFailures = 3;
+    const runtime = new SandboxBrokerRuntime({
+      dataHostDir: TEST_DATA_ROOT,
+      dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
+      persistentRunner: {
+        async startPersistentContainer() {
+          return handle;
+        },
+      },
+    });
+    try {
+      await runtime.startJob(
+        makeJobStartRequest({ overrides: { job_id: 'job_expire_fail', ttl_ms: 1000 } }),
+      );
+      expect(handle.killed).toBe(0);
+      await vi.advanceTimersByTimeAsync(1001);
+      expect(handle.killed).toBe(0);
+
+      await captureRejection(
+        runtime.pollJob(
+          makeControlRequest('job_poll', { job_id: 'job_expire_fail', run_id: 'run_001' }),
+        ),
+        'ERR_SANDBOX_BROKER_UNAVAILABLE',
+      );
+      expect(handle.killed).toBe(0);
+
+      const polled = await runtime.pollJob(
+        makeControlRequest('job_poll', { job_id: 'job_expire_fail', run_id: 'run_001' }),
+      );
+      expect(polled.status).toBe('killed');
+      expect(handle.killed).toBe(1);
+    } finally {
+      runtime.shutdown();
+    }
+  });
+
+  it('keeps a quota-exceeded persistent job active when kill fails and confirms termination before failing', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-15T00:00:00.000Z'));
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-broker-persist-quota-'));
+    try {
+      mkdirSync(join(dir, 'tasks', 'run_001'), { recursive: true });
+      mkdirSync(join(dir, 'workspace', 'plugins', 'demo'), { recursive: true });
+      writeFileSync(join(dir, 'workspace', 'plugins', 'demo', 'plugin.json'), '{}');
+      const dataDir = join(dir, 'workspace', 'plugin-data', 'demo');
+      mkdirSync(dataDir, { recursive: true });
+      const handle = new FakePersistentHandle('ailora-job-job_quota_fail');
+      handle.killFailures = 1;
+      const runtime = new SandboxBrokerRuntime({
+        dataHostDir: dir,
+        dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
+        persistentRunner: {
+          async startPersistentContainer() {
+            return handle;
+          },
+        },
+      });
+      try {
+        await runtime.startJob(
+          makeJobStartRequest({
+            overrides: {
+              job_id: 'job_quota_fail',
+              plugin_mount: { name: 'demo', data_quota_mb: 1 },
+            },
+          }),
+        );
+        writeFileSync(join(dataDir, 'grow.bin'), Buffer.alloc(1024 * 1024 + 32));
+        await vi.advanceTimersByTimeAsync(150);
+        expect(handle.killed).toBe(0);
+
+        const polled = await runtime.pollJob(
+          makeControlRequest('job_poll', { job_id: 'job_quota_fail', run_id: 'run_001' }),
+        );
+        expect(polled.status).toBe('failed');
+        expect(polled.output).toMatch(/quota/i);
+        expect(handle.killed).toBe(1);
+      } finally {
+        runtime.shutdown();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('cancels a persistent job start during preflight and revokes the issued egress token', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-broker-start-preflight-'));
+    mkdirSync(join(dir, 'tasks', 'run_001'), { recursive: true });
+    const cacheDir = join(dir, 'cache', 'packages');
+    mkdirSync(cacheDir, { recursive: true });
+    let releaseEnsure!: () => void;
+    let ensureStartedResolve!: () => void;
+    const ensureStarted = new Promise<void>((resolve) => {
+      ensureStartedResolve = resolve;
+    });
+    const revoked: string[] = [];
+    let starts = 0;
+    const runtime = new SandboxBrokerRuntime({
+      dataHostDir: dir,
+      cacheHostDir: cacheDir,
+      allowBuildNetwork: true,
+      dockerHealthProbe: async () => ({ dockerReady: true, sandboxImagePresent: true }),
+      persistentRunner: {
+        async startPersistentContainer() {
+          starts += 1;
+          throw new Error('runner must not start after preflight cancellation');
+        },
+      },
+      egressManager: {
+        enabled: true,
+        async ensureReady() {
+          ensureStartedResolve();
+          await new Promise<void>((resolve) => {
+            releaseEnsure = resolve;
+          });
+        },
+        getNetworkName: () => 'ailora-egress-net',
+        async issueToken(req) {
+          return {
+            tokenId: `tok_${req.jobId}`,
+            proxyUrl: 'http://tok:x@ailora-egress-proxy:3128',
+            expiresAtMs: Date.now() + 60_000,
+          };
+        },
+        async revokeToken(tokenId) {
+          revoked.push(tokenId);
+        },
+        activeTokenCount: () => 0,
+        async health() {
+          return {
+            enabled: true,
+            network_name: 'ailora-egress-net',
+            proxy_container: 'ailora-egress-proxy',
+            proxy_running: true,
+            active_tokens: 0,
+          };
+        },
+        async shutdown() {},
+      },
+    });
+    try {
+      const controller = new AbortController();
+      const startOutcome = runtime
+        .startJob(
+          makeJobStartRequest({
+            overrides: { job_id: 'job_abort_preflight', network_profile: 'build' },
+          }),
+          controller.signal,
+        )
+        .then(
+          () => 'resolved',
+          (error: unknown) => error,
+        );
+      await ensureStarted;
+      controller.abort();
+      releaseEnsure();
+      const startError = await startOutcome;
+      expect(startError).toBeInstanceOf(AiloraError);
+      expect((startError as AiloraError).code).toBe('ERR_CONFLICT');
+      expect(starts).toBe(0);
+      expect(revoked).toEqual(['tok_job_abort_preflight']);
+      const polled = await runtime.pollJob(
+        makeControlRequest('job_poll', { job_id: 'job_abort_preflight', run_id: 'run_001' }),
+      );
+      expect(polled.status).toBe('killed');
+    } finally {
+      runtime.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('waits for Docker creation confirmation before returning a persistent handle', async () => {
+    class FakeDockerChild extends EventEmitter {
+      readonly stdin = Object.assign(new EventEmitter(), {
+        destroyed: false,
+        writableEnded: false,
+        write: vi.fn(),
+        end: vi.fn(),
+      });
+      readonly stdout = new EventEmitter();
+      readonly stderr = new EventEmitter();
+      readonly kill = vi.fn(() => true);
+    }
+    const child = new FakeDockerChild();
+    let inspectCalls = 0;
+    const killCalls: string[] = [];
+    const fakeExecFile = (
+      _command: string,
+      args: readonly string[],
+      _options: unknown,
+      callback: (error: Error | null, stdout: string, stderr: string) => void,
+    ): void => {
+      if (args[0] === 'inspect') {
+        inspectCalls += 1;
+        if (inspectCalls === 1) {
+          callback(
+            new Error('command failed'),
+            '',
+            'Error response from daemon: No such container: ailora-job-race',
+          );
+          return;
+        }
+        callback(null, 'running\n', '');
+        return;
+      }
+      if (args[0] === 'kill') {
+        killCalls.push(args[1] ?? '');
+        callback(null, '', '');
+        return;
+      }
+      callback(new Error(`unexpected docker ${args.join(' ')}`), '', '');
+    };
+    const runner = new DockerCliRunner({
+      spawnFn: (() => child) as unknown as typeof import('node:child_process').spawn,
+      execFileFn: fakeExecFile as unknown as typeof import('node:child_process').execFile,
+    });
+    let resolved = false;
+    const started = runner
+      .startPersistentContainer({
+        containerName: 'ailora-job-race',
+        dockerArgs: ['run', '--name', 'ailora-job-race'],
+        maxOutputBytes: 1024,
+      })
+      .then((handle) => {
+        resolved = true;
+        return handle;
+      });
+    child.emit('spawn');
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(inspectCalls).toBe(1);
+    expect(resolved).toBe(false);
+    for (let attempt = 0; attempt < 60 && !resolved; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const handle = await started;
+    expect(handle.containerName).toBe('ailora-job-race');
+    expect(inspectCalls).toBeGreaterThanOrEqual(2);
+    expect(killCalls).toEqual([]);
+    await handle.kill();
+    expect(killCalls).toEqual(['ailora-job-race']);
   });
 });

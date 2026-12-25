@@ -424,6 +424,11 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
         registry_configured: true,
         cache_dir: '/tmp/cache/packages',
       },
+      build_profile: {
+        enabled: true,
+        mode: 'public',
+        cache_dir: '/tmp/cache/packages',
+      },
       last_checked_at: '2026-12-25T00:00:00.000Z',
     };
     let calls = 0;

@@ -51,8 +51,8 @@ function isSafeNonSymlinkDir(dirPath: string): boolean {
  * descriptor (`/proc/self/fd/<rootFd>/<filename>`) on Linux and then verifying that the opened
  * descriptor's identity still matches the workspace root and candidate path entries. This closes
  * symlink traversal and the lstat/realpath-then-read TOCTOU race for a concurrent persistent shell
- * job during toolchain detection or package identity hashing (ADR-0086). Fails closed on any
- * mismatch or unverifiable platform state.
+ * job during optional package.json script lookup. Fails closed on any mismatch or unverifiable
+ * platform state.
  */
 function openSafeWorkspaceRegularFile(workspaceAbs: string, filename: string): number | null {
   let rootFd: number | null = null;

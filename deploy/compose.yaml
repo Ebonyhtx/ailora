@@ -125,12 +125,13 @@ services:
       - AILORA_DATA_HOST_DIR=${AILORA_DATA_HOST_DIR:?set AILORA_DATA_HOST_DIR to an absolute host path}
       - AILORA_DATA_CONTAINER_DIR=/var/lib/ailora
       # Isolated build-sandbox egress (ADR-0088; default true behind SSRF-guarded egress proxy; set false for offline builds).
-      - AILORA_SANDBOX_ALLOW_BUILD_NETWORK=${AILORA_SANDBOX_ALLOW_BUILD_NETWORK:-true}
+      # Pass empty when unset so the broker can preserve explicit legacy ADR-0086 intent before applying its default.
+      - AILORA_SANDBOX_ALLOW_BUILD_NETWORK=${AILORA_SANDBOX_ALLOW_BUILD_NETWORK:-}
       - AILORA_SANDBOX_BUILD_EGRESS_ALLOWLIST=${AILORA_SANDBOX_BUILD_EGRESS_ALLOWLIST:-}
       - AILORA_SANDBOX_BUILD_EGRESS_PORTS=${AILORA_SANDBOX_BUILD_EGRESS_PORTS:-}
       - AILORA_SANDBOX_CACHE_DIR=${AILORA_SANDBOX_CACHE_DIR:-/var/lib/ailora/cache/packages}
       # Legacy compatibility variables (retained read-compatible).
-      - AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=${AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK:-false}
+      - AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=${AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK:-}
       - AILORA_SANDBOX_PACKAGE_CACHE_DIR=${AILORA_SANDBOX_PACKAGE_CACHE_DIR:-/var/lib/ailora/cache/packages}
       - AILORA_SANDBOX_PACKAGE_REGISTRY=${AILORA_SANDBOX_PACKAGE_REGISTRY:-}
       - AILORA_SANDBOX_EGRESS_MODE=unix

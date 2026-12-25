@@ -79,8 +79,8 @@ export class WorkerRuntime {
     const dispatchId = options.dispatchId ?? `dispatch:${spec.runId}:${randomUUID().slice(0, 8)}`;
     const active = { controller, spec };
     this.active.set(spec.runId, active);
-    const onOuterAbort = (): void => controller.abort();
-    if (ctx.abortSignal.aborted) controller.abort();
+    const onOuterAbort = (): void => controller.abort(ctx.abortSignal.reason);
+    if (ctx.abortSignal.aborted) controller.abort(ctx.abortSignal.reason);
     else ctx.abortSignal.addEventListener('abort', onOuterAbort, { once: true });
 
     const runCtx: WorkerExecutionContext = {

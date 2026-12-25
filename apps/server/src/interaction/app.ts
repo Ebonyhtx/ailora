@@ -29,6 +29,7 @@ import {
   type BrowserSessionManager,
   type PluginDryRunEvaluator,
   type PluginDryRunSandboxClient,
+  type QuiesceRunSandboxJobsFn,
   type RunnerRegistry,
   type RunStore,
 } from '../orchestrator/index.js';
@@ -156,6 +157,8 @@ export interface CreateInteractionAppDeps {
   readonly onRunResumed?: (() => void) | undefined;
   /** ADR-0071: optional hook when a root run is cancelled/rejected so external work stops. */
   readonly onRunCancelled?: ((runId: string, reason?: string) => void) | undefined;
+  /** Quiesces retained persistent sandbox jobs for runs being cancelled/redone before reuse. */
+  readonly quiesceRunSandboxJobs?: QuiesceRunSandboxJobsFn | undefined;
   /** ADR-0071: outbound runner support is opt-in and disabled by default. */
   readonly runnerEnabled?: boolean | undefined;
   readonly runnerRegistry?: RunnerRegistry | undefined;

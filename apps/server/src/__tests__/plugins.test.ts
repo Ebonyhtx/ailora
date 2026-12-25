@@ -124,7 +124,11 @@ function createServiceHarness() {
   };
 }
 
-function createAppHarness() {
+function createAppHarness(
+  options: {
+    readonly onRunCancelled?: (runId: string, reason?: string) => void;
+  } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), 'ailora-plugins-app-'));
   const db = openAiloraDatabase({ dbPath: ':memory:' });
   runMigrations(db);
@@ -201,6 +205,7 @@ function createAppHarness() {
     attentionGate,
     gateway,
     dataDir: dir,
+    ...(options.onRunCancelled ? { onRunCancelled: options.onRunCancelled } : {}),
   });
   const headers = {
     authorization: `Bearer ${redeemed.deviceToken}`,
@@ -2718,7 +2723,11 @@ describe('ADR-0062 Agent Plugins lifecycle, approvals and chat management', () =
   });
 
   it('cancels pending elicitation via dismiss and reissues expired elicitation cards with full form context', async () => {
-    const h = createAppHarness();
+    const cancelledRuns: Array<{ readonly runId: string; readonly reason?: string | undefined }> =
+      [];
+    const h = createAppHarness({
+      onRunCancelled: (runId, reason) => cancelledRuns.push({ runId, reason }),
+    });
     try {
       const nowIso = new Date().toISOString();
       withImmediateTx(h.db, () => {
@@ -2799,6 +2808,7 @@ describe('ADR-0062 Agent Plugins lifecycle, approvals and chat management', () =
           }
         ).status,
       ).toBe('cancelled');
+      expect(cancelledRuns).toEqual([{ runId: 'run_elic_cancel', reason: 'approval_cancelled' }]);
 
       await expect(decider(makeInput('run_elic_reissue'))).rejects.toMatchObject({
         code: 'ERR_APPROVAL_REQUIRED',

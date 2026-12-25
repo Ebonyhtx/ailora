@@ -2022,7 +2022,7 @@ async function main() {
       );
       let activeProgressState = '';
       try {
-        await page.waitForFunction(
+        const progressPromise = page.waitForFunction(
           () => {
             const state = document
               .querySelector('.top-companion-anchor')
@@ -2032,6 +2032,31 @@ async function main() {
           undefined,
           { timeout: opts.timeoutMs },
         );
+        let progressSettled = false;
+        void progressPromise.then(
+          () => {
+            progressSettled = true;
+          },
+          () => {
+            progressSettled = true;
+          },
+        );
+        while (!progressSettled) {
+          const earlyDiag = await collectSpawnedRunFailureDiagnosis(
+            page,
+            beforeRunIds,
+            dbPath,
+          ).catch(() => null);
+          if (earlyDiag) {
+            void progressPromise.catch(() => undefined);
+            throw new Error(`A04 spawned run failed (${earlyDiag}) [before active progress]`);
+          }
+          await Promise.race([
+            progressPromise.catch(() => undefined),
+            new Promise((resolve) => setTimeout(resolve, 2_000)),
+          ]);
+        }
+        await progressPromise;
         activeProgressState =
           (await page.locator('.top-companion-anchor').getAttribute('data-progress')) ?? '';
         await shot('A04-00-progress-active.png');

@@ -13,6 +13,7 @@ import type { ModelMessage } from 'ai';
 import {
   AiloraError,
   AILORA_WORKING_CHARTER,
+  USER_PAUSE_ABORT_REASON,
   APP_ICON_FINISHES,
   APP_ICON_GLYPHS,
   APP_ICON_TONES,
@@ -51,6 +52,7 @@ import type {
   WorkerRunResult,
   WorkerTaskSpec,
 } from './adapter.js';
+import { hasActiveSandboxJobsForRun, terminateActiveSandboxJobsForRun } from './sandbox-jobs.js';
 import {
   findDeclaredWorkspaceChecks,
   persistAcceptanceResult,
@@ -892,9 +894,55 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
   }
 
   async execute(spec: WorkerTaskSpec, ctx: WorkerExecutionContext): Promise<WorkerRunResult> {
-    const result = await this.executeCore(spec, ctx);
-    this.recordActiveSkillOutcome(spec, ctx, result);
-    return result;
+    let keepJobsForUserResume = false;
+    try {
+      try {
+        const result = await this.executeCore(spec, ctx);
+        this.recordActiveSkillOutcome(spec, ctx, result);
+        // Approval/checkpoint suspensions and user pauses are resumable runs: keep their
+        // persistent jobs alive until the user resumes or the broker TTL expires. Terminal/
+        // failed/cancelled runs quiesce.
+        keepJobsForUserResume =
+          (result.status === 'interrupted' && Boolean(result.interruption)) ||
+          this.isUserPauseInterruption(spec.runId, ctx);
+        return result;
+      } catch (error) {
+        // A real pause aborts an in-flight model call (AI SDK rejects with AbortError);
+        // retain jobs for resumable pause even though executeCore rejected instead of returning.
+        keepJobsForUserResume = this.isUserPauseInterruption(spec.runId, ctx);
+        throw error;
+      }
+    } finally {
+      if (!keepJobsForUserResume) {
+        await terminateActiveSandboxJobsForRun({
+          db: ctx.db,
+          runId: spec.runId,
+          ...(ctx.sandboxClient ? { sandboxClient: ctx.sandboxClient } : {}),
+          signal: AbortSignal.timeout(5_000),
+        }).catch(() => undefined);
+      }
+    }
+  }
+
+  private isUserPauseInterruption(runId: string, ctx: WorkerExecutionContext): boolean {
+    let durableStatus: string | undefined;
+    try {
+      const row = ctx.db.prepare('SELECT status FROM runs WHERE id = ?').get(runId) as
+        { status?: string } | undefined;
+      durableStatus = row?.status;
+    } catch {
+      // Fall through to the explicit abort reason marker.
+    }
+    if (
+      durableStatus === 'completed' ||
+      durableStatus === 'failed' ||
+      durableStatus === 'escalated' ||
+      durableStatus === 'cancelled'
+    ) {
+      return false;
+    }
+    if (ctx.abortSignal.reason === USER_PAUSE_ABORT_REASON) return true;
+    return durableStatus === 'paused';
   }
 
   private recordActiveSkillOutcome(
@@ -1083,11 +1131,25 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             sourceStatusRow &&
             ['completed', 'failed', 'cancelled', 'interrupted'].includes(sourceStatusRow.status)
           ) {
+            let sourceHasActiveJobs = hasActiveSandboxJobsForRun(
+              ctx.db,
+              existingBoard.source_run_id,
+            );
+            if (sourceHasActiveJobs && ctx.sandboxClient) {
+              await terminateActiveSandboxJobsForRun({
+                db: ctx.db,
+                runId: existingBoard.source_run_id,
+                sandboxClient: ctx.sandboxClient,
+                signal: AbortSignal.timeout(5_000),
+              });
+              sourceHasActiveJobs = hasActiveSandboxJobsForRun(ctx.db, existingBoard.source_run_id);
+            }
             const depSeed = seedWorkspaceFromPriorRun({
               dataDir: ctx.dataDir,
               sourceRunId: existingBoard.source_run_id,
               targetRunId: spec.runId,
               mode: 'dependencies_only',
+              sourceHasActiveJobs,
             });
             if (depSeed.seeded) {
               withImmediateTxIfNeeded(ctx.db, () => {
@@ -1620,26 +1682,23 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
     // Persist the effective prompt per run so resume/repair re-invocations reuse the exact
     // frozen prefix even if plugin skills changed while the run was suspended (ADR-0036/0066/0088).
     const frozenPromptKey = !sandboxAvailable
-      ? 'worker.frozen_system_prompt.no_sandbox.v1'
+      ? 'worker.frozen_system_prompt.no_sandbox.v2'
       : buildNetworkAvailable
-        ? 'worker.frozen_system_prompt.v1'
-        : 'worker.frozen_system_prompt.no_build_net.v1';
+        ? 'worker.frozen_system_prompt.v2'
+        : 'worker.frozen_system_prompt.no_build_net.v2';
     const readFrozenPrompt = (): string | null => {
-      const candidateKeys =
-        frozenPromptKey === 'worker.frozen_system_prompt.no_build_net.v1'
-          ? [frozenPromptKey, 'worker.frozen_system_prompt.no_pkg.v1']
-          : [frozenPromptKey];
-      for (const key of candidateKeys) {
-        try {
-          const row = ctx.db
-            .prepare('SELECT value_json FROM run_context WHERE run_id = ? AND key = ?')
-            .get(spec.runId, key) as { value_json: string } | undefined;
-          if (!row) continue;
+      // ADR-0088 prompt-key version bump: v1 prompts were frozen for the retired package_install
+      // tool surface, so resumed runs generate the new build-sandbox instructions once.
+      try {
+        const row = ctx.db
+          .prepare('SELECT value_json FROM run_context WHERE run_id = ? AND key = ?')
+          .get(spec.runId, frozenPromptKey) as { value_json: string } | undefined;
+        if (row) {
           const parsed = JSON.parse(row.value_json) as { prompt?: unknown };
           if (typeof parsed.prompt === 'string' && parsed.prompt.length > 0) return parsed.prompt;
-        } catch {
-          // try fallback key
         }
+      } catch {
+        // Regenerate below.
       }
       return null;
     };

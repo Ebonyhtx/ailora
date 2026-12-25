@@ -1,13 +1,9 @@
 import { createBrokerHttpServer } from './app.js';
-import {
-  isValidPackageRegistryUrl,
-  parseBuildEgressAllowlist,
-  parseBuildEgressPorts,
-} from './policy.js';
+import { isValidPackageRegistryUrl } from './policy.js';
 import { SandboxBrokerRuntime } from './runtime.js';
 import { DockerEgressManager, type EgressProxyManager } from './egress-manager.js';
 import { DockerBrowserLifecycleDriver } from './browser-lifecycle.js';
-import { BrokerEnvSchema } from './env.js';
+import { BrokerEnvSchema, resolveBrokerBuildNetworkConfig } from './env.js';
 
 const parsed = BrokerEnvSchema.safeParse(process.env);
 if (!parsed.success) {
@@ -18,8 +14,9 @@ if (!parsed.success) {
 }
 
 const env = parsed.data;
-const allowBuildNetwork = env.AILORA_SANDBOX_ALLOW_BUILD_NETWORK === 'true';
-const buildEgressAllowlist = parseBuildEgressAllowlist(env.AILORA_SANDBOX_BUILD_EGRESS_ALLOWLIST);
+const buildNetworkConfig = resolveBrokerBuildNetworkConfig(env);
+const allowBuildNetwork = buildNetworkConfig.allowBuildNetwork;
+const buildEgressAllowlist = buildNetworkConfig.buildEgressAllowlist;
 if (!buildEgressAllowlist) {
   process.stderr.write(
     `${JSON.stringify({
@@ -31,7 +28,7 @@ if (!buildEgressAllowlist) {
   );
   process.exit(1);
 }
-const buildEgressPorts = parseBuildEgressPorts(env.AILORA_SANDBOX_BUILD_EGRESS_PORTS);
+const buildEgressPorts = buildNetworkConfig.buildEgressPorts;
 if (!buildEgressPorts) {
   process.stderr.write(
     `${JSON.stringify({
@@ -117,6 +114,10 @@ const runtime = new SandboxBrokerRuntime({
   packageCacheHostDir: cacheHostDir,
   ...(env.AILORA_SANDBOX_PACKAGE_REGISTRY
     ? { packageRegistryUrl: env.AILORA_SANDBOX_PACKAGE_REGISTRY }
+    : {}),
+  ...(buildNetworkConfig.legacyCompatMode === 'package_registry' &&
+  env.AILORA_SANDBOX_PACKAGE_REGISTRY
+    ? { buildPackageRegistryUrl: env.AILORA_SANDBOX_PACKAGE_REGISTRY }
     : {}),
   egressManager,
   evidenceQuotaMb: env.AILORA_SANDBOX_EVIDENCE_QUOTA_MB,

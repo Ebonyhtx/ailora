@@ -81,7 +81,7 @@ describe('@ailora/sandbox-broker image integration', () => {
   );
 
   (integrationReady ? it : it.skip)(
-    'ships the baseline convenience toolchains in the hardened sandbox image without pinning fixed versions',
+    'ships the baseline convenience toolchains in the hardened sandbox image',
     () => {
       const probe = execFileSync(
         'docker',

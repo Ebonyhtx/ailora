@@ -198,7 +198,7 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
     expect(compose).toContain('http://127.0.0.1:8080/healthz');
     expect(compose).toContain('/nodejs/bin/node');
     expect(compose).toContain(
-      'AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=${AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK:-false}',
+      'AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=${AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK:-}',
     );
     expect(compose).toContain(
       'AILORA_SANDBOX_PACKAGE_CACHE_DIR=${AILORA_SANDBOX_PACKAGE_CACHE_DIR:-/var/lib/ailora/cache/packages}',
@@ -497,15 +497,20 @@ describe('Phase 4 deployment configuration (ADR-0066)', () => {
     expect(envExample).not.toMatch(/^AILORA_SANDBOX_PACKAGE_REGISTRY=https?:\/\//m);
 
     const compose = read('deploy/compose.yaml');
-    expect(compose).toContain('AILORA_SANDBOX_ALLOW_BUILD_NETWORK:-true');
+    expect(compose).toContain(
+      'AILORA_SANDBOX_ALLOW_BUILD_NETWORK=${AILORA_SANDBOX_ALLOW_BUILD_NETWORK:-}',
+    );
+    expect(compose).toContain(
+      'AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK=${AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK:-}',
+    );
     expect(compose).toContain('AILORA_SANDBOX_CACHE_DIR:-/var/lib/ailora/cache/packages');
     expect(compose).not.toContain('registry.npmjs.org');
 
     const sandboxDockerfile = read('deploy/docker/Dockerfile.sandbox');
     expect(sandboxDockerfile).toContain('ca-certificates curl git jq python3 python3-venv');
     expect(sandboxDockerfile).not.toContain('rm -f /usr/bin/curl');
-    expect(sandboxDockerfile).not.toContain('pnpm@10.33.2');
-    expect(sandboxDockerfile).not.toContain('bun@1.5.0');
+    expect(sandboxDockerfile).toMatch(/npm install -g pnpm@\d+\.\d+\.\d+ bun@\d+\.\d+\.\d+/);
+    expect(sandboxDockerfile).not.toContain('NPM_CONFIG_ALLOW_SCRIPTS');
     expect(sandboxDockerfile).toContain('ENV HOME=/sandbox-home');
   });
 
