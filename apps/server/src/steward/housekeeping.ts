@@ -96,7 +96,10 @@ function sumDirectoryBytes(dirPath: string): number {
 
 function isProtectedTaskEntry(name: string, activeRunIds: ReadonlySet<string>): boolean {
   if (activeRunIds.has(name)) return true;
-  return name.endsWith('-evidence') && activeRunIds.has(name.slice(0, -'-evidence'.length));
+  if (name.endsWith('-evidence') && activeRunIds.has(name.slice(0, -'-evidence'.length))) {
+    return true;
+  }
+  return name.endsWith('-home') && activeRunIds.has(name.slice(0, -'-home'.length));
 }
 
 export function getWorkspaceStorageStats(dataDir: string): WorkspaceStorageStats {

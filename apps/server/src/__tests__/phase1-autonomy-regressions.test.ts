@@ -350,17 +350,26 @@ describe('ADR-0083 unified autonomy grant permission matrix', () => {
           package_resolved: true,
         },
       };
-      const pkgAllowed = engine.evaluate(pkgBase);
-      expect(pkgAllowed.outcome).toBe('allow');
-      expect(pkgAllowed.reason_code).toBe('task_workspace_package_registry');
-      expect(pkgAllowed.grant_id).toBeUndefined();
-      // Changed manifest in the run's own workspace also auto-allows under the controlled registry.
+      const pkgRetired = engine.evaluate(pkgBase);
+      expect(pkgRetired.outcome).toBe('ask_user');
+      expect(pkgRetired.grant_id).toBeUndefined();
+      // Changed manifest or historical package_set never auto-allows retired worker_package_install;
+      // build-time installs execute via worker_shell_exec / worker_build_run under own_workspace_reversible.
       const pkgChanged = engine.evaluate({
         ...pkgBase,
         detail: { package_identity: identityB, package_resolved: true },
       });
-      expect(pkgChanged.outcome).toBe('allow');
-      expect(pkgChanged.reason_code).toBe('task_workspace_package_registry');
+      expect(pkgChanged.outcome).toBe('ask_user');
+      const ownShell = engine.evaluate({
+        connector: 'sandbox',
+        destination: 'tasks/run_pkg',
+        use_case: 'worker_shell_exec',
+        risk_tier: 'medium',
+        run_id: 'run_pkg',
+        nowMs: now,
+      });
+      expect(ownShell.outcome).toBe('allow');
+      expect(ownShell.reason_code).toBe('own_workspace_reversible');
       // Unresolved manifest or cross-workspace target fails closed (never matched by historical package_set).
       expect(
         engine.evaluate({

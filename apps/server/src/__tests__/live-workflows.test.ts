@@ -442,7 +442,7 @@ describe('Live Workflows: Vault Credentials, Model Catalog, SOPs, Persona, Board
       expect(res.status).toBe(201);
       expect(calls).toBeGreaterThanOrEqual(1);
       const prompt = ctx.capturedPrompts.at(-1) ?? '';
-      expect(prompt).toContain('runtime_capabilities: sandbox=ready, package_install=enabled');
+      expect(prompt).toContain('runtime_capabilities: sandbox=ready, build_network=enabled');
     } finally {
       ctx.cleanup();
     }

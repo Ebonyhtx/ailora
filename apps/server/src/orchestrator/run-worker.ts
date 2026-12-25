@@ -26,7 +26,9 @@ import {
   type ApprovalGate,
 } from '../approval/index.js';
 import {
+  deriveBuildProfileCapability,
   derivePackageProfileCapability,
+  type BuildProfileCapability,
   type EmailConnector,
   type GitHubConnector,
   type HostHttpConnector,
@@ -351,10 +353,32 @@ function getRunSpentUsd(db: DatabaseSync, runId: string): number {
 }
 
 export const RUN_SANDBOX_AVAILABLE_CONTEXT_KEY = 'worker.sandbox_available.v1';
+export const RUN_BUILD_PROFILE_CONTEXT_KEY = 'worker.build_profile.v1';
 export const RUN_PACKAGE_PROFILE_CONTEXT_KEY = 'worker.package_profile.v1';
+
+export interface FrozenRunBuildProfile extends BuildProfileCapability {
+  readonly frozen_at?: string | undefined;
+}
 
 export interface FrozenRunPackageProfile extends PackageProfileCapability {
   readonly frozen_at?: string | undefined;
+}
+
+export function combineRunBuildCapability(
+  sandboxAvailable: boolean,
+  profile: FrozenRunBuildProfile | null,
+): Pick<WorkerExecutionContext, 'buildProfileAvailable' | 'buildProfileUnavailableCode'> {
+  if (!sandboxAvailable) {
+    return {
+      buildProfileAvailable: false,
+      buildProfileUnavailableCode: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
+    };
+  }
+  if (!profile) return {};
+  return {
+    buildProfileAvailable: profile.available,
+    ...(profile.unavailable_code ? { buildProfileUnavailableCode: profile.unavailable_code } : {}),
+  };
 }
 
 /**
@@ -536,6 +560,114 @@ function persistFrozenPackageProfile(
  * (ADR-0086). Repairs, resumes, and recovery re-entry reuse the persisted capability so the
  * worker system prompt, cache key, and exposed tool schema stay immutable across rounds.
  */
+function parseFrozenBuildProfile(raw: string | null): FrozenRunBuildProfile | null {
+  if (raw === null) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed['available'] !== 'boolean') {
+      return null;
+    }
+    const code =
+      typeof parsed['unavailable_code'] === 'string'
+        ? (parsed['unavailable_code'] as FrozenRunBuildProfile['unavailable_code'])
+        : undefined;
+    return {
+      available: parsed['available'],
+      enabled: parsed['enabled'] === true,
+      cache_configured: parsed['cache_configured'] === true,
+      ...(code ? { unavailable_code: code } : {}),
+      ...(typeof parsed['frozen_at'] === 'string' ? { frozen_at: parsed['frozen_at'] } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistFrozenBuildProfile(
+  db: DatabaseSync,
+  runId: string,
+  profile: BuildProfileCapability,
+): void {
+  try {
+    db.prepare(
+      `INSERT INTO run_context (run_id, key, value_json, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(run_id, key) DO NOTHING`,
+    ).run(
+      runId,
+      RUN_BUILD_PROFILE_CONTEXT_KEY,
+      JSON.stringify({
+        ...profile,
+        frozen_at: new Date().toISOString(),
+      }),
+      new Date().toISOString(),
+    );
+  } catch {
+    // Missing run_context table in minimal migration fixtures falls back to live value.
+  }
+}
+
+function readStoredFrozenBuildOrLegacyProfile(
+  db: DatabaseSync,
+  runId: string,
+): FrozenRunBuildProfile | null {
+  const storedBuild = parseFrozenBuildProfile(
+    readRunContextValue(db, runId, RUN_BUILD_PROFILE_CONTEXT_KEY),
+  );
+  if (storedBuild !== null) return storedBuild;
+  // Historical compatibility: runs frozen under ADR-0086 retain their stored network decision.
+  const legacyPkg = parseFrozenPackageProfile(
+    readRunContextValue(db, runId, RUN_PACKAGE_PROFILE_CONTEXT_KEY),
+  );
+  if (legacyPkg !== null) {
+    return {
+      available: legacyPkg.available,
+      enabled: legacyPkg.enabled,
+      cache_configured: legacyPkg.cache_configured,
+      ...(legacyPkg.unavailable_code === 'ERR_SANDBOX_BROKER_UNAVAILABLE'
+        ? { unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE' as const }
+        : !legacyPkg.available
+          ? { unavailable_code: 'ERR_SANDBOX_BUILD_NETWORK_DISABLED' as const }
+          : {}),
+      ...(legacyPkg.frozen_at ? { frozen_at: legacyPkg.frozen_at } : {}),
+    };
+  }
+  return null;
+}
+
+export function resolveFrozenRunBuildProfile(
+  db: DatabaseSync,
+  runId: string,
+  computeLive: () => BuildProfileCapability,
+): FrozenRunBuildProfile {
+  const stored = readStoredFrozenBuildOrLegacyProfile(db, runId);
+  if (stored !== null) return stored;
+  const live = computeLive();
+  persistFrozenBuildProfile(db, runId, live);
+  return readStoredFrozenBuildOrLegacyProfile(db, runId) ?? live;
+}
+
+export async function resolveFrozenRunBuildProfileAsync(
+  db: DatabaseSync,
+  runId: string,
+  computeLive: () => BuildProfileCapability | Promise<BuildProfileCapability>,
+): Promise<FrozenRunBuildProfile> {
+  const stored = readStoredFrozenBuildOrLegacyProfile(db, runId);
+  if (stored !== null) return stored;
+  let live: BuildProfileCapability = {
+    available: false,
+    enabled: false,
+    cache_configured: false,
+    unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
+  };
+  try {
+    live = await computeLive();
+  } catch {
+    // keep fail-closed default
+  }
+  return resolveFrozenRunBuildProfile(db, runId, () => live);
+}
+
 export function resolveFrozenRunPackageProfile(
   db: DatabaseSync,
   runId: string,
@@ -2132,14 +2264,13 @@ export class RunWorker {
           return Boolean(this.options?.sandboxClient);
         },
       );
-      const frozenPackageProfile = this.options?.sandboxStatus
-        ? await resolveFrozenRunPackageProfileAsync(this.db, run.id, async () => {
+      const frozenBuildProfile = this.options?.sandboxStatus
+        ? await resolveFrozenRunBuildProfileAsync(this.db, run.id, async () => {
             const status = await resolveLiveStatus();
-            return derivePackageProfileCapability(status);
+            return deriveBuildProfileCapability(status);
           })
-        : parseFrozenPackageProfile(
-            readRunContextValue(this.db, run.id, RUN_PACKAGE_PROFILE_CONTEXT_KEY),
-          );
+        : readStoredFrozenBuildOrLegacyProfile(this.db, run.id);
+      void derivePackageProfileCapability;
       return {
         db: this.db,
         dataDir: this.dataDir,
@@ -2156,7 +2287,7 @@ export class RunWorker {
         sandboxClient: this.options?.sandboxClient ?? undefined,
         sandboxImage: this.options?.sandboxImage ?? DEFAULT_SANDBOX_IMAGE,
         sandboxAvailable,
-        ...combineRunPackageCapability(sandboxAvailable, frozenPackageProfile),
+        ...combineRunBuildCapability(sandboxAvailable, frozenBuildProfile),
         mcpManager: this.options?.mcpManager,
         browserSessionManager: this.options?.browserSessionManager,
         emailConnector: this.options?.emailConnector,

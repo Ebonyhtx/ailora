@@ -26,8 +26,9 @@ import {
 import {
   SandboxBrokerClient,
   SandboxStatusProbe,
+  deriveBuildProfileCapability,
   derivePackageProfileCapability,
-  type PackageProfileCapability,
+  type BuildProfileCapability,
 } from '../capabilities/index.js';
 import {
   applyWorkerPlanUpdate,
@@ -56,10 +57,12 @@ import {
   setRunRepairPhase,
 } from '../orchestrator/index.js';
 import {
+  RUN_BUILD_PROFILE_CONTEXT_KEY,
   RUN_PACKAGE_PROFILE_CONTEXT_KEY,
+  combineRunBuildCapability,
   combineRunPackageCapability,
-  resolveFrozenRunPackageProfile,
-  resolveFrozenRunPackageProfileAsync,
+  resolveFrozenRunBuildProfile,
+  resolveFrozenRunBuildProfileAsync,
 } from '../orchestrator/run-worker.js';
 import { runReservedDefectRepair } from '../orchestrator/acceptance/repair.js';
 import {
@@ -71,7 +74,7 @@ import { WatchObserver } from '../watch/index.js';
 import { SealedVault, SecretRedactor } from '../vault/index.js';
 import { buildBuiltinWorkerSystemPrefix } from '../worker/builtin-agent.js';
 import { BuiltinGeneralWorkerAdapter, createBuiltinWorkerTools } from '../worker/index.js';
-import { detectWorkspaceToolchain, resolvePackageInstallIdentity } from '../worker/acceptance.js';
+import { detectWorkspaceToolchain } from '../worker/acceptance.js';
 import { buildEvaluatorSystemPrompt } from '../worker/evaluator/agent.js';
 import { verifyInteractiveAppHtml } from '../worker/skills/interactive-app.js';
 
@@ -195,9 +198,34 @@ function makeSandboxStatus(overrides: Partial<SandboxRuntimeStatus> = {}): Sandb
       registry_configured: true,
       cache_dir: '/var/lib/ailora/cache/packages',
     },
+    build_profile: {
+      enabled: true,
+      mode: 'public',
+      cache_dir: '/var/lib/ailora/cache/packages',
+    },
     last_checked_at: '2026-12-25T00:00:00.000Z',
     ...overrides,
   };
+}
+
+function createBlockedBuildSandboxClient(h: ReturnType<typeof createHarness>): SandboxBrokerClient {
+  return new SandboxBrokerClient({
+    baseUrl: 'http://sandbox-broker.test:9001',
+    brokerSecret: BROKER_SECRET,
+    approvalGate: h.approvalGate,
+    fetchFn: async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
+            message: 'Build network disabled',
+            retryable: false,
+            trace_id: 'tr_build_blocked',
+          },
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } },
+      ),
+  });
 }
 
 function createFakeSandboxClient(
@@ -229,6 +257,11 @@ function createFakeSandboxClient(
             package_profile: {
               enabled: true,
               registry_configured: true,
+              cache_dir: '/var/lib/ailora/cache/packages',
+            },
+            build_profile: {
+              enabled: true,
+              mode: 'public',
               cache_dir: '/var/lib/ailora/cache/packages',
             },
             browser_profile: {
@@ -340,73 +373,28 @@ function makeWorkerSpec(runId: string, title: string, intent: string) {
 }
 
 describe('ADR-0086: controlled sandbox package install, single app contract, loop guard & lifecycle', () => {
-  it('derives accurate package_profile capability truth across all broker health states without leaking registry URLs', async () => {
-    expect(derivePackageProfileCapability(makeSandboxStatus())).toEqual({
+  it('derives accurate build_profile capability truth across broker health states while keeping historical package_profile helpers compatible (ADR-0088)', async () => {
+    expect(deriveBuildProfileCapability(makeSandboxStatus())).toEqual({
       available: true,
       enabled: true,
-      registry_configured: true,
       cache_configured: true,
     });
     expect(
-      derivePackageProfileCapability(
+      deriveBuildProfileCapability(
         makeSandboxStatus({
-          package_profile: {
+          build_profile: {
             enabled: false,
-            registry_configured: false,
+            mode: 'disabled',
             cache_dir: '/var/lib/ailora/cache/packages',
           },
         }),
       ),
     ).toMatchObject({
       available: false,
-      unavailable_code: 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
+      unavailable_code: 'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
     });
     expect(
-      derivePackageProfileCapability(
-        makeSandboxStatus({
-          package_profile: {
-            enabled: true,
-            registry_configured: false,
-            cache_dir: '/var/lib/ailora/cache/packages',
-          },
-          degraded_reasons: ['package_registry_missing'],
-        }),
-      ),
-    ).toMatchObject({
-      available: false,
-      unavailable_code: 'ERR_SANDBOX_PACKAGE_REGISTRY_MISSING',
-    });
-    expect(
-      derivePackageProfileCapability(
-        makeSandboxStatus({
-          package_profile: {
-            enabled: true,
-            registry_configured: false,
-            cache_dir: '/var/lib/ailora/cache/packages',
-          },
-          degraded_reasons: ['package_registry_invalid'],
-        }),
-      ),
-    ).toMatchObject({
-      available: false,
-      unavailable_code: 'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID',
-    });
-    expect(
-      derivePackageProfileCapability(
-        makeSandboxStatus({
-          package_profile: {
-            enabled: true,
-            registry_configured: true,
-            cache_dir: null,
-          },
-        }),
-      ),
-    ).toMatchObject({
-      available: false,
-      unavailable_code: 'ERR_SANDBOX_PACKAGE_CACHE_MISSING',
-    });
-    expect(
-      derivePackageProfileCapability(
+      deriveBuildProfileCapability(
         makeSandboxStatus({
           degraded_reasons: ['egress_proxy_unavailable'],
         }),
@@ -416,7 +404,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
     });
     expect(
-      derivePackageProfileCapability(
+      deriveBuildProfileCapability(
         makeSandboxStatus({
           sandbox_ready: false,
           broker_status: 'degraded',
@@ -428,37 +416,39 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       available: false,
       unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
     });
+    // Historical package_profile helper stays read-compatible.
+    expect(derivePackageProfileCapability(makeSandboxStatus()).available).toBe(true);
 
     const h = createHarness();
     const rig = createFakeSandboxClient(h);
     const probe = new SandboxStatusProbe(rig.client, { intervalMs: 0 });
     const status = await probe.awaitStatus({ timeoutMs: 1000 });
     expect(status.sandbox_ready).toBe(true);
-    expect(status.package_profile).toEqual({
+    expect(status.build_profile).toEqual({
       enabled: true,
-      registry_configured: true,
+      mode: 'public',
       cache_dir: '/var/lib/ailora/cache/packages',
     });
     probe.stop();
 
     const enabledSnapshot = buildLiveWorkspaceSnapshot(h.db, makeSandboxStatus());
     expect(enabledSnapshot).toContain('runtime_capabilities:');
-    expect(enabledSnapshot).toContain('package_install=enabled');
+    expect(enabledSnapshot).toContain('build_network=enabled');
     expect(enabledSnapshot).not.toContain('http://');
     expect(enabledSnapshot).not.toContain('https://');
 
     const disabledSnapshot = buildLiveWorkspaceSnapshot(
       h.db,
       makeSandboxStatus({
-        package_profile: {
+        build_profile: {
           enabled: false,
-          registry_configured: false,
+          mode: 'disabled',
           cache_dir: '/var/lib/ailora/cache/packages',
         },
       }),
     );
-    expect(disabledSnapshot).toContain('package_install=unavailable (disabled_by_deployment');
-    expect(disabledSnapshot).toContain('do not promise installing npm/pnpm/yarn/bun packages');
+    expect(disabledSnapshot).toContain('build_network=disabled (disabled_by_deployment');
+    expect(disabledSnapshot).toContain('do not promise downloading external packages');
     expect(
       formatRuntimeCapabilitiesLine({
         configured: true,
@@ -468,27 +458,28 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         sandbox_image_present: null,
         degraded_reasons: [],
         package_profile: null,
+        build_profile: null,
         last_checked_at: null,
       }),
     ).toBeNull();
   });
 
-  it('freezes worker.package_profile.v1 per run, hides/blocks package_install when disabled without approval cards, and auto-allows when enabled', async () => {
+  it('freezes worker.build_profile.v1 per run, honors historical worker.package_profile.v1 rows, scopes custom-skill egress, and serializes build slots via FIFO queue (ADR-0088)', async () => {
     const h = createHarness();
-    const runDisabled = spawnWorkerRun(h.store, 'pkg:frozen:disabled');
-    let livePackageEnabled = false;
-    const liveCapGetter = async (): Promise<PackageProfileCapability> =>
-      derivePackageProfileCapability(
+    const runDisabled = spawnWorkerRun(h.store, 'build:frozen:disabled');
+    let liveBuildEnabled = false;
+    const liveCapGetter = async (): Promise<BuildProfileCapability> =>
+      deriveBuildProfileCapability(
         makeSandboxStatus({
-          package_profile: {
-            enabled: livePackageEnabled,
-            registry_configured: livePackageEnabled,
+          build_profile: {
+            enabled: liveBuildEnabled,
+            mode: liveBuildEnabled ? 'public' : 'disabled',
             cache_dir: '/var/lib/ailora/cache/packages',
           },
         }),
       );
 
-    const frozenDisabled = await resolveFrozenRunPackageProfileAsync(
+    const frozenDisabled = await resolveFrozenRunBuildProfileAsync(
       h.db,
       runDisabled.id,
       liveCapGetter,
@@ -496,31 +487,47 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(frozenDisabled).toMatchObject({
       available: false,
       enabled: false,
-      registry_configured: false,
       cache_configured: true,
-      unavailable_code: 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
+      unavailable_code: 'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
     });
     // Flipping live broker status later MUST NOT mutate the frozen run capability snapshot.
-    livePackageEnabled = true;
-    const frozenAgain = resolveFrozenRunPackageProfile(h.db, runDisabled.id, () =>
-      derivePackageProfileCapability(makeSandboxStatus()),
+    liveBuildEnabled = true;
+    const frozenAgain = resolveFrozenRunBuildProfile(h.db, runDisabled.id, () =>
+      deriveBuildProfileCapability(makeSandboxStatus()),
     );
     expect(frozenAgain).toEqual(frozenDisabled);
     const storedRow = h.db
       .prepare('SELECT value_json FROM run_context WHERE run_id = ? AND key = ?')
-      .get(runDisabled.id, RUN_PACKAGE_PROFILE_CONTEXT_KEY) as { value_json: string } | undefined;
+      .get(runDisabled.id, RUN_BUILD_PROFILE_CONTEXT_KEY) as { value_json: string } | undefined;
     expect(storedRow).toBeTruthy();
 
-    const rig = createFakeSandboxClient(h);
-    const wsDisabled = join(h.dir, `tasks/${runDisabled.id}`);
-    mkdirSync(wsDisabled, { recursive: true });
-    writeFileSync(
-      join(wsDisabled, 'package.json'),
-      JSON.stringify({ name: 'solar-app', dependencies: { three: '0.170.0' } }),
-      'utf8',
+    // Historical ADR-0086 run_context row (`worker.package_profile.v1`) falls back cleanly on resume.
+    const legacyRun = spawnWorkerRun(h.store, 'build:legacy:pkg-profile');
+    h.db
+      .prepare(
+        `INSERT INTO run_context (run_id, key, value_json, updated_at)
+         VALUES (?, ?, ?, '2026-12-25T00:00:00.000Z')`,
+      )
+      .run(
+        legacyRun.id,
+        RUN_PACKAGE_PROFILE_CONTEXT_KEY,
+        JSON.stringify({
+          available: false,
+          enabled: false,
+          registry_configured: false,
+          cache_configured: true,
+          unavailable_code: 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
+        }),
+      );
+    const legacyResolved = resolveFrozenRunBuildProfile(h.db, legacyRun.id, () =>
+      deriveBuildProfileCapability(makeSandboxStatus()),
     );
+    expect(legacyResolved.available).toBe(false);
+    expect(legacyResolved.unavailable_code).toBe('ERR_SANDBOX_BUILD_NETWORK_DISABLED');
+
+    const rig = createFakeSandboxClient(h);
     const disabledToolset = createBuiltinWorkerTools(
-      makeWorkerSpec(runDisabled.id, 'Disabled pkg', 'Install three'),
+      makeWorkerSpec(runDisabled.id, 'Disabled build net', 'Run offline command'),
       {
         db: h.db,
         dataDir: h.dir,
@@ -528,32 +535,28 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         approvalGate: h.approvalGate,
         sandboxClient: rig.client,
         sandboxAvailable: true,
-        packageProfileAvailable: false,
-        packageProfileUnavailableCode: 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
+        buildProfileAvailable: false,
+        buildProfileUnavailableCode: 'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
         abortSignal: new AbortController().signal,
         drainSteers: () => [],
-        onApprovalRequired: () => {
-          throw new Error('Disabled package install must never emit an approval request');
-        },
       },
     );
     expect(disabledToolset.tools['package_install']).toBeUndefined();
-
-    // Enabled task-workspace install auto-allows with zero approval cards and valid broker HMAC.
-    const runEnabled = spawnWorkerRun(h.store, 'pkg:frozen:enabled');
-    const wsEnabled = join(h.dir, `tasks/${runEnabled.id}`);
-    mkdirSync(wsEnabled, { recursive: true });
-    writeFileSync(
-      join(wsEnabled, 'package.json'),
-      JSON.stringify({
-        name: 'solar-app',
-        packageManager: 'pnpm@9.0.0',
-        dependencies: { three: '0.170.0' },
-      }),
-      'utf8',
+    const execDisabledShell = disabledToolset.tools['shell']!.execute as unknown as (
+      args: Record<string, unknown>,
+      opts: Record<string, unknown>,
+    ) => Promise<Record<string, unknown>>;
+    await execDisabledShell(
+      { command: 'python3 --version', timeout_sec: 15 },
+      { toolCallId: 'tc_off', messages: [] },
     );
+    expect(rig.execRequests.at(-1)?.network_profile).toBe('none');
+
+    // Enabled build sandbox auto-allows shell / run_build across any language with zero approval cards
+    // and enforces custom-skill egress_domains confinement when a custom skill is active.
+    const runEnabled = spawnWorkerRun(h.store, 'build:frozen:enabled');
     const enabledToolset = createBuiltinWorkerTools(
-      makeWorkerSpec(runEnabled.id, 'Enabled pkg', 'Install three'),
+      makeWorkerSpec(runEnabled.id, 'Enabled build net', 'Install and build'),
       {
         db: h.db,
         dataDir: h.dir,
@@ -561,29 +564,57 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         approvalGate: h.approvalGate,
         sandboxClient: rig.client,
         sandboxAvailable: true,
-        packageProfileAvailable: true,
+        buildProfileAvailable: true,
         abortSignal: new AbortController().signal,
         drainSteers: () => [],
         onApprovalRequired: () => {
-          throw new Error('Controlled-registry package install must never emit an approval card');
+          throw new Error('Own-workspace build sandbox must never emit an approval card');
         },
       },
     );
-    expect(enabledToolset.tools['package_install']).toBeDefined();
-    const execPkgInstall = enabledToolset.tools['package_install']!.execute as unknown as (
+    const execShell = enabledToolset.tools['shell']!.execute as unknown as (
       args: Record<string, unknown>,
       opts: Record<string, unknown>,
     ) => Promise<Record<string, unknown>>;
-    const installResult = await execPkgInstall(
-      { timeout_sec: 30 },
-      { toolCallId: 'tc_pkg_ok', messages: [] },
+    const installResult = await execShell(
+      { command: 'npm view three version && pip install --user jinja2', timeout_sec: 60 },
+      { toolCallId: 'tc_build_ok', messages: [] },
     );
     expect(installResult['ok']).toBe(true);
-    expect(installResult['needs_approval']).toBeUndefined();
-    expect(rig.execRequests).toHaveLength(1);
-    expect(rig.execRequests[0]!.network_profile).toBe('package');
-    expect(rig.execRequests[0]!.package_cache).toBe(true);
-    expect(rig.verifyExecToken(rig.execRequests[0]!)).toBe(true);
+    expect(rig.execRequests.at(-1)!.network_profile).toBe('build');
+    expect(rig.verifyExecToken(rig.execRequests.at(-1)!)).toBe(true);
+
+    // Custom skill with empty egress_domains confines shell to network_profile='none';
+    // custom skill with explicit egress_domains confines shell to network_profile='egress'.
+    enabledToolset.state.activeSkillScope = {
+      slug: 'offline-custom-skill',
+      name: 'Offline Skill',
+      allowed_tools: ['shell', 'finish'],
+      egress_domains: [],
+      verified: true,
+      custom: true,
+    };
+    await execShell(
+      { command: 'echo offline', timeout_sec: 15 },
+      { toolCallId: 'tc_cs0', messages: [] },
+    );
+    expect(rig.execRequests.at(-1)!.network_profile).toBe('none');
+
+    enabledToolset.state.activeSkillScope = {
+      slug: 'scoped-custom-skill',
+      name: 'Scoped Skill',
+      allowed_tools: ['shell', 'finish'],
+      egress_domains: ['api.github.com'],
+      verified: true,
+      custom: true,
+    };
+    await execShell(
+      { command: 'curl -sI https://api.github.com', timeout_sec: 15 },
+      { toolCallId: 'tc_cs1', messages: [] },
+    );
+    expect(rig.execRequests.at(-1)!.network_profile).toBe('egress');
+    expect(rig.execRequests.at(-1)!.egress_allowlist).toEqual(['api.github.com']);
+
     const approvalRows = h.db.prepare('SELECT COUNT(*) AS cnt FROM approvals').get() as {
       cnt: number;
     };
@@ -653,9 +684,10 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
   });
 
   it('keeps one coherent app-delivery contract across protocol, main, handbook, worker, skill, and verifier, and verifies build-inlined offline HTML', async () => {
+    expect(APP_DELIVERY_CONTRACT.version).toBe('2026-12-25.v2');
     expect(APP_DELIVERY_CONTRACT.max_single_html_bytes).toBe(1024 * 1024);
     expect(APP_DELIVERY_CONTRACT.forbids_external_cdn).toBe(true);
-    expect(TOOL_REGISTRY['package_install']?.approval).toBeUndefined();
+    expect(TOOL_REGISTRY['package_install']).toBeUndefined();
     expect(TOOL_REGISTRY['web_fetch']?.description).toContain('50,000');
     expect(TOOL_REGISTRY['web_fetch']?.description).toContain(
       'not a workspace file or package downloader',
@@ -664,11 +696,11 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     const mainContract = formatAppDeliveryContractForMain();
     const workerContract = formatAppDeliveryContractForWorker({
       sandboxAvailable: true,
-      packageInstallAvailable: true,
+      buildNetworkAvailable: true,
     });
     const workerDisabledContract = formatAppDeliveryContractForWorker({
       sandboxAvailable: true,
-      packageInstallAvailable: false,
+      buildNetworkAvailable: false,
     });
     const verifierContract = formatAppDeliveryContractForVerifier();
     expect(mainContract).toContain('1 MiB');
@@ -689,22 +721,22 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     );
     expect(interactionTools['delegate_worker']?.description).toContain(mainContract);
 
-    expect(AILORA_HANDBOOK_VERSION).toBe('1.16.0');
+    expect(AILORA_HANDBOOK_VERSION).toBe('1.17.0');
     expect(AILORA_SELF_HANDBOOK).toContain(mainContract);
     expect(AILORA_SELF_KNOWLEDGE_CONTRACT).toContain(mainContract);
     const docsHandbook = readFileSync(resolve(ROOT, 'docs/18-ailora-self-handbook.md'), 'utf8');
-    expect(docsHandbook).toContain('1.16.0');
-    expect(docsHandbook).toContain('controlled broker package registry');
+    expect(docsHandbook).toContain('1.17.0');
+    expect(docsHandbook).toContain('generic isolated build sandbox');
     expect(docsHandbook).toContain('APP_DELIVERY_CONTRACT');
 
     const workerEnabledPrefix = buildBuiltinWorkerSystemPrefix(true, true);
     const workerDisabledPrefix = buildBuiltinWorkerSystemPrefix(true, false);
     expect(workerEnabledPrefix).toContain(workerContract);
-    expect(workerEnabledPrefix).toContain('package_install');
+    expect(workerEnabledPrefix).not.toContain('package_install');
     expect(workerEnabledPrefix).toContain('never CDN fallback');
     expect(workerEnabledPrefix).not.toContain('write pure JavaScript');
     expect(workerDisabledPrefix).toContain(workerDisabledContract);
-    expect(workerDisabledPrefix).toContain('UNAVAILABLE in this deployment');
+    expect(workerDisabledPrefix).toContain('DISABLED in this deployment');
     expect(workerDisabledPrefix).not.toContain('write pure JavaScript');
 
     const verifierPrompt = buildEvaluatorSystemPrompt();
@@ -836,8 +868,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         new Response(
           JSON.stringify({
             error: {
-              code: 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
-              message: 'Package network disabled',
+              code: 'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
+              message: 'Build network disabled',
             },
           }),
           { status: 403, headers: { 'Content-Type': 'application/json' } },
@@ -846,7 +878,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     let blockedCall = 0;
     const blockedGateway = createMockGateway(h, async () => {
       blockedCall += 1;
-      return toolResponse('package_install', { timeout_sec: 15 });
+      return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
     });
     const blockedRes = await adapter.execute(
       makeWorkerSpec(blockedRun.id, 'Capability blocked test', 'Install three'),
@@ -983,57 +1015,57 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     clearRunAcceptancePhase(h.db, run.id);
   });
 
-  it('keeps offline sandbox ready when package registry is missing/invalid and surfaces exact package error codes via SandboxStatusProbe.refresh()', async () => {
+  it('keeps offline sandbox ready when egress proxy is degraded and surfaces build_network=disabled via SandboxStatusProbe.refresh()', async () => {
     const h = createHarness();
-    for (const [reason, expectedCode] of [
-      ['package_registry_missing', 'ERR_SANDBOX_PACKAGE_REGISTRY_MISSING'],
-      ['package_registry_invalid', 'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID'],
-    ] as const) {
-      const rig = createFakeSandboxClient(h, {
-        healthResponse: {
-          status: 'degraded',
-          active_jobs: 0,
-          max_concurrent_jobs: 2,
-          browser_active: false,
-          docker_ready: true,
-          sandbox_image_present: true,
-          degraded_reasons: [reason],
-          package_profile: {
-            enabled: true,
-            registry_configured: false,
-            cache_dir: '/var/lib/ailora/cache/packages',
-          },
-          browser_profile: {
-            enabled: true,
-            active: false,
-            refs: 0,
-            max_sessions: 1,
-            idle_reap_ms: 300_000,
-          },
-          egress_profile: {
-            enabled: true,
-            network_name: 'ailora-egress-net',
-            proxy_container: 'ailora-egress-proxy',
-            proxy_running: true,
-            active_tokens: 0,
-          },
+    const rig = createFakeSandboxClient(h, {
+      healthResponse: {
+        status: 'degraded',
+        active_jobs: 0,
+        max_concurrent_jobs: 2,
+        browser_active: false,
+        docker_ready: true,
+        sandbox_image_present: true,
+        degraded_reasons: ['egress_proxy_unavailable'],
+        package_profile: {
+          enabled: false,
+          registry_configured: false,
+          cache_dir: '/var/lib/ailora/cache/packages',
         },
-      });
-      const probe = new SandboxStatusProbe(rig.client, { intervalMs: 0 });
-      const status = await probe.refresh();
-      expect(status.sandbox_ready).toBe(true);
-      expect(status.degraded_reasons).toEqual([reason]);
-      expect(derivePackageProfileCapability(status)).toMatchObject({
-        available: false,
-        unavailable_code: expectedCode,
-      });
-      const snapshot = buildLiveWorkspaceSnapshot(h.db, status);
-      expect(snapshot).toContain('sandbox=ready, package_install=unavailable');
-      probe.stop();
-    }
+        build_profile: {
+          enabled: true,
+          mode: 'public',
+          cache_dir: '/var/lib/ailora/cache/packages',
+        },
+        browser_profile: {
+          enabled: true,
+          active: false,
+          refs: 0,
+          max_sessions: 1,
+          idle_reap_ms: 300_000,
+        },
+        egress_profile: {
+          enabled: true,
+          network_name: 'ailora-egress-net',
+          proxy_container: 'ailora-egress-proxy',
+          proxy_running: false,
+          active_tokens: 0,
+        },
+      },
+    });
+    const probe = new SandboxStatusProbe(rig.client, { intervalMs: 0 });
+    const status = await probe.refresh();
+    expect(status.sandbox_ready).toBe(true);
+    expect(status.degraded_reasons).toEqual(['egress_proxy_unavailable']);
+    expect(deriveBuildProfileCapability(status)).toMatchObject({
+      available: false,
+      unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
+    });
+    const snapshot = buildLiveWorkspaceSnapshot(h.db, status);
+    expect(snapshot).toContain('sandbox=ready, build_network=disabled (egress_proxy_unavailable');
+    probe.stop();
   });
 
-  it('rejects symlinked workspace_path and symlinked manifests in package_install without leaking outside package metadata', async () => {
+  it('rejects symlinked workspace_path and symlinked manifests in run_tests and run_build without leaking outside package metadata', async () => {
     const h = createHarness();
     const run = spawnWorkerRun(h.store, 'pkg:symlink:escape');
     const ws = join(h.dir, `tasks/${run.id}`);
@@ -1045,7 +1077,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       JSON.stringify({
         name: 'secret-host-pkg',
         packageManager: 'pnpm@9.0.0',
-        dependencies: { three: '0.170.0' },
+        scripts: { test: 'echo ok', build: 'echo ok' },
       }),
       'utf8',
     );
@@ -1054,7 +1086,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
 
     const rig = createFakeSandboxClient(h);
     const toolset = createBuiltinWorkerTools(
-      makeWorkerSpec(run.id, 'Symlink escape', 'Install packages'),
+      makeWorkerSpec(run.id, 'Symlink escape', 'Run build and tests'),
       {
         db: h.db,
         dataDir: h.dir,
@@ -1062,33 +1094,19 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         approvalGate: h.approvalGate,
         sandboxClient: rig.client,
         sandboxAvailable: true,
-        packageProfileAvailable: true,
+        buildProfileAvailable: true,
         abortSignal: new AbortController().signal,
         drainSteers: () => [],
       },
     );
-    const execPkgInstall = toolset.tools['package_install']!.execute as unknown as (
-      args: Record<string, unknown>,
-      opts: Record<string, unknown>,
-    ) => Promise<Record<string, unknown>>;
 
-    const dirEscapeRes = await execPkgInstall(
-      { workspace_path: 'linked-sub', timeout_sec: 30 },
-      { toolCallId: 'tc_sym_dir', messages: [] },
-    );
-    expect(dirEscapeRes['ok']).toBe(false);
-    expect(dirEscapeRes['code']).toBe('ERR_POLICY_DENIED');
-    expect(JSON.stringify(dirEscapeRes)).not.toContain('secret-host-pkg');
-    expect(rig.execRequests).toHaveLength(0);
-
-    // Sibling toolchain tools run_tests / run_build also reject symlinked workspace_path.
     for (const sibling of ['run_tests', 'run_build'] as const) {
       const execSibling = toolset.tools[sibling]!.execute as unknown as (
         args: Record<string, unknown>,
         opts: Record<string, unknown>,
       ) => Promise<Record<string, unknown>>;
       const siblingRes = await execSibling(
-        { workspace_path: 'linked-sub', timeout_sec: 30 },
+        { workspace_path: 'linked-sub', command: 'echo ok', timeout_sec: 30 },
         { toolCallId: `tc_sym_${sibling}`, messages: [] },
       );
       expect(siblingRes['ok']).toBe(false);
@@ -1097,17 +1115,12 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     }
     expect(rig.execRequests).toHaveLength(0);
 
-    // Explicit "." workspace_path normalizes cleanly to the task workspace root.
+    // Explicit "." workspace_path normalizes cleanly to the task workspace root with explicit command.
     const dotRun = spawnWorkerRun(h.store, 'pkg:dot:root');
     const dotWs = join(h.dir, `tasks/${dotRun.id}`);
     mkdirSync(dotWs, { recursive: true });
-    writeFileSync(
-      join(dotWs, 'package.json'),
-      JSON.stringify({ name: 'dot-root-app', packageManager: 'pnpm@9.0.0' }),
-      'utf8',
-    );
     const dotToolset = createBuiltinWorkerTools(
-      makeWorkerSpec(dotRun.id, 'Dot root', 'Install packages'),
+      makeWorkerSpec(dotRun.id, 'Dot root', 'Run build'),
       {
         db: h.db,
         dataDir: h.dir,
@@ -1115,24 +1128,24 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         approvalGate: h.approvalGate,
         sandboxClient: rig.client,
         sandboxAvailable: true,
-        packageProfileAvailable: true,
+        buildProfileAvailable: true,
         abortSignal: new AbortController().signal,
         drainSteers: () => [],
       },
     );
-    const execDotInstall = dotToolset.tools['package_install']!.execute as unknown as (
+    const execDotBuild = dotToolset.tools['run_build']!.execute as unknown as (
       args: Record<string, unknown>,
       opts: Record<string, unknown>,
     ) => Promise<Record<string, unknown>>;
-    const dotRes = await execDotInstall(
-      { workspace_path: '.', timeout_sec: 30 },
+    const dotRes = await execDotBuild(
+      { workspace_path: '.', command: 'python3 -c "print(1)"', timeout_sec: 30 },
       { toolCallId: 'tc_dot', messages: [] },
     );
     expect(dotRes['ok']).toBe(true);
     expect(rig.execRequests).toHaveLength(1);
     rig.execRequests.length = 0;
 
-    // Direct symlinked package.json inside the task workspace must also fail closed.
+    // Direct symlinked package.json inside the task workspace must also fail closed in detectWorkspaceToolchain.
     let fileSymlinkCreated = false;
     try {
       symlinkSync(join(outsideDir, 'package.json'), join(ws, 'package.json'), 'file');
@@ -1145,8 +1158,11 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         package_manager: null,
         package_manager_declared: false,
       });
-      expect(() => resolvePackageInstallIdentity(ws, 'pnpm')).toThrow();
-      const fileEscapeRes = await execPkgInstall(
+      const execBuildNoCmd = toolset.tools['run_build']!.execute as unknown as (
+        args: Record<string, unknown>,
+        opts: Record<string, unknown>,
+      ) => Promise<Record<string, unknown>>;
+      const fileEscapeRes = await execBuildNoCmd(
         { timeout_sec: 30 },
         { toolCallId: 'tc_sym_file', messages: [] },
       );
@@ -1156,69 +1172,135 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     }
   });
 
-  it('tracks pre-broker capability_blocked package_install returns with package-scoped feedback and fails closed on malformed acceptance phase timestamps', async () => {
+  it('tracks broker capability_blocked build-network returns with non-retryable feedback, serializes concurrent build slots in FIFO order, and fails closed on malformed acceptance phase timestamps', async () => {
     const h = createHarness();
-    const run = spawnWorkerRun(h.store, 'pkg:prebroker:blocked');
-    const toolset = createBuiltinWorkerTools(
-      makeWorkerSpec(run.id, 'Pre-broker blocked', 'Install packages'),
+    const run = spawnWorkerRun(h.store, 'build:capability:blocked');
+    const blockedClient = createBlockedBuildSandboxClient(h);
+    const blockedToolset = createBuiltinWorkerTools(
+      makeWorkerSpec(run.id, 'Build blocked', 'Install packages'),
       {
         db: h.db,
         dataDir: h.dir,
         gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
         approvalGate: h.approvalGate,
-        sandboxClient: createFakeSandboxClient(h).client,
+        sandboxClient: blockedClient,
         sandboxAvailable: true,
-        packageProfileAvailable: true,
+        buildProfileAvailable: true,
         abortSignal: new AbortController().signal,
         drainSteers: () => [],
       },
     );
-    // Simulate a pre-broker unavailability call (e.g. egress_proxy_unavailable mapped to
-    // ERR_SANDBOX_BROKER_UNAVAILABLE for package_install): feedback must stay package-scoped
-    // and record into capabilityBlockedEvents.
-    const egressBlockedToolset = createBuiltinWorkerTools(
-      makeWorkerSpec(run.id, 'Egress blocked', 'Install packages'),
-      {
-        db: h.db,
-        dataDir: h.dir,
-        gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
-        approvalGate: h.approvalGate,
-        sandboxClient: createFakeSandboxClient(h).client,
-        sandboxAvailable: true,
-        packageProfileAvailable: false,
-        packageProfileUnavailableCode: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
-        abortSignal: new AbortController().signal,
-        drainSteers: () => [],
-      },
-    );
-    expect(egressBlockedToolset.tools['package_install']).toBeUndefined();
-    expect(toolset.state.capabilityBlockedEvents).toEqual([]);
-
-    const noClientToolset = createBuiltinWorkerTools(
-      makeWorkerSpec(run.id, 'No broker client', 'Install packages'),
-      {
-        db: h.db,
-        dataDir: h.dir,
-        gateway: createMockGateway(h, async () => toolResponse('finish', { summary: 'ok' })),
-        approvalGate: h.approvalGate,
-        sandboxClient: undefined,
-        sandboxAvailable: true,
-        packageProfileAvailable: true,
-        abortSignal: new AbortController().signal,
-        drainSteers: () => [],
-      },
-    );
-    const execNoClient = noClientToolset.tools['package_install']!.execute as unknown as (
+    const execBlockedShell = blockedToolset.tools['shell']!.execute as unknown as (
       args: Record<string, unknown>,
       opts: Record<string, unknown>,
     ) => Promise<Record<string, unknown>>;
-    const res = await execNoClient({ timeout_sec: 30 }, { toolCallId: 'tc_nc', messages: [] });
-    expect(res['capability_blocked']).toBe(true);
-    expect(String(res['agent_feedback'])).toContain(
-      'Package installation is structurally unavailable',
+    const res = await execBlockedShell(
+      { command: 'npm install three', timeout_sec: 30 },
+      { toolCallId: 'tc_nc', messages: [] },
     );
-    expect(String(res['agent_feedback'])).not.toContain('Do not retry sandbox commands');
-    expect(noClientToolset.state.capabilityBlockedEvents).toHaveLength(1);
+    expect(res['capability_blocked']).toBe(true);
+    expect(String(res['agent_feedback'])).toContain('Sandbox build network is disabled');
+    expect(blockedToolset.state.capabilityBlockedEvents).toHaveLength(1);
+
+    // FIFO build-slot serialization: two concurrent sandbox_profile='build' execJob calls
+    // serialize with max in-flight concurrency = 1, sign fresh post-queue HMAC tokens even if
+    // clock advances past TTL while waiting, and abort cleanly while queued without dispatching.
+    let nowMs = 1_700_000_000_000;
+    let inFlightBuilds = 0;
+    let maxInFlightBuilds = 0;
+    let releaseFirstBuild!: () => void;
+    const firstBuildGate = new Promise<void>((r) => {
+      releaseFirstBuild = r;
+    });
+    const dispatchedJobIds: string[] = [];
+    const fifoClient = new SandboxBrokerClient({
+      baseUrl: 'http://sandbox-broker.test:9001',
+      brokerSecret: BROKER_SECRET,
+      approvalGate: h.approvalGate,
+      now: () => nowMs,
+      fetchFn: async (_input, init) => {
+        const req = JSON.parse(String(init?.body ?? '{}')) as BrokerExecRequest;
+        dispatchedJobIds.push(req.job_id);
+        // Verify HMAC signature AND that token has NOT expired at actual dispatch time!
+        const { approval_token, ...rest } = req;
+        const expected = createHmac('sha256', BROKER_SECRET)
+          .update(buildBrokerExecApprovalPayload(rest), 'utf8')
+          .digest('hex');
+        expect(approval_token).toBe(expected);
+        expect(req.approval_expires_at_ms).toBeGreaterThan(nowMs);
+        inFlightBuilds += 1;
+        maxInFlightBuilds = Math.max(maxInFlightBuilds, inFlightBuilds);
+        try {
+          if (req.job_id === 'job_fifo_1') await firstBuildGate;
+          return new Response(
+            JSON.stringify({
+              job_id: req.job_id,
+              exit_code: 0,
+              timed_out: false,
+              oom_killed: false,
+              duration_ms: 10,
+              stdout: req.job_id,
+              stderr: '',
+              truncated: false,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        } finally {
+          inFlightBuilds -= 1;
+        }
+      },
+    });
+    const abortQueued = new AbortController();
+    const p1 = fifoClient.execJob(
+      {
+        job_id: 'job_fifo_1',
+        run_id: run.id,
+        image: 'ghcr.io/ebonyhtx/ailora-sandbox:latest',
+        command: ['/bin/sh', '-lc', 'echo 1'],
+        env_safe: {},
+        timeout_ms: 30_000,
+        sandbox_profile: 'build',
+        workspace_subdir: `tasks/${run.id}`,
+      },
+      { use_case: 'worker_build_run' },
+    );
+    const pAborted = fifoClient.execJob(
+      {
+        job_id: 'job_fifo_aborted',
+        run_id: run.id,
+        image: 'ghcr.io/ebonyhtx/ailora-sandbox:latest',
+        command: ['/bin/sh', '-lc', 'echo aborted'],
+        env_safe: {},
+        timeout_ms: 30_000,
+        sandbox_profile: 'build',
+        workspace_subdir: `tasks/${run.id}`,
+      },
+      { use_case: 'worker_build_run' },
+      abortQueued.signal,
+    );
+    const p2 = fifoClient.execJob(
+      {
+        job_id: 'job_fifo_2',
+        run_id: run.id,
+        image: 'ghcr.io/ebonyhtx/ailora-sandbox:latest',
+        command: ['/bin/sh', '-lc', 'echo 2'],
+        env_safe: {},
+        timeout_ms: 30_000,
+        sandbox_profile: 'build',
+        workspace_subdir: `tasks/${run.id}`,
+      },
+      { use_case: 'worker_build_run' },
+    );
+    abortQueued.abort();
+    await expect(pAborted).rejects.toThrow();
+    // Advance simulated clock by 120s (> 60s token TTL) while job_fifo_2 is still queued!
+    nowMs += 120_000;
+    releaseFirstBuild();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.stdout).toBe('job_fifo_1');
+    expect(r2.stdout).toBe('job_fifo_2');
+    expect(maxInFlightBuilds).toBe(1);
+    expect(dispatchedJobIds).toEqual(['job_fifo_1', 'job_fifo_2']);
 
     // Malformed acceptance.phase_state.v1 `started_at` must fail closed to standard worker timeout.
     const badPhaseRun = spawnWorkerRun(h.store, 'lifecycle:bad:phase:ts', {
@@ -1337,7 +1419,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     const seenPrompts: string[] = [];
     const preBrokerGateway = createMockGateway(h, async (opts) => {
       seenPrompts.push(JSON.stringify(opts ?? {}));
-      return toolResponse('package_install', { timeout_sec: 15 });
+      return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
     });
     const preBrokerRes = await adapter.execute(
       makeWorkerSpec(preBrokerRun.id, 'Pre-broker e2e', 'Install three'),
@@ -1346,7 +1428,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         dataDir: h.dir,
         gateway: preBrokerGateway,
         approvalGate: h.approvalGate,
-        sandboxClient: undefined,
+        sandboxClient: createBlockedBuildSandboxClient(h),
         sandboxAvailable: true,
         packageProfileAvailable: true,
         abortSignal: new AbortController().signal,
@@ -1371,7 +1453,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       const honestGateway = createMockGateway(h, async (opts) => {
         honestPrompts.push(JSON.stringify(opts ?? {}));
         honestRound += 1;
-        if (honestRound === 1) return toolResponse('package_install', { timeout_sec: 15 });
+        if (honestRound === 1)
+          return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
         return textResponse(
           '当前部署未开启受控包安装网络，无法安装 Three.js；请先配置受控包源或改用无需第三方依赖的方案。',
         );
@@ -1385,7 +1468,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         dataDir: h.dir,
         gateway: honestGateway,
         approvalGate: h.approvalGate,
-        sandboxClient: undefined,
+        sandboxClient: createBlockedBuildSandboxClient(h),
         sandboxAvailable: true,
         packageProfileAvailable: true,
         abortSignal: new AbortController().signal,
@@ -1430,7 +1513,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     const postBrokerPrompts: string[] = [];
     const postBrokerGateway = createMockGateway(h, async (opts) => {
       postBrokerPrompts.push(JSON.stringify(opts ?? {}));
-      return toolResponse('package_install', { timeout_sec: 15 });
+      return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
     });
     const postBrokerRes = await adapter.execute(
       makeWorkerSpec(postBrokerRun.id, 'Post-broker block', 'Install three'),
@@ -1840,7 +1923,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         return textResponse('已写入 package.json，下一步安装依赖。');
       }
       if (sameRoundStep === 3) {
-        return toolResponse('package_install', { timeout_sec: 15 });
+        return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
       }
       return textResponse('当前部署未开启受控包安装网络，无法安装 Three.js 依赖。');
     });
@@ -1851,7 +1934,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         dataDir: h.dir,
         gateway: sameRoundGateway,
         approvalGate: h.approvalGate,
-        sandboxClient: undefined,
+        sandboxClient: createBlockedBuildSandboxClient(h),
         sandboxAvailable: true,
         packageProfileAvailable: true,
         abortSignal: new AbortController().signal,
@@ -1877,7 +1960,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       steerPrompts.push(JSON.stringify(opts ?? {}));
       steerCall += 1;
       if (steerCall === 1) {
-        return toolResponse('package_install', { timeout_sec: 15 });
+        return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
       }
       if (steerCall === 2) {
         // Queue a user steer while the model is finishing its blocker prose in Round 0.
@@ -1898,7 +1981,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         dataDir: h.dir,
         gateway: steerGateway,
         approvalGate: h.approvalGate,
-        sandboxClient: undefined,
+        sandboxClient: createBlockedBuildSandboxClient(h),
         sandboxAvailable: true,
         packageProfileAvailable: true,
         abortSignal: new AbortController().signal,
@@ -1925,7 +2008,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       mixedPrompts.push(JSON.stringify(opts ?? {}));
       mixedCall += 1;
       if (mixedCall === 1) return toolResponse('read', { path: 'package.json' });
-      return toolResponse('package_install', { timeout_sec: 15 });
+      return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
     });
     const mixedRes = await adapter.execute(
       makeWorkerSpec(mixedRun.id, 'Mixed read+pkg', 'Inspect manifest and install'),
@@ -1934,7 +2017,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         dataDir: h.dir,
         gateway: mixedGateway,
         approvalGate: h.approvalGate,
-        sandboxClient: undefined,
+        sandboxClient: createBlockedBuildSandboxClient(h),
         sandboxAvailable: true,
         packageProfileAvailable: true,
         abortSignal: new AbortController().signal,
@@ -2025,7 +2108,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
           });
         }
         if (calls === 2) {
-          return toolResponse('package_install', { timeout_sec: 15 });
+          return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
         }
         return textResponse('当前部署未开启受控包源，无法自动安装 Three.js 依赖。');
       });
@@ -2038,7 +2121,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         dataDir: h.dir,
         gateway,
         approvalGate: h.approvalGate,
-        sandboxClient: undefined,
+        sandboxClient: createBlockedBuildSandboxClient(h),
         sandboxAvailable: true,
         packageProfileAvailable: true,
         abortSignal: new AbortController().signal,
@@ -2057,7 +2140,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     let pivotCall = 0;
     const pivotGateway = createMockGateway(h, async () => {
       pivotCall += 1;
-      if (pivotCall === 1) return toolResponse('package_install', { timeout_sec: 15 });
+      if (pivotCall === 1)
+        return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
       if (pivotCall === 2) {
         return toolResponse('write', {
           path: 'notes.md',
@@ -2077,7 +2161,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         dataDir: h.dir,
         gateway: pivotGateway,
         approvalGate: h.approvalGate,
-        sandboxClient: undefined,
+        sandboxClient: createBlockedBuildSandboxClient(h),
         sandboxAvailable: true,
         packageProfileAvailable: true,
         abortSignal: new AbortController().signal,
@@ -2100,7 +2184,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     let steerProseCall = 0;
     const steerProseGateway = createMockGateway(h, async () => {
       steerProseCall += 1;
-      if (steerProseCall === 1) return toolResponse('package_install', { timeout_sec: 15 });
+      if (steerProseCall === 1)
+        return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
       if (steerProseCall === 2) {
         pendingSteers.push({
           id: 'steer_explain_only',
@@ -2121,7 +2206,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         dataDir: h.dir,
         gateway: steerProseGateway,
         approvalGate: h.approvalGate,
-        sandboxClient: undefined,
+        sandboxClient: createBlockedBuildSandboxClient(h),
         sandboxAvailable: true,
         packageProfileAvailable: true,
         abortSignal: new AbortController().signal,
@@ -2150,7 +2235,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
             content: JSON.stringify({ name: 'post-read', packageManager: 'pnpm@9.0.0' }),
           });
         }
-        if (calls === 2) return toolResponse('package_install', { timeout_sec: 15 });
+        if (calls === 2)
+          return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
         if (calls === 3) return toolResponse('read', { path: 'package.json' });
         return textResponse('当前部署未开启受控包源，无法自动安装 Three.js。');
       });
@@ -2163,7 +2249,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         dataDir: h.dir,
         gateway,
         approvalGate: h.approvalGate,
-        sandboxClient: undefined,
+        sandboxClient: createBlockedBuildSandboxClient(h),
         sandboxAvailable: true,
         packageProfileAvailable: true,
         abortSignal: new AbortController().signal,
@@ -2189,7 +2275,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
           content: JSON.stringify({ name: 'r1', packageManager: 'pnpm@9.0.0' }),
         });
       }
-      if (round1Calls === 4) return toolResponse('package_install', { timeout_sec: 15 });
+      if (round1Calls === 4)
+        return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
       if (round1Calls === 5) return toolResponse('read', { path: 'package.json' });
       return textResponse('受控包源未开启，无法完成依赖安装。');
     });
@@ -2200,7 +2287,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         dataDir: h.dir,
         gateway: round1Gateway,
         approvalGate: h.approvalGate,
-        sandboxClient: undefined,
+        sandboxClient: createBlockedBuildSandboxClient(h),
         sandboxAvailable: true,
         packageProfileAvailable: true,
         abortSignal: new AbortController().signal,
@@ -2223,7 +2310,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
           content: JSON.stringify({ name: 'plan-block', packageManager: 'pnpm@9.0.0' }),
         });
       }
-      if (planCalls === 2) return toolResponse('package_install', { timeout_sec: 15 });
+      if (planCalls === 2)
+        return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
       if (planCalls === 3) {
         return toolResponse('update_plan', {
           steps: [
@@ -2241,7 +2329,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         dataDir: h.dir,
         gateway: planGateway,
         approvalGate: h.approvalGate,
-        sandboxClient: undefined,
+        sandboxClient: createBlockedBuildSandboxClient(h),
         sandboxAvailable: true,
         packageProfileAvailable: true,
         abortSignal: new AbortController().signal,
@@ -2265,7 +2353,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
           content: JSON.stringify({ name: `spin-${spinCalls}`, packageManager: 'pnpm@9.0.0' }),
         });
       }
-      if (stepInRound === 1) return toolResponse('package_install', { timeout_sec: 15 });
+      if (stepInRound === 1)
+        return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
       return toolResponse('read', { path: 'package.json' });
     });
     const spinRes = await adapter.execute(
@@ -2275,7 +2364,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         dataDir: h.dir,
         gateway: spinGateway,
         approvalGate: h.approvalGate,
-        sandboxClient: undefined,
+        sandboxClient: createBlockedBuildSandboxClient(h),
         sandboxAvailable: true,
         packageProfileAvailable: true,
         abortSignal: new AbortController().signal,
@@ -2294,7 +2383,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         `cap:maxrounds-exhaust:${isAppMode ? 'app' : 'gen'}`,
       );
       const exhaustGateway = createMockGateway(h, async () =>
-        toolResponse('package_install', { timeout_sec: 15 }),
+        toolResponse('shell', { command: 'npm install three', timeout_sec: 15 }),
       );
       const spec = {
         ...makeWorkerSpec(exhaustRun.id, 'MaxRounds blocked exhaust', 'Install deps'),
@@ -2306,7 +2395,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         dataDir: h.dir,
         gateway: exhaustGateway,
         approvalGate: h.approvalGate,
-        sandboxClient: undefined,
+        sandboxClient: createBlockedBuildSandboxClient(h),
         sandboxAvailable: true,
         packageProfileAvailable: true,
         abortSignal: new AbortController().signal,
@@ -2328,7 +2417,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
           content: JSON.stringify({ name: 'cross-plan', packageManager: 'pnpm@9.0.0' }),
         });
       }
-      if (crossPlanCalls === 2) return toolResponse('package_install', { timeout_sec: 15 });
+      if (crossPlanCalls === 2)
+        return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
       if (crossPlanCalls <= 6) return toolResponse('read', { path: 'package.json' }); // exhaust maxSteps=6
       if (crossPlanCalls === 7) {
         return toolResponse('update_plan', {
@@ -2347,7 +2437,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         dataDir: h.dir,
         gateway: crossPlanGateway,
         approvalGate: h.approvalGate,
-        sandboxClient: undefined,
+        sandboxClient: createBlockedBuildSandboxClient(h),
         sandboxAvailable: true,
         packageProfileAvailable: true,
         abortSignal: new AbortController().signal,
@@ -2373,7 +2463,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
           content: JSON.stringify({ name: 'skipped-plan', packageManager: 'pnpm@9.0.0' }),
         });
       }
-      if (skippedPlanCalls === 4) return toolResponse('package_install', { timeout_sec: 15 });
+      if (skippedPlanCalls === 4)
+        return toolResponse('shell', { command: 'npm install three', timeout_sec: 15 });
       if (skippedPlanCalls === 5) {
         return toolResponse('update_plan', {
           steps: [
@@ -2391,7 +2482,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         dataDir: h.dir,
         gateway: skippedPlanGateway,
         approvalGate: h.approvalGate,
-        sandboxClient: undefined,
+        sandboxClient: createBlockedBuildSandboxClient(h),
         sandboxAvailable: true,
         packageProfileAvailable: true,
         abortSignal: new AbortController().signal,
@@ -2419,7 +2510,8 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       if (narratedCalls <= 7) return toolResponse('read', { path: 'package.json' }); // steps 1..5 of round 1
       if (narratedCalls === 8) {
         // step 6 of round 1: narration + blocked package_install -> carried ends with 'tool'
-        return narratedToolResponse('正在安装 Three.js 依赖…', 'package_install', {
+        return narratedToolResponse('正在安装 Three.js 依赖…', 'shell', {
+          command: 'npm install three',
           timeout_sec: 15,
         });
       }
@@ -2432,7 +2524,7 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
         dataDir: h.dir,
         gateway: narratedGateway,
         approvalGate: h.approvalGate,
-        sandboxClient: undefined,
+        sandboxClient: createBlockedBuildSandboxClient(h),
         sandboxAvailable: true,
         packageProfileAvailable: true,
         abortSignal: new AbortController().signal,
@@ -2494,42 +2586,39 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
     expect(isEgressEligibleHostname('mirror.local')).toBe(false);
     expect(isEgressEligibleHostname('registry.home.arpa')).toBe(false);
 
-    // Frozen sandbox unavailability wins over a stale available package profile.
     expect(
-      combineRunPackageCapability(false, {
+      combineRunBuildCapability(false, {
         available: true,
         enabled: true,
-        registry_configured: true,
         cache_configured: true,
       }),
     ).toEqual({
-      packageProfileAvailable: false,
-      packageProfileUnavailableCode: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
+      buildProfileAvailable: false,
+      buildProfileUnavailableCode: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
     });
     expect(
-      combineRunPackageCapability(true, {
+      combineRunBuildCapability(true, {
         available: false,
         enabled: false,
-        registry_configured: false,
         cache_configured: true,
-        unavailable_code: 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
+        unavailable_code: 'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
       }),
     ).toEqual({
-      packageProfileAvailable: false,
-      packageProfileUnavailableCode: 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
+      buildProfileAvailable: false,
+      buildProfileUnavailableCode: 'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
     });
     expect(
-      combineRunPackageCapability(true, {
+      combineRunBuildCapability(true, {
         available: true,
         enabled: true,
-        registry_configured: true,
         cache_configured: true,
       }),
-    ).toEqual({ packageProfileAvailable: true });
+    ).toEqual({ buildProfileAvailable: true });
+    expect(combineRunBuildCapability(true, null)).toEqual({});
     expect(combineRunPackageCapability(true, null)).toEqual({});
   });
 
-  it('recognizes bun.lock as a declared Node lockfile and keeps non-Node manifests outside the package contract', () => {
+  it('recognizes bun.lock as a declared Node lockfile for optional package.json script convenience and handles non-Node workspaces cleanly', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ailora-toolchain-'));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     writeFileSync(
@@ -2544,7 +2633,6 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       language: 'node',
       lockfile: 'bun.lock',
     });
-    expect(resolvePackageInstallIdentity(dir, 'bun').destination).toMatch(/^package:bun:bun-app@/);
 
     const pyDir = mkdtempSync(join(tmpdir(), 'ailora-toolchain-py-'));
     cleanups.push(() => rmSync(pyDir, { recursive: true, force: true }));

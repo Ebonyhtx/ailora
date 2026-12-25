@@ -251,7 +251,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   steer_worker: conversationTool({
     name: 'steer_worker',
     description:
-      'Control a background Worker run: send mid-flight updated instructions (steer), optionally with updated acceptance_criteria / verification_brief so the brief version, route, worker context, and acceptance stay in sync; pause at a checkpoint (pause), resume a paused run (resume), resume an interrupted run (resume, optionally with instruction to adjust), redo an interrupted run as a fresh run from the original brief (redo), or cancel. If multiple runs are active or interrupted, pass run_id or ask the user which task they mean; omitting run_id with multiple candidates returns an ambiguity error instead of guessing.',
+      'Control a background Worker run: send mid-flight updated instructions (steer), optionally with updated acceptance_criteria / verification_brief so the brief version, route, worker context, and acceptance stay in sync; pause at a checkpoint (pause), resume a paused run (resume), resume an interrupted run (resume, optionally with instruction to adjust), redo an interrupted or failed run as a fresh run from the original brief while seeding its prior task workspace and installed dependency tree (redo), or cancel. If multiple runs are active, interrupted, or failed, pass run_id or ask the user which task they mean; omitting run_id with multiple candidates returns an ambiguity error instead of guessing.',
     inputSchema: z
       .object({
         run_id: z.string().min(1).optional(),
@@ -988,7 +988,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   shell: workerTool({
     name: 'shell',
     description:
-      'Execute a non-interactive shell command inside the isolated task workspace via sandbox-broker. Reports unavailable when no isolated sandbox is attached.',
+      'Execute a non-interactive shell command inside the isolated task workspace (`tasks/<run-id>/`, persistent `$HOME=/sandbox-home`, shared `/cache`) via sandbox-broker. Uses the deployment build network profile behind the SSRF-guarded egress proxy when enabled (or `--network=none` when disabled / restricted by an active custom skill). Reports unavailable when no isolated sandbox is attached.',
     inputSchema: z.object({
       command: z.string().min(1).max(4000),
       timeout_sec: z.number().int().min(1).max(120).default(30),
@@ -1104,27 +1104,12 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
     },
   }),
 
-  package_install: workerTool({
-    name: 'package_install',
-    description:
-      'Install Node project dependencies declared by package.json and a declared package manager/lockfile (npm/pnpm/yarn/bun) inside the isolated sandbox broker using the controlled package registry and cache. Reversible installs inside the task workspace run automatically without an approval card when the deployment has a controlled package registry enabled; fails closed when no declared Node manifest/package manager is recognized (never defaults to npm) or when the broker package network is disabled or unconfigured.',
-    inputSchema: z.object({
-      workspace_path: z.string().max(200).optional(),
-      timeout_sec: z.number().int().min(10).max(600).default(300),
-      approval_id: z.string().optional(),
-    }),
-    read_only: false,
-    mutating: true,
-    requires_approval: false,
-    risk_tier: 'medium',
-    side_effect_scope: 'workspace',
-  }),
-
   run_tests: workerTool({
     name: 'run_tests',
     description:
-      'Run project tests inside the isolated sandbox with the declared project toolchain, optional test filter and sub-workspace path; returns structured exit code/output/timeout fields. Reversible test runs inside the task workspace are allowed by default without an approval card.',
+      'Run project tests inside the isolated sandbox using an explicit `command` (any language or test runner, e.g. `pytest`, `cargo test`, `go test ./...`, `node --test`) or, when `command` is omitted, the workspace `package.json` `test` script convenience; supports optional filter and sub-workspace path and returns structured exit code/output/timeout fields. Reversible test runs inside the task workspace are allowed by default without an approval card.',
     inputSchema: z.object({
+      command: z.string().min(1).max(2000).optional(),
       filter: z.string().max(160).optional(),
       workspace_path: z.string().max(200).optional(),
       timeout_sec: z.number().int().min(5).max(300).default(90),
@@ -1140,8 +1125,9 @@ export const TOOL_REGISTRY: Readonly<Record<string, RegistryToolDefinition>> = {
   run_build: workerTool({
     name: 'run_build',
     description:
-      'Run the project build inside the isolated sandbox with the declared project toolchain, optional sub-workspace path and timeout; returns structured exit code/output/timeout fields. Reversible builds inside the task workspace are allowed by default without an approval card.',
+      'Run the project build inside the isolated sandbox using an explicit `command` (any language or build system, e.g. `npx vite build --base=./`, `python3 build.py`, `cargo build --release`, `make`) or, when `command` is omitted, the workspace `package.json` `build` script convenience; supports optional sub-workspace path and timeout and returns structured exit code/output/timeout fields. Reversible builds inside the task workspace are allowed by default without an approval card.',
     inputSchema: z.object({
+      command: z.string().min(1).max(2000).optional(),
       workspace_path: z.string().max(200).optional(),
       timeout_sec: z.number().int().min(5).max(600).default(600),
       approval_id: z.string().optional(),
@@ -1451,7 +1437,6 @@ export const SANDBOX_DEPENDENT_WORKER_TOOLS = [
   'shell_job_write',
   'shell_job_kill',
   'shell_job_list',
-  'package_install',
   'run_tests',
   'run_build',
 ] as const;

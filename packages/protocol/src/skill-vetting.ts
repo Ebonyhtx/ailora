@@ -60,6 +60,7 @@ export const CANONICAL_SKILL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'workspace_diff',
   'run_tests',
   'run_build',
+  // Historical retired tool name kept so stored plugin/skill manifests and backups still parse (ADR-0088).
   'package_install',
   'github',
   'read_skill',

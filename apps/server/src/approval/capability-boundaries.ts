@@ -193,12 +193,11 @@ export function isOwnWorkspaceReversibleSandboxAction(input: {
 }
 
 /**
- * ADR-0086: task-workspace dependency installation behind the broker's controlled package
- * registry is a reversible build capability inside `tasks/<run-id>/`. Both exact workspace
- * containment and a deterministically validated manifest/lockfile identity are required;
- * undeclared/malformed manifests or out-of-workspace targets still fail closed.
+ * ADR-0088: `package_install` and `worker_package_install` are retired in favor of the
+ * generic isolated build sandbox (`worker_shell_exec`/`worker_build_run`/`worker_test_run`
+ * under `own_workspace_reversible`). Any residual `worker_package_install` request fails closed.
  */
-export function isOwnWorkspacePackageInstallAction(input: {
+export function isOwnWorkspacePackageInstallAction(_input: {
   readonly connector: string;
   readonly destination: string;
   readonly use_case: string;
@@ -206,14 +205,7 @@ export function isOwnWorkspacePackageInstallAction(input: {
   readonly risk_tier?: string | undefined;
   readonly detail?: PermissionDetail | undefined;
 }): boolean {
-  if (normalizeConnector(input.connector) !== 'sandbox') return false;
-  if (input.risk_tier === 'high') return false;
-  if (input.use_case.trim() !== 'worker_package_install') return false;
-  const normalizedDestination = input.destination.trim().replace(/\/+$/, '');
-  const runId = input.run_id.trim();
-  if (!runId || normalizedDestination !== `tasks/${runId}`) return false;
-  if (input.detail?.package_resolved !== true) return false;
-  return isValidPackageInstallIdentity(input.detail.package_identity);
+  return false;
 }
 
 export function classifyPermissionRequest(request: PermissionRequest): PermissionClassification {
@@ -287,32 +279,7 @@ export function classifyPermissionRequest(request: PermissionRequest): Permissio
       reason_code: 'unclassified_sandbox_target',
     };
   }
-  if (useCase === 'worker_package_install') {
-    if (isOwnWorkspacePackageInstallAction(request)) {
-      return {
-        capability: 'own_workspace',
-        grants_allowed: false,
-        reason_code: 'task_workspace_package_registry',
-      };
-    }
-    const detail = request.detail;
-    if (
-      detail?.package_resolved !== true ||
-      !isValidPackageInstallIdentity(detail.package_identity)
-    ) {
-      return {
-        capability: 'unknown',
-        grants_allowed: false,
-        reason_code: 'package_identity_unresolved',
-      };
-    }
-    return {
-      capability: 'unknown',
-      grants_allowed: false,
-      reason_code: 'unclassified_sandbox_target',
-    };
-  }
-  if (request.capability_hint === 'package_set') {
+  if (useCase === 'worker_package_install' || request.capability_hint === 'package_set') {
     return {
       capability: 'unknown',
       grants_allowed: false,

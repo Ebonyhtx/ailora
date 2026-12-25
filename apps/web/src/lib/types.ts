@@ -1575,6 +1575,11 @@ export interface SettingsRuntimeState {
     readonly registry_configured: boolean;
     readonly cache_dir: string | null;
   } | null;
+  readonly build_profile?: {
+    readonly enabled: boolean;
+    readonly mode: 'disabled' | 'allowlist' | 'public';
+    readonly cache_dir: string | null;
+  } | null;
   readonly last_checked_at?: string | null;
 }
 

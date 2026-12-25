@@ -89,11 +89,7 @@ function workerDisplayPath(relPosix: string, workspaceSubdir: string): string {
   const prefix = workspaceSubdir.replace(/^\/+|\/+$/g, '') + '/';
   return clean.startsWith(prefix) ? clean.slice(prefix.length) : clean;
 }
-import {
-  detectWorkspaceToolchain,
-  resolvePackageInstallIdentity,
-  type WorkspacePackageManager,
-} from './acceptance.js';
+import { detectWorkspaceToolchain } from './acceptance.js';
 import { atomicWriteUtf8, verifyReadHash, writeFilesAtomically } from './file-ops.js';
 import { runUnifiedGitAction } from './git-tool.js';
 import { searchWorkspace } from './search-engine.js';
@@ -315,6 +311,7 @@ function buildWorkerPolicyDenialResult(input: {
 }
 
 const NON_RETRYABLE_SANDBOX_CAPABILITY_ERROR_CODES = new Set<string>([
+  'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
   'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED',
   'ERR_SANDBOX_PACKAGE_REGISTRY_MISSING',
   'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID',
@@ -326,13 +323,14 @@ const NON_RETRYABLE_SANDBOX_CAPABILITY_ERROR_CODES = new Set<string>([
 function friendlySandboxError(err: unknown): string {
   if (err instanceof AiloraError) {
     switch (err.code) {
+      case 'ERR_SANDBOX_BUILD_NETWORK_DISABLED':
       case 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED':
-        return '此部署未开启沙盒受控包安装网络，当前环境无法下载第三方依赖；不要重试 package_install，也不要改用 CDN 外链或伪造第三方库，请明确向用户说明阻塞并给出可行替代方案。';
+        return '此部署已关闭沙盒构建网络（AILORA_SANDBOX_ALLOW_BUILD_NETWORK=false），当前环境无法联网下载依赖；不要反复重试，也不要改用 CDN 外链或伪造第三方库，请明确向用户说明环境配置并提供无需外部包的替代方案。';
       case 'ERR_SANDBOX_PACKAGE_REGISTRY_MISSING':
       case 'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID':
-        return '沙盒受控包源镜像未正确配置，当前环境无法安装依赖；这不是你的命令写错了，不要反复重试，请明确向用户报告环境阻塞。';
+        return '沙盒构建网络未就绪，当前环境无法下载依赖；这不是命令写错，不要反复重试，请明确向用户报告环境阻塞。';
       case 'ERR_SANDBOX_PACKAGE_CACHE_MISSING':
-        return '沙盒包缓存未挂载，暂时无法安装依赖；不要反复重试，请明确向用户报告环境阻塞。';
+        return '沙盒缓存目录未挂载，暂时无法写入共享缓存；不要反复重试，请明确向用户报告环境阻塞。';
       case 'ERR_SANDBOX_IMAGE_MISSING':
         return '沙盒镜像尚未就绪，暂时无法运行沙盒命令；请让管理员先构建或拉取沙盒镜像，不要反复重试。';
       default:
@@ -342,9 +340,9 @@ function friendlySandboxError(err: unknown): string {
   return err instanceof Error ? err.message : 'Sandbox command failed';
 }
 
-function sandboxCapabilityFeedback(code: string, toolName?: string): string {
-  if (code.startsWith('ERR_SANDBOX_PACKAGE_') || toolName === 'package_install') {
-    return 'Package installation is structurally unavailable in this deployment (non-retryable). Do not retry package_install, do not probe network/DNS via shell, do not fall back to external CDN URLs, and do not fake an uninstalled third-party library; report the blocker honestly or offer an alternative that needs no external packages.';
+function sandboxCapabilityFeedback(code: string, _toolName?: string): string {
+  if (code === 'ERR_SANDBOX_BUILD_NETWORK_DISABLED' || code.startsWith('ERR_SANDBOX_PACKAGE_')) {
+    return 'Sandbox build network is disabled in this deployment (non-retryable). Do not probe network/DNS via shell, do not fall back to external CDN URLs, and do not fake an uninstalled third-party library; use already-present local tools/files or report the blocker honestly.';
   }
   return 'The isolated sandbox capability is unavailable in this deployment (non-retryable). Do not retry sandbox commands; continue with workspace file tools or report the blocker honestly.';
 }
@@ -929,7 +927,8 @@ export function createBuiltinWorkerTools(
     readonly approval_destination?: string | undefined;
     readonly package_resolved?: boolean | undefined;
     readonly env_safe?: Record<string, string> | undefined;
-    readonly network_profile?: 'none' | 'package' | undefined;
+    readonly network_profile?: 'none' | 'build' | 'egress' | 'package' | undefined;
+    readonly egress_allowlist?: readonly string[] | undefined;
     readonly package_cache?: boolean | undefined;
     readonly memoryMb?: number | undefined;
     readonly sandboxProfile?: 'light' | 'build' | undefined;
@@ -939,7 +938,7 @@ export function createBuiltinWorkerTools(
         ok: false,
         unavailable: true,
         error:
-          'No isolated sandbox is attached on this desk. shell and all shell_job_*/run_tests/run_build/package tools are unavailable; do not retry any sandbox tool. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats.',
+          'No isolated sandbox is attached on this desk. shell and all shell_job_*/run_tests/run_build tools are unavailable; do not retry any sandbox tool. Continue with read/write/edit/glob/grep directly; read returns chars, cjk_chars, lines, and paragraphs stats.',
       };
     }
     const sid = startStep(
@@ -964,6 +963,9 @@ export function createBuiltinWorkerTools(
             : { memory_mb: input.memoryMb ?? 512, cpus: 1, pids_limit: 128 }),
           workspace_subdir: spec.workspaceSubdir,
           ...(input.network_profile ? { network_profile: input.network_profile } : {}),
+          ...(input.egress_allowlist && input.egress_allowlist.length > 0
+            ? { egress_allowlist: [...input.egress_allowlist] }
+            : {}),
           ...(input.package_cache ? { package_cache: true } : {}),
         },
         {
@@ -1073,8 +1075,34 @@ export function createBuiltinWorkerTools(
     }
   };
 
+  const resolvedBuildFlag =
+    ctx.buildProfileAvailable !== undefined
+      ? ctx.buildProfileAvailable
+      : ctx.packageProfileAvailable;
+  const buildNetworkAvailable =
+    (ctx.sandboxAvailable ?? Boolean(ctx.sandboxClient)) && resolvedBuildFlag !== false;
+
+  const resolveSandboxNetworkOptions = (): {
+    readonly network_profile: 'none' | 'build' | 'egress';
+    readonly egress_allowlist?: readonly string[] | undefined;
+  } => {
+    const scope = state.activeSkillScope;
+    if (scope?.custom) {
+      if (!buildNetworkAvailable || scope.egress_domains.length === 0) {
+        return { network_profile: 'none' };
+      }
+      return {
+        network_profile: 'egress',
+        egress_allowlist: [...scope.egress_domains],
+      };
+    }
+    return {
+      network_profile: buildNetworkAvailable ? 'build' : 'none',
+    };
+  };
+
   const resolveWorkspaceSubdirForToolchain = (
-    toolName: 'package_install' | 'run_tests' | 'run_build',
+    toolName: 'run_tests' | 'run_build',
     rawPath: string | undefined,
   ):
     | { readonly ok: true; readonly workspaceRel: string; readonly targetDir: string }
@@ -2912,6 +2940,7 @@ export function createBuiltinWorkerTools(
         try {
           ensurePreMutationSnapshot();
           const appBuildProfile = spec.metadata?.['task_kind'] === 'interactive_app';
+          const netOpts = resolveSandboxNetworkOptions();
           const job = await ctx.sandboxClient.execJob(
             {
               job_id: `job_${randomUUID().slice(0, 12)}`,
@@ -2924,6 +2953,10 @@ export function createBuiltinWorkerTools(
                 ? { sandbox_profile: 'build' as const }
                 : { memory_mb: 512, cpus: 1, pids_limit: 64 }),
               workspace_subdir: spec.workspaceSubdir,
+              network_profile: netOpts.network_profile,
+              ...(netOpts.egress_allowlist && netOpts.egress_allowlist.length > 0
+                ? { egress_allowlist: [...netOpts.egress_allowlist] }
+                : {}),
             },
             {
               use_case: 'worker_shell_exec',
@@ -2993,17 +3026,37 @@ export function createBuiltinWorkerTools(
             );
             return denial;
           }
-          const msg = err instanceof Error ? err.message : 'Sandbox exec failed';
+          const msg = friendlySandboxError(err);
+          const capabilityBlocked =
+            err instanceof AiloraError &&
+            NON_RETRYABLE_SANDBOX_CAPABILITY_ERROR_CODES.has(err.code);
+          if (capabilityBlocked) {
+            state.capabilityBlockedEvents.push({ code: err.code, detail: msg });
+          }
           endStep(
             sid,
             `运行命令`,
             'worker.shell',
             false,
             `执行异常：${msg}`,
-            { command },
+            capabilityBlocked
+              ? { command, capability_blocked: true, error_code: err.code }
+              : { command },
             { command },
           );
-          return { ok: false, error: msg };
+          return {
+            ok: false,
+            ...(err instanceof AiloraError ? { error_code: err.code } : {}),
+            ...(capabilityBlocked
+              ? {
+                  unavailable: true,
+                  retryable: false,
+                  capability_blocked: true,
+                  agent_feedback: sandboxCapabilityFeedback(err.code, 'shell'),
+                }
+              : {}),
+            error: msg,
+          };
         }
       },
     }),
@@ -3070,6 +3123,7 @@ export function createBuiltinWorkerTools(
         );
         try {
           const appBuildProfile = spec.metadata?.['task_kind'] === 'interactive_app';
+          const netOpts = resolveSandboxNetworkOptions();
           const started = await sandbox.startJobWithReceipt(
             {
               job_id: brokerJobId,
@@ -3082,6 +3136,10 @@ export function createBuiltinWorkerTools(
                 : { memory_mb: 512, cpus: 1, pids_limit: 128 }),
               workspace_subdir: spec.workspaceSubdir,
               ttl_ms: ttl_sec * 1000,
+              network_profile: netOpts.network_profile,
+              ...(netOpts.egress_allowlist && netOpts.egress_allowlist.length > 0
+                ? { egress_allowlist: [...netOpts.egress_allowlist] }
+                : {}),
             },
             receipt,
           );
@@ -3402,123 +3460,17 @@ export function createBuiltinWorkerTools(
       },
     }),
 
-    package_install: tool({
-      description:
-        'Install declared project dependencies through the isolated sandbox broker using the controlled package registry and deterministic manifest/lockfile identity. Runs automatically inside the task workspace without an approval card when controlled package installation is enabled; fails closed when disabled/unconfigured or when the manifest/package manager is missing, unrecognized, or unparseable (never defaults to npm).',
-      inputSchema: z.object({
-        workspace_path: z.string().max(200).optional(),
-        timeout_sec: z.number().int().min(10).max(600).default(300),
-        approval_id: z.string().optional(),
-      }),
-      execute: async ({ workspace_path, timeout_sec, approval_id }) => {
-        if (!ctx.sandboxClient) {
-          const code = 'ERR_SANDBOX_BROKER_UNAVAILABLE';
-          const msg =
-            'No isolated sandbox is attached on this desk; package_install is unavailable. Do not retry.';
-          state.capabilityBlockedEvents.push({ code, detail: msg });
-          return {
-            ok: false,
-            unavailable: true,
-            retryable: false,
-            capability_blocked: true,
-            error_code: code,
-            error: msg,
-            agent_feedback: sandboxCapabilityFeedback(code, 'package_install'),
-          };
-        }
-        if (ctx.packageProfileAvailable === false) {
-          const code = (ctx.packageProfileUnavailableCode ??
-            'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED') as
-            | 'ERR_SANDBOX_BROKER_UNAVAILABLE'
-            | 'ERR_SANDBOX_PACKAGE_NETWORK_DISABLED'
-            | 'ERR_SANDBOX_PACKAGE_REGISTRY_MISSING'
-            | 'ERR_SANDBOX_PACKAGE_REGISTRY_INVALID'
-            | 'ERR_SANDBOX_PACKAGE_CACHE_MISSING';
-          const msg = friendlySandboxError(new AiloraError(code, 'Package network unavailable'));
-          state.capabilityBlockedEvents.push({ code, detail: msg });
-          return {
-            ok: false,
-            unavailable: true,
-            retryable: false,
-            capability_blocked: true,
-            error_code: code,
-            error: msg,
-            agent_feedback: sandboxCapabilityFeedback(code, 'package_install'),
-          };
-        }
-        const resolvedSubdir = resolveWorkspaceSubdirForToolchain(
-          'package_install',
-          workspace_path,
-        );
-        if (!resolvedSubdir.ok) return resolvedSubdir.denial;
-        const { workspaceRel, targetDir } = resolvedSubdir;
-        const tc = detectWorkspaceToolchain(targetDir);
-        const pm = tc.package_manager;
-        if (!pm || !tc.package_manager_declared) {
-          return localPolicyDenial('package_install', 'package_identity_unresolved', {
-            metadata: { package_manager: pm ?? null },
-            message:
-              'Unable to identify a declared dependency manifest/package manager in this workspace. Ask the user which dependencies to install; do not assume npm.',
-            agentFeedback:
-              'No declared manifest/package manager was recognized; stop and ask the user instead of retrying with a guessed manager.',
-            extra: { toolchain: tc },
-          });
-        }
-        let packageIdentity;
-        try {
-          packageIdentity = resolvePackageInstallIdentity(targetDir, pm);
-        } catch (err) {
-          return localPolicyDenial('package_install', 'package_identity_unresolved', {
-            metadata: { package_manager: pm },
-            message:
-              err instanceof Error ? err.message : 'Unable to resolve declared dependencies.',
-            agentFeedback:
-              'The declared dependency identity could not be resolved deterministically; ask the user instead of installing.',
-            extra: { toolchain: tc },
-          });
-        }
-        const commands: Record<WorkspacePackageManager, string> = {
-          npm: 'npm install --no-audit --no-fund',
-          pnpm: 'pnpm install',
-          yarn: 'yarn install',
-          bun: 'bun install',
-        };
-        const cmd = `${workspaceRel ? `cd ${workspaceRel} && ` : ''}${commands[pm]}`;
-        return runSandboxToolCommand({
-          toolName: 'package_install',
-          capability: 'worker.package_install',
-          use_case: 'worker_package_install',
-          approval_destination: packageIdentity.destination,
-          package_resolved: true,
-          command: cmd,
-          timeoutMs: timeout_sec * 1000,
-          impactSummary: `安装项目依赖（${pm} · ${packageIdentity.project_name}）`,
-          stepName: `安装依赖（${pm}）`,
-          ...(approval_id ? { approval_id } : {}),
-          env_safe: {
-            CI: '1',
-            NPM_CONFIG_CACHE: '/cache/npm',
-            ...(pm === 'pnpm' ? { NPM_CONFIG_STORE_DIR: '/cache/pnpm' } : {}),
-            YARN_CACHE_FOLDER: '/cache/yarn',
-            BUN_INSTALL_CACHE_DIR: '/cache/bun',
-          },
-          network_profile: 'package',
-          package_cache: true,
-          sandboxProfile: 'build',
-        });
-      },
-    }),
-
     run_tests: tool({
       description:
-        'Run Node project tests inside the isolated task sandbox with the detected package manager (npm/pnpm/yarn/bun), optional test filter and sub-workspace path; returns structured exit code/output/timeout fields.',
+        'Run project tests inside the isolated task sandbox using an explicit `command` (any language or test runner, e.g. `pytest`, `cargo test`, `go test ./...`, `node --test`) or, when `command` is omitted, the workspace `package.json` `test` script convenience; supports optional test filter and sub-workspace path and returns structured exit code/output/timeout fields.',
       inputSchema: z.object({
+        command: z.string().min(1).max(2000).optional(),
         filter: z.string().max(160).optional(),
         workspace_path: z.string().max(200).optional(),
         timeout_sec: z.number().int().min(5).max(300).default(90),
         approval_id: z.string().optional(),
       }),
-      execute: async ({ filter, workspace_path, timeout_sec, approval_id }) => {
+      execute: async ({ command, filter, workspace_path, timeout_sec, approval_id }) => {
         const resolvedSubdir = resolveWorkspaceSubdirForToolchain('run_tests', workspace_path);
         if (!resolvedSubdir.ok) return resolvedSubdir.denial;
         const { workspaceRel, targetDir } = resolvedSubdir;
@@ -3529,32 +3481,43 @@ export function createBuiltinWorkerTools(
             error: 'filter contains unsupported shell characters or whitespace patterns.',
           };
         }
+        const explicitCommand = command?.trim();
         const tc = detectWorkspaceToolchain(targetDir);
-        if (!tc.package_manager) {
-          return {
-            ok: false,
-            error: 'Unable to detect a supported project package manager.',
-            toolchain: tc,
-          };
+        let cmd: string;
+        let stepLabel: string;
+        if (explicitCommand) {
+          cmd = `${explicitCommand}${cleanFilter ? ` ${cleanFilter}` : ''}`;
+          stepLabel = explicitCommand.slice(0, 60);
+        } else {
+          if (!tc.package_manager) {
+            return {
+              ok: false,
+              error:
+                'No package.json detected in workspace; pass an explicit `command` (e.g. `pytest`, `python3 -m unittest`, `cargo test`, `go test ./...`, `node --test`).',
+              toolchain: tc,
+            };
+          }
+          if (!tc.has_test_script) {
+            return {
+              ok: false,
+              error:
+                'No "test" script declared in package.json. Pass an explicit `command` to `run_tests` or add a "test" script.',
+              toolchain: tc,
+            };
+          }
+          const runPrefix =
+            tc.package_manager === 'pnpm'
+              ? 'pnpm run --silent test'
+              : tc.package_manager === 'yarn'
+                ? 'yarn run --silent test'
+                : tc.package_manager === 'bun'
+                  ? 'bun run test'
+                  : 'npm run --silent test';
+          cmd = `${runPrefix}${cleanFilter ? ` -- ${cleanFilter}` : ''}`;
+          stepLabel = tc.package_manager;
         }
-        if (!tc.has_test_script) {
-          return {
-            ok: false,
-            error:
-              'No "test" script declared in package.json. Add one or use shell for a custom test command.',
-            toolchain: tc,
-          };
-        }
-        const runPrefix =
-          tc.package_manager === 'pnpm'
-            ? 'pnpm run --silent test'
-            : tc.package_manager === 'yarn'
-              ? 'yarn run --silent test'
-              : tc.package_manager === 'bun'
-                ? 'bun run test'
-                : 'npm run --silent test';
-        const cmd = `${runPrefix}${cleanFilter ? ` -- ${cleanFilter}` : ''}`;
         const fullCmd = `${workspaceRel ? `cd ${workspaceRel} && ` : ''}${cmd}`;
+        const netOpts = resolveSandboxNetworkOptions();
         const res = await runSandboxToolCommand({
           toolName: 'run_tests',
           capability: 'worker.run_tests',
@@ -3562,9 +3525,11 @@ export function createBuiltinWorkerTools(
           command: fullCmd,
           timeoutMs: timeout_sec * 1000,
           impactSummary: `运行项目测试：${cmd.slice(0, 140)}`,
-          stepName: `运行测试：${tc.package_manager}`,
+          stepName: `运行测试：${stepLabel}`,
           ...(approval_id ? { approval_id } : {}),
           env_safe: { CI: '1' },
+          network_profile: netOpts.network_profile,
+          ...(netOpts.egress_allowlist ? { egress_allowlist: netOpts.egress_allowlist } : {}),
           sandboxProfile: 'build',
         });
         return { ...res, command: fullCmd, toolchain: tc };
@@ -3573,50 +3538,65 @@ export function createBuiltinWorkerTools(
 
     run_build: tool({
       description:
-        'Run the project build inside the isolated task sandbox with the detected toolchain, optional sub-workspace path and timeout; returns structured exit code/output/timeout fields.',
+        'Run the project build inside the isolated task sandbox using an explicit `command` (any language or build tool, e.g. `npx vite build --base=./`, `python3 build.py`, `cargo build`, `make`) or, when `command` is omitted, the workspace `package.json` `build` script convenience; supports optional sub-workspace path and timeout and returns structured exit code/output/timeout fields.',
       inputSchema: z.object({
+        command: z.string().min(1).max(2000).optional(),
         workspace_path: z.string().max(200).optional(),
         timeout_sec: z.number().int().min(5).max(600).default(600),
         approval_id: z.string().optional(),
       }),
-      execute: async ({ workspace_path, timeout_sec, approval_id }) => {
+      execute: async ({ command, workspace_path, timeout_sec, approval_id }) => {
         const resolvedSubdir = resolveWorkspaceSubdirForToolchain('run_build', workspace_path);
         if (!resolvedSubdir.ok) return resolvedSubdir.denial;
         const { workspaceRel, targetDir } = resolvedSubdir;
+        const explicitCommand = command?.trim();
         const tc = detectWorkspaceToolchain(targetDir);
-        if (!tc.package_manager) {
-          return {
-            ok: false,
-            error: 'Unable to detect a supported project package manager.',
-            toolchain: tc,
-          };
+        let cmd: string;
+        let stepLabel: string;
+        if (explicitCommand) {
+          cmd = explicitCommand;
+          stepLabel = explicitCommand.slice(0, 60);
+        } else {
+          if (!tc.package_manager) {
+            return {
+              ok: false,
+              error:
+                'No package.json detected in workspace; pass an explicit `command` (e.g. `npx vite build --base=./`, `python3 build.py`, `cargo build`, `make`).',
+              toolchain: tc,
+            };
+          }
+          if (!tc.has_build_script) {
+            return {
+              ok: false,
+              error:
+                'No "build" script declared in package.json. Pass an explicit `command` to `run_build` or add a "build" script.',
+              toolchain: tc,
+            };
+          }
+          cmd =
+            tc.package_manager === 'pnpm'
+              ? 'pnpm run --silent build'
+              : tc.package_manager === 'yarn'
+                ? 'yarn run --silent build'
+                : tc.package_manager === 'bun'
+                  ? 'bun run build'
+                  : 'npm run --silent build';
+          stepLabel = tc.package_manager;
         }
-        if (!tc.has_build_script) {
-          return {
-            ok: false,
-            error: 'No "build" script declared in package.json.',
-            toolchain: tc,
-          };
-        }
-        const cmd =
-          tc.package_manager === 'pnpm'
-            ? 'pnpm run --silent build'
-            : tc.package_manager === 'yarn'
-              ? 'yarn run --silent build'
-              : tc.package_manager === 'bun'
-                ? 'bun run build'
-                : 'npm run --silent build';
         const fullCmd = `${workspaceRel ? `cd ${workspaceRel} && ` : ''}${cmd}`;
+        const netOpts = resolveSandboxNetworkOptions();
         const res = await runSandboxToolCommand({
           toolName: 'run_build',
           capability: 'worker.run_build',
           use_case: 'worker_build_run',
           command: fullCmd,
           timeoutMs: timeout_sec * 1000,
-          impactSummary: `运行项目构建：${cmd}`,
-          stepName: `构建项目：${tc.package_manager}`,
+          impactSummary: `运行项目构建：${cmd.slice(0, 140)}`,
+          stepName: `构建项目：${stepLabel}`,
           ...(approval_id ? { approval_id } : {}),
           env_safe: { CI: '1' },
+          network_profile: netOpts.network_profile,
+          ...(netOpts.egress_allowlist ? { egress_allowlist: netOpts.egress_allowlist } : {}),
           sandboxProfile: 'build',
         });
         return { ...res, command: fullCmd, toolchain: tc };

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
   closeSync,
   constants as fsConstants,
@@ -19,20 +19,15 @@ import { spillLargeToolOutput } from './tool-contracts.js';
 export type DeclaredCheckName = 'test' | 'typecheck' | 'lint' | 'build' | 'custom';
 
 /**
- * ADR-0086: the default sandbox image ships Node package managers only (npm/yarn from
- * node:24-slim, pnpm/bun pinned at image build), and `AILORA_SANDBOX_PACKAGE_REGISTRY` is an
- * npm-compatible controlled registry. Non-Node ecosystems are intentionally outside this contract.
+ * Convenience helper for optional zero-config `package.json` script lookup (`test`, `typecheck`,
+ * `lint`, `build`). Non-Node projects omit `package.json` and run arbitrary commands via
+ * `shell`, `run_tests({ command })`, and `run_build({ command })` (ADR-0088).
  */
 export type WorkspacePackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
 
 export interface WorkspaceToolchain {
   /** Null means no package.json manifest/toolchain was recognized at all. */
   readonly package_manager: WorkspacePackageManager | null;
-  /**
-   * True only when the package manager came from a declared packageManager field or a
-   * matching lockfile. The npm fallback for script execution is never an authorization
-   * identity; package installation fails closed when this is false (ADR-0083 / D15).
-   */
   readonly package_manager_declared: boolean;
   readonly language: 'node' | 'unknown';
   readonly has_test_script: boolean;
@@ -231,107 +226,6 @@ export function detectWorkspaceToolchain(workspaceAbs: string): WorkspaceToolcha
     has_build_script:
       typeof scripts['build'] === 'string' && Boolean(String(scripts['build']).trim()),
     lockfile: lock?.file ?? null,
-  };
-}
-
-export interface PackageInstallIdentity {
-  readonly destination: string;
-  readonly label: string;
-  readonly project_name: string;
-  readonly digest: string;
-}
-
-function readOptionalText(workspaceAbs: string, filename: string): string {
-  return readSafeWorkspaceRegularFile(workspaceAbs, filename)?.content ?? '';
-}
-
-function fileDigest(workspaceAbs: string, filename: string): string {
-  const content = readOptionalText(workspaceAbs, filename);
-  return content
-    ? `${basename(filename)}:${createHash('sha256').update(content).digest('hex')}`
-    : '';
-}
-
-/**
- * ADR-0046/ADR-0086: deterministic package authorization identity. The digest covers the project
- * manifest/dependency declarations and lockfiles (regular files only, zero symlink traversal).
- */
-export function resolvePackageInstallIdentity(
-  workspaceAbs: string,
-  manager: WorkspacePackageManager | null,
-): PackageInstallIdentity {
-  if (!isSafeNonSymlinkDir(workspaceAbs)) {
-    throw new AiloraError(
-      'ERR_AUTH_FORBIDDEN',
-      'Package installation target directory must be a non-symlink directory inside the task workspace.',
-    );
-  }
-  if (!manager) {
-    throw new AiloraError(
-      'ERR_VALIDATION',
-      'Unable to identify a declared dependency manifest/package manager; ask the user which dependencies to install instead of assuming npm.',
-    );
-  }
-  let projectName = '';
-  let identityMaterial = '';
-  const raw = readOptionalText(workspaceAbs, 'package.json');
-  if (!raw.trim()) {
-    throw new AiloraError(
-      'ERR_VALIDATION',
-      'No package.json manifest found; cannot compute a declared dependency identity.',
-    );
-  }
-  const deps: Record<string, string> = {};
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('not an object');
-    }
-    if (typeof parsed['name'] === 'string') projectName = parsed['name'];
-    for (const field of [
-      'dependencies',
-      'devDependencies',
-      'optionalDependencies',
-      'peerDependencies',
-    ] as const) {
-      const block = parsed[field];
-      if (block && typeof block === 'object' && !Array.isArray(block)) {
-        for (const [key, value] of Object.entries(block as Record<string, unknown>).sort(
-          ([a], [b]) => a.localeCompare(b),
-        )) {
-          deps[`${field}:${key}`] = String(value);
-        }
-      }
-    }
-  } catch {
-    throw new AiloraError(
-      'ERR_VALIDATION',
-      'package.json could not be parsed; cannot compute a declared dependency identity.',
-    );
-  }
-  const lockDigests = ['pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock', 'package-lock.json']
-    .map((name) => fileDigest(workspaceAbs, name))
-    .filter(Boolean)
-    .sort()
-    .join('|');
-  identityMaterial = JSON.stringify({ manager, projectName, deps, lockDigests });
-  if (!identityMaterial) {
-    throw new AiloraError(
-      'ERR_VALIDATION',
-      'Declared dependency identity could not be computed; failing closed.',
-    );
-  }
-  const digest = createHash('sha256').update(identityMaterial).digest('hex').slice(0, 16);
-  const safeName =
-    (projectName || basename(workspaceAbs) || 'workspace')
-      .replace(/[^A-Za-z0-9._-]/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 48) || 'workspace';
-  return {
-    destination: `package:${manager}:${safeName}@${digest}`,
-    label: `${manager} · ${safeName}（依赖 ${digest.slice(0, 8)}）`,
-    project_name: safeName,
-    digest,
   };
 }
 

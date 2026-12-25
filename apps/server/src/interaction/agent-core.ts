@@ -271,27 +271,18 @@ export function formatRuntimeCapabilitiesLine(
 ): string | null {
   if (!sandboxStatus || sandboxStatus.broker_status === 'unchecked') return null;
   if (!sandboxStatus.sandbox_ready) {
-    return 'runtime_capabilities: sandbox=unavailable, package_install=unavailable (no isolated sandbox ready; workers use file/web tools only and cannot run shell or install packages; apps still forbid external CDN URLs)';
+    return 'runtime_capabilities: sandbox=unavailable, build_network=unavailable (no isolated sandbox ready; workers use file/web tools only and cannot run shell or install build dependencies; apps still forbid external CDN URLs)';
   }
-  const pkg = sandboxStatus.package_profile;
   const egressUnavailable = sandboxStatus.degraded_reasons.includes('egress_proxy_unavailable');
-  if (
-    pkg?.enabled === true &&
-    pkg.registry_configured === true &&
-    pkg.cache_dir &&
-    !egressUnavailable
-  ) {
-    return 'runtime_capabilities: sandbox=ready, package_install=enabled (controlled package registry configured; workers can install declared build-time dependencies via package_install automatically inside the task sandbox and bundle/inline them into offline apps; app runtime still forbids CDN/external scripts)';
+  const buildEnabled =
+    sandboxStatus.build_profile !== undefined && sandboxStatus.build_profile !== null
+      ? sandboxStatus.build_profile.enabled === true
+      : sandboxStatus.package_profile?.enabled === true;
+  if (buildEnabled && !egressUnavailable) {
+    return 'runtime_capabilities: sandbox=ready, build_network=enabled (isolated build sandbox with hardened egress proxy and cache is ready; workers can probe toolchains, query live package versions, install build-time dependencies across languages via shell, and bundle/inline libraries into offline apps; app runtime still forbids CDN/external scripts)';
   }
-  const reason =
-    pkg?.enabled !== true
-      ? 'disabled_by_deployment'
-      : pkg.registry_configured !== true
-        ? 'registry_not_configured'
-        : !pkg.cache_dir
-          ? 'cache_not_configured'
-          : 'egress_proxy_unavailable';
-  return `runtime_capabilities: sandbox=ready, package_install=unavailable (${reason}; no controlled package registry is active; do not promise installing npm/pnpm/yarn/bun packages or falling back to CDN; explain the deployment blocker honestly or offer building without third-party packages)`;
+  const reason = !buildEnabled ? 'disabled_by_deployment' : 'egress_proxy_unavailable';
+  return `runtime_capabilities: sandbox=ready, build_network=disabled (${reason}; task sandbox runs offline with --network=none; do not promise downloading external packages or falling back to CDN; explain the deployment setting honestly or offer building without external packages)`;
 }
 
 export function buildLiveWorkspaceSnapshot(

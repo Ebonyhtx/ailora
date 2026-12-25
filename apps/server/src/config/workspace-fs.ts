@@ -255,6 +255,57 @@ function assertNoSymlinkDirectoryPath(rootDir: string, relPosix: string): void {
   }
 }
 
+function prepareSiblingSandboxDir(rootDir: string, siblingRel: string, label: string): string {
+  const siblingTarget = resolveSafeDataPath(rootDir, siblingRel);
+  assertNoSymlinkDirectoryPath(rootDir, siblingRel);
+  const siblingPath = siblingTarget.absPath;
+  let siblingExists = true;
+  try {
+    const siblingStat = lstatSync(siblingPath);
+    if (siblingStat.isSymbolicLink() || !siblingStat.isDirectory()) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        `Sandbox ${label} directory cannot be a symbolic link`,
+      );
+    }
+  } catch (error) {
+    if (error instanceof AiloraError) throw error;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      siblingExists = false;
+    } else {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        `Sandbox ${label} directory could not be inspected safely`,
+      );
+    }
+  }
+  if (!siblingExists) {
+    try {
+      mkdirSync(siblingPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw new AiloraError(
+          'ERR_SANDBOX_PATH_VIOLATION',
+          `Sandbox ${label} directory could not be prepared safely`,
+        );
+      }
+    }
+    const createdStat = lstatSync(siblingPath);
+    if (createdStat.isSymbolicLink() || !createdStat.isDirectory()) {
+      throw new AiloraError(
+        'ERR_SANDBOX_PATH_VIOLATION',
+        `Sandbox ${label} directory cannot be a symbolic link`,
+      );
+    }
+  }
+  try {
+    chmodSync(siblingPath, 0o770);
+  } catch {
+    // Best-effort; Windows bind mounts do not expose POSIX modes.
+  }
+  return siblingPath;
+}
+
 export function prepareSandboxWorkspaceDir(rootDir: string, requestedPath: string): string {
   const target = resolveSafeDataPath(rootDir, requestedPath);
   assertNoSymlinkDirectoryPath(rootDir, target.relPosix);
@@ -266,53 +317,14 @@ export function prepareSandboxWorkspaceDir(rootDir: string, requestedPath: strin
       'Sandbox workspace directory cannot be a symbolic link',
     );
   }
-  // Core pre-creates the standard /evidence bind source as a sibling outside the
-  // sandbox-writable workspace tree, with shared group modes. The broker's data mount is
-  // read-only in compose and Docker would otherwise create a root-owned 0755 dir.
+  // Core pre-creates the standard /evidence and /sandbox-home bind sources as siblings
+  // outside the sandbox-writable workspace tree, with shared group modes. The broker's data
+  // mount is read-only in compose and Docker would otherwise create a root-owned 0755 dir.
   const workspaceRel = target.relPosix.replace(/^\/+/u, '');
   const evidenceRel = workspaceRel.length > 0 ? `${workspaceRel}-evidence` : 'evidence';
-  const evidenceTarget = resolveSafeDataPath(rootDir, evidenceRel);
-  assertNoSymlinkDirectoryPath(rootDir, evidenceRel);
-  const evidencePath = evidenceTarget.absPath;
-  let evidenceExists = true;
-  try {
-    const evidenceStat = lstatSync(evidencePath);
-    if (evidenceStat.isSymbolicLink() || !evidenceStat.isDirectory()) {
-      throw new AiloraError(
-        'ERR_SANDBOX_PATH_VIOLATION',
-        'Sandbox evidence directory cannot be a symbolic link',
-      );
-    }
-  } catch (error) {
-    if (error instanceof AiloraError) throw error;
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      evidenceExists = false;
-    } else {
-      throw new AiloraError(
-        'ERR_SANDBOX_PATH_VIOLATION',
-        'Sandbox evidence directory could not be inspected safely',
-      );
-    }
-  }
-  if (!evidenceExists) {
-    try {
-      mkdirSync(evidencePath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-        throw new AiloraError(
-          'ERR_SANDBOX_PATH_VIOLATION',
-          'Sandbox evidence directory could not be prepared safely',
-        );
-      }
-    }
-    const createdStat = lstatSync(evidencePath);
-    if (createdStat.isSymbolicLink() || !createdStat.isDirectory()) {
-      throw new AiloraError(
-        'ERR_SANDBOX_PATH_VIOLATION',
-        'Sandbox evidence directory cannot be a symbolic link',
-      );
-    }
-  }
+  const homeRel = workspaceRel.length > 0 ? `${workspaceRel}-home` : 'home';
+  prepareSiblingSandboxDir(rootDir, evidenceRel, 'evidence');
+  prepareSiblingSandboxDir(rootDir, homeRel, 'home');
   let visited = 0;
   const visit = (absDir: string) => {
     if (visited > 500) return;
@@ -347,11 +359,6 @@ export function prepareSandboxWorkspaceDir(rootDir: string, requestedPath: strin
     }
   };
   visit(target.absPath);
-  try {
-    chmodSync(evidencePath, 0o770);
-  } catch {
-    // Best-effort; Windows bind mounts do not expose POSIX modes.
-  }
   return target.absPath;
 }
 

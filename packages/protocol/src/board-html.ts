@@ -34,12 +34,12 @@ export function containsCspBlockedEval(html: string): boolean {
 
 /**
  * Single authoritative application delivery contract shared across the main Agent,
- * `delegate_worker`, self-handbook, worker runtime/skills, and clean-room verifier (ADR-0086).
+ * `delegate_worker`, self-handbook, worker runtime/skills, and clean-room verifier (ADR-0086/ADR-0088).
  * Prompt text is projected from this contract so runtime isolation, build-time bundling,
  * and unavailable-dependency honesty cannot drift across surfaces.
  */
 export const APP_DELIVERY_CONTRACT = {
-  version: '2026-12-25.v1',
+  version: '2026-12-25.v2',
   runtime_csp: MICRO_CARD_CSP,
   runtime_sandbox: MICRO_CARD_SANDBOX,
   max_single_html_bytes: 1_048_576,
@@ -54,32 +54,40 @@ export function formatAppDeliveryContractForMain(): string {
   return (
     'App delivery contract (shared runtime law): interactive apps execute in a sandboxed iframe under strict CSP with zero external scripts, zero CDN URLs, zero remote fonts/stylesheets, and zero runtime outbound network requests. ' +
     'Two delivery forms are supported: a self-contained single-file HTML (`html_path`, <= 1 MiB) or a multi-file local relative-asset bundle (`bundle_dir` with `index.html` entry). ' +
-    'Third-party libraries (such as Three.js, Vite, or ESM packages) MUST be installed at build time inside the task sandbox via `package_install` and bundled or inlined into the offline deliverable — NEVER instruct a worker to fall back to a CDN URL. ' +
-    'Check `runtime_capabilities` in the current turn context before promising third-party packages: when `package_install` is unavailable in this deployment, explain the limitation honestly and offer concrete options (configure a controlled package registry, or build without third-party packages) instead of promising installation or CDN fallback.'
+    'Third-party libraries (such as Three.js, Vite, ESM packages, or build-time generators) MUST be queried and installed at build time inside the isolated task sandbox (`shell` / `run_build`) and bundled or inlined into the offline deliverable — NEVER instruct a worker to fall back to a CDN URL. ' +
+    'Check `runtime_capabilities` in the current turn context before promising external build-time packages: when `sandbox=unavailable` or `build_network=disabled`, explain the deployment setting honestly and offer concrete options (enable sandbox build network or build self-contained code without external packages) instead of promising downloads or CDN fallback.'
   );
 }
 
 export function formatAppDeliveryContractForWorker(
   options: {
     readonly sandboxAvailable?: boolean | undefined;
+    readonly buildNetworkAvailable?: boolean | undefined;
+    /** @deprecated Historical alias for `buildNetworkAvailable` kept for call-site compatibility. */
     readonly packageInstallAvailable?: boolean | undefined;
   } = {},
 ): string {
   const sandboxAvailable = options.sandboxAvailable !== false;
-  const packageInstallAvailable = sandboxAvailable && options.packageInstallAvailable !== false;
-  const depGuidance = packageInstallAvailable
-    ? 'Build-time dependencies: when the task requires third-party packages (such as Three.js or Vite), declare a manifest/lockfile, install them inside `tasks/<run-id>/` with `package_install` (uses the controlled package registry automatically without an approval card), and bundle or inline the installed library into either a self-contained single-file HTML (`html_path`, <= 1 MiB) or a local relative-asset bundle (`bundle_dir` with `index.html` entry; e.g. `vite build --base=./ --outDir dist`).'
-    : 'Build-time dependencies: controlled package installation is UNAVAILABLE in this deployment (`package_install` is disabled/hidden). If the user explicitly requires an external library such as Three.js that is not already present locally, report the environment blocker honestly and offer concrete alternatives — NEVER fall back to CDN URLs, NEVER fabricate a "Three.js-style" or mock replacement pretending to be that library, and NEVER claim you used a library that was not actually bundled.';
+  const resolvedBuildFlag =
+    options.buildNetworkAvailable !== undefined
+      ? options.buildNetworkAvailable
+      : options.packageInstallAvailable;
+  const buildNetworkAvailable = sandboxAvailable && resolvedBuildFlag !== false;
+  const depGuidance = buildNetworkAvailable
+    ? 'Build-time dependencies & toolchains: when the task uses third-party libraries or build tools (such as Three.js, Vite, esbuild, Python generators, or Git packages), probe installed tools first (`command -v`, `--version`), query live upstream versions/metadata via `shell` (`npm view <pkg> version`, `pip index versions`, `git ls-remote`, etc.) instead of guessing stale versions from memory, install dependencies inside `tasks/<run-id>/` with standard toolchains via `shell`, and bundle or inline the installed code into either a self-contained single-file HTML (`html_path`, <= 1 MiB) or a local relative-asset bundle (`bundle_dir` with `index.html` entry; e.g. `vite build --base=./ --outDir dist`). If a specialized system binary is missing and cannot be installed in user space (`/sandbox-home/.local/bin` or workspace), report honestly that the deployment sandbox image (`AILORA_SANDBOX_IMAGE`) does not include it.'
+    : 'Build-time dependencies: sandbox build network is DISABLED in this deployment (`--network=none`). If the user explicitly requires an external library such as Three.js that is not already present locally, report the environment blocker honestly and offer concrete alternatives — NEVER fall back to CDN URLs, NEVER fabricate a "Three.js-style" or mock replacement pretending to be that library, and NEVER claim you used a library that was not actually bundled.';
   return [
     'App delivery & environment contract (single authoritative source):',
     '- Runtime isolation: every delivered app runs in a sandboxed iframe with strict CSP; external `<script src>`, CDN links, remote stylesheets/fonts, `eval()`, `new Function()`, `Function()`, string timers, and runtime outbound network requests are strictly forbidden (small inline `data:`/`blob:` images are allowed under micro-card CSP).',
     '- Delivery forms: deliver either a self-contained single-file HTML (`apps/<deliverable_key>/index.html`, <= 1 MiB, using `window.ailoraBoard` if state persistence is needed) OR a local relative-asset multi-file bundle (`bundle_dir` with `index.html` entry and relative `./` asset paths, using standard `localStorage`/`sessionStorage`, no `window.ailoraBoard`).',
     `- ${depGuidance}`,
-    `- Sandbox network facts upfront: general task sandbox commands run offline (\`--network=none\`); ${
-      packageInstallAvailable
-        ? 'only `package_install` reaches the operator-configured controlled package registry.'
-        : 'no package registry network is enabled in this run.'
-    } \`web_fetch\` returns a read-only text preview capped at 50,000 characters and is NOT a file or library downloader. Never run \`shell\` commands (\`curl\`, \`node fetch\`, \`python urllib\`, DNS lookups) to probe general internet connectivity.`,
+    `- Sandbox network facts upfront: ${
+      !sandboxAvailable
+        ? 'no isolated sandbox is attached in this run.'
+        : buildNetworkAvailable
+          ? 'task sandbox commands (`shell`, `shell_job_*`, `run_tests`, `run_build`) reach public registries, Git hosts, and HTTPS endpoints through the SSRF-guarded egress proxy (`network_profile: "build"`, persistent `$HOME=/sandbox-home`, shared cache `/cache`), unless restricted by an active custom skill manifest.'
+          : 'task sandbox commands run strictly offline (`--network=none`); do not run `shell` commands (`curl`, `fetch`, DNS lookups) to probe internet connectivity.'
+    } \`web_fetch\` returns a read-only text preview capped at 50,000 characters and is NOT a file or library downloader.`,
   ].join('\n');
 }
 

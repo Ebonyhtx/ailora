@@ -1026,7 +1026,6 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
         'github',
         'shell',
         'shell_job_start',
-        'package_install',
         'run_tests',
         'run_build',
         'web_fetch',
@@ -1183,6 +1182,13 @@ describe('@ailora/protocol ADR-0040/0047 two-layer agent roles, dispatch matrix 
   });
 
   it('accepts only worker dispatch in delegate_worker and rejects retired coordinator roles', () => {
+    expect(toolsForProfileNames('worker')).not.toContain('package_install');
+    expect(
+      DelegateWorkerInputSchema.safeParse({
+        goal: '重试构建并复用已安装依赖',
+        retry_of_run_id: 'run_prev_failed_1',
+      }).success,
+    ).toBe(true);
     expect(DelegateWorkerInputSchema.safeParse({ goal: '整理三篇文档' }).success).toBe(true);
     expect(
       DelegateWorkerInputSchema.safeParse({ goal: '整理三篇文档', agent_role: 'worker' }).success,

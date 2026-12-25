@@ -95,6 +95,7 @@ export function registerSettingsCharRoutes(app: Hono<HonoEnv>, deps: Interaction
       sandbox_image_present: null,
       degraded_reasons: [],
       package_profile: null,
+      build_profile: null,
       last_checked_at: null,
     };
     return c.json({

@@ -288,6 +288,14 @@ export const DelegateWorkerInputSchema = z
         'Role of the dispatched subagent. Only worker is accepted; coordinator was retired by ADR-0047 and standalone verifier dispatch is rejected (verifiers are spawned by the acceptance pipeline against a task manifest).',
       ),
     parent_run_id: z.string().min(1).max(80).optional(),
+    retry_of_run_id: z
+      .string()
+      .min(1)
+      .max(128)
+      .optional()
+      .describe(
+        'Optional ID of a failed, interrupted, or cancelled worker run in the same conversation thread whose task workspace and installed dependency tree should seed this retry run so dependencies are not reinstalled from scratch.',
+      ),
   })
   .strict();
 export type DelegateWorkerInput = z.infer<typeof DelegateWorkerInputSchema>;

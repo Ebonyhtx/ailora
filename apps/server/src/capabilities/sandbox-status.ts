@@ -19,8 +19,63 @@ export const NOT_CONFIGURED_SANDBOX_STATUS: SandboxRuntimeStatus = {
   sandbox_image_present: null,
   degraded_reasons: [],
   package_profile: null,
+  build_profile: null,
   last_checked_at: null,
 };
+
+export interface BuildProfileCapability {
+  readonly available: boolean;
+  readonly enabled: boolean;
+  readonly cache_configured: boolean;
+  readonly unavailable_code?:
+    'ERR_SANDBOX_BROKER_UNAVAILABLE' | 'ERR_SANDBOX_BUILD_NETWORK_DISABLED' | undefined;
+}
+
+/**
+ * Derives non-secret generic build-sandbox network availability and fail-closed error code
+ * from the broker runtime snapshot (ADR-0088). Falls back to historical `package_profile`
+ * when talking to older status mocks that omit `build_profile`.
+ */
+export function deriveBuildProfileCapability(
+  status: SandboxRuntimeStatus | null | undefined,
+): BuildProfileCapability {
+  const cacheConfigured = Boolean(
+    status?.build_profile?.cache_dir ?? status?.package_profile?.cache_dir,
+  );
+  if (!status || !status.sandbox_ready) {
+    return {
+      available: false,
+      enabled: status?.build_profile?.enabled === true,
+      cache_configured: cacheConfigured,
+      unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
+    };
+  }
+  const buildEnabled =
+    status.build_profile !== undefined && status.build_profile !== null
+      ? status.build_profile.enabled === true
+      : status.package_profile?.enabled === true;
+  if (!buildEnabled) {
+    return {
+      available: false,
+      enabled: false,
+      cache_configured: cacheConfigured,
+      unavailable_code: 'ERR_SANDBOX_BUILD_NETWORK_DISABLED',
+    };
+  }
+  if (status.degraded_reasons.includes('egress_proxy_unavailable')) {
+    return {
+      available: false,
+      enabled: true,
+      cache_configured: cacheConfigured,
+      unavailable_code: 'ERR_SANDBOX_BROKER_UNAVAILABLE',
+    };
+  }
+  return {
+    available: true,
+    enabled: true,
+    cache_configured: cacheConfigured,
+  };
+}
 
 export interface PackageProfileCapability {
   readonly available: boolean;
@@ -122,6 +177,7 @@ export class SandboxStatusProbe {
           sandbox_image_present: null,
           degraded_reasons: [],
           package_profile: null,
+          build_profile: null,
           last_checked_at: null,
         }
       : NOT_CONFIGURED_SANDBOX_STATUS;
@@ -251,6 +307,7 @@ export class SandboxStatusProbe {
           sandbox_image_present: health.sandbox_image_present,
           degraded_reasons: [...health.degraded_reasons],
           package_profile: health.package_profile,
+          build_profile: health.build_profile ?? null,
           last_checked_at: new Date().toISOString(),
         };
         this.snapshotValue = next;
@@ -274,6 +331,7 @@ export class SandboxStatusProbe {
           sandbox_image_present: null,
           degraded_reasons: ['broker_unreachable'],
           package_profile: null,
+          build_profile: null,
           last_checked_at: new Date().toISOString(),
         };
         this.snapshotValue = next;

@@ -23,7 +23,6 @@ import {
   CORE_WORKER_TOOL_CONTRACTS,
   ExternalCliWorkerAdapter,
   createBuiltinWorkerTools,
-  resolvePackageInstallIdentity,
   type WorkerApprovalRequest,
   type WorkerTaskSpec,
 } from '../worker/index.js';
@@ -323,7 +322,6 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
           'save_skill',
           'git',
           'shell_job_start',
-          'package_install',
           'run_tests',
           'run_build',
           'mcp_list_tools',
@@ -352,8 +350,9 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       for (const name of ['shell', 'shell_job_start', 'mcp_call']) {
         expect(getToolDefinition(name)?.approval).toBeTruthy();
       }
-      // Own-workspace tests/builds/package_install are default-allowed and carry no approval metadata (ADR-0086).
-      for (const name of ['run_tests', 'run_build', 'package_install']) {
+      // Own-workspace tests/builds are default-allowed and carry no approval metadata; package_install is retired (ADR-0088).
+      expect(getToolDefinition('package_install')).toBeUndefined();
+      for (const name of ['run_tests', 'run_build']) {
         expect(getToolDefinition(name)?.approval).toBeUndefined();
       }
     } finally {
@@ -514,56 +513,49 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
       expect(buildReq.cpus).toBeUndefined();
       expect(buildReq.pids_limit).toBeUndefined();
 
-      // ADR-0086: task-workspace package install with a valid declared manifest is a
-      // reversible build capability governed by the controlled sandbox package registry.
-      // It auto-allows without approval cards or rows, while still signing broker HMAC tokens
-      // and auditing the dependency-set identity.
+      // ADR-0088: generic build-sandbox commands (shell, run_tests, run_build) inside `tasks/<run-id>/`
+      // auto-allow with zero approval cards while signing broker HMAC tokens and passing network_profile=build.
       const approvalRequests: WorkerApprovalRequest[] = [];
-      const installTools = makeWorkerTools(h, runId, {
+      const shellTools = makeWorkerTools(h, runId, {
         sandboxClient: rig.client,
         onApprovalRequired: (req: WorkerApprovalRequest) => approvalRequests.push(req),
       });
-      const installed = await exec(installTools.tools.package_install!, { timeout_sec: 30 });
-      expect(installed['ok']).toBe(true);
-      expect(installed['needs_approval']).toBeUndefined();
+      expect(shellTools.tools.package_install).toBeUndefined();
+      const shellRes = await exec(shellTools.tools.shell!, {
+        command: 'pnpm install --offline',
+        timeout_sec: 30,
+      });
+      expect(shellRes['ok']).toBe(true);
+      expect(shellRes['needs_approval']).toBeUndefined();
       expect(approvalRequests).toHaveLength(0);
-      const installReq = rig.execRequests.at(-1)!;
-      expect(installReq.use_case).toBe('worker_package_install');
-      expect(installReq.sandbox_profile).toBe('build');
-      expect(installReq.memory_mb).toBeUndefined();
-      expect(installReq.network_profile).toBe('package');
-      expect(installReq.package_cache).toBe(true);
-      expect(installReq.env_safe['NPM_CONFIG_CACHE']).toBe('/cache/npm');
-      expect(installReq.env_safe['NPM_CONFIG_STORE_DIR']).toBe('/cache/pnpm');
-      expect(installReq.approval_id).toMatch(/^auto:own_workspace:worker_package_install:/);
-      expect(verifyExecToken(installReq)).toBe(true);
+      const shellReq = rig.execRequests.at(-1)!;
+      expect(shellReq.use_case).toBe('worker_shell_exec');
+      expect(shellReq.network_profile).toBe('build');
+      expect(shellReq.approval_id).toMatch(/^auto:own_workspace:worker_shell_exec:/);
+      expect(verifyExecToken(shellReq)).toBe(true);
 
-      const expectedIdentity = resolvePackageInstallIdentity(workspace, 'pnpm');
-      expect(expectedIdentity.destination).toMatch(/^package:pnpm:audit-app@[0-9a-f]{16}$/);
+      const legacyIdentityDestination = 'package:pnpm:audit-app@0123456789abcdef';
       expect(
-        formatApprovalCardDestination('worker_package_install', expectedIdentity.destination),
-      ).toMatch(/^audit-app · pnpm（依赖集 [0-9a-f]{8}）$/);
+        formatApprovalCardDestination('worker_package_install', legacyIdentityDestination),
+      ).toBe('audit-app · pnpm（依赖集 01234567）');
       expect(formatApprovalCardDestination('worker_web_fetch', 'example.com')).toBe('example.com');
 
       const approvals = h.db.prepare('SELECT COUNT(*) AS cnt FROM approvals').get() as {
         cnt: number;
       };
       expect(approvals.cnt).toBe(0);
-      const pkgAudit = h.db
+      const ownAudit = h.db
         .prepare(
           `SELECT metadata_json FROM audit_logs
            WHERE action = 'permission.auto_allowed'
            ORDER BY timestamp DESC LIMIT 1`,
         )
         .get() as { metadata_json: string } | undefined;
-      expect(pkgAudit).toBeTruthy();
-      const pkgAuditMeta = JSON.parse(pkgAudit!.metadata_json) as Record<string, unknown>;
-      expect(pkgAuditMeta['reason_code']).toBe('task_workspace_package_registry');
-      expect(pkgAuditMeta['package_identity']).toBe(expectedIdentity.destination);
-      expect(pkgAuditMeta['package_manager']).toBe('pnpm');
-      expect(pkgAuditMeta['package_digest']).toMatch(/^[0-9a-f]{16}$/);
+      expect(ownAudit).toBeTruthy();
+      const ownAuditMeta = JSON.parse(ownAudit!.metadata_json) as Record<string, unknown>;
+      expect(ownAuditMeta['reason_code']).toBe('own_workspace_reversible');
 
-      // ADR-0086: package_set grants are retired; creating one fails closed while existing
+      // ADR-0086/0088: package_set grants remain retired; creating one fails closed while existing
       // validation for site/project grants remains enforced.
       const store = new AutonomyGrantStore(h.db);
       expect(() =>
@@ -583,7 +575,7 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
             kind: 'package_set',
             scope: {
               project_key: '',
-              package_identity: expectedIdentity.destination,
+              package_identity: legacyIdentityDestination,
             },
             constraints: {},
           },
@@ -606,48 +598,6 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
           actorDeviceId: 'dev-1',
         }),
       ).toThrowError(AiloraError);
-
-      // Changed manifests in a fresh run also auto-allow inside the task workspace when
-      // package capability is available, with zero approval cards and a fresh identity hash.
-      const run3 = h.spawnRun({ title: 'Changed Package Run' });
-      const workspace3 = join(h.dir, `tasks/${run3}`);
-      mkdirSync(workspace3, { recursive: true });
-      writeFileSync(
-        join(workspace3, 'package.json'),
-        JSON.stringify({
-          name: 'audit-app',
-          packageManager: 'pnpm@9.0.0',
-          dependencies: { leftpad: '2.0.0' },
-          scripts: { test: 'node test.js', build: 'node build.js' },
-        }),
-        'utf8',
-      );
-      const changedTools = makeWorkerTools(h, run3, {
-        sandboxClient: rig.client,
-        onApprovalRequired: (req: WorkerApprovalRequest) => approvalRequests.push(req),
-      });
-      const changedRes = await exec(changedTools.tools.package_install!, { timeout_sec: 30 });
-      expect(changedRes['ok']).toBe(true);
-      expect(changedRes['needs_approval']).toBeUndefined();
-      expect(approvalRequests).toHaveLength(0);
-      expect(rig.execRequests.at(-1)?.approval_id).toMatch(
-        /^auto:own_workspace:worker_package_install:/,
-      );
-
-      // Missing manifest still fails closed before invoking the broker or issuing approvals.
-      const run4 = h.spawnRun({ title: 'Missing Manifest Run' });
-      const workspace4 = join(h.dir, `tasks/${run4}`);
-      mkdirSync(workspace4, { recursive: true });
-      const execCountBeforeMissing = rig.execRequests.length;
-      const missingTools = makeWorkerTools(h, run4, {
-        sandboxClient: rig.client,
-        onApprovalRequired: (req: WorkerApprovalRequest) => approvalRequests.push(req),
-      });
-      const missingRes = await exec(missingTools.tools.package_install!, { timeout_sec: 30 });
-      expect(missingRes['ok']).toBe(false);
-      expect(missingRes['needs_approval']).toBeUndefined();
-      expect(rig.execRequests).toHaveLength(execCountBeforeMissing);
-      expect(approvalRequests).toHaveLength(0);
     } finally {
       h.cleanup();
     }
@@ -1007,73 +957,40 @@ describe('ADR-0034 audit hardening — P0/P1/P2 contracts', () => {
     }
   });
 
-  it('fails closed on package_install for undeclared, malformed, and unknown-ecosystem workspaces', async () => {
+  it('supports language-agnostic explicit commands on run_tests and run_build without requiring package.json (ADR-0088)', async () => {
     const h = createHarness();
     try {
-      const runId = h.spawnRun({ title: 'D15 Package Toolchain Task' });
+      const runId = h.spawnRun({ title: 'Multi-language Build & Test Task' });
       const workspace = join(h.dir, `tasks/${runId}`);
       mkdirSync(workspace, { recursive: true });
-      let execCalls = 0;
-      const fakeSandbox = {
-        async execJob() {
-          execCalls += 1;
-          throw new Error('sandbox must not be called when toolchain identity is unresolved');
-        },
-      } as unknown as SandboxBrokerClient;
+      writeFileSync(join(workspace, 'pyproject.toml'), '[project]\nname = "demo"\n', 'utf8');
+      const rig = createSandboxRig(h);
+      const toolset = makeWorkerTools(h, runId, { sandboxClient: rig.client });
 
-      // 1. Valid package.json with scripts but no packageManager field and no lockfile:
-      // script execution may keep the npm convenience default, but installation is ambiguous.
-      writeFileSync(
-        join(workspace, 'package.json'),
-        JSON.stringify({ name: 'ambiguous-app', scripts: { test: 'node --test' } }),
-        'utf8',
-      );
-      const ambiguousTools = makeWorkerTools(h, runId, { sandboxClient: fakeSandbox });
-      const ambiguousRes = await exec(ambiguousTools.tools.package_install!, { timeout_sec: 30 });
-      expect(ambiguousRes['ok']).toBe(false);
-      expect(ambiguousRes['error_code']).toBe('ERR_POLICY_DENIED');
-      expect(ambiguousRes['code']).toBe('ERR_POLICY_DENIED');
-      expect(ambiguousRes['reason_code']).toBe('package_identity_unresolved');
-      expect(String(ambiguousRes['agent_feedback'] ?? '')).toContain('ask the user');
-      expect(execCalls).toBe(0);
+      // Without package.json and without command, run_tests / run_build explain passing an explicit command.
+      const missingCmdRes = await exec(toolset.tools.run_tests!, { timeout_sec: 30 });
+      expect(missingCmdRes['ok']).toBe(false);
+      expect(String(missingCmdRes['error'] ?? '')).toContain('explicit `command`');
+      expect(rig.execRequests).toHaveLength(0);
 
-      // 2. Malformed package.json fails closed rather than guessing npm.
-      writeFileSync(join(workspace, 'package.json'), '{ not-json', 'utf8');
-      const malformedRes = await exec(
-        makeWorkerTools(h, runId, { sandboxClient: fakeSandbox }).tools.package_install!,
-        { timeout_sec: 30 },
-      );
-      expect(malformedRes['ok']).toBe(false);
-      expect(malformedRes['error_code']).toBe('ERR_POLICY_DENIED');
-      expect(malformedRes['reason_code']).toBe('package_identity_unresolved');
-      expect(execCalls).toBe(0);
+      // Explicit command executes in the isolated build sandbox across Python/Rust/Go/custom stacks.
+      const pyTestRes = await exec(toolset.tools.run_tests!, {
+        command: 'pytest -q',
+        filter: 'tests/test_math.py',
+        timeout_sec: 30,
+      });
+      expect(pyTestRes['ok']).toBe(true);
+      expect(rig.execRequests.at(-1)?.command.at(-1)).toContain('pytest -q tests/test_math.py');
+      expect(rig.execRequests.at(-1)?.network_profile).toBe('build');
 
-      // 3. Unrecognized ecosystem manifest (no manifest understood by the resolver).
-      rmSync(join(workspace, 'package.json'));
-      writeFileSync(join(workspace, 'deno.json'), JSON.stringify({ tasks: { test: 'deno test' } }));
-      const unknownRes = await exec(
-        makeWorkerTools(h, runId, { sandboxClient: fakeSandbox }).tools.package_install!,
-        { timeout_sec: 30 },
-      );
-      expect(unknownRes['ok']).toBe(false);
-      expect(unknownRes['error_code']).toBe('ERR_POLICY_DENIED');
-      expect(unknownRes['reason_code']).toBe('package_identity_unresolved');
-      expect(execCalls).toBe(0);
-
-      // 4. Declared manager with an unknown value also fails closed.
-      writeFileSync(
-        join(workspace, 'package.json'),
-        JSON.stringify({ packageManager: 'deno@2.0.0', scripts: { test: 'deno test' } }),
-        'utf8',
-      );
-      const badManagerRes = await exec(
-        makeWorkerTools(h, runId, { sandboxClient: fakeSandbox }).tools.package_install!,
-        { timeout_sec: 30 },
-      );
-      expect(badManagerRes['ok']).toBe(false);
-      expect(badManagerRes['error_code']).toBe('ERR_POLICY_DENIED');
-      expect(badManagerRes['reason_code']).toBe('package_identity_unresolved');
-      expect(execCalls).toBe(0);
+      const pyBuildRes = await exec(toolset.tools.run_build!, {
+        command: 'python3 -m build',
+        timeout_sec: 60,
+      });
+      expect(pyBuildRes['ok']).toBe(true);
+      expect(rig.execRequests.at(-1)?.command.at(-1)).toContain('python3 -m build');
+      expect(rig.execRequests.at(-1)?.sandbox_profile).toBe('build');
+      expect(rig.execRequests.at(-1)?.network_profile).toBe('build');
     } finally {
       h.cleanup();
     }

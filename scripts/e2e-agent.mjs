@@ -493,6 +493,9 @@ async function startSandboxBroker(outDir, dataDir) {
       SANDBOX_IMAGE: sandboxImage,
       AILORA_BROKER_IMAGE: brokerImage,
       AILORA_DATA_HOST_DIR: dataDir,
+      AILORA_SANDBOX_ALLOW_BUILD_NETWORK:
+        process.env['AILORA_SANDBOX_ALLOW_BUILD_NETWORK']?.trim() || 'true',
+      AILORA_SANDBOX_CACHE_DIR: packagesDir,
       AILORA_SANDBOX_ALLOW_PACKAGE_NETWORK: 'false',
       AILORA_SANDBOX_PACKAGE_CACHE_DIR: packagesDir,
       AILORA_SANDBOX_EGRESS_MODE: 'tcp',

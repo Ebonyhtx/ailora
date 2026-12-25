@@ -28,7 +28,9 @@ describe('sandbox shared workspace permissions (ADR-0069)', () => {
       expect(shell).toEqual(['/bin/sh', '-lc', 'umask 007\nnode app.js']);
       expect(shell[2]).not.toContain('umask 000');
       expect(statSync(join(root, 'tasks', 'run_permissions-evidence')).isDirectory()).toBe(true);
+      expect(statSync(join(root, 'tasks', 'run_permissions-home')).isDirectory()).toBe(true);
       expect(existsSync(join(workspace, 'evidence'))).toBe(false);
+      expect(existsSync(join(workspace, 'home'))).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -209,10 +209,12 @@ export interface WorkerExecutionContext {
    */
   readonly sandboxAvailable?: boolean | undefined;
   /**
-   * Frozen controlled package-registry availability for this Run (ADR-0086). When explicitly
-   * false, `package_install` is hidden from the worker tool schema and direct calls fail closed
-   * without generating approval cards.
+   * Frozen generic build-sandbox network availability for this Run (ADR-0088). When explicitly
+   * false, sandbox commands run with `--network=none` and prompts report build network disabled.
    */
+  readonly buildProfileAvailable?: boolean | undefined;
+  readonly buildProfileUnavailableCode?: string | undefined;
+  /** @deprecated Historical ADR-0086 alias retained for read/test compatibility. */
   readonly packageProfileAvailable?: boolean | undefined;
   readonly packageProfileUnavailableCode?: string | undefined;
   readonly mcpManager?: WorkerMcpBridge | undefined;

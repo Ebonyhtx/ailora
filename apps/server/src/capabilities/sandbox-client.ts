@@ -91,6 +91,7 @@ export class SandboxBrokerClient {
   private readonly baseUrl: string;
   private readonly fetchFn: typeof fetch;
   private readonly now: () => number;
+  private buildExecTail: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: SandboxBrokerClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
@@ -215,6 +216,11 @@ export class SandboxBrokerClient {
   /**
    * Executes a request signed with an already-authorized receipt (approval batch flow).
    * Only the signed token is sent; broker re-verifies signature, binding and expiry.
+   *
+   * `sandbox_profile: 'build'` requests serialize through an abort-aware FIFO slot so
+   * parallel tool calls in one step or concurrent app tasks queue cleanly instead of
+   * hitting the broker's single-build OOM cap (`429 Build concurrency cap reached`), and
+   * sign a fresh HMAC token only after acquiring the slot (ADR-0088).
    */
   async execJobWithReceipt(
     rawRequest: BrokerExecInput,
@@ -226,22 +232,79 @@ export class SandboxBrokerClient {
     if (receipt.run_id !== input.run_id || receipt.destination !== input.workspace_subdir) {
       throw new AiloraError('ERR_APPROVAL_MISMATCH', 'Sandbox receipt does not match request');
     }
-    const expiresAt = this.now() + SANDBOX_APPROVAL_TOKEN_TTL_MS;
-    const payload = buildBrokerExecApprovalPayload({
-      ...input,
-      use_case: receipt.use_case,
-      approval_id: receipt.approval_id,
-      approval_expires_at_ms: expiresAt,
+    const dispatchSigned = async (): Promise<BrokerExecResponse> => {
+      const expiresAt = this.now() + SANDBOX_APPROVAL_TOKEN_TTL_MS;
+      const payload = buildBrokerExecApprovalPayload({
+        ...input,
+        use_case: receipt.use_case,
+        approval_id: receipt.approval_id,
+        approval_expires_at_ms: expiresAt,
+      });
+      const req: BrokerExecRequest = BrokerExecRequestSchema.parse({
+        ...input,
+        use_case: receipt.use_case,
+        approval_id: receipt.approval_id,
+        approval_expires_at_ms: expiresAt,
+        approval_token: this.signToken(payload),
+      });
+      const raw = await this.requestJson('POST', '/v1/jobs/exec', req, signal);
+      return BrokerExecResponseSchema.parse(raw);
+    };
+    if (input.sandbox_profile === 'build') {
+      return this.withBuildExecSlot(signal, dispatchSigned);
+    }
+    return dispatchSigned();
+  }
+
+  private async withBuildExecSlot<T>(
+    signal: AbortSignal | undefined,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const abortError = (): unknown =>
+      signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+    if (signal?.aborted) throw abortError();
+
+    const prev = this.buildExecTail;
+    let releaseSlot!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseSlot = resolve;
     });
-    const req: BrokerExecRequest = BrokerExecRequestSchema.parse({
-      ...input,
-      use_case: receipt.use_case,
-      approval_id: receipt.approval_id,
-      approval_expires_at_ms: expiresAt,
-      approval_token: this.signToken(payload),
-    });
-    const raw = await this.requestJson('POST', '/v1/jobs/exec', req, signal);
-    return BrokerExecResponseSchema.parse(raw);
+    this.buildExecTail = prev.then(
+      () => gate,
+      () => gate,
+    );
+
+    try {
+      if (signal) {
+        await new Promise<void>((resolve, reject) => {
+          const onAbort = (): void => {
+            reject(abortError());
+          };
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener('abort', onAbort, { once: true });
+          prev.then(
+            () => {
+              signal.removeEventListener('abort', onAbort);
+              if (signal.aborted) reject(abortError());
+              else resolve();
+            },
+            () => {
+              signal.removeEventListener('abort', onAbort);
+              if (signal.aborted) reject(abortError());
+              else resolve();
+            },
+          );
+        });
+      } else {
+        await prev;
+      }
+      return await fn();
+    } finally {
+      releaseSlot();
+    }
   }
 
   async startJob(

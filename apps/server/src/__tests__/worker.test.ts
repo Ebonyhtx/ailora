@@ -564,7 +564,7 @@ describe('M1 Peer Worker Runtime & Canonical Toolset', () => {
     const readyCall = await runOnce(true);
     const readyNames = namesFromCall(readyCall);
     expect(readyNames).toContain('shell');
-    expect(readyNames).toContain('package_install');
+    expect(readyNames).not.toContain('package_install');
     expect(readyNames).toContain('run_tests');
     expect(readyNames).toContain('run_build');
     const readySerialized = JSON.stringify(readyCall);
