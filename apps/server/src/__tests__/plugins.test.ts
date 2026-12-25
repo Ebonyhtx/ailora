@@ -2093,6 +2093,49 @@ describe('ADR-0062 Agent Plugins lifecycle, approvals and chat management', () =
     expect(badEgress.components[0]!.status).toBe('quarantined');
     expect(badEgress.components[0]!.quarantineReason).toBe('invalid_egress_domain');
 
+    const badHyphenEgress = parsePluginFiles(
+      new Map([
+        ['plugin.json', Buffer.from(JSON.stringify(baseManifest))],
+        [
+          'skills/good/SKILL.md',
+          Buffer.from('---\nname: Good\ndescription: Good skill\n---\nRead.\n'),
+        ],
+        [
+          'com.ailora/scopes.json',
+          Buffer.from(
+            JSON.stringify({
+              good: { allowed_tools: ['web_fetch'], egress_domains: ['-api.example.com'] },
+            }),
+          ),
+        ],
+      ]),
+    );
+    expect(badHyphenEgress.components[0]!.status).toBe('quarantined');
+    expect(badHyphenEgress.components[0]!.quarantineReason).toBe('invalid_egress_domain');
+
+    const tooManyEgress = parsePluginFiles(
+      new Map([
+        ['plugin.json', Buffer.from(JSON.stringify(baseManifest))],
+        [
+          'skills/good/SKILL.md',
+          Buffer.from('---\nname: Good\ndescription: Good skill\n---\nRead.\n'),
+        ],
+        [
+          'com.ailora/scopes.json',
+          Buffer.from(
+            JSON.stringify({
+              good: {
+                allowed_tools: ['web_fetch'],
+                egress_domains: Array.from({ length: 33 }, (_, i) => `d${i}.example.com`),
+              },
+            }),
+          ),
+        ],
+      ]),
+    );
+    expect(tooManyEgress.components[0]!.status).toBe('quarantined');
+    expect(tooManyEgress.components[0]!.quarantineReason).toBe('too_many_egress_domains');
+
     const goodEgress = parsePluginFiles(
       new Map([
         ['plugin.json', Buffer.from(JSON.stringify(baseManifest))],

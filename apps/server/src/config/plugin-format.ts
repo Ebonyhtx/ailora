@@ -10,6 +10,7 @@ import {
   AiloraError,
   DEFAULT_PLUGIN_SKILL_ALLOWED_TOOLS,
   CANONICAL_SKILL_TOOL_NAMES,
+  MAX_SKILL_EGRESS_DOMAINS,
   PLUGIN_NAME_PATTERN,
   PluginMcpServerConfigSchema,
   findDangerousSkillPatterns,
@@ -317,6 +318,9 @@ function validateScopeList(
   }
   if (egressDomains.some((domain) => domain.trim() === '*')) {
     return { ok: false, reason: 'wildcard_egress_forbidden' };
+  }
+  if (egressDomains.length > MAX_SKILL_EGRESS_DOMAINS) {
+    return { ok: false, reason: 'too_many_egress_domains' };
   }
   if (egressDomains.some((domain) => !isValidEgressDomain(domain))) {
     return { ok: false, reason: 'invalid_egress_domain' };

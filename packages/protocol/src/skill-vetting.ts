@@ -68,8 +68,13 @@ export const CANONICAL_SKILL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'finish',
 ]);
 
-/** Explicit hostname suffix (no wildcard characters, schemes, ports or paths) for skill egress. */
-export const EGRESS_DOMAIN_PATTERN = /^(?!\*$)([a-z0-9-]+\.)+[a-z]{2,}$/;
+export const MAX_SKILL_EGRESS_DOMAINS = 32;
+
+/**
+ * Explicit RFC-valid hostname suffix (no wildcard characters, leading/trailing hyphens,
+ * >63-char labels, schemes, ports or paths) for skill egress, aligned with `EgressHostSchema`.
+ */
+export const EGRESS_DOMAIN_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
 export function normalizeEgressDomain(value: string): string {
   return value.trim().toLowerCase();

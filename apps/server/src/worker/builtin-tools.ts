@@ -14,6 +14,7 @@ import {
   SANDBOX_DEPENDENT_WORKER_TOOLS,
   HumanCheckpointRequestSchema,
   assertToolAllowedForRole,
+  isValidEgressDomain,
   normalizeEmailRecipientList,
   normalizeOrigin,
   getToolDefinition,
@@ -1087,13 +1088,13 @@ export function createBuiltinWorkerTools(
     const out = new Set<string>();
     for (const raw of domains) {
       const normalized = raw.trim().toLowerCase().replace(/\.+$/, '');
-      if (!normalized) continue;
+      if (!normalized || !isValidEgressDomain(normalized)) continue;
       out.add(normalized);
-      if (normalized !== '*' && !normalized.startsWith('*.') && normalized.length <= 251) {
+      if (normalized.length <= 251) {
         out.add(`*.${normalized}`);
       }
     }
-    return [...out];
+    return out.size <= 64 ? [...out] : [];
   };
 
   const resolveSandboxNetworkOptions = (): {

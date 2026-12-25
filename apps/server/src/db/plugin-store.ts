@@ -23,6 +23,7 @@ import {
   findDangerousSkillPatterns,
   isValidEgressDomain,
   CANONICAL_SKILL_TOOL_NAMES,
+  MAX_SKILL_EGRESS_DOMAINS,
   type PluginApprovalState,
   type PluginComponentRecord,
   type PluginComponentStatus,
@@ -3758,6 +3759,12 @@ export class PluginService {
       };
     }
     const egressDomains = (input.egressDomains ?? []).map((d) => d.trim().toLowerCase());
+    if (egressDomains.length > MAX_SKILL_EGRESS_DOMAINS) {
+      return {
+        ok: false,
+        error: `egress_domains may contain at most ${MAX_SKILL_EGRESS_DOMAINS} hostname suffixes.`,
+      };
+    }
     if (egressDomains.some((d) => d === '*' || d.length > 253 || !isValidEgressDomain(d))) {
       return {
         ok: false,
