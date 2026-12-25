@@ -10,6 +10,7 @@ import {
   type RunStatus,
   type SpawnRunCommand,
 } from '@ailora/protocol';
+import { seedWorkspaceFromPriorRun, type SeedWorkspaceResult } from '../config/workspace-fs.js';
 import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
 import { cancelPendingCheckpointsForRun, CheckpointStore } from '../approval/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
@@ -379,30 +380,39 @@ export function resumePausedRun(input: {
 export interface RedoInterruptedRunResult {
   readonly newRun: RunRow;
   readonly sourceRun: RunRow;
+  readonly workspaceSeed?: SeedWorkspaceResult | undefined;
 }
 
 /**
- * Redoes an interrupted Run as a brand-new protocol Run (new id, new workspace, fresh
- * checkpoints) reusing the original intent/acceptance criteria/input refs/session key and
- * non-ephemeral task metadata. The source Run is preserved read-only and transitioned to
- * `cancelled` with `redone_as_run_id` lineage recorded.
+ * Redoes an interrupted or failed Run as a brand-new protocol Run (new id, new workspace,
+ * fresh checkpoints) reusing the original intent/acceptance criteria/input refs/session key and
+ * non-ephemeral task metadata, and seeding prior workspace files + dependency trees when
+ * `dataDir` is supplied (ADR-0088). An `interrupted` source Run transitions to `cancelled`; a
+ * `failed` source Run preserves its honest `failed` status while recording `redone_as_run_id`.
  */
 export function redoInterruptedRun(input: {
   readonly db: DatabaseSync;
   readonly store: RunStore;
   readonly runId: string;
+  readonly dataDir?: string | undefined;
   readonly instruction?: string | undefined;
   readonly traceId?: string | undefined;
   readonly nowIso?: string | undefined;
 }): RedoInterruptedRunResult {
   const nowIso = input.nowIso ?? new Date().toISOString();
-  return withImmediateTx(input.db, () => {
+  const txResult = withImmediateTx(input.db, () => {
     const source = input.store.requireRun(input.runId);
     rejectRetiredCoordinatorRun(source, 'redo');
-    if (source.status !== 'interrupted') {
+    if (source.status !== 'interrupted' && source.status !== 'failed') {
       throw new AiloraError(
         'ERR_CONFLICT',
         `Run "${source.id}" is ${source.status} and cannot be redone`,
+      );
+    }
+    if (source.status === 'failed' && source.agent_role === 'verifier') {
+      throw new AiloraError(
+        'ERR_CONFLICT',
+        `Verifier run "${source.id}" cannot be redone directly`,
       );
     }
 
@@ -592,11 +602,19 @@ export function redoInterruptedRun(input: {
       reason: 'redo_requested',
       redone_as_run_id: newRun.id,
     });
-    const cancelledSource = input.store.transitionRun(source.id, 'cancelled', {
-      reason: 'redo_requested',
-      recoveryState: { ...sourceRecoveryState },
-      nowIso,
-    });
+    let updatedSource: RunRow;
+    if (source.status === 'interrupted') {
+      updatedSource = input.store.transitionRun(source.id, 'cancelled', {
+        reason: 'redo_requested',
+        recoveryState: { ...sourceRecoveryState },
+        nowIso,
+      });
+    } else {
+      input.db
+        .prepare('UPDATE runs SET recovery_state_json = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(sourceRecoveryState), nowIso, source.id);
+      updatedSource = input.store.requireRun(source.id);
+    }
     cancelPendingCheckpointsForRun(input.db, source.id, {
       reason: 'redo_requested',
       nowMs: Date.parse(nowIso),
@@ -620,7 +638,39 @@ export function redoInterruptedRun(input: {
 
     return {
       newRun: input.store.requireRun(newRun.id),
-      sourceRun: cancelledSource,
+      sourceRun: updatedSource,
     };
   });
+
+  if (!input.dataDir) return txResult;
+  const workspaceSeed = seedWorkspaceFromPriorRun({
+    dataDir: input.dataDir,
+    sourceRunId: txResult.sourceRun.id,
+    targetRunId: txResult.newRun.id,
+    mode: 'full',
+  });
+  if (workspaceSeed.seeded) {
+    try {
+      withImmediateTx(input.db, () => {
+        input.db
+          .prepare(
+            `INSERT INTO run_context (run_id, key, value_json, updated_at)
+             VALUES (?, 'workspace_seed', ?, ?)
+             ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+          )
+          .run(
+            txResult.newRun.id,
+            JSON.stringify({
+              source_run_id: txResult.sourceRun.id,
+              ...workspaceSeed,
+              seeded_at: nowIso,
+            }),
+            nowIso,
+          );
+      });
+    } catch {
+      // Non-fatal metadata record.
+    }
+  }
+  return { ...txResult, workspaceSeed };
 }

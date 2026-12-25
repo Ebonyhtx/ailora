@@ -2643,4 +2643,104 @@ describe('ADR-0086: controlled sandbox package install, single app contract, loo
       language: 'unknown',
     });
   });
+
+  it('surfaces failed_workers in snapshot, seeds workspace + node_modules on steer_worker(redo) and delegate_worker(retry_of_run_id), and isolates unrelated or cross-thread tasks (ADR-0088)', async () => {
+    const h = createHarness();
+    const failedRun = spawnWorkerRun(h.store, 'retry:seed:failed:1');
+    h.store.transitionRun(failedRun.id, 'running', {
+      leaseOwner: 'worker-1',
+      leaseExpiresAt: '2026-12-25T01:00:00.000Z',
+    });
+    h.store.transitionRun(failedRun.id, 'failed', { reason: 'ERR_LLM_TIMEOUT' });
+
+    const failedWs = join(h.dir, 'tasks', failedRun.id);
+    mkdirSync(join(failedWs, 'node_modules', 'three'), { recursive: true });
+    writeFileSync(
+      join(failedWs, 'package.json'),
+      '{"name":"solar","dependencies":{"three":"0.170.0"}}',
+    );
+    writeFileSync(join(failedWs, 'node_modules', 'three', 'index.js'), 'export const OK = 1;\n');
+
+    // 1. Live workspace snapshot surfaces failed_workers so main can redo or pass retry_of_run_id.
+    const snapshot = buildLiveWorkspaceSnapshot(h.db, makeSandboxStatus());
+    expect(snapshot).toContain('failed_workers');
+    expect(snapshot).toContain(failedRun.id);
+
+    const tools = createInteractionAgentTools({
+      db: h.db,
+      runStore: h.store,
+      threadId: 'thread_main',
+      traceId: 'tr_retry_seed',
+      dataDir: h.dir,
+      flushEvents: () => undefined,
+    });
+    const execDelegate = tools['delegate_worker']!.execute as unknown as (
+      args: Record<string, unknown>,
+      opts: Record<string, unknown>,
+    ) => Promise<Record<string, unknown>>;
+    const execSteer = tools['steer_worker']!.execute as unknown as (
+      args: Record<string, unknown>,
+      opts: Record<string, unknown>,
+    ) => Promise<Record<string, unknown>>;
+
+    // 2. delegate_worker(retry_of_run_id) seeds node_modules into the new run workspace.
+    const delegatedRetry = await execDelegate(
+      {
+        goal: '继续完成太阳系 3D 应用打包，复用已安装的 Three.js 依赖',
+        retry_of_run_id: failedRun.id,
+      },
+      { toolCallId: 'tc_del_retry', messages: [] },
+    );
+    expect(delegatedRetry['ok']).toBe(true);
+    expect(delegatedRetry['workspace_seeded']).toBe(true);
+    const retryRunId = String(delegatedRetry['run_id']);
+    expect(
+      readFileSync(join(h.dir, 'tasks', retryRunId, 'node_modules', 'three', 'index.js'), 'utf8'),
+    ).toContain('OK = 1');
+
+    // 3. Unrelated delegate_worker in the SAME thread without retry_of_run_id starts clean (zero leakage).
+    const unrelated = await execDelegate(
+      { goal: '写一篇关于冬至的短文' },
+      { toolCallId: 'tc_del_unrelated', messages: [] },
+    );
+    expect(unrelated['ok']).toBe(true);
+    const unrelatedRunId = String(unrelated['run_id']);
+    expect(readFileSync(join(h.dir, 'tasks', failedRun.id, 'package.json'), 'utf8')).toContain(
+      'three',
+    );
+    expect(() =>
+      readFileSync(join(h.dir, 'tasks', unrelatedRunId, 'package.json'), 'utf8'),
+    ).toThrow();
+
+    // 4. steer_worker(action="redo", run_id=failedRun.id) also seeds workspace + node_modules.
+    const steeredRedo = await execSteer(
+      { action: 'redo', run_id: failedRun.id, instruction: '直接完成构建' },
+      { toolCallId: 'tc_steer_redo', messages: [] },
+    );
+    expect(steeredRedo['ok']).toBe(true);
+    const redoneRunId = String(steeredRedo['run_id']);
+    expect(
+      readFileSync(join(h.dir, 'tasks', redoneRunId, 'node_modules', 'three', 'index.js'), 'utf8'),
+    ).toContain('OK = 1');
+
+    // 5. Cross-thread retry_of_run_id is rejected fail-closed with ERR_NOT_FOUND.
+    const otherThreadTools = createInteractionAgentTools({
+      db: h.db,
+      runStore: h.store,
+      threadId: 'thread_side_branch',
+      traceId: 'tr_cross_thread',
+      dataDir: h.dir,
+      flushEvents: () => undefined,
+    });
+    const execOtherDelegate = otherThreadTools['delegate_worker']!.execute as unknown as (
+      args: Record<string, unknown>,
+      opts: Record<string, unknown>,
+    ) => Promise<Record<string, unknown>>;
+    const crossThreadRes = await execOtherDelegate(
+      { goal: '尝试跨线程复用', retry_of_run_id: failedRun.id },
+      { toolCallId: 'tc_cross', messages: [] },
+    );
+    expect(crossThreadRes['ok']).toBe(false);
+    expect(crossThreadRes['error_code']).toBe('ERR_NOT_FOUND');
+  });
 });

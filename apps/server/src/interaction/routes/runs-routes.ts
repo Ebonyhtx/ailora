@@ -388,7 +388,11 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
     if (run.status === 'running' || run.status === 'queued') {
       return c.json({ ok: true, run, source_run_id: id, mode: 'resume' as const });
     }
-    if (run.status !== 'paused' && run.status !== 'interrupted') {
+    if (
+      run.status !== 'paused' &&
+      run.status !== 'interrupted' &&
+      !(run.status === 'failed' && body.mode === 'redo')
+    ) {
       throw new AiloraError('ERR_CONFLICT', `Run "${id}" is ${run.status} and cannot be resumed`);
     }
     if (run.status === 'interrupted' && new CheckpointStore(deps.db).hasPendingForRun(id)) {
@@ -400,7 +404,7 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
     if (run.status === 'paused' && body.mode === 'redo') {
       throw new AiloraError(
         'ERR_CONFLICT',
-        `Run "${id}" is paused; only interrupted runs can be redone`,
+        `Run "${id}" is paused; only interrupted or failed runs can be redone`,
       );
     }
     const nowIso = new Date().toISOString();
@@ -449,12 +453,13 @@ export function registerRunsRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDep
       }
       resolvedRunId = res.run_id ?? id;
       effectiveMode = res.mode ?? body.mode;
-    } else if (run.status === 'interrupted') {
+    } else if (run.status === 'interrupted' || (run.status === 'failed' && body.mode === 'redo')) {
       if (body.mode === 'redo') {
         const redone = redoInterruptedRun({
           db: deps.db,
           store: deps.runStore,
           runId: id,
+          dataDir: deps.workspaceDataDir,
           ...(instruction ? { instruction } : {}),
           nowIso,
         });

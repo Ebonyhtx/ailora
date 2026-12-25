@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { AiloraError, type SpawnRunCommand } from '@ailora/protocol';
 import { CheckpointStore } from '../approval/index.js';
@@ -740,6 +743,59 @@ describe('apps/server Phase 5 startup recovery, resume and redo', () => {
       expect(() => resumePausedRun({ db, store, runId: legacy.id })).toThrowError(AiloraError);
     } finally {
       db.close();
+    }
+  });
+
+  it('allows redoInterruptedRun on failed worker runs while preserving failed source status and seeding workspace files (ADR-0088)', () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    const dataDir = mkdtempSync(join(tmpdir(), 'ailora-recovery-failed-redo-'));
+    try {
+      runMigrations(db);
+      const store = new RunStore(db);
+      const nowIso = '2026-12-25T08:00:00.000Z';
+      const failedSource = store.spawnRun(
+        baseCommand({
+          idempotency_key: 'k_failed_redo',
+          title: '三维应用构建',
+          intent: '用 Three.js 构建太阳系演示',
+        }),
+        nowIso,
+      ).run;
+      store.transitionRun(failedSource.id, 'running', { leaseOwner: 'worker-pool', nowIso });
+      store.transitionRun(failedSource.id, 'failed', {
+        reason: 'ERR_LLM_TIMEOUT',
+        nowIso: '2026-12-25T08:02:00.000Z',
+      });
+
+      const srcWs = join(dataDir, 'tasks', failedSource.id);
+      mkdirSync(join(srcWs, 'node_modules', 'three'), { recursive: true });
+      writeFileSync(join(srcWs, 'package.json'), '{"dependencies":{"three":"0.170.0"}}');
+      writeFileSync(join(srcWs, 'node_modules', 'three', 'index.js'), 'export default {};\n');
+
+      const redone = redoInterruptedRun({
+        db,
+        store,
+        runId: failedSource.id,
+        dataDir,
+        instruction: '复用已装好的依赖直接完成打包',
+        nowIso: '2026-12-25T08:03:00.000Z',
+      });
+      expect(redone.newRun.id).not.toBe(failedSource.id);
+      expect(redone.newRun.status).toBe('queued');
+      expect(redone.workspaceSeed?.seeded).toBe(true);
+      // Failed source run stays honestly 'failed' while recording redone_as_run_id
+      const sourceAfter = store.requireRun(failedSource.id);
+      expect(sourceAfter.status).toBe('failed');
+      expect(parseRunRecoveryState(sourceAfter.recovery_state_json)).toMatchObject({
+        reason: 'redo_requested',
+        redone_as_run_id: redone.newRun.id,
+      });
+      expect(
+        existsSync(join(dataDir, 'tasks', redone.newRun.id, 'node_modules', 'three', 'index.js')),
+      ).toBe(true);
+    } finally {
+      db.close();
+      rmSync(dataDir, { recursive: true, force: true });
     }
   });
 });

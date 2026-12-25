@@ -25,7 +25,11 @@ import {
   wrapUntrustedArtifact,
   type SubagentRole,
 } from '@ailora/protocol';
-import { guessMimeType, resolveSafeDataPath } from '../config/workspace-fs.js';
+import {
+  guessMimeType,
+  resolveSafeDataPath,
+  seedWorkspaceFromPriorRun,
+} from '../config/workspace-fs.js';
 import {
   ackBriefRevision,
   appendEventLog,
@@ -1060,6 +1064,55 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
             .get(spec.runId),
         );
       const ownRunResume = existingBoard.source_run_id === spec.runId && resumedConversation;
+      if (
+        !ownRunResume &&
+        existingBoard.source_run_id &&
+        existingBoard.source_run_id !== spec.runId
+      ) {
+        try {
+          const alreadySeeded = ctx.db
+            .prepare(
+              "SELECT 1 AS present FROM run_context WHERE run_id = ? AND key = 'workspace_seed'",
+            )
+            .get(spec.runId);
+          const sourceStatusRow = ctx.db
+            .prepare('SELECT status FROM runs WHERE id = ?')
+            .get(existingBoard.source_run_id) as { status: string } | undefined;
+          if (
+            !alreadySeeded &&
+            sourceStatusRow &&
+            ['completed', 'failed', 'cancelled', 'interrupted'].includes(sourceStatusRow.status)
+          ) {
+            const depSeed = seedWorkspaceFromPriorRun({
+              dataDir: ctx.dataDir,
+              sourceRunId: existingBoard.source_run_id,
+              targetRunId: spec.runId,
+              mode: 'dependencies_only',
+            });
+            if (depSeed.seeded) {
+              withImmediateTxIfNeeded(ctx.db, () => {
+                ctx.db
+                  .prepare(
+                    `INSERT INTO run_context (run_id, key, value_json, updated_at)
+                     VALUES (?, 'workspace_seed', ?, ?)
+                     ON CONFLICT(run_id, key) DO NOTHING`,
+                  )
+                  .run(
+                    spec.runId,
+                    JSON.stringify({
+                      source_run_id: existingBoard.source_run_id,
+                      ...depSeed,
+                      seeded_at: new Date().toISOString(),
+                    }),
+                    new Date().toISOString(),
+                  );
+              });
+            }
+          }
+        } catch {
+          // Best-effort dependency-tree reuse across app iterations.
+        }
+      }
       const existingHtml = ownRunResume
         ? undefined
         : extractBoardHtmlFromConfig(existingBoard.config_json);
@@ -1670,6 +1723,29 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
         : '';
     const routineModelNotes =
       typeof spec.metadata?.['model_notes'] === 'string' ? spec.metadata['model_notes'].trim() : '';
+    const workspaceSeedInfo = (() => {
+      if (role !== 'worker') return null;
+      try {
+        const row = ctx.db
+          .prepare("SELECT value_json FROM run_context WHERE run_id = ? AND key = 'workspace_seed'")
+          .get(spec.runId) as { value_json: string } | undefined;
+        if (!row) return null;
+        const parsed = JSON.parse(row.value_json) as {
+          seeded?: unknown;
+          source_run_id?: unknown;
+          mode?: unknown;
+          copiedFiles?: unknown;
+        };
+        if (parsed.seeded !== true || typeof parsed.source_run_id !== 'string') return null;
+        return {
+          sourceRunId: parsed.source_run_id,
+          mode: parsed.mode === 'dependencies_only' ? 'dependencies_only' : 'full',
+          copiedFiles: typeof parsed.copiedFiles === 'number' ? parsed.copiedFiles : 0,
+        };
+      } catch {
+        return null;
+      }
+    })();
     const introLines = [
       `Task Title: ${wrapVerifierUntrusted(spec.title, 'task-title')}`,
       ...(routineSourceText
@@ -1708,6 +1784,14 @@ export class BuiltinGeneralWorkerAdapter implements WorkerAdapter {
               'Environment: task sandbox commands run strictly offline (`--network=none`) because sandbox build network is disabled in this run. Do NOT probe internet/DNS via `shell`, do NOT fall back to CDN URLs, and do NOT fabricate uninstalled third-party libraries; if a required third-party package is unavailable locally, report the blocker honestly.',
             ]
           : []),
+      ...(workspaceSeedInfo
+        ? [
+            '',
+            workspaceSeedInfo.mode === 'dependencies_only'
+              ? `<seeded_workspace source_run_id="${workspaceSeedInfo.sourceRunId}" mode="dependencies_only">Prior installed dependency directories (e.g. node_modules/.venv) and /sandbox-home caches from the previous version were pre-seeded into this workspace; reuse them instead of reinstalling unchanged dependencies from scratch.</seeded_workspace>`
+              : `<seeded_workspace source_run_id="${workspaceSeedInfo.sourceRunId}" mode="full" files="${workspaceSeedInfo.copiedFiles}">This retry workspace was pre-seeded with files and installed dependencies (e.g. node_modules/.venv and /sandbox-home) from prior run ${workspaceSeedInfo.sourceRunId}. Inspect existing files with read before modifying them (read-before-modify applies) and reuse already-installed dependencies instead of reinstalling from scratch.</seeded_workspace>`,
+          ]
+        : []),
       ...(preloadedExistingHtml
         ? [
             '',

@@ -330,6 +330,15 @@ export function buildLiveWorkspaceSnapshot(
        ORDER BY updated_at DESC LIMIT 8`,
     )
     .all() as Array<{ id: string; title: string; recovery_state_json: string | null }>;
+  const failedRuns = db
+    .prepare(
+      `SELECT id, title FROM runs
+       WHERE agent_role <> 'verifier'
+         AND parent_run_id IS NULL
+         AND status = 'failed'
+       ORDER BY updated_at DESC LIMIT 5`,
+    )
+    .all() as Array<{ id: string; title: string }>;
   const pendingReqCount = (
     db.prepare("SELECT COUNT(*) AS cnt FROM approvals WHERE status = 'pending'").get() as {
       cnt: number;
@@ -363,6 +372,12 @@ export function buildLiveWorkspaceSnapshot(
             return `[${r.id}] ${r.title} (interrupted${legacyNote})`;
           })
           .join(' | '),
+    );
+  }
+  if (failedRuns.length > 0) {
+    lines.push(
+      `failed_workers (${failedRuns.length}; retry with steer_worker action="redo" run_id="..." or delegate_worker retry_of_run_id="..." to reuse installed workspace dependencies): ` +
+        failedRuns.map((r) => `[${r.id}] ${r.title} (failed)`).join(' | '),
     );
   }
   if (goals.length > 0) {

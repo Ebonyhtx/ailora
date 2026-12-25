@@ -920,13 +920,17 @@ export function startAiloraServer(
     if (existing.status === 'running' || existing.status === 'queued') {
       return { ok: true, status: existing.status };
     }
-    if (existing.status === 'interrupted') {
+    if (
+      existing.status === 'interrupted' ||
+      (existing.status === 'failed' && input.mode === 'redo')
+    ) {
       try {
         if (input.mode === 'redo') {
           const result = redoInterruptedRun({
             db,
             store: runStore,
             runId: existing.id,
+            dataDir: config.dataDir,
             ...(input.instruction !== undefined ? { instruction: input.instruction } : {}),
           });
           progress.note({

@@ -31,6 +31,7 @@ import {
   wrapUntrustedExternalContent,
 } from '@ailora/protocol';
 import { getThemeColors } from '@ailora/design-tokens';
+import { seedWorkspaceFromPriorRun } from '../config/workspace-fs.js';
 import {
   ApprovalGate,
   CheckpointStore,
@@ -2222,6 +2223,48 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
         };
 
         const projectApps = input.project_apps;
+        const retryOfRunId = input.retry_of_run_id?.trim();
+        let retrySourceRun:
+          | {
+              readonly id: string;
+              readonly thread_id: string;
+              readonly status: string;
+              readonly agent_role: string;
+            }
+          | undefined;
+        if (retryOfRunId) {
+          if (projectApps && projectApps.length > 0) {
+            return {
+              ok: false,
+              error_code: 'ERR_VALIDATION',
+              error:
+                'retry_of_run_id targets a single prior worker run and cannot be combined with project_apps[].',
+            };
+          }
+          const candidate = ctx.db
+            .prepare('SELECT id, thread_id, status, agent_role FROM runs WHERE id = ?')
+            .get(retryOfRunId) as
+            { id: string; thread_id: string; status: string; agent_role: string } | undefined;
+          if (
+            !candidate ||
+            candidate.thread_id !== ctx.threadId ||
+            candidate.agent_role !== 'worker'
+          ) {
+            return {
+              ok: false,
+              error_code: 'ERR_NOT_FOUND',
+              error: `找不到当前对话中可复用的历史任务「${retryOfRunId}」。`,
+            };
+          }
+          if (!['failed', 'interrupted', 'cancelled'].includes(candidate.status)) {
+            return {
+              ok: false,
+              error_code: 'ERR_CONFLICT',
+              error: `任务「${retryOfRunId}」当前状态为 ${candidate.status}，retry_of_run_id 仅用于失败、中断或已取消的任务重试。`,
+            };
+          }
+          retrySourceRun = candidate;
+        }
         if (projectApps && projectApps.length > 0) {
           const seenKeys = new Set<string>();
           for (const app of projectApps) {
@@ -2291,11 +2334,60 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           goalText: goal,
           runTitle: deriveDelegatedTitle(goal),
         });
+        let seededWorkspace = false;
+        if (retrySourceRun) {
+          const seedResult = seedWorkspaceFromPriorRun({
+            dataDir: ctx.dataDir,
+            sourceRunId: retrySourceRun.id,
+            targetRunId: spawnedSingle.runId,
+            mode: 'full',
+          });
+          seededWorkspace = seedResult.seeded;
+          withImmediateTx(ctx.db, () => {
+            ctx.db
+              .prepare(
+                `INSERT INTO run_context (run_id, key, value_json, updated_at)
+                 VALUES (?, 'workspace_seed', ?, ?)
+                 ON CONFLICT(run_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+              )
+              .run(
+                spawnedSingle.runId,
+                JSON.stringify({
+                  source_run_id: retrySourceRun.id,
+                  ...seedResult,
+                  seeded_at: nowIso,
+                }),
+                nowIso,
+              );
+            appendAuditLog(ctx.db, {
+              actor: 'interaction:delegate_worker',
+              plane: 'orchestrator',
+              action: 'worker.workspace.seeded',
+              targetRef: spawnedSingle.runId,
+              metadata: {
+                run_id: spawnedSingle.runId,
+                source_run_id: retrySourceRun.id,
+                seeded: seedResult.seeded,
+                copied_files: seedResult.copiedFiles,
+                copied_symlinks: seedResult.copiedSymlinks,
+                copied_bytes: seedResult.copiedBytes,
+                skipped_unsafe_symlinks: seedResult.skippedUnsafeSymlinks,
+              },
+              timestamp: nowIso,
+            });
+          });
+        }
         ctx.onToolExecuted?.({
           name: 'delegate_worker',
           summary: `交办台下处理：${spawnedSingle.title}`,
           ok: true,
-          meta: { run_id: spawnedSingle.runId, task_kind: spawnedSingle.taskKind },
+          meta: {
+            run_id: spawnedSingle.runId,
+            task_kind: spawnedSingle.taskKind,
+            ...(retrySourceRun
+              ? { retry_of_run_id: retrySourceRun.id, workspace_seeded: seededWorkspace }
+              : {}),
+          },
         });
         ctx.flushEvents();
         ctx.onRunSpawned?.();
@@ -2309,6 +2401,9 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
           runtime_backend: workerProfile,
           ...(runtimeSelection.target_agent ? { target_agent: runtimeSelection.target_agent } : {}),
           agent_role: agentRole,
+          ...(retrySourceRun
+            ? { retry_of_run_id: retrySourceRun.id, workspace_seeded: seededWorkspace }
+            : {}),
           ...(droppedCriteriaCount > 0
             ? {
                 note: `Removed ${droppedCriteriaCount} unstated numeric-length acceptance criterion${droppedCriteriaCount === 1 ? '' : 'a'} that the user never specified.`,
@@ -2321,8 +2416,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
     ...createInlineMemoryTools(ctx),
 
     steer_worker: tool({
-      description:
-        'Control a background Worker run: send mid-flight updated instructions (steer), optionally with updated acceptance_criteria / verification_brief so the brief version, route, worker context, and acceptance stay in sync; pause at a checkpoint (pause), resume a paused run (resume), resume an interrupted run (resume, optionally with instruction to adjust), redo an interrupted run as a fresh run from the original brief (redo), or cancel. If multiple runs are active or interrupted, pass run_id or ask the user which task they mean; omitting run_id with multiple candidates returns an ambiguity error instead of guessing.',
+      description: TOOL_REGISTRY['steer_worker']!.description,
       inputSchema: z
         .object({
           run_id: z.string().min(1).optional(),
@@ -2364,10 +2458,36 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                ORDER BY updated_at DESC LIMIT 10`,
             )
             .all(ctx.threadId) as unknown as RunRow[];
-          if (active.length === 0) {
+          if (active.length === 0 && action === 'redo') {
+            const failed = ctx.db
+              .prepare(
+                `SELECT * FROM runs
+                 WHERE thread_id = ? AND parent_run_id IS NULL
+                   AND agent_role <> 'verifier'
+                   AND status = 'failed'
+                 ORDER BY updated_at DESC LIMIT 10`,
+              )
+              .all(ctx.threadId) as unknown as RunRow[];
+            if (failed.length === 1) {
+              target = failed[0];
+            } else if (failed.length > 1) {
+              return {
+                ok: false,
+                ambiguous: true,
+                error:
+                  '当前对话有多个失败任务。请指定 run_id，或先向用户确认要重试哪一个，不要猜测。',
+                active_runs: failed.map((r) => ({
+                  run_id: r.id,
+                  title: r.title,
+                  status: r.status,
+                })),
+              };
+            }
+          }
+          if (!target && active.length === 0) {
             return { ok: false, error: '当前对话没有正在进行、排队或中断的后台任务。' };
           }
-          if (active.length > 1) {
+          if (!target && active.length > 1) {
             return {
               ok: false,
               ambiguous: true,
@@ -2380,7 +2500,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               })),
             };
           }
-          target = active[0];
+          if (!target) target = active[0];
         }
 
         if (!target) {
@@ -2456,7 +2576,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
               };
             }
           } else if (action === 'redo') {
-            if (target.status !== 'interrupted') {
+            if (target.status !== 'interrupted' && target.status !== 'failed') {
               result = {
                 ok: false,
                 error: `任务「${target.title}」当前状态为 ${target.status}，无法重新开始。`,
@@ -2467,6 +2587,7 @@ export function createInteractionAgentTools(ctx: InteractionToolsContext): ToolS
                   db: ctx.db,
                   store: ctx.runStore,
                   runId: target.id,
+                  dataDir: ctx.dataDir,
                   ...(trimmedInstruction ? { instruction: trimmedInstruction } : {}),
                   nowIso,
                 });

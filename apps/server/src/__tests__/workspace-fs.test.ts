@@ -1,8 +1,11 @@
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  readlinkSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -15,6 +18,7 @@ import {
   prepareSandboxWorkspaceDir,
   relaxSandboxWorkspacePath,
   sandboxShellCommand,
+  seedWorkspaceFromPriorRun,
 } from '../config/workspace-fs.js';
 import { atomicWriteUtf8 } from '../worker/file-ops.js';
 
@@ -95,6 +99,105 @@ describe('sandbox shared workspace permissions (ADR-0069)', () => {
       const target = join(workspace, 'app', 'index.html');
       atomicWriteUtf8(target, '<!doctype html><title>ok</title>', workspace);
       expect(statSync(target).mode & 0o777).toBe(0o660);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('seeds workspaces and dependency trees safely across retries while blocking escaping symlinks and secret paths (ADR-0088)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ailora-workspace-seed-'));
+    try {
+      const srcWs = prepareSandboxWorkspaceDir(root, 'tasks/run_seed_src');
+      const srcHome = join(root, 'tasks', 'run_seed_src-home');
+      mkdirSync(join(srcWs, 'src'), { recursive: true });
+      mkdirSync(join(srcWs, 'node_modules', 'three', 'build'), { recursive: true });
+      mkdirSync(join(srcWs, 'node_modules', '.bin'), { recursive: true });
+      mkdirSync(join(srcWs, 'tool-outputs'), { recursive: true });
+      mkdirSync(join(srcWs, '.snapshots'), { recursive: true });
+      mkdirSync(join(srcHome, '.local', 'bin'), { recursive: true });
+
+      writeFileSync(
+        join(srcWs, 'package.json'),
+        '{"name":"demo","dependencies":{"three":"0.170.0"}}',
+      );
+      writeFileSync(join(srcWs, 'src', 'main.js'), 'console.log("v1");\n');
+      writeFileSync(
+        join(srcWs, 'node_modules', 'three', 'build', 'three.module.js'),
+        'export const REVISION = 170;\n',
+      );
+      writeFileSync(join(srcWs, 'tool-outputs', 'spill.txt'), 'internal spill');
+      writeFileSync(join(srcWs, '.snapshots', 'snap.json'), '{}');
+      writeFileSync(join(srcWs, '.env.local'), 'API_KEY=do_not_copy');
+      writeFileSync(join(srcHome, '.local', 'bin', 'custom-tool'), '#!/bin/sh\necho ok\n');
+
+      const outsideSecret = join(root, 'outside-secret.txt');
+      writeFileSync(outsideSecret, 'TOP_SECRET');
+
+      let symlinksSupported = true;
+      try {
+        // Safe relative intra-tree symlink (like pnpm/npm .bin)
+        symlinkSync(
+          '../three/build/three.module.js',
+          join(srcWs, 'node_modules', '.bin', 'three-entry'),
+        );
+        // Unsafe escaping relative symlink
+        symlinkSync('../../../outside-secret.txt', join(srcWs, 'escape-rel.txt'));
+        // Unsafe absolute symlink
+        symlinkSync(outsideSecret, join(srcWs, 'escape-abs.txt'));
+      } catch {
+        symlinksSupported = false;
+      }
+
+      const fullRes = seedWorkspaceFromPriorRun({
+        dataDir: root,
+        sourceRunId: 'run_seed_src',
+        targetRunId: 'run_seed_dst',
+        mode: 'full',
+      });
+      expect(fullRes.seeded).toBe(true);
+      expect(fullRes.copiedFiles).toBeGreaterThanOrEqual(4);
+
+      const dstWs = join(root, 'tasks', 'run_seed_dst');
+      const dstHome = join(root, 'tasks', 'run_seed_dst-home');
+      expect(existsSync(join(dstWs, 'package.json'))).toBe(true);
+      expect(existsSync(join(dstWs, 'src', 'main.js'))).toBe(true);
+      expect(
+        readFileSync(join(dstWs, 'node_modules', 'three', 'build', 'three.module.js'), 'utf8'),
+      ).toContain('REVISION = 170');
+      expect(existsSync(join(dstHome, '.local', 'bin', 'custom-tool'))).toBe(true);
+
+      // Excluded & secret paths are never copied
+      expect(existsSync(join(dstWs, 'tool-outputs'))).toBe(false);
+      expect(existsSync(join(dstWs, '.snapshots'))).toBe(false);
+      expect(existsSync(join(dstWs, '.env.local'))).toBe(false);
+
+      if (symlinksSupported) {
+        expect(fullRes.skippedUnsafeSymlinks).toBe(2);
+        expect(existsSync(join(dstWs, 'escape-rel.txt'))).toBe(false);
+        expect(existsSync(join(dstWs, 'escape-abs.txt'))).toBe(false);
+        const binLink = join(dstWs, 'node_modules', '.bin', 'three-entry');
+        expect(lstatSync(binLink).isSymbolicLink()).toBe(true);
+        expect(readlinkSync(binLink).replace(/\\/g, '/')).toBe('../three/build/three.module.js');
+      }
+
+      // Mutating destination never mutates historical source workspace (no hardlinks)
+      writeFileSync(join(dstWs, 'src', 'main.js'), 'console.log("v2");\n');
+      expect(readFileSync(join(srcWs, 'src', 'main.js'), 'utf8')).toBe('console.log("v1");\n');
+
+      // dependencies_only mode copies node_modules + -home while leaving source files untouched
+      const depOnlyRes = seedWorkspaceFromPriorRun({
+        dataDir: root,
+        sourceRunId: 'run_seed_src',
+        targetRunId: 'run_seed_deponly',
+        mode: 'dependencies_only',
+      });
+      expect(depOnlyRes.seeded).toBe(true);
+      const depOnlyWs = join(root, 'tasks', 'run_seed_deponly');
+      expect(existsSync(join(depOnlyWs, 'node_modules', 'three', 'build', 'three.module.js'))).toBe(
+        true,
+      );
+      expect(existsSync(join(depOnlyWs, 'package.json'))).toBe(false);
+      expect(existsSync(join(depOnlyWs, 'src', 'main.js'))).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
