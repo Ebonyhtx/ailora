@@ -29,6 +29,7 @@ import type {
   BuiltInSopSummary,
   BundledCatalogPayload,
   CharacterViewState,
+  ComposerContextRef,
   DecisionPortConfig,
   DeviceRecord,
   EmailAccountPayload,
@@ -43,6 +44,7 @@ import type {
   GoalWorkspaceDiff,
   GoalWorkspaceFileContent,
   GoalWorkspaceSnapshot,
+  MessageQuote,
   LibraryItemRevisionDetailRecord,
   LibraryItemRevisionListPayload,
   LibraryItemRevisionRestoreResult,
@@ -524,7 +526,8 @@ export const ailoraApi = {
   decideApproval(
     id: string,
     input: {
-      decision: 'approved' | 'denied';
+      decision: 'approved' | 'denied' | 'changes_requested';
+      comment?: string | undefined;
       scope?: 'once';
       remember_offer_id?: string;
       elicitation_content?: Record<string, unknown>;
@@ -645,6 +648,32 @@ export const ailoraApi = {
     return requestJson(`/api/runs/${encodeURIComponent(id)}/stop`, {
       method: 'POST',
       body: '{}',
+    });
+  },
+
+  pauseRun(id: string): Promise<{ readonly ok: boolean; readonly run: RunRecord }> {
+    return requestJson(`/api/runs/${encodeURIComponent(id)}/pause`, {
+      method: 'POST',
+      body: '{}',
+    });
+  },
+
+  resumeRun(
+    id: string,
+    input?: {
+      readonly mode?: 'resume' | 'redo' | undefined;
+      readonly instruction?: string | undefined;
+      readonly additional_budget_usd?: number | undefined;
+    },
+  ): Promise<{
+    readonly ok: boolean;
+    readonly run: RunRecord;
+    readonly source_run_id: string;
+    readonly mode: 'resume' | 'redo';
+  }> {
+    return requestJson(`/api/runs/${encodeURIComponent(id)}/resume`, {
+      method: 'POST',
+      body: JSON.stringify(input ?? {}),
     });
   },
 
@@ -1464,6 +1493,41 @@ export const ailoraApi = {
     return { blob, filename };
   },
 
+  async exportBackupEncrypted(
+    scopes: readonly BackupScope[],
+    passphrase: string,
+  ): Promise<{
+    readonly blob: Blob;
+    readonly filename: string;
+  }> {
+    const res = await requestJson<{
+      readonly schema_version: string;
+      readonly format: string;
+      readonly filename: string;
+      readonly envelope: Record<string, unknown>;
+    }>('/api/backup/export', {
+      method: 'POST',
+      body: JSON.stringify({ scopes, format: 'encrypted', passphrase }),
+    });
+    const filename =
+      res.filename || `ailora-backup-${new Date().toISOString().slice(0, 10)}.enc.json`;
+    const blob = new Blob(
+      [
+        JSON.stringify(
+          {
+            schema_version: res.schema_version,
+            format: res.format,
+            envelope: res.envelope,
+          },
+          null,
+          2,
+        ),
+      ],
+      { type: 'application/json' },
+    );
+    return { blob, filename };
+  },
+
   restoreBackup(bundle: Record<string, unknown>): Promise<BackupRestoreResult> {
     return requestJson('/api/backup/restore', {
       method: 'POST',
@@ -1474,6 +1538,7 @@ export const ailoraApi = {
   async restoreBackupArchive(input: {
     readonly fileBytes: ArrayBuffer;
     readonly isZip: boolean;
+    readonly passphrase?: string | undefined;
     readonly scopes?: readonly BackupScope[] | undefined;
     readonly dryRun?: boolean | undefined;
   }): Promise<BackupRestoreResult> {
@@ -1508,10 +1573,36 @@ export const ailoraApi = {
       return parsed as BackupRestoreResult;
     }
 
-    const decoded = JSON.parse(new TextDecoder().decode(input.fileBytes)) as Record<
-      string,
-      unknown
-    >;
+    let rawDecoded: unknown;
+    try {
+      rawDecoded = JSON.parse(new TextDecoder().decode(input.fileBytes));
+    } catch {
+      throw new ApiRequestError('ERR_VALIDATION', 'ERR_VALIDATION', 400);
+    }
+    if (!rawDecoded || typeof rawDecoded !== 'object' || Array.isArray(rawDecoded)) {
+      throw new ApiRequestError('ERR_VALIDATION', 'ERR_VALIDATION', 400);
+    }
+    const decoded = rawDecoded as Record<string, unknown>;
+    const isEncryptedEnvelope =
+      decoded['format'] === 'ailora-enc-v1' ||
+      (typeof decoded['envelope'] === 'object' && decoded['envelope'] !== null) ||
+      (typeof decoded['cipher'] === 'string' && typeof decoded['ciphertext_b64'] === 'string');
+    if (isEncryptedEnvelope) {
+      const envelope =
+        typeof decoded['envelope'] === 'object' && decoded['envelope'] !== null
+          ? decoded['envelope']
+          : decoded;
+      return requestJson(`/api/backup/restore${input.dryRun ? '?dry_run=true' : ''}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          format: 'encrypted',
+          envelope,
+          ...(input.passphrase ? { passphrase: input.passphrase } : {}),
+          ...(input.scopes ? { scopes: input.scopes } : {}),
+          ...(input.dryRun ? { dry_run: true } : {}),
+        }),
+      });
+    }
     return requestJson(`/api/backup/restore${input.dryRun ? '?dry_run=true' : ''}`, {
       method: 'POST',
       body: JSON.stringify({
@@ -1531,8 +1622,21 @@ export const ailoraApi = {
       if (mutation.entity_type === 'message' && mutation.op === 'create') {
         const threadId = String(mutation.payload.thread_id ?? 'thread_main');
         const text = String(mutation.payload.text ?? '');
+        const attachments = Array.isArray(mutation.payload.attachments)
+          ? (mutation.payload.attachments as Array<{ readonly library_item_id: string }>)
+          : undefined;
+        const refs = Array.isArray(mutation.payload.refs)
+          ? (mutation.payload.refs as readonly ComposerContextRef[])
+          : undefined;
+        const quote =
+          mutation.payload.quote && typeof mutation.payload.quote === 'object'
+            ? (mutation.payload.quote as MessageQuote)
+            : undefined;
         await ailoraApi.postMessage(threadId, {
           text,
+          ...(attachments && attachments.length > 0 ? { attachments } : {}),
+          ...(refs && refs.length > 0 ? { refs } : {}),
+          ...(quote ? { quote } : {}),
           client_mutation_id: mutation.client_mutation_id,
         });
         return { ok: true };

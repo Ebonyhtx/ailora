@@ -273,7 +273,7 @@ export function incrementHumanChangesRequested(
 ): TaskAcceptanceStateRow {
   const current = getOrCreateTaskState(db, rootRunId);
   const nowIso = new Date().toISOString();
-  withImmediateTx(db, () => {
+  withImmediateTxIfNeeded(db, () => {
     db.prepare(
       `UPDATE task_acceptance_state
        SET human_changes_requested_count = human_changes_requested_count + 1,

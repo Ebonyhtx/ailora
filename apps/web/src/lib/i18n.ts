@@ -70,6 +70,8 @@ export interface CopyBundle {
   readonly browserDismiss: string;
   readonly browserEmpty: string;
   readonly browserDialogTitle: string;
+  readonly browserActiveHeading: string;
+  readonly browserExpand: string;
   readonly companionCommitments: string;
   readonly companionShowAllCommitments: string;
   readonly companionCollapseCommitments: string;
@@ -123,6 +125,7 @@ export interface CopyBundle {
   readonly composerTokenCancel: string;
   readonly messageMenuCopy: string;
   readonly messageMenuReply: string;
+  readonly messageMenuEditResend: string;
   readonly messageMenuReceipt: string;
   readonly receiptTitle: string;
   readonly receiptAria: string;
@@ -178,6 +181,15 @@ export interface CopyBundle {
   readonly memoryHonesty: string;
   readonly chapterSeal: string;
   readonly pendingSync: string;
+  readonly messageSendFailed: string;
+  readonly messageRetryBtn: string;
+  readonly messageEditDraftBtn: string;
+  readonly messageDiscardBtn: string;
+  readonly draftRestoredBtn: string;
+  readonly connectionOffline: string;
+  readonly connectionReconnecting: string;
+  readonly connectionDisconnected: string;
+  readonly connectionReconnectBtn: string;
   readonly composingStatus: string;
   readonly closeLabel: string;
   readonly backLabel: string;
@@ -414,6 +426,8 @@ const ZH: CopyBundle = {
   browserDismiss: '收起',
   browserEmpty: '暂无浏览会话',
   browserDialogTitle: '浏览会话',
+  browserActiveHeading: '进行中的浏览',
+  browserExpand: '展开',
   companionCommitments: '约定',
   companionShowAllCommitments: '查看所有约定',
   companionCollapseCommitments: '收起约定',
@@ -471,6 +485,7 @@ const ZH: CopyBundle = {
   composerTokenCancel: '不改了',
   messageMenuCopy: '复制',
   messageMenuReply: '回复',
+  messageMenuEditResend: '再次编辑',
   messageMenuReceipt: '出处',
   receiptTitle: '回复出处',
   receiptAria: '回复出处',
@@ -527,6 +542,15 @@ const ZH: CopyBundle = {
   memoryHonesty: '删掉一段对话，不会抹掉我记住的事',
   chapterSeal: '笺',
   pendingSync: '待送达',
+  messageSendFailed: '发送未成功',
+  messageRetryBtn: '重试',
+  messageEditDraftBtn: '移回草稿',
+  messageDiscardBtn: '取消',
+  draftRestoredBtn: '恢复原草稿',
+  connectionOffline: '已离线，联网后自动送达',
+  connectionReconnecting: '连接中断，正在重连…',
+  connectionDisconnected: '连接暂时断开',
+  connectionReconnectBtn: '重试连接',
   composingStatus: '凝思落笔中…',
   closeLabel: '收合',
   backLabel: '返回',
@@ -828,6 +852,8 @@ const EN: CopyBundle = {
   browserDismiss: 'Dismiss',
   browserEmpty: 'No browser sessions yet',
   browserDialogTitle: 'Browser session',
+  browserActiveHeading: 'Active browser sessions',
+  browserExpand: 'Expand',
   companionCommitments: 'Routines',
   companionShowAllCommitments: 'View all routines',
   companionCollapseCommitments: 'Collapse',
@@ -885,6 +911,7 @@ const EN: CopyBundle = {
   composerTokenCancel: 'Cancel',
   messageMenuCopy: 'Copy',
   messageMenuReply: 'Reply',
+  messageMenuEditResend: 'Edit & resend',
   messageMenuReceipt: 'Receipt',
   receiptTitle: 'Reply receipt',
   receiptAria: 'Reply receipt',
@@ -941,6 +968,15 @@ const EN: CopyBundle = {
   memoryHonesty: 'Deleting a conversation never erases what I remember.',
   chapterSeal: '笺',
   pendingSync: 'Queued',
+  messageSendFailed: 'Not sent',
+  messageRetryBtn: 'Retry',
+  messageEditDraftBtn: 'Edit draft',
+  messageDiscardBtn: 'Discard',
+  draftRestoredBtn: 'Restore draft',
+  connectionOffline: 'Offline - messages will send once back online',
+  connectionReconnecting: 'Connection interrupted, reconnecting...',
+  connectionDisconnected: 'Connection lost',
+  connectionReconnectBtn: 'Reconnect',
   composingStatus: 'Composing…',
   closeLabel: 'Close',
   backLabel: 'Back',

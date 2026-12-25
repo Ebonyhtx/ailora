@@ -257,11 +257,14 @@ export interface SettingsDialogProps {
   readonly onChangeUsageRange?: ((range: UsageRange) => Promise<void>) | undefined;
   readonly onExportBackup: () => Promise<void>;
   readonly onExportBackupZip?: ((scopes: readonly BackupScope[]) => Promise<void>) | undefined;
+  readonly onExportBackupEncrypted?:
+    ((scopes: readonly BackupScope[], passphrase: string) => Promise<void>) | undefined;
   readonly onRestoreBackup: (bundle: Record<string, unknown>) => Promise<void>;
   readonly onRestoreBackupArchive?:
     | ((input: {
         readonly fileBytes: ArrayBuffer;
         readonly isZip: boolean;
+        readonly passphrase?: string | undefined;
         readonly scopes?: readonly BackupScope[] | undefined;
         readonly dryRun?: boolean | undefined;
       }) => Promise<BackupRestoreResult>)
@@ -340,6 +343,7 @@ export function SettingsDialog({
   onChangeUsageRange,
   onExportBackup,
   onExportBackupZip,
+  onExportBackupEncrypted,
   onRestoreBackup,
   onRestoreBackupArchive,
   onPreviewReset,
@@ -552,6 +556,7 @@ export function SettingsDialog({
       {renderPanel(
         'devices',
         <DeviceDataSection
+          active={open && activeTab === 'devices'}
           copy={settingsCopy}
           locale={locale}
           devices={devices}
@@ -568,6 +573,7 @@ export function SettingsDialog({
           onRevokeRunnerDevice={onRevokeRunnerDevice}
           onExportBackup={onExportBackup}
           onExportBackupZip={onExportBackupZip}
+          onExportBackupEncrypted={onExportBackupEncrypted}
           onRestoreBackup={onRestoreBackup}
           onRestoreBackupArchive={onRestoreBackupArchive}
           onPreviewReset={onPreviewReset}

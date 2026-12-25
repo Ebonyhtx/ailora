@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   Smartphone as DeviceMobile,
   Globe,
@@ -11,6 +11,8 @@ import {
   AnimatedArchive as Archive,
   AnimatedCheck as Check,
   AnimatedCopy as Copy,
+  AnimatedEye as Eye,
+  AnimatedEyeOff as EyeOff,
 } from '../motion/icons/index.js';
 import { Checkbox } from '../ui/Checkbox.js';
 import { HoldButton } from '../reactbits/HoldButton.js';
@@ -31,6 +33,7 @@ import type {
 } from '../../lib/types.js';
 
 export interface DeviceDataSectionProps {
+  readonly active?: boolean | undefined;
   readonly copy: SettingsCopyBundle;
   readonly locale: LocaleCode;
   readonly devices: readonly DeviceRecord[];
@@ -42,11 +45,14 @@ export interface DeviceDataSectionProps {
   readonly onRefreshDevices?: (() => Promise<void>) | undefined;
   readonly onExportBackup: () => Promise<void>;
   readonly onExportBackupZip?: ((scopes: readonly BackupScope[]) => Promise<void>) | undefined;
+  readonly onExportBackupEncrypted?:
+    ((scopes: readonly BackupScope[], passphrase: string) => Promise<void>) | undefined;
   readonly onRestoreBackup: (bundle: Record<string, unknown>) => Promise<void>;
   readonly onRestoreBackupArchive?:
     | ((input: {
         readonly fileBytes: ArrayBuffer;
         readonly isZip: boolean;
+        readonly passphrase?: string | undefined;
         readonly scopes?: readonly BackupScope[] | undefined;
         readonly dryRun?: boolean | undefined;
       }) => Promise<BackupRestoreResult>)
@@ -77,7 +83,45 @@ const SCOPE_META: ReadonlyArray<{ readonly scope: BackupScope }> = [
   { scope: 'settings' },
 ];
 
+function isEncryptedBackupBuffer(buf: ArrayBuffer, isZip: boolean): boolean {
+  if (isZip) return false;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(buf)) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const obj = parsed as Record<string, unknown>;
+    return (
+      obj['format'] === 'ailora-enc-v1' ||
+      (typeof obj['envelope'] === 'object' && obj['envelope'] !== null) ||
+      (typeof obj['cipher'] === 'string' && typeof obj['ciphertext_b64'] === 'string')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function formatRestorePrecheckItems(
+  counts: Readonly<Record<string, number>>,
+  copy: SettingsCopyBundle,
+): string {
+  const parts: string[] = [];
+  let unknownTotal = 0;
+  for (const [key, cnt] of Object.entries(counts)) {
+    if (!(cnt > 0)) continue;
+    const label = copy.settings.devices.restoreCountLabels[key];
+    if (label) {
+      parts.push(`${label} ${cnt}`);
+    } else {
+      unknownTotal += cnt;
+    }
+  }
+  if (unknownTotal > 0) {
+    parts.push(`${copy.settings.devices.restoreCountFallback} ${unknownTotal}`);
+  }
+  return parts.join(' · ') || copy.settings.devices.restoreMetadataOnly;
+}
+
 export function DeviceDataSection({
+  active = true,
   copy,
   locale,
   devices,
@@ -89,6 +133,7 @@ export function DeviceDataSection({
   onRefreshDevices,
   onExportBackup,
   onExportBackupZip,
+  onExportBackupEncrypted,
   onRestoreBackup,
   onRestoreBackupArchive,
   onPreviewReset,
@@ -114,12 +159,35 @@ export function DeviceDataSection({
     () => new Set(SCOPE_META.map((m) => m.scope)),
   );
   const [exporting, setExporting] = useState(false);
+  const [encryptBackup, setEncryptBackup] = useState(false);
+  const [exportPassphrase, setExportPassphrase] = useState('');
+  const [exportPassphraseConfirm, setExportPassphraseConfirm] = useState('');
+  const [showExportPassphrase, setShowExportPassphrase] = useState(false);
+  const [exportPassphraseError, setExportPassphraseError] = useState<string | null>(null);
+  const exportPassphraseInputRef = useRef<HTMLInputElement | null>(null);
+  const exportPassphraseConfirmRef = useRef<HTMLInputElement | null>(null);
+  const exportPassphraseId = useId();
+  const exportPassphraseConfirmId = useId();
+  const exportPassphraseHintId = useId();
+  const exportPassphraseErrorId = useId();
+  const restorePassphraseId = useId();
+  const restorePassphraseErrorId = useId();
 
   const restoreFileRef = useRef<HTMLInputElement | null>(null);
+  const restorePassphraseInputRef = useRef<HTMLInputElement | null>(null);
+  const [pendingEncryptedRestore, setPendingEncryptedRestore] = useState<{
+    readonly name: string;
+    readonly bytes: ArrayBuffer;
+  } | null>(null);
+  const [restorePassphrase, setRestorePassphrase] = useState('');
+  const [showRestorePassphrase, setShowRestorePassphrase] = useState(false);
+  const [restorePassphraseError, setRestorePassphraseError] = useState<string | null>(null);
+  const [verifyingEncryptedRestore, setVerifyingEncryptedRestore] = useState(false);
   const [pendingRestoreFile, setPendingRestoreFile] = useState<{
     readonly name: string;
     readonly bytes: ArrayBuffer;
     readonly isZip: boolean;
+    readonly passphrase?: string | undefined;
     readonly dryResult: BackupRestoreResult;
   } | null>(null);
   const [restoring, setRestoring] = useState(false);
@@ -132,6 +200,26 @@ export function DeviceDataSection({
   const [resetPreview, setResetPreview] = useState<ResetPreviewPayload | null>(null);
   const [loadingResetPreview, setLoadingResetPreview] = useState(false);
   const resetCancelRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    const clearSensitivePassphrases = () => {
+      setExportPassphrase('');
+      setExportPassphraseConfirm('');
+      setShowExportPassphrase(false);
+      setExportPassphraseError(null);
+      setPendingEncryptedRestore(null);
+      setRestorePassphrase('');
+      setShowRestorePassphrase(false);
+      setRestorePassphraseError(null);
+      setPendingRestoreFile((prev) => (prev?.passphrase ? null : prev));
+    };
+    if (!active) {
+      clearSensitivePassphrases();
+    }
+    return () => {
+      clearSensitivePassphrases();
+    };
+  }, [active]);
 
   useEffect(() => {
     if (resetOpen) {
@@ -223,20 +311,81 @@ export function DeviceDataSection({
     });
   };
 
+  const validateExportPassphrase = (pass: string, confirm: string): string | null => {
+    if (pass.length < 8) return copy.settings.devices.backupPassphraseMinError;
+    if (pass !== confirm) return copy.settings.devices.backupPassphraseMismatchError;
+    return null;
+  };
+
   const triggerExport = async () => {
+    if (encryptBackup && onExportBackupEncrypted) {
+      const validationError = validateExportPassphrase(exportPassphrase, exportPassphraseConfirm);
+      if (validationError) {
+        setExportPassphraseError(validationError);
+        if (exportPassphrase.length < 8) {
+          exportPassphraseInputRef.current?.focus();
+        } else {
+          exportPassphraseConfirmRef.current?.focus();
+        }
+        return;
+      }
+      setExportPassphraseError(null);
+    }
     setExporting(true);
     try {
       const scopesArr = SCOPE_META.map((m) => m.scope).filter((s) => selectedScopes.has(s));
-      if (onExportBackupZip) {
+      if (encryptBackup && onExportBackupEncrypted) {
+        await onExportBackupEncrypted(scopesArr, exportPassphrase);
+        setExportPassphrase('');
+        setExportPassphraseConfirm('');
+        setShowExportPassphrase(false);
+        setExportPassphraseError(null);
+        onNotify(copy.settings.devices.backupEncryptedDownloadedToast, 'info');
+      } else if (onExportBackupZip) {
         await onExportBackupZip(scopesArr);
+        onNotify(copy.settings.devices.backupDownloadedToast, 'info');
       } else {
         await onExportBackup();
+        onNotify(copy.settings.devices.backupDownloadedToast, 'info');
       }
-      onNotify(copy.settings.devices.backupDownloadedToast, 'info');
     } catch (err) {
       onNotify(formatLocalizedError(err, locale), 'error');
     } finally {
       setExporting(false);
+    }
+  };
+
+  const verifyEncryptedRestore = async () => {
+    if (!pendingEncryptedRestore || !onRestoreBackupArchive) return;
+    if (!restorePassphrase) {
+      setRestorePassphraseError(copy.settings.devices.restorePassphraseRequiredError);
+      restorePassphraseInputRef.current?.focus();
+      return;
+    }
+    setVerifyingEncryptedRestore(true);
+    setRestorePassphraseError(null);
+    try {
+      const dryResult = await onRestoreBackupArchive({
+        fileBytes: pendingEncryptedRestore.bytes,
+        isZip: false,
+        passphrase: restorePassphrase,
+        dryRun: true,
+      });
+      setPendingRestoreFile({
+        name: pendingEncryptedRestore.name,
+        bytes: pendingEncryptedRestore.bytes,
+        isZip: false,
+        passphrase: restorePassphrase,
+        dryResult,
+      });
+      setPendingEncryptedRestore(null);
+      setRestorePassphrase('');
+      setShowRestorePassphrase(false);
+    } catch (err) {
+      setRestorePassphraseError(formatLocalizedError(err, locale));
+      restorePassphraseInputRef.current?.focus();
+    } finally {
+      setVerifyingEncryptedRestore(false);
     }
   };
 
@@ -774,6 +923,163 @@ export function DeviceDataSection({
           })}
         </div>
 
+        {onExportBackupEncrypted ? (
+          <div className="space-y-2.5 pt-1">
+            <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+              <Checkbox
+                checked={encryptBackup}
+                onChange={(next) => {
+                  setEncryptBackup(next);
+                  if (!next) {
+                    setExportPassphrase('');
+                    setExportPassphraseConfirm('');
+                    setShowExportPassphrase(false);
+                    setExportPassphraseError(null);
+                  }
+                }}
+                ariaLabel={copy.settings.devices.backupEncryptToggle}
+              />
+              <span>{copy.settings.devices.backupEncryptToggle}</span>
+            </label>
+
+            {encryptBackup ? (
+              <div
+                className="rounded-xl p-3.5 space-y-3 text-xs"
+                style={{
+                  background: 'var(--ailora-surface-paper)',
+                  border: '1px solid var(--ailora-border-subtle)',
+                }}
+              >
+                <p
+                  id={exportPassphraseHintId}
+                  className="m-0 leading-relaxed"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {copy.settings.devices.backupPassphraseHint}
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-0.5">
+                  <div className="space-y-1.5">
+                    <label htmlFor={exportPassphraseId} className="block font-medium">
+                      {copy.settings.devices.backupPassphraseLabel}
+                    </label>
+                    <div className="settings-secret-wrap">
+                      <input
+                        ref={exportPassphraseInputRef}
+                        id={exportPassphraseId}
+                        type={showExportPassphrase ? 'text' : 'password'}
+                        value={exportPassphrase}
+                        minLength={8}
+                        maxLength={256}
+                        autoComplete="new-password"
+                        aria-invalid={exportPassphraseError ? 'true' : 'false'}
+                        aria-describedby={
+                          exportPassphraseError
+                            ? `${exportPassphraseHintId} ${exportPassphraseErrorId}`
+                            : exportPassphraseHintId
+                        }
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setExportPassphrase(next);
+                          if (
+                            exportPassphraseError &&
+                            !validateExportPassphrase(next, exportPassphraseConfirm)
+                          ) {
+                            setExportPassphraseError(null);
+                          }
+                        }}
+                        onBlur={() => {
+                          if (exportPassphrase.length > 0 && exportPassphrase.length < 8) {
+                            setExportPassphraseError(
+                              copy.settings.devices.backupPassphraseMinError,
+                            );
+                          }
+                        }}
+                        className="ailora-field w-full px-3 py-2 text-xs"
+                        style={{
+                          background: 'var(--ailora-surface-elevated)',
+                        }}
+                      />
+                      <button
+                        type="button"
+                        aria-pressed={showExportPassphrase}
+                        aria-label={
+                          showExportPassphrase
+                            ? copy.settings.devices.backupHidePassphrase
+                            : copy.settings.devices.backupShowPassphrase
+                        }
+                        onClick={() => setShowExportPassphrase((v) => !v)}
+                        className="settings-secret-toggle"
+                      >
+                        {showExportPassphrase ? (
+                          <EyeOff size={16} aria-hidden="true" />
+                        ) : (
+                          <Eye size={16} aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label htmlFor={exportPassphraseConfirmId} className="block font-medium">
+                      {copy.settings.devices.backupPassphraseConfirmLabel}
+                    </label>
+                    <input
+                      ref={exportPassphraseConfirmRef}
+                      id={exportPassphraseConfirmId}
+                      type={showExportPassphrase ? 'text' : 'password'}
+                      value={exportPassphraseConfirm}
+                      minLength={8}
+                      maxLength={256}
+                      autoComplete="new-password"
+                      aria-invalid={exportPassphraseError ? 'true' : 'false'}
+                      aria-describedby={
+                        exportPassphraseError
+                          ? `${exportPassphraseHintId} ${exportPassphraseErrorId}`
+                          : exportPassphraseHintId
+                      }
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setExportPassphraseConfirm(next);
+                        if (
+                          exportPassphraseError &&
+                          !validateExportPassphrase(exportPassphrase, next)
+                        ) {
+                          setExportPassphraseError(null);
+                        }
+                      }}
+                      onBlur={() => {
+                        if (
+                          exportPassphraseConfirm.length > 0 &&
+                          exportPassphrase !== exportPassphraseConfirm
+                        ) {
+                          setExportPassphraseError(
+                            copy.settings.devices.backupPassphraseMismatchError,
+                          );
+                        }
+                      }}
+                      className="ailora-field w-full px-3 py-2 text-xs"
+                      style={{
+                        background: 'var(--ailora-surface-elevated)',
+                      }}
+                    />
+                  </div>
+                </div>
+                {exportPassphraseError ? (
+                  <div
+                    id={exportPassphraseErrorId}
+                    role="alert"
+                    style={{ color: 'var(--ailora-accent-danger)' }}
+                  >
+                    {exportPassphraseError}
+                  </div>
+                ) : null}
+                <p className="m-0" style={{ color: 'var(--ailora-text-secondary)' }}>
+                  {copy.settings.devices.backupPassphraseWarning}
+                </p>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="flex flex-wrap gap-2 pt-1">
           <button
             type="button"
@@ -803,7 +1109,17 @@ export function DeviceDataSection({
               try {
                 const buf = await file.arrayBuffer();
                 const isZip = file.name.toLowerCase().endsWith('.zip') || file.type.includes('zip');
-                if (onRestoreBackupArchive) {
+                if (onRestoreBackupArchive && isEncryptedBackupBuffer(buf, isZip)) {
+                  setPendingRestoreFile(null);
+                  setPendingEncryptedRestore({ name: file.name, bytes: buf });
+                  setRestorePassphrase('');
+                  setShowRestorePassphrase(false);
+                  setRestorePassphraseError(null);
+                  window.requestAnimationFrame(() => restorePassphraseInputRef.current?.focus());
+                } else if (onRestoreBackupArchive) {
+                  setPendingEncryptedRestore(null);
+                  setRestorePassphrase('');
+                  setRestorePassphraseError(null);
                   const dryResult = await onRestoreBackupArchive({
                     fileBytes: buf,
                     isZip,
@@ -835,9 +1151,106 @@ export function DeviceDataSection({
           </button>
         </div>
 
+        {pendingEncryptedRestore ? (
+          <form
+            className="rounded-xl p-3 space-y-2.5 text-xs"
+            style={{
+              background: 'var(--ailora-surface-paper)',
+              border: '1px solid var(--ailora-border-strong)',
+            }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void verifyEncryptedRestore();
+            }}
+          >
+            <div className="font-medium">
+              {copy.settings.devices.restorePassphrasePrompt} {pendingEncryptedRestore.name}
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor={restorePassphraseId} className="block font-medium">
+                {copy.settings.devices.restorePassphraseLabel}
+              </label>
+              <div className="settings-secret-wrap">
+                <input
+                  ref={restorePassphraseInputRef}
+                  id={restorePassphraseId}
+                  type={showRestorePassphrase ? 'text' : 'password'}
+                  value={restorePassphrase}
+                  maxLength={256}
+                  autoComplete="current-password"
+                  aria-invalid={restorePassphraseError ? 'true' : 'false'}
+                  aria-describedby={restorePassphraseError ? restorePassphraseErrorId : undefined}
+                  onChange={(e) => {
+                    setRestorePassphrase(e.target.value);
+                    if (restorePassphraseError) setRestorePassphraseError(null);
+                  }}
+                  className="ailora-field w-full px-3 py-2 text-xs"
+                  style={{
+                    background: 'var(--ailora-surface-elevated)',
+                  }}
+                />
+                <button
+                  type="button"
+                  aria-pressed={showRestorePassphrase}
+                  aria-label={
+                    showRestorePassphrase
+                      ? copy.settings.devices.backupHidePassphrase
+                      : copy.settings.devices.backupShowPassphrase
+                  }
+                  onClick={() => setShowRestorePassphrase((v) => !v)}
+                  className="settings-secret-toggle"
+                >
+                  {showRestorePassphrase ? (
+                    <EyeOff size={16} aria-hidden="true" />
+                  ) : (
+                    <Eye size={16} aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+            {restorePassphraseError ? (
+              <div
+                id={restorePassphraseErrorId}
+                role="alert"
+                style={{ color: 'var(--ailora-accent-danger)' }}
+              >
+                {restorePassphraseError}
+              </div>
+            ) : null}
+            <div className="flex gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={verifyingEncryptedRestore}
+                className="ailora-btn ailora-btn-pine disabled:opacity-50"
+              >
+                {verifyingEncryptedRestore
+                  ? copy.settings.devices.restoreVerifyingBtn
+                  : copy.settings.devices.restoreVerifyBtn}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingEncryptedRestore(null);
+                  setRestorePassphrase('');
+                  setShowRestorePassphrase(false);
+                  setRestorePassphraseError(null);
+                }}
+                className="ailora-hit rounded-xl px-3 py-1.5 text-xs border-0 cursor-pointer"
+                style={{
+                  background: 'var(--ailora-surface-elevated)',
+                  color: 'var(--ailora-text-secondary)',
+                }}
+              >
+                {copy.settings.devices.cancelBtn}
+              </button>
+            </div>
+          </form>
+        ) : null}
+
         {pendingRestoreFile ? (
           <div
             className="rounded-xl p-3 space-y-2 text-xs"
+            data-testid="backup-restore-precheck"
             style={{
               background: 'var(--ailora-surface-paper)',
               border: '1px solid var(--ailora-border-strong)',
@@ -848,10 +1261,7 @@ export function DeviceDataSection({
               {pendingRestoreFile.name}
             </div>
             <div style={{ color: 'var(--ailora-text-muted)' }}>
-              {Object.entries(pendingRestoreFile.dryResult.counts)
-                .filter(([, cnt]) => cnt > 0)
-                .map(([k, cnt]) => `${k}: ${cnt}`)
-                .join(' · ') || copy.settings.devices.restoreMetadataOnly}
+              {formatRestorePrecheckItems(pendingRestoreFile.dryResult.counts, copy)}
             </div>
             <div className="flex gap-2 pt-1">
               <button
@@ -864,6 +1274,9 @@ export function DeviceDataSection({
                     await onRestoreBackupArchive({
                       fileBytes: pendingRestoreFile.bytes,
                       isZip: pendingRestoreFile.isZip,
+                      ...(pendingRestoreFile.passphrase
+                        ? { passphrase: pendingRestoreFile.passphrase }
+                        : {}),
                       dryRun: false,
                     });
                     setPendingRestoreFile(null);
@@ -881,7 +1294,7 @@ export function DeviceDataSection({
               <button
                 type="button"
                 onClick={() => setPendingRestoreFile(null)}
-                className="rounded-xl px-3 py-1.5 text-xs border-0 cursor-pointer"
+                className="ailora-hit rounded-xl px-3 py-1.5 text-xs border-0 cursor-pointer"
                 style={{
                   background: 'var(--ailora-surface-elevated)',
                   color: 'var(--ailora-text-secondary)',

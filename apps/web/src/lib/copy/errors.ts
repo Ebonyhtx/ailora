@@ -42,6 +42,7 @@ export const ERRORS_ZH: ErrorsCopy = {
     ERR_LLM_TIMEOUT: '模型响应超时，请稍后再试',
     ERR_MODEL_CONFIG_CORRUPT: '模型配置已损坏，请从备份恢复或重新保存模型配置',
     ERR_VAULT_LOCKED: '安全箱暂未解锁，请先检查配置状态',
+    ERR_VAULT_DECRYPT_FAILED: '口令不正确，或备份文件已损坏，请核对后再试',
     ERR_SANDBOX_BROKER_UNAVAILABLE: '隔离沙盒暂时不可用，请稍后再试',
     ERR_SANDBOX_IMAGE_MISSING: '隔离沙盒镜像尚未就绪，请联系管理员稍后再试',
     ERR_SANDBOX_BUILD_NETWORK_DISABLED:
@@ -86,6 +87,8 @@ export const ERRORS_EN: ErrorsCopy = {
     ERR_MODEL_CONFIG_CORRUPT:
       'The model configuration is corrupt. Restore a backup or save a new configuration.',
     ERR_VAULT_LOCKED: 'Credential vault is currently locked.',
+    ERR_VAULT_DECRYPT_FAILED:
+      'Incorrect passphrase or corrupted backup file. Please check and try again.',
     ERR_SANDBOX_BROKER_UNAVAILABLE:
       'The isolated sandbox is temporarily unavailable. Please try again.',
     ERR_SANDBOX_IMAGE_MISSING:

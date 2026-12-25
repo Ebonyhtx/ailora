@@ -12,7 +12,7 @@ import { ChatStream } from '../components/ChatStream.js';
 import { CompanionPanel } from '../components/CompanionPanel.js';
 import { FootprintDetailDialog } from '../components/FootprintDetailDialog.js';
 import { ReceiptDrawer } from '../components/ReceiptDrawer.js';
-import { DecisionPortSection } from '../components/settings/DecisionPortSection.js';
+import { ModelsSection } from '../components/settings/ModelsSection.js';
 import { MemoryRhythmSection } from '../components/settings/MemoryRhythmSection.js';
 import { getSettingsCopy } from '../lib/copy/settings-bundle.js';
 import { getCopy } from '../lib/i18n.js';
@@ -347,126 +347,20 @@ describe('Phase 1 web UI (ADR-0070)', () => {
     expect(onCompanionReceipt).toHaveBeenCalledWith('msg_a');
   });
 
-  it('keeps DecisionPort off by default and auto-saves only valid HTTPS + cred:// configs', async () => {
-    const putBodies: Array<Record<string, unknown>> = [];
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/settings/decision-port') {
-        if ((init?.method ?? 'GET').toUpperCase() === 'PUT') {
-          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-          putBodies.push(body);
-          return jsonResponse({ config: body, vault_unlocked: true });
-        }
-        return jsonResponse({
-          config: { mode: 'off', timeout_ms: 5000 },
-          vault_unlocked: true,
-        });
-      }
-      return jsonResponse({});
-    });
-    vi.stubGlobal('fetch', fetchMock);
-    render(<DecisionPortSection locale="zh-CN" onNotify={vi.fn()} />);
-    const toggle = await screen.findByRole('switch', { name: '启用外部快速选择' });
-    await waitFor(() => {
-      expect(toggle.getAttribute('aria-disabled')).not.toBe('true');
-    });
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
-    expect(screen.queryByLabelText('HTTPS 地址')).toBeNull();
-
-    fireEvent.click(toggle);
-    // Behavior switch requires a second confirmation before revealing/activating fields.
-    expect(screen.queryByLabelText('HTTPS 地址')).toBeNull();
-    expect(screen.getByText('开启外部快速选择？')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '确认开启' }));
-    expect(screen.getByLabelText('HTTPS 地址')).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toContain('https://');
-
-    const urlInput = screen.getByLabelText('HTTPS 地址');
-    fireEvent.change(urlInput, { target: { value: 'http://insecure.example.com/select' } });
-    fireEvent.change(screen.getByLabelText('模型名'), { target: { value: 'dom-mini' } });
-    expect(screen.getByRole('alert').textContent).toContain('https://');
-    await new Promise((resolve) => setTimeout(resolve, 450));
-    expect(putBodies).toHaveLength(0);
-
-    fireEvent.change(urlInput, { target: { value: 'https://decision.example.com/v1/select' } });
-    fireEvent.change(screen.getByLabelText('凭据句柄（可选）'), {
-      target: { value: 'sk-raw-secret' },
-    });
-    expect(screen.getByRole('alert').textContent).toContain('cred://');
-    await new Promise((resolve) => setTimeout(resolve, 450));
-    expect(putBodies).toHaveLength(0);
-
-    fireEvent.change(screen.getByLabelText('凭据句柄（可选）'), {
-      target: { value: 'cred://decision' },
-    });
-    await waitFor(() => {
-      expect(putBodies).toHaveLength(1);
-    });
-    expect(putBodies[0]).toEqual({
-      mode: 'compatible_http',
-      base_url: 'https://decision.example.com/v1/select',
-      model: 'dom-mini',
-      api_key_ref: 'cred://decision',
-      timeout_ms: 5000,
-    });
-    await waitFor(() => {
-      expect(screen.getByText('已自动保存')).toBeTruthy();
-      expect(
-        screen.getByRole('switch', { name: '启用外部快速选择' }).getAttribute('aria-disabled'),
-      ).not.toBe('true');
-    });
-
-    fireEvent.click(screen.getByRole('switch', { name: '启用外部快速选择' }));
-    expect(putBodies).toHaveLength(1);
-    expect(screen.getByText('关闭外部快速选择？')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '确认关闭' }));
-    await waitFor(() => {
-      expect(putBodies).toHaveLength(2);
-    });
-    expect(putBodies[1]).toEqual({ mode: 'off', timeout_ms: 5000 });
-    expect(screen.queryByLabelText('HTTPS 地址')).toBeNull();
-  });
-
-  it('rolls the DecisionPort switch back when turning it off fails to save', async () => {
-    let putCalls = 0;
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/settings/decision-port') {
-        if ((init?.method ?? 'GET').toUpperCase() === 'PUT') {
-          putCalls += 1;
-          return jsonResponse({ error: { code: 'ERR_INTERNAL', message: 'save failed' } }, 500);
-        }
-        return jsonResponse({
-          config: {
-            mode: 'compatible_http',
-            base_url: 'https://decision.example.com/v1/select',
-            model: 'dom-mini',
-            api_key_ref: 'cred://decision',
-            timeout_ms: 5000,
-          },
-          vault_unlocked: true,
-        });
-      }
-      return jsonResponse({});
-    });
-    vi.stubGlobal('fetch', fetchMock);
-    render(<DecisionPortSection locale="zh-CN" onNotify={vi.fn()} />);
-    const toggle = await screen.findByRole('switch', { name: '启用外部快速选择' });
-    await waitFor(() => {
-      expect(toggle.getAttribute('aria-disabled')).not.toBe('true');
-      expect(toggle.getAttribute('aria-checked')).toBe('true');
-    });
-    fireEvent.click(toggle);
-    fireEvent.click(screen.getByRole('button', { name: '确认关闭' }));
-    await waitFor(() => {
-      expect(putCalls).toBe(1);
-      expect(screen.getByRole('alert')).toBeTruthy();
-    });
-    await waitFor(() => {
-      const current = screen.getByRole('switch', { name: '启用外部快速选择' });
-      expect(current.getAttribute('aria-checked')).toBe('true');
-      expect(screen.getByLabelText('HTTPS 地址')).toBeTruthy();
-    });
+  it('ADR-0090: retires unwired DecisionPort UI from Settings -> Models', () => {
+    render(
+      <ModelsSection
+        locale="zh-CN"
+        modelConfig={null}
+        onSaveModelConfig={vi.fn(async () => undefined)}
+        onTestModel={vi.fn(async () => ({ ok: true }))}
+        onNotify={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText('外部快速选择')).toBeNull();
+    expect(
+      screen.queryByRole('switch', { name: /外部快速选择|external quick selection/i }),
+    ).toBeNull();
   });
 
   it('shows read-only context status in the memory settings tab', async () => {

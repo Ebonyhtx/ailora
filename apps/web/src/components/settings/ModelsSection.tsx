@@ -43,7 +43,6 @@ import {
 } from './model-section-helpers.js';
 import { ModelProviderPicker } from './ModelProviderPicker.js';
 import { ProviderLogo } from '../ProviderLogo.js';
-import { DecisionPortSection } from './DecisionPortSection.js';
 
 export function scrubReasoningLevelForChoices(
   level: ReasoningEffort | undefined,
@@ -1305,8 +1304,6 @@ export function ModelsSection({
           </div>
         </section>
       ) : null}
-
-      <DecisionPortSection locale={locale} onNotify={onNotify} />
 
       <ModelProviderPicker
         open={pickerOpen}

@@ -8061,6 +8061,436 @@ describe('declarative light interaction blocks (ADR-0080)', () => {
       rmSync(restartDir, { recursive: true, force: true });
     }
   });
+
+  it('ADR-0090: POST /api/approvals/:id/decide supports changes_requested without cancelling the run, and GET /api/runs exposes paused_reason & spent_cost_usd', async () => {
+    const ctx = createTestServer();
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({ name: 'Phase1B QA', platform: 'web' });
+      const authHeaders = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      const nowIso = new Date().toISOString();
+
+      // 1. Create a run waiting on a payment approval
+      const { run } = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'p1b-pay-run-1',
+        trace_id: 'tr_p1b_pay',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '预订车票',
+        intent: '帮我预订车票',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: {
+          max_rounds: 15,
+          max_cost_usd: 2.5,
+          timeout_ms: 120_000,
+          durability: 'async',
+        },
+        input_refs: [],
+      });
+      ctx.runStore.transitionRun(run.id, 'running', { reason: 'start' });
+      ctx.runStore.transitionRun(run.id, 'awaiting_approval', { reason: 'payment_confirm' });
+      ctx.db
+        .prepare(
+          `INSERT INTO approvals
+             (id, run_id, card_message_id, connector, destination, use_case, impact_summary, scope, risk_tier, status, created_at)
+           VALUES ('apr_p1b_pay', ?, 'msg_p1b_card', 'browser', 'tickets.example', 'payment_submit', '确认支付 $120', 'once', 'high', 'pending', ?)`,
+        )
+        .run(run.id, nowIso);
+
+      // Invalid: comment on approve is rejected
+      const badCommentRes = await ctx.app.request('/api/approvals/apr_p1b_pay/decide', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ decision: 'approved', comment: '不应允许' }),
+      });
+      expect(badCommentRes.status).toBe(400);
+
+      // Invalid: remember_offer_id on changes_requested is rejected
+      const badRememberRes = await ctx.app.request('/api/approvals/apr_p1b_pay/decide', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ decision: 'changes_requested', remember_offer_id: 'offer_1' }),
+      });
+      expect(badRememberRes.status).toBe(400);
+
+      // Valid: changes_requested denies the old approval, resumes the run, and enqueues steer
+      const changeRes = await ctx.app.request('/api/approvals/apr_p1b_pay/decide', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          decision: 'changes_requested',
+          scope: 'once',
+          comment: '改成二等座，价格控制在 $80 以内',
+        }),
+      });
+      expect(changeRes.status).toBe(200);
+      const updatedApproval = (await changeRes.json()) as { id: string; status: string };
+      expect(updatedApproval.status).toBe('denied');
+
+      const refreshedRun = ctx.runStore.requireRun(run.id);
+      expect(refreshedRun.status).toBe('running');
+      expect(ctx.runStore.getLatestCheckpoint(run.id)?.nextStep).toBe('resume_worker');
+
+      const steerRow = ctx.db
+        .prepare(
+          "SELECT signal_type, payload_json FROM router_signals WHERE run_id = ? AND signal_type = 'worker.steer' ORDER BY created_at DESC LIMIT 1",
+        )
+        .get(run.id) as { signal_type: string; payload_json: string } | undefined;
+      expect(steerRow).toBeTruthy();
+      expect(steerRow?.payload_json).toContain('改成二等座');
+
+      const auditRow = ctx.db
+        .prepare(
+          "SELECT action, metadata_json FROM audit_logs WHERE action = 'approval.changes_requested' AND target_ref = ? LIMIT 1",
+        )
+        .get('apr_p1b_pay') as { action: string; metadata_json: string } | undefined;
+      expect(auditRow).toBeTruthy();
+      expect(auditRow?.metadata_json).toContain('"has_comment":true');
+      expect(auditRow?.metadata_json).not.toContain('改成二等座');
+
+      // 2. Budget-paused run exposes paused_reason & spent_cost_usd across subtree + verifier runs
+      const { run: pausedRun } = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'p1b-budget-run-1',
+        trace_id: 'tr_p1b_budget',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '长文档分析',
+        intent: '分析长文档',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: {
+          max_rounds: 15,
+          max_cost_usd: 1.0,
+          timeout_ms: 120_000,
+          durability: 'async',
+        },
+        input_refs: [],
+      });
+      ctx.runStore.transitionRun(pausedRun.id, 'running', { reason: 'start' });
+      ctx.runStore.transitionRun(pausedRun.id, 'paused', { reason: 'budget_checkpoint' });
+      ctx.db
+        .prepare(
+          `INSERT INTO task_acceptance_state (root_run_id, paused_reason, updated_at)
+           VALUES (?, 'budget_checkpoint', ?)`,
+        )
+        .run(pausedRun.id, nowIso);
+      ctx.db
+        .prepare(
+          `INSERT INTO model_usage (id, run_id, plane, provider, model, input_tokens, output_tokens, cache_read_tokens, latency_ms, cost_usd, created_at)
+           VALUES ('mu_p1b_1', ?, 'orchestrator', 'openai', 'gpt-4o-mini', 1000, 500, 0, 200, 0.72, ?)`,
+        )
+        .run(pausedRun.id, nowIso);
+      const { run: pausedChild } = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'p1b-budget-child-1',
+        trace_id: 'tr_p1b_budget',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '子任务分析',
+        intent: '分析子章节',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: {
+          max_rounds: 10,
+          max_cost_usd: 0.5,
+          timeout_ms: 60_000,
+          durability: 'async',
+        },
+        input_refs: [],
+      });
+      ctx.db
+        .prepare('UPDATE runs SET parent_run_id = ? WHERE id = ?')
+        .run(pausedRun.id, pausedChild.id);
+      ctx.db
+        .prepare(
+          `INSERT INTO model_usage (id, run_id, plane, provider, model, input_tokens, output_tokens, cache_read_tokens, latency_ms, cost_usd, created_at)
+           VALUES ('mu_p1b_child', ?, 'orchestrator', 'openai', 'gpt-4o-mini', 500, 200, 0, 150, 0.14, ?)`,
+        )
+        .run(pausedChild.id, nowIso);
+      const { run: verifierRun } = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'p1b-budget-verifier-1',
+        trace_id: 'tr_p1b_budget',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '复核验收',
+        intent: '复核长文档分析',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: {
+          max_rounds: 6,
+          max_cost_usd: 0.3,
+          timeout_ms: 60_000,
+          durability: 'async',
+        },
+        input_refs: [],
+      });
+      ctx.db
+        .prepare(
+          `INSERT INTO verification_decisions
+             (verification_id, run_id, handoff_id, verdict, checked_at, verifier_run_id, created_at)
+           VALUES ('vd_p1b_1', ?, 'ho_p1b_1', 'needs_fix', ?, ?, ?)`,
+        )
+        .run(pausedRun.id, nowIso, verifierRun.id, nowIso);
+      ctx.db
+        .prepare(
+          `INSERT INTO model_usage (id, run_id, plane, provider, model, input_tokens, output_tokens, cache_read_tokens, latency_ms, cost_usd, created_at)
+           VALUES ('mu_p1b_ver', ?, 'orchestrator', 'openai', 'gpt-4o-mini', 300, 100, 0, 120, 0.09, ?)`,
+        )
+        .run(verifierRun.id, nowIso);
+
+      const listRes = await ctx.app.request('/api/runs', { headers: authHeaders });
+      expect(listRes.status).toBe(200);
+      const listJson = (await listRes.json()) as {
+        items: Array<{ id: string; paused_reason?: string | null }>;
+      };
+      expect(listJson.items.find((r) => r.id === pausedRun.id)?.paused_reason).toBe(
+        'budget_checkpoint',
+      );
+
+      const detailRes = await ctx.app.request(`/api/runs/${pausedRun.id}`, {
+        headers: authHeaders,
+      });
+      expect(detailRes.status).toBe(200);
+      const detailJson = (await detailRes.json()) as {
+        run: { paused_reason?: string | null; spent_cost_usd?: number; max_cost_usd?: number };
+      };
+      expect(detailJson.run.paused_reason).toBe('budget_checkpoint');
+      expect(detailJson.run.spent_cost_usd).toBeCloseTo(0.95, 4);
+      expect(detailJson.run.max_cost_usd).toBeCloseTo(1.0, 4);
+
+      // Resuming the budget-paused run clears paused_reason in both list and detail responses
+      const resumeBudgetRes = await ctx.app.request(`/api/runs/${pausedRun.id}/resume`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ mode: 'resume', additional_budget_usd: 2.0 }),
+      });
+      expect(resumeBudgetRes.status).toBe(200);
+      const afterResumeList = (await (
+        await ctx.app.request('/api/runs', { headers: authHeaders })
+      ).json()) as {
+        items: Array<{ id: string; status: string; paused_reason?: string | null }>;
+      };
+      expect(afterResumeList.items.find((r) => r.id === pausedRun.id)?.paused_reason ?? null).toBe(
+        null,
+      );
+
+      // 3. changes_requested rejects mcp_elicitation, ACP runner permission, non-waiting runs (atomically), and elicitation_content on deny
+      ctx.db
+        .prepare(
+          `INSERT INTO approvals
+             (id, run_id, card_message_id, connector, destination, use_case, impact_summary, scope, risk_tier, status, created_at)
+           VALUES ('apr_p1b_mcp', ?, 'msg_p1b_mcp', 'mcp', 'server', 'mcp_elicitation', 'MCP elicitation', 'once', 'medium', 'pending', ?)`,
+        )
+        .run(run.id, nowIso);
+      const mcpChangeRes = await ctx.app.request('/api/approvals/apr_p1b_mcp/decide', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ decision: 'changes_requested', comment: '改参数' }),
+      });
+      expect(mcpChangeRes.status).toBe(400);
+      const mcpDenyWithElicit = await ctx.app.request('/api/approvals/apr_p1b_mcp/decide', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ decision: 'denied', elicitation_content: { a: 1 } }),
+      });
+      expect(mcpDenyWithElicit.status).toBe(400);
+
+      ctx.db
+        .prepare(
+          `INSERT INTO approvals
+             (id, run_id, card_message_id, connector, destination, use_case, impact_summary, context_json, scope, risk_tier, status, created_at)
+           VALUES ('apr_p1b_acp', ?, 'msg_p1b_acp', 'acp', 'runner', 'tool_call', 'ACP perm', ?, 'once', 'high', 'pending', ?)`,
+        )
+        .run(
+          run.id,
+          JSON.stringify({ action_context: { runner_permission_request_id: 'req_acp_1' } }),
+          nowIso,
+        );
+      const acpChangeRes = await ctx.app.request('/api/approvals/apr_p1b_acp/decide', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ decision: 'changes_requested', comment: '改一下' }),
+      });
+      expect(acpChangeRes.status).toBe(400);
+
+      // Non-waiting run (run is already 'running') rejects changes_requested and keeps approval 'pending' atomically
+      ctx.db
+        .prepare(
+          `INSERT INTO approvals
+             (id, run_id, card_message_id, connector, destination, use_case, impact_summary, scope, risk_tier, status, created_at)
+           VALUES ('apr_p1b_nonwait', ?, 'msg_p1b_nw', 'browser', 'shop.example', 'payment_submit', '确认支付', 'once', 'high', 'pending', ?)`,
+        )
+        .run(run.id, nowIso);
+      const nonWaitRes = await ctx.app.request('/api/approvals/apr_p1b_nonwait/decide', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ decision: 'changes_requested', comment: '再看看' }),
+      });
+      expect(nonWaitRes.status).toBe(409);
+      const stillPending = ctx.db
+        .prepare("SELECT status FROM approvals WHERE id = 'apr_p1b_nonwait'")
+        .get() as { status: string };
+      expect(stillPending.status).toBe('pending');
+
+      // Expired approval on changes_requested commits 'expired' status consistently with approve/deny
+      const pastIso = new Date(Date.now() - 60_000).toISOString();
+      ctx.db
+        .prepare(
+          `INSERT INTO approvals
+             (id, run_id, card_message_id, connector, destination, use_case, impact_summary, scope, risk_tier, status, expires_at, created_at)
+           VALUES ('apr_p1b_exp', ?, 'msg_p1b_exp', 'browser', 'shop.example', 'payment_submit', '确认支付', 'once', 'high', 'pending', ?, ?)`,
+        )
+        .run(run.id, pastIso, pastIso);
+      const expRes = await ctx.app.request('/api/approvals/apr_p1b_exp/decide', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ decision: 'changes_requested', comment: '改一下' }),
+      });
+      expect(expRes.status).toBe(409);
+      const expiredRow = ctx.db
+        .prepare("SELECT status FROM approvals WHERE id = 'apr_p1b_exp'")
+        .get() as { status: string };
+      expect(expiredRow.status).toBe('expired');
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it('ADR-0090: POST /api/runs/:id/resume preserves paused_reason when runControl fails so budget retry is never locked out', async () => {
+    let allowResume = false;
+    const ctx = createTestServer({
+      runControl: async ({ runId }) => {
+        if (!allowResume) return { ok: false, error: 'worker busy' };
+        ctx.runStore.transitionRun(runId, 'running', { reason: 'user_resumed' });
+        return { ok: true, run_id: runId, mode: 'resume' };
+      },
+    });
+    try {
+      const creds = ctx.auth.issueDeviceCredentials({
+        name: 'Phase1B ResumeGuard',
+        platform: 'web',
+      });
+      const authHeaders = {
+        authorization: `Bearer ${creds.deviceToken}`,
+        'content-type': 'application/json',
+      };
+      const nowIso = new Date().toISOString();
+      const { run } = ctx.runStore.spawnRun({
+        schema_version: '1.0',
+        idempotency_key: 'p1b-resume-guard-1',
+        trace_id: 'tr_p1b_rg',
+        thread_id: 'thread_main',
+        session_key: 'ailora:web:thread_main',
+        title: '预算暂停保护测试',
+        intent: '测试恢复失败不清空 paused_reason',
+        acceptance_criteria: [],
+        mode: 'react',
+        credential_scope: [],
+        constraints: {
+          max_rounds: 15,
+          max_cost_usd: 1.0,
+          timeout_ms: 120_000,
+          durability: 'async',
+        },
+        input_refs: [],
+      });
+      ctx.runStore.transitionRun(run.id, 'running', { reason: 'start' });
+      ctx.runStore.transitionRun(run.id, 'paused', { reason: 'budget_checkpoint' });
+      const budgetJson = {
+        version: 1,
+        tier: 'standard',
+        elasticity: 1.0,
+        reference: { calls: 80, time_ms: 480_000 },
+        soft: { calls: 80, time_ms: 480_000, cost_usd: null },
+        hard: { cost_usd: 0.8, remaining_task_usd: 0.8 },
+        consumed: { calls: 80, cost_usd: 0.2, time_ms: 1200 },
+        continuations: 1,
+        user_added: { cost_usd: 0 },
+        checkpoint: {
+          state: 'budget_checkpoint',
+          last_at: nowIso,
+          reason: 'soft_checkpoint_no_progress',
+        },
+      };
+      ctx.db
+        .prepare(
+          `INSERT INTO task_acceptance_state (root_run_id, paused_reason, evaluator_budget_json, updated_at)
+           VALUES (?, 'budget_checkpoint', ?, ?)`,
+        )
+        .run(run.id, JSON.stringify(budgetJson), nowIso);
+
+      // Failed budget-extended resume must NOT mutate paused_reason, max_cost_usd, evaluator_budget_json, or audit_logs
+      const failedRes = await ctx.app.request(`/api/runs/${run.id}/resume`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ mode: 'resume', additional_budget_usd: 1.5 }),
+      });
+      expect(failedRes.status).toBe(409);
+      expect(ctx.runStore.requireRun(run.id).max_cost_usd).toBeCloseTo(1.0, 4);
+      const stillBudgetPaused = ctx.db
+        .prepare(
+          'SELECT paused_reason, evaluator_budget_json FROM task_acceptance_state WHERE root_run_id = ?',
+        )
+        .get(run.id) as { paused_reason: string | null; evaluator_budget_json: string };
+      expect(stillBudgetPaused.paused_reason).toBe('budget_checkpoint');
+      const untouchedBudget = JSON.parse(stillBudgetPaused.evaluator_budget_json) as {
+        user_added: { cost_usd: number };
+        checkpoint: { state: string };
+      };
+      expect(untouchedBudget.user_added.cost_usd).toBe(0);
+      expect(untouchedBudget.checkpoint.state).toBe('budget_checkpoint');
+      const auditCountAfterFail = (
+        ctx.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'run.budget_extended' AND target_ref = ?",
+          )
+          .get(run.id) as { cnt: number }
+      ).cnt;
+      expect(auditCountAfterFail).toBe(0);
+
+      // Subsequent budget-extended resume succeeds and applies +1.5 exactly ONCE
+      allowResume = true;
+      const okRes = await ctx.app.request(`/api/runs/${run.id}/resume`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ mode: 'resume', additional_budget_usd: 1.5 }),
+      });
+      expect(okRes.status).toBe(200);
+      expect(ctx.runStore.requireRun(run.id).max_cost_usd).toBeCloseTo(2.5, 4);
+      const clearedRow = ctx.db
+        .prepare(
+          'SELECT paused_reason, evaluator_budget_json FROM task_acceptance_state WHERE root_run_id = ?',
+        )
+        .get(run.id) as { paused_reason: string | null; evaluator_budget_json: string };
+      expect(clearedRow.paused_reason).toBeNull();
+      const extendedBudget = JSON.parse(clearedRow.evaluator_budget_json) as {
+        user_added: { cost_usd: number };
+        checkpoint: { state: string };
+      };
+      expect(extendedBudget.user_added.cost_usd).toBeCloseTo(1.5, 4);
+      expect(extendedBudget.checkpoint.state).toBe('continued');
+      const auditCountAfterOk = (
+        ctx.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM audit_logs WHERE action = 'run.budget_extended' AND target_ref = ?",
+          )
+          .get(run.id) as { cnt: number }
+      ).cnt;
+      expect(auditCountAfterOk).toBe(1);
+    } finally {
+      ctx.cleanup();
+    }
+  });
 });
 
 describe('deriveDelegatedTitle', () => {

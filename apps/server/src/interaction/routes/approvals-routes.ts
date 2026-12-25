@@ -31,7 +31,12 @@ import {
   onImmediateTxRollback,
   withImmediateTx,
 } from '../../db/index.js';
-import { parseRunRecoveryState } from '../../orchestrator/index.js';
+import {
+  enqueueSteer,
+  getRootRunId,
+  incrementHumanChangesRequested,
+  parseRunRecoveryState,
+} from '../../orchestrator/index.js';
 import { applyTrashReminderDecision } from '../../steward/index.js';
 import {
   cancelPendingElicitationApproval,
@@ -48,7 +53,8 @@ import {
 
 const ApprovalDecideRouteSchema = z
   .object({
-    decision: z.enum(['approve', 'deny', 'approved', 'denied']),
+    decision: z.enum(['approve', 'deny', 'approved', 'denied', 'changes_requested']),
+    comment: z.string().max(4000).optional(),
     scope: z.enum(['once']).optional(),
     decided_by_device_id: z.string().min(1).max(128).optional(),
     remember_offer_id: z.string().min(1).max(128).optional(),
@@ -839,8 +845,19 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
     const body = await parseJsonRequest(c, ApprovalDecideRouteSchema);
     const approvalId = c.req.param('id');
     const session = c.get('session');
+    const isChangesRequested = body.decision === 'changes_requested';
+    const changeComment = body.comment?.trim() ?? '';
+    if (body.comment !== undefined && !isChangesRequested) {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'comment is only valid when decision is changes_requested',
+      );
+    }
     const normalizedDecision =
       body.decision === 'approve' || body.decision === 'approved' ? 'approve' : 'deny';
+    if (body.remember_offer_id && normalizedDecision !== 'approve') {
+      throw new AiloraError('ERR_VALIDATION', 'A remember option requires an approval');
+    }
     const actorDeviceId = session?.deviceId ?? body.decided_by_device_id ?? 'user';
     const before = deps.approvalGate.getById(approvalId);
     if (!before) throw new AiloraError('ERR_NOT_FOUND', `Approval "${approvalId}" not found`);
@@ -865,6 +882,42 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
         throw new AiloraError('ERR_VALIDATION', 'A remember option requires an approval');
       }
       legacyGrant = buildLegacyRememberGrant(deps.db, before, legacyModes[0]!, Date.now());
+    }
+
+    if (body.elicitation_content !== undefined && normalizedDecision !== 'approve') {
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'elicitation_content is only valid when approving an mcp_elicitation approval',
+      );
+    }
+
+    if (isChangesRequested) {
+      if (before.use_case === 'mcp_elicitation') {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'changes_requested is not supported for mcp_elicitation approvals',
+        );
+      }
+      const rawContextRow = deps.db
+        .prepare('SELECT context_json FROM approvals WHERE id = ?')
+        .get(approvalId) as { context_json: string | null } | undefined;
+      const actionContext = parseApprovalActionContext(rawContextRow?.context_json);
+      if (
+        actionContext &&
+        typeof actionContext['runner_permission_request_id'] === 'string' &&
+        actionContext['runner_permission_request_id'].trim().length > 0
+      ) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'changes_requested is not supported for external runner permission approvals',
+        );
+      }
+      if (!before.run_id) {
+        throw new AiloraError(
+          'ERR_CONFLICT',
+          'changes_requested requires an active waiting run linked to this approval',
+        );
+      }
     }
 
     let pendingElicitationHandle: string | null = null;
@@ -899,6 +952,109 @@ export function registerApprovalsRoutes(app: Hono<HonoEnv>, deps: InteractionRou
         'ERR_VALIDATION',
         'elicitation_content is only valid for mcp_elicitation approvals',
       );
+    }
+
+    if (isChangesRequested) {
+      const nowIso = new Date().toISOString();
+      const nowMs = Date.parse(nowIso);
+      if (
+        before.status === 'pending' &&
+        before.expires_at &&
+        Number.isFinite(Date.parse(before.expires_at)) &&
+        Date.parse(before.expires_at) <= nowMs
+      ) {
+        // Commit expiry outside the outer transaction so expired status persists consistently with approve/deny.
+        deps.approvalGate.decideApproval(
+          approvalId,
+          { decision: 'deny', decided_by_device_id: actorDeviceId },
+          { nowMs },
+        );
+      }
+      const txResult = withImmediateTx(deps.db, () => {
+        const linkedRun = before.run_id ? deps.runStore.getRunById(before.run_id) : null;
+        if (
+          !linkedRun ||
+          (linkedRun.status !== 'awaiting_approval' && linkedRun.status !== 'interrupted')
+        ) {
+          throw new AiloraError(
+            'ERR_CONFLICT',
+            'changes_requested requires a linked run in awaiting_approval or interrupted state',
+          );
+        }
+        const decided = deps.approvalGate.decideApproval(
+          approvalId,
+          {
+            decision: 'deny',
+            ...(body.scope ? { scope: body.scope } : {}),
+            decided_by_device_id: actorDeviceId,
+          },
+          { nowMs: Date.parse(nowIso) },
+        );
+        appendAuditLog(deps.db, {
+          actor: actorDeviceId,
+          plane: 'approval',
+          action: 'approval.changes_requested',
+          targetRef: decided.id,
+          metadata: {
+            run_id: decided.run_id ?? null,
+            checkpoint_id: decided.checkpoint_id ?? null,
+            has_comment: Boolean(changeComment),
+            device_id: actorDeviceId,
+          },
+          timestamp: nowIso,
+        });
+        const wasInterrupted = linkedRun.status === 'interrupted';
+        const instruction = `用户对当前待确认操作提出了修改意见：${
+          changeComment || '请根据上下文调整方案或金额后再重新发起确认'
+        }`.slice(0, 2000);
+        deps.runStore.transitionRun(linkedRun.id, 'running', {
+          reason: 'approval_changes_requested',
+          leaseOwner: 'resume_pending',
+          leaseExpiresAt: new Date(Date.parse(nowIso) + 120_000).toISOString(),
+          nextStep: 'resume_worker',
+          checkpointState: {
+            approval_decision: {
+              approval_id: decided.id,
+              decision: 'changes_requested',
+              ...(decided.checkpoint_id ? { checkpoint_id: decided.checkpoint_id } : {}),
+              has_comment: Boolean(changeComment),
+            },
+          },
+          ...(wasInterrupted
+            ? {
+                recoveryState: {
+                  ...parseRunRecoveryState(linkedRun.recovery_state_json),
+                  resumed_at: nowIso,
+                },
+              }
+            : {}),
+          nowIso,
+        });
+        enqueueSteer(deps.db, {
+          runId: linkedRun.id,
+          threadId: linkedRun.thread_id,
+          instruction,
+          via: 'approval_changes_requested',
+          ...(decided.checkpoint_id ? { checkpointId: decided.checkpoint_id } : {}),
+          nowIso,
+        });
+        incrementHumanChangesRequested(deps.db, getRootRunId(deps.db, linkedRun.id));
+        return { updated: decided, linkedRun };
+      });
+      if (deps.onRunResumed) {
+        deps.onRunResumed();
+      } else {
+        deps.onApprovalDecided?.(txResult.updated);
+      }
+      deps.progress?.note({
+        threadId: txResult.linkedRun.thread_id,
+        runId: txResult.linkedRun.id,
+        state: 'working',
+        reason: 'approval_changes_requested',
+        isRoot: !txResult.linkedRun.parent_run_id,
+      });
+      deps.wsHub.flushPendingEvents();
+      return c.json(txResult.updated);
     }
 
     const updated = deps.approvalGate.decideApproval(

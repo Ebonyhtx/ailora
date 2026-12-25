@@ -382,6 +382,23 @@ export interface SettingsCopy {
     readonly backupScopes: Readonly<Record<BackupScope, string>>;
     readonly backupItemCountTemplate: string;
     readonly backupDownloadedToast: string;
+    readonly backupEncryptedDownloadedToast: string;
+    readonly backupEncryptToggle: string;
+    readonly backupPassphraseLabel: string;
+    readonly backupPassphraseConfirmLabel: string;
+    readonly backupPassphraseHint: string;
+    readonly backupPassphraseMinError: string;
+    readonly backupPassphraseMismatchError: string;
+    readonly backupPassphraseWarning: string;
+    readonly backupShowPassphrase: string;
+    readonly backupHidePassphrase: string;
+    readonly restorePassphrasePrompt: string;
+    readonly restorePassphraseLabel: string;
+    readonly restorePassphraseRequiredError: string;
+    readonly restoreVerifyBtn: string;
+    readonly restoreVerifyingBtn: string;
+    readonly restoreCountLabels: Readonly<Record<string, string>>;
+    readonly restoreCountFallback: string;
     readonly restorePrecheckPrefix: string;
     readonly restoreMetadataOnly: string;
     readonly restoreConfirmBtn: string;
@@ -861,6 +878,52 @@ export const SETTINGS_ZH: SettingsCopy = {
     },
     backupItemCountTemplate: '{count} 项',
     backupDownloadedToast: '备份压缩包已生成并下载。',
+    backupEncryptedDownloadedToast: '加密备份已生成并下载。',
+    backupEncryptToggle: '用口令加密这份备份',
+    backupPassphraseLabel: '设置备份口令',
+    backupPassphraseConfirmLabel: '再次输入口令',
+    backupPassphraseHint: '至少 8 个字符；恢复这份备份时需要输入同一口令。',
+    backupPassphraseMinError: '口令至少需要 8 个字符。',
+    backupPassphraseMismatchError: '两次输入的口令不一致。',
+    backupPassphraseWarning: '请妥善记下口令；如果遗忘，无法找回或解开这份备份。',
+    backupShowPassphrase: '显示口令',
+    backupHidePassphrase: '隐藏口令',
+    restorePassphrasePrompt: '这是一份加密备份，请先输入导出时设置的口令进行预检：',
+    restorePassphraseLabel: '输入解密口令',
+    restorePassphraseRequiredError: '请输入备份口令。',
+    restoreVerifyBtn: '验证并预检',
+    restoreVerifyingBtn: '正在解密预检…',
+    restoreCountLabels: {
+      threads: '对话主题',
+      messages: '对话消息',
+      thread_summaries: '对话摘要',
+      thread_episodes: '上下文片段',
+      thread_pinned_facts: '置顶要点',
+      goals: '关注事项',
+      claims: '已确认记忆',
+      identity_docs: '手稿文档',
+      library_items: '收藏条目',
+      library_item_revisions: '收藏改动记录',
+      library_binary_files: '附件原件',
+      boards: '自定义应用',
+      app_kv_goal: '关注应用状态',
+      app_kv_board: '应用本地状态',
+      legacy_board_state_keys_skipped: '已跳过的旧版应用键值',
+      autonomy_grants_runner_workspace_skipped: '已跳过的旧运行器目录授权',
+      goal_workspaces: '关注文件区',
+      goal_workspace_revisions: '文件区改动记录',
+      goal_files: '文件区文档',
+      goal_workspace_readme: '文件区说明',
+      routines: '定期约定',
+      autonomy_grants: '长期托付权限',
+      email_accounts: '发件邮箱配置',
+      plugins: '插件',
+      plugin_files: '插件文件',
+      runner_devices_cleared: '已清理的旧运行器设备',
+      runner_pairing_codes_cleared: '已清理的旧配对码',
+      runner_workspace_grants_cleared: '已清理的旧工作区授权',
+    },
+    restoreCountFallback: '其他数据项',
     restorePrecheckPrefix: '预检完成，确认恢复：',
     restoreMetadataOnly: '仅偏好设置',
     restoreConfirmBtn: '确认写入并恢复',
@@ -1353,6 +1416,52 @@ export const SETTINGS_EN: SettingsCopy = {
     },
     backupItemCountTemplate: '{count} items',
     backupDownloadedToast: 'Backup archive downloaded.',
+    backupEncryptedDownloadedToast: 'Encrypted backup downloaded.',
+    backupEncryptToggle: 'Encrypt this backup with a passphrase',
+    backupPassphraseLabel: 'New backup passphrase',
+    backupPassphraseConfirmLabel: 'Confirm passphrase',
+    backupPassphraseHint: 'At least 8 characters. You will need this passphrase to restore.',
+    backupPassphraseMinError: 'Passphrase must be at least 8 characters.',
+    backupPassphraseMismatchError: 'Passphrases do not match.',
+    backupPassphraseWarning: 'Keep this passphrase safe. Lost passphrases cannot be recovered.',
+    backupShowPassphrase: 'Show passphrase',
+    backupHidePassphrase: 'Hide passphrase',
+    restorePassphrasePrompt: 'This backup is encrypted. Enter its passphrase to preview:',
+    restorePassphraseLabel: 'Backup decryption passphrase',
+    restorePassphraseRequiredError: 'Enter the backup passphrase.',
+    restoreVerifyBtn: 'Verify & preview',
+    restoreVerifyingBtn: 'Decrypting preview...',
+    restoreCountLabels: {
+      threads: 'Conversations',
+      messages: 'Messages',
+      thread_summaries: 'Conversation summaries',
+      thread_episodes: 'Context episodes',
+      thread_pinned_facts: 'Pinned facts',
+      goals: 'Watch items',
+      claims: 'Confirmed memories',
+      identity_docs: 'Identity notes',
+      library_items: 'Collection items',
+      library_item_revisions: 'Collection revisions',
+      library_binary_files: 'Attachments',
+      boards: 'Custom apps',
+      app_kv_goal: 'Watch app state',
+      app_kv_board: 'App saved state',
+      legacy_board_state_keys_skipped: 'Skipped legacy app keys',
+      autonomy_grants_runner_workspace_skipped: 'Skipped legacy runner workspace grants',
+      goal_workspaces: 'Watch file areas',
+      goal_workspace_revisions: 'File area revisions',
+      goal_files: 'File area documents',
+      goal_workspace_readme: 'File area overview',
+      routines: 'Scheduled routines',
+      autonomy_grants: 'Standing permissions',
+      email_accounts: 'Sender email accounts',
+      plugins: 'Plugins',
+      plugin_files: 'Plugin files',
+      runner_devices_cleared: 'Cleared runner devices',
+      runner_pairing_codes_cleared: 'Cleared runner pairing codes',
+      runner_workspace_grants_cleared: 'Cleared runner workspace grants',
+    },
+    restoreCountFallback: 'Other items',
     restorePrecheckPrefix: 'Ready to restore: ',
     restoreMetadataOnly: 'Metadata settings only',
     restoreConfirmBtn: 'Confirm Restore',

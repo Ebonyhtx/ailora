@@ -109,6 +109,14 @@ export class WebOutboxService {
     return this.queue.list();
   }
 
+  remove(clientMutationId: string): Promise<boolean> {
+    return this.queue.remove(clientMutationId);
+  }
+
+  retry(clientMutationId: string): Promise<boolean> {
+    return this.queue.retry(clientMutationId);
+  }
+
   flush(dispatcher: OutboxDispatcher): Promise<FlushSummary> {
     return this.queue.flush(dispatcher);
   }

@@ -1227,29 +1227,8 @@ async function main() {
           }
         }
 
-        const decisionPortTitle = settingsDialog.getByText('外部快速选择').first();
-        if ((await decisionPortTitle.count()) > 0) {
-          await decisionPortTitle.scrollIntoViewIfNeeded();
-          await page.waitForTimeout(220);
-          await page.screenshot({ path: join(screenshotsDir, 'S10-02d-decision-port.png') });
-          const decisionPortSwitch = settingsDialog.getByRole('switch', {
-            name: /启用外部快速选择|Enable external quick selection/,
-          });
-          if ((await decisionPortSwitch.count()) > 0) {
-            await decisionPortSwitch.scrollIntoViewIfNeeded();
-            await decisionPortSwitch.click();
-            const decisionPortConfirm = page.locator('dialog.ailora-dialog-switch-confirm[open]');
-            await decisionPortConfirm.waitFor({ state: 'visible', timeout: 4_000 });
-            await decisionPortConfirm
-              .getByText(/开启外部快速选择|Turn on external quick selection/)
-              .waitFor({ state: 'visible' });
-            await page.waitForTimeout(220);
-            await page.screenshot({
-              path: join(screenshotsDir, 'S10-02e-decision-port-confirm.png'),
-            });
-            await decisionPortConfirm.getByRole('button', { name: /取消|Cancel/ }).click();
-            await decisionPortConfirm.waitFor({ state: 'hidden', timeout: 4_000 });
-          }
+        if ((await settingsDialog.getByText('外部快速选择').count()) > 0) {
+          throw new Error('Retired DecisionPort section must not appear under Settings -> Models');
         }
 
         // 3. Memory & Rhythm
@@ -1704,13 +1683,10 @@ async function main() {
           });
         }
         await mobileSettingsDialog.getByRole('tab', { name: /模型|Models/ }).click();
-        const mobileDecisionPort = mobileSettingsDialog.getByText('外部快速选择').first();
-        if ((await mobileDecisionPort.count()) > 0) {
-          await mobileDecisionPort.scrollIntoViewIfNeeded();
-          await page.waitForTimeout(220);
-          await page.screenshot({
-            path: join(screenshotsDir, 'S10-07e-decision-port-mobile.png'),
-          });
+        if ((await mobileSettingsDialog.getByText('外部快速选择').count()) > 0) {
+          throw new Error(
+            'Retired DecisionPort section must not appear under mobile Settings -> Models',
+          );
         }
 
         // Mobile security tab visual acceptance (changed Settings capability page).

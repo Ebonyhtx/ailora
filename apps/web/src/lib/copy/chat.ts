@@ -342,6 +342,19 @@ export interface ChatCopy {
   readonly slashFindTitle: string;
   readonly slashFindDesc: string;
   readonly slashFindInsert: string;
+  readonly slashPauseTitle: string;
+  readonly slashPauseDesc: string;
+  readonly slashPauseInsert: string;
+  readonly slashResumeTitle: string;
+  readonly slashResumeDesc: string;
+  readonly slashResumeInsert: string;
+  readonly slashRedoTitle: string;
+  readonly slashRedoDesc: string;
+  readonly slashRedoInsert: string;
+  readonly slashSteerTitle: string;
+  readonly slashSteerDesc: string;
+  readonly slashSteerInsert: string;
+  readonly retryTurnBtn: string;
 }
 
 export function formatChatCopy(
@@ -777,6 +790,19 @@ export const CHAT_ZH: ChatCopy = {
   slashFindTitle: '翻找收藏文档',
   slashFindDesc: '快速检索笔记或代码',
   slashFindInsert: '帮我找一下收藏里关于 ',
+  slashPauseTitle: '暂停当前任务',
+  slashPauseDesc: '先停一下，稍后可继续',
+  slashPauseInsert: '/pause',
+  slashResumeTitle: '继续暂停的任务',
+  slashResumeDesc: '接着上次停下的地方继续',
+  slashResumeInsert: '/resume',
+  slashRedoTitle: '重做未完成的任务',
+  slashRedoDesc: '从头再做一次，可附新要求',
+  slashRedoInsert: '/redo ',
+  slashSteerTitle: '补充方向或要求',
+  slashSteerDesc: '给正在做的任务递一句新交代',
+  slashSteerInsert: '/steer ',
+  retryTurnBtn: '再试一次',
 };
 
 export const CHAT_EN: ChatCopy = {
@@ -1190,4 +1216,17 @@ export const CHAT_EN: ChatCopy = {
   slashFindTitle: 'Search collection',
   slashFindDesc: 'Find saved notes, apps, or code',
   slashFindInsert: 'Search my collection for ',
+  slashPauseTitle: 'Pause current task',
+  slashPauseDesc: 'Pause the active run so you can resume later',
+  slashPauseInsert: '/pause',
+  slashResumeTitle: 'Resume paused task',
+  slashResumeDesc: 'Pick up where the task left off',
+  slashResumeInsert: '/resume',
+  slashRedoTitle: 'Redo unfinished task',
+  slashRedoDesc: 'Start the task again with optional new guidance',
+  slashRedoInsert: '/redo ',
+  slashSteerTitle: 'Steer running task',
+  slashSteerDesc: 'Send updated direction to the active task',
+  slashSteerInsert: '/steer ',
+  retryTurnBtn: 'Try again',
 };

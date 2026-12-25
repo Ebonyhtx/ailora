@@ -23,6 +23,7 @@ import {
   AnimatedCopy as Copy,
   AnimatedExternalLink as ExternalLink,
   AnimatedFileText as FileText,
+  AnimatedPencil as Pencil,
   AnimatedCornerUpLeft as Reply,
   AnimatedVolume as Volume2,
   AnimatedBadgeAlert as AlertCircle,
@@ -144,9 +145,10 @@ export interface ChatStreamProps {
   readonly onApproveSlip: (
     messageId: string,
     approvalId: string,
-    decision: 'approved' | 'denied',
+    decision: 'approved' | 'denied' | 'changes_requested',
     scope: 'once',
     options?: {
+      readonly comment?: string | undefined;
       readonly rememberOfferId?: string | undefined;
       readonly elicitationContent?: Readonly<Record<string, unknown>> | undefined;
     },
@@ -182,6 +184,18 @@ export interface ChatStreamProps {
   readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
   readonly onOpenBoard?: ((boardId: string) => void) | undefined;
   readonly onReplyToMessage?: ((quote: MessageQuote) => void) | undefined;
+  readonly onEditUserMessage?:
+    | ((draft: {
+        readonly text: string;
+        readonly attachments: readonly MessageAttachmentRef[];
+        readonly refs: readonly ComposerContextRef[];
+        readonly quote?: MessageQuote | null | undefined;
+      }) => void)
+    | undefined;
+  readonly onRetryLastTurn?: (() => void) | undefined;
+  readonly onRetryOutboxMessage?: ((clientMutationId: string) => void) | undefined;
+  readonly onEditOutboxMessage?: ((clientMutationId: string) => void) | undefined;
+  readonly onDiscardOutboxMessage?: ((clientMutationId: string) => void) | undefined;
   readonly onOpenReceipt?: ((messageId: string) => void) | undefined;
   readonly onInspectBrowserSession?: ((sessionId: string) => void) | undefined;
   readonly onBrowserSessionAction?:
@@ -907,6 +921,11 @@ export function ChatStream({
   onOpenAttachment,
   onOpenBoard,
   onReplyToMessage,
+  onEditUserMessage,
+  onRetryLastTurn,
+  onRetryOutboxMessage,
+  onEditOutboxMessage,
+  onDiscardOutboxMessage,
   onOpenReceipt,
   onInspectBrowserSession,
   onBrowserSessionAction,
@@ -960,6 +979,16 @@ export function ChatStream({
   const [otherOpen, setOtherOpen] = useState<Record<string, Record<string, boolean>>>({});
   const [otherDrafts, setOtherDrafts] = useState<Record<string, Record<string, string>>>({});
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [minimizedBrowserIds, setMinimizedBrowserIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [paymentChangeOpenByMsg, setPaymentChangeOpenByMsg] = useState<Record<string, boolean>>({});
+  const [paymentChangeDraftByMsg, setPaymentChangeDraftByMsg] = useState<Record<string, string>>(
+    {},
+  );
+  const [paymentStopConfirmByMsg, setPaymentStopConfirmByMsg] = useState<Record<string, boolean>>(
+    {},
+  );
   const [activeQueueId, setActiveQueueId] = useState<string | null>(null);
   const [slipBusyId, setSlipBusyId] = useState<string | null>(null);
   const [slipErrors, setSlipErrors] = useState<Record<string, string>>({});
@@ -984,6 +1013,9 @@ export function ChatStream({
     readonly x: number;
     readonly y: number;
     readonly items: readonly DeliveryGroupItem[];
+    readonly attachments: readonly MessageAttachmentRef[];
+    readonly refs: readonly ComposerContextRef[];
+    readonly quote?: MessageQuote | null | undefined;
   } | null>(null);
   const [downloadMenu, setDownloadMenu] = useState<{
     readonly messageId: string;
@@ -1160,6 +1192,10 @@ export function ChatStream({
           (slip.kind === 'approval' && Boolean(slip.approval_id)) ||
           (slip.kind === 'checkpoint' && Boolean(slip.checkpoint_id));
         if (isQueueSlip) return msg.id === activeQueueMessageId;
+        if (slip.kind === 'browser_session') {
+          if (slip.status === 'ended' || slip.card_state === 'ended') return false;
+          return true;
+        }
         if (slip.status && slip.status !== 'pending') return false;
         if (slip.expires_at && Date.parse(slip.expires_at) <= nowMs) return false;
         if (
@@ -2133,7 +2169,9 @@ export function ChatStream({
     if ((!text && items.length === 0) || (msg.role !== 'user' && msg.role !== 'ailora')) return;
     const width = 180;
     const hasReceipt = msg.role === 'ailora' && !msg.id.startsWith('local_');
-    const height = (items.length > 0 ? 148 : 100) + (hasReceipt ? 48 : 0);
+    const hasEditResend = msg.role === 'user' && Boolean(onEditUserMessage);
+    const height =
+      (items.length > 0 ? 148 : 100) + (hasReceipt ? 48 : 0) + (hasEditResend ? 48 : 0);
     const x = Math.min(
       Math.max(8, anchor.left + anchor.width / 2 - width / 2),
       window.innerWidth - width - 8,
@@ -2148,6 +2186,9 @@ export function ChatStream({
       x,
       y,
       items,
+      attachments: parsed.attachments ?? [],
+      refs: parsed.refs ?? [],
+      quote: parsed.quote ?? null,
     });
   };
 
@@ -2180,9 +2221,10 @@ export function ChatStream({
   const handleApprovalSlip = (
     msgId: string,
     approvalId: string,
-    decision: 'approved' | 'denied',
+    decision: 'approved' | 'denied' | 'changes_requested',
     scope: 'once',
     options?: {
+      readonly comment?: string | undefined;
       readonly rememberOfferId?: string | undefined;
       readonly elicitationContent?: Readonly<Record<string, unknown>> | undefined;
     },
@@ -2304,7 +2346,7 @@ export function ChatStream({
       );
 
       if (slip.kind === 'browser_session') {
-        if (slip.status === 'ended' || dismissedIds.has(msg.id)) {
+        if (slip.status === 'ended' || slip.card_state === 'ended' || dismissedIds.has(msg.id)) {
           return <div key={msg.id} data-message-id={msg.id} style={{ display: 'none' }} />;
         }
         const sessionId = slip.session_id;
@@ -2313,9 +2355,45 @@ export function ChatStream({
             ? copy.browserWaiting
             : slip.card_state === 'paused'
               ? copy.browserPaused
-              : slip.card_state === 'ended'
-                ? copy.browserEnded
-                : copy.browserBrowsing;
+              : copy.browserBrowsing;
+        if (minimizedBrowserIds.has(msg.id)) {
+          return wrapSlipRow(
+            <div
+              className="browser-minimized-chip"
+              data-testid="browser-session-minimized"
+              data-session-id={sessionId ?? ''}
+            >
+              <span className="truncate font-medium">
+                {slip.title || slip.site || copy.browserDialogTitle}
+              </span>
+              <span style={{ color: 'var(--ailora-text-muted)' }}>· {cardStateLabel}</span>
+              <span className="browser-minimized-actions">
+                {sessionId && onInspectBrowserSession ? (
+                  <button
+                    type="button"
+                    className="browser-minimized-btn"
+                    onClick={() => onInspectBrowserSession(sessionId)}
+                  >
+                    {copy.browserView}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="browser-minimized-btn"
+                  onClick={() =>
+                    setMinimizedBrowserIds((prev) => {
+                      const next = new Set(prev);
+                      next.delete(msg.id);
+                      return next;
+                    })
+                  }
+                >
+                  {copy.browserExpand}
+                </button>
+              </span>
+            </div>,
+          );
+        }
         return wrapSlipRow(
           renderSlip({
             eyebrow: copy.chat.eyebrowBrowser,
@@ -2326,8 +2404,7 @@ export function ChatStream({
                   type="button"
                   className="icon-btn slip-card-close"
                   aria-label={copy.browserDismiss}
-
-                  onClick={() => dismissSoon(msg.id)}
+                  onClick={() => setMinimizedBrowserIds((prev) => new Set([...prev, msg.id]))}
                 >
                   <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
                 </button>
@@ -3266,6 +3343,93 @@ export function ChatStream({
                     ) : null}
                   </div>
                 ) : null}
+                {isPaymentReconfirm && paymentChangeOpenByMsg[msg.id] ? (
+                  <div className="cp-comment-box" data-testid="payment-reconfirm-change-box">
+                    <label
+                      htmlFor={`payment-change-input-${msg.id}`}
+                      className="block text-xs font-medium"
+                    >
+                      {copy.chat.changeRequestLabel}
+                    </label>
+                    <textarea
+                      id={`payment-change-input-${msg.id}`}
+                      className="slip-text-input w-full min-h-[72px] resize-none"
+                      rows={2}
+                      maxLength={4000}
+                      placeholder={copy.chat.changeRequestPlaceholder}
+                      value={paymentChangeDraftByMsg[msg.id] ?? ''}
+                      disabled={approvalBusy}
+                      onChange={(e) =>
+                        setPaymentChangeDraftByMsg((prev) => ({
+                          ...prev,
+                          [msg.id]: e.target.value,
+                        }))
+                      }
+                    />
+                    <div className="cp-comment-actions">
+                      <button
+                        type="button"
+                        className="slip-btn slip-btn-quiet"
+                        disabled={approvalBusy}
+                        onClick={() =>
+                          setPaymentChangeOpenByMsg((prev) => ({ ...prev, [msg.id]: false }))
+                        }
+                      >
+                        {copy.chat.hideComment}
+                      </button>
+                      <button
+                        type="button"
+                        className="slip-btn slip-btn-secondary"
+                        disabled={approvalBusy}
+                        data-testid="payment-reconfirm-apply-change"
+                        onClick={() =>
+                          handleApprovalSlip(
+                            msg.id,
+                            slip.approval_id!,
+                            'changes_requested',
+                            'once',
+                            {
+                              comment: (paymentChangeDraftByMsg[msg.id] ?? '').trim() || undefined,
+                            },
+                          )
+                        }
+                      >
+                        {approvalBusy ? copy.chat.submittingChanges : copy.chat.applyChange}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+                {isPaymentReconfirm && paymentStopConfirmByMsg[msg.id] ? (
+                  <div
+                    className="cp-stop-confirm mt-3"
+                    role="region"
+                    aria-label={copy.chat.stopConfirmAria}
+                  >
+                    <span>{copy.chat.stopConfirmPrompt}</span>
+                    <div className="cp-comment-actions">
+                      <button
+                        type="button"
+                        className="slip-btn slip-btn-danger"
+                        disabled={approvalBusy}
+                        onClick={() =>
+                          handleApprovalSlip(msg.id, slip.approval_id!, 'denied', 'once')
+                        }
+                      >
+                        {approvalBusy ? copy.chat.stopping : copy.chat.stopConfirmBtn}
+                      </button>
+                      <button
+                        type="button"
+                        className="slip-btn slip-btn-quiet"
+                        disabled={approvalBusy}
+                        onClick={() =>
+                          setPaymentStopConfirmByMsg((prev) => ({ ...prev, [msg.id]: false }))
+                        }
+                      >
+                        {copy.chat.keepGoing}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
                 {approvalError ? (
                   <div className="cp-decision-error" role="alert">
                     {approvalError}
@@ -3296,7 +3460,26 @@ export function ChatStream({
                     type="button"
                     className="slip-btn slip-btn-secondary"
                     disabled={approvalBusy}
-                    onClick={() => handleApprovalSlip(msg.id, slip.approval_id!, 'denied', 'once')}
+                    aria-expanded={Boolean(paymentChangeOpenByMsg[msg.id])}
+                    onClick={(e) => {
+                      const opening = !paymentChangeOpenByMsg[msg.id];
+                      const slipEl = e.currentTarget.closest('.ephemeral-slip');
+                      setPaymentStopConfirmByMsg((prev) => ({ ...prev, [msg.id]: false }));
+                      setPaymentChangeOpenByMsg((prev) => ({
+                        ...prev,
+                        [msg.id]: opening,
+                      }));
+                      if (opening) {
+                        window.requestAnimationFrame(() => {
+                          const scroller = slipEl?.querySelector<HTMLElement>('.soft-scroll');
+                          if (scroller) scroller.scrollTop = scroller.scrollHeight;
+                          const input = document.getElementById(
+                            `payment-change-input-${msg.id}`,
+                          ) as HTMLTextAreaElement | null;
+                          input?.focus();
+                        });
+                      }
+                    }}
                   >
                     {copy.chat.changeSomething}
                   </button>
@@ -3305,7 +3488,28 @@ export function ChatStream({
                   type="button"
                   className="slip-btn slip-btn-quiet"
                   disabled={approvalBusy}
-                  onClick={() => handleApprovalSlip(msg.id, slip.approval_id!, 'denied', 'once')}
+                  aria-expanded={
+                    isPaymentReconfirm ? Boolean(paymentStopConfirmByMsg[msg.id]) : undefined
+                  }
+                  onClick={(e) => {
+                    if (isPaymentReconfirm) {
+                      const opening = !paymentStopConfirmByMsg[msg.id];
+                      const slipEl = e.currentTarget.closest('.ephemeral-slip');
+                      setPaymentChangeOpenByMsg((prev) => ({ ...prev, [msg.id]: false }));
+                      setPaymentStopConfirmByMsg((prev) => ({
+                        ...prev,
+                        [msg.id]: opening,
+                      }));
+                      if (opening) {
+                        window.requestAnimationFrame(() => {
+                          const scroller = slipEl?.querySelector<HTMLElement>('.soft-scroll');
+                          if (scroller) scroller.scrollTop = scroller.scrollHeight;
+                        });
+                      }
+                      return;
+                    }
+                    handleApprovalSlip(msg.id, slip.approval_id!, 'denied', 'once');
+                  }}
                 >
                   {isPaymentReconfirm ? copy.chat.stopHere : copy.denyBtn}
                 </button>
@@ -3547,6 +3751,24 @@ export function ChatStream({
                 >
                   <Reply size={16} aria-hidden="true" className="ailora-sig sig-reply" />
                 </button>
+                {msg.role === 'user' && onEditUserMessage ? (
+                  <button
+                    type="button"
+                    className="bubble-action-btn"
+                    aria-label={copy.messageMenuEditResend}
+                    title={copy.messageMenuEditResend}
+                    onClick={() => {
+                      onEditUserMessage({
+                        text: parsed.text ?? '',
+                        attachments,
+                        refs,
+                        quote: parsed.quote ?? null,
+                      });
+                    }}
+                  >
+                    <Pencil size={16} aria-hidden="true" />
+                  </button>
+                ) : null}
                 {msg.role === 'ailora' && !msg.id.startsWith('local_') && onOpenReceipt ? (
                   <button
                     type="button"
@@ -3596,10 +3818,59 @@ export function ChatStream({
               </div>
             ) : null}
           </div>
-          {msg.pending_sync ? (
-            <span className="mt-1 px-1 text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-              {copy.pendingSync}
-            </span>
+          {msg.sync_status === 'failed' ? (
+            <div className="outbox-status-bar" data-testid="outbox-failed-row" role="status">
+              <span style={{ color: 'var(--ailora-accent-danger)' }}>{copy.messageSendFailed}</span>
+              {msg.client_mutation_id && onRetryOutboxMessage ? (
+                <button
+                  type="button"
+                  className="outbox-status-action"
+                  onClick={() => onRetryOutboxMessage(msg.client_mutation_id!)}
+                >
+                  {copy.messageRetryBtn}
+                </button>
+              ) : null}
+              {msg.client_mutation_id && onEditOutboxMessage ? (
+                <button
+                  type="button"
+                  className="outbox-status-action"
+                  onClick={() => onEditOutboxMessage(msg.client_mutation_id!)}
+                >
+                  {copy.messageEditDraftBtn}
+                </button>
+              ) : null}
+              {msg.client_mutation_id && onDiscardOutboxMessage ? (
+                <button
+                  type="button"
+                  className="outbox-status-action"
+                  onClick={() => onDiscardOutboxMessage(msg.client_mutation_id!)}
+                >
+                  {copy.messageDiscardBtn}
+                </button>
+              ) : null}
+            </div>
+          ) : msg.pending_sync ? (
+            <div className="outbox-status-bar" data-testid="outbox-pending-row">
+              <span style={{ color: 'var(--ailora-text-muted)' }}>{copy.pendingSync}</span>
+              {msg.client_mutation_id && onEditOutboxMessage ? (
+                <button
+                  type="button"
+                  className="outbox-status-action"
+                  onClick={() => onEditOutboxMessage(msg.client_mutation_id!)}
+                >
+                  {copy.messageEditDraftBtn}
+                </button>
+              ) : null}
+              {msg.client_mutation_id && onDiscardOutboxMessage ? (
+                <button
+                  type="button"
+                  className="outbox-status-action"
+                  onClick={() => onDiscardOutboxMessage(msg.client_mutation_id!)}
+                >
+                  {copy.messageDiscardBtn}
+                </button>
+              ) : null}
+            </div>
           ) : null}
         </div>
       </div>
@@ -3700,7 +3971,18 @@ export function ChatStream({
             >
               <span>{copy.turnErrorCopy[turnError.code]}</span>
               {turnError.retryable ? (
-                <span className="chat-system-error-hint">{copy.turnErrorRetryHint}</span>
+                onRetryLastTurn ? (
+                  <button
+                    type="button"
+                    data-testid="turn-error-retry-btn"
+                    onClick={onRetryLastTurn}
+                    className="chat-system-error-retry"
+                  >
+                    {copy.chat.retryTurnBtn}
+                  </button>
+                ) : (
+                  <span className="chat-system-error-hint">{copy.turnErrorRetryHint}</span>
+                )
               ) : null}
             </div>
           ) : null}
@@ -3831,6 +4113,24 @@ export function ChatStream({
           >
             {copy.messageMenuReply}
           </button>
+          {messageMenu.role === 'user' && onEditUserMessage ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="message-menu-item"
+              onClick={() => {
+                onEditUserMessage({
+                  text: messageMenu.text,
+                  attachments: messageMenu.attachments,
+                  refs: messageMenu.refs,
+                  quote: messageMenu.quote ?? null,
+                });
+                setMessageMenu(null);
+              }}
+            >
+              {copy.messageMenuEditResend}
+            </button>
+          ) : null}
           {messageMenu.role === 'ailora' &&
           !messageMenu.messageId.startsWith('local_') &&
           onOpenReceipt ? (

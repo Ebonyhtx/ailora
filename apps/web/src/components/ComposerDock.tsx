@@ -49,6 +49,14 @@ export interface ComposerDockProps {
       }
     | null
     | undefined;
+  readonly connectionNotice?:
+    | {
+        readonly message: string;
+        readonly actionLabel?: string | undefined;
+        readonly onAction?: (() => void) | undefined;
+      }
+    | null
+    | undefined;
   readonly recording: boolean;
   readonly streaming?: boolean | undefined;
   readonly presence?: PresenceState | undefined;
@@ -106,6 +114,7 @@ export function ComposerDock({
   replyQuote,
   transientNote,
   transientAction,
+  connectionNotice,
   recording,
   presence,
   onChangeText,
@@ -193,12 +202,50 @@ export function ComposerDock({
           desc: copy.chat.slashFindDesc,
           insert: copy.chat.slashFindInsert,
         },
-      ].filter(
-        (cmd) =>
-          !paletteQuery ||
-          cmd.token.toLowerCase().includes(paletteQuery.toLowerCase()) ||
-          cmd.title.toLowerCase().includes(paletteQuery.toLowerCase()),
-      ),
+        {
+          id: 'cmd-pause',
+          token: '/pause',
+          title: copy.chat.slashPauseTitle,
+          desc: copy.chat.slashPauseDesc,
+          insert: copy.chat.slashPauseInsert,
+        },
+        {
+          id: 'cmd-resume',
+          token: '/resume',
+          title: copy.chat.slashResumeTitle,
+          desc: copy.chat.slashResumeDesc,
+          insert: copy.chat.slashResumeInsert,
+        },
+        {
+          id: 'cmd-redo',
+          token: '/redo',
+          title: copy.chat.slashRedoTitle,
+          desc: copy.chat.slashRedoDesc,
+          insert: copy.chat.slashRedoInsert,
+        },
+        {
+          id: 'cmd-steer',
+          token: '/steer',
+          title: copy.chat.slashSteerTitle,
+          desc: copy.chat.slashSteerDesc,
+          insert: copy.chat.slashSteerInsert,
+        },
+      ]
+        .filter(
+          (cmd) =>
+            !paletteQuery ||
+            cmd.token.toLowerCase().includes(paletteQuery.toLowerCase()) ||
+            cmd.title.toLowerCase().includes(paletteQuery.toLowerCase()),
+        )
+        .sort((a, b) => {
+          const q = paletteQuery.toLowerCase();
+          if (!q) return 0;
+          const aToken = a.token.toLowerCase();
+          const bToken = b.token.toLowerCase();
+          const aPrefix = aToken.startsWith(`/${q}`) || aToken.startsWith(q) ? 0 : 1;
+          const bPrefix = bToken.startsWith(`/${q}`) || bToken.startsWith(q) ? 0 : 1;
+          return aPrefix - bPrefix;
+        }),
     [copy.chat, paletteQuery],
   );
 
@@ -338,11 +385,19 @@ export function ComposerDock({
         return;
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
-        e.preventDefault();
         if (showSlashPalette) {
           const picked = slashCommands[Math.min(paletteIndex, slashCommands.length - 1)];
+          if (e.key === 'Enter' && picked && picked.insert.trim() === value.trim()) {
+            setPaletteDismissedFor(paletteKey);
+            onKeyDown(e);
+            return;
+          }
+          e.preventDefault();
           if (picked) applySlashCommand(picked.insert);
-        } else if (showMentionPalette) {
+          return;
+        }
+        e.preventDefault();
+        if (showMentionPalette) {
           const picked = mentionCandidates[Math.min(paletteIndex, mentionCandidates.length - 1)];
           if (picked) applyMentionCandidate(picked.ref);
         }
@@ -375,6 +430,25 @@ export function ComposerDock({
 
   return (
     <div ref={dockRef} className="composer-dock">
+      {connectionNotice ? (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="composer-connection-bar"
+          className="composer-connection-bar"
+        >
+          <span>{connectionNotice.message}</span>
+          {connectionNotice.actionLabel && connectionNotice.onAction ? (
+            <button
+              type="button"
+              onClick={connectionNotice.onAction}
+              className="composer-connection-action"
+            >
+              {connectionNotice.actionLabel}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {transientNote ? (
         <div
           role="status"
@@ -390,7 +464,7 @@ export function ComposerDock({
             <button
               type="button"
               onClick={transientAction.onAction}
-              className="rounded-full px-2 py-0.5 text-xs font-medium border-0 cursor-pointer"
+              className="composer-transient-action rounded-full px-2.5 py-0.5 text-xs font-medium border-0 cursor-pointer"
               style={{
                 background: 'var(--ailora-accent-seal)',
                 color: 'var(--ailora-accent-seal-ink)',

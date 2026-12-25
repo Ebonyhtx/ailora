@@ -29,6 +29,14 @@ function subtitleForRun(run: RunRecord, copy: CopyBundle): string {
     return current ? `${prefix} · ${current}` : prefix;
   }
   if (raw) return raw.slice(0, 96);
+  if (run.status === 'paused') {
+    return run.paused_reason === 'budget_checkpoint'
+      ? copy.footprint.budgetPausedTitle
+      : copy.footprint.pausedSummary;
+  }
+  if (run.status === 'interrupted') {
+    return copy.footprint.interruptedSummary;
+  }
   return copy.common.activeNoStepSummary;
 }
 
@@ -65,7 +73,8 @@ export function ActiveRunsBoard({
       waiting && pending ? formatLongPendingHint(pending.created_at, currentNow, locale) : null;
     const hasExpiredApproval =
       waiting && pendingRequests.length === 0 && expiredWaitingRequests.length > 0;
-    const stopped = run.status === 'interrupted' || stuck;
+    const isBudgetPaused = run.status === 'paused' && run.paused_reason === 'budget_checkpoint';
+    const stopped = !isBudgetPaused && (run.status === 'interrupted' || stuck);
     const kind = waiting
       ? 'waiting'
       : stuck
@@ -93,6 +102,15 @@ export function ActiveRunsBoard({
       badge: waiting ? (
         <span className="active-run-badge" data-waiting="true">
           {copy.common.activeWaitingForYou}
+        </span>
+      ) : isBudgetPaused ? (
+        <span
+          className="active-run-badge"
+          data-paused="true"
+          data-budget-paused="true"
+          data-testid="active-run-paused"
+        >
+          {copy.footprint.budgetPausedBadge}
         </span>
       ) : stopped ? (
         <span

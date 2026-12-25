@@ -1,4 +1,4 @@
-import type { ReactNode, ComponentType } from 'react';
+import { useEffect, type ReactNode, type ComponentType } from 'react';
 import { m } from 'motion/react';
 import { Tabs as BaseTabs } from '@base-ui/react/tabs';
 import type { SettingsCopyBundle } from '../../lib/copy/settings-bundle.js';
@@ -39,6 +39,7 @@ export interface SettingsShellProps {
 }
 
 export function SettingsShell({
+  open,
   dialogRef,
   activeTab,
   onSelectTab,
@@ -103,6 +104,19 @@ export function SettingsShell({
   const visibleTabs = searchQuery.trim() ? tabs.filter((t) => matchedTabs.has(t.id)) : tabs;
   const activeMeta = tabs.find((t) => t.id === activeTab);
   const paneTitle = noMatches ? copy.settingsNoMatchTitle : (activeMeta?.label ?? '');
+
+  useEffect(() => {
+    if (!open) return;
+    const scrollActiveTabIntoView = () => {
+      const tabEl = document.getElementById(`settings-tab-${activeTab}`);
+      if (tabEl && typeof tabEl.scrollIntoView === 'function') {
+        tabEl.scrollIntoView({ block: 'nearest', inline: 'center' });
+      }
+    };
+    scrollActiveTabIntoView();
+    window.addEventListener('resize', scrollActiveTabIntoView);
+    return () => window.removeEventListener('resize', scrollActiveTabIntoView);
+  }, [activeTab, open]);
 
   return (
     <dialog

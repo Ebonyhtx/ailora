@@ -232,6 +232,7 @@ interface PendingSendMirror {
   readonly text: string;
   readonly attachments?: readonly { readonly library_item_id: string }[] | undefined;
   readonly refs?: readonly ComposerContextRef[] | undefined;
+  readonly quote?: MessageQuote | undefined;
   readonly content_json: string;
   readonly created_at: string;
 }
@@ -478,8 +479,27 @@ export function App() {
     readonly onAction: () => void;
   } | null>(null);
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('disconnected');
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
+  );
+  const [wsDegraded, setWsDegraded] = useState(false);
+  const [pendingBudgetResumeInstruction, setPendingBudgetResumeInstruction] = useState<
+    string | undefined
+  >(undefined);
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerTextRef = useRef(composerText);
+  composerTextRef.current = composerText;
+  const stagedAttachmentsRef = useRef(stagedAttachments);
+  stagedAttachmentsRef.current = stagedAttachments;
+  const stagedRefsRef = useRef(stagedRefs);
+  stagedRefsRef.current = stagedRefs;
+  const replyQuoteRef = useRef(replyQuote);
+  replyQuoteRef.current = replyQuote;
+  const turnErrorByThreadRef = useRef(turnErrorByThread);
+  turnErrorByThreadRef.current = turnErrorByThread;
+  const wsMuxRef = useRef<AiloraWsMultiplexer | null>(null);
+  const wsHasConnectedRef = useRef(false);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const workspaceContainerRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -528,6 +548,15 @@ export function App() {
   useEffect(() => {
     if (inspectRoutineDetail) inspectRoutineIdRef.current = inspectRoutineDetail.routine.id;
   }, [inspectRoutineDetail]);
+
+  const clearTransientNote = useCallback(() => {
+    if (noteTimerRef.current !== null) {
+      window.clearTimeout(noteTimerRef.current);
+      noteTimerRef.current = null;
+    }
+    setTransientNote(null);
+    setTransientAction(null);
+  }, []);
 
   const showTransientNote = useCallback(
     (
@@ -673,6 +702,7 @@ export function App() {
     setInspectRunDetail(null);
     setInspectRunError(null);
     setInspectRunLoading(false);
+    setPendingBudgetResumeInstruction(undefined);
   }, []);
 
   const retryInspectRun = useCallback(() => {
@@ -997,16 +1027,35 @@ export function App() {
             String(q.mutation.payload.thread_id ?? 'thread_main') === threadId &&
             !confirmedMuts.has(q.mutation.client_mutation_id)
           ) {
+            const hydratedContentJson =
+              typeof q.mutation.payload.content_json === 'string' &&
+              q.mutation.payload.content_json.trim()
+                ? q.mutation.payload.content_json
+                : JSON.stringify({
+                    text: String(q.mutation.payload.text ?? ''),
+                    ...(q.mutation.payload.quote && typeof q.mutation.payload.quote === 'object'
+                      ? { quote: q.mutation.payload.quote }
+                      : {}),
+                    ...(Array.isArray(q.mutation.payload.attachment_meta) &&
+                    q.mutation.payload.attachment_meta.length > 0
+                      ? { attachments: q.mutation.payload.attachment_meta }
+                      : {}),
+                    ...(Array.isArray(q.mutation.payload.refs) && q.mutation.payload.refs.length > 0
+                      ? { refs: q.mutation.payload.refs }
+                      : {}),
+                  });
             extras.push({
               id: `local_${q.mutation.client_mutation_id}`,
               thread_id: threadId,
               role: 'user',
-              content_json: JSON.stringify({ text: String(q.mutation.payload.text ?? '') }),
+              content_json: hydratedContentJson,
               client_mutation_id: q.mutation.client_mutation_id,
               run_id: null,
               unread: 0,
               created_at: q.mutation.created_at,
-              pending_sync: true,
+              pending_sync: q.status === 'pending',
+              sync_status: q.status,
+              ...(q.lastErrorCode ? { sync_error: q.lastErrorCode } : {}),
             });
           }
         }
@@ -1044,6 +1093,7 @@ export function App() {
                     ? { attachments: mir.attachments }
                     : {}),
                   ...(mir.refs && mir.refs.length > 0 ? { refs: mir.refs } : {}),
+                  ...(mir.quote ? { quote: mir.quote } : {}),
                   client_mutation_id: mir.client_mutation_id,
                 })
                 .then(() => {
@@ -1312,22 +1362,50 @@ export function App() {
     const summary = await outboxRef.current.flush((mutation) =>
       ailoraApi.dispatchOutboxMutation(mutation),
     );
-    if (summary.sentCount > 0) {
+    if (summary.sentCount > 0 || summary.failedPermanentCount > 0) {
       await loadMessagesForThread(activeThreadIdRef.current);
-      const reqRes = await ailoraApi.listRequests().catch(() => null);
-      if (reqRes) setRequests(reqRes.items);
+      if (summary.sentCount > 0) {
+        const reqRes = await ailoraApi.listRequests().catch(() => null);
+        if (reqRes) setRequests(reqRes.items);
+      }
     }
   }, [loadMessagesForThread]);
 
   useEffect(() => {
     const onOnline = () => {
+      setIsOnline(true);
       void flushOutbox();
     };
+    const onOffline = () => {
+      setIsOnline(false);
+    };
     window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
     return () => {
       window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
     };
   }, [flushOutbox]);
+
+  useEffect(() => {
+    if (wsStatus === 'connected') {
+      wsHasConnectedRef.current = true;
+      setWsDegraded(false);
+      return;
+    }
+    if (!deskHydrated || authStatus !== 'paired') {
+      setWsDegraded(false);
+      return;
+    }
+    if (wsStatus === 'reconnecting' || wsStatus === 'disconnected') {
+      const delayMs = wsHasConnectedRef.current ? 1500 : 4000;
+      const timer = window.setTimeout(() => {
+        setWsDegraded(true);
+      }, delayMs);
+      return () => window.clearTimeout(timer);
+    }
+    return undefined;
+  }, [authStatus, deskHydrated, wsStatus]);
 
   // Process server sync events (via WS multiplexer or fallback delta polling)
   const handleSyncEvent = useCallback(
@@ -1671,8 +1749,10 @@ export function App() {
       },
     });
 
+    wsMuxRef.current = mux;
     mux.connect(sinceSeqRef.current);
     return () => {
+      if (wsMuxRef.current === mux) wsMuxRef.current = null;
       mux.disconnect();
     };
   }, [
@@ -1905,17 +1985,183 @@ export function App() {
     runCalmViewTransition(() => setCompanionPanelOpen(true));
   }, [ribbonOpen, workspaceView]);
 
+  const handlePauseRun = useCallback(
+    async (runId: string) => {
+      await ailoraApi.pauseRun(runId);
+      const [detail, list] = await Promise.all([
+        ailoraApi.getRunDetails(runId).catch(() => null),
+        ailoraApi.listRuns().catch(() => null),
+      ]);
+      if (detail && inspectRunIdRef.current === runId) setInspectRunDetail(detail);
+      if (list) setRuns(list.items);
+      showTransientNote(copy.footprint.runControlPausedToast);
+    },
+    [copy.footprint.runControlPausedToast, showTransientNote],
+  );
+
+  const handleResumeRun = useCallback(
+    async (
+      runId: string,
+      input?: {
+        readonly mode?: 'resume' | 'redo' | undefined;
+        readonly instruction?: string | undefined;
+        readonly additional_budget_usd?: number | undefined;
+      },
+    ) => {
+      const res = await ailoraApi.resumeRun(runId, input);
+      const nextRunId = res.run?.id || runId;
+      const [detail, list] = await Promise.all([
+        ailoraApi.getRunDetails(nextRunId).catch(() => null),
+        ailoraApi.listRuns().catch(() => null),
+      ]);
+      if (detail && (inspectRunIdRef.current === runId || inspectRunIdRef.current === nextRunId)) {
+        inspectRunIdRef.current = nextRunId;
+        setInspectRunDetail(detail);
+      }
+      setPendingBudgetResumeInstruction(undefined);
+      if (list) setRuns(list.items);
+      showTransientNote(
+        res.mode === 'redo'
+          ? copy.footprint.runControlRedoneToast
+          : copy.footprint.runControlResumedToast,
+      );
+    },
+    [
+      copy.footprint.runControlRedoneToast,
+      copy.footprint.runControlResumedToast,
+      showTransientNote,
+    ],
+  );
+
+  const handleSteerRun = useCallback(
+    async (runId: string, instruction: string) => {
+      await ailoraApi.steerRun(runId, instruction);
+      const [detail, list] = await Promise.all([
+        ailoraApi.getRunDetails(runId).catch(() => null),
+        ailoraApi.listRuns().catch(() => null),
+      ]);
+      if (detail && inspectRunIdRef.current === runId) setInspectRunDetail(detail);
+      if (list) setRuns(list.items);
+      showTransientNote(copy.footprint.steerSentToast);
+    },
+    [copy.footprint.steerSentToast, showTransientNote],
+  );
+
   // Send message (with optional staged chat attachments & reference blocks) to active or explicit thread
   const sendMessageText = useCallback(
-    async (explicitText?: string, threadIdOverride?: string) => {
+    async (
+      explicitText?: string,
+      threadIdOverride?: string,
+      payloadOverride?: {
+        readonly attachments?: readonly MessageAttachmentRef[] | undefined;
+        readonly refs?: readonly ComposerContextRef[] | undefined;
+        readonly quote?: MessageQuote | null | undefined;
+      },
+    ) => {
       const raw = explicitText ?? composerText;
       const text = raw.trim();
-      const attachmentsToSend = explicitText === undefined ? stagedAttachments : [];
-      const refsToSend = explicitText === undefined ? stagedRefs : [];
-      const quoteToSend = explicitText === undefined ? replyQuote : null;
+      const attachmentsToSend =
+        payloadOverride?.attachments ?? (explicitText === undefined ? stagedAttachments : []);
+      const refsToSend = payloadOverride?.refs ?? (explicitText === undefined ? stagedRefs : []);
+      const quoteToSend =
+        payloadOverride?.quote !== undefined
+          ? payloadOverride.quote
+          : explicitText === undefined
+            ? replyQuote
+            : null;
       if (!text && attachmentsToSend.length === 0 && refsToSend.length === 0) return;
 
       const targetThreadId = threadIdOverride ?? activeThreadId;
+
+      const isComposerEmpty = () =>
+        !composerTextRef.current.trim() &&
+        stagedAttachmentsRef.current.length === 0 &&
+        stagedRefsRef.current.length === 0 &&
+        replyQuoteRef.current === null;
+
+      // Client-side run control slash commands (/pause, /resume, /redo, /steer) operate
+      // directly on the active thread's run without spending LLM tokens.
+      if (
+        explicitText === undefined &&
+        attachmentsToSend.length === 0 &&
+        refsToSend.length === 0 &&
+        /^\/(?:pause|resume|redo|steer)(?:\s|$)/i.test(text)
+      ) {
+        const match = /^\/(pause|resume|redo|steer)(?:\s+([\s\S]*))?$/i.exec(text);
+        const cmd = match?.[1]?.toLowerCase();
+        const arg = (match?.[2] ?? '').trim();
+        const threadRuns = runs.filter((r) => !r.parent_run_id && r.thread_id === targetThreadId);
+        const matchingRuns = threadRuns
+          .filter((r) => {
+            if (cmd === 'pause' || cmd === 'steer') {
+              return r.status === 'running' || r.status === 'queued';
+            }
+            if (cmd === 'resume') return r.status === 'paused' || r.status === 'interrupted';
+            if (cmd === 'redo') return r.status === 'interrupted' || r.status === 'failed';
+            return false;
+          })
+          .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
+        if (cmd === 'steer' && !arg) {
+          showTransientNote(copy.footprint.runControlSteerNeedText);
+          return;
+        }
+        if (matchingRuns.length === 0) {
+          showTransientNote(copy.footprint.runControlNoTarget);
+          return;
+        }
+        if (cmd !== 'redo' && matchingRuns.length > 1) {
+          const choices = matchingRuns
+            .slice(0, 4)
+            .map((r, idx) => `${idx + 1}. ${r.title}`)
+            .join(' · ');
+          showTransientNote(`${copy.systemNoticeCopy.need_run_choice} ${choices}`);
+          return;
+        }
+        const targetRun = matchingRuns[0]!;
+        setComposerText('');
+        setComposerTyping(false);
+        try {
+          if (cmd === 'pause') {
+            await handlePauseRun(targetRun.id);
+          } else if (cmd === 'steer') {
+            await handleSteerRun(targetRun.id, arg);
+          } else if (cmd === 'resume') {
+            if (targetRun.status === 'paused' && targetRun.paused_reason === 'budget_checkpoint') {
+              setPendingBudgetResumeInstruction(arg || undefined);
+              handleInspectRun(targetRun.id);
+            } else {
+              await handleResumeRun(targetRun.id, {
+                mode: 'resume',
+                ...(arg ? { instruction: arg } : {}),
+              });
+            }
+          } else if (cmd === 'redo') {
+            await handleResumeRun(targetRun.id, {
+              mode: 'redo',
+              ...(arg ? { instruction: arg } : {}),
+            });
+          }
+        } catch (err) {
+          const restoreSlashDraft = () => {
+            setComposerText(raw);
+            clearTransientNote();
+            window.requestAnimationFrame(() => composerRef.current?.focus());
+          };
+          if (isComposerEmpty()) {
+            setComposerText(raw);
+            showTransientNote(formatLocalizedError(err, locale));
+          } else {
+            showTransientNote(formatLocalizedError(err, locale), {
+              label: copy.draftRestoredBtn,
+              onAction: restoreSlashDraft,
+            });
+          }
+        }
+        return;
+      }
+
+      const previousTurnError = turnErrorByThreadRef.current[targetThreadId];
+
       const mutationId = createMutationId();
       const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
       if (explicitText === undefined) {
@@ -1931,6 +2177,7 @@ export function App() {
         activeSendMutationsByThreadRef.current.set(targetThreadId, threadSendSet);
       }
       threadSendSet.add(mutationId);
+      activeSendsRef.current += 1;
       setActiveSends((c) => c + 1);
 
       const optimistic: MessageRecord = {
@@ -1948,6 +2195,7 @@ export function App() {
         unread: 0,
         created_at: new Date().toISOString(),
         pending_sync: isOfflineNow,
+        ...(isOfflineNow ? { sync_status: 'pending' as const } : {}),
       };
       setMessages((prev) => [...prev, optimistic]);
       setTurnErrorByThread((prev) => {
@@ -1960,10 +2208,17 @@ export function App() {
         setStreamingByThread((prev) => ({ ...prev, [targetThreadId]: prev[targetThreadId] ?? '' }));
       }
 
+      const attachmentRefs =
+        attachmentsToSend.length > 0
+          ? attachmentsToSend.map((a) => ({ library_item_id: a.library_item_id }))
+          : undefined;
+
       const enqueueOffline = async () => {
         removePendingSendMirror(mutationId);
         setMessages((prev) =>
-          prev.map((m) => (m.id === optimistic.id ? { ...m, pending_sync: true } : m)),
+          prev.map((m) =>
+            m.id === optimistic.id ? { ...m, pending_sync: true, sync_status: 'pending' } : m,
+          ),
         );
         setStreamingByThread((prev) => {
           if (!(targetThreadId in prev)) return prev;
@@ -1975,15 +2230,19 @@ export function App() {
           client_mutation_id: mutationId,
           entity_type: 'message',
           op: 'create',
-          payload: { thread_id: targetThreadId, text },
+          payload: {
+            thread_id: targetThreadId,
+            text,
+            ...(attachmentRefs ? { attachments: attachmentRefs } : {}),
+            ...(attachmentsToSend.length > 0 ? { attachment_meta: attachmentsToSend } : {}),
+            ...(refsToSend.length > 0 ? { refs: refsToSend } : {}),
+            ...(quoteToSend ? { quote: quoteToSend } : {}),
+            content_json: optimistic.content_json,
+          },
           created_at: new Date().toISOString(),
         });
       };
 
-      const attachmentRefs =
-        attachmentsToSend.length > 0
-          ? attachmentsToSend.map((a) => ({ library_item_id: a.library_item_id }))
-          : undefined;
       addPendingSendMirror({
         client_mutation_id: mutationId,
         thread_id: targetThreadId,
@@ -2057,7 +2316,32 @@ export function App() {
           await enqueueOffline();
         } else {
           removePendingSendMirror(mutationId);
-          showTransientNote(formatLocalizedError(err, locale));
+          const applyDraft = () => {
+            setComposerText(raw);
+            setStagedAttachments([...attachmentsToSend]);
+            setStagedRefs([...refsToSend]);
+            setReplyQuote(quoteToSend);
+            window.requestAnimationFrame(() => composerRef.current?.focus());
+          };
+          if (explicitText === undefined && isComposerEmpty()) {
+            applyDraft();
+            showTransientNote(formatLocalizedError(err, locale));
+          } else if (explicitText === undefined) {
+            showTransientNote(formatLocalizedError(err, locale), {
+              label: copy.draftRestoredBtn,
+              onAction: () => {
+                applyDraft();
+                clearTransientNote();
+              },
+            });
+          } else {
+            if (previousTurnError) {
+              setTurnErrorByThread((prev) =>
+                targetThreadId in prev ? prev : { ...prev, [targetThreadId]: previousTurnError },
+              );
+            }
+            showTransientNote(formatLocalizedError(err, locale));
+          }
           setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
           void loadMessagesForThread(targetThreadId, { clearStreamOnSettled: true });
         }
@@ -2072,21 +2356,175 @@ export function App() {
             return next;
           });
         }
+        activeSendsRef.current = Math.max(0, activeSendsRef.current - 1);
         setActiveSends((c) => Math.max(0, c - 1));
       }
     },
     [
       activeThreadId,
+      clearTransientNote,
       composerText,
       copy,
+      handleInspectRun,
+      handlePauseRun,
+      handleResumeRun,
+      handleSteerRun,
       loadMessagesForThread,
       locale,
       replyQuote,
+      runs,
       showTransientNote,
       stagedAttachments,
       stagedRefs,
     ],
   );
+
+  const handleEditUserMessage = useCallback(
+    (draft: {
+      readonly text: string;
+      readonly attachments: readonly MessageAttachmentRef[];
+      readonly refs: readonly ComposerContextRef[];
+      readonly quote?: MessageQuote | null | undefined;
+    }) => {
+      setComposerText(draft.text);
+      setStagedAttachments([...draft.attachments]);
+      setStagedRefs([...draft.refs]);
+      setReplyQuote(draft.quote ?? null);
+      window.requestAnimationFrame(() => {
+        const el = composerRef.current;
+        if (!el) return;
+        el.focus();
+        const len = el.value.length;
+        el.setSelectionRange(len, len);
+      });
+    },
+    [],
+  );
+
+  const handleRetryLastTurn = useCallback(() => {
+    if (
+      activeSendsRef.current > 0 ||
+      (activeSendMutationsByThreadRef.current.get(activeThreadId)?.size ?? 0) > 0
+    ) {
+      return;
+    }
+    const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
+    if (!lastUserMsg) return;
+    try {
+      const parsed = JSON.parse(lastUserMsg.content_json) as {
+        text?: string;
+        attachments?: MessageAttachmentRef[];
+        refs?: ComposerContextRef[];
+        quote?: MessageQuote | null;
+      };
+      const text = typeof parsed.text === 'string' ? parsed.text : '';
+      const attachments = Array.isArray(parsed.attachments) ? parsed.attachments : [];
+      const refs = Array.isArray(parsed.refs) ? parsed.refs : [];
+      const quote = parsed.quote ?? null;
+      if (!text.trim() && attachments.length === 0 && refs.length === 0) return;
+      void sendMessageText(text, activeThreadId, { attachments, refs, quote });
+    } catch {
+      // ignore malformed message JSON
+    }
+  }, [activeThreadId, messages, sendMessageText]);
+
+  const handleRetryOutboxMessage = useCallback(
+    (clientMutationId: string) => {
+      void (async () => {
+        if (!outboxRef.current) return;
+        await outboxRef.current.retry(clientMutationId);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.client_mutation_id === clientMutationId
+              ? { ...m, pending_sync: true, sync_status: 'pending', sync_error: undefined }
+              : m,
+          ),
+        );
+        await flushOutbox();
+        await loadMessagesForThread(activeThreadIdRef.current).catch(() => undefined);
+      })();
+    },
+    [flushOutbox, loadMessagesForThread],
+  );
+
+  const handleEditOutboxMessage = useCallback(
+    (clientMutationId: string) => {
+      void (async () => {
+        if (!outboxRef.current) return;
+        const entries = await outboxRef.current.list();
+        const entry = entries.find((e) => e.mutation.client_mutation_id === clientMutationId);
+        await outboxRef.current.remove(clientMutationId);
+        setMessages((prev) => prev.filter((m) => m.client_mutation_id !== clientMutationId));
+        if (entry) {
+          const payload = entry.mutation.payload;
+          handleEditUserMessage({
+            text: String(payload.text ?? ''),
+            attachments: Array.isArray(payload.attachment_meta)
+              ? (payload.attachment_meta as MessageAttachmentRef[])
+              : [],
+            refs: Array.isArray(payload.refs) ? (payload.refs as ComposerContextRef[]) : [],
+            quote:
+              payload.quote && typeof payload.quote === 'object'
+                ? (payload.quote as MessageQuote)
+                : null,
+          });
+        }
+        await loadMessagesForThread(activeThreadIdRef.current).catch(() => undefined);
+      })();
+    },
+    [handleEditUserMessage, loadMessagesForThread],
+  );
+
+  const handleDiscardOutboxMessage = useCallback(
+    (clientMutationId: string) => {
+      void (async () => {
+        if (!outboxRef.current) return;
+        await outboxRef.current.remove(clientMutationId);
+        setMessages((prev) => prev.filter((m) => m.client_mutation_id !== clientMutationId));
+        await loadMessagesForThread(activeThreadIdRef.current).catch(() => undefined);
+      })();
+    },
+    [loadMessagesForThread],
+  );
+
+  const handleReconnectWs = useCallback(() => {
+    const mux = wsMuxRef.current;
+    if (mux) {
+      mux.disconnect();
+      mux.connect(sinceSeqRef.current);
+    }
+    void flushOutbox();
+  }, [flushOutbox]);
+
+  const connectionNotice = useMemo(() => {
+    if (!isOnline) {
+      return { message: copy.connectionOffline };
+    }
+    if (wsDegraded && wsStatus === 'reconnecting') {
+      return {
+        message: copy.connectionReconnecting,
+        actionLabel: copy.connectionReconnectBtn,
+        onAction: handleReconnectWs,
+      };
+    }
+    if (wsDegraded && wsStatus === 'disconnected') {
+      return {
+        message: copy.connectionDisconnected,
+        actionLabel: copy.connectionReconnectBtn,
+        onAction: handleReconnectWs,
+      };
+    }
+    return null;
+  }, [
+    copy.connectionDisconnected,
+    copy.connectionOffline,
+    copy.connectionReconnectBtn,
+    copy.connectionReconnecting,
+    handleReconnectWs,
+    isOnline,
+    wsDegraded,
+    wsStatus,
+  ]);
 
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -2369,9 +2807,10 @@ export function App() {
     async (
       _messageId: string,
       approvalId: string,
-      decision: 'approved' | 'denied',
+      decision: 'approved' | 'denied' | 'changes_requested',
       _scope: 'once',
       options?: {
+        readonly comment?: string | undefined;
         readonly rememberOfferId?: string | undefined;
         readonly elicitationContent?: Readonly<Record<string, unknown>> | undefined;
       },
@@ -2380,6 +2819,7 @@ export function App() {
         await ailoraApi.decideApproval(approvalId, {
           decision,
           scope: 'once',
+          ...(options?.comment ? { comment: options.comment } : {}),
           ...(options?.rememberOfferId ? { remember_offer_id: options.rememberOfferId } : {}),
           ...(options?.elicitationContent
             ? { elicitation_content: { ...options.elicitationContent } }
@@ -3098,6 +3538,11 @@ export function App() {
                     setReplyQuote(quote);
                     window.requestAnimationFrame(() => composerRef.current?.focus());
                   }}
+                  onEditUserMessage={handleEditUserMessage}
+                  onRetryLastTurn={handleRetryLastTurn}
+                  onRetryOutboxMessage={handleRetryOutboxMessage}
+                  onEditOutboxMessage={handleEditOutboxMessage}
+                  onDiscardOutboxMessage={handleDiscardOutboxMessage}
                   onOpenReceipt={
                     showReceiptEntry ? (messageId) => setReceiptMessageId(messageId) : undefined
                   }
@@ -3117,6 +3562,7 @@ export function App() {
                   stagedAttachments={stagedAttachments}
                   transientNote={transientNote}
                   transientAction={transientAction}
+                  connectionNotice={connectionNotice}
                   recording={recording}
                   presence={chromePresence}
                   progress={effectiveProgress}
@@ -3896,6 +4342,18 @@ export function App() {
                 anchor.click();
                 URL.revokeObjectURL(url);
               }}
+              onExportBackupEncrypted={async (scopes, passphrase) => {
+                const { blob, filename } = await ailoraApi.exportBackupEncrypted(
+                  scopes,
+                  passphrase,
+                );
+                const url = URL.createObjectURL(blob);
+                const anchor = document.createElement('a');
+                anchor.href = url;
+                anchor.download = filename;
+                anchor.click();
+                URL.revokeObjectURL(url);
+              }}
               onRestoreBackup={async (bundle) => {
                 await ailoraApi.restoreBackup(bundle);
                 await hydrateDeskData();
@@ -4008,6 +4466,10 @@ export function App() {
                   })
                   .catch(() => showTransientNote(copy.collectionActionFailed));
               }}
+              onPauseRun={handlePauseRun}
+              onResumeRun={handleResumeRun}
+              onSteerRun={handleSteerRun}
+              initialResumeInstruction={pendingBudgetResumeInstruction}
               onOpenLibraryItem={(libraryItemId) => {
                 closeInspectRun();
                 openLibraryItemOrBoard(libraryItemId);

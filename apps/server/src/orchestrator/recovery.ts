@@ -11,7 +11,12 @@ import {
   type SpawnRunCommand,
 } from '@ailora/protocol';
 import { seedWorkspaceFromPriorRun, type SeedWorkspaceResult } from '../config/workspace-fs.js';
-import { appendAuditLog, appendEventLog, withImmediateTx } from '../db/index.js';
+import {
+  appendAuditLog,
+  appendEventLog,
+  withImmediateTx,
+  withImmediateTxIfNeeded,
+} from '../db/index.js';
 import { cancelPendingCheckpointsForRun, CheckpointStore } from '../approval/index.js';
 import type { RunRow, RunStore } from './checkpointer.js';
 import { enqueueSteer } from './signal-bus.js';
@@ -359,7 +364,7 @@ export function resumePausedRun(input: {
 }): RunRow {
   if (redoInProgress.has(input.runId)) throw redoInProgressError(input.runId);
   const nowIso = input.nowIso ?? new Date().toISOString();
-  return withImmediateTx(input.db, () => {
+  return withImmediateTxIfNeeded(input.db, () => {
     const run = input.store.requireRun(input.runId);
     rejectNonWorkerRecoveryRun(run, 'resume');
     if (run.status !== 'paused') {
@@ -395,6 +400,21 @@ export function resumePausedRun(input: {
       nowIso,
       via: 'paused_resume',
     });
+    let rootRunId = run.id;
+    const seen = new Set<string>();
+    while (!seen.has(rootRunId)) {
+      seen.add(rootRunId);
+      const parentRow = input.db
+        .prepare('SELECT parent_run_id FROM runs WHERE id = ?')
+        .get(rootRunId) as { parent_run_id: string | null } | undefined;
+      if (!parentRow?.parent_run_id) break;
+      rootRunId = parentRow.parent_run_id;
+    }
+    input.db
+      .prepare(
+        'UPDATE task_acceptance_state SET paused_reason = NULL, updated_at = ? WHERE root_run_id = ?',
+      )
+      .run(nowIso, rootRunId);
     return resumed;
   });
 }

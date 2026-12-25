@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { LoaderCircle as Loader2, Minus, Square } from 'lucide-react';
 import {
   AnimatedBadgeAlert as AlertCircle,
@@ -7,9 +7,14 @@ import {
   AnimatedChevronRight as ChevronRight,
   AnimatedFileText as FileText,
   AnimatedLayoutGrid as LayoutGrid,
+  AnimatedMessageSquare as MessageSquare,
+  AnimatedPause as Pause,
+  AnimatedPlay as Play,
+  AnimatedRedo as Redo,
   AnimatedX as X,
 } from './motion/icons/index.js';
-import { formatDeskDate, type CopyBundle } from '../lib/i18n.js';
+import { formatDeskDate, pickLocaleText, type CopyBundle } from '../lib/i18n.js';
+import { formatLocalizedError } from '../lib/errors.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
 import { ailoraApi } from '../lib/api.js';
 import { Badge } from './ui/badge.js';
@@ -32,7 +37,6 @@ import type {
   RunStepRecord,
   ThreadContextStatus,
 } from '../lib/types.js';
-import { pickLocaleText } from '../lib/i18n.js';
 
 export interface FootprintDetailDialogProps {
   readonly open: boolean;
@@ -46,6 +50,19 @@ export interface FootprintDetailDialogProps {
   readonly timezone: string;
   readonly onClose: () => void;
   readonly onStopRun: (runId: string) => void;
+  readonly onPauseRun?: ((runId: string) => Promise<void>) | undefined;
+  readonly onResumeRun?:
+    | ((
+        runId: string,
+        input?: {
+          readonly mode?: 'resume' | 'redo' | undefined;
+          readonly instruction?: string | undefined;
+          readonly additional_budget_usd?: number | undefined;
+        },
+      ) => Promise<void>)
+    | undefined;
+  readonly onSteerRun?: ((runId: string, instruction: string) => Promise<void>) | undefined;
+  readonly initialResumeInstruction?: string | undefined;
   readonly onOpenLibraryItem?: ((libraryItemId: string) => void) | undefined;
   readonly onOpenBoard?: ((boardId: string) => void) | undefined;
   readonly onDecideCheckpoint?:
@@ -276,6 +293,10 @@ export function FootprintDetailDialog({
   timezone,
   onClose,
   onStopRun,
+  onPauseRun,
+  onResumeRun,
+  onSteerRun,
+  initialResumeInstruction,
   onOpenLibraryItem,
   onOpenBoard,
   onDecideCheckpoint,
@@ -296,6 +317,19 @@ export function FootprintDetailDialog({
   const [contextStatus, setContextStatus] = useState<ThreadContextStatus | null>(null);
   const [contextLoading, setContextLoading] = useState(false);
   const [contextError, setContextError] = useState(false);
+  const [controlBusy, setControlBusy] = useState(false);
+  const [controlError, setControlError] = useState<string | null>(null);
+  const [steerOpen, setSteerOpen] = useState(false);
+  const [steerDraft, setSteerDraft] = useState('');
+  const [resumeInstruction, setResumeInstruction] = useState(() => initialResumeInstruction ?? '');
+  const [budgetAddDraft, setBudgetAddDraft] = useState('1');
+  const [budgetError, setBudgetError] = useState<string | null>(null);
+  const steerInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const budgetInputRef = useRef<HTMLInputElement | null>(null);
+  const steerInputId = useId();
+  const budgetInputId = useId();
+  const budgetErrorId = useId();
+  const resumeInstructionId = useId();
   const effectiveNowMs = nowMs ?? Date.now();
   const runCheckpointDecision = async (
     checkpointId: string,
@@ -308,9 +342,7 @@ export function FootprintDetailDialog({
     try {
       await onDecideCheckpoint(checkpointId, decision, comment);
     } catch (err) {
-      setCheckpointError(
-        err instanceof Error && err.message ? err.message : copy.footprint.actionFailed,
-      );
+      setCheckpointError(formatLocalizedError(err, locale));
     } finally {
       setCheckpointBusy(false);
     }
@@ -322,9 +354,7 @@ export function FootprintDetailDialog({
     try {
       await action();
     } catch (err) {
-      setCheckpointError(
-        err instanceof Error && err.message ? err.message : copy.footprint.actionFailed,
-      );
+      setCheckpointError(formatLocalizedError(err, locale));
     } finally {
       setCheckpointBusy(false);
     }
@@ -346,7 +376,14 @@ export function FootprintDetailDialog({
     setContextStatus(null);
     setContextLoading(false);
     setContextError(false);
-  }, [run?.id]);
+    setControlBusy(false);
+    setControlError(null);
+    setSteerOpen(false);
+    setSteerDraft('');
+    setResumeInstruction(initialResumeInstruction ?? '');
+    setBudgetAddDraft('1');
+    setBudgetError(null);
+  }, [run?.id, initialResumeInstruction]);
   const toggleContextEpisodes = () => {
     if (episodesOpen) {
       setEpisodesOpen(false);
@@ -489,6 +526,77 @@ export function FootprintDetailDialog({
       run.status === 'awaiting_approval' ||
       run.status === 'awaiting_user'
     : false;
+  const canPauseRun = Boolean(
+    run && (run.status === 'running' || run.status === 'queued') && onPauseRun,
+  );
+  const canSteerRun = Boolean(
+    run && (run.status === 'running' || run.status === 'queued') && onSteerRun,
+  );
+  const isBudgetPaused = Boolean(
+    run && run.status === 'paused' && run.paused_reason === 'budget_checkpoint',
+  );
+  const canResumeRun = Boolean(
+    run &&
+    onResumeRun &&
+    ((run.status === 'paused' && !isBudgetPaused) ||
+      (run.status === 'interrupted' && !pendingCheckpointForRun)),
+  );
+  const canRedoRun = Boolean(
+    run &&
+    onResumeRun &&
+    !pendingCheckpointForRun &&
+    (run.status === 'interrupted' || run.status === 'failed'),
+  );
+  const canStopRun = Boolean(isActive || run?.status === 'paused');
+
+  const executeRunControl = async (action: () => Promise<void>) => {
+    if (controlBusy) return;
+    setControlBusy(true);
+    setControlError(null);
+    try {
+      await action();
+    } catch (err) {
+      setControlError(formatLocalizedError(err, locale));
+    } finally {
+      setControlBusy(false);
+    }
+  };
+
+  const handleSteerSubmit = async () => {
+    if (!run || !onSteerRun) return;
+    const trimmed = steerDraft.trim();
+    if (!trimmed) {
+      steerInputRef.current?.focus();
+      return;
+    }
+    await executeRunControl(async () => {
+      await onSteerRun(run.id, trimmed);
+      setSteerDraft('');
+      setSteerOpen(false);
+    });
+  };
+
+  const handleBudgetExtendResume = async () => {
+    if (!run || !onResumeRun) return;
+    const trimmedBudget = budgetAddDraft.trim();
+    const amount = /^\d+(?:\.\d{1,2})?$/.test(trimmedBudget)
+      ? Number.parseFloat(trimmedBudget)
+      : Number.NaN;
+    if (!Number.isFinite(amount) || amount < 0.01 || amount > 1000) {
+      setBudgetError(copy.footprint.budgetInvalidAmount);
+      budgetInputRef.current?.focus();
+      return;
+    }
+    setBudgetError(null);
+    await executeRunControl(async () => {
+      await onResumeRun(run.id, {
+        mode: 'resume',
+        additional_budget_usd: Number(amount.toFixed(2)),
+        ...(resumeInstruction.trim() ? { instruction: resumeInstruction.trim() } : {}),
+      });
+      setResumeInstruction('');
+    });
+  };
 
   const statusBadge = useMemo(() => {
     if (!run)
@@ -557,10 +665,19 @@ export function FootprintDetailDialog({
       // Ignore invalid checkpoint JSON
     }
   }
+  const statusFallbackSummary = isActive
+    ? copy.footprint.activeSummary(displayName)
+    : run?.status === 'paused'
+      ? copy.footprint.pausedSummary
+      : run?.status === 'interrupted'
+        ? copy.footprint.interruptedSummary
+        : run?.status === 'cancelled'
+          ? copy.footprint.stoppedSummary
+          : run?.status === 'failed' || run?.status === 'escalated'
+            ? copy.footprint.failedSummary
+            : copy.footprint.finishedSummary;
   const summaryBody =
-    (run?.summary_md && run.summary_md.trim()) ||
-    fallbackSummary ||
-    (isActive ? copy.footprint.activeSummary(displayName) : copy.footprint.finishedSummary);
+    (run?.summary_md && run.summary_md.trim()) || fallbackSummary || statusFallbackSummary;
 
   const selectedEntry = selectedKey === 'summary' ? undefined : entryByKey.get(selectedKey);
 
@@ -778,19 +895,114 @@ export function FootprintDetailDialog({
               <h2 className="ailora-serif text-lg font-medium m-0 truncate">{run.title}</h2>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              {isActive ? (
+            <div className="flex items-center gap-2 flex-wrap justify-end shrink-0">
+              {canPauseRun ? (
                 <button
                   type="button"
-                  onClick={() => onStopRun(run.id)}
-                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer"
+                  disabled={controlBusy}
+                  data-testid="footprint-pause-btn"
+                  onClick={() => void executeRunControl(() => onPauseRun!(run.id))}
+                  className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer disabled:opacity-50"
                   style={{
                     borderColor: 'var(--ailora-border-strong)',
                     background: 'var(--ailora-surface-elevated)',
                     color: 'var(--ailora-text-primary)',
                   }}
                 >
-                  <Square size={16} aria-hidden="true" />
+                  <Pause size={15} aria-hidden="true" />
+                  {copy.footprint.pauseBtn}
+                </button>
+              ) : null}
+              {canSteerRun ? (
+                <button
+                  type="button"
+                  disabled={controlBusy}
+                  aria-expanded={steerOpen}
+                  data-testid="footprint-steer-toggle"
+                  onClick={() => {
+                    setSteerOpen((v) => !v);
+                    if (!steerOpen) {
+                      window.requestAnimationFrame(() => steerInputRef.current?.focus());
+                    }
+                  }}
+                  className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer disabled:opacity-50"
+                  style={{
+                    borderColor: 'var(--ailora-border-strong)',
+                    background: steerOpen
+                      ? 'var(--ailora-surface-paper)'
+                      : 'var(--ailora-surface-elevated)',
+                    color: 'var(--ailora-text-primary)',
+                  }}
+                >
+                  <MessageSquare size={15} aria-hidden="true" />
+                  {copy.footprint.steerToggleBtn}
+                </button>
+              ) : null}
+              {canResumeRun ? (
+                <button
+                  type="button"
+                  disabled={controlBusy}
+                  data-testid="footprint-resume-btn"
+                  onClick={() =>
+                    void executeRunControl(() =>
+                      onResumeRun!(run.id, {
+                        mode: 'resume',
+                        ...(resumeInstruction.trim()
+                          ? { instruction: resumeInstruction.trim() }
+                          : {}),
+                      }).then(() => setResumeInstruction('')),
+                    )
+                  }
+                  className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border-0 cursor-pointer disabled:opacity-50"
+                  style={{
+                    background: 'var(--ailora-accent-pine)',
+                    color: 'var(--ailora-accent-pine-ink)',
+                  }}
+                >
+                  <Play size={15} aria-hidden="true" />
+                  {copy.footprint.resumeBtn}
+                </button>
+              ) : null}
+              {canRedoRun ? (
+                <button
+                  type="button"
+                  disabled={controlBusy}
+                  data-testid="footprint-redo-btn"
+                  onClick={() =>
+                    void executeRunControl(() =>
+                      onResumeRun!(run.id, {
+                        mode: 'redo',
+                        ...(resumeInstruction.trim()
+                          ? { instruction: resumeInstruction.trim() }
+                          : {}),
+                      }).then(() => setResumeInstruction('')),
+                    )
+                  }
+                  className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer disabled:opacity-50"
+                  style={{
+                    borderColor: 'var(--ailora-border-strong)',
+                    background: 'var(--ailora-surface-elevated)',
+                    color: 'var(--ailora-text-primary)',
+                  }}
+                >
+                  <Redo size={15} aria-hidden="true" />
+                  {copy.footprint.redoBtn}
+                </button>
+              ) : null}
+              {canStopRun ? (
+                <button
+                  type="button"
+                  disabled={controlBusy}
+                  data-testid="footprint-stop-btn"
+                  onClick={() => onStopRun(run.id)}
+                  className="ailora-hit inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium border cursor-pointer disabled:opacity-50"
+                  style={{
+                    borderColor: 'var(--ailora-border-strong)',
+                    background: 'var(--ailora-surface-elevated)',
+                    color: 'var(--ailora-text-primary)',
+                  }}
+                >
+                  <Square size={15} aria-hidden="true" />
                   {copy.composerStop}
                 </button>
               ) : null}
@@ -1201,6 +1413,200 @@ export function FootprintDetailDialog({
                 </div>
               ) : null}
 
+              {controlError ? (
+                <div className="cp-decision-error" role="alert">
+                  {controlError}
+                </div>
+              ) : null}
+
+              {canSteerRun && steerOpen ? (
+                <form
+                  data-testid="footprint-steer-panel"
+                  className="rounded-2xl p-3.5 space-y-2.5 text-xs"
+                  style={{
+                    background: 'var(--ailora-surface-subtle)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                  }}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSteerSubmit();
+                  }}
+                >
+                  <label htmlFor={steerInputId} className="block font-medium">
+                    {copy.footprint.steerLabel}
+                  </label>
+                  <textarea
+                    ref={steerInputRef}
+                    id={steerInputId}
+                    rows={2}
+                    maxLength={2000}
+                    value={steerDraft}
+                    placeholder={copy.footprint.steerPlaceholder}
+                    onChange={(e) => setSteerDraft(e.target.value)}
+                    className="ailora-field w-full px-3 py-2 text-xs resize-none"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={controlBusy || !steerDraft.trim()}
+                      className="ailora-btn ailora-btn-pine disabled:opacity-50"
+                    >
+                      {copy.footprint.steerSendBtn}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSteerOpen(false)}
+                      className="ailora-hit rounded-xl px-3 py-1.5 text-xs border-0 cursor-pointer"
+                      style={{
+                        background: 'var(--ailora-surface-paper)',
+                        color: 'var(--ailora-text-secondary)',
+                      }}
+                    >
+                      {copy.chat.hideComment}
+                    </button>
+                  </div>
+                </form>
+              ) : null}
+
+              {isBudgetPaused && onResumeRun ? (
+                <form
+                  data-testid="footprint-budget-panel"
+                  className="rounded-2xl p-4 space-y-3 text-xs"
+                  style={{
+                    background: 'var(--ailora-surface-subtle)',
+                    border: '1px solid var(--ailora-border-strong)',
+                  }}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleBudgetExtendResume();
+                  }}
+                >
+                  <div className="space-y-1">
+                    <div className="font-medium" style={{ color: 'var(--ailora-accent-amber)' }}>
+                      {copy.footprint.budgetPausedTitle}
+                    </div>
+                    {typeof run.spent_cost_usd === 'number' ||
+                    typeof run.max_cost_usd === 'number' ? (
+                      <div style={{ color: 'var(--ailora-text-secondary)' }}>
+                        {copy.footprint.budgetSpentTemplate(
+                          `$${(run.spent_cost_usd ?? 0).toFixed(2)}`,
+                          typeof run.max_cost_usd === 'number'
+                            ? `$${run.max_cost_usd.toFixed(2)}`
+                            : '—',
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {['0.5', '1', '5'].map((preset) => {
+                      const activePreset = budgetAddDraft.trim() === preset;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          aria-pressed={activePreset}
+                          onClick={() => {
+                            setBudgetAddDraft(preset);
+                            setBudgetError(null);
+                          }}
+                          className="ailora-hit rounded-full px-3 py-1 text-xs border cursor-pointer"
+                          style={{
+                            borderColor: activePreset
+                              ? 'var(--ailora-accent-seal)'
+                              : 'var(--ailora-border-subtle)',
+                            background: activePreset
+                              ? 'color-mix(in srgb, var(--ailora-accent-seal) 10%, var(--ailora-surface-paper))'
+                              : 'var(--ailora-surface-paper)',
+                            color: 'var(--ailora-text-primary)',
+                            fontWeight: activePreset ? 600 : 400,
+                          }}
+                        >
+                          +${preset}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor={budgetInputId} className="block font-medium">
+                      {copy.footprint.budgetAddLabel}
+                    </label>
+                    <input
+                      ref={budgetInputRef}
+                      id={budgetInputId}
+                      type="text"
+                      inputMode="decimal"
+                      value={budgetAddDraft}
+                      aria-invalid={budgetError ? 'true' : 'false'}
+                      aria-describedby={budgetError ? budgetErrorId : undefined}
+                      onChange={(e) => {
+                        setBudgetAddDraft(e.target.value);
+                        if (budgetError) setBudgetError(null);
+                      }}
+                      className="ailora-field w-36 px-3 py-2 text-xs tabular-nums"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor={resumeInstructionId} className="block font-medium">
+                      {copy.footprint.resumeInstructionLabel}
+                    </label>
+                    <input
+                      id={resumeInstructionId}
+                      type="text"
+                      maxLength={2000}
+                      value={resumeInstruction}
+                      placeholder={copy.footprint.resumeInstructionPlaceholder}
+                      onChange={(e) => setResumeInstruction(e.target.value)}
+                      className="ailora-field w-full px-3 py-2 text-xs"
+                    />
+                  </div>
+                  {budgetError ? (
+                    <div
+                      id={budgetErrorId}
+                      role="alert"
+                      style={{ color: 'var(--ailora-accent-danger)' }}
+                    >
+                      {budgetError}
+                    </div>
+                  ) : null}
+                  <button
+                    type="submit"
+                    disabled={controlBusy}
+                    data-testid="footprint-budget-extend-btn"
+                    className="ailora-btn disabled:opacity-50"
+                    style={{
+                      background: 'var(--ailora-accent-seal)',
+                      borderColor: 'var(--ailora-accent-seal)',
+                      color: 'var(--ailora-accent-seal-ink)',
+                    }}
+                  >
+                    {copy.footprint.budgetExtendAndResumeBtn}
+                  </button>
+                </form>
+              ) : null}
+
+              {(canResumeRun || canRedoRun) && !isBudgetPaused ? (
+                <div
+                  className="rounded-2xl p-3 space-y-1.5 text-xs"
+                  style={{
+                    background: 'var(--ailora-surface-subtle)',
+                    border: '1px solid var(--ailora-border-subtle)',
+                  }}
+                >
+                  <label htmlFor={resumeInstructionId} className="block font-medium">
+                    {copy.footprint.resumeInstructionLabel}
+                  </label>
+                  <input
+                    id={resumeInstructionId}
+                    type="text"
+                    maxLength={2000}
+                    value={resumeInstruction}
+                    placeholder={copy.footprint.resumeInstructionPlaceholder}
+                    onChange={(e) => setResumeInstruction(e.target.value)}
+                    className="ailora-field w-full px-3 py-2 text-xs"
+                  />
+                </div>
+              ) : null}
+
               <div
                 className="ailora-serif text-sm leading-relaxed space-y-2.5"
                 style={{ color: 'var(--ailora-text-primary)' }}
@@ -1274,7 +1680,7 @@ export function FootprintDetailDialog({
                     border: '1px solid var(--ailora-border-subtle)',
                   }}
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-2">
                     <span
                       className="text-xs font-medium"
                       style={{ color: 'var(--ailora-text-secondary)' }}

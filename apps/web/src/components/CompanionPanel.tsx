@@ -703,6 +703,58 @@ export function CompanionPanel({
               />
             </Suspense>
 
+            {/* Desktop active browser session handle (when mobile browser tab is hidden) */}
+            {!showBrowserTab &&
+            sortedBrowserSessions.some((session) => session.state !== 'closed') ? (
+              <section
+                className="space-y-1.5"
+                data-section="desktop-active-browsers"
+                aria-label={copy.browserActiveHeading}
+              >
+                <div
+                  className="text-xs font-medium px-1"
+                  style={{ color: 'var(--ailora-text-muted)' }}
+                >
+                  {copy.browserActiveHeading}
+                </div>
+                <ul className="space-y-1.5 list-none p-0 m-0">
+                  {sortedBrowserSessions
+                    .filter((session) => session.state !== 'closed')
+                    .map((session) => (
+                      <li key={session.id}>
+                        <button
+                          type="button"
+                          onClick={() => onInspectBrowserSession?.(session.id)}
+                          className="ailora-hit w-full text-left flex items-start gap-2.5 rounded-xl px-3 py-2 text-xs border-0 cursor-pointer"
+                          style={{
+                            background: 'var(--ailora-surface-elevated)',
+                            color: 'var(--ailora-text-primary)',
+                          }}
+                        >
+                          <span
+                            className="shrink-0 mt-0.5 inline-flex"
+                            style={{ color: 'var(--ailora-accent-indigo)' }}
+                          >
+                            <AnimatedCompass size={16} weight="regular" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-medium">
+                              {session.title || session.site || session.url}
+                            </span>
+                            <span
+                              className="block truncate mt-0.5"
+                              style={{ color: 'var(--ailora-text-muted)' }}
+                            >
+                              {session.site || session.url} · {browserStateLabel(session)}
+                            </span>
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                </ul>
+              </section>
+            ) : null}
+
             {/* Chronological Date-Grouped Footprints (zero extra header noise) */}
             {groupedRuns.length === 0 && orderedRoutines.length === 0 ? (
               <div

@@ -299,6 +299,8 @@ export interface MessageRecord {
   readonly unread: number;
   readonly created_at: string;
   readonly pending_sync?: boolean | undefined;
+  readonly sync_status?: 'pending' | 'failed' | undefined;
+  readonly sync_error?: string | undefined;
 }
 
 export interface ActiveStreamSnapshot {
@@ -549,6 +551,9 @@ export interface RunRecord {
     | 'cancelled'
     | 'escalated';
   readonly recovery_state?: Record<string, unknown> | undefined;
+  readonly paused_reason?: string | null | undefined;
+  readonly max_cost_usd?: number | null | undefined;
+  readonly spent_cost_usd?: number | undefined;
   readonly current_round: number;
   readonly max_rounds: number;
   readonly created_at: string;

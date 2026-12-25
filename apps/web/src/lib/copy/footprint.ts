@@ -38,6 +38,10 @@ export interface FootprintCopy {
   };
   readonly activeSummary: (displayName: string) => string;
   readonly finishedSummary: string;
+  readonly pausedSummary: string;
+  readonly interruptedSummary: string;
+  readonly failedSummary: string;
+  readonly stoppedSummary: string;
   readonly summaryTitle: string;
   readonly summaryEntryLabel: string;
   readonly evidenceCount: (count: number) => string;
@@ -128,6 +132,27 @@ export interface FootprintCopy {
   readonly confirmDeleteBtn: string;
   readonly deleteBtn: string;
   readonly editorSelectionPlaceholder: string;
+  readonly pauseBtn: string;
+  readonly resumeBtn: string;
+  readonly redoBtn: string;
+  readonly steerToggleBtn: string;
+  readonly steerLabel: string;
+  readonly steerPlaceholder: string;
+  readonly steerSendBtn: string;
+  readonly steerSentToast: string;
+  readonly resumeInstructionLabel: string;
+  readonly resumeInstructionPlaceholder: string;
+  readonly budgetPausedBadge: string;
+  readonly budgetPausedTitle: string;
+  readonly budgetSpentTemplate: (spent: string, cap: string) => string;
+  readonly budgetAddLabel: string;
+  readonly budgetExtendAndResumeBtn: string;
+  readonly budgetInvalidAmount: string;
+  readonly runControlPausedToast: string;
+  readonly runControlResumedToast: string;
+  readonly runControlRedoneToast: string;
+  readonly runControlNoTarget: string;
+  readonly runControlSteerNeedText: string;
 }
 
 export const FOOTPRINT_ZH: FootprintCopy = {
@@ -166,6 +191,10 @@ export const FOOTPRINT_ZH: FootprintCopy = {
   },
   activeSummary: (displayName) => `${displayName} 正在台下稳步办理这件事。`,
   finishedSummary: '这件事已经按约定收尾妥当。',
+  pausedSummary: '这项任务已暂停，等你随时继续。',
+  interruptedSummary: '这项任务上次停在这里，可以继续或重新开始。',
+  failedSummary: '这项任务中途受阻，未完成全部步骤。',
+  stoppedSummary: '这项任务已经停下。',
   summaryTitle: '摘要',
   summaryEntryLabel: '整体摘要',
   evidenceCount: (count) => `${count} 条记录`,
@@ -253,6 +282,27 @@ export const FOOTPRINT_ZH: FootprintCopy = {
   confirmDeleteBtn: '确认删除',
   deleteBtn: '删除',
   editorSelectionPlaceholder: '文字',
+  pauseBtn: '暂停',
+  resumeBtn: '继续',
+  redoBtn: '重做',
+  steerToggleBtn: '补充方向',
+  steerLabel: '给正在做的任务补充要求',
+  steerPlaceholder: '写下想调整的方向或重点…',
+  steerSendBtn: '递交要求',
+  steerSentToast: '已把新要求递给正在进行的任务。',
+  resumeInstructionLabel: '附一句新要求（可选）',
+  resumeInstructionPlaceholder: '不填则按原来的安排继续或重做…',
+  budgetPausedBadge: '预算已达上限',
+  budgetPausedTitle: '已达到本次花费上限，已为你暂停',
+  budgetSpentTemplate: (spent, cap) => `已花费 ${spent} / 上限 ${cap}`,
+  budgetAddLabel: '追加预算（美元）',
+  budgetExtendAndResumeBtn: '追加预算并继续',
+  budgetInvalidAmount: '请输入 0.01 到 1000 之间的追加金额。',
+  runControlPausedToast: '已暂停任务。',
+  runControlResumedToast: '已继续任务。',
+  runControlRedoneToast: '已开始重新执行这项任务。',
+  runControlNoTarget: '当前对话里没有可操作的任务。',
+  runControlSteerNeedText: '请在 /steer 后面写下你想补充的要求。',
 };
 
 export const FOOTPRINT_EN: FootprintCopy = {
@@ -291,6 +341,10 @@ export const FOOTPRINT_EN: FootprintCopy = {
   },
   activeSummary: (displayName) => `${displayName} is working quietly on this task.`,
   finishedSummary: 'Finished calmly.',
+  pausedSummary: 'This task is paused until you are ready to resume.',
+  interruptedSummary: 'This task stopped here and can be resumed or redone.',
+  failedSummary: 'This task ran into trouble before finishing.',
+  stoppedSummary: 'This task was stopped.',
   summaryTitle: 'Summary',
   summaryEntryLabel: 'Summary',
   evidenceCount: (count) => `${count} records`,
@@ -379,4 +433,25 @@ export const FOOTPRINT_EN: FootprintCopy = {
   confirmDeleteBtn: 'Confirm delete',
   deleteBtn: 'Delete',
   editorSelectionPlaceholder: 'Text',
+  pauseBtn: 'Pause',
+  resumeBtn: 'Resume',
+  redoBtn: 'Redo',
+  steerToggleBtn: 'Steer',
+  steerLabel: 'Send updated direction to this task',
+  steerPlaceholder: 'Describe what to adjust or focus on...',
+  steerSendBtn: 'Send direction',
+  steerSentToast: 'Updated direction sent to the active task.',
+  resumeInstructionLabel: 'Optional guidance',
+  resumeInstructionPlaceholder: 'Leave empty to continue or redo with the original brief...',
+  budgetPausedBadge: 'Budget cap reached',
+  budgetPausedTitle: 'Paused after reaching the task budget cap',
+  budgetSpentTemplate: (spent, cap) => `Spent ${spent} of ${cap} cap`,
+  budgetAddLabel: 'Add budget (USD)',
+  budgetExtendAndResumeBtn: 'Add budget & resume',
+  budgetInvalidAmount: 'Enter an additional amount between 0.01 and 1000.',
+  runControlPausedToast: 'Task paused.',
+  runControlResumedToast: 'Task resumed.',
+  runControlRedoneToast: 'Started a fresh redo for this task.',
+  runControlNoTarget: 'No matching task in this conversation.',
+  runControlSteerNeedText: 'Add guidance after /steer to steer the active task.',
 };
