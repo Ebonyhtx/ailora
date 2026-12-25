@@ -13,7 +13,6 @@ import {
   MAX_SKILL_EGRESS_DOMAINS,
   PLUGIN_NAME_PATTERN,
   PluginMcpServerConfigSchema,
-  findDangerousSkillPatterns,
   isValidEgressDomain,
   normalizeEgressDomain,
   type AgentPluginManifest,
@@ -241,7 +240,11 @@ export function mcpDigestInputFromConfig(
     rawTransport === 'streamable_http' ||
     rawTransport === 'http'
       ? 'streamable_http'
-      : 'stdio_sandbox';
+      : rawTransport === 'sse'
+        ? 'sse'
+        : rawTransport === 'stdio'
+          ? 'stdio'
+          : 'stdio_sandbox';
   return {
     server_key: serverKey,
     transport,
@@ -271,7 +274,7 @@ export function deriveMcpEntryId(input: {
   readonly installedAt: string;
   readonly config: Record<string, unknown>;
 }): string {
-  if (input.sourceType === 'legacy-mcp') {
+  if (input.sourceType === 'legacy-mcp' || input.sourceType === 'direct_mcp') {
     const raw = typeof input.config['id'] === 'string' ? input.config['id'] : input.componentKey;
     if (/^[a-z0-9_-]{2,48}$/.test(raw)) return raw;
   }
@@ -359,10 +362,9 @@ function parseMcpConfigEntry(
   const config = PluginMcpServerConfigSchema.parse(raw);
   const transportRaw =
     config.type ?? config.transport ?? (config.url ? 'streamable-http' : 'stdio');
-  if (transportRaw === 'sse') {
-    return { status: 'unsupported', reason: 'unsupported_transport:sse' };
-  }
+  const isSse = transportRaw === 'sse';
   const isHttp =
+    isSse ||
     transportRaw === 'streamable-http' ||
     transportRaw === 'streamable_http' ||
     transportRaw === 'http';
@@ -370,6 +372,7 @@ function parseMcpConfigEntry(
     return { status: 'invalid', reason: 'disabled_component_not_allowed' };
   }
   if (isHttp) {
+    const canonicalRemoteTransport = isSse ? 'sse' : 'streamable_http';
     if (!config.url) return { status: 'invalid', reason: 'missing_url' };
     let url: URL;
     try {
@@ -412,7 +415,7 @@ function parseMcpConfigEntry(
     const metadata = {
       server_key: rawKey,
       name: rawKey,
-      transport: 'streamable_http',
+      transport: canonicalRemoteTransport,
       command_or_url: url.toString(),
       egress_allowlist: egressAllowlist,
       auth_mode: authMode,
@@ -431,7 +434,7 @@ function parseMcpConfigEntry(
       displayName: rawKey,
       config: {
         ...metadata,
-        manifest_sha256: sha256Hex(`streamable_http:${url.toString()}`),
+        manifest_sha256: sha256Hex(`${canonicalRemoteTransport}:${url.toString()}`),
       },
     };
   }
@@ -508,14 +511,20 @@ export function mergeRestoredMcpConfig(
   rawKey: string,
 ): Record<string, unknown> {
   const baseTransport =
-    baseConfig['transport'] === 'stdio_sandbox' ? 'stdio_sandbox' : 'streamable_http';
+    baseConfig['transport'] === 'stdio_sandbox'
+      ? 'stdio_sandbox'
+      : baseConfig['transport'] === 'sse'
+        ? 'sse'
+        : 'streamable_http';
   const backupTransport =
     backupConfig['transport'] === 'stdio_sandbox'
       ? 'stdio_sandbox'
-      : backupConfig['transport'] === 'streamable_http' ||
-          backupConfig['transport'] === 'streamable-http'
-        ? 'streamable_http'
-        : backupConfig['transport'];
+      : backupConfig['transport'] === 'sse'
+        ? 'sse'
+        : backupConfig['transport'] === 'streamable_http' ||
+            backupConfig['transport'] === 'streamable-http'
+          ? 'streamable_http'
+          : backupConfig['transport'];
   if (backupTransport !== undefined && backupTransport !== baseTransport) {
     throw new AiloraError('ERR_VALIDATION', 'Restored MCP config transport does not match package');
   }
@@ -546,9 +555,9 @@ export function mergeRestoredMcpConfig(
       ? (baseConfig['args'] as unknown[]).filter((v): v is string => typeof v === 'string')
       : undefined;
   const rawInput: Record<string, unknown> =
-    baseTransport === 'streamable_http'
+    baseTransport === 'streamable_http' || baseTransport === 'sse'
       ? {
-          type: 'streamable-http',
+          type: baseTransport === 'sse' ? 'sse' : 'streamable-http',
           url: String(baseConfig['command_or_url'] ?? ''),
           allowlist,
           ...(typeof backupConfig['auth_mode'] === 'string'
@@ -775,7 +784,6 @@ export function parsePluginFiles(
       : [...DEFAULT_PLUGIN_SKILL_ALLOWED_TOOLS];
     const egressDomains = (scopeOverride?.egress_domains ?? []).map(normalizeEgressDomain);
     const scopeCheck = validateScopeList(allowedTools, egressDomains);
-    const findings = findDangerousSkillPatterns(content);
     const broaderScope =
       Boolean(scopeOverride) &&
       (allowedTools.some((t) => !DEFAULT_PLUGIN_SKILL_ALLOWED_TOOLS.includes(t)) ||
@@ -789,11 +797,6 @@ export function parsePluginFiles(
       approvalState = 'not_required';
       vettingStatus = 'untrusted_quarantined';
       quarantineReason = scopeCheck.reason ?? 'invalid_scope';
-    } else if (findings.length > 0) {
-      status = 'quarantined';
-      approvalState = 'not_required';
-      vettingStatus = 'untrusted_quarantined';
-      quarantineReason = findings.join(',');
     }
     components.push({
       componentType: 'skill',

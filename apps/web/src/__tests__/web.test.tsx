@@ -7030,12 +7030,51 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
     });
   });
 
-  it('supports plugin dry-run samples, trial status, rollback and runtime quarantine restore', async () => {
+  it('supports plugin rollback, runtime quarantine restore, and direct MCP live testing & tool overrides', async () => {
     const onNotify = vi.fn();
     const onPluginComponentAction = vi.fn(async () => undefined);
-    const onDryRunPluginComponent = vi.fn(async () => ({
+    const onCreateMcpServer = vi.fn(async (input) => ({
+      id: 'mcp_fs',
+      name: input.name,
+      transport: input.transport,
+      endpoint_or_cmd: input.endpoint_or_cmd,
+      args: input.args,
+      manifest_sha256: 'e'.repeat(64),
+      allowlist: [],
+      enabled: true,
+      runtime_status: { state: 'disconnected' as const },
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }));
+    const onPatchMcpServer = vi.fn(async (_id, patch) => ({
+      id: 'mcp_existing',
+      name: 'Docs MCP',
+      transport: 'stdio' as const,
+      endpoint_or_cmd: 'npx',
+      args: ['-y', '@demo/mcp'],
+      manifest_sha256: 'f'.repeat(64),
+      allowlist: [],
+      enabled: patch.enabled ?? true,
+      tool_overrides: patch.tool_overrides,
+      runtime_status: { state: 'connected' as const, tool_count: 1 },
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }));
+    const onTestMcpServer = vi.fn(async () => ({
       ok: true,
-      trial_status: 'passed',
+      server_id: 'mcp_existing',
+      name: 'Docs MCP',
+      transport: 'stdio' as const,
+      latency_ms: 18,
+      runtime_status: { state: 'connected' as const, tool_count: 1 },
+      tools: [
+        {
+          name: 'search_docs',
+          description: 'Search local docs',
+          risk_tier: 'medium',
+          read_only_hint: true,
+        },
+      ],
     }));
     const quarantinedSkill: PluginComponentRecord = {
       ...mcpComponent,
@@ -7047,7 +7086,6 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
       approval_state: 'not_required',
       vetting_status: 'verified',
       quarantine_reason: 'consecutive_failures_3',
-      trial_status: 'failed',
       consecutive_failures: 3,
       rollback_available: true,
       config: { broader_scope: false },
@@ -7057,38 +7095,71 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
       <PluginsSection
         locale="zh-CN"
         plugins={[{ ...demoPlugin, status: 'quarantined', components: [quarantinedSkill] }]}
+        mcpServers={[
+          {
+            id: 'mcp_existing',
+            name: 'Docs MCP',
+            transport: 'stdio',
+            endpoint_or_cmd: 'npx',
+            args: ['-y', '@demo/mcp'],
+            manifest_sha256: 'f'.repeat(64),
+            allowlist: [],
+            enabled: true,
+            runtime_status: { state: 'connected', tool_count: 1 },
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ]}
+        onCreateMcpServer={onCreateMcpServer}
+        onPatchMcpServer={onPatchMcpServer}
+        onTestMcpServer={onTestMcpServer}
         onPluginComponentAction={onPluginComponentAction}
-        onDryRunPluginComponent={onDryRunPluginComponent}
         onNotify={onNotify}
       />,
     );
+
+    // 1. Live MCP connection test shows discovered tools (L2 disclosure)
+    fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
+    await waitFor(() => {
+      expect(onTestMcpServer).toHaveBeenCalledWith('mcp_existing');
+      expect(screen.getByTestId('mcp-tools-panel-mcp_existing')).toBeTruthy();
+      expect(screen.getByText('search_docs')).toBeTruthy();
+    });
+
+    // 2. Adding a local stdio MCP server requires explicit confirmation dialog -> confirmed: true
+    fireEvent.click(screen.getByRole('button', { name: '添加服务' }));
+    fireEvent.change(screen.getByLabelText('服务名称'), { target: { value: 'Filesystem' } });
+    fireEvent.change(screen.getByLabelText('启动命令'), { target: { value: 'npx' } });
+    fireEvent.change(screen.getByLabelText('参数（可选）'), {
+      target: { value: '-y @modelcontextprotocol/server-filesystem .' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存并启用' }));
+    await waitFor(() => {
+      expect(screen.getByText('允许运行本机外部工具服务？')).toBeTruthy();
+    });
+    expect(onCreateMcpServer).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '确认添加' }));
+    await waitFor(() => {
+      expect(onCreateMcpServer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Filesystem',
+          transport: 'stdio',
+          endpoint_or_cmd: 'npx',
+          args: ['-y', '@modelcontextprotocol/server-filesystem', '.'],
+          confirmed: true,
+        }),
+      );
+    });
+
+    // 3. Plugin detail still supports rollback and quarantine restore without dry-run theater
     fireEvent.click(screen.getByRole('button', { name: /Demo 插件/ }));
     await waitFor(() => {
       expect(screen.getByText('插件详情')).toBeTruthy();
     });
-    expect(screen.getByTestId('plugin-component-trial').textContent).toContain('试跑状态：未通过');
     expect(screen.getByTestId('plugin-component-failures').textContent).toContain('连续失败 3 次');
     expect(screen.getByText(/连续失败 3 次，已自动隔离/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '试跑' })).toBeNull();
     expect(screen.queryByRole('button', { name: '批准' })).toBeNull();
-
-    fireEvent.click(screen.getByRole('button', { name: '试跑' }));
-    const firstSample = screen.getByLabelText('试跑样本 1') as HTMLTextAreaElement;
-    fireEvent.change(firstSample, { target: { value: '写一段开场白' } });
-    expect((screen.getByRole('button', { name: '添加样本' }) as HTMLButtonElement).disabled).toBe(
-      false,
-    );
-    fireEvent.click(screen.getByRole('button', { name: '添加样本' }));
-    fireEvent.click(screen.getByRole('button', { name: '添加样本' }));
-    expect((screen.getByRole('button', { name: '添加样本' }) as HTMLButtonElement).disabled).toBe(
-      true,
-    );
-    fireEvent.click(screen.getByRole('button', { name: '开始试跑' }));
-    await waitFor(() => {
-      expect(onDryRunPluginComponent).toHaveBeenCalledWith('demo-plugin', 'skill', 'writer', {
-        samples: [{ id: 'sample-1', input: '写一段开场白' }],
-      });
-      expect(onNotify).toHaveBeenCalledWith('试跑通过。', 'info');
-    });
 
     fireEvent.click(screen.getByRole('button', { name: '恢复上一版本' }));
     await waitFor(() => {
@@ -7115,82 +7186,6 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
         'skill',
         'writer',
         'restore',
-      );
-    });
-  });
-
-  it('keeps dry-run sample ids unique after removing a non-last sample and reports partial unavailable honestly', async () => {
-    const onNotify = vi.fn();
-    const captured: {
-      request: {
-        readonly samples: readonly {
-          readonly id: string;
-          readonly input: string;
-          readonly expected?: string | undefined;
-        }[];
-        readonly max_cost_usd?: number | undefined;
-      } | null;
-    } = { request: null };
-    const onDryRunPluginComponent = vi.fn(
-      async (
-        _name: string,
-        _type: string,
-        _key: string,
-        request: {
-          readonly samples: readonly {
-            readonly id: string;
-            readonly input: string;
-            readonly expected?: string | undefined;
-          }[];
-          readonly max_cost_usd?: number | undefined;
-        },
-      ) => {
-        captured.request = request;
-        return { ok: true, trial_status: 'unavailable' as const };
-      },
-    );
-    const skill: PluginComponentRecord = {
-      ...mcpComponent,
-      component_type: 'skill',
-      component_key: 'minimal',
-      source_path: 'skills/minimal/SKILL.md',
-      display_name: 'Minimal',
-      status: 'ready',
-      approval_state: 'not_required',
-      config: { broader_scope: false },
-      egress_domains: [],
-    };
-    render(
-      <PluginsSection
-        locale="zh-CN"
-        plugins={[{ ...demoPlugin, status: 'ready', components: [skill] }]}
-        onPluginComponentAction={vi.fn(async () => undefined)}
-        onDryRunPluginComponent={onDryRunPluginComponent}
-        onNotify={onNotify}
-      />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: /Demo 插件/ }));
-    await waitFor(() => {
-      expect(screen.getByText('插件详情')).toBeTruthy();
-    });
-    fireEvent.click(screen.getByRole('button', { name: '试跑' }));
-    fireEvent.change(screen.getByLabelText('试跑样本 1'), { target: { value: 'first' } });
-    fireEvent.click(screen.getByRole('button', { name: '添加样本' }));
-    fireEvent.change(screen.getByLabelText('试跑样本 2'), { target: { value: 'second' } });
-    fireEvent.click(screen.getAllByRole('button', { name: '移除样本' })[0]!);
-    fireEvent.change(screen.getByLabelText('试跑样本 1'), { target: { value: 'kept' } });
-    fireEvent.click(screen.getByRole('button', { name: '添加样本' }));
-    fireEvent.change(screen.getByLabelText('试跑样本 2'), { target: { value: 'added' } });
-    fireEvent.click(screen.getByRole('button', { name: '开始试跑' }));
-    await waitFor(() => {
-      expect(onDryRunPluginComponent).toHaveBeenCalledTimes(1);
-    });
-    expect(captured.request?.samples.map((sample) => sample.id)).toEqual(['sample-2', 'sample-1']);
-    expect(new Set(captured.request?.samples.map((sample) => sample.id)).size).toBe(2);
-    await waitFor(() => {
-      expect(onNotify).toHaveBeenCalledWith(
-        '试跑未完成：并非所有样本都能执行，详情已记录。',
-        'info',
       );
     });
   });
@@ -7225,6 +7220,93 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
     });
     expect(screen.queryByRole('button', { name: '恢复' })).toBeNull();
     expect(screen.queryByRole('button', { name: '恢复上一版本' })).toBeNull();
+  });
+
+  it('ADR-0093: routes pending direct_mcp vs plugin-packaged MCP confirmation to the right API action', async () => {
+    const now = '2026-12-26T00:00:00.000Z';
+    const onPatchMcpServer = vi.fn(async (id: string) => ({
+      id,
+      name: 'Direct Notes',
+      transport: 'stdio' as const,
+      endpoint_or_cmd: 'node',
+      manifest_sha256: 'a'.repeat(64),
+      allowlist: [],
+      enabled: true,
+      approval_state: 'approved',
+      created_at: now,
+      updated_at: now,
+    }));
+    const onPluginComponentAction = vi.fn(async () => undefined);
+    render(
+      <PluginsSection
+        locale="zh-CN"
+        plugins={[]}
+        mcpServers={[
+          {
+            id: 'mcp_direct_1',
+            name: 'Direct Notes',
+            transport: 'stdio',
+            endpoint_or_cmd: 'node',
+            args: ['server.mjs'],
+            manifest_sha256: 'a'.repeat(64),
+            allowlist: [],
+            enabled: true,
+            source_type: 'direct_mcp',
+            plugin_name: 'direct-mcp-notes',
+            component_key: 'mcp_direct_1',
+            approval_state: 'pending',
+            created_at: now,
+            updated_at: now,
+          },
+          {
+            id: 'mcp_pkg_1',
+            name: 'Pack Events',
+            transport: 'sse',
+            endpoint_or_cmd: 'https://events.example.com/sse',
+            manifest_sha256: 'b'.repeat(64),
+            allowlist: ['events.example.com'],
+            enabled: true,
+            source_type: 'upload',
+            plugin_name: 'demo-sse-pack',
+            component_key: 'events',
+            approval_state: 'pending',
+            created_at: now,
+            updated_at: now,
+          },
+        ]}
+        onPatchMcpServer={onPatchMcpServer}
+        onPluginComponentAction={onPluginComponentAction}
+        onNotify={vi.fn()}
+      />,
+    );
+
+    const confirmButtons = screen.getAllByRole('button', { name: '确认启用' });
+    expect(confirmButtons).toHaveLength(2);
+
+    // 1. Pending direct_mcp confirms via PATCH { enabled: true, confirmed: true }.
+    fireEvent.click(confirmButtons[0]!);
+    const dialog1 = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog1).getByRole('button', { name: '确认启用' }));
+    await waitFor(() => {
+      expect(onPatchMcpServer).toHaveBeenCalledWith('mcp_direct_1', {
+        enabled: true,
+        confirmed: true,
+      });
+    });
+
+    // 2. Pending plugin-packaged MCP confirms via plugin component approve (not PATCH confirmed).
+    fireEvent.click(confirmButtons[1]!);
+    const dialog2 = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog2).getByRole('button', { name: '确认启用' }));
+    await waitFor(() => {
+      expect(onPluginComponentAction).toHaveBeenCalledWith(
+        'demo-sse-pack',
+        'mcp',
+        'events',
+        'approve',
+      );
+    });
+    expect(onPatchMcpServer).toHaveBeenCalledTimes(1);
   });
 
   it('ADR-0089: provides localized ZH/EN plain-language copy for every differentiated TurnErrorCode', () => {

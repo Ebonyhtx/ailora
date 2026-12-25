@@ -1,10 +1,5 @@
 import { createHash } from 'node:crypto';
-import {
-  AiloraError,
-  DANGEROUS_SKILL_PATTERNS,
-  SkillManifestSchema,
-  type SkillManifest,
-} from '@ailora/protocol';
+import { AiloraError, SkillManifestSchema, type SkillManifest } from '@ailora/protocol';
 
 export interface SkillVettingReport {
   readonly manifest: SkillManifest;
@@ -14,8 +9,9 @@ export interface SkillVettingReport {
 }
 
 /**
- * Performs static pre-install security vetting on `SKILL.md` bundles
- * (`docs/07` Section 2.4 & `docs/schemas/skill.schema.json`).
+ * Performs static structural integrity verification on `SKILL.md` bundles:
+ * Zod schema validation, pinned SHA-256 tamper verification, and manifest status.
+ * Text regex scanning is retired in favor of structural tool-scope & sandbox boundaries (ADR-0093).
  */
 export function vetSkillBundle(
   rawManifest: unknown,
@@ -34,13 +30,6 @@ export function vetSkillBundle(
 
   if (computedSha256 !== manifest.sha256) {
     findings.push(`sha256_mismatch: expected ${manifest.sha256}, computed ${computedSha256}`);
-  }
-
-  const text = typeof bundleBytes === 'string' ? bundleBytes : bundleBytes.toString('utf8');
-  for (const rule of DANGEROUS_SKILL_PATTERNS) {
-    if (rule.re.test(text)) {
-      findings.push(rule.label);
-    }
   }
 
   const vettingStatus =

@@ -94,7 +94,7 @@ const SensitiveHeaderNamePattern =
   /^(?:authorization|cookie|proxy-authorization|x-api-key|api-key|apikey|access-token|token)$/i;
 const SensitiveEnvNamePattern = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|COOKIE|AUTH)/i;
 
-function isSafeHeaderValue(key: string, value: string): boolean {
+export function isSafeMcpHeaderValue(key: string, value: string): boolean {
   if (value.includes('\r') || value.includes('\n')) return false;
   if (SensitiveHeaderNamePattern.test(key)) {
     return value.trim().startsWith('cred://');
@@ -102,7 +102,7 @@ function isSafeHeaderValue(key: string, value: string): boolean {
   return !looksLikePlaintextSecret(value);
 }
 
-function isSafeEnvValue(key: string, value: string): boolean {
+export function isSafeMcpEnvValue(key: string, value: string): boolean {
   if (value.includes('\0')) return false;
   if (SensitiveEnvNamePattern.test(key)) {
     return value.trim().startsWith('cred://');
@@ -111,8 +111,8 @@ function isSafeEnvValue(key: string, value: string): boolean {
 }
 
 /**
- * MCP server entry inside a plugin `mcp.json`. Supports stdio (mapped to sandbox-broker)
- * and Streamable HTTP. Credentials never appear in plaintext: only `cred://` handles or OAuth.
+ * MCP server entry inside a plugin `mcp.json`. Supports stdio, Streamable HTTP, and SSE.
+ * Credentials never appear in plaintext: only `cred://` handles or OAuth.
  */
 export const PluginMcpServerConfigSchema = z
   .object({
@@ -124,7 +124,7 @@ export const PluginMcpServerConfigSchema = z
       .record(z.string().min(1).max(120), z.string().max(4096))
       .optional()
       .refine(
-        (env) => !env || Object.entries(env).every(([key, value]) => isSafeEnvValue(key, value)),
+        (env) => !env || Object.entries(env).every(([key, value]) => isSafeMcpEnvValue(key, value)),
         { message: 'MCP env may contain only non-secret values or cred:// credential handles' },
       ),
     cwd: z.string().min(1).max(1024).optional(),
@@ -135,7 +135,7 @@ export const PluginMcpServerConfigSchema = z
       .refine(
         (headers) =>
           !headers ||
-          Object.entries(headers).every(([key, value]) => isSafeHeaderValue(key, value)),
+          Object.entries(headers).every(([key, value]) => isSafeMcpHeaderValue(key, value)),
         { message: 'MCP headers may contain only non-secret values or cred:// credential handles' },
       ),
     credential_handles: z.array(CredentialHandleSchema).max(8).optional(),
@@ -180,11 +180,118 @@ export const PluginSourceTypeSchema = z.enum([
   'upload',
   'directory',
   'conversation',
+  'direct_mcp',
   'legacy-mcp',
   'legacy-skill',
   'legacy',
 ]);
 export type PluginSourceType = z.infer<typeof PluginSourceTypeSchema>;
+
+export const DirectMcpTransportSchema = z.enum([
+  'stdio',
+  'stdio_sandbox',
+  'streamable_http',
+  'sse',
+]);
+export type DirectMcpTransport = z.infer<typeof DirectMcpTransportSchema>;
+
+export const DirectMcpToolOverrideSchema = z
+  .object({
+    risk_tier: RiskTierSchema,
+    disabled: z.boolean().default(false),
+  })
+  .strict();
+export type DirectMcpToolOverride = z.infer<typeof DirectMcpToolOverrideSchema>;
+
+const DirectMcpOAuthSchema = z
+  .object({
+    resource_indicator: z.string().url(),
+    protected_resource_metadata_url: z.string().url().optional(),
+    scopes: z.array(z.string().min(1).max(120)).max(32),
+    pkce_s256: z.literal(true),
+  })
+  .strict();
+
+const DirectMcpEnvSchema = z
+  .record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/), z.string().max(4096))
+  .refine((env) => Object.entries(env).every(([key, value]) => isSafeMcpEnvValue(key, value)), {
+    message: 'MCP env may contain only non-secret values or cred:// credential handles',
+  });
+
+const DirectMcpHeadersSchema = z
+  .record(z.string().min(1).max(120), z.string().max(4096))
+  .refine(
+    (headers) => Object.entries(headers).every(([key, value]) => isSafeMcpHeaderValue(key, value)),
+    { message: 'MCP headers may contain only non-secret values or cred:// credential handles' },
+  );
+
+/**
+ * Direct user-configured MCP server create payload (ADR-0093).
+ * Local host-spawned `stdio` servers require explicit `confirmed: true`.
+ */
+export const DirectMcpServerCreateSchema = z
+  .object({
+    name: z.string().min(1).max(80),
+    transport: DirectMcpTransportSchema.default('streamable_http'),
+    endpoint_or_cmd: z.string().min(1).max(1024),
+    protocol_version: z
+      .string()
+      .regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)
+      .optional(),
+    stateless: z.boolean().optional(),
+    args: z.array(z.string().max(4096)).max(64).optional(),
+    cwd: z.string().min(1).max(1024).optional(),
+    env: DirectMcpEnvSchema.optional(),
+    headers: DirectMcpHeadersSchema.optional(),
+    allowlist: z.array(z.string().min(1).max(200)).max(24).optional(),
+    auth_mode: z.enum(['none', 'surrogate_header', 'oauth2_pkce']).default('none'),
+    oauth: DirectMcpOAuthSchema.optional(),
+    elicitation_policy: z.enum(['deny', 'approval_gated']).default('approval_gated'),
+    credential_handle: CredentialHandleSchema.optional(),
+    credential_handles: z.array(CredentialHandleSchema).max(8).optional(),
+    default_risk_tier: RiskTierSchema.default('medium'),
+    tool_overrides: z.record(z.string().min(1).max(160), DirectMcpToolOverrideSchema).optional(),
+    manifest_sha256: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    confirmed: z.boolean().optional(),
+  })
+  .strict();
+export type DirectMcpServerCreate = z.infer<typeof DirectMcpServerCreateSchema>;
+
+/**
+ * Direct MCP server patch payload (ADR-0093).
+ * Changing transport to `stdio` or editing `stdio` command/args/env/cwd requires `confirmed: true`.
+ */
+export const DirectMcpServerPatchSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    name: z.string().min(1).max(80).optional(),
+    transport: DirectMcpTransportSchema.optional(),
+    endpoint_or_cmd: z.string().min(1).max(1024).optional(),
+    args: z.array(z.string().max(4096)).max(64).optional(),
+    cwd: z.string().min(1).max(1024).nullable().optional(),
+    env: DirectMcpEnvSchema.optional(),
+    headers: DirectMcpHeadersSchema.optional(),
+    allowlist: z.array(z.string().min(1).max(200)).max(24).optional(),
+    auth_mode: z.enum(['none', 'surrogate_header', 'oauth2_pkce']).optional(),
+    oauth: DirectMcpOAuthSchema.nullable().optional(),
+    credential_handle: CredentialHandleSchema.nullable().optional(),
+    credential_handles: z.array(CredentialHandleSchema).max(8).optional(),
+    elicitation_policy: z.enum(['deny', 'approval_gated']).optional(),
+    default_risk_tier: RiskTierSchema.optional(),
+    tool_overrides: z.record(z.string().min(1).max(160), DirectMcpToolOverrideSchema).optional(),
+    protocol_version: z
+      .string()
+      .regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)
+      .nullable()
+      .optional(),
+    stateless: z.boolean().optional(),
+    confirmed: z.boolean().optional(),
+  })
+  .strict();
+export type DirectMcpServerPatch = z.infer<typeof DirectMcpServerPatchSchema>;
 
 export const PluginStatusSchema = z.enum([
   'ready',
@@ -320,23 +427,6 @@ export const PluginComponentActionSchema = z.enum([
   'restore',
 ]);
 export type PluginComponentAction = z.infer<typeof PluginComponentActionSchema>;
-
-export const PluginDryRunSampleSchema = z
-  .object({
-    id: z.string().min(1).max(64),
-    input: z.string().min(1).max(2000),
-    expected: z.string().max(1000).optional(),
-  })
-  .strict();
-export type PluginDryRunSample = z.infer<typeof PluginDryRunSampleSchema>;
-
-export const PluginDryRunRequestSchema = z
-  .object({
-    samples: z.array(PluginDryRunSampleSchema).min(1).max(3),
-    max_cost_usd: z.number().positive().finite().max(100).optional(),
-  })
-  .strict();
-export type PluginDryRunRequest = z.infer<typeof PluginDryRunRequestSchema>;
 
 export const PluginAuditResultSchema = z
   .object({

@@ -170,14 +170,13 @@ const cases = [
       r.pinned_public_address === true,
   },
   {
-    name: '15 Skill bundles are statically vetted, quarantined on danger/mismatch and least-privilege',
+    name: '15 Skill bundles use structural integrity vetting (no false regex quarantine) and least-privilege scopes',
     gate: 'skill_vetting_quarantine',
     check: (r) =>
       r.clean_verified === true &&
-      r.malicious_quarantined === true &&
-      Array.isArray(r.malicious_findings) &&
-      r.malicious_findings.length > 0 &&
+      r.docs_not_falsely_quarantined === true &&
       r.sha_mismatch_quarantined === true &&
+      r.unverified_quarantined === true &&
       r.disallowed_tool_denied === true &&
       r.disallowed_domain_denied === true,
   },

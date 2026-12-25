@@ -10,7 +10,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadServerConfig } from './config/env.js';
+import { isValidOriginHost, loadServerConfig } from './config/env.js';
 import { startAiloraServer } from './main.js';
 import { resolveVaultSealKeyPath } from './vault/index.js';
 
@@ -149,7 +149,21 @@ const SAFE_BROWSER_LAUNCH_URL_RE =
   /^https?:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:]+\])(?::\d{1,5})?$/i;
 
 export function isSafeBrowserLaunchUrl(url: string): boolean {
-  return SAFE_BROWSER_LAUNCH_URL_RE.test(url);
+  if (!SAFE_BROWSER_LAUNCH_URL_RE.test(url)) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
+    if (parsed.pathname !== '/' && parsed.pathname !== '') return false;
+    if (!isValidOriginHost(parsed.hostname)) return false;
+    if (parsed.port) {
+      const portNum = Number(parsed.port);
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function readPackageVersion(): string {
@@ -179,17 +193,18 @@ function usage(): string {
 function openLocalBrowserUrl(url: string): void {
   if (!isSafeBrowserLaunchUrl(url)) return;
   try {
-    if (process.platform === 'win32') {
-      // Shell-free OS URL handler on Windows (never invoke cmd.exe).
-      spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], {
-        stdio: 'ignore',
-        detached: true,
-      }).unref();
-    } else if (process.platform === 'darwin') {
-      spawn('open', [url], { stdio: 'ignore', detached: true }).unref();
-    } else {
-      spawn('xdg-open', [url], { stdio: 'ignore', detached: true }).unref();
-    }
+    const child =
+      process.platform === 'win32'
+        ? // Shell-free OS URL handler on Windows (never invoke cmd.exe).
+          spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], {
+            stdio: 'ignore',
+            detached: true,
+          })
+        : process.platform === 'darwin'
+          ? spawn('open', [url], { stdio: 'ignore', detached: true })
+          : spawn('xdg-open', [url], { stdio: 'ignore', detached: true });
+    child.on('error', () => undefined);
+    child.unref();
   } catch {
     // Opening the desktop browser is best-effort.
   }

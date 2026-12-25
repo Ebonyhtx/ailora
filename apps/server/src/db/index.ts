@@ -6,6 +6,7 @@ export * from './plan-store.js';
 export * from './brief-revisions.js';
 
 export * from './plugin-store.js';
+export * from './mcp-store.js';
 export * from './workspace-service.js';
 export * from './goal-workspace.js';
 export * from './goal-readme.js';

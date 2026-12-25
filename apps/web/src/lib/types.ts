@@ -1075,28 +1075,64 @@ export interface TrashListPayload {
   readonly retention_days: number;
 }
 
+export type McpTransportKind = 'stdio' | 'stdio_sandbox' | 'streamable_http' | 'sse';
+
+export interface McpRuntimeStatus {
+  readonly state: 'connected' | 'idle' | 'disconnected' | 'error';
+  readonly last_error?: string | undefined;
+  readonly tool_count?: number | undefined;
+  readonly last_used_at?: string | undefined;
+  readonly connected_at?: string | undefined;
+}
+
+export interface McpToolOverride {
+  readonly risk_tier: 'low' | 'medium' | 'high';
+  readonly disabled: boolean;
+}
+
 export interface McpToolInfo {
   readonly name: string;
   readonly description?: string | undefined;
   readonly risk_tier: string;
+  readonly disabled?: boolean | undefined;
+  readonly read_only_hint?: boolean | undefined;
+  readonly destructive_hint?: boolean | undefined;
 }
 
 export interface McpServerRecord {
   readonly id: string;
   readonly name: string;
-  readonly transport: 'stdio_sandbox' | 'streamable_http';
+  readonly transport: McpTransportKind;
   readonly endpoint_or_cmd: string;
+  readonly args?: readonly string[] | undefined;
+  readonly cwd?: string | undefined;
+  readonly env?: Readonly<Record<string, string>> | undefined;
+  readonly headers?: Readonly<Record<string, string>> | undefined;
   readonly manifest_sha256: string;
   readonly allowlist: readonly string[];
-  readonly auth_mode?: string | undefined;
+  readonly auth_mode?: 'none' | 'surrogate_header' | 'oauth2_pkce' | undefined;
+  readonly credential_handles?: readonly string[] | undefined;
+  readonly default_risk_tier?: 'low' | 'medium' | 'high' | undefined;
+  readonly elicitation_policy?: 'deny' | 'approval_gated' | undefined;
+  readonly tool_overrides?: Readonly<Record<string, McpToolOverride>> | undefined;
+  readonly source_type?: string | undefined;
+  readonly plugin_name?: string | undefined;
+  readonly component_key?: string | undefined;
+  readonly status?: string | undefined;
+  readonly approval_state?: string | undefined;
+  readonly runtime_status?: McpRuntimeStatus | undefined;
   readonly enabled: boolean;
   readonly created_at: string;
   readonly updated_at: string;
 }
 
 export interface McpInspectPayload {
+  readonly ok?: boolean | undefined;
   readonly server_id: string;
   readonly name: string;
+  readonly transport?: McpTransportKind | undefined;
+  readonly latency_ms?: number | undefined;
+  readonly runtime_status?: McpRuntimeStatus | undefined;
   readonly tools: readonly McpToolInfo[];
 }
 
@@ -1106,6 +1142,7 @@ export type PluginSourceType =
   | 'upload'
   | 'directory'
   | 'conversation'
+  | 'direct_mcp'
   | 'legacy-mcp'
   | 'legacy-skill'
   | 'legacy';

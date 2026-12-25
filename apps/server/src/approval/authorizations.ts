@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   AutonomyGrantViewSchema,
   EmailRecipientScopeSchema,
+  McpToolScopeSchema,
   PermissionActivityViewSchema,
   ProjectScopeSchema,
   ReadSourceScopeSchema,
@@ -14,6 +15,7 @@ import {
   type AuthorizationRevokeResult,
   type PermissionActivityView,
 } from '@ailora/protocol';
+import { McpServerStore } from '../db/index.js';
 import { AutonomyGrantStore } from './autonomy-grants.js';
 
 function parseIsoOrNull(raw: string | null | undefined): string | null {
@@ -258,6 +260,35 @@ function viewForGrant(
       : routineId
         ? 'Only for the linked task'
         : `Only reads these sources: ${detailDestinations}`;
+  } else if (grant.kind === 'mcp_tool') {
+    const scope = McpToolScopeSchema.parse(grant.scope);
+    let serverLabelZh = '外部工具服务';
+    let serverLabelEn = 'External tool server';
+    try {
+      const matched = new McpServerStore(db).findServerRow(scope.server_id);
+      const rawName = matched?.view.name?.trim();
+      if (rawName) {
+        const safe = clipText(replaceControlChars(rawName), 80);
+        serverLabelZh = safe;
+        serverLabelEn = safe;
+      }
+    } catch {
+      // Keep generic plain-language label when component lookup fails.
+    }
+    const toolLabel = clipText(replaceControlChars(scope.tool_name), 100);
+    titleZh = `外部工具 · ${serverLabelZh} · ${toolLabel}`;
+    titleEn = `External tool · ${serverLabelEn} · ${toolLabel}`;
+    const taskScoped = Boolean(taskId || runId);
+    detailZh = taskScoped
+      ? '只在这次任务里有效'
+      : routineId
+        ? '只在关联任务里有效'
+        : `仅限「${serverLabelZh}」的 ${toolLabel}`;
+    detailEn = taskScoped
+      ? 'Only for this task'
+      : routineId
+        ? 'Only for the linked task'
+        : `Only ${toolLabel} on ${serverLabelEn}`;
   }
 
   const expiresAt = parseIsoOrNull(grant.expires_at);
@@ -316,7 +347,12 @@ export function listActiveAuthorizations(
   for (const grant of store.listActive(nowMs)) {
     // ADR-0086: historical package_set grants are retired and never projected in Settings.
     if (grant.kind === 'package_set') continue;
-    if (grant.kind === 'site' || grant.kind === 'read_source' || grant.kind === 'email_recipient') {
+    if (
+      grant.kind === 'site' ||
+      grant.kind === 'read_source' ||
+      grant.kind === 'email_recipient' ||
+      grant.kind === 'mcp_tool'
+    ) {
       const constraints = readConstraints(grant);
       if (constraints.run_id && !isActiveRunRow(db, constraints.run_id)) continue;
       if (constraints.task_id && !isActiveRunRow(db, constraints.task_id)) continue;
@@ -392,6 +428,13 @@ function auditActionSummary(input: {
         eventKind: 'auto',
         summaryZh: `自己发送了邮件给 ${destination || '收件人'}`,
         summaryEn: `Sent an email to ${destination || 'the recipient'} on its own`,
+      };
+    }
+    if (kind === 'mcp_tool') {
+      return {
+        eventKind: 'auto',
+        summaryZh: `自己运行了外部工具 ${useCase || destination || ''}`.trim(),
+        summaryEn: `Ran external tool ${useCase || destination || ''}`.trim(),
       };
     }
     return {

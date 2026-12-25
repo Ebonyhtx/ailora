@@ -46,6 +46,7 @@ import type {
   IdentityDocRecord,
   LibraryItemRecord,
   LocaleCode,
+  McpServerRecord,
   PluginRecord,
   MessageAttachmentRef,
   MessageQuote,
@@ -423,6 +424,7 @@ export function App() {
   const [libraryItems, setLibraryItems] = useState<LibraryItemRecord[]>([]);
   const [libraryTrash, setLibraryTrash] = useState<TrashListPayload | null>(null);
   const [plugins, setPlugins] = useState<PluginRecord[]>([]);
+  const [mcpServers, setMcpServers] = useState<McpServerRecord[]>([]);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [runnerEnabled, setRunnerEnabled] = useState(false);
   const [runnerDevices, setRunnerDevices] = useState<RunnerDeviceRecord[]>([]);
@@ -824,6 +826,12 @@ export function App() {
       .listPlugins()
       .then((pl) => {
         if (Array.isArray(pl?.items)) setPlugins(pl.items);
+      })
+      .catch(() => undefined);
+    void ailoraApi
+      .listMcpServers()
+      .then((res) => {
+        if (Array.isArray(res?.items)) setMcpServers(res.items);
       })
       .catch(() => undefined);
     void ailoraApi
@@ -1644,6 +1652,33 @@ export function App() {
               if (c.character.avatar?.preset_id) setPresetId(c.character.avatar.preset_id);
             })
             .catch(() => undefined);
+          if (
+            evt.entity_type === 'mcp_server' ||
+            evt.entity_type === 'plugin' ||
+            evt.entity_type === 'plugin_component' ||
+            evt.entity_type === 'autonomy_grant' ||
+            evt.entity_type === 'user_state'
+          ) {
+            void ailoraApi
+              .listMcpServers()
+              .then((r) => {
+                if (Array.isArray(r?.items)) setMcpServers(r.items);
+              })
+              .catch(() => undefined);
+            void ailoraApi
+              .listPlugins()
+              .then((r) => {
+                if (Array.isArray(r?.items)) setPlugins(r.items);
+              })
+              .catch(() => undefined);
+            void ailoraApi
+              .listAuthorizations()
+              .then((a) => {
+                setAuthorizations(Array.isArray(a?.items) ? a.items : []);
+                setPermissionActivity(Array.isArray(a?.recent_activity) ? a.recent_activity : []);
+              })
+              .catch(() => undefined);
+          }
         });
       } else if (t === 'device.revoked') {
         void ailoraApi
@@ -2849,12 +2884,21 @@ export function App() {
   const handleDecidePluginCard = useCallback(
     async (_messageId: string, cardId: string, decision: 'confirm' | 'cancel') => {
       await ailoraApi.decidePluginCard(cardId, decision);
-      const [pluginRes, reqRes, runRes] = await Promise.all([
+      const [pluginRes, mcpRes, authRes, reqRes, runRes] = await Promise.all([
         ailoraApi.listPlugins().catch(() => null),
+        ailoraApi.listMcpServers().catch(() => null),
+        ailoraApi.listAuthorizations().catch(() => null),
         ailoraApi.listRequests().catch(() => null),
         ailoraApi.listRuns().catch(() => null),
       ]);
       if (pluginRes) setPlugins(pluginRes.items);
+      if (mcpRes) setMcpServers(mcpRes.items);
+      if (authRes) {
+        setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
+        setPermissionActivity(
+          Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
+        );
+      }
       if (reqRes) setRequests(reqRes.items);
       if (runRes) setRuns(runRes.items);
       await loadMessagesForThread(activeThreadIdRef.current).catch(() => undefined);
@@ -4077,6 +4121,7 @@ export function App() {
               personalVault={personalVault}
               emailAccounts={emailAccounts}
               plugins={plugins}
+              mcpServers={mcpServers}
               backupPreview={backupPreview}
               approvalPolicy={approvalPolicy}
               authorizations={authorizations}
@@ -4260,33 +4305,117 @@ export function App() {
               }}
               onTogglePlugin={async (name, enabled) => {
                 const res = await ailoraApi.setPluginEnabled(name, enabled);
-                const list = await ailoraApi.listPlugins().catch(() => null);
+                const [list, mcpList] = await Promise.all([
+                  ailoraApi.listPlugins().catch(() => null),
+                  ailoraApi.listMcpServers().catch(() => null),
+                ]);
                 if (list) setPlugins(list.items);
                 else setPlugins((prev) => prev.map((p) => (p.name === name ? res.plugin : p)));
+                if (mcpList) setMcpServers(mcpList.items);
               }}
               onDeletePlugin={async (name) => {
                 await ailoraApi.deletePlugin(name);
-                const list = await ailoraApi.listPlugins().catch(() => null);
+                const [list, mcpList, authRes] = await Promise.all([
+                  ailoraApi.listPlugins().catch(() => null),
+                  ailoraApi.listMcpServers().catch(() => null),
+                  ailoraApi.listAuthorizations().catch(() => null),
+                ]);
                 if (list) setPlugins(list.items);
+                if (mcpList) setMcpServers(mcpList.items);
+                if (authRes) {
+                  setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
+                  setPermissionActivity(
+                    Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
+                  );
+                }
               }}
               onPluginComponentAction={async (name, type, key, action) => {
                 await ailoraApi.pluginComponentAction(name, type, key, action);
-                const list = await ailoraApi.listPlugins().catch(() => null);
+                const [list, mcpList, authRes] = await Promise.all([
+                  ailoraApi.listPlugins().catch(() => null),
+                  ailoraApi.listMcpServers().catch(() => null),
+                  ailoraApi.listAuthorizations().catch(() => null),
+                ]);
                 if (list) setPlugins(list.items);
-              }}
-              onDryRunPluginComponent={async (name, type, key, request) => {
-                const res = await ailoraApi.dryRunPluginComponent(name, type, key, request);
-                const list = await ailoraApi.listPlugins().catch(() => null);
-                if (list) setPlugins(list.items);
-                else if (res.plugin) {
-                  setPlugins((prev) => prev.map((p) => (p.name === name ? res.plugin! : p)));
+                if (mcpList) setMcpServers(mcpList.items);
+                if (authRes) {
+                  setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
+                  setPermissionActivity(
+                    Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
+                  );
                 }
+              }}
+              onCreateMcpServer={async (input) => {
+                const created = await ailoraApi.createMcpServer(input);
+                const [mcpList, plList] = await Promise.all([
+                  ailoraApi.listMcpServers().catch(() => null),
+                  ailoraApi.listPlugins().catch(() => null),
+                ]);
+                if (mcpList) setMcpServers(mcpList.items);
+                else setMcpServers((prev) => [created, ...prev]);
+                if (plList) setPlugins(plList.items);
+                return created;
+              }}
+              onPatchMcpServer={async (id, patch) => {
+                const updated = await ailoraApi.patchMcpServer(id, patch);
+                const [mcpList, authRes] = await Promise.all([
+                  ailoraApi.listMcpServers().catch(() => null),
+                  ailoraApi.listAuthorizations().catch(() => null),
+                ]);
+                if (mcpList) setMcpServers(mcpList.items);
+                else setMcpServers((prev) => prev.map((s) => (s.id === id ? updated : s)));
+                if (authRes) {
+                  setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
+                  setPermissionActivity(
+                    Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
+                  );
+                }
+                return updated;
+              }}
+              onDeleteMcpServer={async (id) => {
+                await ailoraApi.deleteMcpServer(id);
+                const [mcpList, plList, authRes] = await Promise.all([
+                  ailoraApi.listMcpServers().catch(() => null),
+                  ailoraApi.listPlugins().catch(() => null),
+                  ailoraApi.listAuthorizations().catch(() => null),
+                ]);
+                if (mcpList) setMcpServers(mcpList.items);
+                else setMcpServers((prev) => prev.filter((s) => s.id !== id));
+                if (plList) setPlugins(plList.items);
+                if (authRes) {
+                  setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
+                  setPermissionActivity(
+                    Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
+                  );
+                }
+              }}
+              onTestMcpServer={async (id) => {
+                const res = await ailoraApi.testMcpServer(id);
+                const mcpList = await ailoraApi.listMcpServers().catch(() => null);
+                if (mcpList) setMcpServers(mcpList.items);
+                return res;
+              }}
+              onReconnectMcpServer={async (id) => {
+                const res = await ailoraApi.reconnectMcpServer(id);
+                const mcpList = await ailoraApi.listMcpServers().catch(() => null);
+                if (mcpList) setMcpServers(mcpList.items);
                 return res;
               }}
               onPatchPluginComponent={async (name, key, patch) => {
                 await ailoraApi.patchPluginComponent(name, key, patch);
-                const list = await ailoraApi.listPlugins().catch(() => null);
+                const [list, mcpList, authRes] = await Promise.all([
+                  ailoraApi.listPlugins().catch(() => null),
+                  ailoraApi.listMcpServers().catch(() => null),
+                  ailoraApi.listAuthorizations().catch(() => null),
+                ]);
                 if (list) setPlugins(list.items);
+                if (mcpList) setMcpServers(mcpList.items);
+                if (authRes) {
+                  setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
+                  setPermissionActivity(
+                    Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
+                  );
+                }
               }}
               onAuditPlugins={() => ailoraApi.auditPlugins()}
               onPatchApprovalPolicy={async (patch) => {
@@ -4357,13 +4486,39 @@ export function App() {
               onRestoreBackup={async (bundle) => {
                 await ailoraApi.restoreBackup(bundle);
                 await hydrateDeskData();
+                const [mcpRes, plRes, authRes] = await Promise.all([
+                  ailoraApi.listMcpServers().catch(() => null),
+                  ailoraApi.listPlugins().catch(() => null),
+                  ailoraApi.listAuthorizations().catch(() => null),
+                ]);
+                if (mcpRes) setMcpServers(mcpRes.items);
+                if (plRes) setPlugins(plRes.items);
+                if (authRes) {
+                  setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
+                  setPermissionActivity(
+                    Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
+                  );
+                }
               }}
               onRestoreBackupArchive={async (input) => {
                 const res = await ailoraApi.restoreBackupArchive(input);
                 if (!input.dryRun) {
                   await hydrateDeskData();
-                  const bp = await ailoraApi.previewBackup().catch(() => null);
+                  const [bp, mcpRes, plRes, authRes] = await Promise.all([
+                    ailoraApi.previewBackup().catch(() => null),
+                    ailoraApi.listMcpServers().catch(() => null),
+                    ailoraApi.listPlugins().catch(() => null),
+                    ailoraApi.listAuthorizations().catch(() => null),
+                  ]);
                   if (bp) setBackupPreview(bp);
+                  if (mcpRes) setMcpServers(mcpRes.items);
+                  if (plRes) setPlugins(plRes.items);
+                  if (authRes) {
+                    setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
+                    setPermissionActivity(
+                      Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
+                    );
+                  }
                 }
                 return res;
               }}

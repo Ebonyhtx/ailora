@@ -133,13 +133,15 @@ const STRICT_DNS_HOSTNAME_RE =
 export function isValidOriginHost(rawHost: string): boolean {
   const trimmed = rawHost.trim();
   if (!trimmed || trimmed.length > 255) return false;
-  const unbracketed =
-    trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
-  if (!unbracketed) return false;
-  if (unbracketed.includes(':')) {
-    return /^[0-9a-f:]+$/i.test(unbracketed) && isIP(unbracketed) === 6;
+  if (trimmed.startsWith('[') || trimmed.endsWith(']')) {
+    if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return false;
+    const inner = trimmed.slice(1, -1);
+    return inner.includes(':') && /^[0-9a-f:]+$/i.test(inner) && isIP(inner) === 6;
   }
-  const normalized = unbracketed.endsWith('.') ? unbracketed.slice(0, -1) : unbracketed;
+  if (trimmed.includes(':')) {
+    return /^[0-9a-f:]+$/i.test(trimmed) && isIP(trimmed) === 6;
+  }
+  const normalized = trimmed.endsWith('.') ? trimmed.slice(0, -1) : trimmed;
   if (!normalized) return false;
   if (parseIpv4Int(normalized) !== null) return true;
   return STRICT_DNS_HOSTNAME_RE.test(normalized);

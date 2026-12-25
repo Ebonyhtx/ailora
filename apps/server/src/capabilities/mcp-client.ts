@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import {
@@ -9,6 +10,7 @@ import {
   type RiskTier,
 } from '@ailora/protocol';
 import { z } from 'zod';
+import { isLoopbackHost } from '../config/env.js';
 import { projectMcpElicitation, type ElicitationProjection } from '../config/mcp-elicitation.js';
 import {
   fetchWithSsrfGuard,
@@ -158,30 +160,53 @@ export interface CreateMcpTransportOptions {
     | undefined;
 }
 
-/**
- * Builds an SSRF-validated, surrogate-injected stateless `StreamableHTTPClientTransport`
- * paired with `@modelcontextprotocol/sdk/client` (`docs/02` Section 2 Plane 3).
- */
-export async function createPinnedMcpHttpClient(
+function assertMcpRemoteUrlSecurity(url: URL, requireHttpsUpgradeFrom?: URL): void {
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new AiloraError(
+      'ERR_SSRF_BLOCKED',
+      `MCP endpoint protocol "${url.protocol}" is forbidden`,
+    );
+  }
+  if (url.username || url.password) {
+    throw new AiloraError('ERR_VALIDATION', 'MCP endpoint URL credentials are forbidden');
+  }
+  if (url.protocol === 'http:' && !isLoopbackHost(url.hostname)) {
+    throw new AiloraError(
+      'ERR_SSRF_BLOCKED',
+      `Remote non-loopback MCP endpoint "${url.hostname}" must use https://`,
+    );
+  }
+  if (requireHttpsUpgradeFrom?.protocol === 'https:' && url.protocol !== 'https:') {
+    throw new AiloraError(
+      'ERR_SSRF_BLOCKED',
+      'MCP HTTPS endpoint cannot downgrade to plaintext HTTP',
+    );
+  }
+}
+
+async function buildGuardedMcpRemoteSetup(
   rawEntry: McpServerEntry,
+  expectedTransport: 'streamable_http' | 'sse',
   options: CreateMcpTransportOptions = {},
 ): Promise<{
-  readonly client: Client;
-  readonly transport: StreamableHTTPClientTransport;
   readonly entry: McpServerEntry;
+  readonly endpointUrl: URL;
+  readonly guardedFetch: (urlInput: string | URL, init?: RequestInit) => Promise<Response>;
+  readonly client: Client;
 }> {
   const entry = McpServerEntrySchema.parse(rawEntry);
   if (!entry.enabled) {
     throw new AiloraError('ERR_APPROVAL_DENIED', `MCP server "${entry.id}" is disabled`);
   }
-  if (entry.transport !== 'streamable_http') {
+  if (entry.transport !== expectedTransport) {
     throw new AiloraError(
       'ERR_VALIDATION',
-      `MCP server "${entry.id}" expects stdio_sandbox transport, not streamable_http`,
+      `MCP server "${entry.id}" expects ${entry.transport} transport, not ${expectedTransport}`,
     );
   }
 
   const endpointUrl = new URL(entry.command_or_url);
+  assertMcpRemoteUrlSecurity(endpointUrl);
   if (!hostnameMatchesAllowlist(endpointUrl.hostname, entry.egress_allowlist)) {
     throw new AiloraError(
       'ERR_SSRF_BLOCKED',
@@ -196,7 +221,9 @@ export async function createPinnedMcpHttpClient(
 
   const guardedFetch = async (urlInput: string | URL, init?: RequestInit): Promise<Response> => {
     const targetUrl = typeof urlInput === 'string' ? urlInput : urlInput.toString();
-    const targetHost = new URL(targetUrl).hostname;
+    const targetParsed = new URL(targetUrl);
+    assertMcpRemoteUrlSecurity(targetParsed, endpointUrl);
+    const targetHost = targetParsed.hostname;
     if (!hostnameMatchesAllowlist(targetHost, entry.egress_allowlist)) {
       throw new AiloraError(
         'ERR_SSRF_BLOCKED',
@@ -230,6 +257,7 @@ export async function createPinnedMcpHttpClient(
       transport: options.transportFetch,
       sensitiveHeaders: ['authorization', ...Object.keys(options.extraHeaders ?? {})],
       onRedirect: (nextTarget) => {
+        assertMcpRemoteUrlSecurity(nextTarget.url, targetParsed);
         if (!hostnameMatchesAllowlist(nextTarget.url.hostname, entry.egress_allowlist)) {
           throw new AiloraError(
             'ERR_SSRF_BLOCKED',
@@ -244,10 +272,6 @@ export async function createPinnedMcpHttpClient(
     });
     return response;
   };
-
-  const transport = new StreamableHTTPClientTransport(endpointUrl, {
-    fetch: guardedFetch,
-  });
 
   const client = new Client(
     { name: 'ailora-core', version: '0.2.0' },
@@ -273,5 +297,52 @@ export async function createPinnedMcpHttpClient(
     });
   }
 
+  return { entry, endpointUrl, guardedFetch, client };
+}
+
+/**
+ * Builds an SSRF-validated, surrogate-injected stateless `StreamableHTTPClientTransport`
+ * paired with `@modelcontextprotocol/sdk/client` (`docs/02` Section 2 Plane 3).
+ */
+export async function createPinnedMcpHttpClient(
+  rawEntry: McpServerEntry,
+  options: CreateMcpTransportOptions = {},
+): Promise<{
+  readonly client: Client;
+  readonly transport: StreamableHTTPClientTransport;
+  readonly entry: McpServerEntry;
+}> {
+  const { entry, endpointUrl, guardedFetch, client } = await buildGuardedMcpRemoteSetup(
+    rawEntry,
+    'streamable_http',
+    options,
+  );
+  const transport = new StreamableHTTPClientTransport(endpointUrl, {
+    fetch: guardedFetch,
+  });
+  return { client, transport, entry };
+}
+
+/**
+ * Builds an SSRF-validated, surrogate-injected `SSEClientTransport` paired with
+ * `@modelcontextprotocol/sdk/client` (ADR-0093). Shares the exact DNS-pinning, redirect,
+ * egress-allowlist, and vault credential guarantees of `createPinnedMcpHttpClient`.
+ */
+export async function createPinnedMcpSseClient(
+  rawEntry: McpServerEntry,
+  options: CreateMcpTransportOptions = {},
+): Promise<{
+  readonly client: Client;
+  readonly transport: SSEClientTransport;
+  readonly entry: McpServerEntry;
+}> {
+  const { entry, endpointUrl, guardedFetch, client } = await buildGuardedMcpRemoteSetup(
+    rawEntry,
+    'sse',
+    options,
+  );
+  const transport = new SSEClientTransport(endpointUrl, {
+    fetch: guardedFetch,
+  });
   return { client, transport, entry };
 }

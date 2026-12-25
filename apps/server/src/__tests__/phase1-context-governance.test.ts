@@ -161,7 +161,7 @@ describe('ADR-0070 Tier 2 baseline thread_episodes & pinned facts invariants', (
     const db = openAiloraDatabase({ dbPath: ':memory:' });
     try {
       const applied = runMigrations(db);
-      expect(applied.map((migration) => migration.version)).toEqual(['0001']);
+      expect(applied.map((migration) => migration.version)).toEqual(['0001', '0002']);
       expect(runMigrations(db)).toEqual([]);
 
       const summaryMd = '约束：保留 "引号" 与换行\n第二行 — 中文摘要 ✨';

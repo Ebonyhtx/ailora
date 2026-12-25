@@ -2263,7 +2263,9 @@ describe('Wave 5 — Encrypted backup, MCP hardening, skill load vetting & red-t
 
       // Stateless stdio JSON-RPC runs pinned inside sandbox with stdin-only transport
       const listed = await manager.listServerTools('mcp_stdio');
-      expect(listed.tools).toEqual([{ name: 'echo', description: 'Echo text', risk_tier: 'high' }]);
+      expect(listed.tools).toEqual([
+        { name: 'echo', description: 'Echo text', risk_tier: 'high', read_only_hint: true },
+      ]);
       expect(execRequests[0]?.image).toBe('ghcr.io/ebonyhtx/ailora-sandbox:latest');
       expect(execRequests[0]?.command).toEqual(['python3', 'server.py']);
       expect(execRequests[0]?.stdin_text).toContain('"initialize"');

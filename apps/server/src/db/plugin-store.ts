@@ -20,7 +20,6 @@ import {
   PLUGIN_NAME_PATTERN,
   PluginComponentPatchSchema,
   PluginNameSchema,
-  findDangerousSkillPatterns,
   isValidEgressDomain,
   CANONICAL_SKILL_TOOL_NAMES,
   MAX_SKILL_EGRESS_DOMAINS,
@@ -1068,9 +1067,6 @@ export class PluginService {
       if (egressDomains.some((d) => d.trim() === '*')) {
         quarantineReason = quarantineReason ?? 'wildcard_egress_domain';
       }
-      if (findDangerousSkillPatterns(content).length > 0) {
-        quarantineReason = quarantineReason ?? 'unsafe_skill_pattern';
-      }
       const pluginName = this.uniquePluginName(`legacy-skill-${slug}`, 'legacy-skill', slug);
       const displayName = String(manifest?.['name'] ?? front.name ?? slug);
       const description = String(manifest?.['description'] ?? front.description ?? '').slice(
@@ -1982,6 +1978,7 @@ export class PluginService {
     this.ensureSchema();
     const plugin = this.requirePlugin(pluginName);
     withImmediateTxIfNeeded(this.db, () => {
+      const seenSkills = new Set<string>();
       for (const backup of backupComponents) {
         if (String(backup['plugin_name'] ?? '') !== pluginName) continue;
         const type = String(backup['component_type'] ?? '');
@@ -2004,6 +2001,12 @@ export class PluginService {
         let nextEnabled = desiredEnabled;
         let nextStatus: PluginComponentStatus = current.status as PluginComponentStatus;
         let nextApprovalState: PluginApprovalState = 'not_required';
+        let nextVettingStatus: 'verified' | 'untrusted_quarantined' | null =
+          current.vetting_status === 'verified' ||
+          current.vetting_status === 'untrusted_quarantined'
+            ? current.vetting_status
+            : null;
+        let nextQuarantineReason: string | null = current.quarantine_reason;
         if (type === 'mcp') {
           if (current.status === 'invalid' || current.status === 'unsupported') continue;
           const rawKey = String(currentConfig['server_key'] ?? key);
@@ -2016,9 +2019,32 @@ export class PluginService {
           nextApprovalState = 'pending';
           nextStatus = desiredEnabled === 1 ? 'needs_approval' : 'disabled';
         } else if (type === 'skill') {
+          seenSkills.add(key);
           if (current.status === 'invalid' || current.status === 'unsupported') continue;
           const broader = Boolean(currentConfig['broader_scope']);
-          if (
+          const backupDigest = typeof backup['digest'] === 'string' ? backup['digest'].trim() : '';
+          const validBackupDigest = /^[a-f0-9]{64}$/i.test(backupDigest);
+          const backupSkillSha =
+            typeof parsedBackupConfig['skill_sha256'] === 'string'
+              ? parsedBackupConfig['skill_sha256'].trim()
+              : null;
+          const currentSkillSha =
+            typeof currentConfig['skill_sha256'] === 'string'
+              ? currentConfig['skill_sha256'].trim()
+              : null;
+          const digestTampered =
+            !validBackupDigest ||
+            backupDigest.toLowerCase() !== current.digest.toLowerCase() ||
+            (backupSkillSha !== null &&
+              currentSkillSha !== null &&
+              backupSkillSha.toLowerCase() !== currentSkillSha.toLowerCase());
+          if (digestTampered) {
+            nextEnabled = 0;
+            nextStatus = 'quarantined';
+            nextApprovalState = 'not_required';
+            nextVettingStatus = 'untrusted_quarantined';
+            nextQuarantineReason = 'digest_mismatch';
+          } else if (
             current.status === 'quarantined' ||
             current.vetting_status === 'untrusted_quarantined'
           ) {
@@ -2040,6 +2066,7 @@ export class PluginService {
           .prepare(
             `UPDATE plugin_components
              SET enabled = ?, status = ?, config_json = ?, digest = ?,
+                 vetting_status = ?, quarantine_reason = ?,
                  approval_state = ?, approved_digest = NULL, approval_id = NULL, approved_at = NULL,
                  updated_at = ?
              WHERE plugin_name = ? AND component_type = ? AND component_key = ?`,
@@ -2049,12 +2076,35 @@ export class PluginService {
             nextStatus,
             JSON.stringify(nextConfig),
             nextDigest,
+            nextVettingStatus,
+            nextQuarantineReason,
             nextApprovalState,
             nowIso,
             pluginName,
             type,
             key,
           );
+      }
+      // Fail closed if a skill exists in the restored archive without a matching snapshot row.
+      const installedSkills = this.db
+        .prepare(
+          `SELECT component_key, status FROM plugin_components
+           WHERE plugin_name = ? AND component_type = 'skill'`,
+        )
+        .all(pluginName) as Array<{ component_key: string; status: string }>;
+      for (const skill of installedSkills) {
+        if (seenSkills.has(skill.component_key)) continue;
+        if (skill.status === 'invalid' || skill.status === 'unsupported') continue;
+        this.db
+          .prepare(
+            `UPDATE plugin_components
+             SET enabled = 0, status = 'quarantined',
+                 vetting_status = 'untrusted_quarantined', quarantine_reason = 'digest_mismatch',
+                 approval_state = 'not_required', approved_digest = NULL,
+                 approval_id = NULL, approved_at = NULL, updated_at = ?
+             WHERE plugin_name = ? AND component_type = 'skill' AND component_key = ?`,
+          )
+          .run(nowIso, pluginName, skill.component_key);
       }
       this.refreshPluginStatus(pluginName, nowIso);
     });
@@ -2335,38 +2385,42 @@ export class PluginService {
         payload: { plugin_name: name, removed: true },
         createdAt: nowIso,
       });
+      // Schedule destructive vault/filesystem cleanup post-commit so a rollback in an outer
+      // transaction never leaves missing files or deleted vault secrets behind.
+      onImmediateTxCommit(this.db, () => {
+        for (const handle of secretHandles) {
+          if (!this.options.deleteSecret) continue;
+          try {
+            this.options.deleteSecret(handle);
+            this.db
+              .prepare('DELETE FROM approval_elicitation_context WHERE content_handle = ?')
+              .run(handle);
+          } catch {
+            // Keep the consumed row + pointer so maintenance can retry the vault deletion.
+          }
+        }
+        const root = this.pluginRoot(name);
+        if (existsSync(root)) rmSync(root, { recursive: true, force: true });
+        const dataRoot = this.pluginDataDir(name);
+        if (existsSync(dataRoot)) rmSync(dataRoot, { recursive: true, force: true });
+        if (
+          plugin.source_type === 'legacy-skill' &&
+          plugin.source_ref &&
+          SKILL_SLUG_RE.test(plugin.source_ref)
+        ) {
+          const legacyDir = resolve(this.dataDir, 'workspace', 'custom-skills', plugin.source_ref);
+          const legacyRoot = resolve(this.dataDir, 'workspace', 'custom-skills');
+          if (
+            legacyDir.startsWith(legacyRoot + sep) &&
+            existsSync(legacyDir) &&
+            lstatSync(legacyDir).isDirectory() &&
+            !lstatSync(legacyDir).isSymbolicLink()
+          ) {
+            rmSync(legacyDir, { recursive: true, force: true });
+          }
+        }
+      });
     });
-    for (const handle of secretHandles) {
-      if (!this.options.deleteSecret) continue;
-      try {
-        this.options.deleteSecret(handle);
-        this.db
-          .prepare('DELETE FROM approval_elicitation_context WHERE content_handle = ?')
-          .run(handle);
-      } catch {
-        // Keep the consumed row + pointer so maintenance can retry the vault deletion.
-      }
-    }
-    const root = this.pluginRoot(name);
-    if (existsSync(root)) rmSync(root, { recursive: true, force: true });
-    const dataRoot = this.pluginDataDir(name);
-    if (existsSync(dataRoot)) rmSync(dataRoot, { recursive: true, force: true });
-    if (
-      plugin.source_type === 'legacy-skill' &&
-      plugin.source_ref &&
-      SKILL_SLUG_RE.test(plugin.source_ref)
-    ) {
-      const legacyDir = resolve(this.dataDir, 'workspace', 'custom-skills', plugin.source_ref);
-      const legacyRoot = resolve(this.dataDir, 'workspace', 'custom-skills');
-      if (
-        legacyDir.startsWith(legacyRoot + sep) &&
-        existsSync(legacyDir) &&
-        lstatSync(legacyDir).isDirectory() &&
-        !lstatSync(legacyDir).isSymbolicLink()
-      ) {
-        rmSync(legacyDir, { recursive: true, force: true });
-      }
-    }
   }
 
   private baseComponentStatus(
@@ -2979,13 +3033,10 @@ export class PluginService {
     }
     const config = parseJson<Record<string, unknown>>(row.config_json, {});
     const transport = String(config['transport'] ?? config['type'] ?? '');
-    if (
-      (transport === 'stdio_sandbox' || transport === 'stdio') &&
-      parsedPatch.data.elicitation_policy !== undefined
-    ) {
+    if (transport === 'stdio_sandbox' && parsedPatch.data.elicitation_policy !== undefined) {
       throw new AiloraError(
         'ERR_VALIDATION',
-        'stdio MCP components do not support elicitation policy (always declined)',
+        'Sandboxed stdio MCP components do not support elicitation policy (always declined)',
       );
     }
     const nextConfig: Record<string, unknown> = {
@@ -3067,104 +3118,6 @@ export class PluginService {
           digest_changed: digestChanged,
         },
         timestamp: nowIso,
-      });
-    });
-    return this.requirePlugin(pluginName);
-  }
-
-  /** Legacy `/api/mcp-servers/:id` PATCH compatibility shim, validated and audited like plugins. */
-  updateLegacyMcpComponent(
-    pluginName: string,
-    key: string,
-    patch: {
-      readonly name?: string | undefined;
-      readonly allowlist?: readonly string[] | undefined;
-    },
-    actor: string,
-    nowIso = new Date().toISOString(),
-  ): PluginDetail {
-    this.ensureMigrated(nowIso);
-    const plugin = this.requirePlugin(pluginName);
-    if (plugin.built_in) {
-      throw new AiloraError('ERR_VALIDATION', 'Built-in plugin components are read-only');
-    }
-    const row = this.getComponentRow(pluginName, 'mcp', key);
-    if (
-      row.status === 'invalid' ||
-      row.status === 'unsupported' ||
-      row.status === 'quarantined' ||
-      row.status === 'unavailable' ||
-      row.vetting_status === 'untrusted_quarantined'
-    ) {
-      throw new AiloraError(
-        'ERR_VALIDATION',
-        `Component "${key}" is ${row.status} and cannot be configured`,
-      );
-    }
-    const config = parseJson<Record<string, unknown>>(row.config_json, {});
-    const nextConfig: Record<string, unknown> = {
-      ...config,
-      ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
-      ...(patch.allowlist !== undefined
-        ? { egress_allowlist: patch.allowlist.map((h) => h.toLowerCase()) }
-        : {}),
-    };
-    const serverKey = String(nextConfig['server_key'] ?? key);
-    const nextDigest = computeMcpComponentDigest(
-      plugin.version,
-      mcpDigestInputFromConfig(serverKey, nextConfig),
-    );
-    const nextDisplayName = patch.name?.trim() ?? row.display_name;
-    const nextEgressJson =
-      patch.allowlist !== undefined
-        ? JSON.stringify(patch.allowlist.map((h) => h.toLowerCase()))
-        : row.egress_domains_json;
-    withImmediateTxIfNeeded(this.db, () => {
-      this.db
-        .prepare(
-          `UPDATE plugin_components
-           SET display_name = ?, config_json = ?, egress_domains_json = ?, digest = ?,
-               approval_state = 'pending', approved_digest = NULL, approved_at = NULL,
-               status = CASE WHEN enabled = 1 THEN 'needs_approval' ELSE 'disabled' END,
-               updated_at = ?
-           WHERE plugin_name = ? AND component_type = 'mcp' AND component_key = ?`,
-        )
-        .run(
-          nextDisplayName,
-          JSON.stringify(nextConfig),
-          nextEgressJson,
-          nextDigest,
-          nowIso,
-          pluginName,
-          key,
-        );
-      this.refreshPluginStatus(pluginName, nowIso);
-      appendAuditLog(this.db, {
-        actor,
-        plane: 'capabilities',
-        action: 'plugin.component.updated',
-        targetRef: `${pluginName}/${key}`,
-        metadata: {
-          plugin_name: pluginName,
-          component_key: key,
-          via_route: '/api/mcp-servers',
-          changes: {
-            ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
-            ...(patch.allowlist !== undefined
-              ? { allowlist: patch.allowlist.map((h) => h.toLowerCase()) }
-              : {}),
-          },
-          digest: nextDigest,
-          approval_reset: true,
-        },
-        timestamp: nowIso,
-      });
-      appendEventLog(this.db, {
-        eventType: 'settings.updated',
-        entityType: 'plugin_component',
-        entityId: `${pluginName}:${key}`,
-        payload: { plugin_name: pluginName, component_key: key, approval_state: 'pending' },
-        createdAt: nowIso,
       });
     });
     return this.requirePlugin(pluginName);
@@ -3285,24 +3238,13 @@ export class PluginService {
       }
       if (plugin.source_type !== 'builtin') {
         const expectedSha =
-          typeof config['skill_sha256'] === 'string' ? config['skill_sha256'] : null;
+          typeof config['skill_sha256'] === 'string' ? config['skill_sha256'].trim() : '';
         const actualSha = sha256Hex(file.content);
-        if (expectedSha && expectedSha !== actualSha) {
+        if (!expectedSha || expectedSha !== actualSha) {
           this.quarantineSkillComponent(
             plugin.name,
             row,
             'digest_mismatch',
-            nowIso,
-            'system:skill-load',
-          );
-          continue;
-        }
-        const danger = findDangerousSkillPatterns(file.content);
-        if (danger.length > 0) {
-          this.quarantineSkillComponent(
-            plugin.name,
-            row,
-            danger.join(','),
             nowIso,
             'system:skill-load',
           );
@@ -3537,13 +3479,6 @@ export class PluginService {
     if (!safeDesc) return { ok: false, error: 'Skill description must not be empty.' };
     if (safeDesc.length > 300) {
       return { ok: false, error: 'Skill description must be at most 300 characters.' };
-    }
-    const dangerous = findDangerousSkillPatterns(input.instructionsMd);
-    if (dangerous.length > 0) {
-      return {
-        ok: false,
-        error: `Rejected unsafe skill playbook content (${dangerous.join(', ')}).`,
-      };
     }
     const rawTools = input.allowedTools === undefined ? ['read'] : input.allowedTools;
     const allowedTools = rawTools.map((t) => t.trim()).filter(Boolean);
@@ -3902,16 +3837,11 @@ export class PluginService {
           continue;
         }
         const expectedSha =
-          typeof config['skill_sha256'] === 'string' ? config['skill_sha256'] : null;
-        if (expectedSha && expectedSha !== sha256Hex(file.content)) {
+          typeof config['skill_sha256'] === 'string' ? config['skill_sha256'].trim() : '';
+        if (!expectedSha || expectedSha !== sha256Hex(file.content)) {
           this.quarantineSkillComponent(plugin.name, row, 'digest_mismatch', nowIso, actor);
           quarantined.push(`${row.plugin_name}/${row.component_key}`);
           continue;
-        }
-        const dangerous = findDangerousSkillPatterns(file.content);
-        if (dangerous.length > 0) {
-          this.quarantineSkillComponent(plugin.name, row, dangerous.join(','), nowIso, actor);
-          quarantined.push(`${row.plugin_name}/${row.component_key}`);
         }
       } else if (row.component_type === 'mcp') {
         const config = parseJson<Record<string, unknown>>(row.config_json, {});
@@ -3933,7 +3863,11 @@ export class PluginService {
             this.refreshPluginStatus(plugin.name, nowIso);
           });
         }
-        if (config['transport'] === 'stdio_sandbox' && plugin.source_type !== 'legacy-mcp') {
+        if (
+          config['transport'] === 'stdio_sandbox' &&
+          plugin.source_type !== 'legacy-mcp' &&
+          plugin.source_type !== 'direct_mcp'
+        ) {
           const root = this.pluginRoot(plugin.name);
           if (!existsSync(root)) unavailable.push(`${row.plugin_name}/${row.component_key}`);
         }
@@ -3992,7 +3926,7 @@ export class PluginService {
         strong =
           ref === serverId ||
           entryId === serverId ||
-          (plugin.source_type === 'legacy-mcp' &&
+          ((plugin.source_type === 'legacy-mcp' || plugin.source_type === 'direct_mcp') &&
             (row.component_key === serverId ||
               config['id'] === serverId ||
               config['legacy_server_id'] === serverId));

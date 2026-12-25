@@ -62,6 +62,10 @@ export interface PermissionDetail {
   readonly workspace_path?: string | undefined;
   /** Existing `allow web reading` policy fallback for read-only HTTP tools, not a grant. */
   readonly allow_default_read?: boolean | undefined;
+  /** Structural Tier-2/3 MCP tool provenance (ADR-0093). */
+  readonly mcp_server_id?: string | undefined;
+  readonly mcp_server_name?: string | undefined;
+  readonly mcp_tool_name?: string | undefined;
 }
 
 export interface PermissionRequest {
@@ -287,13 +291,40 @@ export function classifyPermissionRequest(request: PermissionRequest): Permissio
       reason_code: 'package_set_retired',
     };
   }
+  if (connector === 'mcp' || connector.startsWith('mcp:')) {
+    if (request.risk_tier === 'high') {
+      return {
+        capability: 'protected_redline',
+        grants_allowed: false,
+        reason_code: 'external_tool_high_risk',
+      };
+    }
+    const detailServerId = request.detail?.mcp_server_id?.trim().toLowerCase();
+    const connectorServerId = connector.startsWith('mcp:') ? connector.slice(4).trim() : '';
+    const toolName = (request.detail?.mcp_tool_name ?? useCase).trim();
+    const hasExactMcpToolBinding =
+      (request.capability_hint === 'mcp_tool' ||
+        Boolean(detailServerId && request.detail?.mcp_tool_name?.trim())) &&
+      Boolean(connectorServerId) &&
+      (!detailServerId || detailServerId === connectorServerId) &&
+      Boolean(toolName) &&
+      !toolName.includes('*') &&
+      !/\s/.test(toolName);
+    if (hasExactMcpToolBinding) {
+      return {
+        capability: 'mcp_tool',
+        grants_allowed: true,
+        reason_code: 'mcp_tool',
+      };
+    }
+    return {
+      capability: 'protected_redline',
+      grants_allowed: false,
+      reason_code: 'external_tool_requires_confirmation',
+    };
+  }
   if (READ_SOURCE_USE_CASES.has(useCase) || request.capability_hint === 'read_source') {
-    if (
-      connector === 'http' ||
-      connector === 'web' ||
-      connector === 'mcp' ||
-      connector.startsWith('mcp:')
-    ) {
+    if (connector === 'http' || connector === 'web') {
       return { capability: 'read_source', grants_allowed: true, reason_code: 'read_source' };
     }
     return {
@@ -377,13 +408,6 @@ export function classifyPermissionRequest(request: PermissionRequest): Permissio
       reason_code: 'browser_interaction_requires_confirmation',
     };
   }
-  if (connector === 'mcp' || connector.startsWith('mcp:')) {
-    return {
-      capability: 'protected_redline',
-      grants_allowed: false,
-      reason_code: 'external_tool_requires_confirmation',
-    };
-  }
   if (isReversibleWriteGrantUseCase(useCase)) {
     return { capability: 'unknown', grants_allowed: false, reason_code: 'unclassified_capability' };
   }
@@ -397,7 +421,8 @@ export function isGrantCapability(
     capability === 'project' ||
     capability === 'email_recipient' ||
     capability === 'site' ||
-    capability === 'read_source'
+    capability === 'read_source' ||
+    capability === 'mcp_tool'
   );
 }
 

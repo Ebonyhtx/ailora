@@ -27,8 +27,6 @@ import { type ModelGateway } from '../llm/index.js';
 import {
   RoutineScheduler,
   type BrowserSessionManager,
-  type PluginDryRunEvaluator,
-  type PluginDryRunSandboxClient,
   type QuiesceRunSandboxJobsFn,
   type RunnerRegistry,
   type RunStore,
@@ -129,12 +127,78 @@ export interface CreateInteractionAppDeps {
     | ((serverId: string) => Promise<{
         readonly server_id: string;
         readonly name: string;
+        readonly transport?: string | undefined;
         readonly tools: ReadonlyArray<{
           readonly name: string;
           readonly description?: string | undefined;
           readonly risk_tier: string;
+          readonly disabled?: boolean | undefined;
+          readonly read_only_hint?: boolean | undefined;
+          readonly destructive_hint?: boolean | undefined;
+          readonly input_schema?: Record<string, unknown> | undefined;
         }>;
       }>)
+    | undefined;
+  readonly mcpTest?:
+    | ((serverId: string) => Promise<{
+        readonly ok: true;
+        readonly server_id: string;
+        readonly name: string;
+        readonly transport: string;
+        readonly latency_ms: number;
+        readonly runtime_status: {
+          readonly state: 'connected' | 'idle' | 'disconnected' | 'error';
+          readonly last_error?: string | undefined;
+          readonly tool_count?: number | undefined;
+          readonly last_used_at?: string | undefined;
+          readonly connected_at?: string | undefined;
+        };
+        readonly tools: ReadonlyArray<{
+          readonly name: string;
+          readonly description?: string | undefined;
+          readonly risk_tier: string;
+          readonly disabled?: boolean | undefined;
+          readonly read_only_hint?: boolean | undefined;
+          readonly destructive_hint?: boolean | undefined;
+          readonly input_schema?: Record<string, unknown> | undefined;
+        }>;
+      }>)
+    | undefined;
+  readonly mcpReconnect?:
+    | ((serverId: string) => Promise<{
+        readonly ok: true;
+        readonly server_id: string;
+        readonly name: string;
+        readonly transport: string;
+        readonly latency_ms: number;
+        readonly runtime_status: {
+          readonly state: 'connected' | 'idle' | 'disconnected' | 'error';
+          readonly last_error?: string | undefined;
+          readonly tool_count?: number | undefined;
+          readonly last_used_at?: string | undefined;
+          readonly connected_at?: string | undefined;
+        };
+        readonly tools: ReadonlyArray<{
+          readonly name: string;
+          readonly description?: string | undefined;
+          readonly risk_tier: string;
+          readonly disabled?: boolean | undefined;
+          readonly read_only_hint?: boolean | undefined;
+          readonly destructive_hint?: boolean | undefined;
+          readonly input_schema?: Record<string, unknown> | undefined;
+        }>;
+      }>)
+    | undefined;
+  readonly mcpClose?: ((serverId: string) => Promise<void>) | undefined;
+  readonly mcpCloseAll?: (() => Promise<void>) | undefined;
+  readonly mcpRuntimeStatus?:
+    | ((serverId: string) => {
+        readonly state: 'connected' | 'idle' | 'disconnected' | 'error';
+        readonly last_error?: string | undefined;
+        readonly tool_count?: number | undefined;
+        readonly last_used_at?: string | undefined;
+        readonly connected_at?: string | undefined;
+      })
     | undefined;
   readonly mcpOAuthStart?:
     ((serverId: string, redirectUri: string) => Promise<McpOAuthStartResponse>) | undefined;
@@ -166,10 +230,6 @@ export interface CreateInteractionAppDeps {
   readonly progress?: ThreadProgressCoordinator | undefined;
   readonly pluginFetchArchive?:
     ((input: { readonly url: string; readonly sha256: string }) => Promise<Buffer>) | undefined;
-  /** Optional clean-room sandbox client used by plugin dry-run (honest unavailable when absent). */
-  readonly pluginDryRunSandbox?: PluginDryRunSandboxClient | undefined;
-  /** Optional evaluator override; production defaults to the gateway-backed behavioral evaluator. */
-  readonly pluginDryRunEvaluator?: PluginDryRunEvaluator | undefined;
   /** ADR-0069: parsed per-bundle base origin; absent means honest opaque-fallback degradation. */
   readonly bundleOrigin?: ParsedBundleOrigin | undefined;
   readonly bundlePreviewMode?: BundlePreviewMode | undefined;

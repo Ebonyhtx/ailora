@@ -210,32 +210,84 @@ export interface SettingsCopy {
     readonly usageTemplate: string;
     readonly lastUsedTemplate: string;
     readonly quarantinePrefix: string;
-    readonly trialStatusPrefix: string;
-    readonly trialStatusLabels: Readonly<{
-      not_run: string;
-      pending: string;
-      passed: string;
-      failed: string;
-      unavailable: string;
-    }>;
-    readonly trialBudgetNote: string;
-    readonly dryRunBtn: string;
-    readonly dryRunDesc: string;
-    readonly dryRunSampleLabelTemplate: string;
-    readonly dryRunSamplePlaceholder: string;
-    readonly dryRunExpectedLabel: string;
-    readonly dryRunExpectedPlaceholder: string;
-    readonly dryRunSampleAriaTemplate: string;
-    readonly dryRunExpectedAriaTemplate: string;
-    readonly dryRunAddSampleBtn: string;
-    readonly dryRunRemoveSampleBtn: string;
-    readonly dryRunSubmitBtn: string;
-    readonly dryRunRunningBtn: string;
-    readonly dryRunInvalidSample: string;
-    readonly dryRunPassedToast: string;
-    readonly dryRunFailedToast: string;
-    readonly dryRunUnavailableToast: string;
     readonly consecutiveFailuresTemplate: string;
+    readonly mcp: {
+      readonly title: string;
+      readonly desc: string;
+      readonly addBtn: string;
+      readonly closeBtn: string;
+      readonly empty: string;
+      readonly modeLegend: string;
+      readonly modeLocal: string;
+      readonly modeRemote: string;
+      readonly modeJson: string;
+      readonly nameLabel: string;
+      readonly namePlaceholder: string;
+      readonly commandLabel: string;
+      readonly commandHint: string;
+      readonly commandPlaceholder: string;
+      readonly argsLabel: string;
+      readonly argsHint: string;
+      readonly argsPlaceholder: string;
+      readonly envLabel: string;
+      readonly envHint: string;
+      readonly envPlaceholder: string;
+      readonly remoteUrlLabel: string;
+      readonly remoteUrlHint: string;
+      readonly remoteUrlPlaceholder: string;
+      readonly remoteProtocolLabel: string;
+      readonly remoteProtocolHttp: string;
+      readonly remoteProtocolSse: string;
+      readonly credentialLabel: string;
+      readonly credentialHint: string;
+      readonly credentialPlaceholder: string;
+      readonly defaultRiskLabel: string;
+      readonly jsonLabel: string;
+      readonly jsonHint: string;
+      readonly jsonPlaceholder: string;
+      readonly submitAddBtn: string;
+      readonly savingBtn: string;
+      readonly testBtn: string;
+      readonly testingBtn: string;
+      readonly reconnectBtn: string;
+      readonly removeAria: string;
+      readonly toggleAriaTemplate: string;
+      readonly confirmLocalTitle: string;
+      readonly confirmLocalBodyTemplate: string;
+      readonly confirmLocalBtn: string;
+      readonly needsApprovalLabel: string;
+      readonly confirmApproveBtn: string;
+      readonly confirmApproveTitle: string;
+      readonly confirmApproveBodyTemplate: string;
+      readonly confirmDeleteTitle: string;
+      readonly confirmDeleteBodyTemplate: string;
+      readonly confirmDeleteBtn: string;
+      readonly statusLabels: Readonly<
+        Record<'connected' | 'idle' | 'disconnected' | 'error', string>
+      >;
+      readonly transportLabels: Readonly<
+        Record<'stdio' | 'stdio_sandbox' | 'streamable_http' | 'sse', string>
+      >;
+      readonly addedToast: string;
+      readonly jsonImportedToastTemplate: string;
+      readonly removedToast: string;
+      readonly updatedToast: string;
+      readonly testOkToastTemplate: string;
+      readonly toolListSummaryTemplate: string;
+      readonly toolReadOnlyTag: string;
+      readonly toolDestructiveTag: string;
+      readonly toolPolicyAriaTemplate: string;
+      readonly toolEnableAriaTemplate: string;
+      readonly toolPolicyLow: string;
+      readonly toolPolicyMedium: string;
+      readonly toolPolicyHigh: string;
+      readonly errNameRequired: string;
+      readonly errCommandRequired: string;
+      readonly errUrlRequired: string;
+      readonly errInvalidJson: string;
+      readonly errEmptyJsonServers: string;
+      readonly errInvalidEnvLine: string;
+    };
     readonly quarantineConsecutiveFailures: string;
     readonly rollbackBtn: string;
     readonly restoreBtn: string;
@@ -663,7 +715,8 @@ export const SETTINGS_ZH: SettingsCopy = {
       upload: '压缩包上传',
       directory: '本地目录',
       conversation: '对话创建',
-      'legacy-mcp': '旧版 MCP 迁移',
+      direct_mcp: '直接连接',
+      'legacy-mcp': '旧版外部工具迁移',
       'legacy-skill': '旧版技能迁移',
       legacy: '兼容接口',
     },
@@ -686,33 +739,93 @@ export const SETTINGS_ZH: SettingsCopy = {
     usageTemplate: '使用 {used} 次（成功 {ok} · 失败 {failed}）',
     lastUsedTemplate: ' · 最近使用 {date}',
     quarantinePrefix: '隔离原因：',
-    trialStatusPrefix: '试跑状态：',
-    trialStatusLabels: {
-      not_run: '未试跑',
-      pending: '试跑中',
-      passed: '通过',
-      failed: '未通过',
-      unavailable: '暂不可用',
-    },
-    trialBudgetNote: '最多花费 $0.25；试跑只作参考，不会自动启用组件。',
-    dryRunBtn: '试跑',
-    dryRunDesc:
-      '在隔离环境中用 1 到 3 个样本试跑；组件本身不联网、不读取账号密码，也不会自动启用组件。',
-    dryRunSampleLabelTemplate: '样本 {index}',
-    dryRunSamplePlaceholder: '输入样本文本',
-    dryRunExpectedLabel: '期望结果（可选）',
-    dryRunExpectedPlaceholder: '期望结果（可选）',
-    dryRunSampleAriaTemplate: '试跑样本 {index}',
-    dryRunExpectedAriaTemplate: '样本 {index} 期望结果',
-    dryRunAddSampleBtn: '添加样本',
-    dryRunRemoveSampleBtn: '移除样本',
-    dryRunSubmitBtn: '开始试跑',
-    dryRunRunningBtn: '正在试跑…',
-    dryRunInvalidSample: '请至少填写一个样本。',
-    dryRunPassedToast: '试跑通过。',
-    dryRunFailedToast: '试跑未通过，详情已记录。',
-    dryRunUnavailableToast: '试跑未完成：并非所有样本都能执行，详情已记录。',
     consecutiveFailuresTemplate: '连续失败 {count} 次',
+    mcp: {
+      title: '外部工具服务',
+      desc: '直接连接本机或远程工具服务，无需打包；每次调用按风险分级确认，可按单个动作记住授权。',
+      addBtn: '添加服务',
+      closeBtn: '收起',
+      empty: '还没有连接外部工具服务。点击「添加服务」可直接填写本地命令、远程地址或粘贴配置。',
+      modeLegend: '连接方式',
+      modeLocal: '本地命令',
+      modeRemote: '远程地址',
+      modeJson: '粘贴配置',
+      nameLabel: '服务名称',
+      namePlaceholder: '例如：文件系统、GitHub',
+      commandLabel: '启动命令',
+      commandHint: '填写本机可执行程序名或完整路径，不会经过系统命令行展开。',
+      commandPlaceholder: '例如：npx 或 uvx',
+      argsLabel: '参数（可选）',
+      argsHint: '每行一条参数，或用空格分隔。',
+      argsPlaceholder: '-y @modelcontextprotocol/server-filesystem /path/to/dir',
+      envLabel: '环境变量（可选）',
+      envHint: '每行一条 KEY=VALUE；敏感密钥请先在「权限与凭据」保存，再填写 cred:// 引用。',
+      envPlaceholder: 'GITHUB_PERSONAL_ACCESS_TOKEN=cred://github-token',
+      remoteUrlLabel: '服务地址',
+      remoteUrlHint: '远程服务必须使用 HTTPS（本机地址允许 HTTP）。',
+      remoteUrlPlaceholder: 'https://example.com/mcp',
+      remoteProtocolLabel: '连接协议',
+      remoteProtocolHttp: '标准流式 HTTP',
+      remoteProtocolSse: '实时事件流（SSE）',
+      credentialLabel: '访问凭据（可选）',
+      credentialHint: '留空表示免认证；如需携带令牌，请填写在「权限与凭据」保存的 cred:// 引用。',
+      credentialPlaceholder: 'cred://my-tool-token',
+      defaultRiskLabel: '默认确认等级',
+      jsonLabel: '服务配置（JSON）',
+      jsonHint: '支持直接粘贴标准 mcpServers 配置片段；敏感键值请使用 cred:// 引用。',
+      jsonPlaceholder:
+        '{\n  "mcpServers": {\n    "fs": {\n      "command": "npx",\n      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]\n    }\n  }\n}',
+      submitAddBtn: '保存并启用',
+      savingBtn: '正在保存…',
+      testBtn: '测试连接',
+      testingBtn: '测试中…',
+      reconnectBtn: '重新连接',
+      removeAria: '删除外部工具服务',
+      toggleAriaTemplate: '开关 {name}',
+      confirmLocalTitle: '允许运行本机外部工具服务？',
+      confirmLocalBodyTemplate:
+        'Ailora 将在你的设备上直接启动「{command}」。进程只接收基础系统环境和你填写的变量，不会自动暴露已保存的其他密钥。',
+      confirmLocalBtn: '确认添加',
+      needsApprovalLabel: '待确认',
+      confirmApproveBtn: '确认启用',
+      confirmApproveTitle: '确认重新启用外部工具服务？',
+      confirmApproveBodyTemplate:
+        '这个服务「{name}」来自备份恢复或尚未确认，确认后会允许 Ailora 连接并运行「{command}」。',
+      confirmDeleteTitle: '删除这个外部工具服务？',
+      confirmDeleteBodyTemplate: '会立即停止连接「{name}」，并自动收回这个服务下所有记住的授权。',
+      confirmDeleteBtn: '确认删除',
+      statusLabels: {
+        connected: '已连接',
+        idle: '空闲已休眠',
+        disconnected: '未连接',
+        error: '连接异常',
+      },
+      transportLabels: {
+        stdio: '本机进程',
+        stdio_sandbox: '隔离沙箱',
+        streamable_http: '远程 HTTP',
+        sse: '远程 SSE',
+      },
+      addedToast: '已添加外部工具服务。',
+      jsonImportedToastTemplate: '已导入 {count} 个外部工具服务。',
+      removedToast: '已删除外部工具服务，并收回关联授权。',
+      updatedToast: '已更新服务设置。',
+      testOkToastTemplate: '连接成功，发现 {count} 个工具（{ms}ms）。',
+      toolListSummaryTemplate: '已发现 {count} 个工具（{ms}ms）',
+      toolReadOnlyTag: '只读提示',
+      toolDestructiveTag: '高风险',
+      toolPolicyAriaTemplate: '{tool} 的确认等级',
+      toolEnableAriaTemplate: '启用 {tool}',
+      toolPolicyLow: '轻（只读可自动）',
+      toolPolicyMedium: '适中（可记住单动作）',
+      toolPolicyHigh: '高（每次确认）',
+      errNameRequired: '请填写服务名称。',
+      errCommandRequired: '请填写启动命令。',
+      errUrlRequired: '请填写有效的服务地址（远程需 HTTPS）。',
+      errInvalidJson: 'JSON 格式有误，请检查括号与引号。',
+      errEmptyJsonServers: '未找到可用的 mcpServers 条目。',
+      errInvalidEnvLine: '环境变量格式需为 KEY=VALUE。',
+    },
     quarantineConsecutiveFailures: '连续失败 3 次，已自动隔离',
     rollbackBtn: '恢复上一版本',
     restoreBtn: '恢复',
@@ -1193,7 +1306,8 @@ export const SETTINGS_EN: SettingsCopy = {
       upload: 'Uploaded archive',
       directory: 'Local folder',
       conversation: 'Created in chat',
-      'legacy-mcp': 'Migrated MCP',
+      direct_mcp: 'Direct connection',
+      'legacy-mcp': 'Migrated external tool',
       'legacy-skill': 'Migrated skill',
       legacy: 'Compatibility API',
     },
@@ -1216,33 +1330,98 @@ export const SETTINGS_EN: SettingsCopy = {
     usageTemplate: 'Used {used} times ({ok} ok · {failed} failed)',
     lastUsedTemplate: ' · Last used {date}',
     quarantinePrefix: 'Quarantine: ',
-    trialStatusPrefix: 'Trial status: ',
-    trialStatusLabels: {
-      not_run: 'Not run',
-      pending: 'Running',
-      passed: 'Passed',
-      failed: 'Failed',
-      unavailable: 'Unavailable',
-    },
-    trialBudgetNote: 'Up to $0.25; a trial is for reference only and never enables the component.',
-    dryRunBtn: 'Dry run',
-    dryRunDesc:
-      'Run 1 to 3 samples in a clean room. It cannot use the network, read stored credentials, or enable the component.',
-    dryRunSampleLabelTemplate: 'Sample {index}',
-    dryRunSamplePlaceholder: 'Enter sample input',
-    dryRunExpectedLabel: 'Expected result (optional)',
-    dryRunExpectedPlaceholder: 'Expected result (optional)',
-    dryRunSampleAriaTemplate: 'Trial sample {index}',
-    dryRunExpectedAriaTemplate: 'Expected result for sample {index}',
-    dryRunAddSampleBtn: 'Add sample',
-    dryRunRemoveSampleBtn: 'Remove sample',
-    dryRunSubmitBtn: 'Start trial',
-    dryRunRunningBtn: 'Running trial…',
-    dryRunInvalidSample: 'Fill in at least one sample.',
-    dryRunPassedToast: 'Trial passed.',
-    dryRunFailedToast: 'Trial failed. Details were recorded.',
-    dryRunUnavailableToast: 'Trial incomplete: not all samples could run. Details were recorded.',
     consecutiveFailuresTemplate: '{count} consecutive failure(s)',
+    mcp: {
+      title: 'External tool servers',
+      desc: 'Connect local or remote tool servers directly without packaging. Calls ask based on risk tier and can be remembered per tool.',
+      addBtn: 'Add server',
+      closeBtn: 'Close',
+      empty:
+        'No external tool servers connected yet. Click "Add server" to add a local command, remote URL, or pasted config.',
+      modeLegend: 'Connection mode',
+      modeLocal: 'Local command',
+      modeRemote: 'Remote URL',
+      modeJson: 'Paste JSON',
+      nameLabel: 'Server name',
+      namePlaceholder: 'e.g. Filesystem, GitHub',
+      commandLabel: 'Command',
+      commandHint: 'Executable name or full path on this device. Invoked directly without a shell.',
+      commandPlaceholder: 'e.g. npx or uvx',
+      argsLabel: 'Arguments (optional)',
+      argsHint: 'One argument per line, or space-separated.',
+      argsPlaceholder: '-y @modelcontextprotocol/server-filesystem /path/to/dir',
+      envLabel: 'Environment variables (optional)',
+      envHint:
+        'One KEY=VALUE per line. Save secrets in Permissions & credentials and pass a cred:// reference.',
+      envPlaceholder: 'GITHUB_PERSONAL_ACCESS_TOKEN=cred://github-token',
+      remoteUrlLabel: 'Server URL',
+      remoteUrlHint: 'Remote servers require HTTPS (localhost allows HTTP).',
+      remoteUrlPlaceholder: 'https://example.com/mcp',
+      remoteProtocolLabel: 'Protocol',
+      remoteProtocolHttp: 'Streamable HTTP',
+      remoteProtocolSse: 'Server-Sent Events (SSE)',
+      credentialLabel: 'Credential (optional)',
+      credentialHint:
+        'Leave empty if no auth is needed, or enter a cred:// reference saved in Permissions & credentials.',
+      credentialPlaceholder: 'cred://my-tool-token',
+      defaultRiskLabel: 'Default confirmation level',
+      jsonLabel: 'Server config (JSON)',
+      jsonHint:
+        'Paste a standard mcpServers JSON snippet. Use cred:// references for secret values.',
+      jsonPlaceholder:
+        '{\n  "mcpServers": {\n    "fs": {\n      "command": "npx",\n      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]\n    }\n  }\n}',
+      submitAddBtn: 'Save & enable',
+      savingBtn: 'Saving…',
+      testBtn: 'Test connection',
+      testingBtn: 'Testing…',
+      reconnectBtn: 'Reconnect',
+      removeAria: 'Remove external tool server',
+      toggleAriaTemplate: 'Toggle {name}',
+      confirmLocalTitle: 'Run this local tool server on your device?',
+      confirmLocalBodyTemplate:
+        'Ailora will launch "{command}" directly on your machine. It receives only minimal OS variables and the entries you specify—never other saved secrets.',
+      confirmLocalBtn: 'Confirm & add',
+      needsApprovalLabel: 'Needs confirmation',
+      confirmApproveBtn: 'Confirm & enable',
+      confirmApproveTitle: 'Confirm enabling this external tool server?',
+      confirmApproveBodyTemplate:
+        '"{name}" was restored from backup or has not been confirmed yet. Confirming allows Ailora to connect to "{command}".',
+      confirmDeleteTitle: 'Remove this external tool server?',
+      confirmDeleteBodyTemplate:
+        'This closes the connection to "{name}" immediately and revokes all remembered tool permissions for it.',
+      confirmDeleteBtn: 'Remove',
+      statusLabels: {
+        connected: 'Connected',
+        idle: 'Idle',
+        disconnected: 'Disconnected',
+        error: 'Error',
+      },
+      transportLabels: {
+        stdio: 'Local process',
+        stdio_sandbox: 'Sandbox',
+        streamable_http: 'Remote HTTP',
+        sse: 'Remote SSE',
+      },
+      addedToast: 'External tool server added.',
+      jsonImportedToastTemplate: 'Imported {count} external tool server(s).',
+      removedToast: 'Server removed and linked permissions revoked.',
+      updatedToast: 'Server settings updated.',
+      testOkToastTemplate: 'Connected: {count} tool(s) discovered ({ms}ms).',
+      toolListSummaryTemplate: '{count} tool(s) discovered ({ms}ms)',
+      toolReadOnlyTag: 'Read-only hint',
+      toolDestructiveTag: 'High risk',
+      toolPolicyAriaTemplate: 'Confirmation level for {tool}',
+      toolEnableAriaTemplate: 'Enable {tool}',
+      toolPolicyLow: 'Light (auto if read-only)',
+      toolPolicyMedium: 'Moderate (remember per tool)',
+      toolPolicyHigh: 'High (ask every time)',
+      errNameRequired: 'Please enter a server name.',
+      errCommandRequired: 'Please enter a command.',
+      errUrlRequired: 'Please enter a valid server URL (HTTPS required for remote).',
+      errInvalidJson: 'Invalid JSON syntax. Check brackets and quotes.',
+      errEmptyJsonServers: 'No server entries found in the pasted JSON.',
+      errInvalidEnvLine: 'Each environment variable line must be KEY=VALUE.',
+    },
     quarantineConsecutiveFailures: 'Quarantined automatically after 3 consecutive failures',
     rollbackBtn: 'Restore previous version',
     restoreBtn: 'Restore',

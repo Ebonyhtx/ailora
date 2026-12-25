@@ -5,6 +5,7 @@ import {
   AutonomyGrantSchema,
   AutonomyGrantSpecSchema,
   EmailRecipientScopeSchema,
+  McpToolScopeSchema,
   PackageSetScopeSchema,
   ProjectScopeSchema,
   ReadSourceScopeSchema,
@@ -145,6 +146,16 @@ export function normalizeAutonomyGrantSpec(raw: AutonomyGrantSpec): AutonomyGran
         scope: PackageSetScopeSchema.parse({
           project_key: parsed.scope.project_key.trim(),
           package_identity: parsed.scope.package_identity.trim(),
+        }),
+      };
+    }
+    case 'mcp_tool': {
+      return {
+        ...parsed,
+        scope: McpToolScopeSchema.parse({
+          connector: 'mcp',
+          server_id: parsed.scope.server_id.trim().toLowerCase(),
+          tool_name: parsed.scope.tool_name.trim(),
         }),
       };
     }
@@ -430,6 +441,32 @@ function grantMatches(grant: AutonomyGrant, ctx: GrantMatchContext): boolean {
     case 'package_set': {
       // ADR-0086: package_set grants are retired; historical rows never participate in matching.
       return false;
+    }
+    case 'mcp_tool': {
+      if (ctx.capability !== 'mcp_tool') return false;
+      const scope = McpToolScopeSchema.parse(grant.scope);
+      const expectedConnector = `mcp:${scope.server_id}`;
+      if (ctx.connector.trim().toLowerCase() !== expectedConnector) return false;
+      const requestedServerId = ctx.detail?.mcp_server_id?.trim().toLowerCase();
+      if (requestedServerId && requestedServerId !== scope.server_id) return false;
+      const requestedTool = (ctx.detail?.mcp_tool_name ?? ctx.use_case).trim();
+      if (!requestedTool || requestedTool !== scope.tool_name) return false;
+      const constraints = grant.constraints as {
+        readonly run_id?: string | undefined;
+        readonly task_id?: string | undefined;
+        readonly routine_id?: string | undefined;
+      };
+      if (constraints.run_id !== undefined && constraints.run_id !== ctx.run_id) return false;
+      if (
+        constraints.task_id !== undefined &&
+        constraints.task_id !== (ctx.task_id ?? ctx.run_id)
+      ) {
+        return false;
+      }
+      if (constraints.routine_id !== undefined && constraints.routine_id !== ctx.routine_id) {
+        return false;
+      }
+      return true;
     }
     case 'read_source': {
       if (ctx.capability !== 'read_source') return false;
@@ -817,6 +854,9 @@ export class AutonomyGrantStore {
         )
         .all(accountId) as Array<{ id: string; kind: string }>;
       if (rows.length === 0) return 0;
+      const actorDevice = this.db.prepare('SELECT id FROM devices WHERE id = ?').get(actor) as
+        { id: string } | undefined;
+      const revokedByDeviceId = actorDevice?.id ?? null;
       for (const row of rows) {
         this.db
           .prepare(
@@ -824,7 +864,7 @@ export class AutonomyGrantStore {
              SET revoked_at = ?, revoked_by_device_id = ?
              WHERE id = ? AND revoked_at IS NULL`,
           )
-          .run(nowIso, actor, row.id);
+          .run(nowIso, revokedByDeviceId, row.id);
         appendAuditLog(this.db, {
           actor,
           plane: 'approval',
@@ -845,6 +885,58 @@ export class AutonomyGrantStore {
     });
   }
 
+  /** Revokes every active mcp_tool grant bound to an MCP server being deleted or reconfigured. */
+  revokeForMcpServer(
+    serverId: string,
+    actor: string,
+    nowMs = Date.now(),
+    reason = 'mcp_server_deleted',
+  ): number {
+    const cleanServerId = serverId.trim().toLowerCase();
+    if (!cleanServerId) return 0;
+    const nowIso = new Date(nowMs).toISOString();
+    return withImmediateTxIfNeeded(this.db, () => {
+      const rows = this.db
+        .prepare(
+          `SELECT id, kind FROM autonomy_grants
+           WHERE kind = 'mcp_tool' AND revoked_at IS NULL
+             AND json_valid(scope_json)
+             AND lower(json_extract(scope_json, '$.server_id')) = ?
+           ORDER BY created_at ASC`,
+        )
+        .all(cleanServerId) as Array<{ id: string; kind: string }>;
+      if (rows.length === 0) return 0;
+      const actorDevice = this.db.prepare('SELECT id FROM devices WHERE id = ?').get(actor) as
+        { id: string } | undefined;
+      const revokedByDeviceId = actorDevice?.id ?? null;
+      for (const row of rows) {
+        this.db
+          .prepare(
+            `UPDATE autonomy_grants
+             SET revoked_at = ?, revoked_by_device_id = ?
+             WHERE id = ? AND revoked_at IS NULL`,
+          )
+          .run(nowIso, revokedByDeviceId, row.id);
+        appendAuditLog(this.db, {
+          actor,
+          plane: 'approval',
+          action: 'autonomy_grant.revoked',
+          targetRef: row.id,
+          metadata: { grant_id: row.id, kind: row.kind, reason, server_id: cleanServerId },
+          timestamp: nowIso,
+        });
+      }
+      appendEventLog(this.db, {
+        eventType: 'settings.updated',
+        entityType: 'autonomy_grant',
+        entityId: 'revoked_mcp_server',
+        payload: { server_id: cleanServerId, revoked_count: rows.length, reason },
+        createdAt: nowIso,
+      });
+      return rows.length;
+    });
+  }
+
   revokeAll(actor: string, nowMs = Date.now(), reason = 'permissions_reset'): number {
     const nowIso = new Date(nowMs).toISOString();
     return withImmediateTxIfNeeded(this.db, () => {
@@ -854,13 +946,16 @@ export class AutonomyGrantStore {
         )
         .all() as Array<{ id: string; kind: string }>;
       if (rows.length === 0) return 0;
+      const actorDevice = this.db.prepare('SELECT id FROM devices WHERE id = ?').get(actor) as
+        { id: string } | undefined;
+      const revokedByDeviceId = actorDevice?.id ?? null;
       this.db
         .prepare(
           `UPDATE autonomy_grants
            SET revoked_at = ?, revoked_by_device_id = ?
            WHERE revoked_at IS NULL`,
         )
-        .run(nowIso, actor);
+        .run(nowIso, revokedByDeviceId);
       for (const row of rows) {
         appendAuditLog(this.db, {
           actor,
@@ -1178,7 +1273,7 @@ function grantMatchesWithDb(
   ctx: GrantMatchContext,
 ): boolean {
   if (!grantMatches(grant, ctx)) return false;
-  if (grant.kind === 'site') {
+  if (grant.kind === 'site' || grant.kind === 'mcp_tool') {
     const constraints = grant.constraints as {
       readonly run_id?: string | undefined;
       readonly task_id?: string | undefined;

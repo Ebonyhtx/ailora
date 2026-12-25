@@ -125,21 +125,50 @@ describe('English (en-US) rendering (ADR-0068)', () => {
       <PluginsSection
         locale="en-US"
         plugins={[plugin]}
+        mcpServers={[
+          {
+            id: 'mcp_local_fs',
+            name: 'Local Filesystem',
+            transport: 'stdio',
+            endpoint_or_cmd: 'npx',
+            args: ['-y', '@modelcontextprotocol/server-filesystem', '.'],
+            manifest_sha256: 'c'.repeat(64),
+            allowlist: [],
+            enabled: true,
+            runtime_status: { state: 'connected', tool_count: 2 },
+            created_at: nowIso,
+            updated_at: nowIso,
+          },
+        ]}
+        onCreateMcpServer={vi.fn(async () => ({
+          id: 'mcp_new',
+          name: 'New',
+          transport: 'streamable_http' as const,
+          endpoint_or_cmd: 'https://example.com/mcp',
+          manifest_sha256: 'd'.repeat(64),
+          allowlist: ['example.com'],
+          enabled: true,
+          created_at: nowIso,
+          updated_at: nowIso,
+        }))}
+        onTestMcpServer={vi.fn(async () => ({
+          ok: true,
+          server_id: 'mcp_local_fs',
+          name: 'Local Filesystem',
+          latency_ms: 12,
+          tools: [],
+        }))}
         onPluginComponentAction={vi.fn(async () => undefined)}
-        onDryRunPluginComponent={vi.fn(async () => ({ ok: true, trial_status: 'passed' }))}
         onNotify={vi.fn()}
       />,
     );
+    expect(screen.getByText(copy.settings.plugins.mcp.title)).toBeTruthy();
     expect(screen.getByText(copy.settings.plugins.pluginsTitle)).toBeTruthy();
     expect(screen.getByText(copy.settings.plugins.pluginsDesc)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Demo plugin/ }));
     await waitFor(() => {
       expect(screen.getByText(copy.settings.plugins.pluginDetailsTitle)).toBeTruthy();
     });
-    expect(screen.getByTestId('plugin-component-trial').textContent).toContain(
-      copy.settings.plugins.trialStatusLabels.failed,
-    );
-    expect(screen.getByRole('button', { name: copy.settings.plugins.dryRunBtn })).toBeTruthy();
     expect(screen.getByRole('button', { name: copy.settings.plugins.rollbackBtn })).toBeTruthy();
     expect(screen.getByRole('button', { name: copy.settings.plugins.restoreBtn })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/[\u4e00-\u9fff]/);

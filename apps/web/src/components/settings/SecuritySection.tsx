@@ -160,6 +160,7 @@ const GRANT_KIND_ORDER: Readonly<Record<string, number>> = {
   email_recipient: 1,
   site: 2,
   read_source: 3,
+  mcp_tool: 4,
 };
 
 function describeGrantDetail(

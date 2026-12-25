@@ -7,12 +7,11 @@ import {
   PluginComponentActionSchema,
   PluginComponentPatchSchema,
   PluginConfirmRequestSchema,
-  PluginDryRunRequestSchema,
   PluginImportRequestSchema,
 } from '@ailora/protocol';
-import { appendAuditLog, appendEventLog, withImmediateTx } from '../../db/index.js';
+import { AutonomyGrantStore } from '../../approval/index.js';
+import { appendAuditLog, appendEventLog, McpServerStore, withImmediateTx } from '../../db/index.js';
 import { PluginService } from '../../db/plugin-store.js';
-import { runPluginComponentDryRun } from '../../orchestrator/plugin-dry-run.js';
 import { resolveSafeDataPath } from '../library-fs.js';
 import { parseJsonRequest, type HonoEnv, type InteractionRouteDeps } from './shared.js';
 
@@ -178,20 +177,40 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     return c.json({ ok: true, plugin });
   });
 
-  app.post('/api/plugins/:name/disable', (c) => {
-    const plugin = service().setPluginEnabled(c.req.param('name'), false, actorOf(c));
+  app.post('/api/plugins/:name/disable', async (c) => {
+    const name = c.req.param('name');
+    const mcpServers = new McpServerStore(deps.db)
+      .listServers()
+      .filter((srv) => srv.plugin_name === name);
+    const plugin = service().setPluginEnabled(name, false, actorOf(c));
+    for (const srv of mcpServers) {
+      await deps.mcpClose?.(srv.id).catch(() => undefined);
+    }
     deps.wsHub.flushPendingEvents();
     return c.json({ ok: true, plugin });
   });
 
-  app.delete('/api/plugins/:name', (c) => {
+  app.delete('/api/plugins/:name', async (c) => {
     const name = c.req.param('name');
-    service().removePlugin(name, actorOf(c));
+    const actor = actorOf(c);
+    const mcpServers = new McpServerStore(deps.db)
+      .listServers()
+      .filter((srv) => srv.plugin_name === name);
+    for (const srv of mcpServers) {
+      await deps.mcpClose?.(srv.id).catch(() => undefined);
+    }
+    withImmediateTx(deps.db, () => {
+      const grantStore = new AutonomyGrantStore(deps.db);
+      for (const srv of mcpServers) {
+        grantStore.revokeForMcpServer(srv.id, actor, Date.now(), 'plugin_removed');
+      }
+      service().removePlugin(name, actor);
+    });
     deps.wsHub.flushPendingEvents();
     return c.json({ ok: true, name });
   });
 
-  app.post('/api/plugins/:name/components/:type/:key/:action', (c) => {
+  app.post('/api/plugins/:name/components/:type/:key/:action', async (c) => {
     const name = c.req.param('name');
     const type = c.req.param('type');
     const key = c.req.param('key');
@@ -201,60 +220,75 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     }
     const actor = actorOf(c);
     const svc = service();
-    let plugin;
-    if (action === 'approve') {
-      plugin = svc.approveComponent(name, type, key, actor);
-    } else if (action === 'revoke') {
-      plugin = svc.revokeComponent(name, type, key, actor);
-    } else if (action === 'rollback') {
-      plugin = svc.rollbackComponent(name, type, key, actor);
-    } else if (action === 'restore') {
-      plugin = svc.restoreComponent(name, type, key, actor);
-    } else {
-      plugin = svc.setComponentEnabled(name, type, key, action === 'enable', actor);
+    const mcpStore = new McpServerStore(deps.db);
+    const mcpIdsBefore =
+      action === 'rollback'
+        ? mcpStore
+            .listServers()
+            .filter((srv) => srv.plugin_name === name)
+            .map((srv) => srv.id)
+        : type === 'mcp'
+          ? [mcpStore.findServerRow(`${name}:${key}`)?.view.id].filter((v): v is string =>
+              Boolean(v),
+            )
+          : [];
+    const plugin = withImmediateTx(deps.db, () => {
+      let nextPlugin;
+      if (action === 'approve') {
+        nextPlugin = svc.approveComponent(name, type, key, actor);
+      } else if (action === 'revoke') {
+        nextPlugin = svc.revokeComponent(name, type, key, actor);
+      } else if (action === 'rollback') {
+        nextPlugin = svc.rollbackComponent(name, type, key, actor);
+      } else if (action === 'restore') {
+        nextPlugin = svc.restoreComponent(name, type, key, actor);
+      } else {
+        nextPlugin = svc.setComponentEnabled(name, type, key, action === 'enable', actor);
+      }
+      if (mcpIdsBefore.length > 0 && (action === 'revoke' || action === 'rollback')) {
+        const grantStore = new AutonomyGrantStore(deps.db);
+        for (const srvId of mcpIdsBefore) {
+          grantStore.revokeForMcpServer(srvId, actor, Date.now(), `plugin_component_${action}`);
+        }
+      }
+      return nextPlugin;
+    });
+    if (
+      mcpIdsBefore.length > 0 &&
+      (action === 'disable' || action === 'revoke' || action === 'rollback')
+    ) {
+      for (const srvId of mcpIdsBefore) {
+        await deps.mcpClose?.(srvId).catch(() => undefined);
+      }
     }
     deps.wsHub.flushPendingEvents();
     return c.json({ ok: true, plugin });
   });
 
-  app.post('/api/plugins/:name/components/:type/:key/dry-run', async (c) => {
-    const name = c.req.param('name');
-    const type = c.req.param('type');
-    const key = c.req.param('key');
-    if (type !== 'skill' && type !== 'mcp' && type !== 'unsupported') {
-      throw new AiloraError('ERR_VALIDATION', `Invalid plugin component type "${type}"`);
-    }
-    const body = await parseJsonRequest(c, PluginDryRunRequestSchema);
-    const result = await runPluginComponentDryRun({
-      dataDir: deps.workspaceDataDir,
-      pluginService: service(),
-      pluginName: name,
-      componentType: type,
-      componentKey: key,
-      request: body,
-      actor: actorOf(c),
-      ...(deps.pluginDryRunSandbox ? { sandboxClient: deps.pluginDryRunSandbox } : {}),
-      ...(deps.pluginDryRunEvaluator
-        ? { evaluator: deps.pluginDryRunEvaluator }
-        : { gateway: deps.gateway }),
-    });
-    deps.wsHub.flushPendingEvents();
-    return c.json({
-      ok: true,
-      plugin: result.plugin,
-      trial_status: result.trial_status,
-      trial_result: result.trial_result,
-    });
-  });
-
   app.patch('/api/plugins/:name/components/:key', async (c) => {
+    const name = c.req.param('name');
+    const key = c.req.param('key');
     const body = await parseJsonRequest(c, PluginComponentPatchSchema);
-    const plugin = service().patchComponent(
-      c.req.param('name'),
-      c.req.param('key'),
-      body,
-      actorOf(c),
-    );
+    const actor = actorOf(c);
+    const mcpBefore = new McpServerStore(deps.db).findServerRow(`${name}:${key}`)?.view.id ?? null;
+    const plugin = withImmediateTx(deps.db, () => {
+      const updated = service().patchComponent(name, key, body, actor);
+      const mcpAfterRow = new McpServerStore(deps.db).findServerRow(`${name}:${key}`);
+      const mcpAfter = mcpAfterRow?.view.id ?? null;
+      const approvalReset = mcpAfterRow?.view.approval_state === 'pending';
+      if (mcpBefore && (mcpAfter !== mcpBefore || approvalReset)) {
+        new AutonomyGrantStore(deps.db).revokeForMcpServer(
+          mcpBefore,
+          actor,
+          Date.now(),
+          'plugin_component_updated',
+        );
+      }
+      return updated;
+    });
+    if (mcpBefore) {
+      await deps.mcpClose?.(mcpBefore).catch(() => undefined);
+    }
     deps.wsHub.flushPendingEvents();
     return c.json({ ok: true, plugin });
   });
@@ -307,6 +341,7 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     }
     let pluginName: string | null = null;
     let appliedDetail: unknown = null;
+    const mcpServerIdsToClose = new Set<string>();
     withImmediateTx(deps.db, () => {
       const card = deps.db
         .prepare(
@@ -366,6 +401,13 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
             if (!params.plugin_name || typeof params.enabled !== 'boolean') {
               throw new AiloraError('ERR_VALIDATION', 'Plugin enable card is missing parameters');
             }
+            if (!params.enabled) {
+              for (const srv of new McpServerStore(deps.db)
+                .listServers()
+                .filter((s) => s.plugin_name === params.plugin_name)) {
+                mcpServerIdsToClose.add(srv.id);
+              }
+            }
             appliedDetail = svc.setPluginEnabled(params.plugin_name, params.enabled, actor);
           } else if (params.operation === 'component_set_enabled') {
             if (
@@ -378,6 +420,12 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
                 'ERR_VALIDATION',
                 'Component enable card is missing parameters',
               );
+            }
+            if (!params.enabled && params.component_type === 'mcp') {
+              const foundMcp = new McpServerStore(deps.db).findServerRow(
+                `${params.plugin_name}:${params.component_key}`,
+              );
+              if (foundMcp) mcpServerIdsToClose.add(foundMcp.view.id);
             }
             appliedDetail = svc.setComponentEnabled(
               params.plugin_name,
@@ -392,6 +440,14 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
                 'ERR_VALIDATION',
                 'Plugin remove card is missing its plugin name',
               );
+            }
+            const affectedMcps = new McpServerStore(deps.db)
+              .listServers()
+              .filter((s) => s.plugin_name === params.plugin_name);
+            const grantStore = new AutonomyGrantStore(deps.db);
+            for (const srv of affectedMcps) {
+              mcpServerIdsToClose.add(srv.id);
+              grantStore.revokeForMcpServer(srv.id, actor, Date.now(), 'plugin_removed');
             }
             svc.removePlugin(params.plugin_name, actor, undefined, card.id);
             appliedDetail = { removed: true, plugin_name: params.plugin_name };
@@ -433,6 +489,20 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
               card.id,
             );
           } else {
+            if (params.component_type === 'mcp') {
+              const foundMcp = new McpServerStore(deps.db).findServerRow(
+                `${params.plugin_name}:${params.component_key}`,
+              );
+              if (foundMcp) {
+                mcpServerIdsToClose.add(foundMcp.view.id);
+                new AutonomyGrantStore(deps.db).revokeForMcpServer(
+                  foundMcp.view.id,
+                  actor,
+                  Date.now(),
+                  'plugin_component_revoked',
+                );
+              }
+            }
             appliedDetail = svc.revokeComponent(
               params.plugin_name,
               params.component_type,
@@ -488,6 +558,9 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
         createdAt: nowIso,
       });
     });
+    for (const srvId of mcpServerIdsToClose) {
+      await deps.mcpClose?.(srvId).catch(() => undefined);
+    }
     deps.wsHub.flushPendingEvents();
     return c.json({
       ok: true,

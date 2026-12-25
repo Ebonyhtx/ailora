@@ -125,6 +125,7 @@ export class ActionAuthorizer {
         ...(request.task_id ? { task_id: request.task_id } : {}),
         ...(request.thread_id ? { thread_id: request.thread_id } : {}),
         ...(request.permission_mode ? { permission_mode: request.permission_mode } : {}),
+        ...(request.capability_hint ? { capability_hint: request.capability_hint } : {}),
         ...(request.detail ? { detail: request.detail } : {}),
         ...(request.approval_id ? { approval_id: request.approval_id } : {}),
       },

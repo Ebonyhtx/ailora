@@ -12,6 +12,7 @@ export const AUTONOMY_GRANT_KINDS = [
   'site',
   'read_source',
   'package_set',
+  'mcp_tool',
 ] as const;
 export const AutonomyGrantKindSchema = z.enum(AUTONOMY_GRANT_KINDS);
 export type AutonomyGrantKind = z.infer<typeof AutonomyGrantKindSchema>;
@@ -242,6 +243,22 @@ export const PackageSetScopeSchema = z
   })
   .strict();
 
+export const McpToolScopeSchema = z
+  .object({
+    connector: z.literal('mcp'),
+    server_id: z.string().regex(/^[a-z0-9_-]{2,64}$/, 'server_id must be a valid MCP server id'),
+    tool_name: z
+      .string()
+      .min(1)
+      .max(160)
+      .refine(
+        (value) => !value.includes('*') && !/\s/.test(value) && !hasControlChars(value),
+        'tool_name must be exact without wildcards or whitespace',
+      ),
+  })
+  .strict();
+export type McpToolScope = z.infer<typeof McpToolScopeSchema>;
+
 export const ProjectConstraintsSchema = z
   .object({
     task_id: z.string().min(1).max(128).optional(),
@@ -301,6 +318,15 @@ export const ReadSourceConstraintsSchema = z
 
 export const PackageSetConstraintsSchema = z.object({}).strict();
 
+export const McpToolConstraintsSchema = z
+  .object({
+    run_id: z.string().min(1).max(128).optional(),
+    task_id: z.string().min(1).max(128).optional(),
+    routine_id: z.string().min(1).max(128).optional(),
+  })
+  .strict();
+export type McpToolConstraints = z.infer<typeof McpToolConstraintsSchema>;
+
 export const ProjectGrantSpecSchema = z
   .object({
     kind: z.literal('project'),
@@ -336,6 +362,13 @@ export const PackageSetGrantSpecSchema = z
     constraints: PackageSetConstraintsSchema.default({}),
   })
   .strict();
+export const McpToolGrantSpecSchema = z
+  .object({
+    kind: z.literal('mcp_tool'),
+    scope: McpToolScopeSchema,
+    constraints: McpToolConstraintsSchema.default({}),
+  })
+  .strict();
 
 export const AutonomyGrantSpecSchema = z.discriminatedUnion('kind', [
   ProjectGrantSpecSchema,
@@ -343,6 +376,7 @@ export const AutonomyGrantSpecSchema = z.discriminatedUnion('kind', [
   SiteGrantSpecSchema,
   ReadSourceGrantSpecSchema,
   PackageSetGrantSpecSchema,
+  McpToolGrantSpecSchema,
 ]);
 export type AutonomyGrantSpec = z.infer<typeof AutonomyGrantSpecSchema>;
 
@@ -352,6 +386,7 @@ const AutonomyScopeSchema = z.union([
   SiteScopeSchema,
   ReadSourceScopeSchema,
   PackageSetScopeSchema,
+  McpToolScopeSchema,
 ]);
 
 const AutonomyConstraintsSchema = z.union([
@@ -360,6 +395,7 @@ const AutonomyConstraintsSchema = z.union([
   SiteConstraintsSchema,
   ReadSourceConstraintsSchema,
   PackageSetConstraintsSchema,
+  McpToolConstraintsSchema,
 ]);
 
 export const AutonomyGrantSchema = z
@@ -434,6 +470,9 @@ export const ApprovalActionDetailSchema = z
     runner_permission_request_id: z.string().min(1).max(256).optional(),
     workspace_path: z.string().max(1000).optional(),
     allow_default_read: z.boolean().optional(),
+    mcp_server_id: z.string().min(1).max(120).optional(),
+    mcp_server_name: z.string().min(1).max(160).optional(),
+    mcp_tool_name: z.string().min(1).max(160).optional(),
   })
   .strict();
 export type ApprovalActionDetail = z.infer<typeof ApprovalActionDetailSchema>;

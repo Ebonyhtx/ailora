@@ -86,7 +86,7 @@ export const McpServerEntrySchema = z
   .object({
     id: z.string().regex(/^[a-z0-9_-]{2,48}$/),
     name: z.string().min(1).max(80),
-    transport: z.enum(['stdio_sandbox', 'streamable_http']),
+    transport: z.enum(['stdio', 'stdio_sandbox', 'streamable_http', 'sse']),
     protocol_version: z
       .string()
       .regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)
@@ -167,6 +167,17 @@ export const McpServerEntrySchema = z
         code: z.ZodIssueCode.custom,
         path: ['oauth'],
         message: 'oauth config with pkce_s256=true is required for oauth2_pkce mode',
+      });
+    }
+    if (
+      val.auth_mode === 'oauth2_pkce' &&
+      val.transport !== 'streamable_http' &&
+      val.transport !== 'sse'
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['auth_mode'],
+        message: 'OAuth 2.1 PKCE is only supported for HTTP/SSE MCP transports',
       });
     }
   });

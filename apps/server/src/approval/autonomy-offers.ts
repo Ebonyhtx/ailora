@@ -28,6 +28,7 @@ import { createGoalReversibleWriteTargetResolver } from './reversible-write-gran
 
 const SITE_RUN_OFFER_TTL_MS = 24 * 60 * 60 * 1000;
 const ROUTINE_READ_OFFER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MCP_TOOL_STANDING_OFFER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 function offerId(): string {
   return `off_${randomBytes(12).toString('hex')}`;
@@ -636,6 +637,95 @@ export function buildApprovalAutonomyOffers(
       nowMs,
       ...(input.routine_id ? { routineId: input.routine_id } : {}),
     });
+  }
+  if (classification.capability === 'mcp_tool') {
+    const serverId = (
+      input.detail?.mcp_server_id ?? (connector.startsWith('mcp:') ? connector.slice(4) : '')
+    )
+      .trim()
+      .toLowerCase();
+    const toolName = (input.detail?.mcp_tool_name ?? useCase).trim();
+    if (!serverId || !toolName || toolName.includes('*') || /\s/.test(toolName)) return [];
+    const serverLabel = displayNameOrFallback(input.detail?.mcp_server_name ?? serverId, serverId);
+    const toolLabel = displayNameOrFallback(toolName, toolName);
+    const routineScoped = Boolean(input.routine_id);
+    const offers: AutonomyOffer[] = [];
+    if (routineScoped || (input.run_id && input.run_id !== 'browser')) {
+      const scopedConstraints = routineScoped
+        ? { routine_id: input.routine_id }
+        : { task_id: input.run_id };
+      offers.push(
+        AutonomyOfferSchema.parse({
+          offer_id: offerId(),
+          kind: 'mcp_tool',
+          title_zh: routineScoped
+            ? `只在这个例行里自动运行 ${serverLabel} · ${toolLabel}`
+            : `只在这次任务里自动运行 ${serverLabel} · ${toolLabel}`,
+          title_en: routineScoped
+            ? `Allow ${serverLabel} · ${toolLabel} only for this routine`
+            : `Allow ${serverLabel} · ${toolLabel} only for this task`,
+          description_zh: routineScoped
+            ? `这个例行任务里调用「${serverLabel}」的 ${toolLabel} 不再问我；其他工具和高风险操作仍会先问。`
+            : `这次任务里调用「${serverLabel}」的 ${toolLabel} 不再问我；任务结束就收回。`,
+          description_en: routineScoped
+            ? `Calling ${toolLabel} on ${serverLabel} in this routine will not ask again; other tools and high-risk actions still ask first.`
+            : `Calling ${toolLabel} on ${serverLabel} in this task will not ask again; it is withdrawn when the task ends.`,
+          details_zh: [
+            `工具服务：${serverLabel}`,
+            `仅限单个动作：${toolLabel}`,
+            routineScoped ? '只在这个例行里生效' : '任务结束自动收回',
+          ],
+          details_en: [
+            `Tool server: ${serverLabel}`,
+            `Exact tool only: ${toolLabel}`,
+            routineScoped ? 'Only for this routine' : 'Withdrawn when this task ends',
+          ],
+          risk_note_zh: '随时可在 设置 → 权限与凭据 收回；删除服务也会自动撤销。',
+          risk_note_en:
+            'Withdraw anytime in Settings → Permissions & Credentials; deleting the server also revokes it.',
+          grant: AutonomyGrantSpecSchema.parse({
+            kind: 'mcp_tool',
+            scope: { connector: 'mcp', server_id: serverId, tool_name: toolName },
+            constraints: scopedConstraints,
+          }),
+          expires_at: routineScoped
+            ? new Date(nowMs + MCP_TOOL_STANDING_OFFER_TTL_MS).toISOString()
+            : null,
+          max_actions: routineScoped ? 200 : null,
+        }),
+      );
+    }
+    offers.push(
+      AutonomyOfferSchema.parse({
+        offer_id: offerId(),
+        kind: 'mcp_tool',
+        title_zh: `30 天内自动运行 ${serverLabel} · ${toolLabel}`,
+        title_en: `Allow ${serverLabel} · ${toolLabel} for 30 days`,
+        description_zh: `30 天内调用「${serverLabel}」的 ${toolLabel} 不再问我；其他工具和高风险操作仍会先问。`,
+        description_en: `Calling ${toolLabel} on ${serverLabel} will not ask again for 30 days; other tools and high-risk actions still ask first.`,
+        details_zh: [
+          `工具服务：${serverLabel}`,
+          `仅限单个动作：${toolLabel}`,
+          '30 天后到期，可随时收回',
+        ],
+        details_en: [
+          `Tool server: ${serverLabel}`,
+          `Exact tool only: ${toolLabel}`,
+          'Expires in 30 days; withdraw anytime',
+        ],
+        risk_note_zh: '随时可在 设置 → 权限与凭据 收回；修改或删除服务会自动撤销。',
+        risk_note_en:
+          'Withdraw anytime in Settings → Permissions & Credentials; editing or deleting the server revokes it.',
+        grant: AutonomyGrantSpecSchema.parse({
+          kind: 'mcp_tool',
+          scope: { connector: 'mcp', server_id: serverId, tool_name: toolName },
+          constraints: {},
+        }),
+        expires_at: new Date(nowMs + MCP_TOOL_STANDING_OFFER_TTL_MS).toISOString(),
+        max_actions: null,
+      }),
+    );
+    return offers;
   }
   if (classification.capability === 'email_recipient') {
     const detail = input.detail;

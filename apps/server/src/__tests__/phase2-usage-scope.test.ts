@@ -40,7 +40,7 @@ describe('ADR-0075 Phase 2 baseline model_usage.usage_scope', () => {
           value: string;
         }
       ).value,
-    ).toBe('0001');
+    ).toBe('0002');
 
     db.prepare(
       `INSERT INTO model_usage (

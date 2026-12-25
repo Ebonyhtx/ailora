@@ -200,6 +200,7 @@ function stripHopByHopHeaders(rawHeaders: IncomingHttpHeaders): Record<string, s
 function createDefaultConnectSocket(trackedSockets: Set<Duplex>): ProxySocketConnector {
   return (address: string, family: 4 | 6, port: number): Promise<Socket> =>
     new Promise((resolve, reject) => {
+      let settled = false;
       const socket = netConnect({ host: address, port, family });
       trackedSockets.add(socket);
       const timer = setTimeout(() => {
@@ -207,14 +208,31 @@ function createDefaultConnectSocket(trackedSockets: Set<Duplex>): ProxySocketCon
         socket.destroy(new Error('connect_timeout'));
       }, CONNECT_TIMEOUT_MS);
       timer.unref?.();
+      const onCloseBeforeConnect = (): void => {
+        clearTimeout(timer);
+        trackedSockets.delete(socket);
+        if (!settled) {
+          settled = true;
+          reject(new Error('connect_aborted'));
+        }
+      };
+      socket.once('close', onCloseBeforeConnect);
       socket.once('connect', () => {
         clearTimeout(timer);
-        resolve(socket);
+        socket.off('close', onCloseBeforeConnect);
+        if (!settled) {
+          settled = true;
+          resolve(socket);
+        }
       });
       socket.once('error', (err) => {
         clearTimeout(timer);
+        socket.off('close', onCloseBeforeConnect);
         trackedSockets.delete(socket);
-        reject(err);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
       });
     });
 }
@@ -267,6 +285,7 @@ export async function startLocalBrowserSsrfProxy(
   };
 
   const denyHttp = (res: ServerResponse, status: number, reason: string): void => {
+    if (res.destroyed || res.writableEnded) return;
     if (!res.headersSent) {
       res.writeHead(status, {
         'content-type': 'text/plain; charset=utf-8',

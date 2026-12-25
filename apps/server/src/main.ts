@@ -464,6 +464,7 @@ export function startAiloraServer(
     db,
     dataDir: config.dataDir,
     vault,
+    redactor,
     approvalGate,
     preapprovalStore,
     connectorPolicy,
@@ -1084,11 +1085,15 @@ export function startAiloraServer(
     sandboxStatus: () => sandboxStatusProbe.snapshot,
     litestreamStatus: () => litestreamStatusProbe.snapshot,
     mcpInspect: (serverId) => mcpManager.listServerTools(serverId),
+    mcpTest: (serverId) => mcpManager.testServer(serverId),
+    mcpReconnect: (serverId) => mcpManager.reconnectServer(serverId),
+    mcpClose: (serverId) => mcpManager.closeServer(serverId),
+    mcpCloseAll: () => mcpManager.closeAllServers(),
+    mcpRuntimeStatus: (serverId) => mcpManager.getServerRuntimeStatus(serverId),
     mcpOAuthStart: (serverId, redirectUri) => mcpManager.startOAuth(serverId, redirectUri),
     mcpOAuthComplete: (serverId, input) => mcpManager.completeOAuth(serverId, input),
     pluginFetchArchive: (input) =>
       fetchPluginArchiveFromUrl(input, { allowPrivateHosts: config.allowPrivateEgressHosts }),
-    ...(sandboxClient ? { pluginDryRunSandbox: sandboxClient } : {}),
     onRunSpawned: triggerRunDrain,
     runControl,
     quiesceRunSandboxJobs,
@@ -1355,6 +1360,7 @@ export function startAiloraServer(
       if (memoryExportTimer) clearTimeout(memoryExportTimer);
       unsubscribeClaims();
       await browserSessionManager.shutdown();
+      await mcpManager.shutdown();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       vault.lock();
       redactor.clearSecrets();

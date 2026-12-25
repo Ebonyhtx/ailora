@@ -51,7 +51,10 @@ import {
   CheckStatusSchema,
   PluginComponentActionSchema,
   PluginComponentRecordSchema,
-  PluginDryRunRequestSchema,
+  DirectMcpServerCreateSchema,
+  DirectMcpServerPatchSchema,
+  McpToolScopeSchema,
+  McpToolGrantSpecSchema,
   MAIN_ACCEPTANCE_MAX_OUTPUT_TOKENS,
   MAIN_ACCEPTANCE_TIMEOUT_MS,
   MAIN_SIMPLE_PRESENTATION_MAX_OUTPUT_TOKENS,
@@ -2896,44 +2899,58 @@ describe('@ailora/protocol ADR-0069 Phase 3 evaluator, carrier floor & plugin sc
       'restore',
     ]);
     expect(
-      PluginDryRunRequestSchema.safeParse({
-        samples: [{ id: 's1', input: 'hello', expected: 'ok' }],
+      DirectMcpServerCreateSchema.safeParse({
+        name: 'Local FS',
+        transport: 'stdio',
+        endpoint_or_cmd: 'npx',
+        args: ['-y', '@modelcontextprotocol/server-filesystem', '.'],
+        env: { API_TOKEN: 'cred://fs-token' },
+        confirmed: true,
       }).success,
     ).toBe(true);
     expect(
-      PluginDryRunRequestSchema.safeParse({
-        samples: [
-          { id: 's1', input: 'a' },
-          { id: 's2', input: 'b' },
-          { id: 's3', input: 'c' },
-        ],
-        max_cost_usd: 0.5,
+      DirectMcpServerCreateSchema.safeParse({
+        name: 'Bad Secret Env',
+        transport: 'stdio',
+        endpoint_or_cmd: 'npx',
+        env: { API_TOKEN: 'sk-plaintext-leak-12345678' },
+        confirmed: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      DirectMcpServerCreateSchema.safeParse({
+        name: 'Remote SSE',
+        transport: 'sse',
+        endpoint_or_cmd: 'https://mcp.example.com/sse',
+        headers: { Authorization: 'cred://sse-token' },
       }).success,
     ).toBe(true);
-    expect(PluginDryRunRequestSchema.safeParse({ samples: [] }).success).toBe(false);
     expect(
-      PluginDryRunRequestSchema.safeParse({
-        samples: [1, 2, 3, 4].map((n) => ({ id: `s${n}`, input: 'x' })),
+      DirectMcpServerPatchSchema.safeParse({
+        tool_overrides: { read_file: { risk_tier: 'low', disabled: false } },
+      }).success,
+    ).toBe(true);
+    expect(
+      McpToolScopeSchema.safeParse({
+        connector: 'mcp',
+        server_id: 'mcp_demo',
+        tool_name: 'search_issues',
+      }).success,
+    ).toBe(true);
+    expect(
+      McpToolScopeSchema.safeParse({
+        connector: 'mcp',
+        server_id: 'mcp_demo',
+        tool_name: '*',
       }).success,
     ).toBe(false);
     expect(
-      PluginDryRunRequestSchema.safeParse({
-        samples: [{ id: 's1', input: 'x' }],
-        max_cost_usd: 0,
+      McpToolGrantSpecSchema.safeParse({
+        kind: 'mcp_tool',
+        scope: { connector: 'mcp', server_id: 'mcp_demo', tool_name: 'search_issues' },
+        constraints: { task_id: 'run_123' },
       }).success,
-    ).toBe(false);
-    expect(
-      PluginDryRunRequestSchema.safeParse({
-        samples: [{ id: 's1', input: 'x' }],
-        max_cost_usd: 101,
-      }).success,
-    ).toBe(false);
-    expect(
-      PluginDryRunRequestSchema.safeParse({
-        samples: [{ id: 's1', input: 'x' }],
-        extra: true,
-      }).success,
-    ).toBe(false);
+    ).toBe(true);
 
     for (const length of [16, 31]) {
       expect(

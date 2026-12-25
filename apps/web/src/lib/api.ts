@@ -1275,30 +1275,6 @@ export const ailoraApi = {
     );
   },
 
-  dryRunPluginComponent(
-    name: string,
-    type: import('./types.js').PluginComponentType,
-    key: string,
-    request: {
-      readonly samples: readonly {
-        readonly id: string;
-        readonly input: string;
-        readonly expected?: string | undefined;
-      }[];
-      readonly max_cost_usd?: number | undefined;
-    },
-  ): Promise<{
-    readonly ok: boolean;
-    readonly plugin: import('./types.js').PluginRecord;
-    readonly trial_status: string;
-    readonly trial_result: Readonly<Record<string, unknown>>;
-  }> {
-    return requestJson(
-      `/api/plugins/${encodeURIComponent(name)}/components/${encodeURIComponent(type)}/${encodeURIComponent(key)}/dry-run`,
-      { method: 'POST', body: JSON.stringify(request) },
-    );
-  },
-
   patchPluginComponent(
     name: string,
     key: string,
@@ -1342,12 +1318,20 @@ export const ailoraApi = {
   },
 
   createMcpServer(input: {
-    name: string;
-    transport: 'stdio_sandbox' | 'streamable_http';
-    endpoint_or_cmd: string;
-    allowlist?: readonly string[] | undefined;
-    credential_handle?: string | undefined;
-    auth_mode?: string | undefined;
+    readonly name: string;
+    readonly transport: import('./types.js').McpTransportKind;
+    readonly endpoint_or_cmd: string;
+    readonly args?: readonly string[] | undefined;
+    readonly cwd?: string | undefined;
+    readonly env?: Readonly<Record<string, string>> | undefined;
+    readonly headers?: Readonly<Record<string, string>> | undefined;
+    readonly allowlist?: readonly string[] | undefined;
+    readonly credential_handle?: string | undefined;
+    readonly credential_handles?: readonly string[] | undefined;
+    readonly auth_mode?: 'none' | 'surrogate_header' | 'oauth2_pkce' | undefined;
+    readonly default_risk_tier?: 'low' | 'medium' | 'high' | undefined;
+    readonly elicitation_policy?: 'deny' | 'approval_gated' | undefined;
+    readonly confirmed?: boolean | undefined;
   }): Promise<import('./types.js').McpServerRecord> {
     return requestJson('/api/mcp-servers', {
       method: 'POST',
@@ -1358,9 +1342,23 @@ export const ailoraApi = {
   patchMcpServer(
     id: string,
     input: {
-      name?: string | undefined;
-      enabled?: boolean | undefined;
-      allowlist?: readonly string[] | undefined;
+      readonly name?: string | undefined;
+      readonly enabled?: boolean | undefined;
+      readonly transport?: import('./types.js').McpTransportKind | undefined;
+      readonly endpoint_or_cmd?: string | undefined;
+      readonly args?: readonly string[] | undefined;
+      readonly cwd?: string | null | undefined;
+      readonly env?: Readonly<Record<string, string>> | undefined;
+      readonly headers?: Readonly<Record<string, string>> | undefined;
+      readonly allowlist?: readonly string[] | undefined;
+      readonly auth_mode?: 'none' | 'surrogate_header' | 'oauth2_pkce' | undefined;
+      readonly credential_handle?: string | null | undefined;
+      readonly credential_handles?: readonly string[] | undefined;
+      readonly default_risk_tier?: 'low' | 'medium' | 'high' | undefined;
+      readonly elicitation_policy?: 'deny' | 'approval_gated' | undefined;
+      readonly tool_overrides?:
+        Readonly<Record<string, import('./types.js').McpToolOverride>> | undefined;
+      readonly confirmed?: boolean | undefined;
     },
   ): Promise<import('./types.js').McpServerRecord> {
     return requestJson(`/api/mcp-servers/${encodeURIComponent(id)}`, {
@@ -1372,6 +1370,20 @@ export const ailoraApi = {
   deleteMcpServer(id: string): Promise<{ ok: boolean; id: string }> {
     return requestJson(`/api/mcp-servers/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    });
+  },
+
+  testMcpServer(id: string): Promise<import('./types.js').McpInspectPayload> {
+    return requestJson(`/api/mcp-servers/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+      body: '{}',
+    });
+  },
+
+  reconnectMcpServer(id: string): Promise<import('./types.js').McpInspectPayload> {
+    return requestJson(`/api/mcp-servers/${encodeURIComponent(id)}/reconnect`, {
+      method: 'POST',
+      body: '{}',
     });
   },
 

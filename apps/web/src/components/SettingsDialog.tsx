@@ -15,6 +15,8 @@ import type {
   BundledCatalogPayload,
   DeviceRecord,
   LocaleCode,
+  McpInspectPayload,
+  McpServerRecord,
   ModelConfigState,
   PairingInvitePayload,
   PersonalVaultItem,
@@ -39,6 +41,10 @@ import type {
 import { AppearanceSection } from './settings/AppearanceSection.js';
 import { MemoryRhythmSection } from './settings/MemoryRhythmSection.js';
 import { SettingsShell } from './settings/SettingsShell.js';
+import type {
+  CreateDirectMcpInput,
+  PatchDirectMcpInput,
+} from './settings/plugins/McpServersCard.js';
 import { Empty } from './ui/Empty.js';
 import { SurfaceFallback } from './ui/SurfaceFallback.js';
 import { useAiloraDialog } from './ui/useAiloraDialog.js';
@@ -85,6 +91,7 @@ export interface SettingsDialogProps {
   readonly personalVault?: PersonalVaultPayload | null | undefined;
   readonly emailAccounts?: EmailAccountPayload | null | undefined;
   readonly plugins?: readonly PluginRecord[] | undefined;
+  readonly mcpServers?: readonly McpServerRecord[] | undefined;
   readonly backupPreview?: BackupPreviewPayload | null | undefined;
   readonly approvalPolicy?: ApprovalPolicyState | null | undefined;
   readonly authorizations?: readonly AutonomyGrantView[] | undefined;
@@ -219,26 +226,13 @@ export interface SettingsDialogProps {
         action: 'approve' | 'revoke' | 'enable' | 'disable' | 'rollback' | 'restore',
       ) => Promise<void>)
     | undefined;
-  readonly onDryRunPluginComponent?:
-    | ((
-        name: string,
-        type: PluginComponentType,
-        key: string,
-        request: {
-          readonly samples: readonly {
-            readonly id: string;
-            readonly input: string;
-            readonly expected?: string | undefined;
-          }[];
-          readonly max_cost_usd?: number | undefined;
-        },
-      ) => Promise<{
-        readonly ok?: boolean | undefined;
-        readonly plugin?: PluginRecord | undefined;
-        readonly trial_status?: string | undefined;
-        readonly trial_result?: Readonly<Record<string, unknown>> | undefined;
-      }>)
-    | undefined;
+  readonly onCreateMcpServer?:
+    ((input: CreateDirectMcpInput) => Promise<McpServerRecord>) | undefined;
+  readonly onPatchMcpServer?:
+    ((id: string, patch: PatchDirectMcpInput) => Promise<McpServerRecord>) | undefined;
+  readonly onDeleteMcpServer?: ((id: string) => Promise<void>) | undefined;
+  readonly onTestMcpServer?: ((id: string) => Promise<McpInspectPayload>) | undefined;
+  readonly onReconnectMcpServer?: ((id: string) => Promise<McpInspectPayload>) | undefined;
   readonly onPatchPluginComponent?:
     | ((
         name: string,
@@ -298,6 +292,7 @@ export function SettingsDialog({
   personalVault = null,
   emailAccounts = null,
   plugins = [],
+  mcpServers,
   backupPreview = null,
   approvalPolicy = null,
   authorizations = [],
@@ -334,7 +329,11 @@ export function SettingsDialog({
   onTogglePlugin,
   onDeletePlugin,
   onPluginComponentAction,
-  onDryRunPluginComponent,
+  onCreateMcpServer,
+  onPatchMcpServer,
+  onDeleteMcpServer,
+  onTestMcpServer,
+  onReconnectMcpServer,
   onPatchPluginComponent,
   onAuditPlugins,
   onPatchApprovalPolicy,
@@ -541,12 +540,17 @@ export function SettingsDialog({
         <PluginsSection
           locale={locale}
           plugins={plugins}
+          mcpServers={mcpServers}
+          onCreateMcpServer={onCreateMcpServer}
+          onPatchMcpServer={onPatchMcpServer}
+          onDeleteMcpServer={onDeleteMcpServer}
+          onTestMcpServer={onTestMcpServer}
+          onReconnectMcpServer={onReconnectMcpServer}
           onImportPlugin={onImportPlugin}
           onConfirmPluginImport={onConfirmPluginImport}
           onTogglePlugin={onTogglePlugin}
           onDeletePlugin={onDeletePlugin}
           onPluginComponentAction={onPluginComponentAction}
-          onDryRunPluginComponent={onDryRunPluginComponent}
           onPatchPluginComponent={onPatchPluginComponent}
           onAuditPlugins={onAuditPlugins}
           onNotify={handleNotify}

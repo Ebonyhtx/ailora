@@ -1594,6 +1594,7 @@
     font-size: var(--ailora-text-sm);
     line-height: 1.75;
     color: var(--ailora-text-secondary);
+    overflow-wrap: anywhere;
   }
   .settings-confirm-actions {
     display: flex;
@@ -1995,12 +1996,14 @@
   vertical-align: middle;
 }
 .settings-plugin-status.is-ready,
-.settings-plugin-status.is-approved {
+.settings-plugin-status.is-approved,
+.settings-plugin-status.is-connected {
   background: rgba(61, 116, 87, 0.14);
   color: var(--ailora-accent-sage);
 }
 .settings-plugin-status.is-needs_approval,
-.settings-plugin-status.is-pending {
+.settings-plugin-status.is-pending,
+.settings-plugin-status.is-idle {
   background: rgba(176, 116, 40, 0.15);
   color: var(--ailora-accent-amber);
 }
@@ -2054,43 +2057,158 @@
 .settings-plugin-component .settings-row {
   align-items: flex-start;
 }
-.settings-plugin-dryrun {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ailora-space-10);
-  margin-top: var(--ailora-space-10);
+.settings-row-title > .settings-plugin-tag,
+.settings-row-title > .settings-plugin-status {
+  margin-left: 0;
+}
+.settings-mcp-item .settings-row-copy {
+  min-width: 0;
+}
+.settings-mcp-item .settings-row-title {
+  flex-wrap: wrap;
+  row-gap: var(--ailora-space-4);
+}
+.settings-mcp-item .settings-row-desc-mono {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.settings-inline-form .settings-field input.ailora-field {
+  min-height: 44px;
+  font-size: var(--ailora-text-sm);
+}
+.settings-mcp-mode-fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.settings-mcp-mode-legend {
+  margin-bottom: var(--ailora-space-6);
+  font-size: var(--ailora-text-xs);
+  font-weight: 600;
+  color: var(--ailora-text-secondary);
+}
+.settings-mcp-mode-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--ailora-space-6);
+}
+.settings-mcp-mode-option {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ailora-space-6);
+  min-height: 44px;
+  padding: var(--ailora-space-8) var(--ailora-space-16);
+  border: 1px solid var(--ailora-border-subtle);
+  border-radius: var(--ailora-radius-pill);
+  background: var(--ailora-surface-elevated);
+  color: var(--ailora-text-secondary);
+  font-size: var(--ailora-text-sm);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+.settings-mcp-mode-option:hover {
+  border-color: var(--ailora-border-strong);
+  color: var(--ailora-text-primary);
+}
+.settings-mcp-mode-option:has(input:checked) {
+  border-color: var(--ailora-accent-sage);
+  background: rgba(61, 116, 87, 0.12);
+  color: var(--ailora-text-primary);
+  font-weight: 600;
+}
+.settings-mcp-mode-option:has(input:focus-visible) {
+  outline: 2px solid var(--ailora-accent-sage);
+  outline-offset: 2px;
+}
+.settings-mcp-field-hint {
+  display: block;
+  font-size: var(--ailora-text-xs);
+  color: var(--ailora-text-muted);
+}
+.settings-mcp-field-error {
+  display: block;
+  font-size: var(--ailora-text-xs);
+  color: var(--ailora-accent-danger);
+}
+.settings-mcp-textarea {
+  min-height: 76px;
+  resize: vertical;
+  font-family: var(--ailora-font-mono);
+  font-size: var(--ailora-text-xs);
+}
+.settings-mcp-tools-panel {
+  margin-top: var(--ailora-space-4);
   padding: var(--ailora-space-12);
   border: 1px solid var(--ailora-border-subtle);
   border-radius: var(--ailora-radius-medium);
-}
-.settings-plugin-dryrun-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
-  gap: var(--ailora-space-8);
-  align-items: end;
-}
-.settings-plugin-dryrun textarea.ailora-field {
-  min-height: 56px;
-  resize: vertical;
-}
-.settings-plugin-dryrun-actions {
+  background: var(--ailora-surface-subtle);
   display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
+  flex-direction: column;
   gap: var(--ailora-space-8);
+}
+.settings-mcp-tools-panel .settings-plugin-tag {
+  background: var(--ailora-surface-paper);
+  border: 1px solid var(--ailora-border-subtle);
+}
+.settings-mcp-tools-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ailora-space-8);
+}
+.settings-mcp-tool-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ailora-space-12);
+  padding-top: var(--ailora-space-8);
+  border-top: 1px solid var(--ailora-border-subtle);
+}
+.settings-mcp-tool-row:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.settings-mcp-tool-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ailora-space-8);
+  flex-shrink: 0;
+}
+.settings-mcp-tool-controls .ailora-select-trigger {
+  min-width: 204px;
 }
 
 @media (max-width: 767px) {
-  .settings-plugin-component .settings-list-row {
+  .settings-plugin-component .settings-list-row,
+  .settings-plugin-item .settings-list-row,
+  .settings-mcp-item .settings-list-row {
     flex-direction: column;
     align-items: stretch;
+    gap: var(--ailora-space-10);
   }
-  .settings-plugin-component .settings-row-actions {
+  .settings-plugin-component .settings-row-actions,
+  .settings-plugin-item .settings-row-actions,
+  .settings-mcp-item .settings-row-actions {
     flex-wrap: wrap;
     justify-content: flex-start;
     width: 100%;
+    gap: var(--ailora-space-6);
   }
-  .settings-plugin-component .settings-row-title {
+  .settings-mcp-item .settings-row-actions .settings-btn-small {
+    padding-inline: var(--ailora-space-10);
+  }
+  .settings-plugin-component .settings-row-title,
+  .settings-plugin-item .settings-row-title,
+  .settings-mcp-item .settings-row-title,
+  .settings-mcp-tool-row .settings-row-title {
     flex-wrap: wrap;
     row-gap: var(--ailora-space-4);
   }
@@ -2103,7 +2221,17 @@
     flex: 1 1 180px;
     min-width: 0;
   }
-  .settings-plugin-dryrun-row {
-    grid-template-columns: 1fr;
+  .settings-mcp-tool-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .settings-mcp-tool-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .settings-mcp-tool-controls .ailora-select-trigger {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
   }
 }
