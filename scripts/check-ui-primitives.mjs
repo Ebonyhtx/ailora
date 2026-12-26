@@ -18,7 +18,7 @@ const ROOT = process.cwd();
 const WEB_SRC = join(ROOT, 'apps', 'web', 'src');
 const ALLOWED_SVG_FILES = new Set([
   'components/AppSquircleIcon.tsx',
-  'components/ChatStream.tsx',
+  'components/chat/ChartBlock.tsx',
   'components/motion/SoundRibbon.tsx',
   'components/reactbits/StatusMark.tsx',
   'components/magicui/animated-beam.tsx',

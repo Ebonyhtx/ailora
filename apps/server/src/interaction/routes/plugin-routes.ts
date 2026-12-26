@@ -156,10 +156,53 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
     return c.json(preview, 201);
   });
 
+  const revokeAndCollectUpgradedPluginMcps = (
+    beforeMcps: readonly ReturnType<McpServerStore['listServers']>[number][],
+    pluginName: string,
+    actor: string,
+  ): string[] => {
+    const afterById = new Map(
+      new McpServerStore(deps.db)
+        .listServers()
+        .filter((srv) => srv.plugin_name === pluginName)
+        .map((srv) => [srv.id, srv] as const),
+    );
+    const grantStore = new AutonomyGrantStore(deps.db);
+    const toClose: string[] = [];
+    for (const prev of beforeMcps) {
+      if (prev.plugin_name !== pluginName) continue;
+      const after = afterById.get(prev.id);
+      const removed = !after;
+      const changedSurface =
+        !after ||
+        after.manifest_sha256 !== prev.manifest_sha256 ||
+        after.approval_state !== 'approved';
+      if (removed || changedSurface || !after.enabled) {
+        toClose.push(prev.id);
+      }
+      if (removed || changedSurface) {
+        grantStore.revokeForMcpServer(prev.id, actor, Date.now(), 'plugin_upgraded');
+      }
+    }
+    return toClose;
+  };
+
   app.post('/api/plugins/confirm', async (c) => {
     const body = await parseJsonRequest(c, PluginConfirmRequestSchema);
     const actor = actorOf(c);
-    const result = service().confirmStagedImport(body.ticket_id, body.decision, actor);
+    const { result, revokedServerIds } = withImmediateTx(deps.db, () => {
+      const beforeMcps = new McpServerStore(deps.db).listServers();
+      const confirmed = service().confirmStagedImport(body.ticket_id, body.decision, actor);
+      const revoked =
+        'cancelled' in confirmed
+          ? []
+          : revokeAndCollectUpgradedPluginMcps(beforeMcps, confirmed.name, actor);
+      return { result: confirmed, revokedServerIds: revoked };
+    });
+    for (const srvId of revokedServerIds) {
+      await deps.mcpClose?.(srvId).catch(() => undefined);
+    }
+    deps.wsHub.flushPendingEvents();
     if ('cancelled' in result) {
       return c.json({ ok: true, cancelled: true, ticket_id: body.ticket_id });
     }
@@ -206,6 +249,9 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
       }
       service().removePlugin(name, actor);
     });
+    for (const srv of mcpServers) {
+      await deps.mcpClose?.(srv.id).catch(() => undefined);
+    }
     deps.wsHub.flushPendingEvents();
     return c.json({ ok: true, name });
   });
@@ -388,12 +434,20 @@ export function registerPluginRoutes(app: Hono<HonoEnv>, deps: InteractionRouteD
             if (!params.ticket_id) {
               throw new AiloraError('ERR_VALIDATION', 'Plugin install card is missing its ticket');
             }
+            const beforeMcps = new McpServerStore(deps.db).listServers();
             const installed = svc.confirmStagedImport(params.ticket_id, 'confirm', actor);
             if ('cancelled' in installed) {
               throw new AiloraError(
                 'ERR_INTERNAL',
                 'Plugin install confirmation cancelled unexpectedly',
               );
+            }
+            for (const srvId of revokeAndCollectUpgradedPluginMcps(
+              beforeMcps,
+              installed.name,
+              actor,
+            )) {
+              mcpServerIdsToClose.add(srvId);
             }
             pluginName = installed.name;
             appliedDetail = installed;

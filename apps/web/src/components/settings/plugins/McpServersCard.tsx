@@ -761,6 +761,14 @@ export function McpServersCard({
             const state = srv.runtime_status?.state ?? 'disconnected';
             const needsConfirm =
               srv.approval_state !== undefined && srv.approval_state !== 'approved';
+            const isPluginPackaged =
+              srv.source_type !== undefined &&
+              srv.source_type !== 'direct_mcp' &&
+              srv.source_type !== 'legacy-mcp' &&
+              Boolean(srv.plugin_name && srv.component_key);
+            const canConfirmPending = isPluginPackaged
+              ? Boolean(onApprovePluginMcp)
+              : Boolean(onPatchServer);
             const testResult = testResults[srv.id];
             const isTesting = testingId === srv.id;
             return (
@@ -791,14 +799,7 @@ export function McpServersCard({
                     ) : null}
                   </div>
                   <div className="settings-row-actions">
-                    {needsConfirm &&
-                    (onPatchServer ||
-                      (srv.source_type &&
-                        srv.source_type !== 'direct_mcp' &&
-                        srv.source_type !== 'legacy-mcp' &&
-                        srv.plugin_name &&
-                        srv.component_key &&
-                        onApprovePluginMcp)) ? (
+                    {needsConfirm && canConfirmPending ? (
                       <button
                         type="button"
                         className="settings-btn settings-btn-primary settings-btn-small"
@@ -833,12 +834,13 @@ export function McpServersCard({
                     {onPatchServer ? (
                       <Switch
                         checked={srv.enabled}
-                        disabled={busy}
+                        disabled={busy || (!srv.enabled && needsConfirm && !canConfirmPending)}
                         ariaLabel={formatSettingsCopy(mcpCopy.toggleAriaTemplate, {
                           name: srv.name,
                         })}
                         onCheckedChange={(next) => {
                           if (next && needsConfirm) {
+                            if (!canConfirmPending) return;
                             setPendingConfirmApprove(srv);
                             return;
                           }

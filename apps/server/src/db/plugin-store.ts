@@ -44,6 +44,7 @@ import {
 } from '../config/builtin-skills.js';
 import {
   assertSafeRelativePluginPath,
+  computeAggregatePluginStatus,
   computeMcpComponentDigest,
   canonicalJson,
   deriveMcpEntryId,
@@ -764,16 +765,10 @@ export class PluginService {
   }
 
   private computePluginStatus(enabled: boolean, components: readonly ComponentRow[]): PluginStatus {
-    if (!enabled) return 'disabled';
-    if (components.length === 0) return 'ready';
-    if (components.some((c) => c.status === 'quarantined')) return 'quarantined';
-    if (components.some((c) => c.status === 'invalid')) return 'invalid';
-    if (components.some((c) => c.status === 'needs_approval')) return 'needs_approval';
-    if (components.some((c) => c.status === 'unavailable')) return 'unavailable';
-    if (components.some((c) => c.status === 'ready')) return 'ready';
-    if (components.some((c) => c.status === 'unsupported')) return 'unsupported';
-    if (components.some((c) => c.status === 'disabled')) return 'disabled';
-    return 'ready';
+    return computeAggregatePluginStatus(
+      enabled,
+      components.map((c) => c.status),
+    );
   }
 
   /** Seeds the read-only built-in plugin from bundled docs/skills. */

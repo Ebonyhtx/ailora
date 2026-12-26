@@ -15,6 +15,7 @@ import {
 } from '@ailora/protocol';
 import { isLoopbackHost } from '../config/env.js';
 import {
+  computeAggregatePluginStatus,
   computeMcpComponentDigest,
   containsPlaintextSecretValue,
   deriveMcpEntryId,
@@ -656,7 +657,7 @@ export class McpServerStore {
             : undefined;
     const nextToolOverrides =
       patch.tool_overrides !== undefined ? { ...patch.tool_overrides } : { ...view.tool_overrides };
-    const nextEnabled = patch.enabled !== undefined ? patch.enabled : view.enabled;
+    const nextEnabled = patch.enabled !== undefined ? patch.enabled : row.enabled === 1;
     const wasPending = row.approval_state !== 'approved';
     const isPureDisable =
       patch.enabled === false &&
@@ -842,23 +843,35 @@ export class McpServerStore {
             nowIso,
             row.plugin_name,
           );
-      } else if (digestChanged) {
+      } else {
+        // Recompute aggregate plugin status using the shared canonical precedence helper.
+        const siblingStatuses = (
+          this.db
+            .prepare('SELECT status FROM plugin_components WHERE plugin_name = ?')
+            .all(row.plugin_name) as Array<{ status: string }>
+        ).map((s) => s.status);
+        const aggregateStatus = computeAggregatePluginStatus(
+          row.plugin_enabled === 1,
+          siblingStatuses,
+        );
         this.db
           .prepare(`UPDATE plugins SET status = ?, updated_at = ? WHERE name = ?`)
-          .run(nextStatus, nowIso, row.plugin_name);
-        appendAuditLog(this.db, {
-          actor,
-          plane: 'capabilities',
-          action: 'plugin.component.updated',
-          targetRef: `${row.plugin_name}/${row.component_key}`,
-          metadata: {
-            plugin_name: row.plugin_name,
-            component_key: row.component_key,
-            via_route: '/api/mcp-servers',
-            approval_reset: true,
-          },
-          timestamp: nowIso,
-        });
+          .run(aggregateStatus, nowIso, row.plugin_name);
+        if (digestChanged) {
+          appendAuditLog(this.db, {
+            actor,
+            plane: 'capabilities',
+            action: 'plugin.component.updated',
+            targetRef: `${row.plugin_name}/${row.component_key}`,
+            metadata: {
+              plugin_name: row.plugin_name,
+              component_key: row.component_key,
+              via_route: '/api/mcp-servers',
+              approval_reset: true,
+            },
+            timestamp: nowIso,
+          });
+        }
       }
 
       appendAuditLog(this.db, {

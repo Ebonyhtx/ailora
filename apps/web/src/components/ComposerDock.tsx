@@ -452,7 +452,7 @@ export function ComposerDock({
       {transientNote ? (
         <div
           role="status"
-          className="mb-2 mx-auto w-fit max-w-[92%] inline-flex items-center gap-2 rounded-full px-3.5 py-1 text-xs"
+          className="mb-2 mx-auto w-fit max-w-[92%] flex items-center gap-2 rounded-full px-3.5 py-1 text-xs"
           style={{
             background: 'var(--ailora-surface-elevated)',
             border: '1px solid var(--ailora-border-subtle)',

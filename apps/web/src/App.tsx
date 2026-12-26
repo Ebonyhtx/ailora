@@ -45,7 +45,6 @@ import type {
   GoalRecord,
   IdentityDocRecord,
   LibraryItemRecord,
-  LocaleCode,
   McpServerRecord,
   PluginRecord,
   MessageAttachmentRef,
@@ -74,8 +73,26 @@ import type {
   WorkspaceView,
 } from './lib/types.js';
 import { AiloraWsMultiplexer, type WsConnectionStatus } from './lib/ws-multiplexer.js';
+import {
+  PENDING_SENDS_STORAGE_KEY,
+  SPLIT_LEFT_STORAGE_KEY,
+  addPendingSendMirror,
+  createMutationId,
+  getSavedSplitPct,
+  inferLocaleFromBrowser,
+  readPendingSends,
+  removePendingSendMirror,
+  writePendingSends,
+} from './lib/pending-sends.js';
+import { buildUploadTitle } from './lib/upload-title.js';
 import { ChatStream } from './components/ChatStream.js';
-import { ComposerDock } from './components/ComposerDock.js';
+import {
+  ComposerIsland,
+  EMPTY_COMPOSER_DRAFT,
+  type ComposerDraft,
+  type ComposerDraftActions,
+  type ComposerHandle,
+} from './components/composer/ComposerIsland.js';
 import { CompanionPanel } from './components/CompanionPanel.js';
 import { SurfaceBoundary } from './components/ui/SurfaceBoundary.js';
 import { TopCompanionBar } from './components/TopCompanionBar.js';
@@ -122,173 +139,6 @@ const SettingsDialog = lazy(() =>
 const ReceiptDrawer = lazy(() =>
   import('./components/ReceiptDrawer.js').then((module) => ({ default: module.ReceiptDrawer })),
 );
-
-interface SpeechRecognitionAlternativeLike {
-  readonly transcript: string;
-}
-
-interface SpeechRecognitionResultLike {
-  readonly length: number;
-  readonly isFinal?: boolean;
-  readonly [index: number]: SpeechRecognitionAlternativeLike | undefined;
-}
-
-interface SpeechRecognitionEventLike {
-  readonly resultIndex?: number;
-  readonly results?: {
-    readonly length: number;
-    readonly [index: number]: SpeechRecognitionResultLike | undefined;
-  };
-}
-
-interface SpeechRecognitionLike {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-  start(): void;
-  stop(): void;
-}
-
-type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === 'undefined') return null;
-  const win = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
-  };
-  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
-}
-
-function createMutationId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `mut_${crypto.randomUUID()}`;
-  }
-  return `mut_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function inferLocaleFromBrowser(): LocaleCode {
-  if (typeof navigator !== 'undefined' && navigator.language.toLowerCase().startsWith('en')) {
-    return 'en-US';
-  }
-  return 'zh-CN';
-}
-
-const GENERIC_UPLOAD_NAME_RE =
-  /^(?:image|img|blob|photo|screenshot|paste|clipboard|untitled|file)(?:[ _-]?\d+)?\.(?:png|jpe?g|webp|gif|bmp|avif)$/i;
-
-function buildUploadTitle(file: File, locale: LocaleCode, used: Set<string>): string {
-  const common = getCopy(locale).common;
-  const raw = (file.name || '').trim();
-  const isGeneric = !raw || GENERIC_UPLOAD_NAME_RE.test(raw) || /^blob$/i.test(raw);
-  const seqSuffix = (seq: number) => common.uploadSeqSuffixTemplate.replace('{seq}', String(seq));
-
-  if (!isGeneric) {
-    if (!used.has(raw)) {
-      used.add(raw);
-      return raw;
-    }
-    const dot = raw.lastIndexOf('.');
-    const stem = dot > 0 ? raw.slice(0, dot) : raw;
-    const ext = dot > 0 ? raw.slice(dot) : '';
-    let seq = 2;
-    let candidate = `${stem}${seqSuffix(seq)}${ext}`;
-    while (used.has(candidate)) {
-      seq += 1;
-      candidate = `${stem}${seqSuffix(seq)}${ext}`;
-    }
-    used.add(candidate);
-    return candidate;
-  }
-
-  const now = new Date();
-  const hh = String(now.getHours()).padStart(2, '0');
-  const mm = String(now.getMinutes()).padStart(2, '0');
-  const isImage = file.type.startsWith('image/');
-  const datePart = new Intl.DateTimeFormat(locale, {
-    month: common.uploadDateMonth,
-    day: 'numeric',
-  }).format(now);
-  const base = `${isImage ? common.uploadImageLabel : common.uploadFileLabel} · ${datePart} ${hh}:${mm}`;
-
-  let title = base;
-  let seq = 2;
-  while (used.has(title)) {
-    title = `${base}${seqSuffix(seq)}`;
-    seq += 1;
-  }
-  used.add(title);
-  return title;
-}
-
-const SPLIT_LEFT_STORAGE_KEY = 'ailora_split_left_pct';
-const PENDING_SENDS_STORAGE_KEY = 'ailora_pending_sends_v1';
-
-interface PendingSendMirror {
-  readonly client_mutation_id: string;
-  readonly thread_id: string;
-  readonly text: string;
-  readonly attachments?: readonly { readonly library_item_id: string }[] | undefined;
-  readonly refs?: readonly ComposerContextRef[] | undefined;
-  readonly quote?: MessageQuote | undefined;
-  readonly content_json: string;
-  readonly created_at: string;
-}
-
-function readPendingSends(): PendingSendMirror[] {
-  try {
-    const raw = window.sessionStorage.getItem(PENDING_SENDS_STORAGE_KEY);
-    if (!raw) return [];
-    const arr = JSON.parse(raw) as unknown;
-    if (!Array.isArray(arr)) return [];
-    const cutoff = Date.now() - 120_000;
-    return arr.filter(
-      (x): x is PendingSendMirror =>
-        Boolean(x) &&
-        typeof x === 'object' &&
-        typeof (x as PendingSendMirror).client_mutation_id === 'string' &&
-        typeof (x as PendingSendMirror).thread_id === 'string' &&
-        Date.parse((x as PendingSendMirror).created_at) >= cutoff,
-    );
-  } catch {
-    return [];
-  }
-}
-
-function writePendingSends(items: readonly PendingSendMirror[]): void {
-  try {
-    if (items.length === 0) {
-      window.sessionStorage.removeItem(PENDING_SENDS_STORAGE_KEY);
-    } else {
-      window.sessionStorage.setItem(PENDING_SENDS_STORAGE_KEY, JSON.stringify(items.slice(-12)));
-    }
-  } catch {
-    // ignore sessionStorage blocks
-  }
-}
-
-function addPendingSendMirror(entry: PendingSendMirror): void {
-  const cur = readPendingSends().filter((x) => x.client_mutation_id !== entry.client_mutation_id);
-  writePendingSends([...cur, entry]);
-}
-
-function removePendingSendMirror(mutationId: string): void {
-  const cur = readPendingSends().filter((x) => x.client_mutation_id !== mutationId);
-  writePendingSends(cur);
-}
-
-function getSavedSplitPct(): number {
-  try {
-    const raw = Number.parseFloat(window.localStorage.getItem(SPLIT_LEFT_STORAGE_KEY) ?? '');
-    if (Number.isFinite(raw)) return Math.min(68, Math.max(32, raw));
-  } catch {
-    // ignore
-  }
-  return 54;
-}
 
 export function App() {
   const [authStatus, setAuthStatus] = useState<
@@ -467,14 +317,9 @@ export function App() {
   );
   const [browserSessionBusy, setBrowserSessionBusy] = useState(false);
 
-  // Composer & transient notices
-  const [composerText, setComposerText] = useState('');
-  const [stagedAttachments, setStagedAttachments] = useState<MessageAttachmentRef[]>([]);
-  const [stagedRefs, setStagedRefs] = useState<ComposerContextRef[]>([]);
-  const [replyQuote, setReplyQuote] = useState<MessageQuote | null>(null);
-  const [composerTyping, setComposerTyping] = useState(false);
+  // Composer island isolation (ADR-0094) & transient notices
+  const [composerListening, setComposerListening] = useState(false);
   const [activeSends, setActiveSends] = useState(0);
-  const [recording, setRecording] = useState(false);
   const [transientNote, setTransientNote] = useState<string | null>(null);
   const [transientAction, setTransientAction] = useState<{
     readonly label: string;
@@ -489,24 +334,15 @@ export function App() {
     string | undefined
   >(undefined);
 
-  const composerRef = useRef<HTMLTextAreaElement | null>(null);
-  const composerTextRef = useRef(composerText);
-  composerTextRef.current = composerText;
-  const stagedAttachmentsRef = useRef(stagedAttachments);
-  stagedAttachmentsRef.current = stagedAttachments;
-  const stagedRefsRef = useRef(stagedRefs);
-  stagedRefsRef.current = stagedRefs;
-  const replyQuoteRef = useRef(replyQuote);
-  replyQuoteRef.current = replyQuote;
+  const composerIslandRef = useRef<ComposerHandle | null>(null);
+  const composerDraftRef = useRef<ComposerDraft>(EMPTY_COMPOSER_DRAFT);
+  const pendingComposerOpsRef = useRef<Array<(handle: ComposerHandle) => void>>([]);
   const turnErrorByThreadRef = useRef(turnErrorByThread);
   turnErrorByThreadRef.current = turnErrorByThread;
   const wsMuxRef = useRef<AiloraWsMultiplexer | null>(null);
   const wsHasConnectedRef = useRef(false);
-  const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const workspaceContainerRef = useRef<HTMLDivElement | null>(null);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const noteTimerRef = useRef<number | null>(null);
-  const typingTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const refreshTimersRef = useRef<Map<string, number>>(new Map());
   const inspectRunIdRef = useRef<string | null>(null);
@@ -637,6 +473,7 @@ export function App() {
   const openLibrarySeqRef = useRef(0);
   const workspaceViewRef = useRef(workspaceView);
   workspaceViewRef.current = workspaceView;
+  const showDialoguePaneRef = useRef(true);
   const selectedLibraryItemIdRef = useRef(selectedLibraryItemId);
   selectedLibraryItemIdRef.current = selectedLibraryItemId;
 
@@ -1745,7 +1582,9 @@ export function App() {
           return next;
         });
         setTurnErrorByThread((prev) => ({ ...prev, [threadId]: error }));
-        if (threadId === activeThreadIdRef.current) {
+        // ChatStream already displays the centered inline turn-error-state pill whenever the Dialogue pane is visible
+        // (including desktop split-screen); only show the floating transient note when Dialogue is hidden.
+        if (threadId === activeThreadIdRef.current && !showDialoguePaneRef.current) {
           showTransientNote(
             `${copy.turnErrorCopy[error.code]}${error.retryable ? ` ${copy.turnErrorRetryHint}` : ''}`,
           );
@@ -1947,6 +1786,23 @@ export function App() {
     runCalmViewTransition(() => setAuthStatus('paired'));
   }, []);
 
+  const runComposerOp = useCallback((op: (handle: ComposerHandle) => void) => {
+    const handle = composerIslandRef.current;
+    if (handle) {
+      op(handle);
+    } else {
+      pendingComposerOpsRef.current.push(op);
+    }
+  }, []);
+
+  const handleComposerMounted = useCallback((handle: ComposerHandle) => {
+    if (pendingComposerOpsRef.current.length === 0) return;
+    const queued = pendingComposerOpsRef.current.splice(0, pendingComposerOpsRef.current.length);
+    for (const op of queued) {
+      op(handle);
+    }
+  }, []);
+
   // Idempotent Whisper seeding (never duplicates prefix across repeated clicks,
   // and cleanly swaps an unedited prior whisper prefix instead of stitching two prompts)
   const seedComposerIdempotent = useCallback(
@@ -1954,43 +1810,20 @@ export function App() {
       if (!options?.skipViewSwitch && workspaceView !== 'dialogue' && !splitDocked) {
         runCalmViewTransition(() => setWorkspaceView('dialogue'));
       }
-      const trimmed = prefix.trim();
-      const targetValuePrefix =
-        trimmed.endsWith(':') || trimmed.endsWith('：') ? trimmed : `${trimmed} `;
       const bareSeeds = [
         copy.whisperEditPortrait.trim(),
         copy.whisperCreateApp.trim(),
         copy.watchStarterSeedGeneral.trim(),
       ];
-      setComposerText((prev) => {
-        const prevTrim = prev.trim();
-        if (prev.trimStart().startsWith(trimmed)) {
-          return prev;
-        }
-        if (
-          !prevTrim ||
-          bareSeeds.includes(prevTrim) ||
-          (prevTrim.startsWith(copy.watchStarterSeedPrefix.trim()) &&
-            prevTrim.length <= 28 &&
-            /[:：]$/.test(prevTrim))
-        ) {
-          return targetValuePrefix;
-        }
-        return `${targetValuePrefix}${prev}`;
-      });
-      window.requestAnimationFrame(() => {
-        const el = composerRef.current;
-        if (!el) return;
-        el.focus();
-        const len = el.value.length;
-        el.setSelectionRange(len, len);
-      });
+      const watchPrefix = copy.watchStarterSeedPrefix.trim();
+      runComposerOp((handle) => handle.seedIdempotent(prefix, bareSeeds, watchPrefix));
     },
     [
       copy.watchStarterSeedGeneral,
       copy.watchStarterSeedPrefix,
       copy.whisperCreateApp,
       copy.whisperEditPortrait,
+      runComposerOp,
       splitDocked,
       workspaceView,
     ],
@@ -2092,32 +1925,40 @@ export function App() {
         readonly refs?: readonly ComposerContextRef[] | undefined;
         readonly quote?: MessageQuote | null | undefined;
       },
+      draftActions?: ComposerDraftActions,
     ) => {
-      const raw = explicitText ?? composerText;
+      const isInteractiveSend = Boolean(draftActions);
+      const raw = explicitText ?? '';
       const text = raw.trim();
-      const attachmentsToSend =
-        payloadOverride?.attachments ?? (explicitText === undefined ? stagedAttachments : []);
-      const refsToSend = payloadOverride?.refs ?? (explicitText === undefined ? stagedRefs : []);
-      const quoteToSend =
-        payloadOverride?.quote !== undefined
-          ? payloadOverride.quote
-          : explicitText === undefined
-            ? replyQuote
-            : null;
+      const attachmentsToSend = payloadOverride?.attachments ?? [];
+      const refsToSend = payloadOverride?.refs ?? [];
+      const quoteToSend = payloadOverride?.quote ?? null;
       if (!text && attachmentsToSend.length === 0 && refsToSend.length === 0) return;
 
       const targetThreadId = threadIdOverride ?? activeThreadId;
 
-      const isComposerEmpty = () =>
-        !composerTextRef.current.trim() &&
-        stagedAttachmentsRef.current.length === 0 &&
-        stagedRefsRef.current.length === 0 &&
-        replyQuoteRef.current === null;
+      const isLiveComposerEmpty = () => {
+        const current = composerDraftRef.current;
+        return (
+          !current.text.trim() &&
+          current.attachments.length === 0 &&
+          current.refs.length === 0 &&
+          current.quote === null
+        );
+      };
+      const restoreLiveDraft = (draft: ComposerDraft) => {
+        composerDraftRef.current = draft;
+        composerIslandRef.current?.setDraft(draft);
+      };
+      const restoreLiveTextOnly = (nextText: string) => {
+        composerDraftRef.current = { ...composerDraftRef.current, text: nextText };
+        composerIslandRef.current?.restoreTextOnly(nextText);
+      };
 
       // Client-side run control slash commands (/pause, /resume, /redo, /steer) operate
       // directly on the active thread's run without spending LLM tokens.
       if (
-        explicitText === undefined &&
+        isInteractiveSend &&
         attachmentsToSend.length === 0 &&
         refsToSend.length === 0 &&
         /^\/(?:pause|resume|redo|steer)(?:\s|$)/i.test(text)
@@ -2153,8 +1994,7 @@ export function App() {
           return;
         }
         const targetRun = matchingRuns[0]!;
-        setComposerText('');
-        setComposerTyping(false);
+        draftActions?.clearTextOnly();
         try {
           if (cmd === 'pause') {
             await handlePauseRun(targetRun.id);
@@ -2178,12 +2018,11 @@ export function App() {
           }
         } catch (err) {
           const restoreSlashDraft = () => {
-            setComposerText(raw);
+            restoreLiveTextOnly(raw);
             clearTransientNote();
-            window.requestAnimationFrame(() => composerRef.current?.focus());
           };
-          if (isComposerEmpty()) {
-            setComposerText(raw);
+          if (isLiveComposerEmpty()) {
+            restoreLiveTextOnly(raw);
             showTransientNote(formatLocalizedError(err, locale));
           } else {
             showTransientNote(formatLocalizedError(err, locale), {
@@ -2199,13 +2038,9 @@ export function App() {
 
       const mutationId = createMutationId();
       const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
-      if (explicitText === undefined) {
-        setComposerText('');
-        setStagedAttachments([]);
-        setStagedRefs([]);
-        setReplyQuote(null);
+      if (isInteractiveSend) {
+        draftActions?.clearDraft();
       }
-      setComposerTyping(false);
       let threadSendSet = activeSendMutationsByThreadRef.current.get(targetThreadId);
       if (!threadSendSet) {
         threadSendSet = new Set();
@@ -2352,16 +2187,17 @@ export function App() {
         } else {
           removePendingSendMirror(mutationId);
           const applyDraft = () => {
-            setComposerText(raw);
-            setStagedAttachments([...attachmentsToSend]);
-            setStagedRefs([...refsToSend]);
-            setReplyQuote(quoteToSend);
-            window.requestAnimationFrame(() => composerRef.current?.focus());
+            restoreLiveDraft({
+              text: raw,
+              attachments: [...attachmentsToSend],
+              refs: [...refsToSend],
+              quote: quoteToSend,
+            });
           };
-          if (explicitText === undefined && isComposerEmpty()) {
+          if (isInteractiveSend && isLiveComposerEmpty()) {
             applyDraft();
             showTransientNote(formatLocalizedError(err, locale));
-          } else if (explicitText === undefined) {
+          } else if (isInteractiveSend) {
             showTransientNote(formatLocalizedError(err, locale), {
               label: copy.draftRestoredBtn,
               onAction: () => {
@@ -2398,7 +2234,6 @@ export function App() {
     [
       activeThreadId,
       clearTransientNote,
-      composerText,
       copy,
       handleInspectRun,
       handlePauseRun,
@@ -2406,12 +2241,25 @@ export function App() {
       handleSteerRun,
       loadMessagesForThread,
       locale,
-      replyQuote,
       runs,
       showTransientNote,
-      stagedAttachments,
-      stagedRefs,
     ],
+  );
+
+  const handleSubmitComposerDraft = useCallback(
+    async (draft: ComposerDraft, actions: ComposerDraftActions) => {
+      await sendMessageText(
+        draft.text,
+        undefined,
+        {
+          attachments: draft.attachments,
+          refs: draft.refs,
+          quote: draft.quote,
+        },
+        actions,
+      );
+    },
+    [sendMessageText],
   );
 
   const handleEditUserMessage = useCallback(
@@ -2421,19 +2269,16 @@ export function App() {
       readonly refs: readonly ComposerContextRef[];
       readonly quote?: MessageQuote | null | undefined;
     }) => {
-      setComposerText(draft.text);
-      setStagedAttachments([...draft.attachments]);
-      setStagedRefs([...draft.refs]);
-      setReplyQuote(draft.quote ?? null);
-      window.requestAnimationFrame(() => {
-        const el = composerRef.current;
-        if (!el) return;
-        el.focus();
-        const len = el.value.length;
-        el.setSelectionRange(len, len);
-      });
+      runComposerOp((handle) =>
+        handle.setDraft({
+          text: draft.text,
+          attachments: draft.attachments,
+          refs: draft.refs,
+          quote: draft.quote ?? null,
+        }),
+      );
     },
-    [],
+    [runComposerOp],
   );
 
   const handleRetryLastTurn = useCallback(() => {
@@ -2561,58 +2406,6 @@ export function App() {
     wsStatus,
   ]);
 
-  const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      void sendMessageText();
-    }
-  };
-
-  // Local browser voice dictation
-  const handleToggleVoice = useCallback(() => {
-    if (recording && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setRecording(false);
-      return;
-    }
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      showTransientNote(copy.voiceUnsupported);
-      return;
-    }
-    try {
-      const rec = new Ctor();
-      rec.lang = locale;
-      rec.interimResults = false;
-      rec.continuous = false;
-      rec.onresult = (evt) => {
-        const len = evt.results?.length ?? 0;
-        const parts: string[] = [];
-        for (let i = evt.resultIndex ?? 0; i < len; i += 1) {
-          const t = evt.results?.[i]?.[0]?.transcript;
-          if (t) parts.push(t);
-        }
-        const spoken = parts.join(' ').trim();
-        if (spoken) {
-          setComposerText((prev) => (prev ? `${prev.trimEnd()} ${spoken}` : spoken));
-        }
-      };
-      rec.onerror = () => {
-        setRecording(false);
-      };
-      rec.onend = () => {
-        setRecording(false);
-        recognitionRef.current = null;
-      };
-      recognitionRef.current = rec;
-      rec.start();
-      setRecording(true);
-    } catch {
-      setRecording(false);
-      showTransientNote(copy.voiceUnsupported);
-    }
-  }, [copy.voiceUnsupported, locale, recording, showTransientNote]);
-
   // Clipboard images arrive as "image.png"; give every upload a calm, unique name
   // instead of letting several Collection items share one indistinguishable title.
   const handleUploadFile = useCallback(
@@ -2630,32 +2423,24 @@ export function App() {
     [copy, libraryItems, locale, showTransientNote],
   );
 
-  const handleStageChatFiles = useCallback(
-    async (fileList: FileList | readonly File[]) => {
-      const files = Array.from(fileList).slice(0, 6);
-      const used = new Set(libraryItems.map((item) => item.title));
-      for (const file of files) {
-        try {
-          const title = buildUploadTitle(file, locale, used);
-          const item = await ailoraApi.uploadLibraryFile(file, title, 'chat');
-          setLibraryItems((prev) => [item, ...prev.filter((x) => x.id !== item.id)]);
-          setStagedAttachments((prev) => [
-            ...prev.filter((a) => a.library_item_id !== item.id),
-            {
-              library_item_id: item.id,
-              title: item.title,
-              mime_type: item.mime_type,
-              artifact_kind: item.artifact_kind,
-              bytes: item.bytes,
-            },
-          ]);
-        } catch (err) {
-          showTransientNote(formatLocalizedError(err, locale));
-        }
-      }
-    },
-    [libraryItems, locale, showTransientNote],
-  );
+  const handleLibraryItemUploadedFromComposer = useCallback((item: LibraryItemRecord) => {
+    setLibraryItems((prev) => [item, ...prev.filter((x) => x.id !== item.id)]);
+  }, []);
+
+  const handleAttachmentStagedFromComposer = useCallback((entry: MessageAttachmentRef) => {
+    if (composerIslandRef.current) {
+      composerIslandRef.current.appendAttachment(entry);
+      return;
+    }
+    const base = composerDraftRef.current;
+    composerDraftRef.current = {
+      ...base,
+      attachments: [
+        ...base.attachments.filter((a) => a.library_item_id !== entry.library_item_id),
+        entry,
+      ],
+    };
+  }, []);
 
   // Thread / branch management
   const handleSelectThread = useCallback(
@@ -3171,40 +2956,53 @@ export function App() {
       if (workspaceView !== 'dialogue' && !splitDocked) {
         runCalmViewTransition(() => setWorkspaceView('dialogue'));
       }
-      if (typeof seed === 'string') {
-        const lineCount = seed.split(/\r?\n/).length;
-        const isLongCite = seed.length >= 600 || lineCount >= 10;
-        if (isLongCite) {
-          // Long quotations become an in-composer token; delete removes the whole quote.
-          const firstLine =
-            seed
-              .split(/\r?\n/)
-              .map((line) => line.trim())
-              .find(Boolean) ?? '';
-          setStagedRefs((prev) => [
-            ...prev.slice(-7),
-            {
-              id: `snippet:${Date.now()}:cite`,
-              kind: 'snippet',
-              title: firstLine.slice(0, 40) || copy.composerRefSnippet,
-              content: seed.slice(0, 30_000),
-            },
-          ]);
-        } else {
-          setComposerText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${seed}` : seed));
-        }
-      } else {
-        setStagedRefs((prev) => [...prev.filter((r) => r.id !== seed.id).slice(-7), seed]);
-      }
-      window.requestAnimationFrame(() => {
-        const el = composerRef.current;
-        if (!el) return;
-        el.focus();
-        const len = el.value.length;
-        el.setSelectionRange(len, len);
-      });
+      runComposerOp((handle) => handle.citeToChat(seed));
     },
-    [copy, locale, splitDocked, workspaceView],
+    [runComposerOp, splitDocked, workspaceView],
+  );
+
+  // Memoized ChatStream callbacks so React.memo(ChatStream) never re-renders on composer/chrome updates.
+  const handleClearScrollTarget = useCallback(() => setScrollTarget(null), []);
+  const handleChatDecideCheckpoint = useCallback(
+    (
+      _messageId: string,
+      checkpointId: string,
+      decision: 'approved' | 'changes_requested' | 'rejected',
+      comment?: string,
+    ) => handleDecideCheckpoint(checkpointId, decision, comment),
+    [handleDecideCheckpoint],
+  );
+  const handleChatDismissApproval = useCallback(
+    (_messageId: string, approvalId: string) => handleDismissApproval(approvalId),
+    [handleDismissApproval],
+  );
+  const handleChatReissueApproval = useCallback(
+    (_messageId: string, approvalId: string) => handleReissueApproval(approvalId),
+    [handleReissueApproval],
+  );
+  const handleChatOpenBoard = useCallback((boardId: string) => {
+    setSelectedLibraryItemId(null);
+    setActiveBoardId(boardId);
+    runCalmViewTransition(() => setWorkspaceView('collection'));
+  }, []);
+  const handleChatReplyToMessage = useCallback(
+    (quote: MessageQuote) => {
+      runComposerOp((handle) => handle.setReplyQuote(quote));
+    },
+    [runComposerOp],
+  );
+  const handleChatOpenReceipt = useCallback((messageId: string) => {
+    setReceiptMessageId(messageId);
+  }, []);
+  const handleChatBrowserSessionAction = useCallback(
+    (sessionId: string, action: 'takeover' | 'handback' | 'stop') => {
+      void handleBrowserSessionAction(sessionId, action);
+    },
+    [handleBrowserSessionAction],
+  );
+  const handleNotifyFromComposer = useCallback(
+    (msg: string) => showTransientNote(msg),
+    [showTransientNote],
   );
 
   // Pinned boards on top Bookmark Ribbon
@@ -3252,17 +3050,9 @@ export function App() {
     if (streamingText !== null || hasActiveRun || presence === 'working') return 'working';
     if (activeSends > 0 || presence === 'thinking') return 'thinking';
     if (presence === 'done') return 'done';
-    if (recording || composerTyping || presence === 'listening') return 'listening';
+    if (composerListening || presence === 'listening') return 'listening';
     return 'idle';
-  }, [
-    activeSends,
-    composerTyping,
-    hasActiveRun,
-    hasVisibleWaitSlip,
-    presence,
-    recording,
-    streamingText,
-  ]);
+  }, [activeSends, composerListening, hasActiveRun, hasVisibleWaitSlip, presence, streamingText]);
 
   const effectiveProgress: ProgressState = useMemo(() => {
     if (progress !== 'idle') return progress;
@@ -3332,9 +3122,14 @@ export function App() {
     [splitLeftPct, updateSplitPct],
   );
 
-  const chapterDate = messages[0]?.created_at ?? new Date().toISOString();
+  const firstMessageCreatedAt = messages[0]?.created_at;
+  const chapterDate = useMemo(
+    () => firstMessageCreatedAt ?? new Date().toISOString(),
+    [firstMessageCreatedAt],
+  );
   const isSplit = splitDocked && isDesktopViewport && workspaceView !== 'dialogue';
   const showDialoguePane = workspaceView === 'dialogue' || isSplit;
+  showDialoguePaneRef.current = showDialoguePane;
   const openDocRecord = useMemo(
     () => (openDocKey ? (identityDocs.find((d) => d.doc_key === openDocKey) ?? null) : null),
     [identityDocs, openDocKey],
@@ -3538,7 +3333,7 @@ export function App() {
               onDrop={(e) => {
                 if (e.dataTransfer.files?.length) {
                   e.preventDefault();
-                  void handleStageChatFiles(e.dataTransfer.files);
+                  void composerIslandRef.current?.stageFiles(e.dataTransfer.files);
                 }
               }}
             >
@@ -3555,117 +3350,50 @@ export function App() {
                   chapterDate={chapterDate}
                   highlightedMessageId={highlightedMessageId}
                   scrollTarget={scrollTarget}
-                  onScrollTargetHandled={() => setScrollTarget(null)}
-                  onResolveChoice={(messageId, label, selectedIds, answers) =>
-                    handleResolveChoice(messageId, label, selectedIds, answers)
-                  }
+                  onScrollTargetHandled={handleClearScrollTarget}
+                  onResolveChoice={handleResolveChoice}
                   onSubmitDeclarativeAnswer={handleSubmitDeclarativeAnswer}
                   onApproveSlip={handleApproveSlip}
-                  onDecideCheckpoint={(_messageId, checkpointId, decision, comment) =>
-                    handleDecideCheckpoint(checkpointId, decision, comment)
-                  }
-                  onDismissApproval={(_messageId, approvalId) => handleDismissApproval(approvalId)}
-                  onReissueApproval={(_messageId, approvalId) => handleReissueApproval(approvalId)}
+                  onDecideCheckpoint={handleChatDecideCheckpoint}
+                  onDismissApproval={handleChatDismissApproval}
+                  onReissueApproval={handleChatReissueApproval}
                   onDecideRoutineSetup={handleDecideRoutineSetup}
                   onDecidePluginCard={handleDecidePluginCard}
                   onSelectThemeFromSlip={handleSelectThemeFromSlip}
                   onDecideProposalSlip={handleDecideProposalSlip}
-                  onOpenAttachment={(libraryItemId) => {
-                    openLibraryItemOrBoard(libraryItemId);
-                  }}
-                  onOpenBoard={(boardId) => {
-                    setSelectedLibraryItemId(null);
-                    setActiveBoardId(boardId);
-                    runCalmViewTransition(() => setWorkspaceView('collection'));
-                  }}
-                  onReplyToMessage={(quote) => {
-                    setReplyQuote(quote);
-                    window.requestAnimationFrame(() => composerRef.current?.focus());
-                  }}
+                  onOpenAttachment={openLibraryItemOrBoard}
+                  onOpenBoard={handleChatOpenBoard}
+                  onReplyToMessage={handleChatReplyToMessage}
                   onEditUserMessage={handleEditUserMessage}
                   onRetryLastTurn={handleRetryLastTurn}
                   onRetryOutboxMessage={handleRetryOutboxMessage}
                   onEditOutboxMessage={handleEditOutboxMessage}
                   onDiscardOutboxMessage={handleDiscardOutboxMessage}
-                  onOpenReceipt={
-                    showReceiptEntry ? (messageId) => setReceiptMessageId(messageId) : undefined
-                  }
+                  onOpenReceipt={showReceiptEntry ? handleChatOpenReceipt : undefined}
                   onInspectBrowserSession={handleInspectBrowserSession}
-                  onBrowserSessionAction={(sessionId, action) => {
-                    void handleBrowserSessionAction(sessionId, action);
-                  }}
+                  onBrowserSessionAction={handleChatBrowserSessionAction}
                 />
 
-                <ComposerDock
-                  composerRef={composerRef}
-                  uploadInputRef={uploadInputRef}
+                <ComposerIsland
+                  ref={composerIslandRef}
                   copy={copy}
                   locale={locale}
-                  value={composerText}
-                  stagedRefs={stagedRefs}
-                  stagedAttachments={stagedAttachments}
                   transientNote={transientNote}
                   transientAction={transientAction}
                   connectionNotice={connectionNotice}
-                  recording={recording}
                   presence={chromePresence}
                   progress={effectiveProgress}
-                  onChangeText={setComposerText}
-                  onTypingChange={(typing) => {
-                    setComposerTyping(typing);
-                    if (typingTimerRef.current !== null) {
-                      window.clearTimeout(typingTimerRef.current);
-                    }
-                    if (typing) {
-                      typingTimerRef.current = window.setTimeout(() => {
-                        setComposerTyping(false);
-                        typingTimerRef.current = null;
-                      }, 2200);
-                    }
-                  }}
-                  onRemoveRef={(refId) =>
-                    setStagedRefs((prev) => prev.filter((r) => r.id !== refId))
-                  }
-                  onUpdateSnippetRef={(refId, content) => {
-                    setStagedRefs((prev) =>
-                      prev.map((ref) => (ref.id === refId ? { ...ref, content } : ref)),
-                    );
-                  }}
-                  onAddSnippetRef={(pastedText) => {
-                    const firstLine =
-                      pastedText
-                        .split(/\r?\n/)
-                        .map((line) => line.trim())
-                        .find(Boolean) ?? '';
-                    const refId = `snippet:${Date.now()}`;
-                    setStagedRefs((prev) => [
-                      ...prev.slice(-7),
-                      {
-                        id: refId,
-                        kind: 'snippet',
-                        title: firstLine.slice(0, 40) || copy.composerRefSnippet,
-                        content: pastedText.slice(0, 30_000),
-                      },
-                    ]);
-                  }}
-                  replyQuote={replyQuote}
                   mentionBoards={boards}
                   mentionItems={libraryItems}
-                  onAddContextRef={(ctxRef) => {
-                    setStagedRefs((prev) =>
-                      prev.some((r) => r.id === ctxRef.id) ? prev : [...prev.slice(-7), ctxRef],
-                    );
-                  }}
-                  onClearReplyQuote={() => setReplyQuote(null)}
-                  onStageFiles={handleStageChatFiles}
-                  onRemoveAttachment={(libId) =>
-                    setStagedAttachments((prev) => prev.filter((x) => x.library_item_id !== libId))
-                  }
-                  onToggleVoice={handleToggleVoice}
+                  draftSnapshotRef={composerDraftRef}
+                  onMounted={handleComposerMounted}
+                  onListeningChange={setComposerListening}
+                  onLibraryItemUploaded={handleLibraryItemUploadedFromComposer}
+                  onAttachmentStaged={handleAttachmentStagedFromComposer}
+                  onNotifyError={handleNotifyFromComposer}
                   streaming={streamingText !== null}
                   onStop={handleStopActiveStream}
-                  onSend={() => void sendMessageText()}
-                  onKeyDown={handleComposerKeyDown}
+                  onSubmitDraft={handleSubmitComposerDraft}
                 />
               </div>
             </main>
@@ -4299,8 +4027,19 @@ export function App() {
               }}
               onConfirmPluginImport={async (ticketId, decision) => {
                 const res = await ailoraApi.confirmPluginImport(ticketId, decision);
-                const list = await ailoraApi.listPlugins().catch(() => null);
+                const [list, mcpList, authRes] = await Promise.all([
+                  ailoraApi.listPlugins().catch(() => null),
+                  ailoraApi.listMcpServers().catch(() => null),
+                  ailoraApi.listAuthorizations().catch(() => null),
+                ]);
                 if (list) setPlugins(list.items);
+                if (mcpList) setMcpServers(mcpList.items);
+                if (authRes) {
+                  setAuthorizations(Array.isArray(authRes.items) ? authRes.items : []);
+                  setPermissionActivity(
+                    Array.isArray(authRes.recent_activity) ? authRes.recent_activity : [],
+                  );
+                }
                 return res;
               }}
               onTogglePlugin={async (name, enabled) => {
@@ -4547,8 +4286,9 @@ export function App() {
                 setBoards([]);
                 setLibraryItems([]);
                 setLibraryTrash(null);
-                setStagedRefs([]);
-                setStagedAttachments([]);
+                pendingComposerOpsRef.current = [];
+                composerDraftRef.current = EMPTY_COMPOSER_DRAFT;
+                composerIslandRef.current?.clearDraft();
                 setUsageBreakdown(null);
                 setUsageLoading(false);
                 closeInspectRun();

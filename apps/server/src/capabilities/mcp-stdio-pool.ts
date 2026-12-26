@@ -219,6 +219,7 @@ export class McpStdioPool {
     { readonly configDigest: string; readonly promise: Promise<PooledStdioConnection> }
   >();
   private readonly lastStatus = new Map<string, McpStdioServerStatus>();
+  private readonly closeEpochs = new Map<string, number>();
   private readonly redactor: SecretRedactor;
   private readonly idleTimeoutMs: number;
   private readonly connectTimeoutMs: number;
@@ -353,6 +354,7 @@ export class McpStdioPool {
     entry: McpServerEntry,
     configDigest: string,
   ): Promise<PooledStdioConnection> {
+    const connectEpoch = this.getCloseEpoch(entry.id);
     const { env, secretValues } = buildStdioChildEnv(entry, this.options.vault);
     const transport = new StdioClientTransport({
       command: entry.command_or_url,
@@ -462,11 +464,13 @@ export class McpStdioPool {
       const rawMsg = err instanceof Error ? err.message : 'failed to connect';
       const safeMsg = redactSecretValues(rawMsg, conn.secretValues, this.redactor);
       const detail = stderrSummary ? `${safeMsg} (stderr: ${stderrSummary})` : safeMsg;
-      this.lastStatus.set(entry.id, {
-        state: 'error',
-        last_error: detail.slice(0, 300),
-        last_used_at: new Date().toISOString(),
-      });
+      if (!this.disposed && this.getCloseEpoch(entry.id) === connectEpoch) {
+        this.lastStatus.set(entry.id, {
+          state: 'error',
+          last_error: detail.slice(0, 300),
+          last_used_at: new Date().toISOString(),
+        });
+      }
       if (err instanceof AiloraError) throw err;
       throw new AiloraError(
         'ERR_INTERNAL',
@@ -474,9 +478,14 @@ export class McpStdioPool {
       );
     }
 
-    if (this.disposed) {
+    if (this.disposed || this.getCloseEpoch(entry.id) !== connectEpoch) {
+      conn.closed = true;
+      conn.evicted = true;
       await transport.close().catch(() => undefined);
-      throw new AiloraError('ERR_INTERNAL', 'MCP stdio pool shut down during connect');
+      throw new AiloraError(
+        'ERR_INTERNAL',
+        `MCP stdio server "${entry.name}" was closed or reconfigured during connect`,
+      );
     }
 
     this.connections.set(entry.id, conn);
@@ -489,6 +498,14 @@ export class McpStdioPool {
     return conn;
   }
 
+  private getCloseEpoch(serverId: string): number {
+    return this.closeEpochs.get(serverId) ?? 0;
+  }
+
+  private bumpCloseEpoch(serverId: string): void {
+    this.closeEpochs.set(serverId, this.getCloseEpoch(serverId) + 1);
+  }
+
   async listTools(
     entry: McpServerEntry,
     options?: {
@@ -496,20 +513,27 @@ export class McpStdioPool {
       readonly elicitationHandler?: McpStdioElicitationHandler | undefined;
     },
   ): Promise<readonly McpDiscoveredTool[]> {
+    const startEpoch = this.getCloseEpoch(entry.id);
     const conn = await this.connectEntry(entry);
-    if (!options?.forceRefresh && conn.cachedTools !== null) {
+    if (conn.evicted || this.disposed || this.getCloseEpoch(entry.id) !== startEpoch) {
+      throw new AiloraError(
+        'ERR_INTERNAL',
+        `MCP stdio server "${entry.name}" was closed or reconfigured while queued`,
+      );
+    }
+    if (!options?.forceRefresh && !conn.closed && conn.cachedTools !== null) {
       conn.lastUsedAt = new Date().toISOString();
       this.scheduleIdleReap(conn);
       return conn.cachedTools;
     }
     return this.withExclusiveCall(conn, async () => {
+      if (conn.evicted || this.disposed || this.getCloseEpoch(entry.id) !== startEpoch) {
+        throw new AiloraError(
+          'ERR_INTERNAL',
+          `MCP stdio server "${entry.name}" was closed or reconfigured while queued`,
+        );
+      }
       if (conn.closed) {
-        if (conn.evicted || this.disposed) {
-          throw new AiloraError(
-            'ERR_INTERNAL',
-            `MCP stdio server "${entry.name}" was closed or reconfigured while queued`,
-          );
-        }
         return this.listTools(
           entry,
           options?.forceRefresh ? options : { ...options, forceRefresh: true },
@@ -531,12 +555,14 @@ export class McpStdioPool {
         const normalized = normalizeListedTools(listed.tools ?? []);
         conn.cachedTools = normalized;
         conn.lastUsedAt = new Date().toISOString();
-        this.lastStatus.set(entry.id, {
-          state: 'connected',
-          tool_count: normalized.length,
-          connected_at: conn.connectedAt,
-          last_used_at: conn.lastUsedAt,
-        });
+        if (!conn.evicted && !this.disposed && this.getCloseEpoch(entry.id) === startEpoch) {
+          this.lastStatus.set(entry.id, {
+            state: 'connected',
+            tool_count: normalized.length,
+            connected_at: conn.connectedAt,
+            last_used_at: conn.lastUsedAt,
+          });
+        }
         return normalized;
       } catch (err) {
         const stderrSummary = redactSecretValues(
@@ -549,11 +575,13 @@ export class McpStdioPool {
           conn.secretValues,
           this.redactor,
         );
-        this.lastStatus.set(entry.id, {
-          state: 'error',
-          last_error: (stderrSummary ? `${safeMsg} (${stderrSummary})` : safeMsg).slice(0, 300),
-          last_used_at: new Date().toISOString(),
-        });
+        if (!conn.evicted && !this.disposed && this.getCloseEpoch(entry.id) === startEpoch) {
+          this.lastStatus.set(entry.id, {
+            state: 'error',
+            last_error: (stderrSummary ? `${safeMsg} (${stderrSummary})` : safeMsg).slice(0, 300),
+            last_used_at: new Date().toISOString(),
+          });
+        }
         await this.closeConnection(conn);
         if (err instanceof AiloraError) throw err;
         throw new AiloraError(
@@ -576,15 +604,16 @@ export class McpStdioPool {
       readonly elicitationHandler?: McpStdioElicitationHandler | undefined;
     },
   ): Promise<unknown> {
+    const startEpoch = this.getCloseEpoch(entry.id);
     const conn = await this.connectEntry(entry);
     return this.withExclusiveCall(conn, async () => {
+      if (conn.evicted || this.disposed || this.getCloseEpoch(entry.id) !== startEpoch) {
+        throw new AiloraError(
+          'ERR_INTERNAL',
+          `MCP stdio server "${entry.name}" was closed or reconfigured while queued`,
+        );
+      }
       if (conn.closed) {
-        if (conn.evicted || this.disposed) {
-          throw new AiloraError(
-            'ERR_INTERNAL',
-            `MCP stdio server "${entry.name}" was closed or reconfigured while queued`,
-          );
-        }
         return this.callTool(entry, toolName, args, options);
       }
       conn.activeCalls += 1;
@@ -614,11 +643,13 @@ export class McpStdioPool {
         const isTimeout = err instanceof AiloraError && err.code === 'ERR_SANDBOX_TIMEOUT';
         const isTransportFailure = isTimeout || conn.closed;
         if (isTransportFailure) {
-          this.lastStatus.set(entry.id, {
-            state: 'error',
-            last_error: (stderrSummary ? `${safeMsg} (${stderrSummary})` : safeMsg).slice(0, 300),
-            last_used_at: new Date().toISOString(),
-          });
+          if (!conn.evicted && !this.disposed && this.getCloseEpoch(entry.id) === startEpoch) {
+            this.lastStatus.set(entry.id, {
+              state: 'error',
+              last_error: (stderrSummary ? `${safeMsg} (${stderrSummary})` : safeMsg).slice(0, 300),
+              last_used_at: new Date().toISOString(),
+            });
+          }
           await this.closeConnection(conn);
         }
         if (err instanceof AiloraError) throw err;
@@ -640,6 +671,7 @@ export class McpStdioPool {
   }
 
   async close(serverId: string): Promise<void> {
+    this.bumpCloseEpoch(serverId);
     const pending = this.inFlight.get(serverId);
     if (pending) {
       const conn = await pending.promise.catch(() => null);
@@ -653,6 +685,14 @@ export class McpStdioPool {
   }
 
   async closeAllActive(): Promise<void> {
+    const serverIds = new Set<string>([
+      ...this.connections.keys(),
+      ...this.inFlight.keys(),
+      ...this.lastStatus.keys(),
+    ]);
+    for (const serverId of serverIds) {
+      this.bumpCloseEpoch(serverId);
+    }
     const pendingList = [...this.inFlight.values()].map((p) => p.promise);
     const activeList = [...this.connections.values()];
     this.connections.clear();

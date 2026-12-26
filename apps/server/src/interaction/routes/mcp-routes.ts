@@ -137,6 +137,9 @@ export function registerMcpRoutes(app: Hono<HonoEnv>, deps: InteractionRouteDeps
         timestamp: nowIso,
       });
     });
+    for (const srvId of serverIdsToClose) {
+      await deps.mcpClose?.(srvId).catch(() => undefined);
+    }
     deps.wsHub.flushPendingEvents();
     return c.json({ ok: true, id: deletedServerId });
   });

@@ -1485,6 +1485,188 @@ describe('Phase 2B-1 (ADR-0093): migration 0002, direct stateful stdio/SSE MCP, 
     await evictPool.close(evictEntry.id);
     await expect(call1).rejects.toThrow();
     await expect(call2).rejects.toThrow(/closed or reconfigured/i);
+    // Monotonic closeEpoch ensures late post-close error never overwrites 'disconnected'.
     expect(evictPool.getStatus(evictEntry.id).state).toBe('disconnected');
+    // After close, a brand-new call cleanly spawns a fresh child and returns to 'connected'.
+    const freshTools = await evictPool.listTools(evictEntry);
+    expect(freshTools.length).toBeGreaterThan(0);
+    expect(evictPool.getStatus(evictEntry.id).state).toBe('connected');
+
+    // Close arriving while spawnAndConnect() is still in flight MUST fail closed,
+    // never dispatch tools/list on the closed child, and leave status at 'disconnected'.
+    const inFlightConnectEntry = { ...poolEntry, id: 'mcp_pool_inflight_close' };
+    const inFlightList = evictPool.listTools(inFlightConnectEntry);
+    await evictPool.close(inFlightConnectEntry.id);
+    await expect(inFlightList).rejects.toThrow(/closed or reconfigured/i);
+    expect(evictPool.getStatus(inFlightConnectEntry.id).state).toBe('disconnected');
+
+    // 11. R3 defensive polishes:
+    //     (a) Updating a plugin-packaged MCP while parent plugin is disabled preserves
+    //         plugin_components.enabled=1 AND preserves sibling quarantined plugins.status.
+    pluginSvc.setPluginEnabled(installedPkg.name, false, h.deviceId);
+    const patchWhileDisabled = await h.app.request(`/api/mcp-servers/${pkgMcp!.id}`, {
+      method: 'PATCH',
+      headers: h.authHeaders,
+      body: JSON.stringify({ default_risk_tier: 'high' }),
+    });
+    expect(patchWhileDisabled.status).toBe(200);
+    const afterDisabledPatch = (await patchWhileDisabled.json()) as { id: string };
+    const compRow = h.db
+      .prepare(
+        `SELECT enabled FROM plugin_components
+         WHERE plugin_name = ? AND component_type = 'mcp' AND component_key = 'events'`,
+      )
+      .get(installedPkg.name) as { enabled: number } | undefined;
+    expect(compRow?.enabled).toBe(1);
+    const pluginRowWhileDisabled = h.db
+      .prepare(`SELECT status FROM plugins WHERE name = ?`)
+      .get(installedPkg.name) as { status: string } | undefined;
+    expect(pluginRowWhileDisabled?.status).toBe('disabled');
+
+    // Re-enabling parent plugin restores the enabled MCP component and keeps quarantined aggregate status;
+    // patching the MCP server while enabled MUST NOT clobber sibling 'quarantined' status to 'active'.
+    pluginSvc.setPluginEnabled(installedPkg.name, true, h.deviceId);
+    const patchWhileEnabled = await h.app.request(`/api/mcp-servers/${afterDisabledPatch.id}`, {
+      method: 'PATCH',
+      headers: h.authHeaders,
+      body: JSON.stringify({ default_risk_tier: 'medium' }),
+    });
+    expect(patchWhileEnabled.status).toBe(200);
+    const afterEnabledPatch = (await patchWhileEnabled.json()) as { id: string };
+    const pluginRow = h.db
+      .prepare(`SELECT status FROM plugins WHERE name = ?`)
+      .get(installedPkg.name) as { status: string } | undefined;
+    expect(pluginRow?.status).toBe('quarantined');
+
+    //     (b) Upgrading a plugin via POST /api/plugins/confirm revokes active mcp_tool grants
+    //         when an MCP component changes its execution surface (even with same component_key).
+    const { grant: upgradeGrant } = grantStore.createGrant({
+      spec: {
+        kind: 'mcp_tool',
+        scope: {
+          connector: 'mcp',
+          server_id: afterEnabledPatch.id,
+          tool_name: 'subscribe',
+        },
+        constraints: {},
+      },
+      sourceKind: 'approval_remember',
+      sourceRef: 'before-upgrade',
+    });
+    expect(listActiveAuthorizations(h.db).some((v) => v.id === upgradeGrant.id)).toBe(true);
+    const v2Files = new Map<string, Buffer>([
+      [
+        'plugin.json',
+        Buffer.from(
+          JSON.stringify({
+            $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+            name: 'demo-sse-pack',
+            displayName: 'Demo SSE Pack',
+            version: '2.0.0',
+            description: 'Upgraded SSE pack with new endpoint',
+          }),
+        ),
+      ],
+      [
+        'mcp.json',
+        Buffer.from(
+          JSON.stringify({
+            mcpServers: {
+              events: {
+                type: 'sse',
+                url: 'https://events-v2.example.com/sse',
+                allowlist: ['events-v2.example.com'],
+              },
+            },
+          }),
+        ),
+      ],
+    ]);
+    const stagedUpgrade = pluginSvc.stageFiles(
+      v2Files,
+      { sourceType: 'upload', sourceRef: null },
+      h.deviceId,
+    );
+    const confirmUpgradeRes = await h.app.request('/api/plugins/confirm', {
+      method: 'POST',
+      headers: h.authHeaders,
+      body: JSON.stringify({ ticket_id: stagedUpgrade.ticket_id, decision: 'confirm' }),
+    });
+    expect(confirmUpgradeRes.status).toBe(200);
+    // Grant for the upgraded MCP server MUST be revoked atomically and approval reset to pending.
+    expect(listActiveAuthorizations(h.db).some((v) => v.id === upgradeGrant.id)).toBe(false);
+    const upgradedMcp = store
+      .listServers()
+      .find((s) => s.plugin_name === installedPkg.name && s.component_key === 'events');
+    expect(upgradedMcp?.approval_state).toBe('pending');
+
+    //     (c) R2-Major #1: mixed plugin containing an 'unsupported' sibling component + approved MCP
+    //         keeps canonical aggregate status precedence ('ready' / 'needs_approval' > 'unsupported').
+    const mixedFiles = new Map<string, Buffer>([
+      [
+        'plugin.json',
+        Buffer.from(
+          JSON.stringify({
+            $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+            name: 'mixed-unsupported-pack',
+            displayName: 'Mixed Pack',
+            version: '1.0.0',
+            description: 'Pack with both unsupported hooks and an MCP server',
+          }),
+        ),
+      ],
+      ['hooks/hooks.json', Buffer.from(JSON.stringify({ hooks: {} }))],
+      [
+        'mcp.json',
+        Buffer.from(
+          JSON.stringify({
+            mcpServers: {
+              api: {
+                type: 'sse',
+                url: 'https://mixed.example.com/sse',
+                allowlist: ['mixed.example.com'],
+              },
+            },
+          }),
+        ),
+      ],
+    ]);
+    const mixedPkg = pluginSvc.installFiles(
+      mixedFiles,
+      { sourceType: 'upload', sourceRef: null },
+      h.deviceId,
+    );
+    expect(mixedPkg.components.some((c) => c.status === 'unsupported')).toBe(true);
+    const approveMixed = await h.app.request(
+      `/api/plugins/${mixedPkg.name}/components/mcp/api/approve`,
+      { method: 'POST', headers: h.authHeaders },
+    );
+    expect(approveMixed.status).toBe(200);
+    expect(
+      (
+        h.db.prepare('SELECT status FROM plugins WHERE name = ?').get(mixedPkg.name) as {
+          status: string;
+        }
+      ).status,
+    ).toBe('ready');
+    const mixedMcp = store
+      .listServers()
+      .find((s) => s.plugin_name === mixedPkg.name && s.component_key === 'api');
+    expect(mixedMcp).toBeDefined();
+    // PATCHing the MCP server changes its digest -> aggregate plugins.status MUST become
+    // 'needs_approval' (NOT 'unsupported'!).
+    const patchMixed = await h.app.request(`/api/mcp-servers/${mixedMcp!.id}`, {
+      method: 'PATCH',
+      headers: h.authHeaders,
+      body: JSON.stringify({ default_risk_tier: 'high' }),
+    });
+    expect(patchMixed.status).toBe(200);
+    expect(
+      (
+        h.db.prepare('SELECT status FROM plugins WHERE name = ?').get(mixedPkg.name) as {
+          status: string;
+        }
+      ).status,
+    ).toBe('needs_approval');
   });
 });

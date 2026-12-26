@@ -20,7 +20,25 @@ import {
   type PluginComponentStatus,
   type PluginComponentType,
   type PluginMcpServerConfig,
+  type PluginStatus,
 } from '@ailora/protocol';
+
+/** Single source of truth for aggregate `plugins.status` across PluginService and McpServerStore. */
+export function computeAggregatePluginStatus(
+  enabled: boolean,
+  componentStatuses: readonly string[],
+): PluginStatus {
+  if (!enabled) return 'disabled';
+  if (componentStatuses.length === 0) return 'ready';
+  if (componentStatuses.includes('quarantined')) return 'quarantined';
+  if (componentStatuses.includes('invalid')) return 'invalid';
+  if (componentStatuses.includes('needs_approval')) return 'needs_approval';
+  if (componentStatuses.includes('unavailable')) return 'unavailable';
+  if (componentStatuses.includes('ready')) return 'ready';
+  if (componentStatuses.includes('unsupported')) return 'unsupported';
+  if (componentStatuses.includes('disabled')) return 'disabled';
+  return 'ready';
+}
 
 export const PLUGIN_LIMITS = {
   maxArchiveBytes: 50 * 1024 * 1024,

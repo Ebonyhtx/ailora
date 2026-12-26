@@ -1,6 +1,7 @@
 import {
   Suspense,
   lazy,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -8,34 +9,20 @@ import {
   useRef,
   useState,
 } from 'react';
-import {
-  Ellipsis as DotsThree,
-  FileSpreadsheet,
-  Film,
-  Presentation,
-  Quote as Quotes,
-} from 'lucide-react';
+import { Ellipsis as DotsThree, Quote as Quotes } from 'lucide-react';
 import {
   AnimatedArrowDown as ArrowDown,
   AnimatedCheck as Check,
-  AnimatedChevronLeft as ChevronLeft,
-  AnimatedChevronRight as ChevronRight,
   AnimatedCopy as Copy,
-  AnimatedExternalLink as ExternalLink,
-  AnimatedFileText as FileText,
   AnimatedPencil as Pencil,
   AnimatedCornerUpLeft as Reply,
-  AnimatedVolume as Volume2,
-  AnimatedBadgeAlert as AlertCircle,
   AnimatedChevronDown as ChevronDown,
-  AnimatedX as X,
 } from './motion/icons/index.js';
 import {
   Disclosure,
   DisclosureContent,
   DisclosureTrigger,
 } from './motion-primitives/disclosure.js';
-import { Tooltip } from './ui/Tooltip.js';
 import { AnimatePresence, m } from 'motion/react';
 import {
   Questionnaire,
@@ -52,21 +39,15 @@ import {
   QuestionnaireTitle,
 } from './ui/questionnaire.js';
 import { MorphingText } from './magicui/morphing-text.js';
-import { CardBody, CardContainer, CardItem } from './aceternity/3d-card.js';
-import { useTiltSpotlight } from '../lib/use-tilt-spotlight.js';
 import { useModalOverlay } from './ui/useAiloraDialog.js';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { ThemeId } from '@ailora/design-tokens';
-import {
-  DeclarativeAnswerRecordSchema,
-  DeclarativeUiComponentSchema,
-  validateDeclarativeAnswer,
-  MICRO_CARD_SANDBOX,
-  type DeclarativeAnswerPayload,
-  type DeclarativeAnswerRecord,
-  type TurnErrorState,
+import type {
+  DeclarativeAnswerPayload,
+  DeclarativeAnswerRecord,
+  TurnErrorState,
 } from '@ailora/protocol';
-import { ailoraApi, ApiRequestError } from '../lib/api.js';
+import { ApiRequestError } from '../lib/api.js';
 import { formatLocalizedError } from '../lib/errors.js';
 import {
   buildWaitQueue,
@@ -80,16 +61,13 @@ import {
   resolveDownloadOptions,
   type ArtifactExportFormat,
 } from '../lib/artifact-download.js';
-import { buildSandboxedBoardDocument } from '../lib/board-bridge.js';
 import { capabilityLabel } from '../lib/capability-labels.js';
 import { formatApprovalProvenance } from '../lib/approval-provenance.js';
-import { getCopy, pickLocaleList, pickLocaleText, type CopyBundle } from '../lib/i18n.js';
-import { formatChatCopy, formatElicitationPolicy, formatRiskTier } from '../lib/copy/chat.js';
+import { pickLocaleList, pickLocaleText, type CopyBundle } from '../lib/i18n.js';
+import { formatChatCopy } from '../lib/copy/chat.js';
 import { renderLiteraryMarkdown } from '../lib/markdown.js';
-import { prefersReducedMotion, THEME_OPTIONS } from '../lib/theme.js';
+import { prefersReducedMotion } from '../lib/theme.js';
 import { SoftScrollArea } from './SoftScroll.js';
-import { SandboxedHtmlFrame } from './SandboxedHtmlFrame.js';
-import { DeclarativeBlockCard } from './DeclarativeBlockCard.js';
 import {
   ElicitationFields,
   cleanElicitationValues,
@@ -101,20 +79,34 @@ import type {
   ComposerContextRef,
   ContentBlock,
   EphemeralSlipPayload,
-  InteractionQuestion,
   LocaleCode,
   MessageAttachmentRef,
   MessageQuote,
   MessageRecord,
-  OfficePreviewPayload,
 } from '../lib/types.js';
+import { resetBoardPreviewCache } from './chat/BoardPreviewCard.js';
+import { ContentBlockRenderer } from './chat/ContentBlockRenderer.js';
+import { InlineStreamFileCard } from './chat/InlineStreamFileCard.js';
+import { StreamOverlays } from './chat/StreamOverlays.js';
+import {
+  BrowserSessionSlipCard,
+  PluginSlipCard,
+  ProposalSlipCard,
+  RoutineSetupSlipCard,
+} from './chat/slips/SlipCards.js';
+import {
+  collectDeliveryItems,
+  normalizeSlipQuestions,
+  parseContentJson,
+  type DeliveryGroupItem,
+  type LightboxGalleryState,
+  type ParsedDialogueOrSlip,
+} from './chat/stream-parsing.js';
+
+export { collectDeliveryItems, resetBoardPreviewCache };
 
 const CheckpointCard = lazy(() =>
   import('./CheckpointCard.js').then((module) => ({ default: module.CheckpointCard })),
-);
-
-const BundlePreviewFrame = lazy(() =>
-  import('./BundlePreviewFrame.js').then((module) => ({ default: module.BundlePreviewFrame })),
 );
 
 export interface ChatStreamProps {
@@ -202,701 +194,7 @@ export interface ChatStreamProps {
     ((sessionId: string, action: 'takeover' | 'handback' | 'stop') => void) | undefined;
 }
 
-interface ParsedDialogueOrSlip {
-  readonly text?: string | undefined;
-  readonly quote?: MessageQuote | undefined;
-  readonly attachments?: readonly MessageAttachmentRef[] | undefined;
-  readonly refs?: readonly ComposerContextRef[] | undefined;
-  readonly blocks?: readonly ContentBlock[] | undefined;
-  readonly blockAnswers?: Readonly<Record<string, unknown>> | undefined;
-  readonly slip?: EphemeralSlipPayload | undefined;
-}
-
-interface LightboxGalleryState {
-  readonly items: readonly {
-    readonly url: string;
-    readonly video_url?: string | undefined;
-    readonly label?: string | undefined;
-    readonly caption?: string | undefined;
-  }[];
-  readonly index: number;
-}
-
-type DeliveryGroupBlock = Extract<ContentBlock, { type: 'delivery_group' }>;
-type DeliveryGroupItem = DeliveryGroupBlock['items'][number];
-
-interface WorkerDeliveryGroup {
-  readonly label: string;
-  readonly items: readonly DeliveryGroupItem[];
-}
-
-/**
- * Collects delivery cards for a message from its existing block shapes: canonical worker
- * `delivery_group.items` plus standalone `file` blocks that reference a Collection item.
- * This is a pure display mapping — it never mutates or forges delivery_group/run metadata.
- */
-export function collectDeliveryItems(blocks: readonly ContentBlock[]): DeliveryGroupItem[] {
-  const items: DeliveryGroupItem[] = [];
-  for (const block of blocks) {
-    if (block.type === 'delivery_group') {
-      items.push(...block.items);
-      continue;
-    }
-    if (block.type === 'file' && block.library_item_id) {
-      items.push({
-        library_item_id: block.library_item_id,
-        title: block.title,
-        kind: 'file',
-        mime_type: block.mime_type,
-        ...(block.bytes !== undefined ? { bytes: block.bytes } : {}),
-      });
-    }
-  }
-  return items;
-}
-
-function groupDeliveryItemsByWorker(items: readonly DeliveryGroupItem[]): WorkerDeliveryGroup[] {
-  const groups = new Map<string, { label: string; items: DeliveryGroupItem[] }>();
-  for (const item of items) {
-    const key = item.worker_label?.trim() ?? '';
-    const existing = groups.get(key);
-    if (existing) {
-      existing.items.push(item);
-    } else {
-      groups.set(key, { label: key, items: [item] });
-    }
-  }
-  return [...groups.values()];
-}
-
-function classifyAttachmentVisualKind(
-  mimeType: string,
-  title: string,
-): 'image' | 'video' | 'audio' | 'table' | 'slides' | 'pdf' | 'doc' | 'file' {
-  const mime = mimeType.toLowerCase();
-  const name = title.toLowerCase();
-  if (mime.startsWith('image/') || /\.(?:png|jpe?g|gif|webp|svg)$/i.test(name)) return 'image';
-  if (mime.startsWith('video/') || /\.(?:mp4|webm|mov)$/i.test(name)) return 'video';
-  if (mime.startsWith('audio/') || /\.(?:mp3|wav|ogg|m4a)$/i.test(name)) return 'audio';
-  if (mime === 'application/pdf' || name.endsWith('.pdf')) return 'pdf';
-  if (
-    mime.includes('spreadsheet') ||
-    mime.includes('excel') ||
-    mime.includes('csv') ||
-    /\.(?:xlsx|xls|csv|tsv)$/i.test(name)
-  ) {
-    return 'table';
-  }
-  if (
-    mime.includes('presentation') ||
-    mime.includes('powerpoint') ||
-    /\.(?:pptx|ppt)$/i.test(name)
-  ) {
-    return 'slides';
-  }
-  if (
-    mime.includes('markdown') ||
-    mime.includes('wordprocessing') ||
-    mime.startsWith('text/') ||
-    /\.(?:md|txt|docx|doc|json|html?)$/i.test(name)
-  ) {
-    return 'doc';
-  }
-  return 'file';
-}
-
-function InlineStreamFileCard({
-  title,
-  mimeType,
-  bytes,
-  summary,
-  libraryItemId,
-  url,
-  locale,
-  onOpenAttachment,
-  onOpenImageLightbox,
-}: {
-  readonly title: string;
-  readonly mimeType: string;
-  readonly bytes?: number | undefined;
-  readonly summary?: string | undefined;
-  readonly libraryItemId?: string | undefined;
-  readonly url?: string | undefined;
-  readonly locale: LocaleCode;
-  readonly onOpenAttachment?: ((libraryItemId: string) => void) | undefined;
-  readonly onOpenImageLightbox: (imgUrl: string, label: string) => void;
-}) {
-  const copy = getCopy(locale);
-  const [preview, setPreview] = useState<OfficePreviewPayload | null>(null);
-  const kind = classifyAttachmentVisualKind(mimeType, title);
-  const rawSrc = libraryItemId
-    ? `/api/library/${encodeURIComponent(libraryItemId)}/raw`
-    : isSafeHttpOrRelativeUrl(url);
-
-  if (kind === 'image' && rawSrc) {
-    return (
-      <div className="inline-flex flex-col gap-1">
-        <button
-          type="button"
-          onClick={() => onOpenImageLightbox(rawSrc, title)}
-          className="border-0 bg-transparent p-0 cursor-pointer rounded-2xl overflow-hidden block shadow-card"
-        >
-          <img
-            src={rawSrc}
-            alt={title}
-            width={280}
-            height={210}
-            loading="lazy"
-            decoding="async"
-            className="w-auto h-auto max-h-60 max-w-[280px] object-contain rounded-2xl block"
-          />
-        </button>
-      </div>
-    );
-  }
-
-  if (kind === 'video' && rawSrc) {
-    return (
-      <figure className="content-block-figure max-w-[360px]">
-        <video
-          controls
-          preload="metadata"
-          src={rawSrc}
-          className="w-full max-h-64 rounded-2xl bg-black/5 block"
-        />
-        <figcaption className="mt-1 flex items-center justify-between gap-2 text-xs text-[var(--ailora-text-muted)]">
-          <span className="truncate">{title}</span>
-          {libraryItemId && onOpenAttachment ? (
-            <button
-              type="button"
-              onClick={() => onOpenAttachment(libraryItemId)}
-              className="border-0 bg-transparent p-0 text-xs cursor-pointer underline"
-              style={{ color: 'var(--ailora-accent-seal)' }}
-            >
-              {copy.chat.fileOpen}
-            </button>
-          ) : null}
-        </figcaption>
-      </figure>
-    );
-  }
-
-  if (kind === 'audio' && rawSrc) {
-    return (
-      <div className="content-block-card max-w-[340px]">
-        <div className="flex items-center justify-between gap-2 text-xs font-medium mb-1.5 text-[var(--ailora-text-secondary)]">
-          <span className="inline-flex items-center gap-1.5 min-w-0">
-            <Volume2 size={16} aria-hidden="true" />
-            <span className="truncate">{title}</span>
-          </span>
-        </div>
-        <audio controls src={rawSrc} className="w-full h-9" />
-      </div>
-    );
-  }
-
-  const isDocCard = Boolean(libraryItemId && kind === 'doc');
-  const extBadge =
-    /\.([a-z0-9]+)$/i.exec(title.trim())?.[1]?.toUpperCase() ??
-    (kind === 'table' ? 'XLSX' : kind === 'slides' ? 'PPTX' : kind === 'pdf' ? 'PDF' : 'DOC');
-  const IconComp =
-    kind === 'table'
-      ? FileSpreadsheet
-      : kind === 'slides'
-        ? Presentation
-        : kind === 'video'
-          ? Film
-          : FileText;
-
-  useEffect(() => {
-    if (!isDocCard || !libraryItemId || summary || (bytes !== undefined && bytes > 512_000)) {
-      return;
-    }
-    if (typeof ailoraApi?.getLibraryPreview !== 'function') return;
-    let active = true;
-    void ailoraApi
-      .getLibraryPreview(libraryItemId)
-      .then((res) => {
-        if (active && res) setPreview(res);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [bytes, isDocCard, libraryItemId, summary]);
-
-  const docExcerpt = useMemo(() => {
-    if (!preview) return { heading: undefined, body: undefined };
-    if (preview.kind === 'text') {
-      const lines = preview.text
-        .slice(0, 1400)
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter((l) => l.length > 0 && !/^[-*_]{3,}$/.test(l) && !l.startsWith('```'));
-      let heading: string | undefined;
-      const bodyParts: string[] = [];
-      for (const line of lines) {
-        if (!heading && /^#{1,3}\s+/.test(line)) {
-          heading = line.replace(/^#{1,3}\s+/, '').trim();
-          continue;
-        }
-        const cleaned = line
-          .replace(/^#+\s+/, '')
-          .replace(/^>\s?/, '')
-          .replace(/\*\*([^*]+)\*\*/g, '$1')
-          .replace(/`([^`]+)`/g, '$1')
-          .trim();
-        if (cleaned) bodyParts.push(cleaned);
-        if (bodyParts.join(' ').length >= 160) break;
-      }
-      return {
-        heading,
-        body: bodyParts.join(' ').slice(0, 160) || undefined,
-      };
-    }
-    if (preview.kind === 'document') {
-      return {
-        heading: undefined,
-        body: preview.paragraphs.slice(0, 2).join(' ').slice(0, 160) || undefined,
-      };
-    }
-    return { heading: undefined, body: undefined };
-  }, [preview]);
-
-  const docTilt = useTiltSpotlight<HTMLButtonElement>();
-
-  const openItemFull = () => {
-    if (libraryItemId && onOpenAttachment) {
-      onOpenAttachment(libraryItemId);
-    } else if (rawSrc) {
-      window.open(rawSrc, '_blank', 'noopener,noreferrer');
-    }
-  };
-
-  if (isDocCard) {
-    const displayTitle =
-      docExcerpt.heading || title.replace(/\.(?:md|markdown|txt|docx?|html?)$/i, '') || title;
-    const excerptLine = docExcerpt.body || summary;
-    return (
-      <button
-        type="button"
-        onClick={openItemFull}
-        ref={docTilt.ref}
-        onPointerMove={docTilt.onPointerMove}
-        onPointerLeave={docTilt.onPointerLeave}
-        className="deliverable-doc-card tilt-spotlight"
-        aria-label={`${copy.chat.openItemAriaPrefix}${title}`}
-      >
-        <span className="deliverable-doc-body">
-          <span className="deliverable-doc-title">{displayTitle}</span>
-          {excerptLine ? (
-            <span className="deliverable-doc-excerpt">{excerptLine}</span>
-          ) : (
-            <span
-              className="deliverable-doc-excerpt deliverable-doc-placeholder"
-              aria-hidden="true"
-            >
-              <span className="deliverable-doc-placeholder-line" />
-              <span className="deliverable-doc-placeholder-line" />
-            </span>
-          )}
-        </span>
-        <span className="deliverable-doc-foot">
-          <span className="deliverable-doc-badge">{extBadge}</span>
-          <span className="deliverable-doc-name">{title}</span>
-        </span>
-      </button>
-    );
-  }
-
-  return (
-    <div className="w-full max-w-[460px] space-y-2">
-      <div className="content-block-file-pill justify-between">
-        <button
-          type="button"
-          onClick={openItemFull}
-          className="flex items-center gap-2.5 min-w-0 flex-1 border-0 bg-transparent p-0 text-left cursor-pointer"
-        >
-          <span
-            className="w-8 h-8 rounded-xl shrink-0 inline-flex items-center justify-center"
-            style={{
-              background: 'var(--ailora-surface-subtle)',
-              color:
-                kind === 'table'
-                  ? 'var(--ailora-accent-sage)'
-                  : kind === 'slides'
-                    ? 'var(--ailora-accent-seal)'
-                    : 'var(--ailora-accent-indigo)',
-            }}
-          >
-            <IconComp size={16} aria-hidden="true" />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-xs font-medium truncate text-[var(--ailora-text-primary)]">
-              {title}
-            </span>
-            <span className="block text-xs truncate text-[var(--ailora-text-muted)]">
-              {[extBadge, summary].filter(Boolean).join(' · ')}
-            </span>
-          </span>
-        </button>
-      </div>
-    </div>
-  );
-}
-
-type BoardListResult = Awaited<ReturnType<typeof ailoraApi.listBoards>>;
-let previewBoardsCache: { readonly at: number; readonly promise: Promise<BoardListResult> } | null =
-  null;
-
-/** Test/account-switch reset for the short-lived shared board-identity lookup. */
-export function resetBoardPreviewCache(): void {
-  previewBoardsCache = null;
-}
-
-function loadBoardsForPreview(): Promise<BoardListResult> {
-  const now = Date.now();
-  if (!previewBoardsCache || now - previewBoardsCache.at > 2000) {
-    const promise = ailoraApi.listBoards();
-    previewBoardsCache = { at: now, promise };
-    promise.catch(() => {
-      if (previewBoardsCache?.promise === promise) previewBoardsCache = null;
-    });
-  }
-  return previewBoardsCache.promise;
-}
-
-function BoardPreviewCard({
-  block,
-  locale,
-  onOpenBoard,
-}: {
-  readonly block: Extract<ContentBlock, { type: 'board_preview' }>;
-  readonly locale: LocaleCode;
-  readonly onOpenBoard?: ((boardId: string) => void) | undefined;
-}) {
-  const copy = getCopy(locale);
-  const isBundle = block.presentation_surface === 'app_bundle';
-  const [previewHtml, setPreviewHtml] = useState<string | null>(null);
-  const [resolvedLibId, setResolvedLibId] = useState<string | null>(block.library_item_id ?? null);
-
-  useEffect(() => {
-    let active = true;
-    const loadPreview = async () => {
-      let libId = block.library_item_id;
-      let inlineConfigHtml = '';
-      try {
-        const boards = await loadBoardsForPreview();
-        const board = boards.items.find((item) => item.id === block.board_id);
-        if (board) {
-          libId = libId ?? board.entry_library_item_id ?? undefined;
-          try {
-            const parsed = JSON.parse(board.config_json) as { html?: unknown };
-            if (typeof parsed.html === 'string' && parsed.html.trim()) {
-              inlineConfigHtml = parsed.html;
-            }
-          } catch {
-            // ignore invalid config_json
-          }
-        }
-      } catch {
-        libId = libId ?? undefined;
-      }
-      if (!isBundle && inlineConfigHtml) {
-        if (active) setPreviewHtml(inlineConfigHtml);
-        if (libId && active) setResolvedLibId(libId);
-        return;
-      }
-      if (!libId) return;
-      if (active) setResolvedLibId(libId);
-      if (isBundle) return;
-      const raw = await ailoraApi.getLibraryRawText(libId);
-      if (active && raw.trim()) setPreviewHtml(raw);
-    };
-    void loadPreview().catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [block.board_id, block.library_item_id, isBundle]);
-
-  const pendingCheck = block.acceptance_status === 'env_unavailable';
-  const previewSrcDoc = previewHtml
-    ? buildSandboxedBoardDocument(
-        block.board_id,
-        block.title,
-        previewHtml,
-        ((typeof document !== 'undefined' && document.documentElement.dataset['theme']) as
-          ThemeId | undefined) ?? 'cotton-paper',
-        {},
-        [],
-        { preview: true },
-      )
-    : '';
-
-  return (
-    <CardContainer containerClassName="board-preview-3d-shell">
-      <CardBody className="relative">
-        <div
-          className="deliverable-doc-card board-preview-card"
-          role="button"
-          tabIndex={0}
-          aria-label={`${copy.chat.openApp} ${block.title}${pendingCheck ? ` · ${copy.chat.pendingCheckBadge}` : ''}`}
-          onClick={() => onOpenBoard?.(block.board_id)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault();
-              onOpenBoard?.(block.board_id);
-            }
-          }}
-        >
-          <span className="board-preview-thumb" aria-hidden="true">
-            {isBundle && resolvedLibId ? (
-              <Suspense
-                fallback={<span className="board-preview-placeholder" aria-hidden="true" />}
-              >
-                <BundlePreviewFrame
-                  libraryItemId={resolvedLibId}
-                  title={block.title}
-                  copy={copy}
-                  frameClassName="board-preview-frame"
-                  tabIndex={-1}
-                  showNotice={false}
-                />
-              </Suspense>
-            ) : previewHtml ? (
-              <SandboxedHtmlFrame
-                title=""
-                html={previewSrcDoc}
-                sandbox={MICRO_CARD_SANDBOX}
-                tabIndex={-1}
-                loading="lazy"
-                scrolling="no"
-                className="board-preview-frame"
-              />
-            ) : (
-              <span className="board-preview-placeholder">
-                <span className="ailora-serif text-sm opacity-75">{block.title}</span>
-              </span>
-            )}
-          </span>
-        </div>
-        {pendingCheck ? (
-          <CardItem
-            translateZ={36}
-            className="pointer-events-none"
-            style={{ position: 'absolute', left: 10, top: 10, zIndex: 10 }}
-          >
-            <span
-              className="board-preview-pending"
-              style={{
-                margin: 0,
-                borderRadius: 999,
-                background: 'color-mix(in srgb, var(--ailora-surface-elevated) 92%, transparent)',
-                backdropFilter: 'blur(8px)',
-              }}
-            >
-              <AlertCircle size={13} aria-hidden="true" />
-              <span>{copy.chat.pendingCheckBadge}</span>
-            </span>
-          </CardItem>
-        ) : null}
-        <CardItem translateZ={48} className="board-preview-open-pill" aria-hidden="true">
-          <span>{copy.chat.openApp}</span>
-          <ExternalLink size={13} className="shrink-0" />
-        </CardItem>
-      </CardBody>
-    </CardContainer>
-  );
-}
-
-function isSafeHttpOrRelativeUrl(raw: string | undefined): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (trimmed.startsWith('/')) return trimmed;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.toString();
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function parseContentJson(raw: string): ParsedDialogueOrSlip {
-  try {
-    const obj = JSON.parse(raw) as Record<string, unknown>;
-    if (
-      Array.isArray(obj.questions) ||
-      (typeof obj.kind === 'string' && typeof obj.id === 'string')
-    ) {
-      return { slip: obj as unknown as EphemeralSlipPayload };
-    }
-    const attachments = Array.isArray(obj.attachments)
-      ? (obj.attachments as MessageAttachmentRef[])
-      : undefined;
-    const refs = Array.isArray(obj.refs) ? (obj.refs as ComposerContextRef[]) : undefined;
-    const quote =
-      obj.quote && typeof obj.quote === 'object' ? (obj.quote as MessageQuote) : undefined;
-    const blocks = Array.isArray(obj.blocks) ? (obj.blocks as ContentBlock[]) : undefined;
-    const blockAnswers =
-      obj.block_answers &&
-      typeof obj.block_answers === 'object' &&
-      !Array.isArray(obj.block_answers)
-        ? (obj.block_answers as Record<string, unknown>)
-        : undefined;
-    return {
-      text: typeof obj.text === 'string' ? obj.text : String(obj.content ?? ''),
-      ...(quote ? { quote } : {}),
-      ...(attachments && attachments.length > 0 ? { attachments } : {}),
-      ...(refs && refs.length > 0 ? { refs } : {}),
-      ...(blocks && blocks.length > 0 ? { blocks } : {}),
-      ...(blockAnswers ? { blockAnswers } : {}),
-    };
-  } catch {
-    return { text: raw };
-  }
-}
-
-function normalizeSlipQuestions(
-  slip: EphemeralSlipPayload,
-  copy: CopyBundle,
-): InteractionQuestion[] {
-  if (Array.isArray(slip.questions) && slip.questions.length > 0) {
-    return slip.questions.filter((q) => {
-      if (q.kind === 'single_select' || q.kind === 'multi_select' || q.kind === 'theme') {
-        return Array.isArray(q.options) && q.options.length >= 2;
-      }
-      return true;
-    });
-  }
-
-  if (slip.kind === 'theme') {
-    return [
-      {
-        id: 'q_theme',
-        prompt: slip.prompt ?? slip.title ?? copy.chat.themePrompt,
-        kind: 'theme',
-        required: true,
-        options: THEME_OPTIONS.filter((t) => t.id !== 'system').map((t) => ({
-          id: t.id,
-          label: copy.common.themeLabels[t.id] ?? t.id,
-          preview_color: t.dotColor,
-        })),
-      },
-    ];
-  }
-
-  if (
-    (slip.kind === 'choice' || slip.kind === 'multi') &&
-    slip.options &&
-    slip.options.length >= 2
-  ) {
-    return [
-      {
-        id: 'q1',
-        prompt: slip.prompt ?? slip.title ?? copy.chat.chooseOnePrompt,
-        kind: slip.kind === 'multi' ? 'multi_select' : 'single_select',
-        required: true,
-        options: slip.options.map((o) => ({
-          id: o.id,
-          label: o.label,
-          ...(o.note ? { meta: o.note } : {}),
-        })),
-      },
-    ];
-  }
-
-  return [];
-}
-
-function renderChartBlock(block: Extract<ContentBlock, { type: 'chart' }>) {
-  const maxVal = Math.max(1, ...block.series.map((s) => Math.abs(s.value)));
-  return (
-    <div className="content-block-card">
-      <div className="ailora-serif text-sm font-medium mb-2.5 text-[var(--ailora-text-primary)]">
-        {block.title}
-      </div>
-      {block.chart_kind === 'line' ? (
-        <svg
-          viewBox="0 0 320 112"
-          className="w-full h-28 overflow-visible"
-          role="img"
-          aria-label={block.title}
-        >
-          {(() => {
-            const pts = block.series.map((pt, idx) => {
-              const x =
-                block.series.length === 1
-                  ? 160
-                  : 18 + (idx * (320 - 36)) / Math.max(1, block.series.length - 1);
-              const y = 92 - (Math.max(0, pt.value) / maxVal) * 70;
-              return { x, y, pt };
-            });
-            const polyline = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-            return (
-              <>
-                <polyline
-                  fill="none"
-                  stroke="var(--ailora-accent-seal)"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  points={polyline}
-                />
-                {pts.map((p, idx) => (
-                  <g key={`${p.pt.label}-${idx}`}>
-                    <circle cx={p.x} cy={p.y} r="3.4" fill="var(--ailora-accent-seal)" />
-                    <text
-                      x={p.x}
-                      y="108"
-                      textAnchor="middle"
-                      fontSize="9.5"
-                      fill="var(--ailora-text-muted)"
-                    >
-                      {p.pt.label.slice(0, 8)}
-                    </text>
-                  </g>
-                ))}
-              </>
-            );
-          })()}
-        </svg>
-      ) : (
-        <div className="space-y-1.5">
-          {block.series.map((pt, idx) => {
-            const pct = Math.max(
-              4,
-              Math.min(100, Math.round((Math.max(0, pt.value) / maxVal) * 100)),
-            );
-            return (
-              <div key={`${pt.label}-${idx}`} className="flex items-center gap-2 text-xs">
-                <span className="w-20 shrink-0 truncate text-[var(--ailora-text-secondary)]">
-                  {pt.label}
-                </span>
-                <div className="flex-1 h-2.5 rounded-full overflow-hidden bg-[var(--ailora-surface-subtle)]">
-                  <div
-                    className="h-full rounded-full"
-                    style={{
-                      width: `${pct}%`,
-                      background: 'var(--ailora-accent-seal)',
-                    }}
-                  />
-                </div>
-                <span className="w-12 shrink-0 text-right tabular-nums text-[var(--ailora-text-muted)]">
-                  {pt.value}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function ChatStream({
+export const ChatStream = memo(function ChatStream({
   threadId,
   messages,
   streamingText,
@@ -1411,339 +709,21 @@ export function ChatStream({
     idx: number,
     msg: MessageRecord,
     parsed: ParsedDialogueOrSlip,
-  ) => {
-    switch (block.type) {
-      case 'text':
-        return <div key={`blk-${idx}`}>{renderLiteraryMarkdown(block.text)}</div>;
-      case 'image':
-        return (
-          <figure key={`blk-${idx}`} className="content-block-figure">
-            <button
-              type="button"
-              onClick={() =>
-                setLightbox({
-                  items: [
-                    {
-                      url: block.url,
-                      ...(block.alt ? { label: block.alt } : {}),
-                      ...(block.caption ? { caption: block.caption } : {}),
-                    },
-                  ],
-                  index: 0,
-                })
-              }
-              className="border-0 bg-transparent p-0 cursor-pointer block rounded-2xl overflow-hidden"
-            >
-              <img
-                src={block.url}
-                alt={block.alt ?? block.caption ?? copy.chat.companionArtworkAlt}
-                width={640}
-                height={480}
-                loading="lazy"
-                decoding="async"
-                className="w-auto h-auto max-h-72 max-w-full rounded-2xl object-cover block"
-              />
-            </button>
-            {block.caption ? (
-              <figcaption className="mt-1.5 text-xs text-[var(--ailora-text-muted)]">
-                {block.caption}
-              </figcaption>
-            ) : null}
-          </figure>
-        );
-      case 'gallery': {
-        const reducedMotion = prefersReducedMotion();
-        return (
-          <div key={`blk-${idx}`} className="content-block-gallery-wrap">
-            {block.title ? (
-              <div className="ailora-serif text-sm font-medium mb-2 text-[var(--ailora-text-primary)]">
-                {block.title}
-              </div>
-            ) : null}
-            <div className="content-block-gallery">
-              {block.images.map((img, iIdx) => {
-                const videoUrl = (img as { video_url?: string | undefined }).video_url;
-                return (
-                  <button
-                    key={`${img.url}-${iIdx}`}
-                    type="button"
-                    onClick={() =>
-                      setLightbox({
-                        items: block.images.map((it) => {
-                          const vUrl = (it as { video_url?: string | undefined }).video_url;
-                          return {
-                            url: it.url,
-                            ...(vUrl ? { video_url: vUrl } : {}),
-                            ...(it.label ? { label: it.label } : {}),
-                            ...(it.caption ? { caption: it.caption } : {}),
-                          };
-                        }),
-                        index: iIdx,
-                      })
-                    }
-                    className="content-block-gallery-tile"
-                  >
-                    {videoUrl && !reducedMotion ? (
-                      <video
-                        src={videoUrl}
-                        poster={img.url}
-                        preload="metadata"
-                        muted
-                        loop
-                        autoPlay
-                        playsInline
-                        aria-label={
-                          img.caption ??
-                          img.label ??
-                          formatChatCopy(copy.chat.galleryStateAlt, { index: iIdx + 1 })
-                        }
-                        className="w-full aspect-square object-cover rounded-xl block"
-                      />
-                    ) : (
-                      <img
-                        src={img.url}
-                        alt={
-                          img.caption ??
-                          img.label ??
-                          formatChatCopy(copy.chat.galleryImageAlt, { index: iIdx + 1 })
-                        }
-                        width={400}
-                        height={400}
-                        loading="lazy"
-                        decoding="async"
-                        className="w-full aspect-square object-cover rounded-xl block"
-                      />
-                    )}
-                    {img.label ? (
-                      <span className="mt-1.5 block text-xs font-medium text-[var(--ailora-text-secondary)] truncate">
-                        {img.label}
-                      </span>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        );
-      }
-      case 'video':
-        return (
-          <figure key={`blk-${idx}`} className="content-block-figure">
-            <video
-              controls
-              preload="metadata"
-              poster={block.poster_url}
-              src={block.url}
-              className="w-full max-h-72 rounded-2xl bg-black/5"
-            />
-            {block.caption ? (
-              <figcaption className="mt-1.5 text-xs text-[var(--ailora-text-muted)]">
-                {block.caption}
-              </figcaption>
-            ) : null}
-          </figure>
-        );
-      case 'audio':
-        return (
-          <div key={`blk-${idx}`} className="content-block-card">
-            <div className="flex items-center gap-2 text-xs font-medium mb-2 text-[var(--ailora-text-secondary)]">
-              <Volume2 size={16} aria-hidden="true" />
-              <span>{block.title ?? copy.chat.audioNoteFallback}</span>
-            </div>
-            <audio controls src={block.url} className="w-full" />
-          </div>
-        );
-      case 'file': {
-        return (
-          <InlineStreamFileCard
-            key={`blk-${idx}`}
-            title={block.title}
-            mimeType={block.mime_type}
-            bytes={block.bytes}
-            summary={block.summary}
-            libraryItemId={block.library_item_id}
-            url={block.url}
-            locale={locale}
-            onOpenAttachment={onOpenAttachment}
-            onOpenImageLightbox={(imgUrl, label) =>
-              setLightbox({ items: [{ url: imgUrl, label }], index: 0 })
-            }
-          />
-        );
-      }
-      case 'delivery_group': {
-        const allItems = block.items;
-        const previewItems = allItems.length > 3 ? allItems.slice(0, 3) : allItems;
-        const previewGroups = groupDeliveryItemsByWorker(previewItems);
-        const showWorkerHeaders = previewGroups.length > 1;
-        const renderCard = (item: DeliveryGroupItem, keySuffix: string) => (
-          <InlineStreamFileCard
-            key={`${item.library_item_id}-${keySuffix}`}
-            title={item.title}
-            mimeType={item.mime_type ?? ''}
-            bytes={item.bytes}
-            libraryItemId={item.library_item_id}
-            locale={locale}
-            onOpenAttachment={onOpenAttachment}
-            onOpenImageLightbox={(imgUrl, label) =>
-              setLightbox({ items: [{ url: imgUrl, label }], index: 0 })
-            }
-          />
-        );
-        return (
-          <div
-            key={`blk-${idx}`}
-            className="delivery-group"
-            data-group-id={block.group_id}
-            data-total={allItems.length}
-            data-acceptance-status={block.acceptance_status}
-          >
-            {block.acceptance_status === 'env_unavailable' ? (
-              <div className="delivery-group-pending" role="note">
-                <AlertCircle size={14} aria-hidden="true" />
-                <span>{copy.chat.pendingCheckBadge}</span>
-              </div>
-            ) : null}
-            {previewGroups.map((group, groupIdx) => (
-              <section
-                key={`${group.label || 'root'}-${groupIdx}`}
-                className="delivery-group-section"
-              >
-                {showWorkerHeaders ? (
-                  <div className="delivery-group-worker-label">{group.label || 'Ailora'}</div>
-                ) : null}
-                <div className="delivery-group-grid" data-count={group.items.length}>
-                  {group.items.map((item, itemIdx) =>
-                    renderCard(item, `preview-${groupIdx}-${itemIdx}`),
-                  )}
-                </div>
-              </section>
-            ))}
-            {allItems.length > 3 ? (
-              <button
-                type="button"
-                className="delivery-group-more-btn"
-                onClick={() => setDeliveryOverlay({ groupId: block.group_id, items: allItems })}
-              >
-                {formatChatCopy(copy.chat.deliveryMore, { count: allItems.length - 3 })}
-              </button>
-            ) : null}
-          </div>
-        );
-      }
-      case 'board_preview':
-        return (
-          <BoardPreviewCard
-            key={`blk-${idx}`}
-            block={block}
-            locale={locale}
-            onOpenBoard={onOpenBoard}
-          />
-        );
-      case 'comparison_table':
-      case 'slider':
-      case 'rating': {
-        const parsedBlock = DeclarativeUiComponentSchema.safeParse(block);
-        if (!parsedBlock.success) return null;
-        const rawAnswer = parsed.blockAnswers?.[parsedBlock.data.id];
-        const parsedAnswer =
-          rawAnswer === undefined ? null : DeclarativeAnswerRecordSchema.safeParse(rawAnswer);
-        const existingAnswer =
-          parsedAnswer?.success &&
-          parsedAnswer.data.block_id === parsedBlock.data.id &&
-          parsedAnswer.data.type === parsedBlock.data.type &&
-          validateDeclarativeAnswer(parsedBlock.data, parsedAnswer.data).ok
-            ? parsedAnswer.data
-            : undefined;
-        return (
-          <DeclarativeBlockCard
-            key={`blk-${idx}`}
-            block={parsedBlock.data}
-            existingAnswer={existingAnswer}
-            copy={copy.chat}
-            locale={locale}
-            onSubmit={
-              onSubmitDeclarativeAnswer
-                ? (payload) => onSubmitDeclarativeAnswer(msg.id, parsedBlock.data.id, payload)
-                : undefined
-            }
-          />
-        );
-      }
-      case 'table':
-        return (
-          <div key={`blk-${idx}`} className="content-block-card overflow-x-auto">
-            {block.title ? (
-              <div className="ailora-serif text-sm font-medium mb-2 text-[var(--ailora-text-primary)]">
-                {block.title}
-              </div>
-            ) : null}
-            <table className="w-full border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-[var(--ailora-border-strong)]">
-                  {block.headers.map((h, hIdx) => (
-                    <th
-                      key={`th-${hIdx}`}
-                      className="text-left py-1.5 px-2 font-medium text-[var(--ailora-text-secondary)]"
-                    >
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {block.rows.map((row, rIdx) => (
-                  <tr
-                    key={`tr-${rIdx}`}
-                    className="border-b border-[var(--ailora-border-subtle)] last:border-0"
-                  >
-                    {row.map((cell, cIdx) => (
-                      <td
-                        key={`td-${rIdx}-${cIdx}`}
-                        className="py-1.5 px-2 text-[var(--ailora-text-primary)]"
-                      >
-                        {cell}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        );
-      case 'chart':
-        return <div key={`blk-${idx}`}>{renderChartBlock(block)}</div>;
-      case 'citation': {
-        const safeHref = isSafeHttpOrRelativeUrl(block.source_uri);
-        return (
-          <div key={`blk-${idx}`} className="content-block-citation">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[var(--ailora-text-primary)] truncate">
-                {block.title}
-              </span>
-              {safeHref ? (
-                <a
-                  href={safeHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs shrink-0 text-[var(--ailora-accent-seal)] no-underline"
-                >
-                  <ExternalLink size={16} aria-hidden="true" />
-                </a>
-              ) : null}
-            </div>
-            {block.snippet ? (
-              <p className="mt-1 text-xs text-[var(--ailora-text-secondary)] line-clamp-2">
-                {block.snippet}
-              </p>
-            ) : null}
-          </div>
-        );
-      }
-      default:
-        return null;
-    }
-  };
+  ) => (
+    <ContentBlockRenderer
+      key={`blk-${idx}`}
+      block={block}
+      msg={msg}
+      parsed={parsed}
+      copy={copy}
+      locale={locale}
+      onOpenAttachment={onOpenAttachment}
+      onOpenBoard={onOpenBoard}
+      onSubmitDeclarativeAnswer={onSubmitDeclarativeAnswer}
+      onOpenLightbox={setLightbox}
+      onOpenDeliveryOverlay={setDeliveryOverlay}
+    />
+  );
 
   const renderQuestionCard = (
     msg: MessageRecord,
@@ -2349,576 +1329,71 @@ export function ChatStream({
         if (slip.status === 'ended' || slip.card_state === 'ended' || dismissedIds.has(msg.id)) {
           return <div key={msg.id} data-message-id={msg.id} style={{ display: 'none' }} />;
         }
-        const sessionId = slip.session_id;
-        const cardStateLabel =
-          slip.card_state === 'waiting_for_you'
-            ? copy.browserWaiting
-            : slip.card_state === 'paused'
-              ? copy.browserPaused
-              : copy.browserBrowsing;
-        if (minimizedBrowserIds.has(msg.id)) {
-          return wrapSlipRow(
-            <div
-              className="browser-minimized-chip"
-              data-testid="browser-session-minimized"
-              data-session-id={sessionId ?? ''}
-            >
-              <span className="truncate font-medium">
-                {slip.title || slip.site || copy.browserDialogTitle}
-              </span>
-              <span style={{ color: 'var(--ailora-text-muted)' }}>· {cardStateLabel}</span>
-              <span className="browser-minimized-actions">
-                {sessionId && onInspectBrowserSession ? (
-                  <button
-                    type="button"
-                    className="browser-minimized-btn"
-                    onClick={() => onInspectBrowserSession(sessionId)}
-                  >
-                    {copy.browserView}
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="browser-minimized-btn"
-                  onClick={() =>
-                    setMinimizedBrowserIds((prev) => {
-                      const next = new Set(prev);
-                      next.delete(msg.id);
-                      return next;
-                    })
-                  }
-                >
-                  {copy.browserExpand}
-                </button>
-              </span>
-            </div>,
-          );
-        }
         return wrapSlipRow(
-          renderSlip({
-            eyebrow: copy.chat.eyebrowBrowser,
-            title: slip.title || slip.site || copy.browserDialogTitle,
-            headerAction: (
-              <Tooltip label={copy.browserDismiss}>
-                <button
-                  type="button"
-                  className="icon-btn slip-card-close"
-                  aria-label={copy.browserDismiss}
-                  onClick={() => setMinimizedBrowserIds((prev) => new Set([...prev, msg.id]))}
-                >
-                  <X size={16} aria-hidden="true" className="ailora-sig sig-close" />
-                </button>
-              </Tooltip>
-            ),
-            body: (
-              <div className="slip-detail-list">
-                <div className="slip-detail-row">
-                  <span className="slip-detail-label">{copy.chat.labelPage}</span>
-                  <span className="slip-detail-value">{slip.site || slip.url || '—'}</span>
-                </div>
-                <div className="slip-detail-row">
-                  <span className="slip-detail-label">{copy.chat.labelState}</span>
-                  <span className="slip-detail-value">{cardStateLabel}</span>
-                </div>
-                {slip.url ? (
-                  <div className="slip-detail-row">
-                    <span className="slip-detail-label">{copy.chat.labelAddress}</span>
-                    <span className="slip-detail-value slip-detail-url">{slip.url}</span>
-                  </div>
-                ) : null}
-              </div>
-            ),
-            footer: sessionId ? (
-              <>
-                <button
-                  type="button"
-                  className="slip-btn slip-btn-secondary"
-                  onClick={() => onInspectBrowserSession?.(sessionId)}
-                >
-                  {copy.browserView}
-                </button>
-                {slip.card_state === 'waiting_for_you' ? (
-                  <button
-                    type="button"
-                    className="slip-btn slip-btn-primary"
-                    onClick={() => onBrowserSessionAction?.(sessionId, 'handback')}
-                  >
-                    {copy.browserHandback}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="slip-btn slip-btn-primary"
-                    onClick={() => onBrowserSessionAction?.(sessionId, 'takeover')}
-                  >
-                    {copy.browserTakeover}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="slip-btn slip-btn-quiet"
-                  onClick={() => {
-                    dismissSoon(msg.id);
-                    onBrowserSessionAction?.(sessionId, 'stop');
-                  }}
-                >
-                  {copy.browserStop}
-                </button>
-              </>
-            ) : undefined,
-          }),
+          <BrowserSessionSlipCard
+            msgId={msg.id}
+            slip={slip}
+            copy={copy}
+            minimized={minimizedBrowserIds.has(msg.id)}
+            onMinimize={() => setMinimizedBrowserIds((prev) => new Set([...prev, msg.id]))}
+            onExpand={() =>
+              setMinimizedBrowserIds((prev) => {
+                const next = new Set(prev);
+                next.delete(msg.id);
+                return next;
+              })
+            }
+            onDismiss={() => dismissSoon(msg.id)}
+            onInspectBrowserSession={onInspectBrowserSession}
+            onBrowserSessionAction={onBrowserSessionAction}
+            highlightStyle={highlightStyle}
+          />,
         );
       }
 
       if (slip.kind === 'proposal' && slip.proposal_id) {
-        const digestLines = (slip.diff_md ?? '')
-          .split('\n')
-          .filter((line) => line.startsWith('+') || line.startsWith('-'))
-          .filter((line) => !line.startsWith('+++') && !line.startsWith('---'))
-          .slice(0, 24);
         return wrapSlipRow(
-          renderSlip({
-            eyebrow: copy.chat.eyebrowManuscript,
-            title: slip.title || copy.chat.proposalSlipFallbackTitle,
-            body: (
-              <div className="space-y-3">
-                {slip.prompt ? <p className="slip-lead-text">{slip.prompt}</p> : null}
-                {digestLines.length > 0 ? (
-                  <details className="slip-diff-details">
-                    <summary>{copy.chat.proposalSeeChange}</summary>
-                    <pre className="slip-diff-pre">{digestLines.join('\n')}</pre>
-                  </details>
-                ) : null}
-              </div>
-            ),
-            footer: (
-              <>
-                <button
-                  type="button"
-                  className="slip-btn slip-btn-primary"
-                  onClick={() => {
-                    dismissSoon(msg.id);
-                    void onDecideProposalSlip?.(msg.id, slip.proposal_id!, 'approve');
-                  }}
-                >
-                  {copy.chat.proposalWriteIn}
-                </button>
-                <button
-                  type="button"
-                  className="slip-btn slip-btn-quiet"
-                  onClick={() => {
-                    dismissSoon(msg.id);
-                    void onDecideProposalSlip?.(msg.id, slip.proposal_id!, 'reject');
-                  }}
-                >
-                  {copy.chat.proposalSlipKeep}
-                </button>
-              </>
-            ),
-          }),
+          <ProposalSlipCard
+            slip={slip}
+            copy={copy}
+            highlightStyle={highlightStyle}
+            onDecide={(decision) => {
+              dismissSoon(msg.id);
+              void onDecideProposalSlip?.(msg.id, slip.proposal_id!, decision);
+            }}
+          />,
         );
       }
 
       if (slip.kind === 'routine_setup') {
-        const offers = slip.autonomy_offers ?? [];
-        if (offers.length > 0) {
-          return wrapSlipRow(
-            renderSlip({
-              eyebrow: copy.chat.trustEyebrow,
-              title: formatChatCopy(copy.chat.trustTitleTemplate, {
-                task: slip.title || copy.chat.routineSlipFallbackTitle,
-              }),
-              isOfferSlip: true,
-              body: (
-                <div className="slip-trust-body" data-trust-offers="true">
-                  <div className="slip-trust-section">
-                    <div className="slip-detail-label">{copy.chat.trustScopeHeading}</div>
-                    <ul className="slip-trust-list">
-                      {offers.map((offer) => (
-                        <li key={offer.offer_id}>
-                          {offer.kind === 'project'
-                            ? copy.chat.trustProjectScope
-                            : pickLocaleText(locale, offer.title_zh, offer.title_en)}
-                        </li>
-                      ))}
-                    </ul>
-                    <p className="slip-lead-text">{copy.chat.trustWhatStillAsks}</p>
-                  </div>
-                  <Disclosure
-                    className="slip-scope-fold"
-                    rootRef={(node) => {
-                      if (node) offerFoldRefs.current.set(msg.id, node);
-                      else offerFoldRefs.current.delete(msg.id);
-                    }}
-                    onOpenChange={(open) => revealOfferFold(msg.id, open)}
-                  >
-                    <DisclosureTrigger className="slip-scope-trigger">
-                      {({ open }) => (
-                        <>
-                          <span>{copy.chat.trustSeeDetails}</span>
-                          <ChevronDown
-                            size={16}
-                            aria-hidden="true"
-                            className={open ? 'slip-scope-chevron is-open' : 'slip-scope-chevron'}
-                          />
-                        </>
-                      )}
-                    </DisclosureTrigger>
-                    <DisclosureContent>
-                      <div className="slip-scope-panel">
-                        {offers.map((offer) => {
-                          const details = pickLocaleList(
-                            locale,
-                            offer.details_zh,
-                            offer.details_en,
-                          );
-                          const riskNote = pickLocaleText(
-                            locale,
-                            offer.risk_note_zh ?? '',
-                            offer.risk_note_en ?? '',
-                          );
-                          return (
-                            <div key={offer.offer_id} className="slip-scope-offer-detail">
-                              <div className="slip-detail-label">
-                                {pickLocaleText(locale, offer.title_zh, offer.title_en)}
-                              </div>
-                              {details.length > 0 ? (
-                                <ul className="slip-scope-details">
-                                  {details.map((detail) => (
-                                    <li key={detail}>{detail}</li>
-                                  ))}
-                                </ul>
-                              ) : null}
-                              {riskNote ? <p className="slip-lead-text">{riskNote}</p> : null}
-                            </div>
-                          );
-                        })}
-                        <p className="slip-detail-label">{copy.chat.trustWithdrawHint}</p>
-                      </div>
-                    </DisclosureContent>
-                  </Disclosure>
-                </div>
-              ),
-              footer: (
-                <>
-                  <button
-                    type="button"
-                    className="slip-btn slip-btn-primary"
-                    onClick={() => {
-                      dismissSoon(msg.id);
-                      void onDecideRoutineSetup?.(msg.id, slip.card_id!, 'allow_auto');
-                    }}
-                  >
-                    {copy.chat.trustHandOver}
-                  </button>
-                  <button
-                    type="button"
-                    className="slip-btn slip-btn-secondary"
-                    onClick={() => {
-                      dismissSoon(msg.id);
-                      void onDecideRoutineSetup?.(msg.id, slip.card_id!, 'ask_first');
-                    }}
-                  >
-                    {copy.chat.trustAskEveryTime}
-                  </button>
-                  <button
-                    type="button"
-                    className="slip-btn slip-btn-quiet"
-                    onClick={() => {
-                      dismissSoon(msg.id);
-                      void onDecideRoutineSetup?.(msg.id, slip.card_id!, 'cancel');
-                    }}
-                  >
-                    {copy.cancelAction}
-                  </button>
-                </>
-              ),
-            }),
-          );
-        }
         return wrapSlipRow(
-          renderSlip({
-            eyebrow: copy.chat.eyebrowScheduledTask,
-            title: slip.title || copy.chat.routineSlipFallbackTitle,
-            body: (
-              <p className="slip-lead-text">{slip.prompt || copy.chat.routineSlipFallbackPrompt}</p>
-            ),
-            footer: (
-              <>
-                <button
-                  type="button"
-                  className="slip-btn slip-btn-primary"
-                  onClick={() => {
-                    dismissSoon(msg.id);
-                    void onDecideRoutineSetup?.(msg.id, slip.card_id!, 'allow_auto');
-                  }}
-                >
-                  {copy.chat.decisionAllowAuto}
-                </button>
-                <button
-                  type="button"
-                  className="slip-btn slip-btn-secondary"
-                  onClick={() => {
-                    dismissSoon(msg.id);
-                    void onDecideRoutineSetup?.(msg.id, slip.card_id!, 'ask_first');
-                  }}
-                >
-                  {copy.chat.decisionAskFirst}
-                </button>
-                <button
-                  type="button"
-                  className="slip-btn slip-btn-quiet"
-                  onClick={() => {
-                    dismissSoon(msg.id);
-                    void onDecideRoutineSetup?.(msg.id, slip.card_id!, 'cancel');
-                  }}
-                >
-                  {copy.cancelAction}
-                </button>
-              </>
-            ),
-          }),
+          <RoutineSetupSlipCard
+            msgId={msg.id}
+            slip={slip}
+            copy={copy}
+            locale={locale}
+            offerFoldRefs={offerFoldRefs}
+            onRevealOfferFold={revealOfferFold}
+            highlightStyle={highlightStyle}
+            onDecide={(decision) => {
+              dismissSoon(msg.id);
+              void onDecideRoutineSetup?.(msg.id, slip.card_id!, decision);
+            }}
+          />,
         );
       }
 
       if (slip.kind === 'plugin_setup' || slip.kind === 'plugin_component_approval') {
-        const raw = slip as unknown as Record<string, unknown>;
         const cardId = slip.card_id ?? slip.id;
-        const operation = typeof raw['operation'] === 'string' ? raw['operation'] : '';
-        const pluginName = typeof raw['plugin_name'] === 'string' ? raw['plugin_name'] : '';
-        const displayName =
-          typeof raw['display_name'] === 'string'
-            ? raw['display_name']
-            : typeof raw['plugin_display_name'] === 'string'
-              ? raw['plugin_display_name']
-              : pluginName;
-        const components = Array.isArray(raw['components'])
-          ? (raw['components'] as Array<Record<string, unknown>>)
-          : [];
-        const scopes =
-          raw['scopes'] && typeof raw['scopes'] === 'object'
-            ? (raw['scopes'] as Record<string, unknown>)
-            : null;
-        const approvalAction =
-          typeof raw['approval_action'] === 'string' ? raw['approval_action'] : '';
-        const isComponentApproval = slip.kind === 'plugin_component_approval';
-        const sourceType = typeof raw['source_type'] === 'string' ? raw['source_type'] : '';
-        const sourceRef = typeof raw['source_ref'] === 'string' ? raw['source_ref'] : '';
-        const sha = typeof raw['archive_sha256'] === 'string' ? raw['archive_sha256'] : '';
-        const warnings = Array.isArray(raw['warnings'])
-          ? (raw['warnings'] as unknown[]).filter((w): w is string => typeof w === 'string')
-          : [];
-        const enabled = raw['enabled'] === true;
-        const componentType =
-          typeof raw['component_type'] === 'string' ? raw['component_type'] : '';
-        const componentKey = typeof raw['component_key'] === 'string' ? raw['component_key'] : '';
-        const componentDisplay =
-          typeof raw['component_display_name'] === 'string'
-            ? raw['component_display_name']
-            : componentKey;
-        const componentObj =
-          raw['component'] && typeof raw['component'] === 'object'
-            ? (raw['component'] as Record<string, unknown>)
-            : null;
-        const componentDigest =
-          typeof raw['digest'] === 'string'
-            ? raw['digest']
-            : componentObj && typeof componentObj['digest'] === 'string'
-              ? componentObj['digest']
-              : '';
-        const renderComponentSummary = (comp: Record<string, unknown>) => {
-          const mcp =
-            comp['mcp'] && typeof comp['mcp'] === 'object'
-              ? (comp['mcp'] as Record<string, unknown>)
-              : null;
-          const tools = Array.isArray(comp['allowed_tools'])
-            ? (comp['allowed_tools'] as unknown[]).filter((v): v is string => typeof v === 'string')
-            : [];
-          const egress = Array.isArray(comp['egress_domains'])
-            ? (comp['egress_domains'] as unknown[]).filter(
-                (v): v is string => typeof v === 'string',
-              )
-            : [];
-          const componentTypeText = (type: string): string =>
-            copy.chat.pluginComponentTypeLabels[type] ?? type;
-          const componentStatusText = (status: string): string =>
-            copy.chat.pluginComponentStatusLabels[status] ?? status;
-          return (
-            <li
-              key={`${String(comp['component_type'] ?? '')}:${String(comp['component_key'] ?? '')}`}
-              className="settings-list-row"
-            >
-              <span className="settings-list-label">
-                <span>
-                  {String(comp['display_name'] ?? comp['component_key'] ?? '')}
-                  {comp['component_key'] ? ` · ${String(comp['component_key'])}` : ''}
-                </span>
-                <span className="settings-row-desc" style={{ display: 'block' }}>
-                  {[
-                    componentTypeText(String(comp['component_type'] ?? '')),
-                    componentStatusText(String(comp['status'] ?? '')),
-                    comp['approval_state']
-                      ? componentStatusText(String(comp['approval_state']))
-                      : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </span>
-                {mcp ? (
-                  <span
-                    className="settings-row-desc settings-row-desc-mono"
-                    style={{ display: 'block' }}
-                  >
-                    {[
-                      typeof mcp['transport'] === 'string' ? mcp['transport'] : '',
-                      typeof mcp['url'] === 'string' ? mcp['url'] : '',
-                      typeof mcp['command'] === 'string' ? mcp['command'] : '',
-                      typeof mcp['elicitation_policy'] === 'string'
-                        ? formatElicitationPolicy(mcp['elicitation_policy'], copy.chat)
-                        : '',
-                      typeof mcp['default_risk_tier'] === 'string'
-                        ? `${copy.chat.riskLabelPrefix}${formatRiskTier(
-                            mcp['default_risk_tier'],
-                            copy.chat,
-                          )}`
-                        : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </span>
-                ) : null}
-                {tools.length > 0 || egress.length > 0 ? (
-                  <span className="settings-row-desc" style={{ display: 'block' }}>
-                    {copy.chat.toolsPrefix}
-                    {tools.join(', ') || '—'}
-                    {egress.length > 0 ? ` · ${copy.chat.sitesPrefix}${egress.join(', ')}` : ''}
-                  </span>
-                ) : null}
-              </span>
-            </li>
-          );
-        };
-        const confirmLabel = isComponentApproval
-          ? approvalAction === 'approve'
-            ? copy.chat.approveComponent
-            : copy.chat.revokeApproval
-          : operation === 'install'
-            ? copy.chat.pluginInstall
-            : operation === 'remove'
-              ? copy.chat.pluginRemove
-              : operation === 'set_enabled' || operation === 'component_set_enabled'
-                ? enabled
-                  ? copy.chat.pluginEnable
-                  : copy.chat.pluginDisable
-                : copy.chat.pluginConfirm;
         return wrapSlipRow(
-          renderSlip({
-            eyebrow: copy.chat.eyebrowPlugins,
-            title: slip.title || copy.chat.pluginActionFallbackTitle,
-            body: (
-              <div className="space-y-3">
-                {slip.prompt ? <p className="slip-lead-text">{slip.prompt}</p> : null}
-                <div className="slip-detail-list">
-                  <div className="slip-detail-row">
-                    <span className="slip-detail-label">{copy.chat.labelPlugin}</span>
-                    <span className="slip-detail-value">{displayName || pluginName || '—'}</span>
-                  </div>
-                  {sourceType ? (
-                    <div className="slip-detail-row">
-                      <span className="slip-detail-label">{copy.chat.labelSource}</span>
-                      <span className="slip-detail-value">
-                        {sourceType}
-                        {sourceRef ? ` · ${sourceRef}` : ''}
-                      </span>
-                    </div>
-                  ) : null}
-                  {sha ? (
-                    <div className="slip-detail-row">
-                      <span className="slip-detail-label">sha256</span>
-                      <span className="slip-detail-value settings-row-desc-mono" title={sha}>
-                        {sha.slice(0, 16)}…
-                      </span>
-                    </div>
-                  ) : null}
-                  {isComponentApproval ? (
-                    <>
-                      <div className="slip-detail-row">
-                        <span className="slip-detail-label">{copy.chat.labelComponent}</span>
-                        <span className="slip-detail-value">
-                          {componentDisplay} · {componentType}/{componentKey}
-                        </span>
-                      </div>
-                      {scopes ? (
-                        <div className="slip-detail-row">
-                          <span className="slip-detail-label">{copy.chat.labelScope}</span>
-                          <span className="slip-detail-value">
-                            {copy.chat.toolsPrefix}
-                            {Array.isArray(scopes['allowed_tools'])
-                              ? (scopes['allowed_tools'] as string[]).join(', ') || '—'
-                              : '—'}
-                            {Array.isArray(scopes['egress_domains']) &&
-                            (scopes['egress_domains'] as string[]).length > 0
-                              ? ` · ${copy.chat.sitesPrefix}${(scopes['egress_domains'] as string[]).join(', ')}`
-                              : ''}
-                          </span>
-                        </div>
-                      ) : null}
-                      {componentDigest ? (
-                        <div className="slip-detail-row">
-                          <span className="slip-detail-label">sha256</span>
-                          <span
-                            className="slip-detail-value settings-row-desc-mono"
-                            title={componentDigest}
-                          >
-                            {componentDigest.slice(0, 16)}…
-                          </span>
-                        </div>
-                      ) : null}
-                    </>
-                  ) : null}
-                </div>
-                {components.length > 0 && !isComponentApproval ? (
-                  <ul className="settings-list">{components.map(renderComponentSummary)}</ul>
-                ) : null}
-                {raw['component'] && typeof raw['component'] === 'object' ? (
-                  <ul className="settings-list">
-                    {renderComponentSummary(raw['component'] as Record<string, unknown>)}
-                  </ul>
-                ) : null}
-                {warnings.length > 0 ? (
-                  <p className="settings-row-desc">
-                    {copy.chat.warningsPrefix}
-                    {warnings.join(' · ')}
-                  </p>
-                ) : null}
-                {slipErrors[msg.id] ? (
-                  <div className="cp-decision-error" role="alert">
-                    {slipErrors[msg.id]}
-                  </div>
-                ) : null}
-              </div>
-            ),
-            footer: (
-              <>
-                <button
-                  type="button"
-                  className="slip-btn slip-btn-primary"
-                  disabled={slipBusyId === msg.id}
-                  onClick={() => handlePluginCardSlip(msg.id, cardId, 'confirm')}
-                >
-                  {slipBusyId === msg.id ? copy.chat.pluginWorking : confirmLabel}
-                </button>
-                <button
-                  type="button"
-                  className="slip-btn slip-btn-quiet"
-                  disabled={slipBusyId === msg.id}
-                  onClick={() => handlePluginCardSlip(msg.id, cardId, 'cancel')}
-                >
-                  {copy.cancelAction}
-                </button>
-              </>
-            ),
-          }),
+          <PluginSlipCard
+            slip={slip}
+            copy={copy}
+            busy={slipBusyId === msg.id}
+            error={slipErrors[msg.id]}
+            highlightStyle={highlightStyle}
+            onDecide={(decision) => handlePluginCardSlip(msg.id, cardId, decision)}
+          />,
         );
       }
 
@@ -3877,8 +2352,6 @@ export function ChatStream({
     );
   };
 
-  const activeLightboxItem = lightbox ? (lightbox.items[lightbox.index] ?? null) : null;
-
   return (
     <>
       <div
@@ -4170,157 +2643,17 @@ export function ChatStream({
         </div>
       ) : null}
 
-      {deliveryOverlay ? (
-        <div
-          ref={deliveryOverlayRef}
-          tabIndex={-1}
-          className="delivery-group-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-label={copy.chat.allDeliverables}
-          onClick={() => setDeliveryOverlay(null)}
-        >
-          <div className="delivery-group-overlay-inner" onClick={(e) => e.stopPropagation()}>
-            <div className="delivery-group-overlay-head">
-              <div>
-                <div className="ailora-serif text-base font-medium">
-                  {copy.chat.allDeliverables}
-                </div>
-                <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
-                  {formatChatCopy(copy.chat.deliverablesCountTemplate, {
-                    count: deliveryOverlay.items.length,
-                  })}
-                </div>
-              </div>
-              <button
-                type="button"
-                aria-label={copy.closeLabel}
-                onClick={() => setDeliveryOverlay(null)}
-                className="icon-btn"
-              >
-                <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
-              </button>
-            </div>
-            <div className="delivery-group-overlay-list ailora-scroll">
-              {(() => {
-                const groups = groupDeliveryItemsByWorker(deliveryOverlay.items);
-                const showHeaders = groups.length > 1;
-                return groups.map((group, groupIdx) => (
-                  <section
-                    key={`${group.label || 'root'}-${groupIdx}`}
-                    className="delivery-group-section"
-                  >
-                    {showHeaders ? (
-                      <div className="delivery-group-worker-label">{group.label || 'Ailora'}</div>
-                    ) : null}
-                    <div className="delivery-group-grid" data-count={group.items.length}>
-                      {group.items.map((item) => (
-                        <InlineStreamFileCard
-                          key={item.library_item_id}
-                          title={item.title}
-                          mimeType={item.mime_type ?? ''}
-                          bytes={item.bytes}
-                          libraryItemId={item.library_item_id}
-                          locale={locale}
-                          onOpenAttachment={onOpenAttachment}
-                          onOpenImageLightbox={(imgUrl, label) =>
-                            setLightbox({ items: [{ url: imgUrl, label }], index: 0 })
-                          }
-                        />
-                      ))}
-                    </div>
-                  </section>
-                ));
-              })()}
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      {lightbox && activeLightboxItem ? (
-        <div
-          ref={lightboxRef}
-          tabIndex={-1}
-          className="content-block-lightbox"
-          role="dialog"
-          aria-modal="true"
-          aria-label={copy.lightboxLabel}
-          onClick={() => setLightbox(null)}
-        >
-          <div className="content-block-lightbox-inner" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              aria-label={copy.closeLabel}
-              onClick={() => setLightbox(null)}
-              className="ailora-hit content-block-lightbox-close"
-            >
-              <X size={18} aria-hidden="true" className="ailora-sig sig-close" />
-            </button>
-            {activeLightboxItem.video_url ? (
-              <video
-                src={activeLightboxItem.video_url}
-                poster={activeLightboxItem.url}
-                controls
-                preload="metadata"
-                autoPlay
-                loop
-                playsInline
-                className="max-h-[76dvh] max-w-[86vw] rounded-2xl block"
-              />
-            ) : (
-              <img
-                src={activeLightboxItem.url}
-                alt={
-                  activeLightboxItem.caption ?? activeLightboxItem.label ?? copy.chat.lightboxAlt
-                }
-                decoding="async"
-                className="max-h-[76dvh] max-w-[86vw] rounded-2xl object-contain block"
-              />
-            )}
-            {activeLightboxItem.caption || activeLightboxItem.label ? (
-              <div className="mt-3 ailora-serif text-sm text-center text-[#faf7f0]">
-                {activeLightboxItem.caption ?? activeLightboxItem.label}
-              </div>
-            ) : null}
-            {lightbox.items.length > 1 ? (
-              <div className="mt-3 flex items-center justify-center gap-4">
-                <button
-                  type="button"
-                  aria-label={copy.previousImage}
-                  onClick={() =>
-                    setLightbox((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            index: (prev.index - 1 + prev.items.length) % prev.items.length,
-                          }
-                        : null,
-                    )
-                  }
-                  className="ailora-hit rounded-full p-2 border border-white/25 bg-black/40 text-white cursor-pointer"
-                >
-                  <ChevronLeft size={16} aria-hidden="true" />
-                </button>
-                <span className="text-xs text-white/80 tabular-nums">
-                  {lightbox.index + 1} / {lightbox.items.length}
-                </span>
-                <button
-                  type="button"
-                  aria-label={copy.nextImage}
-                  onClick={() =>
-                    setLightbox((prev) =>
-                      prev ? { ...prev, index: (prev.index + 1) % prev.items.length } : null,
-                    )
-                  }
-                  className="ailora-hit rounded-full p-2 border border-white/25 bg-black/40 text-white cursor-pointer"
-                >
-                  <ChevronRight size={16} aria-hidden="true" />
-                </button>
-              </div>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
+      <StreamOverlays
+        copy={copy}
+        locale={locale}
+        deliveryOverlay={deliveryOverlay}
+        deliveryOverlayRef={deliveryOverlayRef}
+        onCloseDeliveryOverlay={() => setDeliveryOverlay(null)}
+        onOpenAttachment={onOpenAttachment}
+        lightbox={lightbox}
+        lightboxRef={lightboxRef}
+        onSetLightbox={setLightbox}
+      />
     </>
   );
-}
+});
