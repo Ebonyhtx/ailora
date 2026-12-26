@@ -58,6 +58,7 @@ export interface ComposerDockProps {
     | null
     | undefined;
   readonly recording: boolean;
+  readonly voiceState?: 'idle' | 'listening' | 'polishing' | undefined;
   readonly streaming?: boolean | undefined;
   readonly presence?: PresenceState | undefined;
   readonly progress?: ProgressState | undefined;
@@ -73,6 +74,7 @@ export interface ComposerDockProps {
   readonly onStageFiles: (files: FileList | readonly File[]) => void;
   readonly onRemoveAttachment: (libraryItemId: string) => void;
   readonly onToggleVoice: () => void;
+  readonly onCancelVoice?: (() => void) | undefined;
   readonly onSend: () => void;
   readonly onStop?: (() => void) | undefined;
   readonly onKeyDown: (e: KeyboardEvent<HTMLTextAreaElement>) => void;
@@ -116,6 +118,7 @@ export function ComposerDock({
   transientAction,
   connectionNotice,
   recording,
+  voiceState = recording ? 'listening' : 'idle',
   presence,
   onChangeText,
   onTypingChange,
@@ -130,6 +133,7 @@ export function ComposerDock({
   onStageFiles,
   onRemoveAttachment,
   onToggleVoice,
+  onCancelVoice,
   onSend,
   onStop,
   onKeyDown,
@@ -464,7 +468,7 @@ export function ComposerDock({
             <button
               type="button"
               onClick={transientAction.onAction}
-              className="composer-transient-action rounded-full px-2.5 py-0.5 text-xs font-medium border-0 cursor-pointer"
+              className="composer-transient-action shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium border-0 cursor-pointer"
               style={{
                 background: 'var(--ailora-accent-seal)',
                 color: 'var(--ailora-accent-seal-ink)',
@@ -575,6 +579,26 @@ export function ComposerDock({
             }
           }}
         >
+          {voiceState !== 'idle' ? (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="composer-voice-status"
+              data-voice-state={voiceState}
+              className="composer-voice-bar"
+            >
+              <span className="composer-voice-indicator" aria-hidden="true" />
+              <span className="composer-voice-label">
+                {voiceState === 'polishing' ? copy.voicePolishing : copy.voiceListening}
+              </span>
+              {(voiceState === 'listening' || voiceState === 'polishing') && onCancelVoice ? (
+                <button type="button" onClick={onCancelVoice} className="composer-voice-cancel">
+                  {copy.voiceCancel}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
           {replyQuote ? (
             <div className="composer-quote">
               <span className="composer-quote-label">
@@ -799,13 +823,18 @@ export function ComposerDock({
               </Tooltip>
             ) : null}
 
-            <Tooltip label={copy.composerVoice}>
+            <Tooltip
+              label={
+                recording || voiceState === 'polishing' ? copy.voiceStopBtn : copy.composerVoice
+              }
+            >
               <button
                 type="button"
-                className={`icon-btn shrink-0 ${recording ? 'is-active' : ''}`}
+                className={`icon-btn shrink-0 ${recording || voiceState === 'polishing' ? 'is-active' : ''}`}
                 data-recording={recording ? 'true' : 'false'}
+                data-voice-state={voiceState}
                 aria-label={copy.composerVoice}
-                aria-pressed={recording}
+                aria-pressed={recording || voiceState === 'polishing'}
                 onClick={onToggleVoice}
               >
                 {recording ? (
@@ -818,7 +847,7 @@ export function ComposerDock({
                   <AnimatedMicrophone
                     size={22}
                     weight="regular"
-                    recording={presence === 'listening'}
+                    recording={presence === 'listening' || voiceState === 'polishing'}
                   />
                 )}
               </button>
@@ -860,10 +889,19 @@ export function ComposerDock({
           </div>
           <div
             className="composer-ribbon-slot"
-            data-active={recording ? 'true' : 'false'}
+            data-active={voiceState !== 'idle' ? 'true' : 'false'}
             aria-hidden="true"
           >
-            <SoundRibbon state={recording ? 'listening' : 'idle'} variant="dock" />
+            <SoundRibbon
+              state={
+                voiceState === 'listening'
+                  ? 'listening'
+                  : voiceState === 'polishing'
+                    ? 'thinking'
+                    : 'idle'
+              }
+              variant="dock"
+            />
           </div>
         </div>
       </div>

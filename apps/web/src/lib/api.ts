@@ -9,6 +9,10 @@ import {
   type ProgressState,
   type SystemNotice,
   type TurnErrorState,
+  type VoiceConfig,
+  type VoiceConfigPatch,
+  type VoiceDownloadRequest,
+  type VoiceStatusPayload,
 } from '@ailora/protocol';
 import type { OutboxDispatchResult } from './core/index.js';
 import type {
@@ -1627,6 +1631,49 @@ export const ailoraApi = {
 
   getSyncEvents(sinceSeq: number): Promise<{ items: EventLogEntry[]; next_seq: number }> {
     return requestJson(`/api/sync/events?since_seq=${encodeURIComponent(String(sinceSeq))}`);
+  },
+
+  async getVoiceStatus(): Promise<VoiceStatusPayload> {
+    return requestJson('/api/voice/status');
+  },
+
+  async patchVoiceConfig(patch: VoiceConfigPatch): Promise<{
+    readonly ok: true;
+    readonly config: VoiceConfig;
+    readonly status: VoiceStatusPayload;
+  }> {
+    return requestJson('/api/voice/config', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
+  async startVoiceDownload(req: VoiceDownloadRequest = {}): Promise<{
+    readonly ok: true;
+    readonly started: boolean;
+    readonly already_running: boolean;
+    readonly status: VoiceStatusPayload;
+  }> {
+    return requestJson('/api/voice/download', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  },
+
+  async cancelVoiceDownload(): Promise<{
+    readonly ok: true;
+    readonly cancelled: boolean;
+    readonly status: VoiceStatusPayload;
+  }> {
+    return requestJson('/api/voice/download', { method: 'DELETE' });
+  },
+
+  async unloadVoiceRuntime(): Promise<{
+    readonly ok: true;
+    readonly unloaded: boolean;
+    readonly status: VoiceStatusPayload;
+  }> {
+    return requestJson('/api/voice/unload', { method: 'POST' });
   },
 
   async dispatchOutboxMutation(mutation: OutboxMutation): Promise<OutboxDispatchResult> {

@@ -14,3 +14,4 @@ export * from './mcp-elicitation.js';
 export * from './plugin-fetch.js';
 export * from './email-connector.js';
 export * from './outbound-guard.js';
+export * from './voice/index.js';

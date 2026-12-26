@@ -42,6 +42,7 @@ import {
   withUpdatedProviderFields,
 } from './model-section-helpers.js';
 import { ModelProviderPicker } from './ModelProviderPicker.js';
+import { VoiceInputCard } from './VoiceInputCard.js';
 import { ProviderLogo } from '../ProviderLogo.js';
 
 export function scrubReasoningLevelForChoices(
@@ -1304,6 +1305,8 @@ export function ModelsSection({
           </div>
         </section>
       ) : null}
+
+      <VoiceInputCard locale={locale} onNotify={onNotify} />
 
       <ModelProviderPicker
         open={pickerOpen}

@@ -450,7 +450,7 @@ export function registerSystemRoutes(
 
       deps.db
         .prepare(
-          "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1', 'ui_prefs_v1', 'theme_id', 'trash_reminder_muted', 'last_rem_dream_date', 'approval_policy_v1', 'decision_port_v1')",
+          "DELETE FROM system_meta WHERE key IN ('character_config_v1', 'character_style_note_v1', 'ui_prefs_v1', 'theme_id', 'trash_reminder_muted', 'last_rem_dream_date', 'approval_policy_v1', 'decision_port_v1', 'voice_config_v1')",
         )
         .run();
       deps.db.prepare("DELETE FROM system_meta WHERE key IN ('plugins_legacy_migration_v1')").run();

@@ -1,4 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { VoiceWsServerFrameSchema, type VoiceErrorCode } from '@ailora/protocol';
+import {
+  VoiceCaptureError,
+  startVoicePcmCapture,
+  type VoiceCaptureErrorCode,
+  type VoicePcmCaptureHandle,
+} from '../lib/voice-capture.js';
 import type { LocaleCode } from '../lib/types.js';
 
 export type VoiceDictationState = 'idle' | 'listening' | 'polishing';
@@ -8,41 +15,7 @@ export interface AnchoredDraftRange {
   readonly end: number;
 }
 
-interface SpeechRecognitionResultLike {
-  readonly isFinal?: boolean;
-  readonly 0?: { readonly transcript?: string };
-}
-
-interface SpeechRecognitionEventLike {
-  readonly resultIndex?: number;
-  readonly results?: {
-    readonly length: number;
-    readonly [index: number]: SpeechRecognitionResultLike | undefined;
-  };
-}
-
-interface SpeechRecognitionLike {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-  start(): void;
-  stop(): void;
-  abort?: () => void;
-}
-
-type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
-
-function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === 'undefined') return null;
-  const win = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
-  };
-  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
-}
+export type VoiceDictationErrorKind = VoiceErrorCode | VoiceCaptureErrorCode | 'VOICE_WS_FAILED';
 
 /**
  * Splices a dictation transcript segment into `currentText` at `[range.start, range.end]`,
@@ -81,49 +54,112 @@ export function applyAnchoredDraftSegment(
 
 export interface UseVoiceDictationOptions {
   readonly locale: LocaleCode;
-  readonly onUnsupported: () => void;
+  readonly onError: (kind: VoiceDictationErrorKind) => void;
   readonly getSelectionAnchor: () => AnchoredDraftRange;
   readonly getCurrentText: () => string;
   readonly setComposerText: (nextText: string) => void;
+  /** Optional injection for deterministic unit tests (defaults to browser WebSocket + AudioWorklet). */
+  readonly createWebSocket?: ((url: string) => WebSocket) | undefined;
+  readonly startCapture?: typeof startVoicePcmCapture | undefined;
 }
 
 export interface UseVoiceDictationReturn {
   readonly state: VoiceDictationState;
   readonly recording: boolean;
+  readonly polishing: boolean;
   readonly frozenByManualEdit: boolean;
   readonly toggle: () => void;
   readonly stop: () => void;
+  readonly cancel: () => void;
+  /** Stops and discards in-flight dictation without rolling back the current draft (used on send/replace). */
+  readonly discard: () => void;
   readonly resetAnchor: () => void;
   readonly notifyUserEdit: () => void;
   readonly applyDictationSegment: (segment: string, isFinal: boolean) => void;
 }
 
+const POLISHING_FAILSAFE_TIMEOUT_MS = 5_000;
+
+function buildVoiceWsUrl(): string {
+  if (typeof window === 'undefined') return 'ws://localhost/ws/voice';
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/ws/voice`;
+}
+
+function makeVoiceSessionId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `vs_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  }
+  return `vs_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 /**
- * Isolated voice dictation hook (ADR-0094, Phase 3-ready).
- * Tracks an anchored `[start, end]` range for interim/final transcript splicing and freezes
- * automatic range replacement immediately when the user edits the draft manually.
+ * Local-first streaming voice dictation hook (ADR-0094 / ADR-0095).
+ * Streams 16 kHz mono Int16LE PCM over authenticated `/ws/voice` to Ailora's local sidecar,
+ * runs the 3-state machine (`idle` -> `listening` -> `polishing`), tracks per-utterance anchored
+ * `[start, end]` ranges for live partial -> final -> corrected replacement, freezes immediately
+ * on manual user edits, and supports Escape/Cancel rollback. Zero silent cloud fallback.
  */
 export function useVoiceDictation({
   locale,
-  onUnsupported,
+  onError,
   getSelectionAnchor,
   getCurrentText,
   setComposerText,
+  createWebSocket,
+  startCapture = startVoicePcmCapture,
 }: UseVoiceDictationOptions): UseVoiceDictationReturn {
   const [state, setState] = useState<VoiceDictationState>('idle');
   const [frozenByManualEdit, setFrozenByManualEdit] = useState(false);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+
+  const stateRef = useRef<VoiceDictationState>('idle');
+  const wsRef = useRef<WebSocket | null>(null);
+  const captureRef = useRef<VoicePcmCaptureHandle | null>(null);
+  const captureAbortRef = useRef<AbortController | null>(null);
+  const polishingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sessionIdRef = useRef<string | null>(null);
+  const sessionSeqRef = useRef(0);
+  const preSessionTextRef = useRef<string | null>(null);
+  const stoppingRef = useRef(false);
+
+  // Per-utterance anchors so Pass-2 final & Pass-3 corrected replace the exact dictated span
+  // and shift subsequent utterance anchors whenever an earlier span changes length.
+  const activeUtteranceIdRef = useRef<string | null>(null);
+  const utteranceAnchorsRef = useRef<Map<string, AnchoredDraftRange>>(new Map());
+  const sessionInsertPosRef = useRef<AnchoredDraftRange | null>(null);
   const anchorRangeRef = useRef<AnchoredDraftRange | null>(null);
   const frozenRef = useRef(false);
+  const pendingPolishCountRef = useRef(0);
+
+  const updateState = useCallback((next: VoiceDictationState) => {
+    stateRef.current = next;
+    setState(next);
+  }, []);
+
+  const clearPolishingTimer = useCallback(() => {
+    if (polishingTimerRef.current !== null) {
+      clearTimeout(polishingTimerRef.current);
+      polishingTimerRef.current = null;
+    }
+  }, []);
 
   const resetAnchor = useCallback(() => {
+    activeUtteranceIdRef.current = null;
     anchorRangeRef.current = null;
+    sessionInsertPosRef.current = null;
+    utteranceAnchorsRef.current.clear();
     frozenRef.current = false;
+    pendingPolishCountRef.current = 0;
     setFrozenByManualEdit(false);
   }, []);
 
   const notifyUserEdit = useCallback(() => {
-    if (anchorRangeRef.current !== null && !frozenRef.current) {
+    if (
+      (anchorRangeRef.current !== null ||
+        utteranceAnchorsRef.current.size > 0 ||
+        stateRef.current !== 'idle') &&
+      !frozenRef.current
+    ) {
       frozenRef.current = true;
       setFrozenByManualEdit(true);
     }
@@ -146,111 +182,370 @@ export function useVoiceDictation({
     [getCurrentText, getSelectionAnchor, resetAnchor, setComposerText],
   );
 
-  const detachAndStopRecognition = useCallback(
-    (rec: SpeechRecognitionLike | null, preferAbort: boolean) => {
-      if (!rec) return;
-      rec.onresult = null;
-      rec.onerror = null;
-      rec.onend = null;
-      try {
-        if (preferAbort && typeof rec.abort === 'function') {
-          rec.abort();
-        } else {
-          rec.stop();
+  const applyUtteranceText = useCallback(
+    (utteranceId: string, text: string, keepAnchorForPolish: boolean) => {
+      if (frozenRef.current) {
+        if (!keepAnchorForPolish) {
+          utteranceAnchorsRef.current.delete(utteranceId);
+          if (activeUtteranceIdRef.current === utteranceId) {
+            activeUtteranceIdRef.current = null;
+            anchorRangeRef.current = null;
+          }
         }
-      } catch {
-        // ignore stop/abort errors on already-ended recognition instances
+        return;
+      }
+      const prev = getCurrentText();
+      const tracked = utteranceAnchorsRef.current.get(utteranceId);
+      const existingRange = tracked ?? sessionInsertPosRef.current ?? getSelectionAnchor();
+      const safeStart = Math.max(0, Math.min(existingRange.start, prev.length));
+      const safeEnd = Math.max(safeStart, Math.min(existingRange.end, prev.length));
+      const spliced = applyAnchoredDraftSegment(prev, existingRange, text);
+      const delta = spliced.text.length - prev.length;
+
+      // Shift all other tracked utterance ranges at or after the replaced span so out-of-order
+      // Pass-3 corrections never corrupt subsequent VAD utterances in the same draft.
+      if (delta !== 0) {
+        for (const [otherId, range] of utteranceAnchorsRef.current.entries()) {
+          if (otherId === utteranceId) continue;
+          if (range.start >= safeEnd) {
+            utteranceAnchorsRef.current.set(otherId, {
+              start: Math.max(0, range.start + delta),
+              end: Math.max(0, range.end + delta),
+            });
+          }
+        }
+      }
+
+      if (!tracked) {
+        sessionInsertPosRef.current = { start: spliced.range.end, end: spliced.range.end };
+      } else if (sessionInsertPosRef.current && sessionInsertPosRef.current.start >= safeEnd) {
+        const nextPos = Math.max(0, sessionInsertPosRef.current.start + delta);
+        sessionInsertPosRef.current = { start: nextPos, end: nextPos };
+      }
+
+      if (keepAnchorForPolish) {
+        activeUtteranceIdRef.current = utteranceId;
+        utteranceAnchorsRef.current.set(utteranceId, spliced.range);
+        anchorRangeRef.current = spliced.range;
+      } else {
+        utteranceAnchorsRef.current.delete(utteranceId);
+        if (activeUtteranceIdRef.current === utteranceId) {
+          activeUtteranceIdRef.current = null;
+          anchorRangeRef.current = null;
+        } else if (activeUtteranceIdRef.current) {
+          anchorRangeRef.current =
+            utteranceAnchorsRef.current.get(activeUtteranceIdRef.current) ?? null;
+        }
+      }
+      setComposerText(spliced.text);
+    },
+    [getCurrentText, getSelectionAnchor, setComposerText],
+  );
+
+  const stopCaptureOnly = useCallback(() => {
+    const abort = captureAbortRef.current;
+    captureAbortRef.current = null;
+    abort?.abort();
+    const cap = captureRef.current;
+    captureRef.current = null;
+    if (cap) {
+      void cap.stop();
+    }
+  }, []);
+
+  const teardownTransport = useCallback(
+    (sendCommand: 'cancel' | 'none') => {
+      sessionSeqRef.current += 1;
+      clearPolishingTimer();
+      stopCaptureOnly();
+      const ws = wsRef.current;
+      const sid = sessionIdRef.current;
+      wsRef.current = null;
+      sessionIdRef.current = null;
+      stoppingRef.current = false;
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        try {
+          if (sendCommand === 'cancel' && sid && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'cancel', session_id: sid }));
+          }
+          if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+            ws.close();
+          }
+        } catch {
+          // ignore close errors
+        }
       }
     },
-    [],
+    [clearPolishingTimer, stopCaptureOnly],
   );
 
   const stop = useCallback(() => {
-    const rec = recognitionRef.current;
-    recognitionRef.current = null;
-    detachAndStopRecognition(rec, false);
-    setState('idle');
+    // When idle (no WS/capture), still clean anchor state cheaply so draft replacements stay crisp.
+    if (!wsRef.current && !captureRef.current && !captureAbortRef.current) {
+      updateState('idle');
+      resetAnchor();
+      preSessionTextRef.current = null;
+      return;
+    }
+    stopCaptureOnly();
+    const ws = wsRef.current;
+    const sid = sessionIdRef.current;
+    if (ws && sid && ws.readyState === WebSocket.OPEN && !stoppingRef.current) {
+      stoppingRef.current = true;
+      try {
+        ws.send(JSON.stringify({ type: 'stop', session_id: sid }));
+        updateState('polishing');
+        clearPolishingTimer();
+        polishingTimerRef.current = setTimeout(() => {
+          polishingTimerRef.current = null;
+          teardownTransport('none');
+          updateState('idle');
+          resetAnchor();
+          preSessionTextRef.current = null;
+        }, POLISHING_FAILSAFE_TIMEOUT_MS);
+        return;
+      } catch {
+        // fall through to full teardown
+      }
+    }
+    teardownTransport('none');
+    updateState('idle');
     resetAnchor();
-  }, [detachAndStopRecognition, resetAnchor]);
+    preSessionTextRef.current = null;
+  }, [clearPolishingTimer, resetAnchor, stopCaptureOnly, teardownTransport, updateState]);
+
+  const discard = useCallback(() => {
+    teardownTransport('cancel');
+    updateState('idle');
+    resetAnchor();
+    preSessionTextRef.current = null;
+  }, [resetAnchor, teardownTransport, updateState]);
+
+  const cancel = useCallback(() => {
+    const preText = preSessionTextRef.current;
+    const wasManual = frozenRef.current;
+    teardownTransport('cancel');
+    updateState('idle');
+    resetAnchor();
+    preSessionTextRef.current = null;
+    if (preText !== null && !wasManual) {
+      setComposerText(preText);
+    }
+  }, [resetAnchor, setComposerText, teardownTransport, updateState]);
+
+  const start = useCallback(() => {
+    if (stateRef.current !== 'idle' || wsRef.current) return;
+    if (typeof WebSocket === 'undefined' && !createWebSocket) {
+      onError('mic_unsupported');
+      return;
+    }
+
+    const mySeq = ++sessionSeqRef.current;
+    const sessionId = makeVoiceSessionId();
+    sessionIdRef.current = sessionId;
+    stoppingRef.current = false;
+    resetAnchor();
+    preSessionTextRef.current = getCurrentText();
+    const initialAnchor = getSelectionAnchor();
+    anchorRangeRef.current = initialAnchor;
+    sessionInsertPosRef.current = initialAnchor;
+
+    let wsReady = false;
+    let captureFailed = false;
+    const preReadyFrames: ArrayBuffer[] = [];
+
+    const ws = createWebSocket
+      ? createWebSocket(buildVoiceWsUrl())
+      : new WebSocket(buildVoiceWsUrl());
+    ws.binaryType = 'arraybuffer';
+    wsRef.current = ws;
+    updateState('listening');
+
+    const failSession = (kind: VoiceDictationErrorKind) => {
+      if (sessionSeqRef.current !== mySeq) return;
+      teardownTransport('none');
+      updateState('idle');
+      resetAnchor();
+      preSessionTextRef.current = null;
+      onError(kind);
+    };
+
+    ws.onopen = () => {
+      if (sessionSeqRef.current !== mySeq || wsRef.current !== ws) return;
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'start',
+            session_id: sessionId,
+            lang: locale,
+            sample_rate: 16_000,
+          }),
+        );
+      } catch {
+        failSession('VOICE_WS_FAILED');
+      }
+    };
+
+    ws.onmessage = (evt: MessageEvent) => {
+      if (sessionSeqRef.current !== mySeq || wsRef.current !== ws) return;
+      if (typeof evt.data !== 'string') return;
+      let raw: unknown;
+      try {
+        raw = JSON.parse(evt.data);
+      } catch {
+        return;
+      }
+      const parsed = VoiceWsServerFrameSchema.safeParse(raw);
+      if (!parsed.success) return;
+      const frame = parsed.data;
+      if ('session_id' in frame && frame.session_id && frame.session_id !== sessionId) {
+        return;
+      }
+
+      if (frame.kind === 'voice.ready') {
+        wsReady = true;
+        for (const chunk of preReadyFrames.splice(0)) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(chunk);
+          }
+        }
+        return;
+      }
+      if (frame.kind === 'voice.partial') {
+        applyUtteranceText(frame.utterance_id, frame.text, true);
+        return;
+      }
+      if (frame.kind === 'voice.final') {
+        if (frame.polishing) {
+          pendingPolishCountRef.current += 1;
+          applyUtteranceText(frame.utterance_id, frame.text, true);
+          if (stoppingRef.current) {
+            updateState('polishing');
+          }
+        } else {
+          applyUtteranceText(frame.utterance_id, frame.text, false);
+        }
+        return;
+      }
+      if (frame.kind === 'voice.corrected') {
+        pendingPolishCountRef.current = Math.max(0, pendingPolishCountRef.current - 1);
+        if (frame.applied) {
+          applyUtteranceText(frame.utterance_id, frame.text, false);
+        } else {
+          utteranceAnchorsRef.current.delete(frame.utterance_id);
+          if (activeUtteranceIdRef.current === frame.utterance_id) {
+            activeUtteranceIdRef.current = null;
+            anchorRangeRef.current = null;
+          }
+        }
+        return;
+      }
+      if (frame.kind === 'voice.ended') {
+        teardownTransport('none');
+        updateState('idle');
+        resetAnchor();
+        preSessionTextRef.current = null;
+        return;
+      }
+      if (frame.kind === 'voice.error') {
+        if (!frame.recoverable || !wsReady) {
+          failSession(frame.code);
+        } else {
+          onError(frame.code);
+        }
+      }
+    };
+
+    ws.onerror = () => {
+      if (sessionSeqRef.current !== mySeq || wsRef.current !== ws) return;
+      failSession('VOICE_WS_FAILED');
+    };
+
+    ws.onclose = () => {
+      if (sessionSeqRef.current !== mySeq || wsRef.current !== ws) return;
+      const hadErrorBeforeReady = !wsReady && !stoppingRef.current && !captureFailed;
+      teardownTransport('none');
+      updateState('idle');
+      resetAnchor();
+      preSessionTextRef.current = null;
+      if (hadErrorBeforeReady) {
+        onError('VOICE_WS_FAILED');
+      }
+    };
+
+    // Start microphone capture synchronously inside the click gesture so iOS Safari unlocks AudioContext!
+    const captureAbort = new AbortController();
+    captureAbortRef.current = captureAbort;
+    void startCapture({
+      signal: captureAbort.signal,
+      onPcmFrame: (pcmBuffer) => {
+        if (sessionSeqRef.current !== mySeq || wsRef.current !== ws || stoppingRef.current) return;
+        if (wsReady && ws.readyState === WebSocket.OPEN) {
+          ws.send(pcmBuffer);
+        } else if (preReadyFrames.length < 16) {
+          preReadyFrames.push(pcmBuffer);
+        }
+      },
+    })
+      .then((handle) => {
+        if (
+          captureAbort.signal.aborted ||
+          sessionSeqRef.current !== mySeq ||
+          wsRef.current !== ws ||
+          stoppingRef.current
+        ) {
+          void handle.stop();
+          return;
+        }
+        captureRef.current = handle;
+      })
+      .catch((err) => {
+        if (captureAbort.signal.aborted || sessionSeqRef.current !== mySeq) return;
+        captureFailed = true;
+        const code: VoiceDictationErrorKind =
+          err instanceof VoiceCaptureError ? err.code : 'audio_capture_failed';
+        failSession(code);
+      });
+  }, [
+    applyUtteranceText,
+    createWebSocket,
+    getCurrentText,
+    getSelectionAnchor,
+    locale,
+    onError,
+    resetAnchor,
+    startCapture,
+    teardownTransport,
+    updateState,
+  ]);
 
   const toggle = useCallback(() => {
-    if (state !== 'idle' || recognitionRef.current) {
+    if (stateRef.current !== 'idle' || wsRef.current) {
       stop();
       return;
     }
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      onUnsupported();
-      return;
-    }
-    try {
-      const rec = new Ctor();
-      rec.lang = locale;
-      rec.interimResults = false;
-      rec.continuous = false;
-      resetAnchor();
-      anchorRangeRef.current = getSelectionAnchor();
-      rec.onresult = (evt) => {
-        if (recognitionRef.current !== rec) return;
-        const len = evt.results?.length ?? 0;
-        const parts: string[] = [];
-        for (let i = evt.resultIndex ?? 0; i < len; i += 1) {
-          const t = evt.results?.[i]?.[0]?.transcript;
-          if (t) parts.push(t);
-        }
-        const spoken = parts.join(' ').trim();
-        if (spoken) {
-          applyDictationSegment(spoken, true);
-        }
-      };
-      rec.onerror = () => {
-        if (recognitionRef.current !== rec) return;
-        recognitionRef.current = null;
-        detachAndStopRecognition(rec, false);
-        setState('idle');
-        resetAnchor();
-      };
-      rec.onend = () => {
-        if (recognitionRef.current !== rec) return;
-        recognitionRef.current = null;
-        detachAndStopRecognition(rec, false);
-        setState('idle');
-        resetAnchor();
-      };
-      recognitionRef.current = rec;
-      rec.start();
-      setState('listening');
-    } catch {
-      recognitionRef.current = null;
-      setState('idle');
-      resetAnchor();
-      onUnsupported();
-    }
-  }, [
-    applyDictationSegment,
-    detachAndStopRecognition,
-    getSelectionAnchor,
-    locale,
-    onUnsupported,
-    resetAnchor,
-    state,
-    stop,
-  ]);
+    start();
+  }, [start, stop]);
 
   useEffect(() => {
     return () => {
-      const rec = recognitionRef.current;
-      recognitionRef.current = null;
-      detachAndStopRecognition(rec, true);
+      teardownTransport('cancel');
     };
-  }, [detachAndStopRecognition]);
+  }, [teardownTransport]);
 
   return {
     state,
     recording: state === 'listening',
+    polishing: state === 'polishing',
     frozenByManualEdit,
     toggle,
     stop,
+    cancel,
+    discard,
     resetAnchor,
     notifyUserEdit,
     applyDictationSegment,

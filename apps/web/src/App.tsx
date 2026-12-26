@@ -299,6 +299,9 @@ export function App() {
   // Modals & readers
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<
+    'appearance' | 'models' | 'memory' | 'security' | 'usage' | 'plugins' | 'devices'
+  >('appearance');
   const [openDocKey, setOpenDocKey] = useState<IdentityDocRecord['doc_key'] | null>(null);
   const [inspectRunDetail, setInspectRunDetail] = useState<RunDetailPayload | null>(null);
   const [inspectRunLoading, setInspectRunLoading] = useState(false);
@@ -613,69 +616,91 @@ export function App() {
       .catch(() => undefined);
   }, [copy, showTransientNote]);
 
+  const handleOpenSettingsTab = useCallback(
+    (
+      tab:
+        | 'appearance'
+        | 'models'
+        | 'memory'
+        | 'security'
+        | 'usage'
+        | 'plugins'
+        | 'devices' = 'appearance',
+    ) => {
+      setSettingsInitialTab(tab);
+      setSettingsOpen(true);
+      void ailoraApi
+        .listDevices()
+        .then((r) => setDevices(r.items))
+        .catch(() => undefined);
+      void ailoraApi
+        .listRunnerDevices()
+        .then((r) => {
+          setRunnerEnabled(Boolean(r.runner_enabled));
+          setRunnerDevices(Array.isArray(r.items) ? [...r.items] : []);
+        })
+        .catch(() => undefined);
+      void ailoraApi
+        .getVaultCredentials()
+        .then((v) => setVaultCredentials(v))
+        .catch(() => undefined);
+      void ailoraApi
+        .getApprovalPolicy()
+        .then((p) => setApprovalPolicy(p))
+        .catch(() => undefined);
+      void ailoraApi
+        .listAuthorizations()
+        .then((a) => {
+          setAuthorizations(Array.isArray(a?.items) ? a.items : []);
+          setPermissionActivity(Array.isArray(a?.recent_activity) ? a.recent_activity : []);
+        })
+        .catch(() => undefined);
+      setUsageLoading(true);
+      void ailoraApi
+        .getUsageBreakdown(usageRange)
+        .then((u) => setUsageBreakdown(u))
+        .catch(() => undefined)
+        .finally(() => setUsageLoading(false));
+      void ailoraApi
+        .getSettingsCatalog()
+        .then((c) => setBundledCatalog(c))
+        .catch(() => undefined);
+      void ailoraApi
+        .listPersonalVault()
+        .then((pv) => setPersonalVault(pv))
+        .catch(() => undefined);
+      void ailoraApi
+        .listEmailAccounts()
+        .then((ea) => setEmailAccounts(ea))
+        .catch(() => undefined);
+      void ailoraApi
+        .listPlugins()
+        .then((pl) => {
+          if (Array.isArray(pl?.items)) setPlugins(pl.items);
+        })
+        .catch(() => undefined);
+      void ailoraApi
+        .listMcpServers()
+        .then((res) => {
+          if (Array.isArray(res?.items)) setMcpServers(res.items);
+        })
+        .catch(() => undefined);
+      void ailoraApi
+        .previewBackup()
+        .then((bp) => setBackupPreview(bp))
+        .catch(() => undefined);
+    },
+    [usageRange],
+  );
+
   const handleOpenSettings = useCallback(() => {
-    setSettingsOpen(true);
-    void ailoraApi
-      .listDevices()
-      .then((r) => setDevices(r.items))
-      .catch(() => undefined);
-    void ailoraApi
-      .listRunnerDevices()
-      .then((r) => {
-        setRunnerEnabled(Boolean(r.runner_enabled));
-        setRunnerDevices(Array.isArray(r.items) ? [...r.items] : []);
-      })
-      .catch(() => undefined);
-    void ailoraApi
-      .getVaultCredentials()
-      .then((v) => setVaultCredentials(v))
-      .catch(() => undefined);
-    void ailoraApi
-      .getApprovalPolicy()
-      .then((p) => setApprovalPolicy(p))
-      .catch(() => undefined);
-    void ailoraApi
-      .listAuthorizations()
-      .then((a) => {
-        setAuthorizations(Array.isArray(a?.items) ? a.items : []);
-        setPermissionActivity(Array.isArray(a?.recent_activity) ? a.recent_activity : []);
-      })
-      .catch(() => undefined);
-    setUsageLoading(true);
-    void ailoraApi
-      .getUsageBreakdown(usageRange)
-      .then((u) => setUsageBreakdown(u))
-      .catch(() => undefined)
-      .finally(() => setUsageLoading(false));
-    void ailoraApi
-      .getSettingsCatalog()
-      .then((c) => setBundledCatalog(c))
-      .catch(() => undefined);
-    void ailoraApi
-      .listPersonalVault()
-      .then((pv) => setPersonalVault(pv))
-      .catch(() => undefined);
-    void ailoraApi
-      .listEmailAccounts()
-      .then((ea) => setEmailAccounts(ea))
-      .catch(() => undefined);
-    void ailoraApi
-      .listPlugins()
-      .then((pl) => {
-        if (Array.isArray(pl?.items)) setPlugins(pl.items);
-      })
-      .catch(() => undefined);
-    void ailoraApi
-      .listMcpServers()
-      .then((res) => {
-        if (Array.isArray(res?.items)) setMcpServers(res.items);
-      })
-      .catch(() => undefined);
-    void ailoraApi
-      .previewBackup()
-      .then((bp) => setBackupPreview(bp))
-      .catch(() => undefined);
-  }, [usageRange]);
+    handleOpenSettingsTab('appearance');
+  }, [handleOpenSettingsTab]);
+
+  const handleOpenVoiceSettings = useCallback(() => {
+    clearTransientNote();
+    handleOpenSettingsTab('models');
+  }, [clearTransientNote, handleOpenSettingsTab]);
 
   const scheduleCoalescedRefresh = useCallback((key: string, fn: () => void, delayMs = 80) => {
     const existing = refreshTimersRef.current.get(key);
@@ -3001,7 +3026,8 @@ export function App() {
     [handleBrowserSessionAction],
   );
   const handleNotifyFromComposer = useCallback(
-    (msg: string) => showTransientNote(msg),
+    (msg: string, action?: { readonly label: string; readonly onAction: () => void }) =>
+      showTransientNote(msg, action),
     [showTransientNote],
   );
 
@@ -3391,6 +3417,7 @@ export function App() {
                   onLibraryItemUploaded={handleLibraryItemUploadedFromComposer}
                   onAttachmentStaged={handleAttachmentStagedFromComposer}
                   onNotifyError={handleNotifyFromComposer}
+                  onOpenVoiceSettings={handleOpenVoiceSettings}
                   streaming={streamingText !== null}
                   onStop={handleStopActiveStream}
                   onSubmitDraft={handleSubmitComposerDraft}
@@ -3832,6 +3859,7 @@ export function App() {
           >
             <SettingsDialog
               open={settingsOpen}
+              initialTab={settingsInitialTab}
               copy={copy}
               themePref={themePref}
               locale={locale}

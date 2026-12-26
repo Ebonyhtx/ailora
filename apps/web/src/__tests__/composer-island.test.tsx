@@ -157,36 +157,42 @@ describe('ADR-0094 ComposerIsland zero-lag render isolation & anchored voice dic
       },
     );
 
-    const createdRecognizers: Array<{
-      lang: string;
-      interimResults: boolean;
-      continuous: boolean;
-      onresult: ((evt: unknown) => void) | null;
+    const createdSockets: Array<{
+      url: string;
+      binaryType: string;
+      readyState: number;
+      onopen: (() => void) | null;
+      onmessage: ((evt: { data: unknown }) => void) | null;
       onerror: (() => void) | null;
-      onend: (() => void) | null;
-      start: ReturnType<typeof vi.fn>;
-      stop: ReturnType<typeof vi.fn>;
-      abort: ReturnType<typeof vi.fn>;
+      onclose: (() => void) | null;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
     }> = [];
 
-    class MockSpeechRecognition {
-      lang = '';
-      interimResults = false;
-      continuous = false;
-      onresult: ((evt: unknown) => void) | null = null;
+    class MockWebSocket {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSING = 2;
+      static readonly CLOSED = 3;
+      readonly url: string;
+      binaryType = 'blob';
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((evt: { data: unknown }) => void) | null = null;
       onerror: (() => void) | null = null;
-      onend: (() => void) | null = null;
-      start = vi.fn();
-      stop = vi.fn();
-      abort = vi.fn();
-      constructor() {
-        createdRecognizers.push(this);
+      onclose: (() => void) | null = null;
+      send = vi.fn();
+      close = vi.fn(() => {
+        this.readyState = 3;
+      });
+      constructor(url: string) {
+        this.url = url;
+        createdSockets.push(this);
       }
     }
 
-    const win = window as unknown as { SpeechRecognition?: unknown };
-    const prevSpeechCtor = win.SpeechRecognition;
-    win.SpeechRecognition = MockSpeechRecognition;
+    const prevWs = globalThis.WebSocket;
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = MockWebSocket;
 
     try {
       function StrictHarness() {
@@ -276,30 +282,68 @@ describe('ADR-0094 ComposerIsland zero-lag render isolation & anchored voice dic
       });
       expect(textarea.value).toBe('手动改完第一句。第二句正常追加');
 
-      // 3. Stale Web Speech handler from stopped rec1 MUST NOT clobber restarted rec2.
+      // 3. Stale /ws/voice socket handler from cancelled ws1 MUST NOT clobber restarted ws2.
       const voiceBtn = screen.getByRole('button', { name: copy.composerVoice });
-      fireEvent.click(voiceBtn); // start rec1
-      expect(createdRecognizers).toHaveLength(1);
-      const rec1 = createdRecognizers[0]!;
-      const savedRec1OnEnd = rec1.onend;
-      fireEvent.click(voiceBtn); // stop rec1 (detaches handlers)
-      expect(rec1.onend).toBeNull();
-      fireEvent.click(voiceBtn); // start rec2 immediately
-      expect(createdRecognizers).toHaveLength(2);
-      const rec2 = createdRecognizers[1]!;
-      // Simulate late async onend from rec1 firing even if browser kept a captured callback ref.
+      fireEvent.click(voiceBtn); // start ws1
+      expect(createdSockets).toHaveLength(1);
+      const ws1 = createdSockets[0]!;
+      const savedWs1Close = ws1.onclose;
+      fireEvent.click(screen.getByRole('button', { name: copy.voiceCancel })); // cancel ws1
+      expect(ws1.onclose).toBeNull();
+      fireEvent.click(voiceBtn); // start ws2 immediately
+      expect(createdSockets).toHaveLength(2);
+      const ws2 = createdSockets[1]!;
+      // Late onclose from ws1 MUST NOT wipe ws2's listening state.
       act(() => {
-        savedRec1OnEnd?.();
+        savedWs1Close?.();
       });
       expect(voiceBtn.getAttribute('aria-pressed')).toBe('true');
+      let ws2SessionId = '';
       act(() => {
-        rec2.onresult?.({
-          resultIndex: 0,
-          results: { length: 1, 0: { isFinal: true, 0: { transcript: '新会话语音' } } },
+        ws2.onopen?.();
+        const startPayload = JSON.parse(String(ws2.send.mock.calls[0]?.[0] ?? '{}')) as {
+          session_id: string;
+        };
+        ws2SessionId = startPayload.session_id;
+        ws2.onmessage?.({
+          data: JSON.stringify({
+            kind: 'voice.final',
+            session_id: ws2SessionId,
+            utterance_id: 'u2',
+            text: '新会话语音',
+            polishing: false,
+          }),
         });
       });
       expect(textarea.value).toContain('新会话语音');
-      fireEvent.click(voiceBtn); // stop rec2 cleanly
+      // Mismatched session_id frame MUST be ignored; matching session_id cleanly ends session.
+      act(() => {
+        ws2.onmessage?.({
+          data: JSON.stringify({
+            kind: 'voice.ended',
+            session_id: 'wrong-session-id',
+            reason: 'stopped',
+          }),
+        });
+      });
+      expect(voiceBtn.getAttribute('aria-pressed')).toBe('true');
+      act(() => {
+        ws2.onmessage?.({
+          data: JSON.stringify({
+            kind: 'voice.ended',
+            session_id: ws2SessionId,
+            reason: 'stopped',
+          }),
+        });
+      });
+      expect(voiceBtn.getAttribute('aria-pressed')).toBe('false');
+
+      // Pressing Escape while focus is on the voice button (not textarea) cancels dictation cleanly.
+      voiceBtn.focus();
+      fireEvent.click(voiceBtn);
+      expect(voiceBtn.getAttribute('aria-pressed')).toBe('true');
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(voiceBtn.getAttribute('aria-pressed')).toBe('false');
 
       // 4. Switching away during an in-flight failed send restores the draft cleanly on remount.
       act(() => {
@@ -368,11 +412,7 @@ describe('ADR-0094 ComposerIsland zero-lag render isolation & anchored voice dic
         uploadSpy.mockRestore();
       }
     } finally {
-      if (prevSpeechCtor === undefined) {
-        delete win.SpeechRecognition;
-      } else {
-        win.SpeechRecognition = prevSpeechCtor;
-      }
+      (globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWs;
     }
   });
 });

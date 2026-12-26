@@ -74,6 +74,7 @@ export type { SettingsTabId };
 
 export interface SettingsDialogProps {
   readonly open: boolean;
+  readonly initialTab?: SettingsTabId | undefined;
   readonly copy: CopyBundle;
   readonly themePref: ThemePreference;
   readonly locale: LocaleCode;
@@ -276,6 +277,7 @@ export interface SettingsDialogProps {
 
 export function SettingsDialog({
   open,
+  initialTab,
   copy,
   themePref,
   locale,
@@ -356,10 +358,23 @@ export function SettingsDialog({
     if (el?.open) el.focus({ preventScroll: true });
   }, [dialogRef, open]);
   const backdropMouseDownTargetRef = useRef<EventTarget | null>(null);
-  const [activeTab, setActiveTab] = useState<SettingsTabId>('appearance');
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab ?? 'appearance');
   const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<SettingsTabId>>(
-    () => new Set(['appearance']),
+    () => new Set([initialTab ?? 'appearance']),
   );
+  const prevOpenRef = useRef(open);
+  useEffect(() => {
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!justOpened || !initialTab) return;
+    setActiveTab(initialTab);
+    setVisitedTabs((prev) => {
+      if (prev.has(initialTab)) return prev;
+      const next = new Set(prev);
+      next.add(initialTab);
+      return next;
+    });
+  }, [initialTab, open]);
   const [searchQuery, setSearchQuery] = useState('');
   const [notice, setNotice] = useState<{
     readonly text: string;

@@ -1,0 +1,480 @@
+import type { Hono } from 'hono';
+import {
+  AiloraError,
+  DEFAULT_VOICE_CONFIG,
+  VOICE_MAX_PCM_FRAME_BYTES,
+  VoiceConfigPatchSchema,
+  VoiceConfigSchema,
+  VoiceDownloadRequestSchema,
+  VoiceWsClientFrameSchema,
+  type VoiceConfig,
+  type VoiceConfigPatch,
+  type VoiceDownloadRequest,
+  type VoiceErrorCode,
+  type VoiceStatusPayload,
+  type VoiceWsServerFrame,
+} from '@ailora/protocol';
+import { SYSTEM_META_KEYS, readSystemMeta, writeSystemMeta } from '../../config/system-meta.js';
+import { appendAuditLog, appendEventLog, withImmediateTx } from '../../db/index.js';
+import {
+  getBearerToken,
+  parseJsonRequest,
+  readSessionCookieToken,
+  type HonoEnv,
+  type InteractionRouteDeps,
+} from './shared.js';
+
+export interface VoiceSessionBridge {
+  readonly sessionId: string;
+  pushPcm16(chunk: Buffer): void;
+  stop(): void;
+  cancel(): void;
+}
+
+/**
+ * Minimal voice service interface consumed by `server-interaction` (ADR-0095).
+ * Structurally satisfied by `VoiceService` in `server-capabilities` and wired in `main.ts`
+ * so `server-interaction` never imports `server-capabilities`.
+ */
+export interface VoiceInteractionService {
+  getStatus(): VoiceStatusPayload;
+  getStatusAsync(): Promise<VoiceStatusPayload>;
+  updateConfig(patch: VoiceConfigPatch): VoiceConfig;
+  startDownload(req: VoiceDownloadRequest): {
+    readonly started: boolean;
+    readonly alreadyRunning: boolean;
+    readonly status: VoiceStatusPayload;
+  };
+  cancelDownload(): { readonly cancelled: boolean; readonly status: VoiceStatusPayload };
+  unload(): Promise<{ readonly unloaded: boolean; readonly status: VoiceStatusPayload }>;
+  openDictationSession(input: {
+    readonly sessionId: string;
+    readonly lang?: string | undefined;
+    readonly hotwords?: readonly string[] | undefined;
+    readonly sendFrame: (frame: VoiceWsServerFrame) => void;
+  }): Promise<VoiceSessionBridge>;
+  shutdown(): Promise<void>;
+}
+
+interface VoiceWsLike {
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  readonly readyState?: number;
+}
+
+type UpgradeVoiceWsFn = (
+  createEvents: (c: {
+    get(key: 'session'): { readonly deviceId: string };
+    req: { header(name: string): string | undefined };
+  }) => {
+    onOpen?: (evt: unknown, ws: VoiceWsLike) => void;
+    onMessage?: (evt: { data: unknown }, ws: VoiceWsLike) => void;
+    onClose?: (evt: unknown, ws: VoiceWsLike) => void;
+    onError?: (evt: unknown, ws: VoiceWsLike) => void;
+  },
+) => unknown;
+
+function readPersistedVoiceConfig(deps: InteractionRouteDeps): VoiceConfig {
+  const raw = readSystemMeta(deps.db, SYSTEM_META_KEYS.voiceConfig);
+  if (!raw) return { ...DEFAULT_VOICE_CONFIG };
+  try {
+    return VoiceConfigSchema.parse(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_VOICE_CONFIG };
+  }
+}
+
+function unattachedVoiceStatus(deps: InteractionRouteDeps): VoiceStatusPayload {
+  const config = readPersistedVoiceConfig(deps);
+  return {
+    state: config.enabled ? 'runtime_missing' : 'disabled',
+    sidecar_alive: false,
+    models_loaded: false,
+    active_sessions: 0,
+    max_sessions: 2,
+    python_available: false,
+    sherpa_available: false,
+    custom_sidecar_configured: false,
+    detail: config.enabled ? 'Local voice service is not attached on this host.' : null,
+    config,
+    models: [],
+    download: {
+      active: false,
+      bundle_id: null,
+      mirror: null,
+      percent: 0,
+      bytes_downloaded: 0,
+      bytes_total: null,
+      error: null,
+    },
+  };
+}
+
+function toPcmBuffer(data: unknown): Buffer | null {
+  if (Buffer.isBuffer(data)) return data;
+  if (data instanceof ArrayBuffer) return Buffer.from(data);
+  if (ArrayBuffer.isView(data)) {
+    return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  }
+  return null;
+}
+
+function extractVoiceErrorCode(err: unknown): VoiceErrorCode {
+  if (err instanceof AiloraError && err.details && typeof err.details['voice_code'] === 'string') {
+    const code = err.details['voice_code'];
+    if (
+      code === 'VOICE_DISABLED' ||
+      code === 'VOICE_RUNTIME_MISSING' ||
+      code === 'VOICE_MODELS_MISSING' ||
+      code === 'VOICE_BUSY' ||
+      code === 'VOICE_INVALID_FRAME' ||
+      code === 'VOICE_FRAME_TOO_LARGE' ||
+      code === 'VOICE_DURATION_LIMIT' ||
+      code === 'VOICE_SIDECAR_ERROR'
+    ) {
+      return code;
+    }
+  }
+  return 'VOICE_SIDECAR_ERROR';
+}
+
+export function registerVoiceRoutes(
+  app: Hono<HonoEnv>,
+  deps: InteractionRouteDeps,
+  upgradeWebSocket: UpgradeVoiceWsFn,
+): void {
+  const actorOf = (c: { get(key: 'session'): { readonly deviceId: string } }) =>
+    c.get('session').deviceId;
+
+  app.get('/api/voice/status', async (c) => {
+    const status = deps.voiceService
+      ? await deps.voiceService.getStatusAsync()
+      : unattachedVoiceStatus(deps);
+    return c.json(status);
+  });
+
+  app.patch('/api/voice/config', async (c) => {
+    const patch = await parseJsonRequest(c, VoiceConfigPatchSchema);
+    const actor = actorOf(c);
+    const nowIso = new Date().toISOString();
+    let config: VoiceConfig;
+    if (deps.voiceService) {
+      config = deps.voiceService.updateConfig(patch);
+    } else {
+      const prev = readPersistedVoiceConfig(deps);
+      config = VoiceConfigSchema.parse({
+        ...prev,
+        ...patch,
+        hotwords:
+          patch.hotwords !== undefined
+            ? [...new Set(patch.hotwords.map((w) => w.trim()).filter(Boolean))]
+            : prev.hotwords,
+      });
+      writeSystemMeta(deps.db, SYSTEM_META_KEYS.voiceConfig, JSON.stringify(config), nowIso);
+    }
+    withImmediateTx(deps.db, () => {
+      appendAuditLog(deps.db, {
+        actor,
+        plane: 'interaction',
+        action: 'voice.config_updated',
+        targetRef: 'voice_config',
+        metadata: {
+          enabled: config.enabled,
+          mirror: config.mirror,
+          idle_unload_minutes: config.idle_unload_minutes,
+          post_correction_enabled: config.post_correction_enabled,
+          hotword_count: config.hotwords.length,
+          input_mode: config.input_mode,
+        },
+        timestamp: nowIso,
+      });
+      appendEventLog(deps.db, {
+        eventType: 'settings.updated',
+        entityType: 'settings',
+        entityId: 'voice',
+        payload: { section: 'voice' },
+        createdAt: nowIso,
+      });
+    });
+    deps.wsHub.flushPendingEvents();
+    const status = deps.voiceService ? deps.voiceService.getStatus() : unattachedVoiceStatus(deps);
+    return c.json({ ok: true, config, status });
+  });
+
+  app.post('/api/voice/download', async (c) => {
+    if (!deps.voiceService) {
+      throw new AiloraError('ERR_VALIDATION', 'Local voice service is not attached on this host');
+    }
+    const body = await parseJsonRequest(c, VoiceDownloadRequestSchema);
+    const actor = actorOf(c);
+    const result = deps.voiceService.startDownload(body);
+    withImmediateTx(deps.db, () => {
+      appendAuditLog(deps.db, {
+        actor,
+        plane: 'interaction',
+        action: 'voice.download_started',
+        targetRef: 'voice_models',
+        metadata: {
+          mirror: body.mirror ?? result.status.config.mirror,
+          started: result.started,
+          already_running: result.alreadyRunning,
+        },
+      });
+    });
+    return c.json(
+      {
+        ok: true,
+        started: result.started,
+        already_running: result.alreadyRunning,
+        status: result.status,
+      },
+      result.started ? 202 : 200,
+    );
+  });
+
+  app.delete('/api/voice/download', (c) => {
+    if (!deps.voiceService) {
+      return c.json({ ok: true, cancelled: false, status: unattachedVoiceStatus(deps) });
+    }
+    const actor = actorOf(c);
+    const result = deps.voiceService.cancelDownload();
+    withImmediateTx(deps.db, () => {
+      appendAuditLog(deps.db, {
+        actor,
+        plane: 'interaction',
+        action: 'voice.download_cancelled',
+        targetRef: 'voice_models',
+        metadata: { cancelled: result.cancelled },
+      });
+    });
+    return c.json({ ok: true, cancelled: result.cancelled, status: result.status });
+  });
+
+  app.post('/api/voice/unload', async (c) => {
+    if (!deps.voiceService) {
+      return c.json({ ok: true, unloaded: false, status: unattachedVoiceStatus(deps) });
+    }
+    const actor = actorOf(c);
+    const result = await deps.voiceService.unload();
+    withImmediateTx(deps.db, () => {
+      appendAuditLog(deps.db, {
+        actor,
+        plane: 'interaction',
+        action: 'voice.sidecar_unloaded',
+        targetRef: 'voice_sidecar',
+        metadata: { unloaded: result.unloaded },
+      });
+    });
+    return c.json({ ok: true, unloaded: result.unloaded, status: result.status });
+  });
+
+  // Pre-upgrade WebSocket authentication & Origin CSRF validation (identical to /ws; rejects ?token=).
+  app.use('/ws/voice', async (c, next) => {
+    const reqUrl = new URL(c.req.url, 'http://localhost');
+    const session = deps.auth.authenticateWsUpgrade({
+      url: reqUrl,
+      bearerToken: getBearerToken(c.req.header('authorization')),
+      cookieSessionToken: readSessionCookieToken(c, deps.secureCookies),
+      originHeader: c.req.header('origin'),
+      hostHeader: c.req.header('host'),
+      allowedOrigins: deps.allowedOrigins,
+    });
+    c.set('session', session);
+    await next();
+  });
+
+  // Streaming PCM local voice recognition WebSocket (/ws/voice)
+  app.get(
+    '/ws/voice',
+    upgradeWebSocket(() => {
+      let activeSession: VoiceSessionBridge | null = null;
+      let openingSessionId: string | null = null;
+      let openSeq = 0;
+      let socketClosed = false;
+      let pendingStopAfterOpen = false;
+      let pendingCancelAfterOpen = false;
+      const preOpenAudioQueue: Buffer[] = [];
+      const MAX_PREOPEN_CHUNKS = 16;
+
+      const sendFrame = (ws: VoiceWsLike, frame: VoiceWsServerFrame) => {
+        if (socketClosed) return;
+        try {
+          ws.send(JSON.stringify(frame));
+        } catch {
+          // socket closing
+        }
+      };
+
+      const cleanupActive = () => {
+        socketClosed = true;
+        openSeq += 1;
+        openingSessionId = null;
+        preOpenAudioQueue.length = 0;
+        pendingCancelAfterOpen = true;
+        if (activeSession) {
+          try {
+            activeSession.cancel();
+          } catch {
+            // ignore
+          }
+          activeSession = null;
+        }
+      };
+
+      return {
+        onMessage(evt, ws) {
+          if (socketClosed) return;
+          if (typeof evt.data === 'string') {
+            let parsedJson: unknown;
+            try {
+              parsedJson = JSON.parse(evt.data);
+            } catch {
+              sendFrame(ws, {
+                kind: 'voice.error',
+                code: 'VOICE_INVALID_FRAME',
+                message: 'Malformed JSON control frame',
+                recoverable: true,
+              });
+              return;
+            }
+            const parsed = VoiceWsClientFrameSchema.safeParse(parsedJson);
+            if (!parsed.success) {
+              sendFrame(ws, {
+                kind: 'voice.error',
+                code: 'VOICE_INVALID_FRAME',
+                message: 'Invalid voice control frame payload',
+                recoverable: true,
+              });
+              return;
+            }
+            const msg = parsed.data;
+            if (msg.type === 'ping') {
+              sendFrame(ws, { kind: 'voice.pong', ts: msg.ts ?? Date.now() });
+              return;
+            }
+            if (msg.type === 'start') {
+              if (!deps.voiceService) {
+                sendFrame(ws, {
+                  kind: 'voice.error',
+                  session_id: msg.session_id,
+                  code: 'VOICE_RUNTIME_MISSING',
+                  message: 'Local voice service is not attached on this host',
+                  recoverable: false,
+                });
+                return;
+              }
+              if (activeSession) {
+                const previous = activeSession;
+                activeSession = null;
+                previous.cancel();
+              }
+              const mySeq = ++openSeq;
+              openingSessionId = msg.session_id;
+              pendingStopAfterOpen = false;
+              pendingCancelAfterOpen = false;
+              preOpenAudioQueue.length = 0;
+              void deps.voiceService
+                .openDictationSession({
+                  sessionId: msg.session_id,
+                  lang: msg.lang,
+                  hotwords: msg.hotwords,
+                  sendFrame: (frame) => {
+                    if (mySeq !== openSeq) return;
+                    sendFrame(ws, frame);
+                  },
+                })
+                .then((bridge) => {
+                  if (
+                    socketClosed ||
+                    pendingCancelAfterOpen ||
+                    mySeq !== openSeq ||
+                    openingSessionId !== msg.session_id
+                  ) {
+                    bridge.cancel();
+                    return;
+                  }
+                  activeSession = bridge;
+                  openingSessionId = null;
+                  for (const chunk of preOpenAudioQueue.splice(0)) {
+                    bridge.pushPcm16(chunk);
+                  }
+                  if (pendingStopAfterOpen) {
+                    pendingStopAfterOpen = false;
+                    bridge.stop();
+                  }
+                })
+                .catch((err) => {
+                  if (mySeq !== openSeq) return;
+                  if (openingSessionId === msg.session_id) {
+                    openingSessionId = null;
+                  }
+                  preOpenAudioQueue.length = 0;
+                  sendFrame(ws, {
+                    kind: 'voice.error',
+                    session_id: msg.session_id,
+                    code: extractVoiceErrorCode(err),
+                    message: err instanceof Error ? err.message : 'Failed to start voice session',
+                    recoverable: true,
+                  });
+                });
+              return;
+            }
+            if (msg.type === 'stop') {
+              if (activeSession && activeSession.sessionId === msg.session_id) {
+                activeSession.stop();
+              } else if (openingSessionId === msg.session_id) {
+                pendingStopAfterOpen = true;
+              }
+              return;
+            }
+            if (msg.type === 'cancel') {
+              if (activeSession && activeSession.sessionId === msg.session_id) {
+                const toCancel = activeSession;
+                activeSession = null;
+                toCancel.cancel();
+                openSeq += 1;
+              } else if (openingSessionId === msg.session_id) {
+                pendingCancelAfterOpen = true;
+                openingSessionId = null;
+                openSeq += 1;
+                preOpenAudioQueue.length = 0;
+                sendFrame(ws, {
+                  kind: 'voice.ended',
+                  session_id: msg.session_id,
+                  reason: 'cancelled',
+                });
+              }
+              return;
+            }
+            return;
+          }
+
+          // Binary PCM16LE 16 kHz mono frame
+          const pcm = toPcmBuffer(evt.data);
+          if (!pcm) return;
+          if (pcm.byteLength > VOICE_MAX_PCM_FRAME_BYTES) {
+            sendFrame(ws, {
+              kind: 'voice.error',
+              session_id: activeSession?.sessionId ?? openingSessionId ?? undefined,
+              code: 'VOICE_FRAME_TOO_LARGE',
+              message: `Audio chunk exceeds ${VOICE_MAX_PCM_FRAME_BYTES} byte limit`,
+              recoverable: true,
+            });
+            return;
+          }
+          if (activeSession) {
+            activeSession.pushPcm16(pcm);
+          } else if (openingSessionId && preOpenAudioQueue.length < MAX_PREOPEN_CHUNKS) {
+            preOpenAudioQueue.push(pcm);
+          }
+        },
+        onClose() {
+          cleanupActive();
+        },
+        onError() {
+          cleanupActive();
+        },
+      };
+    }) as never,
+  );
+}

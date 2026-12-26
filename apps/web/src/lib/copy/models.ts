@@ -254,6 +254,47 @@ export interface ModelsCopy {
   readonly usageByModel: string;
   readonly usagePriceNotListed: string;
   readonly usageFootnote: string;
+
+  // Local voice input card (inside Models tab)
+  readonly voiceTitle: string;
+  readonly voiceDesc: string;
+  readonly voiceStatusReady: string;
+  readonly voiceStatusRunning: string;
+  readonly voiceStatusDownloading: string;
+  readonly voiceStatusModelsMissing: string;
+  readonly voiceStatusRuntimeMissing: string;
+  readonly voiceStatusDisabled: string;
+  readonly voiceStatusError: string;
+  readonly voiceEnableLabel: string;
+  readonly voiceEnableDesc: string;
+  readonly voiceMirrorLabel: string;
+  readonly voiceMirrorModelscope: string;
+  readonly voiceMirrorHuggingface: string;
+  readonly voiceDownloadBtn: string;
+  readonly voiceRedownloadBtn: string;
+  readonly voiceCancelDownloadBtn: string;
+  readonly voiceDownloadProgressTemplate: string;
+  readonly voiceBundleInstalled: string;
+  readonly voiceBundleMissing: string;
+  readonly voiceBundleRoleVad: string;
+  readonly voiceBundleRoleDraft: string;
+  readonly voiceBundleRoleFinal: string;
+  readonly voiceBundleSizeTemplate: string;
+  readonly voicePostCorrectLabel: string;
+  readonly voicePostCorrectDesc: string;
+  readonly voiceIdleUnloadLabel: string;
+  readonly voiceIdleUnloadDesc: string;
+  readonly voiceIdleMinutesTemplate: string;
+  readonly voiceUnloadNowBtn: string;
+  readonly voiceHotwordsLabel: string;
+  readonly voiceHotwordsDesc: string;
+  readonly voiceHotwordsPlaceholder: string;
+  readonly voiceSaveHotwordsBtn: string;
+  readonly voiceSavedToast: string;
+  readonly voiceDownloadStartedToast: string;
+  readonly voiceDownloadCancelledToast: string;
+  readonly voiceUnloadedToast: string;
+  readonly voiceRuntimeHelp: string;
 }
 
 export const MODELS_ZH: ModelsCopy = {
@@ -513,6 +554,48 @@ export const MODELS_ZH: ModelsCopy = {
   usageByModel: '按模型明细',
   usagePriceNotListed: '未收录价格',
   usageFootnote: '部分调用使用了未收录官方价格的模型，这部分未计入估算金额。',
+
+  // Local voice input card (inside Models tab)
+  voiceTitle: '本地语音输入',
+  voiceDesc: '全程在本机完成语音转文字，音频不上传第三方服务，也不落盘保存。',
+  voiceStatusReady: '已就绪',
+  voiceStatusRunning: '运行中',
+  voiceStatusDownloading: '下载中',
+  voiceStatusModelsMissing: '待下载模型',
+  voiceStatusRuntimeMissing: '缺少本地运行环境',
+  voiceStatusDisabled: '已关闭',
+  voiceStatusError: '需要处理',
+  voiceEnableLabel: '启用本地语音听写',
+  voiceEnableDesc: '在输入框右侧点击麦克风，边说边出字，说完自动补标点。',
+  voiceMirrorLabel: '模型下载源',
+  voiceMirrorModelscope: '国内加速镜像',
+  voiceMirrorHuggingface: 'HuggingFace 官方',
+  voiceDownloadBtn: '下载本地语音模型',
+  voiceRedownloadBtn: '重新校验并下载',
+  voiceCancelDownloadBtn: '取消下载',
+  voiceDownloadProgressTemplate: '正在下载 {bundle} · {percent}%',
+  voiceBundleInstalled: '已就绪',
+  voiceBundleMissing: '未下载',
+  voiceBundleRoleVad: '智能断句',
+  voiceBundleRoleDraft: '实时草稿',
+  voiceBundleRoleFinal: '精准终稿',
+  voiceBundleSizeTemplate: '{role} · {size} MB',
+  voicePostCorrectLabel: '大模型轻度润色',
+  voicePostCorrectDesc: '复用已配置的轻快或对话模型修正同音字与标点，绝不扩写改意。',
+  voiceIdleUnloadLabel: '闲置自动释放内存',
+  voiceIdleUnloadDesc: '一段时间未听写时自动卸载本地模型，让内存回到零占用。',
+  voiceIdleMinutesTemplate: '{minutes} 分钟',
+  voiceUnloadNowBtn: '立即释放内存',
+  voiceHotwordsLabel: '专有词与人名热词表',
+  voiceHotwordsDesc: '用换行或逗号分隔常用项目名、人名与术语，供轻度润色时优先校正。',
+  voiceHotwordsPlaceholder: '例如：Ailora, 季度评审, 张三',
+  voiceSaveHotwordsBtn: '保存热词表',
+  voiceSavedToast: '本地语音设置已保存。',
+  voiceDownloadStartedToast: '已开始下载本地语音模型。',
+  voiceDownloadCancelledToast: '已取消下载。',
+  voiceUnloadedToast: '已释放本地语音模型占用的内存。',
+  voiceRuntimeHelp:
+    '请在本机安装 Python 3 与 sherpa-onnx（pip install sherpa-onnx），完成后刷新即可启用。',
 };
 
 export const MODELS_EN: ModelsCopy = {
@@ -780,4 +863,51 @@ export const MODELS_EN: ModelsCopy = {
   usagePriceNotListed: 'Price not listed',
   usageFootnote:
     'Some calls use models outside the built-in official price list; those calls are excluded from the estimate.',
+
+  // Local voice input card (inside Models tab)
+  voiceTitle: 'Local Voice Input',
+  voiceDesc:
+    'Speech recognition runs locally on this host with no third-party voice APIs and no audio saved to disk.',
+  voiceStatusReady: 'Ready',
+  voiceStatusRunning: 'Active',
+  voiceStatusDownloading: 'Downloading',
+  voiceStatusModelsMissing: 'Models needed',
+  voiceStatusRuntimeMissing: 'Runtime missing',
+  voiceStatusDisabled: 'Disabled',
+  voiceStatusError: 'Attention needed',
+  voiceEnableLabel: 'Enable local voice dictation',
+  voiceEnableDesc:
+    'Click the microphone in the composer for live streaming drafts and punctuated final text.',
+  voiceMirrorLabel: 'Model download source',
+  voiceMirrorModelscope: 'China Mirror (Fast)',
+  voiceMirrorHuggingface: 'HuggingFace Official',
+  voiceDownloadBtn: 'Download local voice models',
+  voiceRedownloadBtn: 'Re-verify & download',
+  voiceCancelDownloadBtn: 'Cancel download',
+  voiceDownloadProgressTemplate: 'Downloading {bundle} · {percent}%',
+  voiceBundleInstalled: 'Installed',
+  voiceBundleMissing: 'Not downloaded',
+  voiceBundleRoleVad: 'Speech detection',
+  voiceBundleRoleDraft: 'Live draft',
+  voiceBundleRoleFinal: 'Final transcript',
+  voiceBundleSizeTemplate: '{role} · {size} MB',
+  voicePostCorrectLabel: 'Light model proofreading',
+  voicePostCorrectDesc:
+    'Uses your configured model to fix homophones and punctuation without rewriting or expanding.',
+  voiceIdleUnloadLabel: 'Auto-unload when idle',
+  voiceIdleUnloadDesc:
+    'Unloads local voice models after inactivity so idle memory returns to zero.',
+  voiceIdleMinutesTemplate: '{minutes} min',
+  voiceUnloadNowBtn: 'Unload memory now',
+  voiceHotwordsLabel: 'Custom glossary & names',
+  voiceHotwordsDesc:
+    'Separate project names, people, or jargon with commas or new lines for light proofreading.',
+  voiceHotwordsPlaceholder: 'e.g. Ailora, quarterly review, Alex',
+  voiceSaveHotwordsBtn: 'Save glossary',
+  voiceSavedToast: 'Local voice settings saved.',
+  voiceDownloadStartedToast: 'Started downloading local voice models.',
+  voiceDownloadCancelledToast: 'Download cancelled.',
+  voiceUnloadedToast: 'Released local voice model memory.',
+  voiceRuntimeHelp:
+    'Install Python 3 and sherpa-onnx (pip install sherpa-onnx) on this host to enable local recognition.',
 };

@@ -117,6 +117,10 @@ export function classifyAttachmentVisualKind(
 export function isSafeHttpOrRelativeUrl(raw: string | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return null;
+  }
   if (trimmed.startsWith('/') && !/^\/[\\/]/.test(trimmed)) return trimmed;
   try {
     const parsed = new URL(trimmed);

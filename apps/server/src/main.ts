@@ -1,11 +1,11 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
-import { SYSTEM_META_KEYS } from './config/system-meta.js';
+import { SYSTEM_META_KEYS, readSystemMeta, writeSystemMeta } from './config/system-meta.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
-import { AiloraError } from '@ailora/protocol';
+import { AiloraError, DEFAULT_VOICE_CONFIG, VoiceConfigSchema } from '@ailora/protocol';
 import { loadServerConfig, type ServerConfig } from './config/env.js';
 import { configureOutboundProxy } from './config/network-proxy.js';
 import {
@@ -41,6 +41,7 @@ import {
   purgeOrphanedElicitationSecrets,
   SandboxBrokerClient,
   SandboxStatusProbe,
+  VoiceService,
   createOutboundHttpGuard,
 } from './capabilities/index.js';
 import { ModelGateway, type TierCatalog } from './llm/index.js';
@@ -1060,6 +1061,51 @@ export function startAiloraServer(
   ].filter((p): p is string => Boolean(p));
   const resolvedStaticDir = staticCandidates.find((dir) => existsSync(join(dir, 'index.html')));
 
+  const voiceService = new VoiceService({
+    dataDir: config.dataDir,
+    maxSessions: config.voiceMaxSessions,
+    pythonBin: config.voicePythonBin,
+    customSidecarCmd: config.voiceSidecarCmd,
+    customSidecarArgs: config.voiceSidecarArgs,
+    allowPrivateHosts: config.allowPrivateEgressHosts,
+    readConfig: () => {
+      const raw = readSystemMeta(db, SYSTEM_META_KEYS.voiceConfig);
+      if (!raw) return { ...DEFAULT_VOICE_CONFIG };
+      try {
+        return VoiceConfigSchema.parse(JSON.parse(raw));
+      } catch {
+        return { ...DEFAULT_VOICE_CONFIG };
+      }
+    },
+    writeConfig: (next) => {
+      writeSystemMeta(db, SYSTEM_META_KEYS.voiceConfig, JSON.stringify(next));
+    },
+    postCorrector: async ({ systemPrompt, userText, signal }) => {
+      const tryTier = async (tier: 'fast_cheap' | 'balanced'): Promise<string | null> => {
+        try {
+          const maxTokens = Math.min(1024, Math.max(256, Array.from(userText).length * 2));
+          const res = await gateway.generateText({
+            tier,
+            plane: 'interaction',
+            usageScope: 'sidecar',
+            traceId: `voice_polish_${randomUUID().slice(0, 8)}`,
+            system: systemPrompt,
+            prompt: userText,
+            maxOutputTokens: maxTokens,
+            temperature: 0,
+            abortSignal: signal,
+          });
+          return res.text?.trim() || null;
+        } catch {
+          return null;
+        }
+      };
+      const light = await tryTier('fast_cheap');
+      if (light !== null || signal.aborted) return light;
+      return tryTier('balanced');
+    },
+  });
+
   let runtimeHandle: BrainRuntimeHandle | null = null;
   const { app, injectWebSocket } = createInteractionApp({
     db,
@@ -1124,6 +1170,7 @@ export function startAiloraServer(
         .update(`ailora-bundle-preview:v1:${resolvedVaultKey.key}`, 'utf8')
         .digest('hex'),
     bundleMainOrigin: config.publicOrigin,
+    voiceService,
   });
 
   const server = serve({
@@ -1361,6 +1408,7 @@ export function startAiloraServer(
       unsubscribeClaims();
       await browserSessionManager.shutdown();
       await mcpManager.shutdown();
+      await voiceService.shutdown();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       vault.lock();
       redactor.clearSecrets();

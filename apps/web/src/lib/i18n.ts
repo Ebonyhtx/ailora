@@ -178,6 +178,20 @@ export interface CopyBundle {
   readonly receiptEntryDesc: string;
   readonly scrollToBottom: string;
   readonly voiceUnsupported: string;
+  readonly voiceListening: string;
+  readonly voicePolishing: string;
+  readonly voiceCancel: string;
+  readonly voiceStopBtn: string;
+  readonly voiceOpenSettings: string;
+  readonly voiceModelsMissing: string;
+  readonly voiceRuntimeMissing: string;
+  readonly voiceDisabled: string;
+  readonly voiceBusy: string;
+  readonly voiceMicDenied: string;
+  readonly voiceMicNotFound: string;
+  readonly voiceInsecureContext: string;
+  readonly voiceDurationLimit: string;
+  readonly voiceSessionFailed: string;
   readonly memoryHonesty: string;
   readonly chapterSeal: string;
   readonly pendingSync: string;
@@ -538,7 +552,22 @@ const ZH: CopyBundle = {
   receiptEntryTitle: '最近一条回复的出处',
   receiptEntryDesc: '查看这条回复引用了哪些记忆与来源',
   scrollToBottom: '回到最新',
-  voiceUnsupported: '当前浏览器暂不支持本地语音识别。',
+  voiceUnsupported: '当前浏览器暂不支持本地语音录音。',
+  voiceListening: '正在听写…',
+  voicePolishing: '正在轻度润色…',
+  voiceCancel: '取消听写',
+  voiceStopBtn: '停止听写',
+  voiceOpenSettings: '前往设置',
+  voiceModelsMissing: '本地语音模型尚未下载，请先到「设置 → 模型」完成下载。',
+  voiceRuntimeMissing:
+    '本机尚未安装本地语音运行环境（Python 与 sherpa-onnx），请查看「设置 → 模型」。',
+  voiceDisabled: '本地语音输入已在设置中关闭。',
+  voiceBusy: '当前已有语音听写正在进行，请稍后再试。',
+  voiceMicDenied: '未能获得麦克风权限，请在浏览器地址栏允许访问麦克风。',
+  voiceMicNotFound: '未检测到可用的麦克风设备。',
+  voiceInsecureContext: '语音录音需要在本机 localhost 或 HTTPS 页面下使用。',
+  voiceDurationLimit: '单次听写已达时长上限，已自动整理当前内容。',
+  voiceSessionFailed: '本地语音连接已中断，请重试。',
   memoryHonesty: '删掉一段对话，不会抹掉我记住的事',
   chapterSeal: '笺',
   pendingSync: '待送达',
@@ -964,7 +993,23 @@ const EN: CopyBundle = {
   receiptEntryTitle: 'Receipt for the latest reply',
   receiptEntryDesc: 'See which memories and sources this reply used',
   scrollToBottom: 'Back to latest',
-  voiceUnsupported: 'Speech input is not enabled in this browser.',
+  voiceUnsupported: 'Local voice capture is not supported in this browser.',
+  voiceListening: 'Listening…',
+  voicePolishing: 'Polishing…',
+  voiceCancel: 'Cancel dictation',
+  voiceStopBtn: 'Stop dictation',
+  voiceOpenSettings: 'Open Settings',
+  voiceModelsMissing:
+    'Local voice models are not downloaded yet. Download them in Settings → Models.',
+  voiceRuntimeMissing:
+    'Local voice runtime (Python + sherpa-onnx) is not installed on this host. Check Settings → Models.',
+  voiceDisabled: 'Local voice input is turned off in Settings.',
+  voiceBusy: 'Another voice dictation session is already active. Try again in a moment.',
+  voiceMicDenied: 'Microphone permission was denied. Allow microphone access in your browser.',
+  voiceMicNotFound: 'No microphone device was detected.',
+  voiceInsecureContext: 'Microphone capture requires localhost or HTTPS.',
+  voiceDurationLimit: 'Maximum dictation length reached; your current draft has been finalized.',
+  voiceSessionFailed: 'Local voice connection was interrupted. Please try again.',
   memoryHonesty: 'Deleting a conversation never erases what I remember.',
   chapterSeal: '笺',
   pendingSync: 'Queued',

@@ -66,6 +66,10 @@ const EnvSchema = z.object({
   AILORA_PUBLIC_DIR: z.string().optional(),
   AILORA_RUNNER_ENABLED: BooleanEnvSchema,
   AILORA_A2A_ALLOWED_ENDPOINTS: z.string().optional(),
+  AILORA_VOICE_PYTHON_BIN: z.string().min(1).max(1024).optional(),
+  AILORA_VOICE_SIDECAR_CMD: z.string().min(1).max(1024).optional(),
+  AILORA_VOICE_SIDECAR_ARGS: z.string().max(4096).optional(),
+  AILORA_VOICE_MAX_SESSIONS: z.coerce.number().int().min(1).max(8).default(2),
 });
 
 export interface ServerConfig {
@@ -114,6 +118,14 @@ export interface ServerConfig {
   readonly runnerEnabled: boolean;
   /** ADR-0071: explicit HTTPS-only allowlist for A2A endpoints (empty = A2A disabled). */
   readonly a2aAllowedEndpoints: readonly string[];
+  /** ADR-0095: optional Python 3 binary path for the local sherpa-onnx voice sidecar. */
+  readonly voicePythonBin: string | undefined;
+  /** ADR-0095: optional custom sidecar executable (e.g. Node sherpa-onnx-node or test harness). */
+  readonly voiceSidecarCmd: string | undefined;
+  /** ADR-0095: optional JSON string array of arguments for `AILORA_VOICE_SIDECAR_CMD`. */
+  readonly voiceSidecarArgs: readonly string[] | undefined;
+  /** ADR-0095: maximum concurrent local voice dictation sessions (default 2). */
+  readonly voiceMaxSessions: number;
 }
 
 function emptyToUndefined(value: string | undefined): string | undefined {
@@ -205,6 +217,10 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     AILORA_PUBLIC_DIR: emptyToUndefined(rawEnv['AILORA_PUBLIC_DIR']),
     AILORA_RUNNER_ENABLED: emptyToUndefined(rawEnv['AILORA_RUNNER_ENABLED']),
     AILORA_A2A_ALLOWED_ENDPOINTS: emptyToUndefined(rawEnv['AILORA_A2A_ALLOWED_ENDPOINTS']),
+    AILORA_VOICE_PYTHON_BIN: emptyToUndefined(rawEnv['AILORA_VOICE_PYTHON_BIN']),
+    AILORA_VOICE_SIDECAR_CMD: emptyToUndefined(rawEnv['AILORA_VOICE_SIDECAR_CMD']),
+    AILORA_VOICE_SIDECAR_ARGS: emptyToUndefined(rawEnv['AILORA_VOICE_SIDECAR_ARGS']),
+    AILORA_VOICE_MAX_SESSIONS: emptyToUndefined(rawEnv['AILORA_VOICE_MAX_SESSIONS']),
   };
 
   const parsed = EnvSchema.safeParse(normalizedInput);
@@ -367,6 +383,27 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     );
   }
 
+  let voiceSidecarArgs: readonly string[] | undefined;
+  const rawVoiceArgs = emptyToUndefined(data.AILORA_VOICE_SIDECAR_ARGS);
+  if (rawVoiceArgs) {
+    try {
+      const parsed = JSON.parse(rawVoiceArgs) as unknown;
+      if (!Array.isArray(parsed) || parsed.some((v) => typeof v !== 'string')) {
+        throw new AiloraError(
+          'ERR_VALIDATION',
+          'AILORA_VOICE_SIDECAR_ARGS must be a JSON array of strings',
+        );
+      }
+      voiceSidecarArgs = parsed;
+    } catch (err) {
+      if (err instanceof AiloraError) throw err;
+      throw new AiloraError(
+        'ERR_VALIDATION',
+        'AILORA_VOICE_SIDECAR_ARGS must be a valid JSON array of strings',
+      );
+    }
+  }
+
   return {
     nodeEnv: data.NODE_ENV,
     port: data.AILORA_PORT,
@@ -398,6 +435,10 @@ export function loadServerConfig(rawEnv: NodeJS.ProcessEnv = process.env): Serve
     publicDir: data.AILORA_PUBLIC_DIR ? resolve(data.AILORA_PUBLIC_DIR) : undefined,
     runnerEnabled: data.AILORA_RUNNER_ENABLED ?? false,
     a2aAllowedEndpoints,
+    voicePythonBin: emptyToUndefined(data.AILORA_VOICE_PYTHON_BIN),
+    voiceSidecarCmd: emptyToUndefined(data.AILORA_VOICE_SIDECAR_CMD),
+    voiceSidecarArgs,
+    voiceMaxSessions: data.AILORA_VOICE_MAX_SESSIONS,
   };
 }
 

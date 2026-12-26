@@ -12,7 +12,7 @@ import {
 } from 'react';
 import type { PresenceState, ProgressState } from '@ailora/protocol';
 import { ComposerDock } from '../ComposerDock.js';
-import { useVoiceDictation } from '../../hooks/useVoiceDictation.js';
+import { useVoiceDictation, type VoiceDictationErrorKind } from '../../hooks/useVoiceDictation.js';
 import { ailoraApi } from '../../lib/api.js';
 import { formatLocalizedError } from '../../lib/errors.js';
 import { buildUploadTitle } from '../../lib/upload-title.js';
@@ -98,7 +98,11 @@ export interface ComposerIslandProps {
   readonly onListeningChange?: ((listening: boolean) => void) | undefined;
   readonly onLibraryItemUploaded?: ((item: LibraryItemRecord) => void) | undefined;
   readonly onAttachmentStaged?: ((entry: MessageAttachmentRef) => void) | undefined;
-  readonly onNotifyError: (message: string) => void;
+  readonly onNotifyError: (
+    message: string,
+    action?: { readonly label: string; readonly onAction: () => void },
+  ) => void;
+  readonly onOpenVoiceSettings?: (() => void) | undefined;
   readonly onSubmitDraft: (draft: ComposerDraft, actions: ComposerDraftActions) => Promise<void>;
   readonly onStop?: (() => void) | undefined;
 }
@@ -127,6 +131,7 @@ export const ComposerIsland = memo(
       onLibraryItemUploaded,
       onAttachmentStaged,
       onNotifyError,
+      onOpenVoiceSettings,
       onSubmitDraft,
       onStop,
     },
@@ -205,21 +210,70 @@ export const ComposerIsland = memo(
       return { start, end };
     }, []);
 
-    const handleVoiceUnsupported = useCallback(() => {
-      onNotifyError(copy.voiceUnsupported);
-    }, [copy.voiceUnsupported, onNotifyError]);
+    const handleVoiceError = useCallback(
+      (kind: VoiceDictationErrorKind) => {
+        const settingsAction = onOpenVoiceSettings
+          ? { label: copy.voiceOpenSettings, onAction: onOpenVoiceSettings }
+          : undefined;
+        switch (kind) {
+          case 'VOICE_MODELS_MISSING':
+            onNotifyError(copy.voiceModelsMissing, settingsAction);
+            return;
+          case 'VOICE_RUNTIME_MISSING':
+            onNotifyError(copy.voiceRuntimeMissing, settingsAction);
+            return;
+          case 'VOICE_DISABLED':
+            onNotifyError(copy.voiceDisabled, settingsAction);
+            return;
+          case 'VOICE_BUSY':
+            onNotifyError(copy.voiceBusy);
+            return;
+          case 'VOICE_DURATION_LIMIT':
+            onNotifyError(copy.voiceDurationLimit);
+            return;
+          case 'mic_permission_denied':
+            onNotifyError(copy.voiceMicDenied);
+            return;
+          case 'mic_not_found':
+            onNotifyError(copy.voiceMicNotFound);
+            return;
+          case 'insecure_context':
+            onNotifyError(copy.voiceInsecureContext);
+            return;
+          case 'mic_unsupported':
+            onNotifyError(copy.voiceUnsupported);
+            return;
+          default:
+            onNotifyError(copy.voiceSessionFailed);
+        }
+      },
+      [copy, onNotifyError, onOpenVoiceSettings],
+    );
 
     const voice = useVoiceDictation({
       locale,
-      onUnsupported: handleVoiceUnsupported,
+      onError: handleVoiceError,
       getSelectionAnchor,
       getCurrentText,
       setComposerText: setTextSynced,
     });
 
     const resetDictationForDraftReplace = useCallback(() => {
-      voice.stop();
-    }, [voice.stop]);
+      voice.discard();
+    }, [voice.discard]);
+
+    // Allow Escape to cancel active dictation even when focus remains on the microphone button.
+    useEffect(() => {
+      if (voice.state !== 'listening' && voice.state !== 'polishing') return;
+      const onWindowKeyDown = (e: globalThis.KeyboardEvent) => {
+        if (e.key === 'Escape' && !e.defaultPrevented) {
+          e.preventDefault();
+          voice.cancel();
+        }
+      };
+      window.addEventListener('keydown', onWindowKeyDown);
+      return () => window.removeEventListener('keydown', onWindowKeyDown);
+    }, [voice.cancel, voice.state]);
 
     const isListening = Boolean(voice.recording || composerTyping);
     const prevListeningRef = useRef<boolean>(false);
@@ -530,12 +584,17 @@ export const ComposerIsland = memo(
 
     const handleKeyDown = useCallback(
       (e: KeyboardEvent<HTMLTextAreaElement>) => {
+        if (e.key === 'Escape' && (voice.state === 'listening' || voice.state === 'polishing')) {
+          e.preventDefault();
+          voice.cancel();
+          return;
+        }
         if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
           e.preventDefault();
           triggerSend();
         }
       },
-      [triggerSend],
+      [triggerSend, voice.cancel, voice.state],
     );
 
     const handleRemoveRef = useCallback(
@@ -618,6 +677,7 @@ export const ComposerIsland = memo(
         transientAction={transientAction}
         connectionNotice={connectionNotice}
         recording={voice.recording}
+        voiceState={voice.state}
         presence={presence}
         progress={progress}
         onChangeText={handleChangeText}
@@ -633,6 +693,7 @@ export const ComposerIsland = memo(
         onStageFiles={stageFiles}
         onRemoveAttachment={handleRemoveAttachment}
         onToggleVoice={voice.toggle}
+        onCancelVoice={voice.cancel}
         streaming={streaming}
         onStop={onStop}
         onSend={triggerSend}

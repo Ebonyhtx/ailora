@@ -20,6 +20,7 @@ import {
   type AutonomyGrantSpec,
   AppIconSpecSchema,
   PluginNameSchema,
+  VoiceConfigSchema,
   safeJsonParse,
 } from '@ailora/protocol';
 import { z } from 'zod';
@@ -170,6 +171,7 @@ export interface ScopedSnapshotPayload {
         readonly ui_prefs: Record<string, unknown> | null;
         readonly character: Record<string, unknown>;
         readonly approval_policy: Record<string, unknown> | null;
+        readonly voice_config?: Record<string, unknown> | null | undefined;
         readonly model_config?: ProvidersConfigV2 | null | undefined;
         readonly autonomy_grants?: Array<Record<string, unknown>> | undefined;
         readonly email_accounts?: Array<Record<string, unknown>> | undefined;
@@ -251,7 +253,7 @@ export function computeBackupPreview(db: DatabaseSync, dataDir: string): BackupP
     .prepare(
       `SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(value)), 0) AS bytes
        FROM system_meta
-       WHERE key IN ('theme_id', 'ui_prefs_v1', 'character_config_v1', 'character_style_note_v1', 'approval_policy_v1', 'llm_providers_v2')`,
+       WHERE key IN ('theme_id', 'ui_prefs_v1', 'character_config_v1', 'character_style_note_v1', 'approval_policy_v1', 'voice_config_v1', 'llm_providers_v2')`,
     )
     .get() as { cnt: number; bytes: number };
   const grantsAgg = db
@@ -419,6 +421,9 @@ export function buildScopedSnapshot(
     const policyRow = db
       .prepare("SELECT value FROM system_meta WHERE key = 'approval_policy_v1'")
       .get() as { value: string } | undefined;
+    const voiceConfigRow = db
+      .prepare("SELECT value FROM system_meta WHERE key = 'voice_config_v1'")
+      .get() as { value: string } | undefined;
     const modelRow = db
       .prepare('SELECT value FROM system_meta WHERE key = ?')
       .get(PROVIDERS_V2_META_KEY) as { value: string } | undefined;
@@ -436,6 +441,9 @@ export function buildScopedSnapshot(
       ui_prefs: prefsRow ? safeJsonParse<Record<string, unknown>>(prefsRow.value) : null,
       character: loadCharacterState(db) as unknown as Record<string, unknown>,
       approval_policy: policyRow ? safeJsonParse<Record<string, unknown>>(policyRow.value) : null,
+      voice_config: voiceConfigRow
+        ? safeJsonParse<Record<string, unknown>>(voiceConfigRow.value)
+        : null,
       model_config: modelConfig,
       autonomy_grants: db
         .prepare('SELECT * FROM autonomy_grants ORDER BY created_at ASC, id ASC')
@@ -2897,6 +2905,15 @@ export async function planAndRestoreBackup(
             `INSERT INTO system_meta (key, value, updated_at) VALUES ('approval_policy_v1', ?, ?)
            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
           ).run(JSON.stringify(st.approval_policy), nowIso);
+        }
+        if (st.voice_config && typeof st.voice_config === 'object') {
+          const parsedVoice = VoiceConfigSchema.safeParse(st.voice_config);
+          if (parsedVoice.success) {
+            db.prepare(
+              `INSERT INTO system_meta (key, value, updated_at) VALUES ('voice_config_v1', ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+            ).run(JSON.stringify(parsedVoice.data), nowIso);
+          }
         }
         const deviceExists = (deviceId: string | null): string | null => {
           if (!deviceId) return null;

@@ -74,6 +74,7 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/api/') ||
     url.pathname === '/ws' ||
     url.pathname === '/ws-worker.js' ||
+    url.pathname === '/voice-pcm-worklet.js' ||
     url.pathname === '/sw.js' ||
     url.pathname === '/healthz' ||
     request.headers.has('range')

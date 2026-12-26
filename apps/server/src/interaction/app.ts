@@ -86,6 +86,7 @@ import { registerEmailAccountRoutes } from './routes/email-accounts-routes.js';
 import { registerMcpRoutes } from './routes/mcp-routes.js';
 import { registerPluginRoutes } from './routes/plugin-routes.js';
 import { registerStewardRoutes } from './routes/steward-routes.js';
+import { registerVoiceRoutes, type VoiceInteractionService } from './routes/voice-routes.js';
 export { SESSION_COOKIE_NAME } from './routes/shared.js';
 export type { HonoEnv } from './routes/shared.js';
 export type { GoalAttentionMarker, GoalCurrentState } from './routes/goals-routines-routes.js';
@@ -235,6 +236,8 @@ export interface CreateInteractionAppDeps {
   readonly bundlePreviewMode?: BundlePreviewMode | undefined;
   readonly bundlePreviewSecret?: string | undefined;
   readonly bundleMainOrigin?: string | undefined;
+  /** ADR-0095: optional local voice input sidecar service. */
+  readonly voiceService?: VoiceInteractionService | undefined;
 }
 
 export function createInteractionApp(deps: CreateInteractionAppDeps): {
@@ -430,6 +433,13 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
     app,
     routeDeps,
     upgradeWebSocket as unknown as Parameters<typeof registerRunnerWebSocketRoutes>[2],
+  );
+
+  // ADR-0095 local voice input REST + streaming PCM WebSocket (/api/voice/*, /ws/voice).
+  registerVoiceRoutes(
+    app,
+    routeDeps,
+    upgradeWebSocket as unknown as Parameters<typeof registerVoiceRoutes>[2],
   );
 
   // Pre-upgrade WebSocket authentication & cursor validation (rejects ?token= cleanly with 401/403)
@@ -720,6 +730,7 @@ export function createInteractionApp(deps: CreateInteractionAppDeps): {
         fileToServe.endsWith(`${sep}index.html`) ||
         fileToServe.endsWith(`${sep}sw.js`) ||
         fileToServe.endsWith(`${sep}ws-worker.js`) ||
+        fileToServe.endsWith(`${sep}voice-pcm-worklet.js`) ||
         fileToServe.endsWith(`${sep}manifest.webmanifest`) ||
         fileToServe.endsWith(`${sep}theme-init.js`);
       const bytes = readFileSync(fileToServe);
