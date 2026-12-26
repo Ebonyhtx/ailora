@@ -3702,6 +3702,7 @@ export function App() {
                   ref={composerIslandRef}
                   copy={copy}
                   locale={locale}
+                  activeThreadId={activeThreadId}
                   transientNote={transientNote}
                   transientAction={transientAction}
                   connectionNotice={connectionNotice}
@@ -4165,6 +4166,12 @@ export function App() {
               liveVideoEnabled={liveVideoEnabled}
               isCustomAvatar={avatarConfig?.kind === 'custom_file'}
               memoryPaused={Boolean(userState.memory_paused)}
+              activeThreadId={activeThreadId}
+              activeThreadTitle={threads.find((t) => t.id === activeThreadId)?.title}
+              activeThreadKind={
+                threads.find((t) => t.id === activeThreadId)?.kind === 'branch' ? 'branch' : 'main'
+              }
+              timezone={userState.timezone}
               devices={devices}
               currentDeviceId={currentDeviceId}
               latestInvite={latestInvite}

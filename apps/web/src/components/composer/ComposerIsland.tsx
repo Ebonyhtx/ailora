@@ -71,6 +71,7 @@ export interface ComposerHandle {
 export interface ComposerIslandProps {
   readonly copy: CopyBundle;
   readonly locale: LocaleCode;
+  readonly activeThreadId?: string | undefined;
   readonly presence?: PresenceState | undefined;
   readonly progress?: ProgressState | undefined;
   readonly streaming?: boolean | undefined;
@@ -117,6 +118,7 @@ export const ComposerIsland = memo(
     {
       copy,
       locale,
+      activeThreadId,
       presence,
       progress,
       streaming,
@@ -252,6 +254,7 @@ export const ComposerIsland = memo(
 
     const voice = useVoiceDictation({
       locale,
+      threadId: activeThreadId,
       onError: handleVoiceError,
       getSelectionAnchor,
       getCurrentText,

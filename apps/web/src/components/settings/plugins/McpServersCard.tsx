@@ -781,6 +781,11 @@ export function McpServersCard({
                       <span className="settings-plugin-tag">
                         {mcpCopy.transportLabels[srv.transport] ?? srv.transport}
                       </span>
+                      {isPluginPackaged && srv.plugin_name ? (
+                        <span className="settings-plugin-tag">
+                          {mcpCopy.pluginSourceBadgeTemplate.replace('{plugin}', srv.plugin_name)}
+                        </span>
+                      ) : null}
                       <span
                         className={`settings-plugin-status ${needsConfirm ? 'is-pending' : `is-${state}`}`}
                       >

@@ -71,6 +71,7 @@ import {
   SkillSteward,
   applyCustomAvatarPack,
   loadCharacterState,
+  resolveVoiceContextHotwords,
   createTrashExpiryReminders,
   isLocalNightWindow,
   localDreamDateKey,
@@ -1096,6 +1097,7 @@ export function startAiloraServer(
     writeConfig: (next) => {
       writeSystemMeta(db, SYSTEM_META_KEYS.voiceConfig, JSON.stringify(next));
     },
+    resolveContextHotwords: ({ threadId }) => resolveVoiceContextHotwords(db, { threadId }),
     postCorrector: async ({ systemPrompt, userText, signal }) => {
       const tryTier = async (tier: 'fast_cheap' | 'balanced'): Promise<string | null> => {
         try {

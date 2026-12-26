@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
+  DEFAULT_BUILTIN_VOICE_HOTWORDS,
   VoiceStatusPayloadSchema,
   type VoiceMirrorSource,
   type VoiceStatusPayload,
@@ -376,6 +377,39 @@ export function VoiceInputCard({ locale, onNotify }: VoiceInputCardProps) {
           </div>
         </div>
 
+        <div className="settings-voice-control-row">
+          <div className="min-w-0">
+            <div className="text-xs font-medium">{copy.voiceAutoContextHotwordsLabel}</div>
+            <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+              {copy.voiceAutoContextHotwordsDesc}
+            </div>
+          </div>
+          <Switch
+            checked={status.config.auto_context_hotwords}
+            disabled={busy || !status.config.enabled || !status.config.post_correction_enabled}
+            ariaLabel={copy.voiceAutoContextHotwordsLabel}
+            onCheckedChange={(checked) => void handlePatch({ auto_context_hotwords: checked })}
+          />
+        </div>
+
+        <div className="settings-voice-control-row">
+          <div className="min-w-0">
+            <div className="text-xs font-medium">{copy.voiceBuiltinHotwordsLabel}</div>
+            <div className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
+              {copy.voiceBuiltinHotwordsDescTemplate.replace(
+                '{count}',
+                String(DEFAULT_BUILTIN_VOICE_HOTWORDS.length),
+              )}
+            </div>
+          </div>
+          <Switch
+            checked={status.config.use_builtin_hotwords}
+            disabled={busy || !status.config.enabled || !status.config.post_correction_enabled}
+            ariaLabel={copy.voiceBuiltinHotwordsLabel}
+            onCheckedChange={(checked) => void handlePatch({ use_builtin_hotwords: checked })}
+          />
+        </div>
+
         <div className="space-y-1.5">
           <label htmlFor={hotwordsId} className="block text-xs font-medium">
             {copy.voiceHotwordsLabel}
@@ -383,6 +417,11 @@ export function VoiceInputCard({ locale, onNotify }: VoiceInputCardProps) {
           <p className="text-xs" style={{ color: 'var(--ailora-text-muted)' }}>
             {copy.voiceHotwordsDesc}
           </p>
+          {!status.config.post_correction_enabled ? (
+            <p className="text-xs" style={{ color: 'var(--ailora-accent-amber)' }}>
+              {copy.voiceHotwordsRequiresPolishNote}
+            </p>
+          ) : null}
           <div className="flex flex-col sm:flex-row sm:items-start gap-2">
             <textarea
               id={hotwordsId}

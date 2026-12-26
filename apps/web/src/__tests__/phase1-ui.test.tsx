@@ -363,11 +363,11 @@ describe('Phase 1 web UI (ADR-0070)', () => {
     ).toBeNull();
   });
 
-  it('shows read-only context status in the memory settings tab', async () => {
+  it('shows real-time active thread context gauge and breakdown in the memory settings tab', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/threads/thread_main/context-status')
-        return jsonResponse(contextStatusFixture);
+      if (url === '/api/threads/thr_branch_9/context-status')
+        return jsonResponse({ ...contextStatusFixture, thread_id: 'thr_branch_9' });
       return jsonResponse({});
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -381,15 +381,108 @@ describe('Phase 1 web UI (ADR-0070)', () => {
         uiPrefs={makePrefs()}
         onPatchUiPrefs={vi.fn()}
         onNotify={vi.fn()}
+        contextThreadId="thr_branch_9"
+        contextThreadTitle="周末旅行计划"
+        contextThreadKind="branch"
       />,
     );
     await waitFor(() => {
       expect(screen.getByTestId('memory-context-status').textContent).toContain('拥挤');
     });
+    expect(screen.getByTestId('context-active-thread').textContent).toBe('支线 · 周末旅行计划');
+    expect(screen.getByTestId('context-usage-summary').textContent).toContain('128k');
+    expect(screen.getByTestId('context-budget-bar')).toBeTruthy();
+    const breakdownText = screen.getByTestId('context-budget-breakdown').textContent ?? '';
+    expect(breakdownText).toContain('系统与人设');
+    expect(breakdownText).toContain('工具与插件');
+    expect(breakdownText).toContain('记忆与摘要');
+    expect(breakdownText).toContain('对话历史');
+    expect(breakdownText).toContain('剩余可用');
     const text = screen.getByTestId('memory-context-status').textContent ?? '';
     expect(text).toContain('已整理片段 3');
     expect(text).toContain('置顶引用 2');
     expect(text).toContain(copy.models.contextStatusLastCompacted);
+  });
+
+  it('handles zero contextWindowTokens safely, positions marker accurately on >100% overflow, and refreshes on tab revisit', async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/threads/thread_main/context-status') {
+        calls += 1;
+        if (calls === 1) {
+          return jsonResponse({
+            ...contextStatusFixture,
+            budget: {
+              ...contextStatusFixture.budget,
+              totalTokens: 160_000,
+              contextWindowTokens: 128_000,
+              highWaterTokens: 96_000,
+            },
+          });
+        }
+        return jsonResponse({
+          ...contextStatusFixture,
+          budget: {
+            ...contextStatusFixture.budget,
+            totalTokens: 12_000,
+            contextWindowTokens: 0,
+            highWaterTokens: 0,
+          },
+        });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const copy = getSettingsCopy('zh-CN');
+    const { rerender } = render(
+      <MemoryRhythmSection
+        copy={copy}
+        locale="zh-CN"
+        memoryPaused={false}
+        onToggleMemoryPaused={vi.fn()}
+        uiPrefs={makePrefs()}
+        onPatchUiPrefs={vi.fn()}
+        onNotify={vi.fn()}
+        isActive
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('context-high-water-marker')).toBeTruthy();
+    });
+    // 96k / 160k = 60% on overflow bar track (not 75%)
+    expect(screen.getByTestId('context-high-water-marker').style.left).toBe('60%');
+
+    // Leaving and revisiting the tab re-fetches and falls back safely when contextWindowTokens === 0
+    rerender(
+      <MemoryRhythmSection
+        copy={copy}
+        locale="zh-CN"
+        memoryPaused={false}
+        onToggleMemoryPaused={vi.fn()}
+        uiPrefs={makePrefs()}
+        onPatchUiPrefs={vi.fn()}
+        onNotify={vi.fn()}
+        isActive={false}
+      />,
+    );
+    rerender(
+      <MemoryRhythmSection
+        copy={copy}
+        locale="zh-CN"
+        memoryPaused={false}
+        onToggleMemoryPaused={vi.fn()}
+        uiPrefs={makePrefs()}
+        onPatchUiPrefs={vi.fn()}
+        onNotify={vi.fn()}
+        isActive
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('context-usage-summary').textContent).toContain('12k / 128k');
+    });
+    expect(screen.getByTestId('context-usage-summary').textContent).not.toContain('NaN');
   });
 
   it('lazily loads context episodes inside FootprintDetailDialog only when expanded', async () => {

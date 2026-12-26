@@ -163,6 +163,20 @@ export interface ModelsCopy {
     readonly normal: string;
     readonly crowded: string;
   };
+  readonly contextStatusThreadMain: string;
+  readonly contextStatusThreadBranch: string;
+  readonly contextStatusRefreshAria: string;
+  readonly contextStatusUsageTemplate: string;
+  readonly contextStatusHighWaterHintTemplate: string;
+  readonly contextStatusBarAriaTemplate: string;
+  readonly contextStatusParts: {
+    readonly system: string;
+    readonly tools: string;
+    readonly memory: string;
+    readonly history: string;
+    readonly attachments: string;
+    readonly remaining: string;
+  };
   readonly contextStatusLastCompacted: string;
   readonly contextStatusNever: string;
   readonly contextStatusEpisodes: string;
@@ -290,6 +304,11 @@ export interface ModelsCopy {
   readonly voiceHotwordsDesc: string;
   readonly voiceHotwordsPlaceholder: string;
   readonly voiceSaveHotwordsBtn: string;
+  readonly voiceAutoContextHotwordsLabel: string;
+  readonly voiceAutoContextHotwordsDesc: string;
+  readonly voiceBuiltinHotwordsLabel: string;
+  readonly voiceBuiltinHotwordsDescTemplate: string;
+  readonly voiceHotwordsRequiresPolishNote: string;
   readonly voiceSavedToast: string;
   readonly voiceDownloadStartedToast: string;
   readonly voiceDownloadCancelledToast: string;
@@ -453,10 +472,24 @@ export const MODELS_ZH: ModelsCopy = {
 
   // Context status (read-only)
   contextStatusEyebrow: '上下文',
-  contextStatusTitle: '对话上下文',
-  contextStatusDesc: '只读显示当前主线对话的上下文占用状态与最近一次整理时间。',
+  contextStatusTitle: '当前会话上下文',
+  contextStatusDesc: '实时显示主界面当前所在会话（主线或支线）的上下文占用与组装结构。',
   contextStatusLevel: '当前状态',
   contextStatusLevels: { relaxed: '宽松', normal: '正常', crowded: '拥挤' },
+  contextStatusThreadMain: '主线',
+  contextStatusThreadBranch: '支线',
+  contextStatusRefreshAria: '刷新上下文状态',
+  contextStatusUsageTemplate: '{used} / {window} tokens · {percent}%',
+  contextStatusHighWaterHintTemplate: '自动整理线 {percent}%',
+  contextStatusBarAriaTemplate: '当前上下文已用 {percent}%（{used} / {window} tokens）',
+  contextStatusParts: {
+    system: '系统与人设',
+    tools: '工具与插件',
+    memory: '记忆与摘要',
+    history: '对话历史',
+    attachments: '附件与输入',
+    remaining: '剩余可用',
+  },
   contextStatusLastCompacted: '最近整理',
   contextStatusNever: '尚未整理',
   contextStatusEpisodes: '已整理片段',
@@ -587,9 +620,17 @@ export const MODELS_ZH: ModelsCopy = {
   voiceIdleMinutesTemplate: '{minutes} 分钟',
   voiceUnloadNowBtn: '立即释放内存',
   voiceHotwordsLabel: '专有词与人名热词表',
-  voiceHotwordsDesc: '用换行或逗号分隔常用项目名、人名与术语，供轻度润色时优先校正。',
-  voiceHotwordsPlaceholder: '例如：Ailora, 季度评审, 张三',
+  voiceHotwordsDesc:
+    '只需补充私人称呼、生僻人名或项目代号（逗号或换行分隔）；上方自动词表会同步生效。',
+  voiceHotwordsPlaceholder: '例如：小萝, 季度评审, 张三',
   voiceSaveHotwordsBtn: '保存热词表',
+  voiceAutoContextHotwordsLabel: '自动结合当前会话与记忆词',
+  voiceAutoContextHotwordsDesc:
+    '听写时自动读取伙伴昵称、当前对话和普通记忆中的专有名词与项目名，免去手动维护。',
+  voiceBuiltinHotwordsLabel: '内置常用科技与 AI 词表',
+  voiceBuiltinHotwordsDescTemplate:
+    '默认包含 {count} 个高频中英混读词（如 GitHub、Docker、TypeScript、Cloudflare、MCP 等）。',
+  voiceHotwordsRequiresPolishNote: '热词校正仅在开启上方「大模型轻度润色」时生效。',
   voiceSavedToast: '本地语音设置已保存。',
   voiceDownloadStartedToast: '已开始下载本地语音模型。',
   voiceDownloadCancelledToast: '已取消下载。',
@@ -756,11 +797,25 @@ export const MODELS_EN: ModelsCopy = {
 
   // Context status (read-only)
   contextStatusEyebrow: 'Context',
-  contextStatusTitle: 'Conversation context',
+  contextStatusTitle: 'Active conversation context',
   contextStatusDesc:
-    'Read-only view of the main conversation context pressure and latest compaction time.',
+    'Live token usage and assembly breakdown for the conversation currently open on your Desk.',
   contextStatusLevel: 'Current state',
   contextStatusLevels: { relaxed: 'Relaxed', normal: 'Normal', crowded: 'Crowded' },
+  contextStatusThreadMain: 'Main',
+  contextStatusThreadBranch: 'Branch',
+  contextStatusRefreshAria: 'Refresh context status',
+  contextStatusUsageTemplate: '{used} / {window} tokens · {percent}%',
+  contextStatusHighWaterHintTemplate: 'Auto-compact at {percent}%',
+  contextStatusBarAriaTemplate: 'Context usage {percent}% ({used} of {window} tokens)',
+  contextStatusParts: {
+    system: 'System & persona',
+    tools: 'Tools & plugins',
+    memory: 'Memory & summaries',
+    history: 'Conversation history',
+    attachments: 'Attachments & draft',
+    remaining: 'Remaining space',
+  },
   contextStatusLastCompacted: 'Last compacted',
   contextStatusNever: 'Not yet compacted',
   contextStatusEpisodes: 'Episodes',
@@ -901,9 +956,17 @@ export const MODELS_EN: ModelsCopy = {
   voiceUnloadNowBtn: 'Unload memory now',
   voiceHotwordsLabel: 'Custom glossary & names',
   voiceHotwordsDesc:
-    'Separate project names, people, or jargon with commas or new lines for light proofreading.',
+    'Add personal names, nicknames, or project code words (comma or newline separated); automatic glossaries above also apply.',
   voiceHotwordsPlaceholder: 'e.g. Ailora, quarterly review, Alex',
   voiceSaveHotwordsBtn: 'Save glossary',
+  voiceAutoContextHotwordsLabel: 'Auto-extract names from chat & memory',
+  voiceAutoContextHotwordsDesc:
+    'Automatically pulls your companion name, recent conversation terms, and normal memory nouns during dictation.',
+  voiceBuiltinHotwordsLabel: 'Built-in tech & AI glossary',
+  voiceBuiltinHotwordsDescTemplate:
+    'Includes {count} common bilingual terms (such as GitHub, Docker, TypeScript, Cloudflare, and MCP).',
+  voiceHotwordsRequiresPolishNote:
+    'Glossary correction applies only while Light model proofreading above is enabled.',
   voiceSavedToast: 'Local voice settings saved.',
   voiceDownloadStartedToast: 'Started downloading local voice models.',
   voiceDownloadCancelledToast: 'Download cancelled.',

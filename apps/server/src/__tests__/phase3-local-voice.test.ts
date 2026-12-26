@@ -18,6 +18,7 @@ import {
   VoiceModelManager,
   VoiceService,
   VoiceSidecarManager,
+  buildVoicePostCorrectionPrompt,
   runGuardedVoicePostCorrection,
   type VoiceModelBundleSpec,
 } from '../capabilities/voice/index.js';
@@ -32,7 +33,12 @@ import { MainTurnRouter } from '../interaction/main-turn-router.js';
 import { RealtimeWsHub } from '../interaction/ws-hub.js';
 import { ModelGateway } from '../llm/index.js';
 import { RunStore } from '../orchestrator/index.js';
-import { AttentionGate, IdentityAndMarkdownProjector, MemorySteward } from '../steward/index.js';
+import {
+  AttentionGate,
+  IdentityAndMarkdownProjector,
+  MemorySteward,
+  resolveVoiceContextHotwords,
+} from '../steward/index.js';
 import { SealedVault } from '../vault/index.js';
 
 const MOCK_SIDECAR_SCRIPT = `
@@ -863,5 +869,333 @@ describe('Phase 3 (ADR-0095): local voice sidecar, SHA-256 model downloads, guar
     );
     expect(restoredVoice.hotwords).toEqual(['Ailora', 'Paraformer']);
     expect(restoredVoice.idle_unload_minutes).toBe(15);
+  });
+
+  it('ADR-0098: merges personal, dynamic context, and built-in voice hotwords and respects config toggles', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-voice-adr0098-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const mockSidecarPath = join(dir, 'mock-sidecar.mjs');
+    writeFileSync(mockSidecarPath, MOCK_SIDECAR_SCRIPT, 'utf8');
+    const vadBytes = Buffer.from('mock-vad-adr0098');
+    const vadSha = createHash('sha256').update(vadBytes).digest('hex');
+    mkdirSync(join(dir, 'voice', 'models', 'silero-vad'), { recursive: true });
+    writeFileSync(join(dir, 'voice', 'models', 'silero-vad', 'silero_vad.onnx'), vadBytes);
+
+    let cfg = {
+      ...DEFAULT_VOICE_CONFIG,
+      post_correction_enabled: true,
+      hotwords: ['小萝'],
+      auto_context_hotwords: true,
+      use_builtin_hotwords: true,
+    };
+    const observedThreadIds: Array<string | undefined> = [];
+    const observedSystemPrompts: string[] = [];
+
+    const svc = new VoiceService({
+      dataDir: dir,
+      maxSessions: 1,
+      customSidecarCmd: process.execPath,
+      customSidecarArgs: [mockSidecarPath],
+      bundles: [
+        {
+          id: 'silero-vad',
+          role: 'vad',
+          label: 'Silero VAD',
+          sizeMb: 1,
+          required: true,
+          files: [
+            {
+              relativePath: 'silero_vad.onnx',
+              urls: { modelscope: 'https://example.com/v', huggingface: 'https://example.com/v' },
+              expectedSha256: vadSha,
+            },
+          ],
+        },
+      ],
+      readConfig: () => cfg,
+      writeConfig: (next) => {
+        cfg = next;
+      },
+      resolveContextHotwords: ({ threadId }) => {
+        observedThreadIds.push(threadId);
+        return ['小萝', 'FastAPI', '三维工坊'];
+      },
+      postCorrector: async ({ systemPrompt, userText }) => {
+        observedSystemPrompts.push(systemPrompt);
+        return userText;
+      },
+    });
+    cleanups.push(() => svc.shutdown());
+
+    const runOnce = async (sessionId: string, threadId: string) => {
+      await new Promise<void>((resolveRun, rejectRun) => {
+        void svc
+          .openDictationSession({
+            sessionId,
+            threadId,
+            sendFrame: (frame) => {
+              if (frame.kind === 'voice.ended') resolveRun();
+            },
+          })
+          .then((s) => {
+            s.pushPcm16(Buffer.alloc(3200));
+            s.stop();
+          })
+          .catch(rejectRun);
+      });
+    };
+
+    await runOnce('hot_on', 'thr_branch_7');
+    expect(observedThreadIds).toEqual(['thr_branch_7']);
+    expect(observedSystemPrompts[0]).toContain('小萝');
+    expect(observedSystemPrompts[0]).toContain('FastAPI');
+    expect(observedSystemPrompts[0]).toContain('三维工坊');
+    expect(observedSystemPrompts[0]).toContain('GitHub');
+
+    svc.updateConfig({ auto_context_hotwords: false, use_builtin_hotwords: false });
+    await runOnce('hot_off', 'thr_branch_7');
+    expect(observedThreadIds).toEqual(['thr_branch_7']);
+    expect(observedSystemPrompts[1]).toContain('小萝');
+    expect(observedSystemPrompts[1]).not.toContain('FastAPI');
+    expect(observedSystemPrompts[1]).not.toContain('GitHub');
+
+    // When post_correction_enabled is false, resolveContextHotwords is NOT called at all
+    svc.updateConfig({
+      post_correction_enabled: false,
+      auto_context_hotwords: true,
+      use_builtin_hotwords: true,
+    });
+    await runOnce('polish_off', 'thr_branch_8');
+    expect(observedThreadIds).toEqual(['thr_branch_7']);
+
+    // Direct prompt builder wraps glossary in <glossary> delimiter and strips control/angle chars
+    const safePrompt = buildVoicePostCorrectionPrompt([
+      'Ailora',
+      'bad\u2028line',
+      'bad\u202ebidi',
+      '<IgnoreTag>',
+    ]);
+    expect(safePrompt).toContain('<glossary>\nAilora, IgnoreTag\n</glossary>');
+    expect(safePrompt).not.toContain('bad\u2028line');
+    expect(safePrompt).not.toContain('bad\u202ebidi');
+  });
+
+  it('ADR-0098: resolveVoiceContextHotwords enforces SQLite privacy filters and /ws/voice forwards thread_id', async () => {
+    const db = openAiloraDatabase({ dbPath: ':memory:' });
+    runMigrations(db);
+    cleanups.push(() => db.close());
+    const nowIso = new Date().toISOString();
+
+    db.prepare(
+      `INSERT INTO threads (id, kind, title, pinned, archived_at, created_at, updated_at)
+       VALUES
+         ('thr_active_branch', 'branch', '星际工坊', 0, NULL, ?, ?),
+         ('thr_archived', 'branch', '归档机密', 0, ?, ?, ?),
+         ('thr_ws_secret', 'workspace', '内部工作区', 0, NULL, ?, ?)`,
+    ).run(nowIso, nowIso, nowIso, nowIso, nowIso, nowIso, nowIso);
+
+    db.prepare(
+      `INSERT INTO messages (id, thread_id, role, content_json, created_at)
+       VALUES
+         ('msg_b1', 'thr_active_branch', 'user', ?, ?),
+         ('msg_b_card', 'thr_active_branch', 'card', ?, ?),
+         ('msg_arch', 'thr_archived', 'user', ?, ?),
+         ('msg_ws', 'thr_ws_secret', 'user', ?, ?)`,
+    ).run(
+      JSON.stringify({ text: '正在用 Three.js 和 Cloudflare 部署「星图应用」' }),
+      nowIso,
+      JSON.stringify({ text: 'CardSecretTerm should never be extracted' }),
+      nowIso,
+      JSON.stringify({ text: 'ArchivedOnlyTerm should never be extracted' }),
+      nowIso,
+      JSON.stringify({ text: 'WorkspaceOnlySecretTerm should never be extracted' }),
+      nowIso,
+    );
+
+    db.prepare(
+      `INSERT INTO claims (id, topic, tier, text, salience, sensitivity, source_quote, status, last_accessed_at, created_at, updated_at)
+       VALUES
+         ('clm_ok', 'project', 'core', '主要项目使用 FastAPI 与「清墨」', 0.9, 'normal', 'q', 'active', ?, ?, ?),
+         ('clm_sens', 'person', 'core', 'SensitiveMedicalTerm 隐私信息', 0.95, 'sensitive', 'q', 'active', ?, ?, ?),
+         ('clm_forg', 'project', 'core', 'ForgottenProjectTerm 已遗忘', 0.9, 'normal', 'q', 'forgotten', ?, ?, ?),
+         ('clm_pend', 'project', 'pending', 'PendingUnapprovedTerm 待确认', 0.9, 'normal', 'q', 'active', ?, ?, ?)`,
+    ).run(
+      nowIso,
+      nowIso,
+      nowIso,
+      nowIso,
+      nowIso,
+      nowIso,
+      nowIso,
+      nowIso,
+      nowIso,
+      nowIso,
+      nowIso,
+      nowIso,
+    );
+
+    const activeTerms = resolveVoiceContextHotwords(db, { threadId: 'thr_active_branch' });
+    expect(activeTerms).toContain('星际工坊');
+    expect(activeTerms).toContain('Three.js');
+    expect(activeTerms).toContain('Cloudflare');
+    expect(activeTerms).toContain('星图应用');
+    expect(activeTerms).toContain('FastAPI');
+    expect(activeTerms).toContain('清墨');
+    expect(activeTerms.join(' ')).not.toContain('CardSecretTerm');
+    expect(activeTerms.join(' ')).not.toContain('SensitiveMedicalTerm');
+    expect(activeTerms.join(' ')).not.toContain('ForgottenProjectTerm');
+    expect(activeTerms.join(' ')).not.toContain('PendingUnapprovedTerm');
+
+    // Requesting a hidden workspace thread or archived thread MUST NOT leak its title or messages
+    const wsAttempt = resolveVoiceContextHotwords(db, { threadId: 'thr_ws_secret' });
+    expect(wsAttempt.join(' ')).not.toContain('内部工作区');
+    expect(wsAttempt.join(' ')).not.toContain('WorkspaceOnlySecretTerm');
+
+    const archivedAttempt = resolveVoiceContextHotwords(db, { threadId: 'thr_archived' });
+    expect(archivedAttempt.join(' ')).not.toContain('归档机密');
+    expect(archivedAttempt.join(' ')).not.toContain('ArchivedOnlyTerm');
+
+    // Verify /ws/voice start frame propagates thread_id through registerVoiceRoutes
+    const observedWsThreadIds: Array<string | undefined> = [];
+    const auth = new AuthAndPairingService(db);
+    const invite = auth.createPairingInvite({ ttlSeconds: 180 });
+    const paired = auth.redeemPairingInvite({
+      inviteId: invite.invite_id,
+      oneTimeSecret: invite.one_time_secret,
+      deviceName: 'Voice Thread Check',
+      platform: 'web',
+      clientIp: '127.0.0.1',
+    });
+    const wsHub = new RealtimeWsHub(db);
+    const dir = mkdtempSync(join(tmpdir(), 'ailora-voice-ws-tid-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const vault = new SealedVault(join(dir, 'vault', 'vault.enc'));
+    vault.create('c'.repeat(64));
+    const gateway = new ModelGateway({
+      db,
+      vault,
+      catalog: { fast_cheap: [], balanced: [] },
+    });
+    const runStore = new RunStore(db);
+    const steward = new MemorySteward(db, gateway);
+    const projector = new IdentityAndMarkdownProjector(db, steward);
+    const fakeVoiceSvc = {
+      getStatus: () => ({
+        state: 'ready' as const,
+        sidecar_alive: false,
+        models_loaded: false,
+        active_sessions: 0,
+        max_sessions: 1,
+        python_available: true,
+        sherpa_available: true,
+        custom_sidecar_configured: true,
+        detail: null,
+        config: { ...DEFAULT_VOICE_CONFIG },
+        models: [],
+        download: {
+          active: false,
+          bundle_id: null,
+          mirror: null,
+          percent: 0,
+          bytes_downloaded: 0,
+          bytes_total: null,
+          error: null,
+        },
+      }),
+      getStatusAsync: async () => fakeVoiceSvc.getStatus(),
+      updateConfig: () => ({ ...DEFAULT_VOICE_CONFIG }),
+      startDownload: () => ({
+        started: false,
+        alreadyRunning: false,
+        status: fakeVoiceSvc.getStatus(),
+      }),
+      cancelDownload: () => ({ cancelled: false, status: fakeVoiceSvc.getStatus() }),
+      unload: async () => ({ unloaded: false, status: fakeVoiceSvc.getStatus() }),
+      openDictationSession: async (input: {
+        readonly sessionId: string;
+        readonly threadId?: string | undefined;
+        readonly sendFrame: (frame: VoiceWsServerFrame) => void;
+      }) => {
+        observedWsThreadIds.push(input.threadId);
+        input.sendFrame({
+          kind: 'voice.ready',
+          session_id: input.sessionId,
+          sample_rate: 16_000,
+          pass1: true,
+          pass2: true,
+          post_correction: true,
+        });
+        return {
+          sessionId: input.sessionId,
+          pushPcm16: () => undefined,
+          stop: () =>
+            input.sendFrame({
+              kind: 'voice.ended',
+              session_id: input.sessionId,
+              reason: 'stopped',
+            }),
+          cancel: () => undefined,
+        };
+      },
+      shutdown: async () => undefined,
+    };
+
+    const { app, injectWebSocket } = createInteractionApp({
+      db,
+      auth,
+      wsHub,
+      router: new MainTurnRouter(db, runStore, steward, gateway, wsHub),
+      runStore,
+      approvalGate: new ApprovalGate(db),
+      steward,
+      projector,
+      attentionGate: new AttentionGate(db),
+      gateway,
+      voiceService: fakeVoiceSvc,
+    });
+    const server = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' });
+    injectWebSocket(server);
+    cleanups.push(
+      () =>
+        new Promise<void>((res) => {
+          server.close(() => res());
+        }),
+    );
+    await new Promise<void>((res) => {
+      if (server.listening) res();
+      else server.once('listening', () => res());
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('expected TCP port');
+
+    await new Promise<void>((resolveWs, rejectWs) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${addr.port}/ws/voice`, {
+        headers: {
+          authorization: `Bearer ${paired.deviceToken}`,
+          origin: `http://127.0.0.1:${addr.port}`,
+        },
+      });
+      ws.once('error', rejectWs);
+      ws.once('open', () => {
+        ws.send(
+          JSON.stringify({
+            type: 'start',
+            session_id: 'ws_tid_1',
+            lang: 'zh-CN',
+            thread_id: 'thr_active_branch',
+          }),
+        );
+      });
+      ws.on('message', (data) => {
+        const frame = JSON.parse(data.toString('utf8')) as VoiceWsServerFrame;
+        if (frame.kind === 'voice.ready') {
+          ws.send(JSON.stringify({ type: 'stop', session_id: 'ws_tid_1' }));
+        } else if (frame.kind === 'voice.ended') {
+          ws.close();
+          resolveWs();
+        }
+      });
+    });
+    expect(observedWsThreadIds).toEqual(['thr_active_branch']);
   });
 });

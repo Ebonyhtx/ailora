@@ -12,6 +12,50 @@ export const VOICE_MAX_HOTWORDS = 100;
 export const VOICE_MAX_HOTWORD_LEN = 48;
 export const VOICE_POST_CORRECTION_TIMEOUT_MS = 1_500;
 export const VOICE_POST_CORRECTION_MAX_EDIT_RATIO = 0.35;
+export const VOICE_MAX_AUTO_CONTEXT_HOTWORDS = 24;
+
+/**
+ * Curated compact general tech & AI glossary for optional Pass-3 voice proofreading (ADR-0098).
+ * Intentionally concise to stay well under short-prompt limits and avoid ASR/LLM drift.
+ */
+export const DEFAULT_BUILTIN_VOICE_HOTWORDS: readonly string[] = [
+  'Ailora',
+  'GitHub',
+  'Docker',
+  'Cloudflare',
+  'Tailscale',
+  'TypeScript',
+  'JavaScript',
+  'Python',
+  'Three.js',
+  'React',
+  'Node.js',
+  'Vite',
+  'SQLite',
+  'Linux',
+  'SSH',
+  'VPS',
+  'API',
+  'MCP',
+  'ACP',
+  'JSON',
+  'HTML',
+  'CSS',
+  'WebSocket',
+  'Markdown',
+  'Playwright',
+  'Prompt',
+  'Agent',
+  'Claude',
+  'Gemini',
+  'OpenAI',
+  'DeepSeek',
+  'Codex',
+  'Whisper',
+  'SenseVoice',
+  'Paraformer',
+  'Kubernetes',
+];
 
 export const VoiceMirrorSourceSchema = z.enum(['modelscope', 'huggingface']);
 export type VoiceMirrorSource = z.infer<typeof VoiceMirrorSourceSchema>;
@@ -37,13 +81,36 @@ export const VoiceModelBundleIdSchema = z.enum([
 ]);
 export type VoiceModelBundleId = z.infer<typeof VoiceModelBundleIdSchema>;
 
+/**
+ * Returns true if `value` contains any ASCII C0/C1 control character, Unicode line/paragraph
+ * separator, or bidirectional override control character.
+ */
+export function hasForbiddenVoiceControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029 ||
+      code === 0x200e ||
+      code === 0x200f ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export const VoiceHotwordSchema = z
   .string()
   .trim()
   .min(1)
   .max(VOICE_MAX_HOTWORD_LEN)
-  .refine((value) => !/[\r\n\0]/.test(value), {
-    message: 'Hotwords must be single-line strings without control characters',
+  .refine((value) => !hasForbiddenVoiceControlChar(value), {
+    message: 'Hotwords must be single-line strings without control or bidi characters',
   });
 
 export const VoiceConfigSchema = z
@@ -52,6 +119,8 @@ export const VoiceConfigSchema = z
     mirror: VoiceMirrorSourceSchema.default('modelscope'),
     idle_unload_minutes: z.number().int().min(1).max(60).default(10),
     post_correction_enabled: z.boolean().default(true),
+    use_builtin_hotwords: z.boolean().default(true),
+    auto_context_hotwords: z.boolean().default(true),
     hotwords: z.array(VoiceHotwordSchema).max(VOICE_MAX_HOTWORDS).default([]),
     input_mode: VoiceInputModeSchema.default('toggle'),
   })
@@ -63,6 +132,8 @@ export const DEFAULT_VOICE_CONFIG: VoiceConfig = {
   mirror: 'modelscope',
   idle_unload_minutes: 10,
   post_correction_enabled: true,
+  use_builtin_hotwords: true,
+  auto_context_hotwords: true,
   hotwords: [],
   input_mode: 'toggle',
 };
@@ -73,6 +144,8 @@ export const VoiceConfigPatchSchema = z
     mirror: VoiceMirrorSourceSchema.optional(),
     idle_unload_minutes: z.number().int().min(1).max(60).optional(),
     post_correction_enabled: z.boolean().optional(),
+    use_builtin_hotwords: z.boolean().optional(),
+    auto_context_hotwords: z.boolean().optional(),
     hotwords: z.array(VoiceHotwordSchema).max(VOICE_MAX_HOTWORDS).optional(),
     input_mode: VoiceInputModeSchema.optional(),
   })
@@ -140,6 +213,7 @@ export const VoiceWsClientFrameSchema = z.discriminatedUnion('type', [
       session_id: z.string().min(1).max(64),
       lang: z.string().min(2).max(16).optional(),
       sample_rate: z.literal(VOICE_SAMPLE_RATE).default(VOICE_SAMPLE_RATE),
+      thread_id: z.string().min(1).max(128).optional(),
       hotwords: z.array(VoiceHotwordSchema).max(VOICE_MAX_HOTWORDS).optional(),
     })
     .strict(),
@@ -345,4 +419,279 @@ export function shouldAcceptVoiceCorrection(
   if (coreRatio > maxEditRatio) return false;
 
   return true;
+}
+
+const CONTEXT_HOTWORD_STOPWORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'this',
+  'that',
+  'from',
+  'have',
+  'will',
+  'your',
+  'into',
+  'about',
+  'what',
+  'when',
+  'where',
+  'which',
+  'there',
+  'their',
+  'they',
+  'been',
+  'were',
+  'then',
+  'than',
+  'also',
+  'just',
+  'more',
+  'some',
+  'only',
+  'very',
+  'make',
+  'like',
+  'need',
+  'want',
+  'done',
+  'true',
+  'false',
+  'null',
+  'undefined',
+  'none',
+  'http',
+  'https',
+  'localhost',
+  'example',
+  'com',
+  'org',
+  'net',
+  'please',
+  'hello',
+  'thanks',
+  'thank',
+  'sorry',
+  'remember',
+  'today',
+  'tomorrow',
+  'yesterday',
+  'note',
+  'summary',
+  'result',
+  'error',
+  'warning',
+  'update',
+  'check',
+  'okay',
+  'yes',
+  'now',
+  'here',
+  'next',
+  'first',
+  'second',
+  'third',
+  'user',
+  'assistant',
+  'system',
+  'message',
+  'meeting',
+  'password',
+  'secret',
+  'token',
+]);
+
+const GENERIC_THREAD_TITLES = new Set(['案头', '主线', 'desk', 'main', 'untitled']);
+
+const SECRET_PREFIX_TOKEN_RE =
+  /^(?:sk-|sk_|pk_|rk_|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[baprs]-|aiza|akia|asia|ya29\.|eyj[a-z0-9_-]{4,}|hf_|npm_|pypi-|cred:\/\/)/i;
+
+const INTERNAL_ID_TOKEN_RE =
+  /^(?:run|msg|thr|thread|tsk|task|clm|apr|approval|chk|bnd|goal|gol|dev|evt|plg|mcp|vs|req|brd|lib|inv|tr)_[a-z0-9_-]{2,}$/i;
+
+const UUID_TOKEN_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const LONG_HEX_RE = /^[0-9a-f]{12,}$/i;
+
+const FORBIDDEN_HOTWORD_MARKUP_RE = /[<>`:=/\\]/;
+
+function looksHighEntropySecret(clean: string): boolean {
+  if (LONG_HEX_RE.test(clean)) return true;
+  if (clean.length >= 24 && /^[A-Za-z0-9+/_-]+={0,2}$/.test(clean)) return true;
+  if (clean.length >= 16 && /^[A-Za-z0-9_-]+$/.test(clean)) {
+    const digits = (clean.match(/\d/g) ?? []).length;
+    const uppers = (clean.match(/[A-Z]/g) ?? []).length;
+    const lowers = (clean.match(/[a-z]/g) ?? []).length;
+    if (digits >= 4 && uppers >= 2 && lowers >= 2) return true;
+  }
+  return false;
+}
+
+function isSafeContextHotword(raw: string): boolean {
+  const clean = raw.trim();
+  if (!clean || clean.length > VOICE_MAX_HOTWORD_LEN) return false;
+  if (hasForbiddenVoiceControlChar(clean)) return false;
+  if (FORBIDDEN_HOTWORD_MARKUP_RE.test(clean)) return false;
+  if (SECRET_PREFIX_TOKEN_RE.test(clean)) return false;
+  if (INTERNAL_ID_TOKEN_RE.test(clean) || UUID_TOKEN_RE.test(clean)) return false;
+  if (looksHighEntropySecret(clean)) return false;
+  if (/^\d+(?:\.\d+)*$/.test(clean)) return false;
+  if (CONTEXT_HOTWORD_STOPWORDS.has(clean.toLowerCase())) return false;
+  return true;
+}
+
+function stripSensitiveSubstrings(text: string): string {
+  return (
+    text
+      // Strip any scheme URI (http/https/cred/postgres/redis/ssh/s3/etc.) including embedded credentials
+      .replace(/\b[a-z][a-z0-9+.-]{1,15}:\/\/\S+/gi, ' ')
+      // Strip full 3-part JWTs even when not preceded by Bearer
+      .replace(/\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b/g, ' ')
+      // Strip full prefixed API keys / cloud tokens as whole non-whitespace spans
+      .replace(
+        /\b(?:sk-|sk_|pk_|rk_|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[baprs]-|AIza|AKIA|ASIA|ya29\.|hf_|npm_|pypi-)\S+/gi,
+        ' ',
+      )
+      // Strip Authorization header values and explicit secret key=value assignments
+      .replace(/\b(?:Bearer|Basic|Token)\s+\S+/gi, ' ')
+      .replace(
+        /\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|passwd|pwd|jwt|authorization)\s*[:=]\s*\S+/gi,
+        ' ',
+      )
+      // Strip emails (including local/IP hosts)
+      .replace(/\S+@\S+/g, ' ')
+  );
+}
+
+function isValidTechnicalLatinToken(tok: string): boolean {
+  if (tok.length < 2 || tok.length > 32) return false;
+  if (!/^[A-Za-z][A-Za-z0-9._+-]*$/.test(tok)) return false;
+  // Never promote plain all-lowercase English prose words
+  if (/^[a-z]+$/.test(tok)) return false;
+  // Accept uppercase acronyms / CamelCase / PascalCase / capitalized proper nouns / dotted/plus/version tech tokens
+  return /[A-Z]/.test(tok) || /[.+]/.test(tok) || (/\d/.test(tok) && tok.length <= 12);
+}
+
+export interface ContextVoiceHotwordsInput {
+  readonly companionName?: string | null | undefined;
+  readonly threadTitle?: string | null | undefined;
+  readonly recentTexts?: readonly string[] | undefined;
+  readonly memoryTexts?: readonly string[] | undefined;
+  readonly maxTerms?: number | undefined;
+}
+
+/**
+ * Deterministically extracts high-signal proper nouns, names, and technical terms from the
+ * active companion profile, active conversation, and normal-sensitivity memory claims (ADR-0098).
+ * Strips URIs, emails, JWTs, API keys, credential pairs, internal IDs, and high-entropy tokens
+ * before tokenization so secrets are never promoted into voice hotwords.
+ */
+export function extractContextVoiceHotwords(input: ContextVoiceHotwordsInput): string[] {
+  const limit = Math.max(0, Math.min(input.maxTerms ?? VOICE_MAX_AUTO_CONTEXT_HOTWORDS, 50));
+  if (limit === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  const pushTerm = (candidate: string): boolean => {
+    const clean = candidate.trim().replace(/^[,.;:!?()[\]{}"'`~]+|[,.;:!?()[\]{}"'`~]+$/g, '');
+    if (!isSafeContextHotword(clean)) return false;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    out.push(clean);
+    return out.length >= limit;
+  };
+
+  if (input.companionName) {
+    const name = input.companionName.trim();
+    if (name.length >= 1 && name.length <= 24 && !/[\s,.;:!?<>`=]/.test(name) && pushTerm(name)) {
+      return out;
+    }
+  }
+
+  if (input.threadTitle) {
+    const title = input.threadTitle.trim();
+    if (
+      title.length >= 2 &&
+      title.length <= 14 &&
+      !GENERIC_THREAD_TITLES.has(title.toLowerCase()) &&
+      !/[，。！？、；：.!?;:<>`=\s]/.test(title)
+    ) {
+      if (pushTerm(title)) return out;
+    }
+  }
+
+  const corpus = [...(input.memoryTexts ?? []), ...(input.recentTexts ?? [])];
+  for (const rawText of corpus) {
+    if (!rawText) continue;
+    const safeText = stripSensitiveSubstrings(rawText);
+
+    // 1. Explicitly bracketed compact CJK/mixed proper nouns (e.g. 「小萝」, 《三体》);
+    //    reject multi-word sentences, markup, or control characters.
+    const quotedRe = /[「『《【]([^「」『』《》【】\r\n]{2,12})[」』》】]/g;
+    let qMatch: RegExpExecArray | null;
+    while ((qMatch = quotedRe.exec(safeText)) !== null) {
+      const inner = qMatch[1]?.trim() ?? '';
+      if (!inner) continue;
+      if (/[，。！？、；：,.!?;:<>`=/\\]/.test(inner)) continue;
+      const hasCjk = /[\u4e00-\u9fff]/.test(inner);
+      if (hasCjk) {
+        if (!/\s/.test(inner) && pushTerm(inner)) return out;
+      } else if (isValidTechnicalLatinToken(inner)) {
+        if (pushTerm(inner)) return out;
+      }
+    }
+
+    // 2. Whole non-whitespace/non-CJK tokens (never slice mid-token at hyphens/dots)
+    const tokenRe = /[^\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef,，。！？；：()[\]{}"'<>`]+/g;
+    let tMatch: RegExpExecArray | null;
+    while ((tMatch = tokenRe.exec(safeText)) !== null) {
+      const rawTok = tMatch[0];
+      if (!rawTok) continue;
+      const tok = rawTok.replace(/^[.;:!?~]+|[.;:!?~]+$/g, '');
+      if (!isValidTechnicalLatinToken(tok)) continue;
+      if (pushTerm(tok)) return out;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Merges voice proofreading hotword tiers in strict priority order:
+ * 1) user personal hotwords -> 2) per-session hotwords -> 3) auto-extracted context hotwords
+ * -> 4) optional built-in general tech glossary, deduplicated case-insensitively.
+ */
+export function mergeVoiceHotwords(input: {
+  readonly personal?: readonly string[] | undefined;
+  readonly session?: readonly string[] | undefined;
+  readonly context?: readonly string[] | undefined;
+  readonly includeBuiltin?: boolean | undefined;
+  readonly maxHotwords?: number | undefined;
+}): string[] {
+  const cap = Math.max(0, Math.min(input.maxHotwords ?? VOICE_MAX_HOTWORDS, VOICE_MAX_HOTWORDS));
+  if (cap === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const sources: Array<readonly string[]> = [
+    input.personal ?? [],
+    input.session ?? [],
+    input.context ?? [],
+    input.includeBuiltin ? DEFAULT_BUILTIN_VOICE_HOTWORDS : [],
+  ];
+  for (const list of sources) {
+    for (const raw of list) {
+      const clean = raw.trim();
+      if (!clean || clean.length > VOICE_MAX_HOTWORD_LEN || hasForbiddenVoiceControlChar(clean)) {
+        continue;
+      }
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+      if (out.length >= cap) return out;
+    }
+  }
+  return out;
 }

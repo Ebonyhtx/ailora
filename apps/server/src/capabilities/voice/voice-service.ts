@@ -2,8 +2,10 @@ import { join } from 'node:path';
 import {
   AiloraError,
   DEFAULT_VOICE_CONFIG,
+  VOICE_MAX_HOTWORDS,
   VoiceConfigPatchSchema,
   VoiceConfigSchema,
+  mergeVoiceHotwords,
   type VoiceConfig,
   type VoiceConfigPatch,
   type VoiceDownloadRequest,
@@ -40,6 +42,7 @@ export interface VoiceServiceHandle {
   openDictationSession(input: {
     readonly sessionId: string;
     readonly lang?: string | undefined;
+    readonly threadId?: string | undefined;
     readonly hotwords?: readonly string[] | undefined;
     readonly sendFrame: (frame: VoiceWsServerFrame) => void;
   }): Promise<VoiceAsrSession>;
@@ -63,6 +66,8 @@ export interface VoiceServiceOptions {
   readonly probeExecOverride?: VoiceProbeExecFn | undefined;
   readonly postCorrector?: VoicePostCorrectorFn | undefined;
   readonly postCorrectTimeoutMs?: number | undefined;
+  readonly resolveContextHotwords?:
+    ((input: { readonly threadId?: string | undefined }) => readonly string[]) | undefined;
   readonly onStatusChange?: ((status: VoiceStatusPayload) => void) | undefined;
 }
 
@@ -237,6 +242,7 @@ export class VoiceService implements VoiceServiceHandle {
   async openDictationSession(input: {
     readonly sessionId: string;
     readonly lang?: string | undefined;
+    readonly threadId?: string | undefined;
     readonly hotwords?: readonly string[] | undefined;
     readonly sendFrame: (frame: VoiceWsServerFrame) => void;
   }): Promise<VoiceAsrSession> {
@@ -270,11 +276,24 @@ export class VoiceService implements VoiceServiceHandle {
       );
     }
 
-    const effectiveHotwords = [...new Set([...config.hotwords, ...(input.hotwords ?? [])])].slice(
-      0,
-      100,
-    );
     const canPostCorrect = Boolean(config.post_correction_enabled && this.options.postCorrector);
+    let contextHotwords: readonly string[] = [];
+    if (canPostCorrect && config.auto_context_hotwords && this.options.resolveContextHotwords) {
+      try {
+        contextHotwords = this.options.resolveContextHotwords({ threadId: input.threadId });
+      } catch {
+        contextHotwords = [];
+      }
+    }
+    const effectiveHotwords = canPostCorrect
+      ? mergeVoiceHotwords({
+          personal: config.hotwords,
+          session: input.hotwords,
+          context: contextHotwords,
+          includeBuiltin: config.use_builtin_hotwords,
+          maxHotwords: VOICE_MAX_HOTWORDS,
+        })
+      : [];
     const sessionAbort = new AbortController();
     let ended = false;
     let pendingCorrections = 0;

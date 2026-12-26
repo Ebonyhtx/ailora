@@ -1,0 +1,71 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { extractContextVoiceHotwords } from '@ailora/protocol';
+import { loadCharacterState } from './character.js';
+
+/**
+ * Read-only privacy-filtered dynamic voice hotword resolver (ADR-0098).
+ * Reads only:
+ * - companion `display_name`
+ * - non-workspace, non-archived active thread title + recent `user`/`ailora` message text
+ * - `status = 'active' AND sensitivity = 'normal' AND tier IN ('core', 'archival')` memory claims
+ * Never reads hidden `workspace` threads, archived threads, `card` messages, or sensitive/inactive claims.
+ */
+export function resolveVoiceContextHotwords(
+  db: DatabaseSync,
+  input: { readonly threadId?: string | undefined } = {},
+): string[] {
+  const companionName = loadCharacterState(db).character.display_name;
+  const requestedThread = input.threadId
+    ? (db
+        .prepare(
+          "SELECT id, title FROM threads WHERE id = ? AND kind != 'workspace' AND archived_at IS NULL",
+        )
+        .get(input.threadId) as { id: string; title: string } | undefined)
+    : undefined;
+  const resolvedThread =
+    requestedThread ??
+    (db
+      .prepare(
+        "SELECT id, title FROM threads WHERE kind != 'workspace' AND archived_at IS NULL ORDER BY updated_at DESC LIMIT 1",
+      )
+      .get() as { id: string; title: string } | undefined);
+
+  const recentTexts: string[] = [];
+  if (resolvedThread) {
+    const msgRows = db
+      .prepare(
+        `SELECT content_json FROM messages
+         WHERE thread_id = ? AND role IN ('user', 'ailora')
+         ORDER BY created_at DESC LIMIT 12`,
+      )
+      .all(resolvedThread.id) as Array<{ content_json: string }>;
+    for (const row of msgRows) {
+      try {
+        const parsed = JSON.parse(row.content_json) as { text?: unknown };
+        if (typeof parsed.text === 'string' && parsed.text.trim()) {
+          recentTexts.push(parsed.text);
+        }
+      } catch {
+        // ignore malformed message JSON
+      }
+    }
+  }
+
+  const claimRows = db
+    .prepare(
+      `SELECT text FROM claims
+       WHERE status = 'active' AND sensitivity = 'normal' AND tier IN ('core', 'archival')
+       ORDER BY CASE WHEN topic IN ('person', 'project', 'group') THEN 0 ELSE 1 END,
+                salience DESC,
+                updated_at DESC
+       LIMIT 16`,
+    )
+    .all() as Array<{ text: string }>;
+
+  return extractContextVoiceHotwords({
+    companionName,
+    threadTitle: resolvedThread?.title,
+    recentTexts,
+    memoryTexts: claimRows.map((row) => row.text),
+  });
+}

@@ -1141,15 +1141,19 @@
     border-radius: var(--ailora-radius-card);
     box-shadow: var(--ailora-shadow-soft), var(--ailora-highlight-top);
     transition:
-      transform var(--ailora-motion-base, 240ms) var(--ailora-easing-spring-fallback, ease-out),
+      border-color var(--ailora-motion-fast, 160ms) ease-out,
+      box-shadow var(--ailora-motion-fast, 160ms) ease-out,
       opacity var(--ailora-motion-fast, 160ms) ease-out;
   }
-  .settings-theme-card:hover {
-    transform: translateY(-2px);
+  .settings-theme-card:hover:not([data-active='true']) {
     box-shadow: var(--ailora-shadow-card), var(--ailora-highlight-top);
   }
-  .settings-theme-card:active {
-    transform: scale(0.985);
+  .settings-theme-card[data-active='true'],
+  .settings-theme-card[data-active='true']:hover {
+    border-color: var(--ailora-accent-seal);
+    box-shadow:
+      inset 0 0 0 1px var(--ailora-accent-seal),
+      var(--ailora-shadow-card);
   }
   .settings-segmented {
     border-radius: var(--ailora-radius-medium);

@@ -200,8 +200,8 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   {
     tab: 'plugins',
     labels: {
-      'zh-CN': '插件、工作手册与外部工具：安装、审批、启用与检查',
-      'en-US': 'Plugins, skills & external tools: install, approve, enable & audit',
+      'zh-CN': '插件、工作手册与 MCP 工具：安装、审批、启用与检查',
+      'en-US': 'Plugins, skills & MCP tools: install, approve, enable & audit',
     },
     keywords: [
       '插件',

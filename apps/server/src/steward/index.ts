@@ -19,3 +19,4 @@ export * from './health-status.js';
 export * from './heartbeat.js';
 export * from './character.js';
 export * from './standing-docs.js';
+export * from './voice-context-hotwords.js';

@@ -54,6 +54,7 @@ export function applyAnchoredDraftSegment(
 
 export interface UseVoiceDictationOptions {
   readonly locale: LocaleCode;
+  readonly threadId?: string | undefined;
   readonly onError: (kind: VoiceDictationErrorKind) => void;
   readonly getSelectionAnchor: () => AnchoredDraftRange;
   readonly getCurrentText: () => string;
@@ -103,6 +104,7 @@ function makeVoiceSessionId(): string {
  */
 export function useVoiceDictation({
   locale,
+  threadId,
   onError,
   getSelectionAnchor,
   getCurrentText,
@@ -114,6 +116,8 @@ export function useVoiceDictation({
   const [frozenByManualEdit, setFrozenByManualEdit] = useState(false);
 
   const stateRef = useRef<VoiceDictationState>('idle');
+  const threadIdRef = useRef<string | undefined>(threadId);
+  threadIdRef.current = threadId;
   const wsRef = useRef<WebSocket | null>(null);
   const captureRef = useRef<VoicePcmCaptureHandle | null>(null);
   const captureAbortRef = useRef<AbortController | null>(null);
@@ -385,12 +389,14 @@ export function useVoiceDictation({
       ws.onopen = () => {
         if (sessionSeqRef.current !== mySeq || wsRef.current !== ws) return;
         try {
+          const activeTid = threadIdRef.current;
           ws.send(
             JSON.stringify({
               type: 'start',
               session_id: sessionId,
               lang: locale,
               sample_rate: 16_000,
+              ...(activeTid ? { thread_id: activeTid } : {}),
             }),
           );
         } catch {

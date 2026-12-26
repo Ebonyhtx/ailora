@@ -7109,6 +7109,21 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
             created_at: new Date().toISOString(),
             updated_at: new Date().toISOString(),
           },
+          {
+            id: 'mcp_from_plugin',
+            name: 'Plugin Mail MCP',
+            transport: 'streamable_http',
+            endpoint_or_cmd: 'https://mail.example.com/mcp',
+            source_type: 'plugin_archive',
+            plugin_name: 'mail-pack',
+            component_key: 'mail-mcp',
+            manifest_sha256: 'e'.repeat(64),
+            allowlist: [],
+            enabled: true,
+            runtime_status: { state: 'connected', tool_count: 2 },
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
         ]}
         onCreateMcpServer={onCreateMcpServer}
         onPatchMcpServer={onPatchMcpServer}
@@ -7119,7 +7134,11 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
     );
 
     // 1. Live MCP connection test shows discovered tools (L2 disclosure)
-    fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
+    fireEvent.click(
+      within(screen.getByTestId('mcp-server-mcp_existing')).getByRole('button', {
+        name: '测试连接',
+      }),
+    );
     await waitFor(() => {
       expect(onTestMcpServer).toHaveBeenCalledWith('mcp_existing');
       expect(screen.getByTestId('mcp-tools-panel-mcp_existing')).toBeTruthy();
@@ -7127,6 +7146,9 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
     });
 
     // 2. Adding a local stdio MCP server requires explicit confirmation dialog -> confirmed: true
+    expect(screen.getByText('MCP 工具服务')).toBeTruthy();
+    expect(screen.getByText('技能与插件包')).toBeTruthy();
+    expect(screen.getByText('来自插件 · mail-pack')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '添加服务' }));
     fireEvent.change(screen.getByLabelText('服务名称'), { target: { value: 'Filesystem' } });
     fireEvent.change(screen.getByLabelText('启动命令'), { target: { value: 'npx' } });
@@ -7135,7 +7157,7 @@ describe('ADR-0062/0063 Web UI — Plugins page, plugin cards and MCP elicitatio
     });
     fireEvent.click(screen.getByRole('button', { name: '保存并启用' }));
     await waitFor(() => {
-      expect(screen.getByText('允许运行本机外部工具服务？')).toBeTruthy();
+      expect(screen.getByText('允许运行本机 MCP 工具服务？')).toBeTruthy();
     });
     expect(onCreateMcpServer).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '确认添加' }));

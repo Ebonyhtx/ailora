@@ -300,6 +300,8 @@ describe('Phase 3 (ADR-0095): local voice capture, 3-state anchored dictation & 
         mirror: 'modelscope',
         idle_unload_minutes: 10,
         post_correction_enabled: true,
+        use_builtin_hotwords: true,
+        auto_context_hotwords: true,
         hotwords: ['Ailora'],
         input_mode: 'toggle',
       },
@@ -393,6 +395,16 @@ describe('Phase 3 (ADR-0095): local voice capture, 3-state anchored dictation & 
       expect(patchSpy).toHaveBeenCalledWith({ hotwords: ['Ailora', '季度评审'] });
     });
 
+    // Toggle automatic context & built-in tech hotword switches (ADR-0098)
+    fireEvent.click(screen.getByRole('switch', { name: '自动结合当前会话与记忆词' }));
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith({ auto_context_hotwords: false });
+    });
+    fireEvent.click(screen.getByRole('switch', { name: '内置常用科技与 AI 词表' }));
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith({ use_builtin_hotwords: false });
+    });
+
     // Unload memory button
     fireEvent.click(screen.getByRole('button', { name: '立即释放内存' }));
     await waitFor(() => {
@@ -415,6 +427,7 @@ describe('Phase 3 (ADR-0095): local voice capture, 3-state anchored dictation & 
       };
       const voice = useVoiceDictation({
         locale: 'zh-CN',
+        threadId: 'thr_branch_5',
         onError: (kind) => errors.push(kind),
         getSelectionAnchor: () => ({ start: 2, end: 2 }),
         getCurrentText: () => textRef.current,
@@ -558,6 +571,8 @@ describe('Phase 3 (ADR-0095): local voice capture, 3-state anchored dictation & 
         mirror: 'huggingface',
         idle_unload_minutes: 20,
         post_correction_enabled: true,
+        use_builtin_hotwords: true,
+        auto_context_hotwords: true,
         hotwords: [],
         input_mode: 'toggle',
       },
@@ -611,5 +626,34 @@ describe('Phase 3 (ADR-0095): local voice capture, 3-state anchored dictation & 
         bundle_ids: ['silero-vad', 'sensevoice-small'],
       });
     });
+
+    // 5. Verify useVoiceDictation included thread_id in WS start frame
+    const firstStartMsg = wsFactory.sockets[0]?.sent
+      .filter((m): m is string => typeof m === 'string')
+      .map((s) => JSON.parse(s) as { type?: string; thread_id?: string })
+      .find((f) => f.type === 'start');
+    expect(firstStartMsg?.thread_id).toBe('thr_branch_5');
+
+    // 6. When post_correction_enabled is false, hotword switches are disabled and honest note is shown
+    cleanup();
+    const noPolishStatus: VoiceStatusPayload = {
+      ...readyStatus,
+      config: { ...readyStatus.config, post_correction_enabled: false },
+    };
+    vi.spyOn(ailoraApi, 'getVoiceStatus').mockResolvedValue(noPolishStatus);
+    render(<VoiceInputCard locale="zh-CN" onNotify={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText(/仅在开启上方「大模型轻度润色」时生效/)).toBeTruthy();
+    });
+    const autoSwitch = screen.getByRole('switch', { name: '自动结合当前会话与记忆词' });
+    const builtinSwitch = screen.getByRole('switch', { name: '内置常用科技与 AI 词表' });
+    expect(
+      (autoSwitch as HTMLButtonElement).disabled ||
+        autoSwitch.getAttribute('aria-disabled') === 'true',
+    ).toBe(true);
+    expect(
+      (builtinSwitch as HTMLButtonElement).disabled ||
+        builtinSwitch.getAttribute('aria-disabled') === 'true',
+    ).toBe(true);
   });
 });

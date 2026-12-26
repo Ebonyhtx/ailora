@@ -184,7 +184,7 @@ export function AppearanceSection({
             return (
               <MagicCard
                 key={opt.id}
-                className="rounded-medium h-full"
+                className="settings-theme-card-shell h-full"
                 gradientSize={160}
                 gradientOpacity={0.08}
               >

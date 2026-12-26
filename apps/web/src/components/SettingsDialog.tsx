@@ -82,6 +82,10 @@ export interface SettingsDialogProps {
   readonly liveVideoEnabled: boolean;
   readonly isCustomAvatar?: boolean | undefined;
   readonly memoryPaused: boolean;
+  readonly activeThreadId?: string | undefined;
+  readonly activeThreadTitle?: string | undefined;
+  readonly activeThreadKind?: 'main' | 'branch' | undefined;
+  readonly timezone?: string | undefined;
   readonly devices: readonly DeviceRecord[];
   readonly currentDeviceId?: string | null | undefined;
   readonly latestInvite: PairingInvitePayload | null;
@@ -285,6 +289,10 @@ export function SettingsDialog({
   liveVideoEnabled,
   isCustomAvatar = false,
   memoryPaused,
+  activeThreadId = 'thread_main',
+  activeThreadTitle,
+  activeThreadKind,
+  timezone = '',
   devices,
   currentDeviceId = null,
   latestInvite,
@@ -513,6 +521,11 @@ export function SettingsDialog({
           uiPrefs={uiPrefs}
           onPatchUiPrefs={onPatchUiPrefs}
           onNotify={handleNotify}
+          contextThreadId={activeThreadId}
+          contextThreadTitle={activeThreadTitle}
+          contextThreadKind={activeThreadKind}
+          timezone={timezone}
+          isActive={open && activeTab === 'memory'}
         />,
       )}
 

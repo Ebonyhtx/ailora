@@ -43,17 +43,21 @@ export function MagicCard({
 
   return (
     <div
-      className={cn('group relative overflow-hidden', className)}
+      className={cn('group relative', className)}
       style={style}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
     >
       {!reduced ? (
-        <m.div
+        <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 rounded-[inherit] opacity-0 transition-opacity duration-200 group-hover:opacity-100"
-          style={{ background: bg }}
-        />
+          className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]"
+        >
+          <m.div
+            className="h-full w-full opacity-0 transition-opacity duration-200 group-hover:opacity-100"
+            style={{ background: bg }}
+          />
+        </div>
       ) : null}
       <div className="relative z-[1] flex h-full w-full flex-col">{children}</div>
     </div>

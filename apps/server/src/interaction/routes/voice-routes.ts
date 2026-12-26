@@ -50,6 +50,7 @@ export interface VoiceInteractionService {
   openDictationSession(input: {
     readonly sessionId: string;
     readonly lang?: string | undefined;
+    readonly threadId?: string | undefined;
     readonly hotwords?: readonly string[] | undefined;
     readonly sendFrame: (frame: VoiceWsServerFrame) => void;
   }): Promise<VoiceSessionBridge>;
@@ -183,6 +184,8 @@ export function registerVoiceRoutes(
           mirror: config.mirror,
           idle_unload_minutes: config.idle_unload_minutes,
           post_correction_enabled: config.post_correction_enabled,
+          use_builtin_hotwords: config.use_builtin_hotwords,
+          auto_context_hotwords: config.auto_context_hotwords,
           hotword_count: config.hotwords.length,
           input_mode: config.input_mode,
         },
@@ -377,6 +380,7 @@ export function registerVoiceRoutes(
                 .openDictationSession({
                   sessionId: msg.session_id,
                   lang: msg.lang,
+                  threadId: msg.thread_id,
                   hotwords: msg.hotwords,
                   sendFrame: (frame) => {
                     if (mySeq !== openSeq) return;
